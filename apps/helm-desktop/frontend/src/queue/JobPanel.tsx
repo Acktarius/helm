@@ -31,10 +31,10 @@
  * Runtime caller: `src/main.tsx`'s `<JobPanel>` usage, fed by
  * `createQueueStore`'s `queueWindow`/`refreshQueueWindow` (`store.ts`).
  */
-import { displayPath, displayPathText } from "../nativePath";
-import { For, Index, Show, createEffect, createSignal, onMount } from "solid-js";
+import { displayPathText } from "../nativePath";
+import { Index, Show, createEffect, createSignal, onMount } from "solid-js";
 
-import type { JobErrorWindow, JobInfo, Observation, QueueSummary, QueueView, UndoInfo } from "../generated/api";
+import type { JobErrorWindow, JobInfo, Observation, QueueSummary, QueueView, RevealWhich, UndoInfo } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { actionSlots, type ActionSlot } from "./actionSlots";
 import { resolveActivation } from "./activation";
@@ -48,9 +48,8 @@ import { createDrawerResizeInteraction } from "./DrawerResizeInteraction";
 import { resolveDrawerAnchor } from "./drawerAnchor";
 import { ACTIVE_PAGE_SIZE, HISTORY_PAGE_SIZE, hasMore, loadedOfTotalText, type QueueWindowState } from "./drawerPaging";
 import { MIN_DRAWER_HEIGHT_PX, defaultDrawerHeight, clampDrawerHeight, maxDrawerHeight } from "./drawerResize";
-import { hasJobErrors } from "./bandText";
-import { transferFacts } from "./transferFacts";
-import { historyRowPresentation } from "./historyRow";
+import { DEFAULT_FILTER, type HistoryCountsView, type HistoryFilterState } from "./historyFilter";
+import { HistoryTab } from "./HistoryTab";
 import { operationTitle } from "./operationTitle";
 import { routeDestination } from "./routeDestination";
 import { jobActionBusy, type PendingAction } from "./store";
@@ -85,6 +84,24 @@ export interface JobPanelProps {
   onClearHistory?: () => void;
   /** Remove one finished job from History. */
   onDismissHistoryJob?: (jobId: number) => void;
+  /** The History filter (`store.historyFilter`); the default when absent. */
+  historyFilter?: HistoryFilterState;
+  /** The filter the History window was loaded under (`store.historyWindowFilter`). */
+  historyWindowFilter?: HistoryFilterState;
+  /** Status counts from the latest History reply (`store.historyCounts`). */
+  historyCounts?: HistoryCountsView;
+  /** Ask core for History under a new filter (`store.setHistoryFilter`). */
+  onHistoryFilterChange?: (next: HistoryFilterState) => void;
+  /** Fetch a job's failed items (`Query::JobErrors`) for the History failure peek. */
+  onNeedJobErrors?: (jobId: number) => void;
+  /** Retry a finished job's failed items (`store.retryFailed`). */
+  onRetryFailed?: (jobId: number) => void;
+  /** Show a job's source or destination in a pane (`store.revealJobPath`). */
+  onRevealJobPath?: (jobId: number, which: RevealWhich) => void;
+  /** A job outside the loaded History window (`store.job`), for "Retry of …" links. */
+  lookupJob?: (jobId: number) => JobInfo | null | undefined;
+  /** Ask core about a job outside the loaded window (`store.refreshJob`). */
+  onNeedJob?: (jobId: number) => void;
   /**
    * Task 8.3 — the footer's Undo addresses the same single global undo
    * action the band's Undo does (`ActivityRow.tsx`'s `undo`/`onUndo`), not a
@@ -234,7 +251,7 @@ function ActiveRow(props: {
   observation: (jobId: number) => Observation | undefined;
   onNeedTransferDetail: (jobId: number) => void;
   pendingActions: Record<number, PendingAction>;
-  registerRow: (jobId: number, el: HTMLLIElement | null) => void;
+  registerRow: (jobId: number, el: HTMLElement | null) => void;
   onJobAction: (jobId: number, action: JobAction) => void;
   onOpenDetails: (jobId: number) => void;
 }) {
@@ -395,101 +412,6 @@ function ActiveRow(props: {
   );
 }
 
-/** One History row — "outcome, destination when known, finish time and Details"; no full progress controls. */
-function HistoryRow(props: {
-  job: JobInfo;
-  observation: (jobId: number) => Observation | undefined;
-  onNeedTransferDetail: (jobId: number) => void;
-  registerRow: (jobId: number, el: HTMLLIElement | null) => void;
-  onOpenDetails: (jobId: number) => void;
-  onDismiss?: (jobId: number) => void;
-  errorsFor: (id: number) => JobErrorWindow | undefined;
-}) {
-  const presentation = () => historyRowPresentation(props.job, props.observation(props.job.id));
-  const title = () => operationTitle(props.job, props.observation(props.job.id));
-  const errors = () => props.errorsFor(props.job.id);
-
-  createEffect(() => {
-    props.onNeedTransferDetail(props.job.id);
-  });
-
-  return (
-    <li
-      class="job-panel__row"
-      data-job-id={props.job.id}
-      data-job-state={props.job.state}
-      ref={(el) => props.registerRow(props.job.id, el)}
-      tabindex="-1"
-      onKeyDown={(event) => {
-        if (event.key === "Delete" && props.onDismiss && event.target === event.currentTarget) {
-          event.preventDefault();
-          props.onDismiss(props.job.id);
-        }
-      }}
-    >
-      <div class="job-panel__meta">
-        {/* No `#id` here either (task 8.5): the id identifies the job in every
-            control's `aria-label`, and the mockup prints none. */}
-        <button
-          type="button"
-          class="job-panel__title"
-          data-action="details"
-          aria-label={`Details for ${title()} (job ${props.job.id})`}
-          onClick={() => props.onOpenDetails(props.job.id)}
-        >
-          {title()}
-        </button>
-        <span
-          class="job-panel__state"
-          classList={{ "job-panel__state--danger": hasJobErrors(props.job) }}
-        >
-          {presentation().headline}
-        </span>
-        <span class="job-panel__dest" title={presentation().destination}>
-          {presentation().destination}
-        </span>
-        <span class="job-panel__finish-time">{presentation().finishTime}</span>
-      </div>
-      <div class="job-panel__actions job-panel__actions--history">
-        <button type="button" class="job-panel__btn" data-action="details" onClick={() => props.onOpenDetails(props.job.id)}>
-          Details
-        </button>
-        <Show when={props.onDismiss}>
-          {(onDismiss) => (
-            <button
-              type="button"
-              class="job-panel__dismiss-btn"
-              data-action="dismiss"
-              aria-label={`Remove ${title()} from history (job ${props.job.id})`}
-              title="Remove from history"
-              onClick={() => onDismiss()(props.job.id)}
-            >
-              <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-                <path d={phosphorPaths.close} />
-              </svg>
-            </button>
-          )}
-        </Show>
-      </div>
-      <Show when={transferFacts(props.job, props.observation(props.job.id)).length > 0}>
-        <ul class="job-panel__transfer-facts" aria-label="Transfer outcomes">
-          <For each={transferFacts(props.job, props.observation(props.job.id))}>{fact => <li>{fact}</li>}</For>
-        </ul>
-      </Show>
-      <Show when={errors()}>
-        {(window_) => (
-          <ul class="job-panel__errors" aria-label={`Errors for job ${props.job.id}`}>
-            <For each={window_().errors}>{(err) => <li>{displayPath(err.path)}: {displayPathText(err.reason)}</li>}</For>
-            <Show when={window_().total > window_().errors.length}>
-              <li>… {window_().total} total</li>
-            </Show>
-          </ul>
-        )}
-      </Show>
-    </li>
-  );
-}
-
 export function JobPanel(props: JobPanelProps) {
   return (
     <Show when={props.open}>
@@ -504,7 +426,7 @@ function JobPanelOpen(props: JobPanelProps) {
   const [confirmingClear, setConfirmingClear] = createSignal(false);
   const [focusedJobId, setFocusedJobId] = createSignal<number | undefined>(props.focusJobId);
   const [pendingFocus, setPendingFocus] = createSignal(props.focusJobId !== undefined);
-  const rowEls = new Map<number, HTMLLIElement>();
+  const rowEls = new Map<number, HTMLElement>();
   let previousActiveOrder: number[] = [];
 
   // Task 8.3 — the footer's Undo is the same global action the band's Undo
@@ -732,7 +654,7 @@ function JobPanelOpen(props: JobPanelProps) {
         </p>
       </Show>
 
-      <div class="job-panel__body" role="tabpanel">
+      <div class="job-panel__body" classList={{ "job-panel__body--history": tab() === "History" }} role="tabpanel">
         <Show when={tab() === "Active"}>
           <Show
             when={activeIds().length > 0}
@@ -784,38 +706,28 @@ function JobPanelOpen(props: JobPanelProps) {
         </Show>
 
         <Show when={tab() === "History"}>
-          <Show
-            when={(props.historyWindow?.jobs.length ?? 0) > 0}
-            fallback={<p class="empty-state__title">No history yet</p>}
-          >
-            <ul class="job-panel__list">
-              <For each={props.historyWindow?.jobs ?? []}>
-                {(job) => (
-                  <HistoryRow
-                    job={job}
-                    observation={props.observation}
-                    onNeedTransferDetail={props.onNeedTransferDetail}
-                    registerRow={(id, el) => {
-                      if (el) rowEls.set(id, el);
-                      else rowEls.delete(id);
-                    }}
-                    onOpenDetails={props.onOpenDetails}
-                    onDismiss={props.onDismissHistoryJob}
-                    errorsFor={props.errorsFor}
-                  />
-                )}
-              </For>
-            </ul>
-            <Show when={props.historyWindow && hasMore(props.historyWindow)}>
-              <button
-                type="button"
-                class="job-panel__load-more"
-                onClick={() => props.onLoadWindow("History", props.historyWindow?.jobs.length ?? 0, HISTORY_PAGE_SIZE)}
-              >
-                Load more ({props.historyWindow ? loadedOfTotalText(props.historyWindow) : "0 loaded"})
-              </button>
-            </Show>
-          </Show>
+          {/* The History tab owns its strip, list scroller and hint line
+              (`HistoryTab.tsx`); the drawer keeps the shell around it. */}
+          <HistoryTab
+            window={props.historyWindow}
+            filter={props.historyFilter ?? DEFAULT_FILTER}
+            windowFilter={props.historyWindowFilter}
+            counts={props.historyCounts}
+            errorsFor={props.errorsFor}
+            onNeedJobErrors={props.onNeedJobErrors}
+            onFilterChange={(next) => props.onHistoryFilterChange?.(next)}
+            onLoadMore={() => props.onLoadWindow("History", props.historyWindow?.jobs.length ?? 0, HISTORY_PAGE_SIZE)}
+            onOpenDetails={props.onOpenDetails}
+            onRetry={props.onRetryFailed}
+            onReveal={props.onRevealJobPath}
+            lookupJob={props.lookupJob}
+            onNeedJob={props.onNeedJob}
+            onRemove={props.onDismissHistoryJob}
+            registerRow={(id, el) => {
+              if (el) rowEls.set(id, el);
+              else rowEls.delete(id);
+            }}
+          />
         </Show>
       </div>
       <div class="job-panel__footer">

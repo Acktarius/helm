@@ -88,7 +88,7 @@ describe("native Windows paths on user-visible surfaces (UX-21)", () => {
       "overlays/ViewerOverlay.tsx", "overlays/QuickViewPane.tsx", "overlays/FindOverlay.tsx",
       "overlays/find.ts", "overlays/HotlistOverlay.tsx", "overlays/FavoritesManagerOverlay.tsx",
       "overlays/FavoritesQuickMenu.tsx", "overlays/locationsSwitcher.ts", "main.tsx", "queue/activityRow.ts",
-      "queue/JobPanel.tsx", "queue/TransferDetails.tsx", "panel/FilePanel.tsx", "panel/FindResultsStrip.tsx",
+      "queue/JobPanel.tsx", "queue/HistoryTab.tsx", "queue/historyRow.ts", "queue/TransferDetails.tsx", "panel/FilePanel.tsx", "panel/FindResultsStrip.tsx",
       "panel/FedHitName.tsx", "coreError.ts",
     ];
     const missing = surfaces.filter((file) => !/from "(?:\.\.?\/)+nativePath"/.test(readFileSync(join(__dirname, file), "utf8")));

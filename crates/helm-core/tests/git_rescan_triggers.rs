@@ -222,8 +222,6 @@ fn manual_pane_refresh_rescans_git() {
 #[test]
 fn helm_status_does_not_write_the_index_or_trigger_itself() {
     let mut f = Fixture::new();
-    // Let the clean rows' initial ignore batch finish before counting scans.
-    f.wait_for(|window| window["git"]["state"] == "current");
     let git_dir = git(&f.linked, &["rev-parse", "--absolute-git-dir"]);
     let index = Path::new(git_dir.trim()).join("index");
     let before = std::fs::read(&index).expect("index");
@@ -234,7 +232,9 @@ fn helm_status_does_not_write_the_index_or_trigger_itself() {
         .expect("index mtime");
 
     // A changed stat entry gives an ordinary git status a reason to rewrite
-    // the index even though the file contents have stayed clean.
+    // the index even though the file contents have stayed clean. Adding an
+    // untracked nested file ensures the focus scan changes visible state so
+    // we can observe its completion deterministically.
     let child = std::fs::File::options()
         .write(true)
         .open(f.linked.join("visible/nested/child"))
@@ -242,6 +242,7 @@ fn helm_status_does_not_write_the_index_or_trigger_itself() {
     child
         .set_times(std::fs::FileTimes::new().set_modified(modified - Duration::from_secs(60)))
         .expect("change nested file mtime");
+    std::fs::write(f.linked.join("visible/nested/probe"), "probe").expect("probe file");
     f.command(serde_json::from_value(json!("AppFocused")).expect("focus command"));
 
     // No window query here, so the sole allowed event is the completed scan.
@@ -272,6 +273,23 @@ fn helm_status_does_not_write_the_index_or_trigger_itself() {
         assert!(
             !matches!(event, Event::GitMarkersChanged { tab, .. } if tab == f.tab),
             "Helm's status triggered another scan"
+        );
+    }
+}
+
+#[test]
+fn unchanged_focus_scan_emits_no_git_invalidation() {
+    let mut f = Fixture::new();
+    while f.events.try_recv().is_ok() {}
+    f.command(serde_json::from_value(json!("AppFocused")).expect("focus command"));
+    let deadline = Instant::now() + Duration::from_millis(750);
+    while let Ok(event) = f
+        .events
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    {
+        assert!(
+            !matches!(event, Event::GitMarkersChanged { tab, .. } if tab == f.tab),
+            "unchanged focus scan must not emit a redundant GitMarkersChanged"
         );
     }
 }

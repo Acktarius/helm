@@ -1,7 +1,14 @@
 use super::*;
 
 fn status(_: &Path, _: &AtomicBool) -> std::io::Result<helm_vcs::Status> {
-    Ok(helm_vcs::Status::default())
+    use std::sync::atomic::AtomicUsize;
+
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let n = CALLS.fetch_add(1, Ordering::SeqCst);
+    Ok(helm_vcs::Status {
+        branch: Some(format!("scan-{n}")),
+        ..helm_vcs::Status::default()
+    })
 }
 
 #[test]
@@ -47,6 +54,7 @@ fn an_ignore_batch_finishing_after_a_new_scan_does_not_publish() {
             generation: old,
             pending: true,
             names: HashMap::new(),
+            previous: HashMap::new(),
         },
     );
     let current = generation(true);
@@ -60,7 +68,7 @@ fn an_ignore_batch_finishing_after_a_new_scan_does_not_publish() {
         &path,
         old,
         batch,
-        flags,
+        Some(flags),
     );
     assert!(markers.shared.lock().checked[&path].names.is_empty());
     assert!(invalidations.try_recv().is_err());
@@ -80,7 +88,7 @@ fn an_ignore_batch_finishing_after_a_new_scan_does_not_publish() {
         &path,
         current,
         vec![name.clone()],
-        vec![true],
+        Some(vec![true]),
     );
     assert_eq!(
         markers.shared.lock().checked[&path].names.get(&name),
@@ -88,5 +96,111 @@ fn an_ignore_batch_finishing_after_a_new_scan_does_not_publish() {
     );
     assert!(
         matches!(invalidations.try_recv(), Ok(TaggedEvent::GitMarkersChanged { tab: changed, .. }) if changed == tab)
+    );
+}
+
+#[test]
+fn ignored_markers_stay_visible_during_recheck_and_unchanged_recheck_does_not_notify() {
+    use std::sync::atomic::AtomicUsize;
+
+    static SCAN_COUNT: AtomicUsize = AtomicUsize::new(0);
+    fn changing_status(_: &Path, _: &AtomicBool) -> std::io::Result<helm_vcs::Status> {
+        let count = SCAN_COUNT.fetch_add(1, Ordering::SeqCst);
+        Ok(helm_vcs::Status {
+            branch: Some(format!("b{count}")),
+            ..helm_vcs::Status::default()
+        })
+    }
+
+    let (events, invalidations) = mpsc::channel();
+    let mut markers = GitMarkers::new(events);
+    let (completed, ready) = mpsc::channel();
+    let root = PathBuf::from("fixture-ignore-keep");
+    let path = root.join("visible");
+    let tab = TabId::new(1);
+    let ignored_name = VfsName::from("ignored-file");
+    let clean_name = VfsName::from("clean-file");
+    {
+        let mut cache = markers.shared.lock();
+        cache.scans = Scans::new(changing_status).with_waker(Arc::new(move || {
+            completed.send(()).expect("status completed");
+        }));
+        cache.tabs.insert(tab, path.clone());
+        cache.directories.push_back((
+            path.clone(),
+            Directory::Worktree {
+                root: root.clone(),
+                path: path.clone(),
+                git_dir: None,
+            },
+        ));
+        cache.scans.request(&root, false);
+    }
+    ready.recv_timeout(Duration::from_secs(5)).expect("scan 1");
+    let gen1 = {
+        let mut cache = markers.shared.lock();
+        assert_eq!(cache.scans.settle(), vec![root.clone()]);
+        cache.scans.successful_generation(&root)
+    };
+    let make_row = |name: &str| Row {
+        name: name.into(),
+        size: 0,
+        is_dir: false,
+        is_symlink: false,
+        is_hidden: false,
+        mtime: None,
+        match_line: None,
+        match_column: None,
+        file_color: None,
+        selected: false,
+        pending_cut: false,
+        dir_size_computed: false,
+        is_parent: false,
+        entry_token: None,
+    };
+    let rows = vec![make_row("ignored-file"), make_row("clean-file")];
+    let names = vec![Some(ignored_name.clone()), Some(clean_name.clone())];
+    markers.shared.lock().checked.insert(
+        path.clone(),
+        Checked {
+            generation: gen1,
+            pending: false,
+            names: HashMap::from([(ignored_name.clone(), true), (clean_name.clone(), false)]),
+            ..Checked::default()
+        },
+    );
+
+    // Trigger a second scan whose status changed (b0 -> b1).
+    markers.request_rescan(&root);
+    ready.recv_timeout(Duration::from_secs(5)).expect("scan 2");
+    let gen2 = {
+        let mut cache = markers.shared.lock();
+        assert_eq!(cache.scans.settle(), vec![root.clone()]);
+        cache.scans.successful_generation(&root)
+    };
+    assert!(gen2 > gen1);
+
+    // Querying the window right after gen2 must keep the previous Ignored marker
+    // visible while re-checking, rather than dropping it to None (which flickers).
+    let win = markers
+        .window(tab, path.clone(), &rows, &names)
+        .expect("git window");
+    assert_eq!(win.markers, vec![Some(GitMarker::Ignored), None]);
+    // Drain any stray invalidations before testing publish_checked.
+    while invalidations.try_recv().is_ok() {}
+
+    // When the re-check confirms the exact same flags, no GitMarkersChanged fires.
+    publish_checked(
+        &markers.shared,
+        &markers.cancel,
+        &root,
+        &path,
+        gen2,
+        vec![ignored_name, clean_name],
+        Some(vec![true, false]),
+    );
+    assert!(
+        invalidations.try_recv().is_err(),
+        "unchanged ignore re-check must not emit a redundant GitMarkersChanged"
     );
 }

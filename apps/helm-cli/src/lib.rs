@@ -96,6 +96,8 @@ mod file_colors_bench;
 mod file_diff;
 mod find_index_cli;
 mod folder_tree_bench;
+#[cfg(feature = "dev-fixtures")]
+mod history_bench;
 mod hotlist;
 mod managed;
 mod project_places;
@@ -136,11 +138,12 @@ mod suggestions_cli_tests;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use helm_api::{
     ApiError, ApiErrorKind, ChordResolution, Command, ConflictDecision, ConflictPolicy,
-    ConnectionInfo, ElapsedTime, EnumerationPhase, Event, JobId, JobInfo, JobState, JobSubmission,
-    Observation, PaneSide, Query, QueryResult, SortDirection as ApiSortDirection,
-    SortKey as ApiSortKey, TabId, UndoState, VPathRepr, ViewHexWindow, ViewImageFormat,
-    ViewImageInfo, ViewPayload, ViewResult, ViewSearchDirection, ViewSearchPhase, ViewSearchState,
-    ViewTextWindow, WindowResult, WorkTotal,
+    ConnectionInfo, ElapsedTime, EnumerationPhase, Event, HistoryFilter, JobId, JobInfo, JobState,
+    JobSubmission, Observation, OpKind, PaneSide, Query, QueryResult, QueueView, QueueWindow,
+    RetryAvailability, RetryOutcome, RetryRefusal, RevealWhich, SortDirection as ApiSortDirection,
+    SortKey as ApiSortKey, StatusGroup, TabId, UndoState, VPathRepr, ViewHexWindow,
+    ViewImageFormat, ViewImageInfo, ViewPayload, ViewResult, ViewSearchDirection, ViewSearchPhase,
+    ViewSearchState, ViewTextWindow, WindowResult, WorkTotal,
 };
 #[cfg(feature = "dev-fixtures")]
 use helm_core::list_window;
@@ -192,6 +195,13 @@ pub enum CliError {
     Api(#[from] CliApiError),
     #[error("{0}")]
     Json(String),
+    /// The retry was submitted, but its job did not settle cleanly.
+    #[error("{error}")]
+    RetryJob {
+        submitted: String,
+        #[source]
+        error: Box<CliError>,
+    },
     #[error(transparent)]
     FavoritesInterchange(#[from] hotlist::Failure),
     /// A soak scenario (or `soak all`) reported SKIPPED: an unmet
@@ -1936,6 +1946,66 @@ pub enum QueueAction {
         #[command(flatten)]
         at: QueueLocation,
     },
+    /// Show a page of finished jobs, newest first.
+    History {
+        /// Filter by status: problems, completed, or cancelled.
+        #[arg(long, value_parser = parse_history_status)]
+        status: Option<StatusGroup>,
+        /// Filter by operation kind. Repeat to match any of the given kinds.
+        #[arg(long = "type", value_name = "KIND", value_parser = parse_history_kind)]
+        kinds: Vec<OpKind>,
+        /// Match a substring of a source, destination, or recorded failure path.
+        #[arg(long, value_name = "TEXT")]
+        path: Option<String>,
+        /// Skip this many matching jobs.
+        #[arg(long, default_value_t = 0, value_name = "N")]
+        offset: u64,
+        /// Return up to this many jobs (maximum 128).
+        #[arg(long, default_value_t = 50, value_name = "N")]
+        limit: u32,
+        /// Print the QueueWindow reply as JSON.
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        at: QueueLocation,
+    },
+    /// Retry a finished job's recorded failed items and wait for the new job.
+    Retry {
+        /// The original job's numeric id.
+        job: u64,
+        /// Report what would be retried without submitting a job.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print the RetryOutcome reply as JSON.
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        at: QueueLocation,
+    },
+    /// Show where a finished job's first source, or its counterpart in the
+    /// destination, is: the folder reveal would open and the item the
+    /// cursor would land on. A one-shot invocation has no panes to drive;
+    /// a `workspace` session drives them with `exec queue.reveal`.
+    #[command(group(clap::ArgGroup::new("which").required(true)))]
+    Reveal {
+        /// The finished job's numeric id.
+        job: u64,
+        /// Show the job's first source.
+        #[arg(long, group = "which")]
+        source: bool,
+        /// Show the first source's counterpart where the job wrote it.
+        #[arg(long, group = "which")]
+        destination: bool,
+        /// The pane reveal would use: left or right. By default the active
+        /// pane for `--source` and the other pane for `--destination`.
+        #[arg(long, value_parser = parse_reveal_pane)]
+        pane: Option<PaneSide>,
+        /// Print the folder, item and any missing path as JSON.
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        at: QueueLocation,
+    },
     /// One job in full: state, progress, its current item and independent
     /// file-outcome counts, the collision it is parked on if any, and a
     /// bounded window of its recorded failures.
@@ -2050,6 +2120,23 @@ pub enum QueueAction {
         #[command(flatten)]
         at: QueueLocation,
     },
+}
+
+fn parse_history_status(value: &str) -> Result<StatusGroup, String> {
+    match value {
+        "problems" => Ok(StatusGroup::Problems),
+        "completed" => Ok(StatusGroup::Completed),
+        "cancelled" => Ok(StatusGroup::Cancelled),
+        _ => Err("expected problems, completed, or cancelled".to_owned()),
+    }
+}
+
+fn parse_reveal_pane(value: &str) -> Result<PaneSide, String> {
+    parse_pane(value).map_err(|error| error.to_string())
+}
+
+fn parse_history_kind(value: &str) -> Result<OpKind, serde_json::Error> {
+    serde_json::from_value(serde_json::Value::String(value.to_owned()))
 }
 
 /// `helm-cli keymap` subcommands (tasks 8.1-8.4).
@@ -2254,7 +2341,8 @@ pub enum SettingsAction {
         /// `viewer.default_mode`, `panel.show_hidden`, `panel.sort_key`,
         /// `panel.sort_direction`, `safety.confirm_permanent_delete`,
         /// `find.record_recent_searches` (turning it off clears the
-        /// recent-searches history), or `find.use_system_index` (off or auto).
+        /// recent-searches history), `find.use_system_index` (off or auto),
+        /// `history.keep_days` (0 through 3650), or `history.keep_jobs` (10 through 100000).
         field: String,
         /// New value: for the enumerated fields (`ui.theme`,
         /// `keymap.preset`, `viewer.default_mode`, `panel.sort_key`,
@@ -2267,6 +2355,7 @@ pub enum SettingsAction {
         /// in CSS pixels (each 24 through 640); the booleans (`ui.first_run_seen`,
         /// `panel.show_hidden`, `safety.confirm_permanent_delete`) are exactly
         /// `true`/`false`.
+        #[arg(allow_negative_numbers = true)]
         value: String,
     },
 }
@@ -2939,11 +3028,17 @@ fn run_main_inner() -> Result<i32, CliError> {
             helm_api::TransferOperation::Move,
         ),
         Commands::Jobs { action } => transfer_cli::jobs(action),
-        Commands::Queue { action } => {
-            let out = run_queue(action)?;
-            print!("{out}");
-            Ok(())
-        }
+        Commands::Queue { action } => match run_queue(action) {
+            Ok(out) => {
+                print!("{out}");
+                Ok(())
+            }
+            Err(CliError::RetryJob { submitted, error }) => {
+                print!("{submitted}");
+                Err(*error)
+            }
+            Err(error) => Err(error),
+        },
         Commands::Undo { at } => {
             let out = run_undo(&at.queue)?;
             print!("{out}");
@@ -7441,8 +7536,35 @@ fn format_exec_result(result: &QueryResult) -> Result<String, CliError> {
         QueryResult::GroupOpen(result) => json_record("group-open", result),
         QueryResult::GroupOpenStatus(result) => json_record("group-open-status", result),
         QueryResult::UndoOpen(result) => json_record("undo-open", result),
+        QueryResult::Revealed { .. } => json_record("revealed", &revealed_fields(result)?),
         _ => Ok(String::new()),
     }
+}
+
+/// The fields of a [`QueryResult::Revealed`] reply, shaped as the API
+/// serializes them (`missing` only when the walk-up applied).
+fn revealed_fields(result: &QueryResult) -> Result<serde_json::Value, CliError> {
+    let mut value = serde_json::to_value(result)
+        .map_err(|error| CliError::Msg(format!("encode reveal JSON: {error}")))?;
+    value
+        .get_mut("Revealed")
+        .map(serde_json::Value::take)
+        .ok_or_else(|| CliError::Msg("expected a Revealed reply".to_owned()))
+}
+
+/// A `queue reveal` refusal as one plain sentence; other errors keep the
+/// usual API rendering.
+fn reveal_refusal(job: JobId, which: RevealWhich, error: CliApiError) -> CliError {
+    let reason = match error.kind {
+        ApiErrorKind::UnknownJob => "it is not in history".to_owned(),
+        ApiErrorKind::NothingToReveal => match which {
+            RevealWhich::Source => "it has no source".to_owned(),
+            RevealWhich::Destination => "it has no destination".to_owned(),
+        },
+        ApiErrorKind::RevealUnavailable => escape_cli_controls(&error.reason),
+        _ => return CliError::Api(error),
+    };
+    CliError::Msg(format!("{job} cannot be revealed: {reason}"))
 }
 
 fn format_connections(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String, CliError> {
@@ -9218,7 +9340,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
             unreachable!("Query::Settings always answers with QueryResult::Settings, got {other:?}")
         }
     };
-    let (git_enabled, git_dim_ignored) = git_settings(&mut ws, &ctx)?;
+    let (git_enabled, git_dim_ignored, vcs_badge_position) = git_settings(&mut ws, &ctx)?;
     Ok(format!(
         "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
          ui.fn_bar_hidden={} ui.command_dock={} ui.folder_tree={} ui.density={} ui.icon_size={} ui.cursor_style={} \
@@ -9232,7 +9354,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
          find.record_recent_searches={} find.use_system_index={} favorites.record_health={} navigation.record_recent_folders={} \
          navigation.folder_suggestions={} navigation.suggest_network_folders={} \
          navigation.suggest_removable_folders={} navigation.suggestion_exclusions={:?} \
-         navigation.project_places={} vcs.git={} vcs.git_dim_ignored={} vcs.svn={}\n",
+         navigation.project_places={} history.keep_days={} history.keep_jobs={} vcs.git={} vcs.git_dim_ignored={} vcs.badge_position={} vcs.svn={}\n",
         theme_choice_str(snapshot.ui.theme),
         snapshot.ui.first_run_seen,
         snapshot.ui.pane_split_percent,
@@ -9280,22 +9402,29 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.navigation.suggest_removable_folders,
         snapshot.navigation.suggestion_exclusions,
         snapshot.navigation.project_places,
+        snapshot.history.keep_days,
+        snapshot.history.keep_jobs,
         git_enabled,
         git_dim_ignored,
+        vcs_badge_position.as_str(),
         svn_enabled(&mut ws, &ctx)?,
     ))
 }
 
 /// Git preferences reported by the core through `Query::GitSettings`.
-fn git_settings(ws: &mut Workspace, ctx: &DispatchContext) -> Result<(bool, bool), CliError> {
+fn git_settings(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+) -> Result<(bool, bool, helm_api::VcsBadgePosition), CliError> {
     match handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::GitSettings)
         .map_err(|e| CliError::Msg(describe_api_error(&e)))?
     {
         QueryResult::GitSettings {
             enabled,
             dim_ignored,
+            badge_position,
             ..
-        } => Ok((enabled, dim_ignored)),
+        } => Ok((enabled, dim_ignored, badge_position)),
         other => unreachable!("Query::GitSettings answers with GitSettings, got {other:?}"),
     }
 }
@@ -9321,7 +9450,7 @@ const SETTINGS_FIELD_NAMES: &str =
      find.record_recent_searches, find.use_system_index, favorites.record_health, navigation.record_recent_folders, \
      navigation.folder_suggestions, navigation.suggest_network_folders, \
      navigation.suggest_removable_folders, navigation.suggestion_exclusions, \
-     navigation.project_places, transfer.verify, transfer.speed_limit, vcs.git, vcs.git_dim_ignored, vcs.svn";
+     navigation.project_places, transfer.verify, transfer.speed_limit, history.keep_days, history.keep_jobs, vcs.git, vcs.git_dim_ignored, vcs.badge_position, vcs.svn";
 
 /// Parse a settings boolean value strictly (`true`/`false`), naming `field`
 /// on refusal. Shared by every boolean settings field rather than repeating
@@ -9431,11 +9560,34 @@ fn run_settings_set_with_suggestions(
     )
 }
 
+fn parse_history_limit(field: &str, value: &str, expected: &str) -> Result<u32, CliError> {
+    value.parse().map_err(|_| {
+        helm_core::CoreError::SettingsInvalidChoice {
+            key: field.to_owned(),
+            value: value.to_owned(),
+            expected: expected.to_owned(),
+        }
+        .into()
+    })
+}
+
 fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError> {
     if field == "ui.folder_tree" {
         let layout =
             helm_core::parse_folder_tree_layout(value).map_err(helm_core::CoreError::from)?;
         return Ok(Command::SetFolderTreeLayout { layout });
+    }
+    if field == "vcs.badge_position" {
+        let position = match value {
+            "right" => helm_api::VcsBadgePosition::Right,
+            "left" => helm_api::VcsBadgePosition::Left,
+            _ => {
+                return Err(CliError::Msg(format!(
+                    "invalid value `{value}` for vcs.badge_position: expected right or left"
+                )));
+            }
+        };
+        return Ok(Command::SetVcsBadgePosition { position });
     }
     if matches!(field, "vcs.git" | "vcs.git_dim_ignored" | "vcs.svn") {
         // Use the same guarded commands as the desktop and TUI switches.
@@ -9484,6 +9636,8 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
     let mut suggest_removable_folders = None;
     let mut suggestion_exclusions = None;
     let mut project_places = None;
+    let mut history_keep_days = None;
+    let mut history_keep_jobs = None;
 
     match field {
         "ui.theme" => theme = Some(value.to_owned()),
@@ -9604,6 +9758,12 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         "transfer.speed_limit" => {
             transfer.speed_limit = Some(transfer_cli::parse_speed_limit(value)?);
         }
+        "history.keep_days" => {
+            history_keep_days = Some(parse_history_limit(field, value, "0..=3650")?)
+        }
+        "history.keep_jobs" => {
+            history_keep_jobs = Some(parse_history_limit(field, value, "10..=100000")?)
+        }
         other => {
             return Err(CliError::Msg(format!(
                 "unknown settings field `{other}` (valid fields: {SETTINGS_FIELD_NAMES})"
@@ -9654,6 +9814,9 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         suggest_removable_folders,
         suggestion_exclusions: suggestion_exclusions.map(Vec::into_boxed_slice),
         project_places,
+        history_keep_days,
+        history_keep_jobs,
+        dry_run: None,
     })
 }
 
@@ -10422,6 +10585,14 @@ const BENCH_BUDGET_ENUMERATE: Duration = Duration::from_millis(150);
 const BENCH_BUDGET_RESORT: Duration = Duration::from_millis(50);
 #[cfg(feature = "dev-fixtures")]
 const BENCH_BUDGET_FILTER: Duration = Duration::from_millis(30);
+/// First 50-row History window over 100,000 finished jobs, filtered by path
+/// text or by status. Typing in the History path box is the §3 type-to-filter
+/// interaction, so both share its 30 ms budget (see `docs/benchmarks.md`
+/// § History filter).
+#[cfg(feature = "dev-fixtures")]
+const BENCH_BUDGET_HISTORY_PATH: Duration = Duration::from_millis(30);
+#[cfg(feature = "dev-fixtures")]
+const BENCH_BUDGET_HISTORY_STATUS: Duration = Duration::from_millis(30);
 
 /// One measured metric from the `bench` suite: an id (`enumerate`/
 /// `re-sort`/`filter-keystroke`), how long it took, and the strict budget it
@@ -10778,6 +10949,17 @@ fn run_bench_inner(check: bool, entries: usize, multiplier: f64) -> Result<(), C
         id: "file-colors-window",
         elapsed: file_colors_bench::measure(samples)?,
         strict_budget: Duration::from_millis(5),
+    });
+    let history = history_bench::measure(entries, samples)?;
+    measurements.push(BenchMeasurement {
+        id: "history-filter-path",
+        elapsed: history.path,
+        strict_budget: BENCH_BUDGET_HISTORY_PATH,
+    });
+    measurements.push(BenchMeasurement {
+        id: "history-filter-status",
+        elapsed: history.status,
+        strict_budget: BENCH_BUDGET_HISTORY_STATUS,
     });
     for m in &measurements {
         println!("{}", m.report_line(multiplier));
@@ -11180,7 +11362,15 @@ fn open_engine(
     workspace: &Workspace,
     trash: Option<Arc<dyn helm_platform::trash::Trash>>,
 ) -> Result<helm_ops::Engine, CliError> {
-    let journal = helm_ops::Journal::open(dir.join("queue.jsonl"))
+    let policy = match workspace.settings_store() {
+        Some(store) => store.load_history_retention(),
+        // One-shot commands that did not attach a settings store use the
+        // platform settings, just like the CLI's settings command.
+        None => helm_core::SettingsStore::open_default()
+            .and_then(|store| store.load_history_retention()),
+    }
+    .unwrap_or(helm_ops::RetentionPolicy::DEFAULT);
+    let journal = helm_ops::Journal::open_with(dir.join("queue.jsonl"), policy)
         .map_err(|err| CliError::Msg(err.to_string()))?;
     let provider = workspace.vfs_provider();
     let provider_identity = provider.stable_undo_identity();
@@ -12043,6 +12233,141 @@ impl QueueSession {
         Ok(jobs.iter().map(job_line).collect())
     }
 
+    /// Fetch one History page through the same bounded query as the frontends.
+    pub fn history_window(
+        &mut self,
+        filter: HistoryFilter,
+        offset: u64,
+        len: u32,
+    ) -> Result<QueueWindow, CliError> {
+        match self.ask(Query::QueueWindow {
+            view: QueueView::History,
+            offset,
+            len,
+            filter: Some(filter),
+        })? {
+            QueryResult::QueueWindow(window) => Ok(window),
+            other => {
+                unreachable!("Query::QueueWindow always answers with QueueWindow, got {other:?}")
+            }
+        }
+    }
+
+    fn retry_failed(
+        &mut self,
+        original: JobId,
+        dry_run: bool,
+        json: bool,
+    ) -> Result<String, CliError> {
+        use std::fmt::Write as _;
+
+        let events = (!dry_run).then(|| self.ws.subscribe());
+        let outcome = match self.send(Command::RetryFailed {
+            job: original,
+            dry_run,
+        })? {
+            Some(QueryResult::RetryFailed(outcome)) => outcome,
+            other => unreachable!("RetryFailed always answers with RetryOutcome, got {other:?}"),
+        };
+        let output = if json {
+            let encoded = serde_json::to_string(&outcome)
+                .map_err(|error| CliError::Msg(format!("encode queue retry JSON: {error}")))?;
+            if matches!(outcome, RetryOutcome::Refused(_)) {
+                return Err(CliError::Json(encoded));
+            }
+            format!("{encoded}\n")
+        } else {
+            match &outcome {
+                RetryOutcome::Submitted {
+                    job,
+                    covered,
+                    total,
+                } => {
+                    format!("retried {original} as {job}: {covered} of {total} items\n")
+                }
+                RetryOutcome::DryRun { items, covered } => {
+                    let mut output = String::new();
+                    for item in items {
+                        if let Some(source) = &item.source {
+                            let _ = write!(output, "{} → ", escape_cli_controls(source.as_str()));
+                        }
+                        let _ = writeln!(output, "{}", escape_cli_controls(item.target.as_str()));
+                    }
+                    let total = self.job(original)?.failure_count;
+                    let _ = writeln!(output, "would retry {covered} of {total} items");
+                    output
+                }
+                RetryOutcome::Refused(reason) => {
+                    let reason = match reason {
+                        RetryRefusal::NotFinished => "it has not finished",
+                        RetryRefusal::NotInHistory => "it is no longer in history",
+                        RetryRefusal::NothingToRetry => "it has no failed items",
+                        RetryRefusal::DetailsUnavailable => {
+                            "its failed item details are unavailable"
+                        }
+                        RetryRefusal::Unsupported => "this operation does not support retry",
+                    };
+                    return Err(CliError::Msg(format!(
+                        "{original} cannot be retried: {reason}"
+                    )));
+                }
+            }
+        };
+        // A one-shot CLI owns its worker, so keep it alive as for a foreground copy.
+        if let (RetryOutcome::Submitted { job, .. }, Some(events)) = (outcome, events) {
+            if let Err(error) = self.settle_with_events(job, events, true) {
+                return Err(CliError::RetryJob {
+                    submitted: output,
+                    error: Box::new(error),
+                });
+            }
+        }
+        Ok(output)
+    }
+
+    /// `queue reveal`: send [`Command::RevealJobPath`] to this session's
+    /// workspace and print what it opened. Those panes belong to this process
+    /// and end with it, so the reply is what reveal would show in Helm, with
+    /// the same path resolution and refusals.
+    fn reveal(
+        &mut self,
+        job: JobId,
+        which: RevealWhich,
+        pane: Option<PaneSide>,
+        json: bool,
+    ) -> Result<String, CliError> {
+        let reply = match self.send(Command::RevealJobPath { job, which, pane }) {
+            Ok(Some(reply)) => reply,
+            Ok(None) => unreachable!("RevealJobPath always answers with Revealed"),
+            Err(CliError::Api(error)) => return Err(reveal_refusal(job, which, error)),
+            Err(error) => return Err(error),
+        };
+        if json {
+            return Ok(format!("{}\n", revealed_fields(&reply)?));
+        }
+        let QueryResult::Revealed {
+            folder,
+            item,
+            missing,
+        } = &reply
+        else {
+            unreachable!("RevealJobPath always answers with Revealed, got {reply:?}");
+        };
+        let name = item.as_str().rsplit('/').next().unwrap_or(item.as_str());
+        let mut output = format!(
+            "folder: {}\nitem: {}\n",
+            escape_cli_controls(folder.as_str()),
+            escape_cli_controls(name)
+        );
+        if let Some(missing) = missing {
+            output.push_str(&format!(
+                "missing: {}\n",
+                escape_cli_controls(missing.as_str())
+            ));
+        }
+        Ok(output)
+    }
+
     /// One job in full: its line, a bounded "detail" line from the engine's
     /// observation snapshot, the collision it is parked on if any, and a
     /// bounded window of its recorded failures.
@@ -12781,10 +13106,121 @@ pub fn run_undo(queue: &Path) -> Result<String, CliError> {
     Ok(report)
 }
 
+fn history_local_time(finish_time: u64) -> Option<String> {
+    let seconds = i64::try_from(finish_time / 1000).ok()?;
+    let offset = helm_platform::local_time::local_utc_offset_seconds(seconds)?;
+    let local_seconds = seconds.checked_add(i64::from(offset))?;
+    let date = chrono::DateTime::from_timestamp(local_seconds, 0)?;
+    Some(date.format("%Y-%m-%d %H:%M").to_string())
+}
+
+fn format_queue_history(window: &QueueWindow) -> String {
+    use std::fmt::Write as _;
+
+    let counts = window.counts.unwrap_or_default();
+    let mut output = format!(
+        "total={} problems={} completed={} cancelled={}\n",
+        window.total, counts.problems, counts.completed, counts.cancelled
+    );
+    for job in &window.jobs {
+        let time = job
+            .finish_time
+            .and_then(history_local_time)
+            .unwrap_or_else(|| "Time unavailable".to_owned());
+        let kind = match job.kind {
+            Some(OpKind::Copy) => "copy",
+            Some(OpKind::Move) => "move",
+            Some(OpKind::DeleteAndTrash) => "delete-and-trash",
+            Some(OpKind::Rename) => "rename",
+            Some(OpKind::NewFolder) => "new-folder",
+            Some(OpKind::Attributes) => "attributes",
+            Some(OpKind::Archive) => "archive",
+            Some(OpKind::Other) => "other",
+            None => &job.verb,
+        };
+        let _ = write!(output, "{time} {}", escape_cli_controls(kind));
+        if let Some(source) = &job.source {
+            let _ = write!(output, " {}", escape_cli_controls(&source.path));
+            if source.count > 1 {
+                let _ = write!(output, " +{} more", source.count - 1);
+            }
+        }
+        if let Some(destination) = &job.destination {
+            let separator = if job.source.is_some() { " → " } else { " " };
+            let _ = write!(output, "{separator}{}", escape_cli_controls(destination));
+        }
+        let _ = write!(output, " state={:?}", job.state);
+        match job.retry {
+            Some(RetryAvailability::Available { covered, total }) => {
+                let _ = write!(output, " retry: {covered} of {total}");
+            }
+            Some(RetryAvailability::Unavailable { reason }) => {
+                let reason = match reason {
+                    RetryRefusal::NotFinished => "not-finished",
+                    RetryRefusal::NotInHistory => "not-in-history",
+                    RetryRefusal::NothingToRetry => "nothing-to-retry",
+                    RetryRefusal::DetailsUnavailable => "details-unavailable",
+                    RetryRefusal::Unsupported => "unsupported",
+                };
+                let _ = write!(output, " retry: unavailable ({reason})");
+            }
+            None => {}
+        }
+        output.push('\n');
+    }
+    output
+}
+
 /// Run one `helm-cli queue` subcommand against the queue it names.
 pub fn run_queue(action: QueueAction) -> Result<String, CliError> {
     match action {
         QueueAction::List { at } => QueueSession::open(Some(&at.queue))?.list_jobs(),
+        QueueAction::History {
+            status,
+            kinds,
+            path,
+            offset,
+            limit,
+            json,
+            at,
+        } => {
+            let filter = HistoryFilter {
+                status,
+                kinds,
+                path,
+            };
+            let window =
+                QueueSession::open(Some(&at.queue))?.history_window(filter, offset, limit)?;
+            if json {
+                let encoded = serde_json::to_string(&window).map_err(|error| {
+                    CliError::Msg(format!("encode queue history JSON: {error}"))
+                })?;
+                Ok(format!("{encoded}\n"))
+            } else {
+                Ok(format_queue_history(&window))
+            }
+        }
+        QueueAction::Retry {
+            job,
+            dry_run,
+            json,
+            at,
+        } => QueueSession::open(Some(&at.queue))?.retry_failed(JobId::new(job), dry_run, json),
+        QueueAction::Reveal {
+            job,
+            source,
+            destination: _,
+            pane,
+            json,
+            at,
+        } => {
+            let which = if source {
+                RevealWhich::Source
+            } else {
+                RevealWhich::Destination
+            };
+            QueueSession::open(Some(&at.queue))?.reveal(JobId::new(job), which, pane, json)
+        }
         QueueAction::Show { job, at } => QueueSession::open(Some(&at.queue))?.show(JobId::new(job)),
         QueueAction::Pause { job, at } => {
             QueueSession::open(Some(&at.queue))?.pause(JobId::new(job))
@@ -13112,6 +13548,12 @@ mod tests {
             awaiting_resume: false,
             finish_time: None,
             recreated_parents: Vec::new(),
+            kind: None,
+            source: None,
+            destination: None,
+            retry_of: None,
+            retried_as: None,
+            retry: None,
         };
         WorkspaceQueueJob {
             info,
@@ -14275,6 +14717,9 @@ mod tests {
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
                 project_places: None,
+                history_keep_days: None,
+                history_keep_jobs: None,
+                dry_run: None,
             },
         )
         .expect("settings update must succeed");

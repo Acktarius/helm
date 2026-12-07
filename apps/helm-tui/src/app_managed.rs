@@ -1,9 +1,54 @@
 use crossterm::event::KeyEvent;
-use helm_api::{ApiError, Command, ManagedConfigEdit, Query, QueryResult, QueueView};
+use helm_api::{
+    ApiError, Command, ManagedConfigEdit, ManagedLastReport, Query, QueryResult, QueueView,
+};
 use ratatui::{layout::Rect, Frame};
 
 use super::{api_internal, format_actionable_api_error, managed_folders, App, FeedOutcome, UiMode};
 use crate::{managed_settings, theme::TuiTheme};
+
+pub(super) fn format_managed_startup_notice(report: &ManagedLastReport) -> Option<(String, bool)> {
+    let mut parts = Vec::new();
+    if report.ready_to_quarantine_count > 0 {
+        let noun = if report.ready_to_quarantine_count == 1 {
+            "folder"
+        } else {
+            "folders"
+        };
+        parts.push(format!(
+            "{} {noun} ready to quarantine, {}",
+            report.ready_to_quarantine_count,
+            format_binary_size(report.ready_to_quarantine_bytes),
+        ));
+    }
+    for warning in &report.low_free_space {
+        parts.push(format!(
+            "Low disk space in {}: {} free",
+            warning.root,
+            format_binary_size(warning.free_bytes),
+        ));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some((parts.join(" · "), !report.low_free_space.is_empty()))
+}
+
+fn format_binary_size(bytes: u64) -> String {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const KIB: f64 = 1024.0;
+    let value = bytes as f64;
+    if value >= GIB {
+        format!("{:.1} GB", value / GIB)
+    } else if value >= MIB {
+        format!("{:.1} MB", value / MIB)
+    } else if value >= KIB {
+        format!("{:.1} KB", value / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
 
 impl App {
     pub(super) fn open_managed_command(
@@ -21,6 +66,7 @@ impl App {
                         settings.open_managed_tools();
                     }
                 } else {
+                    self.managed_startup_notice = None;
                     self.managed_folders = Some(managed_folders::ManagedFolders::new());
                     self.mode = UiMode::ManagedFolders;
                 }
@@ -160,6 +206,23 @@ impl App {
                 }
             }
             Action::Save(edit) => self.save_managed_setting(edit),
+            Action::SetSchedule(enabled) => {
+                match self
+                    .shell
+                    .dispatch_command(Command::SetManagedSchedule { enabled })
+                {
+                    Ok(Some(QueryResult::ManagedSchedule(_))) => {
+                        if let Some(screen) = &mut self.settings {
+                            screen.managed_mut().schedule_saved(enabled);
+                        }
+                        self.reload_managed_settings();
+                    }
+                    Ok(_) => self.managed_settings_error(api_internal(
+                        "Helm did not confirm the daily check change.".into(),
+                    )),
+                    Err(error) => self.managed_settings_error(error),
+                }
+            }
             Action::Reload => self.reload_managed_settings(),
         }
     }

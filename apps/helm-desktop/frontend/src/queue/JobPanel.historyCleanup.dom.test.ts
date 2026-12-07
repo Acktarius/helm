@@ -91,7 +91,7 @@ describe("JobPanel history cleanup UX", () => {
     dismissBtn!.click();
     expect(onDismissHistoryJob).toHaveBeenCalledWith(11);
 
-    const secondRow = document.querySelectorAll<HTMLLIElement>('li.job-panel__row')[1]!;
+    const secondRow = document.querySelectorAll<HTMLElement>(".job-panel__row")[1]!;
     secondRow.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true }));
     expect(onDismissHistoryJob).toHaveBeenCalledWith(10);
   });

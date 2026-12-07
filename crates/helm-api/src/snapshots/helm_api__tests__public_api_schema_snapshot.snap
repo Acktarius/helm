@@ -1891,6 +1891,20 @@ expression: rendered
           ]
         },
         {
+          "description": "A reveal could not reach the folder that holds the item (provider failure or no mount). `target` names the folder; no pane changed.",
+          "type": "string",
+          "enum": [
+            "RevealUnavailable"
+          ]
+        },
+        {
+          "description": "A reveal asked for a side the job does not have: a delete, trash or undo wrote no destination, and an undo names no source.",
+          "type": "string",
+          "enum": [
+            "NothingToReveal"
+          ]
+        },
+        {
           "description": "A bounded row window (`Query::QueueWindow`/`Query::FileOutcomeWindow`) asked for more rows than [`MAX_ROW_WINDOW_LEN`] allows. Refused outright rather than silently answered with fewer rows than asked — a caller must never mistake a truncated page for a complete one (frontend-api spec: \"reject oversize requests with typed errors\").",
           "type": "object",
           "required": [
@@ -4302,6 +4316,27 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Install or remove Helm's user-level daily managed-folders scheduled check.",
+          "type": "object",
+          "required": [
+            "SetManagedSchedule"
+          ],
+          "properties": {
+            "SetManagedSchedule": {
+              "type": "object",
+              "required": [
+                "enabled"
+              ],
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Save the folder tree layout and apply it to the open workspace.",
           "type": "object",
           "required": [
@@ -4363,6 +4398,27 @@ expression: rendered
               "properties": {
                 "enabled": {
                   "type": "boolean"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Choose where Git/SVN status badges appear in file panes.",
+          "type": "object",
+          "required": [
+            "SetVcsBadgePosition"
+          ],
+          "properties": {
+            "SetVcsBadgePosition": {
+              "type": "object",
+              "required": [
+                "position"
+              ],
+              "properties": {
+                "position": {
+                  "$ref": "#/definitions/VcsBadgePosition"
                 }
               }
             }
@@ -5278,6 +5334,69 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Retry the recorded failed items of a finished operation.",
+          "type": "object",
+          "required": [
+            "RetryFailed"
+          ],
+          "properties": {
+            "RetryFailed": {
+              "type": "object",
+              "required": [
+                "job"
+              ],
+              "properties": {
+                "dry_run": {
+                  "type": "boolean"
+                },
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Show a finished operation's first source, or that source's counterpart where the operation wrote it, in a pane with the cursor on it. `source` defaults to the active pane, `destination` to the other one. Answers [`QueryResult::Revealed`]; the selection is never changed. A job not in History is [`ApiErrorKind::UnknownJob`], a side the job does not have [`ApiErrorKind::NothingToReveal`], an unreachable folder [`ApiErrorKind::RevealUnavailable`].",
+          "type": "object",
+          "required": [
+            "RevealJobPath"
+          ],
+          "properties": {
+            "RevealJobPath": {
+              "type": "object",
+              "required": [
+                "job",
+                "which"
+              ],
+              "properties": {
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "pane": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/PaneSide"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "which": {
+                  "$ref": "#/definitions/RevealWhich"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Stop the provider-owned retry attempt at `attempt`, addressed by attempt id — never job-scoped (`remote-connect` spec: \"Stop retrying SHALL address that attempt... UI and job observers MUST NOT start competing retry loops\"; contrast [`Self::CancelJob`], which stays job-scoped). `path` is any route currently addressing the same mount — ordinarily the exact `path` a [`RecoveryTabSnapshot`] row just reported, which is what routes this to the right provider.\n\nAnswers [`QueryResult::RecoveryStop`] with the attempt's real settled outcome (stopped / already reconnected / already exhausted / already stopped / unknown-or-stale — never a bare success) plus the bounded window of jobs and other tabs it affects — the disclosure IS the default-64/max-128 window (queue-ui spec: \"Stop retrying SHALL disclose its shared-job scope\").",
           "type": "object",
           "required": [
@@ -5383,6 +5502,13 @@ expression: rendered
                     "null"
                   ]
                 },
+                "dry_run": {
+                  "description": "Preview a History change by counting removals without saving settings.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
                 "editor": {
                   "description": "`[tools] editor` — external editor executable path/name plus optional fixed arguments (not shell-parsed); empty means automatic resolution.",
                   "default": null,
@@ -5433,6 +5559,24 @@ expression: rendered
                     "boolean",
                     "null"
                   ]
+                },
+                "history_keep_days": {
+                  "description": "Days of History to keep. Zero disables the age limit.",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "history_keep_jobs": {
+                  "description": "Maximum number of finished jobs to keep in History.",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint32",
+                  "minimum": 0.0
                 },
                 "icon_size": {
                   "description": "`[ui] icon_size` — `small | medium | large`. `String`, not [`IconSizeChoice`] — see `preset`'s doc comment. Independent of `density`: naming one never changes the other.",
@@ -18327,6 +18471,99 @@ expression: rendered
         }
       }
     },
+    "HistoryCounts": {
+      "description": "Status counts for the current kind and path filters, before applying status.",
+      "type": "object",
+      "required": [
+        "cancelled",
+        "completed",
+        "problems"
+      ],
+      "properties": {
+        "cancelled": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "completed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "problems": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "HistoryFilter": {
+      "description": "Criteria for History, applied together. An empty kind set matches every kind.",
+      "type": "object",
+      "properties": {
+        "kinds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/OpKind"
+          }
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StatusGroup"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "HistorySettingsSnapshot": {
+      "description": "The settings that bound finished jobs in History.",
+      "type": "object",
+      "properties": {
+        "keep_days": {
+          "description": "Days to keep. Zero disables the age limit.",
+          "default": 90,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "keep_jobs": {
+          "description": "Maximum finished jobs to keep.",
+          "default": 1000,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "HistorySettingsUpdate": {
+      "description": "The effect of applying or previewing a History settings change.",
+      "type": "object",
+      "properties": {
+        "apply_on_next_open": {
+          "description": "The saved retention policy will take effect the next time History opens.",
+          "type": "boolean"
+        },
+        "removed": {
+          "description": "Finished jobs removed, or the number that would be removed in a dry run.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
     "HotlistAddArgs": {
       "description": "Null retains the existing no-argument Add command; objects capture a pane or supply an explicit typed record from the manager.",
       "anyOf": [
@@ -19180,6 +19417,12 @@ expression: rendered
             }
           ]
         },
+        "destination": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "failure_count": {
           "type": "integer",
           "format": "uint64",
@@ -19204,6 +19447,16 @@ expression: rendered
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/OpKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "parked_failure": {
           "description": "Current non-conflict question, distinct from the collision-only field.",
@@ -19244,10 +19497,46 @@ expression: rendered
             "type": "string"
           }
         },
+        "retried_as": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "retry": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RetryAvailability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retry_of": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "skipped": {
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PathDisplay"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "state": {
           "$ref": "#/definitions/JobState"
@@ -19939,6 +20228,12 @@ expression: rendered
         "files"
       ],
       "properties": {
+        "consequence": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "dryRun": {
           "type": "boolean"
         },
@@ -20231,6 +20526,81 @@ expression: rendered
         }
       }
     },
+    "ManagedLastReport": {
+      "type": "object",
+      "required": [
+        "generatedAt",
+        "purgedBytes",
+        "purgedCount",
+        "quarantinedBytes",
+        "quarantinedCount",
+        "readyToQuarantineBytes",
+        "readyToQuarantineCount",
+        "schema"
+      ],
+      "properties": {
+        "generatedAt": {
+          "type": "string"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "lowFreeSpace": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ManagedLowSpaceWarning"
+          }
+        },
+        "openSessionsSkipped": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ManagedOpenSessionSkipped"
+          }
+        },
+        "purgedBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "purgedCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "quarantinedBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "quarantinedCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "readyToQuarantineBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "readyToQuarantineCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "roots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ManagedScheduledRootSummary"
+          }
+        },
+        "schema": {
+          "type": "string"
+        }
+      }
+    },
     "ManagedLeaseState": {
       "type": "string",
       "enum": [
@@ -20299,6 +20669,33 @@ expression: rendered
             "null"
           ],
           "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "ManagedLowSpaceWarning": {
+      "type": "object",
+      "required": [
+        "freeBytes",
+        "path",
+        "root",
+        "thresholdBytes"
+      ],
+      "properties": {
+        "freeBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "path": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
+        },
+        "thresholdBytes": {
+          "type": "integer",
+          "format": "uint64",
           "minimum": 0.0
         }
       }
@@ -20435,6 +20832,31 @@ expression: rendered
           }
         }
       ]
+    },
+    "ManagedOpenSessionSkipped": {
+      "type": "object",
+      "required": [
+        "path",
+        "reason",
+        "root"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
     },
     "ManagedPin": {
       "type": "string",
@@ -20950,6 +21372,106 @@ expression: rendered
         "allocate"
       ]
     },
+    "ManagedScheduleState": {
+      "type": "object",
+      "required": [
+        "installed"
+      ],
+      "properties": {
+        "backend": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "taskName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unavailableReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "ManagedScheduledRootSummary": {
+      "type": "object",
+      "required": [
+        "autoPurge",
+        "autoQuarantine",
+        "id",
+        "purgedBytes",
+        "purgedCount",
+        "quarantinedBytes",
+        "quarantinedCount",
+        "readyToQuarantineBytes",
+        "readyToQuarantineCount"
+      ],
+      "properties": {
+        "autoPurge": {
+          "type": "boolean"
+        },
+        "autoQuarantine": {
+          "type": "boolean"
+        },
+        "freeBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "id": {
+          "type": "string"
+        },
+        "lowFreeSpaceBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "purgedBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "purgedCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "quarantinedBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "quarantinedCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "readyToQuarantineBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "readyToQuarantineCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        }
+      }
+    },
     "ManagedSettingDescription": {
       "type": "object",
       "required": [
@@ -21113,6 +21635,16 @@ expression: rendered
           "items": {
             "$ref": "#/definitions/ManagedLocationKind"
           }
+        },
+        "schedule": {
+          "default": {
+            "installed": false
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/ManagedScheduleState"
+            }
+          ]
         },
         "tools": {
           "type": "array",
@@ -22206,6 +22738,20 @@ expression: rendered
         }
       ]
     },
+    "OpKind": {
+      "description": "Operation groups used by the History filter and job rows.",
+      "type": "string",
+      "enum": [
+        "copy",
+        "move",
+        "delete-and-trash",
+        "rename",
+        "new-folder",
+        "attributes",
+        "archive",
+        "other"
+      ]
+    },
     "OpenAttempt": {
       "description": "One finished asynchronous open, reported exactly once.\n\nThe OS mount wait runs off the workspace lock, so the command that started it returns before the operating system answers. This is how that answer — including a refusal the user must see — reaches a frontend: an address (`pane`/`tab`/`host`/`share`) plus the outcome, read through [`Query::OpenOutcomes`] after a `LocationsChanged` invalidation.",
       "type": "object",
@@ -22738,6 +23284,24 @@ expression: rendered
           "additionalProperties": false
         }
       ]
+    },
+    "PathDisplay": {
+      "description": "The first displayed path and the number of sources it represents.",
+      "type": "object",
+      "required": [
+        "count",
+        "path"
+      ],
+      "properties": {
+        "count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "path": {
+          "type": "string"
+        }
+      }
     },
     "PdfPageSnapshot": {
       "description": "A single bounded page raster. Page indices start at one.",
@@ -23777,6 +24341,13 @@ expression: rendered
             }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "Most recent report written by `helm-cli managed run-scheduled`, if any.",
+          "type": "string",
+          "enum": [
+            "ManagedLastReport"
+          ]
         },
         {
           "description": "What a proposed location would report, using an unsaved configuration.",
@@ -25292,6 +25863,16 @@ expression: rendered
                 "view"
               ],
               "properties": {
+                "filter": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/HistoryFilter"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "len": {
                   "type": "integer",
                   "format": "uint32",
@@ -26307,6 +26888,37 @@ expression: rendered
         {
           "type": "object",
           "required": [
+            "ManagedLastReport"
+          ],
+          "properties": {
+            "ManagedLastReport": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ManagedLastReport"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "ManagedSchedule"
+          ],
+          "properties": {
+            "ManagedSchedule": {
+              "$ref": "#/definitions/ManagedScheduleState"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
             "FolderTree"
           ],
           "properties": {
@@ -26329,6 +26941,14 @@ expression: rendered
                 "installed"
               ],
               "properties": {
+                "badge_position": {
+                  "default": "right",
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/VcsBadgePosition"
+                    }
+                  ]
+                },
                 "dim_ignored": {
                   "default": false,
                   "type": "boolean"
@@ -26887,6 +27507,17 @@ expression: rendered
                 "fresh": {
                   "type": "boolean"
                 },
+                "history": {
+                  "description": "History outcome when the same command also changed retention.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/HistorySettingsUpdate"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "purge": {
                   "anyOf": [
                     {
@@ -26898,6 +27529,19 @@ expression: rendered
                   ]
                 }
               }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "A saved or previewed History retention change.",
+          "type": "object",
+          "required": [
+            "HistorySettingsUpdated"
+          ],
+          "properties": {
+            "HistorySettingsUpdated": {
+              "$ref": "#/definitions/HistorySettingsUpdate"
             }
           },
           "additionalProperties": false
@@ -27443,6 +28087,50 @@ expression: rendered
               "type": "integer",
               "format": "uint64",
               "minimum": 0.0
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Command::RetryFailed`], including refusals and dry runs.",
+          "type": "object",
+          "required": [
+            "RetryFailed"
+          ],
+          "properties": {
+            "RetryFailed": {
+              "$ref": "#/definitions/RetryOutcome"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Command::RevealJobPath`]: the pane shows `folder`. `item` is the job's path that was asked for. When it no longer exists, `missing` is the first path below `folder` that is gone (the item itself when only it is gone) and the cursor is not on it.",
+          "type": "object",
+          "required": [
+            "Revealed"
+          ],
+          "properties": {
+            "Revealed": {
+              "type": "object",
+              "required": [
+                "folder",
+                "item"
+              ],
+              "properties": {
+                "folder": {
+                  "type": "string"
+                },
+                "item": {
+                  "type": "string"
+                },
+                "missing": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
             }
           },
           "additionalProperties": false
@@ -28073,6 +28761,17 @@ expression: rendered
         "total"
       ],
       "properties": {
+        "counts": {
+          "description": "Present for History, including an empty History window.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HistoryCounts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "jobs": {
           "type": "array",
           "items": {
@@ -28860,6 +29559,189 @@ expression: rendered
         }
       }
     },
+    "RetryAvailability": {
+      "description": "Whether the engine has enough information to retry a job's failures.\n\nFor a multi-rename, `covered` is an upper bound until a dry run or retry checks where each file is now: pairs whose file is gone are left out then.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "Available"
+          ],
+          "properties": {
+            "Available": {
+              "type": "object",
+              "required": [
+                "covered",
+                "total"
+              ],
+              "properties": {
+                "covered": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "total": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Unavailable"
+          ],
+          "properties": {
+            "Unavailable": {
+              "type": "object",
+              "required": [
+                "reason"
+              ],
+              "properties": {
+                "reason": {
+                  "$ref": "#/definitions/RetryRefusal"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "RetryItem": {
+      "description": "One input path or source/target pair that a retry would submit.",
+      "type": "object",
+      "required": [
+        "target"
+      ],
+      "properties": {
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "type": "string"
+        }
+      }
+    },
+    "RetryOutcome": {
+      "description": "Result of attempting to retry recorded failed work.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "Submitted"
+          ],
+          "properties": {
+            "Submitted": {
+              "type": "object",
+              "required": [
+                "covered",
+                "job",
+                "total"
+              ],
+              "properties": {
+                "covered": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "total": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The rebuilt inputs, bounded by the journal's per-job failure cap.",
+          "type": "object",
+          "required": [
+            "DryRun"
+          ],
+          "properties": {
+            "DryRun": {
+              "type": "object",
+              "required": [
+                "items"
+              ],
+              "properties": {
+                "covered": {
+                  "description": "How many recorded failures the items cover — the count a submission would report. Fewer than `items` for a multi-rename that also finishes cycle partners no failure names.",
+                  "default": 0,
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/RetryItem"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Refused"
+          ],
+          "properties": {
+            "Refused": {
+              "$ref": "#/definitions/RetryRefusal"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "RetryRefusal": {
+      "description": "Why the engine cannot retry the failed work.",
+      "type": "string",
+      "enum": [
+        "NotFinished",
+        "NotInHistory",
+        "NothingToRetry",
+        "DetailsUnavailable",
+        "Unsupported"
+      ]
+    },
+    "RevealWhich": {
+      "description": "Which path of a finished job [`Command::RevealJobPath`] shows.",
+      "oneOf": [
+        {
+          "description": "The first source, in its folder.",
+          "type": "string",
+          "enum": [
+            "source"
+          ]
+        },
+        {
+          "description": "The first source's counterpart in the folder the operation wrote to.",
+          "type": "string",
+          "enum": [
+            "destination"
+          ]
+        }
+      ]
+    },
     "RouteSummary": {
       "description": "What an accepted operation *is* — wire mirror of `helm_ops::RouteSummary`. Paths are [`VPathRepr`], exactly like every other wire path (`Command`'s `Navigate`/`SubmitJob` and this crate's other typed paths).\n\n`VPath::display()` cannot leak a credential here: a virtual path is a plain segment list with no scheme/host/credential fields of its own. SFTP mounts a caller-chosen root that embeds the *username* only (never the password — see `helm_core::locations::sftp_mount_root`), already sent unredacted through `Query::Locations`' `LocationInfo::root`/`id` today, so carrying it here too introduces nothing new; the password itself lives only in `SftpConnectOptions`, which `Debug`-redacts it and never touches a `VPath` at all. OS-mounted SMB shares (GVfs) resolve to a local share directory named from the share label, with credentials handled by the platform keyring off-path. Existing location-identity rules, not a new redaction scheme (`design.md` decision 2).",
       "oneOf": [
@@ -29643,6 +30525,18 @@ expression: rendered
             }
           ]
         },
+        "history": {
+          "description": "History retention. Older snapshots deserialize with the shipped defaults.",
+          "default": {
+            "keep_days": 90,
+            "keep_jobs": 1000
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/HistorySettingsSnapshot"
+            }
+          ]
+        },
         "keymap": {
           "$ref": "#/definitions/KeymapSettingsSnapshot"
         },
@@ -29916,6 +30810,14 @@ expression: rendered
             "sha256"
           ]
         }
+      ]
+    },
+    "StatusGroup": {
+      "type": "string",
+      "enum": [
+        "Problems",
+        "Completed",
+        "Cancelled"
       ]
     },
     "SuggestionSettingsTransition": {
@@ -32481,6 +33383,25 @@ expression: rendered
           "minimum": 0.0
         }
       }
+    },
+    "VcsBadgePosition": {
+      "description": "Where version-control status badges appear in a file pane.",
+      "oneOf": [
+        {
+          "description": "Own column on the far right (after Modified).",
+          "type": "string",
+          "enum": [
+            "right"
+          ]
+        },
+        {
+          "description": "Fixed slot on the left, before the entry icon and name.",
+          "type": "string",
+          "enum": [
+            "left"
+          ]
+        }
+      ]
     },
     "VerificationProgress": {
       "description": "Bytes read back from the staged destination during verification.",

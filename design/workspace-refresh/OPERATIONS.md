@@ -124,7 +124,10 @@ Use bounded history pages with a visible loaded/total count, not the latest N
 jobs treated as the whole queue. Fetch unfinished jobs independently of history
 so an old running job cannot fall outside a recent-history limit. Keep a
 visible “N active” header while scrolling; support a direct return to the top.
-No automatic history deletion or new retention setting is part of this design.
+~~No automatic history deletion or new retention setting is part of this design.~~
+(Superseded December 6 by `history-tab-improvements`: History now removes old
+finished jobs according to two user settings, `history.keep_days` and
+`history.keep_jobs`.)
 
 ## Controls and states
 

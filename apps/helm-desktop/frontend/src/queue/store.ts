@@ -7,7 +7,7 @@
  * Startup is show-and-wait: `refreshJobs` lists recovered work and never
  * dispatches resume. Conflict focus auto-opens from query results.
  */
-import { createSignal, type Accessor } from "solid-js";
+import { batch, createSignal, type Accessor } from "solid-js";
 
 import type {
   Command,
@@ -22,13 +22,23 @@ import type {
   QueueSummary,
   QueueView,
   QueueWindow,
+  RetryOutcome,
+  RevealWhich,
   UndoInfo,
 } from "../generated/api";
 import { isActiveJob } from "./aggregate";
-import { ACTIVE_PAGE_SIZE, HISTORY_PAGE_SIZE } from "./drawerPaging";
+import { ACTIVE_PAGE_SIZE, HISTORY_PAGE_SIZE, MAX_QUEUE_WINDOW_LEN } from "./drawerPaging";
 import { createConflictFocus, remainingParkedCount, resolveConflictCommand } from "./conflict";
 import { commandForAction, type JobAction } from "./controls";
 import { mergeQueueWindowPage, type QueueWindowState } from "./drawerPaging";
+import {
+  DEFAULT_FILTER,
+  filtersEqual,
+  historyCountsView,
+  toQueryFilter,
+  type HistoryCountsView,
+  type HistoryFilterState,
+} from "./historyFilter";
 
 const JOB_ERRORS_WINDOW = 50;
 
@@ -50,6 +60,8 @@ export interface PendingAction {
 }
 
 export type QueueQueryFn = (q: Query) => Promise<QueryResult>;
+/** What `Command::RevealJobPath` showed: the folder, the item, and the first missing path when the item is gone. */
+export type RevealedPath = Extract<QueryResult, { Revealed: unknown }>["Revealed"];
 export type QueueDispatchFn = (command: Command) => Promise<QueryResult | null>;
 
 export interface QueueStore {
@@ -67,6 +79,25 @@ export interface QueueStore {
    */
   queueWindow: (view: QueueView) => Accessor<QueueWindowState | undefined>;
   refreshQueueWindow: (view: QueueView, offset: number, len: number) => Promise<QueueWindow>;
+  /**
+   * The History filter every History window request sends (`historyFilter.ts`).
+   * Kept in memory only: it lasts while the app runs and resets on restart.
+   */
+  historyFilter: Accessor<HistoryFilterState>;
+  /**
+   * Replace the History filter. When it asks core for something different,
+   * History reloads from the top (offset 0, one page) and replies still in
+   * flight for the previous filter are ignored.
+   */
+  setHistoryFilter: (next: HistoryFilterState) => Promise<void>;
+  /**
+   * The filter the History window on screen was loaded under. It differs
+   * from `historyFilter` between a filter change and core's reply to it,
+   * while the previous filter's rows are still shown.
+   */
+  historyWindowFilter: Accessor<HistoryFilterState | undefined>;
+  /** Status counts from the latest History reply; undefined until one lands. */
+  historyCounts: Accessor<HistoryCountsView | undefined>;
   /**
    * `Query::TransferDetail` for one job, bounded per id — undefined until
    * `refreshTransferDetail(id)` has been called for that id at least once.
@@ -113,6 +144,20 @@ export interface QueueStore {
   clearHistory: () => Promise<void>;
   /** `Command::DismissHistoryJob` — removes one finished job from History. */
   dismissHistoryJob: (jobId: number) => Promise<void>;
+  /**
+   * `Command::RetryFailed` — retry a finished job's failed items as a new,
+   * linked job. On submission the summary, jobs and loaded windows refresh so
+   * the new job shows in Active and the band, and the original shows it was
+   * retried. Undefined when a retry of the same job is still in flight (a
+   * second press must not submit a second job).
+   */
+  retryFailed: (jobId: number) => Promise<RetryOutcome | undefined>;
+  /**
+   * `Command::RevealJobPath` — show a finished job's source or destination
+   * in a pane with the cursor on it. Core picks the pane (source: active,
+   * destination: the other). Returns what core showed.
+   */
+  revealJobPath: (jobId: number, which: RevealWhich) => Promise<RevealedPath>;
   /** Re-sync summary/history/jobs after an external clear (e.g., command palette `queue.clear_history`). */
   syncAfterHistoryCleared: () => Promise<void>;
   /** Dispatch the shared command only for an authoritative Ready state. */
@@ -158,6 +203,11 @@ export function createQueueStore(deps: {
   const [queueSummary, setQueueSummary] = createSignal<QueueSummary>();
   const [activeWindow, setActiveWindow] = createSignal<QueueWindowState>();
   const [historyWindow, setHistoryWindow] = createSignal<QueueWindowState>();
+  const [historyFilter, setHistoryFilterState] = createSignal<HistoryFilterState>(DEFAULT_FILTER);
+  const [historyCounts, setHistoryCounts] = createSignal<HistoryCountsView>();
+  const [historyWindowFilter, setHistoryWindowFilter] = createSignal<HistoryFilterState>();
+  /** Bumped when the History filter changes, so a reply for the previous filter cannot write. */
+  let historyFilterEpoch = 0;
   const [transferDetailById, setTransferDetailById] = createSignal<Record<number, Observation>>(
     {},
   );
@@ -249,15 +299,33 @@ export function createQueueStore(deps: {
   }
 
   async function refreshQueueWindow(view: QueueView, offset: number, len: number): Promise<QueueWindow> {
-    const result = await deps.query({ QueueWindow: { view, offset, len } });
+    const epoch = historyFilterEpoch;
+    const filterState = historyFilter();
+    const filter = view === "History" ? toQueryFilter(filterState) : undefined;
+    const result = await deps.query({ QueueWindow: { view, offset, len, ...(filter ? { filter } : {}) } });
     if (!("QueueWindow" in result)) {
       throw new Error(`expected a QueueWindow result, got ${Object.keys(result)[0]}`);
+    }
+    if (view === "History") {
+      if (epoch !== historyFilterEpoch) return result.QueueWindow;
+      setHistoryCounts(historyCountsView(result.QueueWindow.counts));
     }
     const setWindow = view === "Active" ? setActiveWindow : setHistoryWindow;
     const getWindow = view === "Active" ? activeWindow : historyWindow;
     const prev = getWindow() ?? { jobs: [], total: 0 };
-    setWindow(mergeQueueWindowPage(prev, { jobs: result.QueueWindow.jobs, offset, total: result.QueueWindow.total }));
+    batch(() => {
+      setWindow(mergeQueueWindowPage(prev, { jobs: result.QueueWindow.jobs, offset, total: result.QueueWindow.total }));
+      if (view === "History") setHistoryWindowFilter(filterState);
+    });
     return result.QueueWindow;
+  }
+
+  async function setHistoryFilter(next: HistoryFilterState): Promise<void> {
+    const changed = !filtersEqual(historyFilter(), next);
+    setHistoryFilterState(next);
+    if (!changed) return;
+    historyFilterEpoch += 1;
+    await refreshQueueWindow("History", 0, HISTORY_PAGE_SIZE);
   }
 
   async function loadTransferDetail(id: number): Promise<Observation> {
@@ -310,8 +378,13 @@ export function createQueueStore(deps: {
       : (fileOutcomeBaseById()[id] ?? 0);
     let page = await queryFileOutcomes(id, base + offset, len);
     if (offset === 0 && page.rows[0] === "Expired") {
-      base = outcomeBase(page, transferDetailById()[id], len);
-      page = await queryFileOutcomes(id, base, len);
+      if (page.retained_from < page.total) {
+        base = outcomeBase(page, transferDetailById()[id], len);
+        page = await queryFileOutcomes(id, base, len);
+      } else {
+        base = page.retained_from;
+        page = { ...page, rows: [] };
+      }
     }
     if (detailsEpoch !== epoch) {
       return page;
@@ -428,12 +501,27 @@ export function createQueueStore(deps: {
   }
 
   async function syncAfterHistoryCleared(): Promise<void> {
+    const activeIds = new Set<number>(
+      jobs()
+        .filter((job) => isActiveJob(job.state))
+        .map((job) => job.id),
+    );
     const terminalIds = new Set<number>([
       ...(historyWindow()?.jobs.map((job) => job.id) ?? []),
       ...jobs()
         .filter((job) => !isActiveJob(job.state))
         .map((job) => job.id),
     ]);
+    for (const cached of [
+      ...Object.keys(fileOutcomeById()),
+      ...Object.keys(transferDetailById()),
+      ...Object.keys(errorsById()),
+    ]) {
+      const id = Number(cached);
+      if (!activeIds.has(id)) {
+        terminalIds.add(id);
+      }
+    }
     evictJobCaches(terminalIds);
     const tasks: Promise<unknown>[] = [refreshQueueSummary(), refreshJobs()];
     if (historyWindow() !== undefined || panelOpen()) {
@@ -450,12 +538,71 @@ export function createQueueStore(deps: {
   async function dismissHistoryJob(jobId: number): Promise<void> {
     await send({ DismissHistoryJob: { job: jobId } });
     evictJobCaches([jobId]);
-    const loadedLen = historyWindow()?.jobs.length ?? HISTORY_PAGE_SIZE;
     const tasks: Promise<unknown>[] = [refreshQueueSummary(), refreshJobs()];
     if (historyWindow() !== undefined || panelOpen()) {
-      tasks.push(refreshQueueWindow("History", 0, Math.max(loadedLen, HISTORY_PAGE_SIZE)));
+      tasks.push(reloadHistoryKeepingDepth());
     }
     await Promise.all(tasks);
+  }
+
+  /**
+   * Reload History from the top, keeping how many rows were loaded. Core
+   * refuses a window longer than `MAX_QUEUE_WINDOW_LEN`, so a deeper list is
+   * asked for in pages, one after another: the first (offset 0) replaces the
+   * loaded set and each later one appends right after it. Every page goes
+   * through `refreshQueueWindow`, so a filter change mid-way still keeps a
+   * stale page from writing — and ends the reload.
+   */
+  async function reloadHistoryKeepingDepth(): Promise<void> {
+    // Rows still from the previous filter say nothing about this filter's depth.
+    const shown = historyWindowFilter();
+    const current = shown !== undefined && filtersEqual(shown, historyFilter());
+    const depth = Math.max(current ? (historyWindow()?.jobs.length ?? 0) : 0, HISTORY_PAGE_SIZE);
+    const epoch = historyFilterEpoch;
+    for (let offset = 0; offset < depth; offset += MAX_QUEUE_WINDOW_LEN) {
+      const len = Math.min(MAX_QUEUE_WINDOW_LEN, depth - offset);
+      const page = await refreshQueueWindow("History", offset, len);
+      if (epoch !== historyFilterEpoch || page.jobs.length < len) return;
+    }
+  }
+
+  /** Jobs whose retry is in flight. */
+  const retrying = new Set<number>();
+
+  async function retryFailed(jobId: number): Promise<RetryOutcome | undefined> {
+    if (retrying.has(jobId)) return undefined;
+    retrying.add(jobId);
+    try {
+      if (!deps.dispatch) throw new Error("queue store: dispatch is not configured");
+      const result = await deps.dispatch({ RetryFailed: { job: jobId, dry_run: false } });
+      if (result == null || !("RetryFailed" in result)) {
+        throw new Error(`expected a RetryFailed result, got ${result == null ? "nothing" : Object.keys(result)[0]}`);
+      }
+      const outcome = result.RetryFailed;
+      if ("Submitted" in outcome) {
+        const tasks: Promise<unknown>[] = [refreshQueueSummary(), refreshJobs()];
+        const active = activeWindow();
+        if (active !== undefined || panelOpen()) {
+          tasks.push(refreshQueueWindow("Active", 0, Math.max(active?.jobs.length ?? 0, ACTIVE_PAGE_SIZE)));
+        }
+        if (historyWindow() !== undefined || panelOpen()) {
+          tasks.push(reloadHistoryKeepingDepth());
+        }
+        await Promise.all(tasks);
+      }
+      return outcome;
+    } finally {
+      retrying.delete(jobId);
+    }
+  }
+
+  async function revealJobPath(jobId: number, which: RevealWhich): Promise<RevealedPath> {
+    if (!deps.dispatch) throw new Error("queue store: dispatch is not configured");
+    const result = await deps.dispatch({ RevealJobPath: { job: jobId, which, pane: null } });
+    if (result == null || !("Revealed" in result)) {
+      throw new Error(`expected a Revealed result, got ${result == null ? "nothing" : Object.keys(result)[0]}`);
+    }
+    return result.Revealed;
   }
 
   function closeDetails(): void {
@@ -481,7 +628,7 @@ export function createQueueStore(deps: {
       }
       const history = historyWindow();
       if (history !== undefined) {
-        tasks.push(refreshQueueWindow("History", 0, Math.max(history.jobs.length, HISTORY_PAGE_SIZE)));
+        tasks.push(reloadHistoryKeepingDepth());
       }
       // Featured (closed band) plus already-cached observations for jobs
       // actually in the loaded windows. A Details-only cache for a job that
@@ -593,6 +740,10 @@ export function createQueueStore(deps: {
     queueSummary,
     queueWindow: (view) => (view === "Active" ? activeWindow : historyWindow),
     refreshQueueWindow,
+    historyFilter,
+    historyWindowFilter,
+    setHistoryFilter,
+    historyCounts,
     transferDetail: (id) => () => transferDetailById()[id],
     pendingActions,
     panelOpen,
@@ -630,6 +781,8 @@ export function createQueueStore(deps: {
     acknowledgeIssues,
     clearHistory,
     dismissHistoryJob,
+    retryFailed,
+    revealJobPath,
     syncAfterHistoryCleared,
     runUndo,
     onJobUpdated,

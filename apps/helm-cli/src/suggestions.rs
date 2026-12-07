@@ -339,6 +339,7 @@ impl SettingsChange {
             disabled: report.disabled,
             purge: report.purge,
             fresh: report.fresh,
+            history: None,
         }))
     }
 }

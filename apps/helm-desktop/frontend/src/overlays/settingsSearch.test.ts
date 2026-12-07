@@ -83,9 +83,12 @@ const CONTRACT_CONTROLS: readonly {
     label: "Ask before a permanent (non-trash) delete",
   },
   { id: "general.confirm-trash", section: "general", label: "Ask before sending to the trash" },
+  { id: "history.keep_days", section: "general", label: "Keep history for" },
+  { id: "history.keep_jobs", section: "general", label: "Keep at most" },
   { id: "vcs.git", section: "vcs", label: "Git integration" },
   { id: "vcs.git-dim-ignored", section: "vcs", label: "Dim ignored files" },
   { id: "vcs.svn", section: "vcs", label: "SVN integration" },
+  { id: "vcs.badge-position", section: "vcs", label: "Status badge position" },
   { id: "general.fn-bar-hidden", section: "general", label: "Hide the bottom function-key bar" },
   { id: "general.sort-key", section: "general", label: "Sort by" },
   { id: "general.sort-direction", section: "general", label: "Sort direction" },
@@ -156,6 +159,12 @@ describe("SETTINGS_SEARCH_INDEX", () => {
     }
     for (const term of ["Everything", "locate", "Spotlight", "index", "find.use_system_index"]) {
       expect(searchSettings(term).map((entry) => entry.id)).toContain("find.use_system_index");
+    }
+    for (const term of ["retention", "finished jobs", "history.keep_days"]) {
+      expect(searchSettings(term).map((entry) => entry.id)).toContain("history.keep_days");
+    }
+    for (const term of ["retention", "finished jobs", "history.keep_jobs"]) {
+      expect(searchSettings(term).map((entry) => entry.id)).toContain("history.keep_jobs");
     }
   });
 

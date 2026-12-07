@@ -1,0 +1,74 @@
+<!-- forge-brief-specs-hash:afe11b188ce7ebda -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Operator Brief — Managed Folders Daily Schedule</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; color: #1b1f23; background: #fff; max-width: 48rem; margin: 2rem auto; padding: 0 1.25rem; line-height: 1.55; }
+  h1, h2 { line-height: 1.25; }
+  h1 { border-bottom: 1px solid #d0d7de; padding-bottom: .4rem; }
+  h2 { margin-top: 1.8rem; }
+  code { background: #f6f8fa; padding: .1rem .35rem; border-radius: 4px; font-size: .92em; }
+  ul { padding-left: 1.3rem; }
+  li { margin-bottom: .35rem; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+<h1>Managed Folders: Daily Schedule and Unattended Check</h1>
+
+<h2>TL;DR</h2>
+<p>Helm now integrates with your operating system's own user scheduler (Windows Task Scheduler, macOS LaunchAgent, Linux systemd user timer with cron fallback) so managed folders are checked daily without a background Helm daemon. By default the daily check only writes a summary report and changes no files, while desktop and TUI show a calm startup notice with how many folders are ready to set aside and any low-disk-space warnings.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>Explicit user-level schedule commands: <code>helm-cli managed schedule print</code> shows the OS scheduler definition without installing it, <code>install</code> registers Helm's own non-elevated task with overlap disabled, and <code>remove</code> removes only Helm's task.</li>
+  <li>A daily check command (<code>helm-cli managed run-scheduled</code>) that writes <code>last-report.json</code> and leaves every folder untouched under default settings.</li>
+  <li>Optional per-location unattended actions, both off by default: automatic set-aside applies only to closed sessions (lease end time recorded) passing all safety checks, and automatic deletion clears quarantined folders only after <code>quarantine_days</code>.</li>
+  <li>Per-location low-free-space warning thresholds reported in <code>last-report.json</code> and surfaced in the desktop and TUI startup notice.</li>
+  <li>Settings controls in desktop, TUI, and <code>helm-cli managed config</code> for Check daily, Set aside expired folders automatically, Delete set-aside folders after N days, and Low-free-space warning, with plain consequence text and explicit confirmation before enabling automatic actions.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>The OS scheduler runs <code>helm-cli managed run-scheduled</code> once per day as the current user with overlap disabled (plus a lock file in Helm's data directory). That run computes a cleanup plan, checks volume free space, optionally runs the same safety-checked apply and purge code for opted-in locations, and atomically writes <code>last-report.json</code>. On startup, desktop and TUI query that last report and display a calm notice when folders are ready to set aside or free space is below a location's threshold.</p>
+<pre class="mermaid">
+flowchart LR
+  OS["OS User Scheduler<br/>(Task Scheduler / launchd / systemd)"] --> CLI["helm-cli managed run-scheduled<br/>(lock file + plan + opt-in policy)"]
+  CLI --> Report["last-report.json"]
+  CLI -. "if auto_quarantine & closed session" .-> Q["Same apply + receipts"]
+  CLI -. "if auto_purge & past quarantine_days" .-> P["Same purge"]
+  Report --> API["Query::ManagedLastReport"]
+  API --> UI["Desktop & TUI Startup Notice"]
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>New CLI commands: <code>helm-cli managed schedule print|install|remove</code> and <code>helm-cli managed run-scheduled</code>.</li>
+  <li>New per-location config keys: <code>root.&lt;id&gt;.auto_quarantine</code>, <code>root.&lt;id&gt;.auto_purge</code>, and <code>root.&lt;id&gt;.low_free_space_bytes</code>.</li>
+  <li>New controls in Settings &rarr; Managed Folders (desktop and TUI): automatic set-aside and automatic delete remain disabled until Check daily is installed, and enabling either asks for confirmation stating what will be moved or deleted and when.</li>
+  <li>Desktop and TUI show a calm startup notice when <code>last-report.json</code> reports folders ready to quarantine or low disk space.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>Native scheduler verification runs directly on Windows Task Scheduler; macOS launchd and Linux systemd/cron are verified through fake-writer unit tests on this Windows host.</li>
+  <li>Open sessions without an end time are never auto-quarantined because their workers may still be running; they remain reported as still open.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Running a persistent Helm background daemon.</li>
+  <li><code>helm-cli managed exec</code> and per-project rule files (Increment 7).</li>
+  <li>Custom cron-expression scheduling UI beyond the daily user check.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ul>
+  <li><strong>Scheduler (1 task):</strong> OS scheduler trait and Windows/macOS/Linux writers behind a fake writer + CLI <code>managed schedule print|install|remove</code>.</li>
+  <li><strong>Unattended runs (4 tasks):</strong> <code>managed run-scheduled</code> default report-only path, opt-in <code>auto_quarantine</code>/<code>auto_purge</code> + low-free-space checks, <code>helm-api</code> last-report query + desktop/TUI startup notice, and settings controls + CLI config keys + docs.</li>
+  <li><strong>Product loop (2 tasks):</strong> End-to-end <code>helm-cli managed run-scheduled</code> product loop on open and closed expired sessions, plus native Windows Task Scheduler install/remove verification.</li>
+</ul>
+</body>
+</html>

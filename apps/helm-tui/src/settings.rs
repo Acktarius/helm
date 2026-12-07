@@ -1511,6 +1511,9 @@ impl SettingsScreen {
                 .clone()
                 .map(Vec::into_boxed_slice),
             project_places: None,
+            history_keep_days: None,
+            history_keep_jobs: None,
+            dry_run: None,
         })
     }
 

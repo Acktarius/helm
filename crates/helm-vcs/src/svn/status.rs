@@ -37,7 +37,7 @@ impl RepositoryStatus {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Status {
     pub working_copy_root: PathBuf,
     pub repository_url: String,

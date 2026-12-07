@@ -63,3 +63,46 @@ fn git_off_refuses_the_setting_and_preserves_the_file() {
         legacy
     );
 }
+
+#[test]
+fn vcs_badge_position_defaults_to_right_supports_dry_run_and_round_trips() {
+    let temp = tempfile::tempdir().expect("settings directory");
+    let store = temp.path().join("settings.toml");
+    std::fs::write(&store, "[vcs]\ngit = true\n").expect("legacy settings");
+
+    assert!(success(settings(&store, &[]))
+        .split_whitespace()
+        .any(|token| token == "vcs.badge_position=right"));
+
+    let dry = success(settings(
+        &store,
+        &["set", "vcs.badge_position", "left", "--dry-run", "--json"],
+    ));
+    let dry_json: serde_json::Value = serde_json::from_str(&dry).expect("dry-run JSON");
+    assert_eq!(dry_json["before"], "right");
+    assert_eq!(dry_json["value"], "left");
+    assert_eq!(dry_json["dry_run"], true);
+
+    // Dry run did not modify disk.
+    assert!(success(settings(&store, &[]))
+        .split_whitespace()
+        .any(|token| token == "vcs.badge_position=right"));
+
+    for value in ["left", "right"] {
+        let out = success(settings(
+            &store,
+            &["set", "vcs.badge_position", value, "--json"],
+        ));
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("set JSON");
+        assert_eq!(parsed["value"], value);
+        assert_eq!(
+            success(settings(&store, &["get", "vcs.badge_position"])).trim(),
+            format!("vcs.badge_position={value}")
+        );
+    }
+
+    let bad = settings(&store, &["set", "vcs.badge_position", "middle"]);
+    assert!(!bad.status.success());
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(stderr.contains("expected right or left"), "{stderr}");
+}

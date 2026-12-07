@@ -285,6 +285,9 @@ fn report_classifies_fake_folders_and_counts_scan_work() {
         kind: None,
         retain_days: None,
         quarantine_days: None,
+        auto_quarantine: false,
+        auto_purge: false,
+        low_free_space_bytes: None,
     };
     let mut documents = Documents::default();
     documents.portable.pin.push(config::Pin {

@@ -45,6 +45,14 @@ describe("base.css carries the new switch and wide-segmented rules", () => {
     expect(css).toMatch(/\.settings-switch:checked\s*\{/);
     expect(css).toMatch(/\.appearance-segmented--wide\s*\{/);
   });
+
+  it("keeps per-setting Reset to default buttons single-line and stops selects from crushing them", () => {
+    const resetRule = css.match(/\.shell-overlay__btn\.settings-reset-btn\s*\{[^}]+\}/)?.[0] ?? "";
+    expect(resetRule).toContain("white-space: nowrap");
+    expect(resetRule).toContain("flex-shrink: 0");
+    const selectRule = css.match(/\.settings-row__control\s+\.find-overlay__select\s*\{[^}]+\}/)?.[0] ?? "";
+    expect(selectRule).toContain("width: auto");
+  });
 });
 
 describe("Tools editor save button is truthfully disabled when there is nothing to save", () => {

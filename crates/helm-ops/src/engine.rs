@@ -28,23 +28,28 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use helm_api::JobId;
+use helm_api::{
+    HistoryCounts, HistoryFilter, JobId, OpKind, PathDisplay, RetryAvailability, RetryItem,
+    RetryOutcome, RetryRefusal, StatusGroup, TransferOperation, VPathRepr,
+};
 use helm_platform::trash::{OsTrash, Trash};
-use helm_vfs::{StagingTag, UndoBackupTag, VPath, VfsError, VfsProvider};
+use helm_vfs::{StagingTag, UndoBackupTag, VPath, VfsError, VfsName, VfsProvider};
 
-use crate::error::{OpsError, Result};
+use crate::error::{OpsError, Result, RetentionError};
 use helm_api::{
     ConflictDecision, ConflictDecisions, ConflictPolicy, DecisionAvailability, FailureDecisions,
     JobState, ParkedDecisions,
 };
 
-use crate::job::{JobRequest, JobSpec, PlanItem};
+use crate::job::{op_kind, JobRequest, JobSpec, PlanItem};
 use crate::journal::{
-    BackupState, ItemOutcome, Journal, RecoveredBackup, RecoveredUndo, ReviewedSubmission,
+    apply_history_retention, system_time_to_unix_secs, BackupState, FailedItemRecord, ItemOutcome,
+    Journal, LiveHistoryJob, OutcomeStore, PersistedOutcomeRow, RecoveredBackup, RecoveredUndo,
+    RetentionPolicy, ReviewedSubmission, TerminalSummary, FAILED_ITEMS_RECORDED_MAX,
 };
 use crate::rate_limiter::{GlobalRate, RateLimiter};
 use crate::runner::{
@@ -170,6 +175,33 @@ pub struct ItemFailure {
     pub path: String,
     pub error: VfsError,
     pub trash_failure: Option<TrashItemFailureKind>,
+}
+
+struct JobFailure {
+    source: Option<VPath>,
+    /// Absent for job-wide errors and legacy failures with no known item.
+    target: Option<VPath>,
+    error: VfsError,
+    trash_failure: Option<TrashItemFailureKind>,
+}
+
+/// The path a verification failure names; `None` for every other error.
+fn verify_failure_path(error: &VfsError) -> Option<&str> {
+    match error {
+        VfsError::VerifyMismatch { path } | VfsError::VerifyUnreadable { path, .. } => Some(path),
+        _ => None,
+    }
+}
+
+impl From<&crate::ScanError> for JobFailure {
+    fn from(error: &crate::ScanError) -> Self {
+        Self {
+            source: None,
+            target: Some(error.path.clone()),
+            error: error.error.clone(),
+            trash_failure: None,
+        }
+    }
 }
 
 /// Stable identity of unfinished failed work. Scan errors have no plan item.
@@ -298,12 +330,21 @@ pub(crate) fn shift_pending_failures(
         .collect();
 }
 
+/// Whether a job's failure details are available to query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureDetails {
+    /// The recorded rows are available, subject to the journal's per-job cap.
+    Recorded,
+    /// The journal has a count for this terminal job but no failure details.
+    Unavailable,
+}
+
 /// A bounded window over a job's recorded failures.
 ///
 /// ADR-0002 applies to jobs exactly as it does to listings: a job over a
 /// hundred thousand entries must not be able to answer a query with a hundred
-/// thousand entries. `total` is reported separately so a caller can page and
-/// still show a count.
+/// thousand entries. `total` counts all failures, including any without a
+/// saved row after recovery.
 #[derive(Debug, Clone)]
 pub struct FailureWindow {
     pub failures: Vec<ItemFailure>,
@@ -314,7 +355,15 @@ pub struct FailureWindow {
 #[derive(Debug, Clone)]
 pub struct JobSummary {
     pub id: JobId,
+    /// The original job id, which may no longer be held in History.
+    pub retry_of: Option<JobId>,
+    /// The newest retry still held by the engine.
+    pub retried_as: Option<JobId>,
     pub verb: &'static str,
+    pub kind: OpKind,
+    pub source: Option<PathDisplay>,
+    pub destination: Option<String>,
+    pub retry: RetryAvailability,
     pub state: JobState,
     pub progress: Progress,
     pub transfer_options: crate::TransferOptions,
@@ -384,6 +433,7 @@ pub struct QueueWindow {
     pub jobs: Vec<JobSummary>,
     pub total: u64,
     pub order_generation: u64,
+    pub counts: Option<HistoryCounts>,
 }
 
 /// One count per [`JobState`] variant, across every job the engine holds —
@@ -436,9 +486,9 @@ pub struct QueueSummary {
 /// A bounded description of the accepted sources. Captured direct children
 /// name their parent; other requests use one representative path.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SourceSummary {
+pub struct SourceSummary<P = String> {
     pub count: u64,
-    pub representative: String,
+    pub representative: P,
 }
 
 /// What an accepted operation *is*: captured once from the [`JobRequest`]
@@ -456,29 +506,43 @@ pub struct SourceSummary {
 /// `Mkdir`/`CreateFile` have one path, and `Undo` names the job it reverses
 /// rather than any path — `JobRequest::Undo` carries no path fields at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RouteSummary {
+pub enum RouteSummary<P = String> {
     /// `Copy`, `Move`, `Pack`.
     Transfer {
-        sources: SourceSummary,
-        destination: String,
+        sources: SourceSummary<P>,
+        destination: P,
     },
     /// `Rename`.
-    Rename { from: String, to: String },
+    Rename { from: P, to: P },
     /// `MultiRename`. No single destination — each pair has its own — so
     /// the representative carries both sides of one pair.
     MultiRename {
-        pairs: SourceSummary,
-        representative_to: String,
+        pairs: SourceSummary<P>,
+        representative_to: P,
     },
     /// `Delete`, `Trash`. No destination.
-    Remove { targets: SourceSummary },
+    Remove { targets: SourceSummary<P> },
     /// `ChangeAttributes`. Modifies target metadata in place; no destination.
-    Modify { targets: SourceSummary },
+    Modify { targets: SourceSummary<P> },
     /// `Mkdir`, `CreateFile`.
-    Create { path: String },
+    Create { path: P },
     /// `Undo`. Describes the reversal by naming the job it reverses; the
     /// request itself carries nothing else.
     Undo { source_job: JobId },
+}
+
+/// The two paths History can reveal for one finished job: the first source
+/// as its row shows it, and where the operation put that source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevealPaths {
+    /// The first source; `None` only for an undo, which names no path.
+    pub source: Option<VPath>,
+    /// The first source's counterpart that the operation wrote: under the
+    /// destination folder by its own name for a copy or move, the exact
+    /// target for a pair, rename or copy-to, the archive for a pack, the
+    /// created path for a create, the target itself for an attribute change.
+    /// `None` for delete, trash and undo, which write nothing.
+    pub destination: Option<VPath>,
 }
 
 /// Execution's sub-phases, distinct from [`JobState`] — added observation
@@ -1041,6 +1105,10 @@ fn record_may_mutate_target(record: &JobRecord, target: MutationTarget<'_>) -> b
             crate::TrashRestoreDestination::Folder(dir) => dir_affects_target(dir, target),
         },
         JobRequest::TrashPurge { .. } => false,
+        JobRequest::TransferPairs { op, pairs } => pairs.iter().any(|(from, to)| {
+            entry_affects_target(to, target)
+                || (*op == helm_api::TransferOperation::Move && entry_affects_target(from, target))
+        }),
         JobRequest::MultiRename { pairs } => pairs.iter().any(|(from, to)| {
             entry_affects_target(from, target) || entry_affects_target(to, target)
         }),
@@ -1202,8 +1270,11 @@ fn require_independent_relocations(items: &[PlanItem]) -> Result<()> {
 struct JobRecord {
     reviewed: Option<ReviewedItem>,
     pending_failures: BTreeMap<FailureIdentity, PendingFailure>,
+    pending_scan_paths: Vec<VPath>,
     needs_scan: bool,
     spec: Arc<JobSpec>,
+    /// Reverse links derived from the `retry_of` values of held jobs.
+    retry_ids: BTreeSet<JobId>,
     items: Vec<PlanItem>,
     /// Index of the next item to attempt: the lowest one not yet complete.
     cursor: usize,
@@ -1228,7 +1299,10 @@ struct JobRecord {
     state: JobState,
     control: Control,
     progress: Progress,
-    failures: Vec<ItemFailure>,
+    failures: Vec<JobFailure>,
+    /// Recovered failures for which the journal did not save a row.
+    unlisted_failures: u64,
+    failure_details: FailureDetails,
     /// The plan index of each failure an item recorded, for the trailing
     /// entries of [`Self::failures`] that items recorded — everything before
     /// them (scan errors, failures recovered from the journal) sorts first.
@@ -1236,19 +1310,8 @@ struct JobRecord {
     /// fail out of order lists them as the serial run does.
     failure_items: Vec<usize>,
     skipped: u64,
-    /// The failure count last acknowledged in **this** engine session, if
-    /// any (task 2.7, `operation-engine` spec's "Queue inspection separates
-    /// ordering from byte progress" — terminal issue acknowledgement is
-    /// session-scoped, versioned and separate from execution state).
-    ///
-    /// The version *is* `failures.len()` at the moment
-    /// [`Engine::acknowledge_issues`] was called — the same number
-    /// [`FailureWindow::total`] already reports, so a caller acknowledges
-    /// exactly what it was shown. Deliberately not journaled: this field
-    /// exists only on the in-memory `JobRecord`, which [`JobRecord::recovered`]
-    /// always rebuilds with this at `None`, so a restart honestly forgets it
-    /// and recovered terminal issues may be shown again rather than inventing
-    /// durable review state (design.md decision 4).
+    /// The last acknowledged failure count, persisted by the journal.
+    /// The version is the same count reported by [`FailureWindow::total`].
     acknowledged_issue_version: Option<u64>,
     parked_on: Option<crate::ParkedConflict>,
     /// The plan index of the item [`Self::parked_on`] describes. In a batch
@@ -1306,6 +1369,8 @@ struct JobRecord {
     /// than derived from `id` (submission order and finish order need not
     /// agree once more than one job can be in flight, or after recovery).
     terminal_sequence: Option<u64>,
+    /// Lower-cased History filter paths; built once the job is terminal.
+    history_search: Option<HistorySearch>,
     /// The wall-clock moment this job settled, stamped once by
     /// [`Shared::note_order`] in the same branch that stamps
     /// [`Self::terminal_sequence`] — `None` until it settles, exactly like
@@ -1376,6 +1441,10 @@ struct JobRecord {
     /// from the journal that has not yet resumed running here: pre-recovery
     /// elapsed time is explicitly unavailable, never a fabricated zero.
     execution_started_at: Option<Instant>,
+    /// Frozen elapsed duration captured once when this job reached a terminal
+    /// state (or recovered from a format-13 journal), so elapsed time stops
+    /// ticking once a job finishes and survives restarts.
+    elapsed_at_terminal: Option<Duration>,
     /// Time-spaced job measurements, bounded by count and age.
     samples: VecDeque<TimingSample>,
     measured_bytes: u64,
@@ -1458,20 +1527,10 @@ fn featured_rank(group: ActiveGroup) -> u8 {
     }
 }
 
-/// Whether a job's terminal issues still need a look in **this** engine
-/// session: terminal, at least one recorded failure, and the session's
-/// acknowledgement (if any) trails the job's current failure count (task
-/// 2.7). A job with no recorded failures — e.g. `CompletedWithErrors` from
-/// skips alone — is never "unreviewed": there is nothing an Issues view
-/// would show it, so acknowledgement has nothing to apply to.
-///
-/// [`JobRecord::acknowledged_issue_version`]'s own docs explain why the
-/// comparison is a plain count rather than a separately incremented counter,
-/// and why this can never regress across a restart.
+/// Whether a terminal job has failures beyond the last acknowledged count.
 fn unreviewed_issues(record: &JobRecord) -> bool {
     record.state.is_terminal()
-        && !record.failures.is_empty()
-        && record.acknowledged_issue_version.unwrap_or(0) < record.failures.len() as u64
+        && record.acknowledged_issue_version.unwrap_or(0) < record.failure_count()
 }
 
 /// Whether one plan item is file-shaped: not a directory-creation step
@@ -1851,9 +1910,19 @@ fn rate_and_eta(
 /// clock, but must not emit an event").
 fn timing_snapshot(shared: &Shared, record: &JobRecord, phase: Phase, total: WorkTotal) -> Timing {
     let now = shared.clock.now();
-    let elapsed = match record.execution_started_at {
-        Some(started) => ElapsedTime::Known(now.saturating_duration_since(started)),
-        None => ElapsedTime::Unavailable,
+    let elapsed = if record.state.is_terminal() {
+        match record.elapsed_at_terminal {
+            Some(frozen) => ElapsedTime::Known(frozen),
+            None => match record.execution_started_at {
+                Some(started) => ElapsedTime::Known(now.saturating_duration_since(started)),
+                None => ElapsedTime::Unavailable,
+            },
+        }
+    } else {
+        match record.execution_started_at {
+            Some(started) => ElapsedTime::Known(now.saturating_duration_since(started)),
+            None => ElapsedTime::Unavailable,
+        }
     };
     let eta_total = if record.skipped > 0 && record.progress.bytes_skipped.is_none() {
         WorkTotal::Unknown
@@ -1973,23 +2042,26 @@ fn waiting_ref(
     provider.recovery_attempt(&path)
 }
 
-/// A bounded summary of a path list: how many, plus the first — never the
-/// whole list. Deterministic and cheap, so it costs nothing to compute on
-/// every [`Engine::observation`] call rather than caching it.
-fn source_summary(paths: &[helm_vfs::VPath]) -> SourceSummary {
-    SourceSummary {
+/// Classify a request once for both observation and History. The caller
+/// decides how to represent each path, including captured children.
+fn request_route<'a, P: Default>(
+    request: &'a JobRequest,
+    render: impl Fn(HistoryPath<'a>) -> P,
+    render_text: impl Fn(String) -> P,
+) -> RouteSummary<P> {
+    let display = |path: &'a VPath, child| {
+        render(HistoryPath {
+            segments: path.segments(),
+            child,
+        })
+    };
+    let source_summary = |paths: &'a [VPath]| SourceSummary {
         count: paths.len() as u64,
         representative: paths
             .first()
-            .map(helm_vfs::VPath::display)
+            .map(|path| display(path, None))
             .unwrap_or_default(),
-    }
-}
-
-/// Classify the accepted request's route. See [`RouteSummary`]'s own docs for
-/// why each arm is shaped the way it is; every [`JobRequest`] variant has an
-/// explicit arm on purpose.
-fn route_summary(request: &JobRequest) -> RouteSummary {
+    };
     match request {
         JobRequest::TransferChildren {
             parent,
@@ -1999,9 +2071,9 @@ fn route_summary(request: &JobRequest) -> RouteSummary {
         } => RouteSummary::Transfer {
             sources: SourceSummary {
                 count: names.len() as u64,
-                representative: parent.display(),
+                representative: display(parent, names.first()),
             },
-            destination: destination.display(),
+            destination: display(destination, None),
         },
         JobRequest::Copy {
             sources,
@@ -2016,12 +2088,37 @@ fn route_summary(request: &JobRequest) -> RouteSummary {
             destination,
         } => RouteSummary::Transfer {
             sources: source_summary(sources),
-            destination: destination.display(),
+            destination: display(destination, None),
         },
         JobRequest::CopyTo { source, target } | JobRequest::MoveTo { source, target } => {
             RouteSummary::Transfer {
                 sources: source_summary(std::slice::from_ref(source)),
-                destination: target.display(),
+                destination: display(target, None),
+            }
+        }
+        JobRequest::TransferPairs { pairs, .. } => {
+            let (representative, destination) = pairs
+                .first()
+                .map(|(source, target)| {
+                    let segments = target
+                        .segments()
+                        .split_last()
+                        .map_or(&[][..], |(_, parent)| parent);
+                    (
+                        display(source, None),
+                        render(HistoryPath {
+                            segments,
+                            child: None,
+                        }),
+                    )
+                })
+                .unwrap_or_default();
+            RouteSummary::Transfer {
+                sources: SourceSummary {
+                    count: pairs.len() as u64,
+                    representative,
+                },
+                destination,
             }
         }
         JobRequest::SplitFile {
@@ -2030,7 +2127,7 @@ fn route_summary(request: &JobRequest) -> RouteSummary {
             ..
         } => RouteSummary::Transfer {
             sources: source_summary(std::slice::from_ref(source)),
-            destination: destination_dir.display(),
+            destination: display(destination_dir, None),
         },
         JobRequest::CombineFiles {
             source,
@@ -2045,18 +2142,18 @@ fn route_summary(request: &JobRequest) -> RouteSummary {
             };
             RouteSummary::Transfer {
                 sources,
-                destination: destination.display(),
+                destination: display(destination, None),
             }
         }
         JobRequest::Rename { from, to } => RouteSummary::Rename {
-            from: from.display(),
-            to: to.display(),
+            from: display(from, None),
+            to: display(to, None),
         },
         JobRequest::MultiRename { pairs } => {
             let count = pairs.len() as u64;
             let (representative, representative_to) = pairs
                 .first()
-                .map(|(from, to)| (from.display(), to.display()))
+                .map(|(from, to)| (display(from, None), display(to, None)))
                 .unwrap_or_default();
             RouteSummary::MultiRename {
                 pairs: SourceSummary {
@@ -2076,17 +2173,21 @@ fn route_summary(request: &JobRequest) -> RouteSummary {
             let representative = items
                 .first()
                 .map(|item| {
-                    item.proof
-                        .display_original_path()
-                        .unwrap_or_else(|| item.proof.display_name())
+                    render_text(
+                        item.proof
+                            .display_original_path()
+                            .unwrap_or_else(|| item.proof.display_name()),
+                    )
                 })
                 .unwrap_or_default();
             let destination_label = match destination {
-                crate::TrashRestoreDestination::Folder(dir) => dir.display(),
-                crate::TrashRestoreDestination::OriginalPath => items
-                    .first()
-                    .and_then(|item| item.proof.display_original_path())
-                    .unwrap_or_else(|| "Original location".to_owned()),
+                crate::TrashRestoreDestination::Folder(dir) => display(dir, None),
+                crate::TrashRestoreDestination::OriginalPath => render_text(
+                    items
+                        .first()
+                        .and_then(|item| item.proof.display_original_path())
+                        .unwrap_or_else(|| "Original location".to_owned()),
+                ),
             };
             RouteSummary::Transfer {
                 sources: SourceSummary {
@@ -2100,9 +2201,11 @@ fn route_summary(request: &JobRequest) -> RouteSummary {
             let representative = items
                 .first()
                 .map(|item| {
-                    item.proof
-                        .display_original_path()
-                        .unwrap_or_else(|| item.proof.display_name())
+                    render_text(
+                        item.proof
+                            .display_original_path()
+                            .unwrap_or_else(|| item.proof.display_name()),
+                    )
                 })
                 .unwrap_or_default();
             RouteSummary::Remove {
@@ -2118,11 +2221,277 @@ fn route_summary(request: &JobRequest) -> RouteSummary {
         JobRequest::Mkdir { path }
         | JobRequest::MkdirAll { path, .. }
         | JobRequest::CreateFile { path } => RouteSummary::Create {
-            path: path.display(),
+            path: display(path, None),
         },
         JobRequest::Undo { source_job_id } => RouteSummary::Undo {
             source_job: *source_job_id,
         },
+    }
+}
+
+fn route_summary(request: &JobRequest) -> RouteSummary {
+    request_route(
+        request,
+        |path| {
+            HistoryPath {
+                child: None,
+                ..path
+            }
+            .display()
+        },
+        |text| text,
+    )
+}
+
+#[derive(Clone, Copy)]
+struct HistoryPath<'a> {
+    segments: &'a [VfsName],
+    child: Option<&'a VfsName>,
+}
+
+impl HistoryPath<'_> {
+    fn write_path(self, out: &mut String, write_segment: impl Fn(&mut String, &str)) {
+        if self.segments.is_empty() && self.child.is_none() {
+            out.push('/');
+        }
+        for segment in self.segments.iter().chain(self.child) {
+            out.push('/');
+            write_segment(out, &segment.as_os_str().to_string_lossy());
+        }
+    }
+
+    fn display(self) -> String {
+        let mut path = String::new();
+        self.write_path(&mut path, String::push_str);
+        path
+    }
+
+    fn to_vpath(self) -> VPath {
+        VPath::from_segments(self.segments.iter().chain(self.child).cloned().collect())
+    }
+
+    /// Append the path lower-cased the way History path filters compare it.
+    fn write_lowercase(self, out: &mut String) {
+        self.write_path(out, |out, segment| {
+            // ASCII lower-cases in place; per-char Unicode tables are much slower.
+            if segment.is_ascii() {
+                let start = out.len();
+                out.push_str(segment);
+                out[start..].make_ascii_lowercase();
+            } else {
+                out.extend(segment.chars().flat_map(char::to_lowercase));
+            }
+        });
+    }
+}
+
+fn history_source(
+    summary: SourceSummary<Option<HistoryPath<'_>>>,
+) -> Option<(HistoryPath<'_>, u64)> {
+    if summary.count == 0 {
+        return None;
+    }
+    summary.representative.map(|path| (path, summary.count))
+}
+
+fn history_paths(
+    request: &JobRequest,
+) -> (Option<(HistoryPath<'_>, u64)>, Option<HistoryPath<'_>>) {
+    let route = request_route(request, Some, |_| None);
+    match route {
+        RouteSummary::Transfer {
+            sources,
+            destination,
+        } => (history_source(sources), destination),
+        RouteSummary::Rename { from, to } => (from.map(|path| (path, 1)), to),
+        RouteSummary::MultiRename {
+            pairs,
+            representative_to,
+        } => (history_source(pairs), representative_to),
+        RouteSummary::Remove { targets } | RouteSummary::Modify { targets } => {
+            (history_source(targets), None)
+        }
+        RouteSummary::Create { path } => (path.map(|path| (path, 1)), None),
+        RouteSummary::Undo { .. } => (None, None),
+    }
+}
+
+/// Where `request` put its first source (see [`RevealPaths::destination`]).
+fn first_destination(request: &JobRequest) -> Option<VPath> {
+    let child = |folder: &VPath, name: Option<&VfsName>| {
+        let mut path = folder.clone();
+        path.push(name?.clone());
+        Some(path)
+    };
+    match request {
+        JobRequest::TransferChildren {
+            names, destination, ..
+        } => child(destination, names.first()),
+        JobRequest::Copy {
+            sources,
+            destination,
+        }
+        | JobRequest::Move {
+            sources,
+            destination,
+        } => child(
+            destination,
+            sources.first().and_then(|source| source.segments().last()),
+        ),
+        JobRequest::SplitFile {
+            source,
+            destination_dir,
+            ..
+        } => {
+            let name = source.segments().last()?.display();
+            Some(crate::split_combine::child_named(
+                destination_dir,
+                &crate::split_combine::format_part_name(&name, 1),
+            ))
+        }
+        JobRequest::CopyTo { target, .. } | JobRequest::MoveTo { target, .. } => {
+            Some(target.clone())
+        }
+        JobRequest::TransferPairs { pairs, .. } | JobRequest::MultiRename { pairs } => {
+            pairs.first().map(|(_, target)| target.clone())
+        }
+        JobRequest::Rename { to, .. } => Some(to.clone()),
+        JobRequest::Pack { destination, .. } | JobRequest::CombineFiles { destination, .. } => {
+            Some(destination.clone())
+        }
+        JobRequest::Mkdir { path }
+        | JobRequest::MkdirAll { path, .. }
+        | JobRequest::CreateFile { path } => Some(path.clone()),
+        JobRequest::ChangeAttributes { targets, .. } => targets.first().cloned(),
+        JobRequest::TrashRestore {
+            destination: crate::TrashRestoreDestination::Folder(dir),
+            ..
+        } => Some(dir.clone()),
+        JobRequest::Delete { .. }
+        | JobRequest::Trash { .. }
+        | JobRequest::TrashRestore {
+            destination: crate::TrashRestoreDestination::OriginalPath,
+            ..
+        }
+        | JobRequest::TrashPurge { .. }
+        | JobRequest::Undo { .. } => None,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// History search texts built on this thread; see `history_search_tests`.
+    static HISTORY_SEARCH_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The paths a History path filter searches: the first source, the
+/// destination and the recorded failed items (at most
+/// [`FAILED_ITEMS_RECORDED_MAX`]).
+fn for_each_history_search_path(record: &JobRecord, mut each: impl FnMut(HistoryPath<'_>)) {
+    let (source, destination) = history_paths(&record.spec.request);
+    let failed = record
+        .failures
+        .iter()
+        .take(FAILED_ITEMS_RECORDED_MAX)
+        .flat_map(|failure| failure.source.iter().chain(failure.target.iter()))
+        .map(|path| HistoryPath {
+            segments: path.segments(),
+            child: None,
+        });
+    source
+        .map(|(path, _)| path)
+        .into_iter()
+        .chain(destination)
+        .chain(failed)
+        .for_each(&mut each);
+}
+
+/// Separates the paths in [`HistorySearch::text`].
+const HISTORY_SEARCH_SEPARATOR: char = '\0';
+
+/// A finished job's History filter paths, lower-cased once. Built when the
+/// job becomes terminal or is recovered, so a filter over a large History
+/// compares bytes instead of rebuilding every path per query.
+#[derive(Debug)]
+struct HistorySearch {
+    /// `failures.len()` when built; a record whose failures grew since is
+    /// searched afresh rather than through stale text.
+    failures: usize,
+    /// Every path, lower-cased, separated by [`HISTORY_SEARCH_SEPARATOR`].
+    /// A needle without that character cannot match across two paths, so
+    /// one scan gives the same answer as matching each path on its own.
+    text: Box<str>,
+}
+
+impl HistorySearch {
+    fn build(record: &JobRecord) -> Self {
+        #[cfg(test)]
+        HISTORY_SEARCH_BUILDS.with(|builds| builds.set(builds.get() + 1));
+        let mut text = String::new();
+        for_each_history_search_path(record, |path| {
+            if !text.is_empty() {
+                text.push(HISTORY_SEARCH_SEPARATOR);
+            }
+            path.write_lowercase(&mut text);
+        });
+        Self {
+            failures: record.failures.len(),
+            text: text.into_boxed_str(),
+        }
+    }
+
+    fn is_current(&self, record: &JobRecord) -> bool {
+        self.failures == record.failures.len()
+    }
+
+    /// `text.contains(needle)` for a needle without the separator. Compares
+    /// bytes directly: the text is short, and `str::contains` sets up a
+    /// searcher per call, which cost more than the comparison across a
+    /// 100,000-job History. A byte match of valid UTF-8 in valid UTF-8
+    /// starts and ends on character boundaries, so it is the same answer.
+    fn matches(&self, needle: &str) -> bool {
+        let needle = needle.as_bytes();
+        let Some(&first) = needle.first() else {
+            return true;
+        };
+        self.text
+            .as_bytes()
+            .windows(needle.len())
+            .any(|window| window.first() == Some(&first) && window == needle)
+    }
+}
+
+/// Keep a terminal record's [`HistorySearch`] current. Called wherever a job
+/// becomes terminal or is recovered, and on every later touch.
+fn refresh_history_search(record: &mut JobRecord) {
+    if record.order_group == ActiveGroup::Terminal
+        && !record
+            .history_search
+            .as_ref()
+            .is_some_and(|search| search.is_current(record))
+    {
+        record.history_search = Some(HistorySearch::build(record));
+    }
+}
+
+/// `needle` is already lower-cased. Reads the text built at settlement; only
+/// a record changed behind [`refresh_history_search`]'s back is built here.
+/// A needle holding the separator (no real file name does) is matched path
+/// by path, so it still matches only within one path.
+fn history_path_matches(record: &JobRecord, needle: &str) -> bool {
+    if needle.contains(HISTORY_SEARCH_SEPARATOR) {
+        let mut found = false;
+        let mut path_text = String::new();
+        for_each_history_search_path(record, |path| {
+            path_text.clear();
+            path.write_lowercase(&mut path_text);
+            found |= path_text.contains(needle);
+        });
+        return found;
+    }
+    match &record.history_search {
+        Some(search) if search.is_current(record) => search.matches(needle),
+        _ => HistorySearch::build(record).matches(needle),
     }
 }
 
@@ -2154,6 +2523,7 @@ fn work_unit(request: &JobRequest) -> WorkUnit {
         | JobRequest::Move { .. }
         | JobRequest::CopyTo { .. }
         | JobRequest::MoveTo { .. }
+        | JobRequest::TransferPairs { .. }
         | JobRequest::Pack { .. }
         | JobRequest::SplitFile { .. }
         | JobRequest::CombineFiles { .. } => WorkUnit::Bytes,
@@ -2261,33 +2631,82 @@ impl JobRecord {
             ),
             None => (items_total, bytes_total, files_total, files_settled_total),
         };
-        let mut failures = Vec::new();
-        let mut typed = job.transfer_history.failures.into_iter().peekable();
-        for ordinal in 0..job.failures {
-            if typed.peek().is_some_and(|(index, _)| *index == ordinal) {
-                if let Some((_, error)) = typed.next() {
-                    let error = error.into_error();
-                    let path = match &error {
-                        VfsError::VerifyMismatch { path }
-                        | VfsError::VerifyUnreadable { path, .. } => path.clone(),
-                        _ => String::new(),
-                    };
-                    failures.push(ItemFailure {
-                        path,
-                        error,
-                        trash_failure: None,
-                    });
-                    continue;
+        // Typed verify failures survive in the transfer history; failed-item
+        // records keep only their reason text. Typed trash failure kinds
+        // survive in `job.trash_failures` keyed by failure ordinal.
+        let mut typed: Vec<VfsError> = job
+            .transfer_history
+            .failures
+            .into_iter()
+            .map(|(_, error)| error.into_error())
+            .collect();
+        // A crash can leave a FailedItems record without the terminal
+        // checkpoint it belongs to. An active job still replays its counters.
+        let (failures, failure_count, failure_details) =
+            match job.failed_items.filter(|_| job.state.is_terminal()) {
+                Some((items, total)) => (
+                    items
+                        .into_iter()
+                        .enumerate()
+                        .map(|(ordinal, item)| {
+                            let (source, target, message) = item.into_parts();
+                            let shown = target.as_ref().map(VPath::display);
+                            let error = typed
+                                .iter()
+                                .position(|error| {
+                                    verify_failure_path(error).is_some()
+                                        && verify_failure_path(error) == shown.as_deref()
+                                })
+                                .map_or(VfsError::Other { message }, |at| typed.remove(at));
+                            JobFailure {
+                                source,
+                                target,
+                                error,
+                                trash_failure: job.trash_failures.get(&(ordinal as u64)).copied(),
+                            }
+                        })
+                        .collect::<Vec<_>>(),
+                    total,
+                    FailureDetails::Recorded,
+                ),
+                // Journals without failed-item records (written before
+                // format 12) or non-terminal jobs still list their typed verify
+                // and trash failures.
+                None => {
+                    let mut list: Vec<JobFailure> = typed
+                        .into_iter()
+                        .map(|error| JobFailure {
+                            source: None,
+                            target: verify_failure_path(&error)
+                                .and_then(|path| VPath::parse(path).ok()),
+                            error,
+                            trash_failure: None,
+                        })
+                        .collect();
+                    if list.is_empty() && !job.trash_failures.is_empty() {
+                        for ordinal in 0..job.failures {
+                            list.push(JobFailure {
+                                source: None,
+                                target: None,
+                                error: VfsError::Other {
+                                    message: "recorded before the restart".to_owned(),
+                                },
+                                trash_failure: job.trash_failures.get(&ordinal).copied(),
+                            });
+                        }
+                    }
+                    (
+                        list,
+                        job.failures,
+                        if job.state.is_terminal() && job.failures > 0 {
+                            FailureDetails::Unavailable
+                        } else {
+                            FailureDetails::Recorded
+                        },
+                    )
                 }
-            }
-            failures.push(ItemFailure {
-                path: String::new(),
-                error: VfsError::Other {
-                    message: "recorded before the restart".to_owned(),
-                },
-                trash_failure: job.trash_failures.get(&ordinal).copied(),
-            });
-        }
+            };
+        let unlisted_failures = failure_count.saturating_sub(failures.len() as u64);
         // A job whose paths could not be written down faithfully is not
         // resumed. Acting on a *nearly* right path is worse than not acting.
         let state = if job.state.is_terminal() {
@@ -2304,17 +2723,38 @@ impl JobRecord {
         } else {
             JobState::Failed
         };
-        let failure_count = failures.len() as u64;
+        let (files_succeeded, files_skipped, files_failed) = match (
+            job.state.is_terminal(),
+            job.files_succeeded,
+            job.files_skipped,
+            job.files_failed,
+        ) {
+            (true, Some(succeeded), Some(skipped), Some(failed))
+                if succeeded.saturating_add(skipped).saturating_add(failed)
+                    == files_settled_total =>
+            {
+                (succeeded, skipped, failed)
+            }
+            _ => (0, 0, 0),
+        };
+        let elapsed_at_terminal = if job.state.is_terminal() {
+            job.elapsed_ms.map(Duration::from_millis)
+        } else {
+            None
+        };
         Self {
             reviewed: None,
             pending_failures: job.pending_failures.clone(),
+            pending_scan_paths: job.pending_scan_paths,
             needs_scan: job.deferred_scan,
             spec: Arc::new(JobSpec {
                 request: job.request,
                 conflict_policy: job.conflict,
                 error_policy: job.error,
+                retry_of: job.retry_of,
                 transfer_options: job.transfer_options,
             }),
+            retry_ids: BTreeSet::new(),
             filter_counts: job.filter_counts,
             source_folders_kept: job.transfer_history.kept_folders,
             verified_files: job.transfer_history.verified,
@@ -2337,9 +2777,11 @@ impl JobRecord {
                 bytes_skipped: job.bytes_skipped,
             },
             failures,
+            unlisted_failures,
+            failure_details,
             skipped: job.skipped,
             // Restore durable acknowledgement from format-10 journals (clamped
-            // to recorded failures so a corrupt record cannot silence future
+            // to the failure count so a corrupt record cannot silence future
             // ones); legacy journals recover `None`.
             acknowledged_issue_version: job
                 .acknowledged_issue_version
@@ -2378,6 +2820,7 @@ impl JobRecord {
             // returns; a fresh submission always starts `None` and gets its
             // real one from `Shared::note_order`.
             terminal_sequence: None,
+            history_search: None,
             // Restore the journaled settlement time when present; legacy
             // journals without one honestly keep `None` ("Time unavailable").
             finish_time: job.finish_time,
@@ -2406,18 +2849,17 @@ impl JobRecord {
             // which the capability spec forbids outright.
             files_total,
             source_count: job.retired.map(|totals| totals.source_count),
-            files_succeeded: 0,
-            files_skipped: 0,
-            files_failed: 0,
+            files_succeeded,
+            files_skipped,
+            files_failed,
             files_settled_total,
-            // Per-file detail was never journaled (see the comment above), so
-            // there is nothing honest to seed the ring with — an evicted-look
-            // is exactly what a query below `files_settled_total` reports,
-            // never a fabricated success.
+            // Per-file rows are loaded on demand from the journal's outcome
+            // sidecar when queried, keeping startup memory flat.
             file_outcome_rows: VecDeque::new(),
             // No worker has claimed this job in this process yet — see this
             // field's own docs on `JobRecord`.
             execution_started_at: None,
+            elapsed_at_terminal,
             samples: VecDeque::with_capacity(MAX_TIMING_SAMPLES),
             measured_bytes: 0,
             measured_files: 0,
@@ -2425,23 +2867,38 @@ impl JobRecord {
         }
     }
 
+    fn failure_count(&self) -> u64 {
+        self.unlisted_failures
+            .saturating_add(self.failures.len() as u64)
+    }
+
     fn summary(&self, id: JobId) -> JobSummary {
+        let (source, destination) = history_paths(&self.spec.request);
         JobSummary {
             id,
+            retry_of: self.spec.retry_of,
+            retried_as: self.retry_ids.last().copied(),
             verb: self.spec.request.verb(),
+            kind: op_kind(&self.spec.request),
+            source: source.map(|(path, count)| PathDisplay {
+                path: path.display(),
+                count: self.source_count.unwrap_or(count),
+            }),
+            destination: destination.map(HistoryPath::display),
+            retry: retry_availability(self),
             state: self.state,
             progress: self.progress,
             transfer_options: self.spec.transfer_options.clone(),
             filter_counts: self.filter_counts,
             filter_matched_nothing: self.filter_counts.is_some()
                 && self.items.is_empty()
-                && self.failures.is_empty()
+                && self.failure_count() == 0
                 && self.pending_failures.is_empty(),
             source_folders_kept: self.source_folders_kept,
             verified_files: self.verified_files,
             verify_failed_files: self.verify_failed_files,
             generation: self.generation,
-            failure_count: self.failures.len() as u64,
+            failure_count: self.failure_count(),
             skipped: self.skipped,
             parked_on: self.parked_on.clone(),
             decisions: if self.state != JobState::AwaitingDecision {
@@ -2480,7 +2937,7 @@ impl JobRecord {
 
     /// The terminal state this job's outcome deserves.
     fn settle(&self) -> JobState {
-        if self.failures.is_empty() && self.skipped == 0 {
+        if self.failure_count() == 0 && self.skipped == 0 {
             JobState::Completed
         } else {
             JobState::CompletedWithErrors
@@ -2488,10 +2945,278 @@ impl JobRecord {
     }
 }
 
+fn retry_availability(record: &JobRecord) -> RetryAvailability {
+    match RetryPlan::new(record) {
+        Ok((_, covered)) => RetryAvailability::Available {
+            covered,
+            total: record.failure_count(),
+        },
+        Err(reason) => RetryAvailability::Unavailable { reason },
+    }
+}
+
+enum RetryKind<'a> {
+    Transfer(TransferOperation),
+    Delete {
+        recursive: bool,
+    },
+    Trash,
+    Attributes {
+        recursive: bool,
+        attributes: &'a helm_vfs::SetAttributesRequest,
+    },
+    MultiRename(&'a [(VPath, VPath)]),
+    Single {
+        source: Option<&'a VPath>,
+        target: &'a VPath,
+    },
+}
+
+/// What a retry submits: a request rebuilt from History alone, or the
+/// multi-rename steps that still need to know where each file is now.
+enum Rebuilt {
+    Request(JobRequest),
+    Renames(Vec<RenameStep>),
+}
+
+/// One original multi-rename pair to finish: where its file was left, its
+/// final name, and whether a recorded failure names it.
+struct RenameStep {
+    start: VPath,
+    to: VPath,
+    covered: bool,
+}
+
+/// The original pairs the recorded failures name, by index, each with where
+/// its failure left the file. Matched by path equality against the request:
+/// a failed park or direct rename has the pair's `from` as source, a failed
+/// final move has its `to` as target and the temp it read as source, and a
+/// scan error names `from`. Temp names are never parsed.
+fn rename_failures<'a>(
+    pairs: &'a [(VPath, VPath)],
+    failures: &'a [JobFailure],
+) -> BTreeMap<usize, &'a VPath> {
+    let froms: std::collections::HashMap<&VPath, usize> = pairs
+        .iter()
+        .enumerate()
+        .map(|(index, (from, _))| (from, index))
+        .collect();
+    let tos: std::collections::HashMap<&VPath, usize> = pairs
+        .iter()
+        .enumerate()
+        .map(|(index, (_, to))| (to, index))
+        .collect();
+    let mut named = BTreeMap::new();
+    for failure in failures.iter().take(FAILED_ITEMS_RECORDED_MAX) {
+        let found = match (&failure.source, &failure.target) {
+            (Some(source), target) => froms
+                .get(source)
+                .or_else(|| tos.get(target.as_ref()?))
+                .map(|&index| (index, source)),
+            (None, Some(target)) => froms.get(target).map(|&index| (index, target)),
+            (None, None) => None,
+        };
+        if let Some((index, start)) = found {
+            named.entry(index).or_insert(start);
+        }
+    }
+    named
+}
+
+/// Every original pair a retry must finish, in request order. Besides the
+/// pairs a failure names, a cycle (some `to` is another pair's `from`) parks
+/// every file before any reaches its new name, and once a step fails no
+/// parked file moves on — so a pair no failure names may still sit at its
+/// temp. Such a pair is included from that temp and not counted as covered.
+fn rename_steps(pairs: &[(VPath, VPath)], failures: &[JobFailure]) -> Vec<RenameStep> {
+    let named = rename_failures(pairs, failures);
+    let froms: std::collections::HashSet<&VPath> = pairs.iter().map(|(from, _)| from).collect();
+    let cycle = pairs
+        .iter()
+        .any(|(from, to)| from != to && froms.contains(to));
+    let temps = if cycle {
+        crate::plan::multi_rename_temps(pairs)
+    } else {
+        Vec::new()
+    };
+    pairs
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (from, to))| {
+            let (start, covered) = match named.get(&index) {
+                Some(&start) => (start.clone(), true),
+                None if from != to => (temps.get(index)?.clone()?, false),
+                None => return None,
+            };
+            Some(RenameStep {
+                start,
+                to: to.clone(),
+                covered,
+            })
+        })
+        .collect()
+}
+
+/// One selection drives the History count, dry run and actual submission.
+/// Counting borrows the recorded paths, so reading History allocates no request.
+/// A multi-rename is the exception: History counts the pairs its failures name,
+/// and the dry run and submission drop those whose file is gone
+/// ([`Engine::renames_left`]), so the History count is an upper bound there.
+struct RetryPlan<'a> {
+    record: &'a JobRecord,
+    kind: RetryKind<'a>,
+}
+
+impl<'a> RetryPlan<'a> {
+    fn new(record: &'a JobRecord) -> std::result::Result<(Self, u64), RetryRefusal> {
+        if !record.state.is_terminal() {
+            return Err(RetryRefusal::NotFinished);
+        }
+        if record.failure_details == FailureDetails::Unavailable {
+            return Err(RetryRefusal::DetailsUnavailable);
+        }
+        let kind = match &record.spec.request {
+            JobRequest::Copy { .. } | JobRequest::CopyTo { .. } => {
+                RetryKind::Transfer(TransferOperation::Copy)
+            }
+            JobRequest::Move { .. } | JobRequest::MoveTo { .. } => {
+                RetryKind::Transfer(TransferOperation::Move)
+            }
+            JobRequest::TransferChildren { operation, .. }
+            | JobRequest::TransferPairs { op: operation, .. } => RetryKind::Transfer(*operation),
+            JobRequest::Delete { recursive, .. } => RetryKind::Delete {
+                recursive: *recursive,
+            },
+            JobRequest::Trash { .. } => RetryKind::Trash,
+            JobRequest::ChangeAttributes {
+                recursive,
+                attributes,
+                ..
+            } => RetryKind::Attributes {
+                recursive: *recursive,
+                attributes,
+            },
+            JobRequest::MultiRename { pairs } => RetryKind::MultiRename(pairs),
+            JobRequest::Rename { from, to } => RetryKind::Single {
+                source: Some(from),
+                target: to,
+            },
+            JobRequest::Mkdir { path }
+            | JobRequest::MkdirAll { path, .. }
+            | JobRequest::CreateFile { path } => RetryKind::Single {
+                source: None,
+                target: path,
+            },
+            JobRequest::Pack { .. }
+            | JobRequest::SplitFile { .. }
+            | JobRequest::CombineFiles { .. }
+            | JobRequest::TrashRestore { .. }
+            | JobRequest::TrashPurge { .. }
+            | JobRequest::Undo { .. } => return Err(RetryRefusal::Unsupported),
+        };
+        let plan = Self { record, kind };
+        let covered = match plan.kind {
+            RetryKind::MultiRename(pairs) => rename_failures(pairs, &record.failures).len(),
+            _ => plan.items().count(),
+        } as u64;
+        if covered == 0 {
+            return Err(RetryRefusal::NothingToRetry);
+        }
+        Ok((plan, covered))
+    }
+
+    fn items(&self) -> impl Iterator<Item = (Option<&VPath>, &VPath)> {
+        let limit = if matches!(self.kind, RetryKind::Single { .. }) {
+            1
+        } else {
+            FAILED_ITEMS_RECORDED_MAX
+        };
+        self.record
+            .failures
+            .iter()
+            .take(FAILED_ITEMS_RECORDED_MAX)
+            .filter_map(|item| {
+                let target = item.target.as_ref()?;
+                match self.kind {
+                    RetryKind::Transfer(_) => Some((Some(item.source.as_ref()?), target)),
+                    // Rebuilt from the original pairs by `rename_steps`.
+                    RetryKind::MultiRename(_) => None,
+                    RetryKind::Single { source, target } => Some((source, target)),
+                    _ => Some((None, target)),
+                }
+            })
+            .take(limit)
+    }
+
+    fn rebuild(&self) -> Rebuilt {
+        let targets = || self.items().map(|(_, target)| target.clone()).collect();
+        let pairs = || {
+            self.items()
+                .filter_map(|(source, target)| Some((source?.clone(), target.clone())))
+                .collect()
+        };
+        Rebuilt::Request(match self.kind {
+            RetryKind::Transfer(op) => JobRequest::TransferPairs { op, pairs: pairs() },
+            RetryKind::Delete { recursive } => JobRequest::Delete {
+                targets: targets(),
+                recursive,
+            },
+            RetryKind::Trash => JobRequest::Trash { targets: targets() },
+            RetryKind::Attributes {
+                recursive,
+                attributes,
+            } => JobRequest::ChangeAttributes {
+                targets: targets(),
+                recursive,
+                attributes: *attributes,
+            },
+            RetryKind::MultiRename(pairs) => {
+                return Rebuilt::Renames(rename_steps(pairs, &self.record.failures))
+            }
+            RetryKind::Single { .. } => self.record.spec.request.clone(),
+        })
+    }
+}
+
+fn update_retry_link(
+    jobs: &mut BTreeMap<u64, JobRecord>,
+    original: JobId,
+    retry: JobId,
+    added: bool,
+) -> Option<JobEvent> {
+    let record = jobs.get_mut(&original.get())?;
+    let previous = record.retry_ids.last().copied();
+    if added {
+        record.retry_ids.insert(retry);
+    } else {
+        record.retry_ids.remove(&retry);
+    }
+    if record.retry_ids.last().copied() == previous {
+        return None;
+    }
+    record.generation = record.generation.saturating_add(1);
+    Some(JobEvent {
+        job: original,
+        generation: record.generation,
+    })
+}
+
 #[cfg(feature = "test-support")]
 struct TerminalFinalizationGate {
     reached: std::sync::mpsc::Sender<JobId>,
     release: std::sync::mpsc::Receiver<()>,
+}
+
+/// Number of finished jobs removed, or that a dry run would remove.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetentionOutcome {
+    pub removed: u64,
+}
+
+struct HistoryRemoval {
+    removed: u64,
+    last_event: Option<JobEvent>,
+    original_events: Vec<JobEvent>,
 }
 
 struct Shared {
@@ -2518,6 +3243,8 @@ struct Shared {
     /// milliseconds, and holding the queue lock across one would make every
     /// query wait on a disk.
     journal: Mutex<Option<Journal>>,
+    outcome_store: Option<OutcomeStore>,
+    compaction_finished: Condvar,
     /// Exact obsolete backups still awaiting a durable cleanup completion.
     pending_backup_cleanups: Mutex<Vec<BackupOwnership>>,
     /// Last actionable refusal for each pending cleanup.
@@ -2526,6 +3253,9 @@ struct Shared {
     known_backups: Mutex<Vec<RecoveredBackup>>,
     /// Durable slot payload. Active jobs are overlaid as [`EngineUndoStatus::Busy`].
     undo_slot: Mutex<RecoveredUndo>,
+    /// Retention can run concurrently with normal submissions, but must
+    /// refuse while undo preflights and commits its reverse job.
+    undo_submission: RwLock<()>,
     /// Serializes ordinary and undo submission through their active-state check.
     submission_lock: Mutex<()>,
     /// Serializes durable collision publication/answers and cancellation without
@@ -2608,10 +3338,104 @@ fn validated_provider_identity(
 /// background if it has grown enough ([`Journal::begin_compaction`]) — never
 /// on the path that settles the job.
 fn journal_terminal(shared: &Arc<Shared>, id: u64, state: JobState) -> Result<()> {
+    journal_terminal_after_failures(shared, id, state, None)
+}
+
+fn journal_terminal_after_failures(
+    shared: &Arc<Shared>,
+    id: u64,
+    state: JobState,
+    abort: Option<&[FailureIdentity]>,
+) -> Result<()> {
     let finished_at = crate::journal::system_time_to_unix_secs(shared.clock.wall_now());
-    let written = journal_write(shared, |journal| {
-        journal.terminal(JobId::new(id), state, finished_at)
-    });
+    let (summary, persisted_outcomes) = {
+        let mut jobs = lock(&shared.jobs);
+        if let Some(record) = jobs.get_mut(&id) {
+            let elapsed = record.elapsed_at_terminal.or_else(|| {
+                record
+                    .execution_started_at
+                    .map(|started| shared.clock.now().saturating_duration_since(started))
+            });
+            record.elapsed_at_terminal = elapsed;
+            let split_known = record
+                .files_succeeded
+                .saturating_add(record.files_skipped)
+                .saturating_add(record.files_failed)
+                == record.files_settled_total;
+            let summary = TerminalSummary {
+                elapsed_ms: elapsed
+                    .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)),
+                files_succeeded: split_known.then_some(record.files_succeeded),
+                files_skipped: split_known.then_some(record.files_skipped),
+                files_failed: split_known.then_some(record.files_failed),
+            };
+            let persisted =
+                if shared.outcome_store.is_some() && !record.file_outcome_rows.is_empty() {
+                    let retained_from = record
+                        .file_outcome_rows
+                        .front()
+                        .map_or(record.files_settled_total, |row| row.file_index);
+                    let rows: Vec<PersistedOutcomeRow> = record
+                        .file_outcome_rows
+                        .iter()
+                        .map(|entry| PersistedOutcomeRow {
+                            path: entry.path.clone(),
+                            result: entry.result,
+                            transferred: entry.transferred,
+                            total: entry.total,
+                        })
+                        .collect();
+                    Some((retained_from, record.files_total, rows))
+                } else {
+                    None
+                };
+            (summary, persisted)
+        } else {
+            (TerminalSummary::default(), None)
+        }
+    };
+    if let (Some(store), Some((retained_from, total, rows))) =
+        (&shared.outcome_store, persisted_outcomes)
+    {
+        // Best effort: an auxiliary history file write failure never turns a
+        // completed file operation into a failed job.
+        let _ = store.write_job(id, retained_from, total, &rows);
+    }
+    journal_write(shared, |journal| {
+        let failed_items = lock(&shared.jobs).get(&id).map(|record| {
+            let items = record
+                .failures
+                .iter()
+                .take(FAILED_ITEMS_RECORDED_MAX)
+                .map(|failure| {
+                    FailedItemRecord::new(
+                        failure.source.as_ref(),
+                        failure.target.as_ref(),
+                        failure.error.to_string(),
+                    )
+                })
+                .collect();
+            (items, record.failure_count())
+        });
+        if let Some((items, total)) = failed_items {
+            journal.failed_items(JobId::new(id), items, total)?;
+        }
+        // Replay treats an Abort answer as terminal, even without Terminal.
+        // Its failed items therefore need to be on disk before the answer too.
+        if let Some(identities) = abort {
+            journal.failure_resolved(
+                JobId::new(id),
+                helm_api::FailureDecision::Abort,
+                identities,
+            )?;
+        }
+        journal.terminal_with_summary(JobId::new(id), state, finished_at, summary)
+    })?;
+    if let Some(record) = lock(&shared.jobs).get_mut(&id) {
+        let total = record.failure_count();
+        record.failures.truncate(FAILED_ITEMS_RECORDED_MAX);
+        record.unlisted_failures = total.saturating_sub(record.failures.len() as u64);
+    }
     let snapshot = lock(&shared.journal)
         .as_mut()
         .and_then(Journal::begin_compaction);
@@ -2624,14 +3448,16 @@ fn journal_terminal(shared: &Arc<Shared>, id: u64, state: JobState) -> Result<()
                 if let Some(journal) = lock(&worker.journal).as_mut() {
                     journal.finish_compaction(prepared);
                 }
+                worker.compaction_finished.notify_all();
             });
         if spawned.is_err() {
             if let Some(journal) = lock(&shared.journal).as_mut() {
                 journal.finish_compaction(Ok(None));
             }
+            shared.compaction_finished.notify_all();
         }
     }
-    written
+    Ok(())
 }
 
 fn journal_write(
@@ -2839,9 +3665,17 @@ fn undo_origin(request: &crate::JobRequest) -> Option<UndoOrigin> {
         JobRequest::TransferChildren {
             operation: helm_api::TransferOperation::Copy,
             ..
+        }
+        | JobRequest::TransferPairs {
+            op: helm_api::TransferOperation::Copy,
+            ..
         } => Some(UndoOrigin::Copy),
         JobRequest::TransferChildren {
             operation: helm_api::TransferOperation::Move,
+            ..
+        }
+        | JobRequest::TransferPairs {
+            op: helm_api::TransferOperation::Move,
             ..
         } => Some(UndoOrigin::Move),
         crate::JobRequest::Copy { .. } | crate::JobRequest::CopyTo { .. } => Some(UndoOrigin::Copy),
@@ -3019,6 +3853,7 @@ fn reverse_job_record(
             )
             .with_error_policy(helm_api::ErrorPolicy::Stop),
         ),
+        retry_ids: BTreeSet::new(),
         items: Vec::new(),
         cursor: 0,
         finished_ahead: BTreeSet::new(),
@@ -3036,12 +3871,15 @@ fn reverse_job_record(
             bytes_skipped: Some(0),
         },
         failures: Vec::new(),
+        unlisted_failures: 0,
+        failure_details: FailureDetails::Recorded,
         skipped: 0,
         acknowledged_issue_version: None,
         failure_items: Vec::new(),
         parked_on: None,
         parked_index: None,
         pending_failures: BTreeMap::new(),
+        pending_scan_paths: Vec::new(),
         once: None,
         named_once: None,
         for_the_rest: None,
@@ -3055,6 +3893,7 @@ fn reverse_job_record(
         reverse_items: Some(items),
         order_group: active_group(JobState::Queued, awaiting_resume),
         terminal_sequence: None,
+        history_search: None,
         finish_time: None,
         finalizing: false,
         // `run_reverse_job` never calls `ctx.progress` or classifies a
@@ -3077,6 +3916,7 @@ fn reverse_job_record(
         files_settled_total: 0,
         file_outcome_rows: VecDeque::new(),
         execution_started_at: None,
+        elapsed_at_terminal: None,
         samples: VecDeque::with_capacity(MAX_TIMING_SAMPLES),
         measured_bytes: 0,
         measured_files: 0,
@@ -3275,7 +4115,13 @@ impl Shared {
         if group == ActiveGroup::Terminal && record.terminal_sequence.is_none() {
             record.terminal_sequence = Some(self.next_terminal_seq.fetch_add(1, Ordering::Release));
             record.finish_time = Some(self.clock.wall_now());
+            record.elapsed_at_terminal = record.elapsed_at_terminal.or_else(|| {
+                record
+                    .execution_started_at
+                    .map(|started| self.clock.now().saturating_duration_since(started))
+            });
         }
+        refresh_history_search(record);
     }
 
     /// Unconditionally count a brand-new job entering Active. Submission
@@ -3551,10 +4397,13 @@ impl Engine {
                 sink: Box::new(sink),
                 max_concurrent: 1,
                 journal: Mutex::new(None),
+                outcome_store: None,
+                compaction_finished: Condvar::new(),
                 pending_backup_cleanups: Mutex::new(Vec::new()),
                 backup_cleanup_failures: Mutex::new(Vec::new()),
                 known_backups: Mutex::new(Vec::new()),
                 undo_slot: Mutex::new(RecoveredUndo::Empty),
+                undo_submission: RwLock::new(()),
                 submission_lock: Mutex::new(()),
                 decision_lock: Mutex::new(()),
                 #[cfg(feature = "test-support")]
@@ -3644,6 +4493,7 @@ impl Engine {
         let mut in_flight_items = recovered.in_flight_items;
 
         let mut jobs = BTreeMap::new();
+        let mut retry_links = Vec::new();
         let mut next_terminal_seq = 0u64;
         for job in recovered_jobs {
             // Whatever the kill left is removed before anything runs. The
@@ -3655,6 +4505,9 @@ impl Engine {
                 }
             }
             let id = job.id.get();
+            if let Some(original) = job.retry_of {
+                retry_links.push((original, job.id));
+            }
             let mut record = JobRecord::recovered(job);
             if !record.needs_scan {
                 record.recovered_in_flight = in_flight_items.remove(&id).unwrap_or_default();
@@ -3663,8 +4516,17 @@ impl Engine {
                 record.terminal_sequence = Some(next_terminal_seq);
                 next_terminal_seq += 1;
             }
+            refresh_history_search(&mut record);
             jobs.insert(id, record);
         }
+        for (original, retry) in retry_links {
+            if let Some(record) = jobs.get_mut(&original.get()) {
+                record.retry_ids.insert(retry);
+            }
+        }
+
+        let outcome_store = journal.outcome_store();
+        outcome_store.retain_only(&jobs.keys().copied().collect());
 
         let engine = Self {
             shared: Arc::new(Shared {
@@ -3678,10 +4540,13 @@ impl Engine {
                 sink: Box::new(sink),
                 max_concurrent: 1,
                 journal: Mutex::new(Some(journal)),
+                outcome_store: Some(outcome_store),
+                compaction_finished: Condvar::new(),
                 pending_backup_cleanups: Mutex::new(recovered.pending_backup_cleanups),
                 backup_cleanup_failures: Mutex::new(Vec::new()),
                 known_backups: Mutex::new(recovered.pending_backups),
                 undo_slot: Mutex::new(recovered.undo),
+                undo_submission: RwLock::new(()),
                 submission_lock: Mutex::new(()),
                 decision_lock: Mutex::new(()),
                 #[cfg(feature = "test-support")]
@@ -3992,6 +4857,11 @@ impl Engine {
     /// Consume the ready slot and submit its complete inverse as one durable queue job.
     pub fn submit_undo(&self) -> Result<JobId> {
         let _submission = lock(&self.shared.submission_lock);
+        let undo_submission = self
+            .shared
+            .undo_submission
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         if lock(&self.shared.jobs)
             .values()
             .any(|record| record.running || !record.state.is_terminal())
@@ -4068,6 +4938,7 @@ impl Engine {
             *slot = RecoveredUndo::Spent(receipt);
         }
         drop(slot);
+        drop(undo_submission);
 
         self.emit(JobEvent {
             job: id,
@@ -4107,6 +4978,103 @@ impl Engine {
     /// job is not queued and nothing was touched.
     pub fn submit(&self, spec: JobSpec) -> Result<JobId> {
         self.submit_inner(spec, false, None, None)
+    }
+
+    /// Rebuild the recorded failed work of a finished job and plan it afresh.
+    /// A preview reads History only, except that a multi-rename preview, like
+    /// its submission, first checks where each file is now (see
+    /// [`Self::renames_left`]). Submitting uses the regular queue and journal.
+    pub fn retry_failed(&self, original: JobId, dry_run: bool) -> Result<RetryOutcome> {
+        let (rebuilt, covered, conflict_policy, error_policy, total) = {
+            let jobs = lock(&self.shared.jobs);
+            let Some(record) = jobs.get(&original.get()) else {
+                return Ok(RetryOutcome::Refused(RetryRefusal::NotInHistory));
+            };
+            let (plan, covered) = match RetryPlan::new(record) {
+                Ok(plan) => plan,
+                Err(reason) => return Ok(RetryOutcome::Refused(reason)),
+            };
+            if dry_run && !matches!(plan.kind, RetryKind::MultiRename(_)) {
+                let items = plan
+                    .items()
+                    .map(|(source, target)| RetryItem {
+                        source: source.map(|path| VPathRepr::from(path.display())),
+                        target: VPathRepr::from(target.display()),
+                    })
+                    .collect();
+                return Ok(RetryOutcome::DryRun { items, covered });
+            }
+            (
+                plan.rebuild(),
+                covered,
+                record.spec.conflict_policy,
+                record.spec.error_policy,
+                record.failure_count(),
+            )
+        };
+        let (request, covered) = match rebuilt {
+            Rebuilt::Request(request) => (request, covered),
+            Rebuilt::Renames(steps) => {
+                // Storage is read outside the jobs lock.
+                let steps = self.renames_left(steps);
+                if steps.is_empty() {
+                    return Ok(RetryOutcome::Refused(RetryRefusal::NothingToRetry));
+                }
+                // A cycle partner left at its temp is still finished when the
+                // failed pair's own file is gone; it covers no failure.
+                let covered = steps.iter().filter(|step| step.covered).count() as u64;
+                if dry_run {
+                    let items = steps
+                        .iter()
+                        .map(|step| RetryItem {
+                            source: Some(VPathRepr::from(step.start.display())),
+                            target: VPathRepr::from(step.to.display()),
+                        })
+                        .collect();
+                    return Ok(RetryOutcome::DryRun { items, covered });
+                }
+                let pairs = steps
+                    .into_iter()
+                    .map(|step| (step.start, step.to))
+                    .collect();
+                (JobRequest::MultiRename { pairs }, covered)
+            }
+        };
+        let spec = JobSpec {
+            request,
+            conflict_policy,
+            error_policy,
+            retry_of: Some(original),
+            // Verify, speed limit and filters are not carried over: a retry
+            // names each failed item exactly, often across several folders.
+            transfer_options: crate::TransferOptions::default(),
+        };
+        let job = self.submit(spec)?;
+        // Retrying is acting on the failures: the original no longer needs
+        // attention. The retry raises its own issues if it fails again.
+        let _ = self.acknowledge_issues(original, total);
+        Ok(RetryOutcome::Submitted {
+            job,
+            covered,
+            total,
+        })
+    }
+
+    /// The multi-rename steps whose file is still where the failed job left
+    /// it. A step whose start is gone was finished, or moved by hand, so the
+    /// retry leaves it out rather than fail on it. Any other answer keeps the
+    /// step, and planning reports it. History counts a job's covered pairs
+    /// without reading storage, so its count is an upper bound of this one.
+    fn renames_left(&self, steps: Vec<RenameStep>) -> Vec<RenameStep> {
+        steps
+            .into_iter()
+            .filter(|step| {
+                !matches!(
+                    self.shared.provider.metadata(&step.start),
+                    Err(VfsError::NotFound { .. })
+                )
+            })
+            .collect()
     }
 
     fn validate_transfer_options(&self, spec: &JobSpec) -> Result<()> {
@@ -4168,10 +5136,7 @@ impl Engine {
                         .into(),
             });
         }
-        if let JobRequest::CopyTo { target, .. } | JobRequest::MoveTo { target, .. } = &spec.request
-        {
-            crate::plan::validate_projection(&*self.shared.provider, target)?;
-        }
+        crate::plan::validate_exact_projections(&*self.shared.provider, &spec.request)?;
         let id = JobId::new(self.shared.next_id.fetch_add(1, Ordering::Relaxed));
         let encoded = Journal::prepare_submission(id, &spec)?;
         Ok(PreparedDeferredSubmission {
@@ -4308,11 +5273,7 @@ impl Engine {
             });
         }
         if prepared.is_none() && reviewed.is_none() {
-            if let JobRequest::CopyTo { target, .. } | JobRequest::MoveTo { target, .. } =
-                &spec.request
-            {
-                crate::plan::validate_projection(&*self.shared.provider, target)?;
-            }
+            crate::plan::validate_exact_projections(&*self.shared.provider, &spec.request)?;
         }
         let _submission = lock(&self.shared.submission_lock);
         let (plan, reviewed, submission) = if let Some(reviewed) = reviewed {
@@ -4342,9 +5303,12 @@ impl Engine {
             |(id, _)| id.get(),
         );
 
+        let (pending_failures, pending_scan_paths) =
+            scan_pending_failures(&plan, spec.error_policy);
         let record = JobRecord {
             reviewed,
-            pending_failures: scan_pending_failures(&plan, spec.error_policy),
+            pending_failures,
+            pending_scan_paths,
             needs_scan,
             progress: Progress {
                 items_done: 0,
@@ -4360,14 +5324,13 @@ impl Engine {
                 .scan_errors()
                 .iter()
                 .filter(|_| spec.error_policy != helm_api::ErrorPolicy::Ask)
-                .map(|err| ItemFailure {
-                    path: err.path.display(),
-                    error: err.error.clone(),
-                    trash_failure: None,
-                })
+                .map(JobFailure::from)
                 .collect(),
+            unlisted_failures: 0,
+            failure_details: FailureDetails::Recorded,
             items: plan.items().to_vec(),
             spec: Arc::new(spec),
+            retry_ids: BTreeSet::new(),
             cursor: 0,
             finished_ahead: BTreeSet::new(),
             recreated_parents: Vec::new(),
@@ -4394,6 +5357,7 @@ impl Engine {
             reverse_items: None,
             order_group: ActiveGroup::Queued,
             terminal_sequence: None,
+            history_search: None,
             finish_time: None,
             finalizing: false,
             current_item: None,
@@ -4412,6 +5376,7 @@ impl Engine {
             files_settled_total: 0,
             file_outcome_rows: VecDeque::new(),
             execution_started_at: None,
+            elapsed_at_terminal: None,
             samples: VecDeque::with_capacity(MAX_TIMING_SAMPLES),
             measured_bytes: 0,
             measured_files: 0,
@@ -4437,10 +5402,16 @@ impl Engine {
         })?;
 
         let mut jobs = lock(&self.shared.jobs);
+        let retry_of = record.spec.retry_of;
         jobs.insert(id, record);
+        let original_event = retry_of
+            .and_then(|original| update_retry_link(&mut jobs, original, JobId::new(id), true));
         drop(jobs);
         self.shared.bump_order();
 
+        if let Some(event) = original_event {
+            self.emit(event);
+        }
         self.emit(JobEvent {
             job: JobId::new(id),
             generation: 1,
@@ -4699,8 +5670,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Answer the current exact failure. An answer is journaled atomically
-    /// before its failure accounting or resumed state becomes observable.
+    /// Answer the current exact failure. The answer is journaled before the
+    /// job can resume or publish a terminal state.
     pub fn resolve_failure_observed(
         &self,
         id: JobId,
@@ -4755,12 +5726,14 @@ impl Engine {
             .iter()
             .map(|failure| failure.identity.clone())
             .collect::<Vec<_>>();
-        if let Err(error) = journal_write(&self.shared, |journal| {
-            journal.failure_resolved(id, decision, &identities)
-        }) {
-            drop(guard);
-            fail_job(&self.shared, id.get(), &error);
-            return Err(error);
+        if decision != FailureDecision::Abort {
+            if let Err(error) = journal_write(&self.shared, |journal| {
+                journal.failure_resolved(id, decision, &identities)
+            }) {
+                drop(guard);
+                fail_job(&self.shared, id.get(), &error);
+                return Err(error);
+            }
         }
         let event = {
             let mut jobs = lock(&self.shared.jobs);
@@ -4780,18 +5753,40 @@ impl Engine {
             if decision == FailureDecision::SkipAll {
                 Arc::make_mut(&mut record.spec).error_policy = helm_api::ErrorPolicy::Continue;
             }
-            record.state = if decision == FailureDecision::Abort {
+            record.awaiting_resume = false;
+            if decision == FailureDecision::Abort {
                 record.control.cancel();
                 record.running = true;
-                JobState::Cancelled
-            } else if decision != FailureDecision::Retry && !record.pending_failures.is_empty() {
-                JobState::AwaitingDecision
+                None
             } else {
-                JobState::Queued
-            };
-            record.awaiting_resume = false;
-            self.shared.note_order(record);
+                record.state =
+                    if decision != FailureDecision::Retry && !record.pending_failures.is_empty() {
+                        JobState::AwaitingDecision
+                    } else {
+                        JobState::Queued
+                    };
+                self.shared.touch(&mut jobs, id.get())
+            }
+        };
+        let event = if decision == FailureDecision::Abort {
+            if let Err(error) = journal_terminal_after_failures(
+                &self.shared,
+                id.get(),
+                JobState::Cancelled,
+                Some(&identities),
+            ) {
+                drop(guard);
+                fail_job(&self.shared, id.get(), &error);
+                return Err(error);
+            }
+            let mut jobs = lock(&self.shared.jobs);
+            let record = jobs
+                .get_mut(&id.get())
+                .ok_or_else(|| Self::unknown_job(id))?;
+            record.state = JobState::Cancelled;
             self.shared.touch(&mut jobs, id.get())
+        } else {
+            event
         };
         drop(guard);
         if decision == FailureDecision::Abort {
@@ -4820,15 +5815,17 @@ impl Engine {
     /// one.
     pub fn cancel(&self, id: JobId) -> Result<()> {
         let decision_guard = lock(&self.shared.decision_lock);
-        self.with_control(id, Control::cancel)?;
-        // A job that never started has no worker to notice, so settle it here.
-        let settle_here = {
-            let jobs = lock(&self.shared.jobs);
-            let record = jobs.get(&id.get()).ok_or_else(|| Self::unknown_job(id))?;
-            !record.running && !record.state.is_terminal()
-        };
-        if !settle_here {
-            return Ok(());
+        {
+            let mut jobs = lock(&self.shared.jobs);
+            let record = jobs
+                .get_mut(&id.get())
+                .ok_or_else(|| Self::unknown_job(id))?;
+            record.control.cancel();
+            if record.running || record.state.is_terminal() {
+                return Ok(());
+            }
+            // Claim finalization so a worker cannot settle the same job.
+            record.running = true;
         }
 
         // Durable before observable, the order and the reason `finish` has:
@@ -4836,33 +5833,19 @@ impl Engine {
         // job is cancelled and the journal does not yet know. Writing it
         // outside the jobs lock keeps a journal fsync off the path every query
         // waits on.
-        let _ = journal_terminal(&self.shared, id.get(), JobState::Cancelled);
+        if let Err(error) = journal_terminal(&self.shared, id.get(), JobState::Cancelled) {
+            drop(decision_guard);
+            fail_job(&self.shared, id.get(), &error);
+            return Err(error);
+        }
 
         let event = {
             let mut jobs = lock(&self.shared.jobs);
-            // Re-checked, because a worker may have claimed the job between
-            // the two locks. If one did, its own `finish` settles it — and the
-            // control flag set above is what that worker reads first, so the
-            // outcome is `Cancelled` either way and the record just written
-            // stays true. A duplicate `Terminal` record replays to the same
-            // state, so the overlap costs a line rather than correctness.
-            let settled = jobs.get_mut(&id.get()).is_some_and(|record| {
-                if record.running || record.state.is_terminal() {
-                    false
-                } else {
-                    record.state = JobState::Cancelled;
-                    // Keep the job busy until its terminal facts have armed
-                    // the slot; no query may observe the older slot between
-                    // these two durable transitions.
-                    record.running = true;
-                    true
-                }
-            });
-            if settled {
-                self.shared.touch(&mut jobs, id.get())
-            } else {
-                None
-            }
+            let record = jobs
+                .get_mut(&id.get())
+                .ok_or_else(|| Self::unknown_job(id))?;
+            record.state = JobState::Cancelled;
+            self.shared.touch(&mut jobs, id.get())
         };
         drop(decision_guard);
         if let Some(event) = event {
@@ -5012,14 +5995,46 @@ impl Engine {
     /// never an unbounded read. The two views are independently paged —
     /// reading any `History` page, at any offset or length, cannot change
     /// what `Active` reports, and cannot make an unfinished job unreachable.
-    pub fn queue_window(&self, view: QueueView, offset: u64, len: u32) -> QueueWindow {
+    pub fn queue_window(
+        &self,
+        view: QueueView,
+        offset: u64,
+        len: u32,
+        filter: Option<&HistoryFilter>,
+    ) -> QueueWindow {
+        let mut counts = (view == QueueView::History).then(HistoryCounts::default);
+        let filter = if counts.is_some() { filter } else { None };
+        let status = filter.and_then(|filter| filter.status);
+        let kinds = filter.map_or(&[][..], |filter| filter.kinds.as_slice());
+        let needle: Option<String> = filter
+            .and_then(|filter| filter.path.as_deref())
+            .filter(|path| !path.is_empty())
+            .map(|path| path.chars().flat_map(char::to_lowercase).collect());
         let jobs = lock(&self.shared.jobs);
         let order_generation = self.shared.order_generation.load(Ordering::Relaxed);
         let mut rows: Vec<(u64, &JobRecord)> = jobs
             .iter()
-            .filter(|(_, record)| match view {
-                QueueView::Active => record.order_group != ActiveGroup::Terminal,
-                QueueView::History => record.order_group == ActiveGroup::Terminal,
+            .filter(|(_, record)| {
+                let terminal = record.order_group == ActiveGroup::Terminal;
+                let Some(counts) = counts.as_mut() else {
+                    return !terminal;
+                };
+                if !terminal
+                    || (!kinds.is_empty() && !kinds.contains(&op_kind(&record.spec.request)))
+                    || needle
+                        .as_deref()
+                        .is_some_and(|needle| !history_path_matches(record, needle))
+                {
+                    return false;
+                }
+                let group = StatusGroup::for_job(record.state, record.failure_count());
+                match group {
+                    Some(StatusGroup::Problems) => counts.problems += 1,
+                    Some(StatusGroup::Completed) => counts.completed += 1,
+                    Some(StatusGroup::Cancelled) => counts.cancelled += 1,
+                    None => {}
+                }
+                status.is_none() || status == group
             })
             .map(|(id, record)| (*id, record))
             .collect();
@@ -5053,6 +6068,7 @@ impl Engine {
             jobs,
             total,
             order_generation,
+            counts,
         }
     }
 
@@ -5186,7 +6202,7 @@ impl Engine {
                     source: from,
                     target: to,
                 } => overlaps(from) || overlaps(to),
-                JobRequest::MultiRename { pairs } => {
+                JobRequest::MultiRename { pairs } | JobRequest::TransferPairs { pairs, .. } => {
                     pairs.iter().any(|(a, b)| overlaps(a) || overlaps(b))
                 }
                 JobRequest::Mkdir { path }
@@ -5352,6 +6368,22 @@ impl Engine {
         Some(unreviewed_issues(record))
     }
 
+    /// The paths `queue.reveal` shows for `id`, read from the same request
+    /// History renders its row from. `None` unless the job is in History.
+    pub fn reveal_paths(&self, id: JobId) -> Option<RevealPaths> {
+        let jobs = lock(&self.shared.jobs);
+        let record = jobs.get(&id.get())?;
+        if record.order_group != ActiveGroup::Terminal {
+            return None;
+        }
+        let request = &record.spec.request;
+        let source = history_paths(request).0.map(|(path, _)| path.to_vpath());
+        Some(RevealPaths {
+            source,
+            destination: first_destination(request),
+        })
+    }
+
     /// Record that the user has seen `id`'s terminal issues as of `version` —
     /// the failure count [`Self::failures`] reported when the caller looked
     /// (`design.md` decision 4: "Viewing Issues sends acknowledgement for the
@@ -5366,11 +6398,8 @@ impl Engine {
         let to_persist = {
             let mut jobs = lock(&self.shared.jobs);
             let record = jobs.get_mut(&id.get())?;
-            // Clamped to what this job has actually recorded: a version ahead of
-            // `failures.len()` cannot pre-silence a failure that has not
-            // happened yet (the "acknowledging a stale/future version" scenario
-            // stays honest either direction).
-            let clamped = version.min(record.failures.len() as u64);
+            // An acknowledgement cannot silence failures that have yet to occur.
+            let clamped = version.min(record.failure_count());
             let next = record
                 .acknowledged_issue_version
                 .map_or(clamped, |prev| prev.max(clamped));
@@ -5410,7 +6439,7 @@ impl Engine {
         journal_write(&self.shared, |journal| {
             journal.history_dismissed(&[id.get()])
         })?;
-        let removed_gen = {
+        let (removed_gen, original_event) = {
             let mut jobs = lock(&self.shared.jobs);
             let removable = jobs
                 .get(&id.get())
@@ -5430,11 +6459,18 @@ impl Engine {
                     );
                 }
                 self.shared.bump_order();
-                Some(removed.generation.saturating_add(1))
+                let original_event = removed
+                    .spec
+                    .retry_of
+                    .and_then(|original| update_retry_link(&mut jobs, original, id, false));
+                (Some(removed.generation.saturating_add(1)), original_event)
             } else {
-                None
+                (None, None)
             }
         };
+        if let Some(event) = original_event {
+            self.emit(event);
+        }
         if let Some(generation) = removed_gen {
             self.emit(JobEvent {
                 job: id,
@@ -5464,17 +6500,85 @@ impl Engine {
         journal_write(&self.shared, |journal| {
             journal.history_dismissed(&terminal_ids)
         })?;
-        let (removed, last_event) = {
+        let removal = self.remove_history_jobs(terminal_ids);
+        Ok(self.publish_history_removal(removal))
+    }
+
+    /// Preview or apply a retention policy to finished jobs. A preview
+    /// leaves both the open journal and the live History untouched.
+    pub fn set_history_retention(
+        &self,
+        policy: RetentionPolicy,
+        dry_run: bool,
+    ) -> std::result::Result<RetentionOutcome, RetentionError> {
+        let (undo_guard, mut journal) = loop {
+            let undo_guard = match self.shared.undo_submission.try_read() {
+                Ok(guard) => guard,
+                Err(TryLockError::Poisoned(err)) => err.into_inner(),
+                Err(TryLockError::WouldBlock) => return Err(RetentionError::Busy),
+            };
+            let journal = lock(&self.shared.journal);
+            if dry_run || !journal.as_ref().is_some_and(Journal::is_compacting) {
+                break (undo_guard, journal);
+            }
+            // The background worker owns the adjacent compacted copy until
+            // it finishes. Let it publish before preparing another one.
+            drop(undo_guard);
+            drop(
+                self.shared
+                    .compaction_finished
+                    .wait_while(journal, |journal| {
+                        journal.as_ref().is_some_and(Journal::is_compacting)
+                    })
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+        };
+        let live_jobs: BTreeMap<_, _> = lock(&self.shared.jobs)
+            .iter()
+            .map(|(&id, record)| {
+                let job = if record.running || !record.state.is_terminal() {
+                    LiveHistoryJob::Active
+                } else {
+                    LiveHistoryJob::Finished(record.finish_time.and_then(system_time_to_unix_secs))
+                };
+                (id, job)
+            })
+            .collect();
+        let now = system_time_to_unix_secs(self.shared.clock.wall_now());
+        let removed = apply_history_retention(journal.as_mut(), policy, now, &live_jobs, dry_run)?;
+        if dry_run {
+            let count = removed
+                .iter()
+                .filter(|id| live_jobs.contains_key(id))
+                .count();
+            return Ok(RetentionOutcome {
+                removed: count as u64,
+            });
+        }
+        let removal = self.remove_history_jobs(removed);
+        drop(journal);
+        drop(undo_guard);
+        Ok(RetentionOutcome {
+            removed: self.publish_history_removal(removal),
+        })
+    }
+
+    fn remove_history_jobs(&self, terminal_ids: Vec<u64>) -> HistoryRemoval {
+        let (removed, last_event, original_events) = {
             let mut jobs = lock(&self.shared.jobs);
             let mut removed = 0u64;
             let mut dropped_rows = 0u64;
             let mut last_event = None;
+            let mut retry_links = Vec::new();
             for id in terminal_ids {
                 if jobs.get(&id).is_some_and(JobRecord::terminal_finalized) {
                     if let Some(record) = jobs.remove(&id) {
                         removed += 1;
                         dropped_rows =
                             dropped_rows.saturating_add(record.file_outcome_rows.len() as u64);
+                        if let Some(original) = record.spec.retry_of {
+                            retry_links.push((original, JobId::new(id)));
+                        }
                         last_event = Some(JobEvent {
                             job: JobId::new(id),
                             generation: record.generation.saturating_add(1),
@@ -5492,13 +6596,30 @@ impl Engine {
             if removed > 0 {
                 self.shared.bump_order();
             }
-            (removed, last_event)
+            let original_events: Vec<_> = retry_links
+                .into_iter()
+                .filter_map(|(original, retry)| {
+                    update_retry_link(&mut jobs, original, retry, false)
+                })
+                .collect();
+            (removed, last_event, original_events)
         };
-        if let Some(event) = last_event {
+        HistoryRemoval {
+            removed,
+            last_event,
+            original_events,
+        }
+    }
+
+    fn publish_history_removal(&self, removal: HistoryRemoval) -> u64 {
+        for event in removal.original_events {
+            self.emit(event);
+        }
+        if let Some(event) = removal.last_event {
             self.emit(event);
             self.shared.changed.notify_all();
         }
-        Ok(removed)
+        removal.removed
     }
 
     /// Bounded exact pending failures, in deterministic identity order.
@@ -5521,15 +6642,38 @@ impl Engine {
         )
     }
 
-    /// A bounded window over one job's failures.
+    /// Whether this job has failure details, or `None` if the job is unknown.
+    pub fn failure_details(&self, id: JobId) -> Option<FailureDetails> {
+        let jobs = lock(&self.shared.jobs);
+        Some(jobs.get(&id.get())?.failure_details)
+    }
+
+    /// A bounded window over one job's failure rows, with the full count.
     pub fn failures(&self, id: JobId, offset: u64, len: u32) -> Option<FailureWindow> {
         let jobs = lock(&self.shared.jobs);
         let record = jobs.get(&id.get())?;
-        let total = record.failures.len() as u64;
-        let start = offset.min(total) as usize;
-        let end = (start + len as usize).min(record.failures.len());
+        let total = record.failure_count();
+        let start = offset.min(record.failures.len() as u64) as usize;
+        let end = start
+            .saturating_add(len as usize)
+            .min(record.failures.len());
+        let is_undo = matches!(record.spec.request, JobRequest::Undo { .. });
         Some(FailureWindow {
-            failures: record.failures[start..end].to_vec(),
+            failures: record.failures[start..end]
+                .iter()
+                .map(|failure| {
+                    let path = if is_undo {
+                        failure.source.as_ref().or(failure.target.as_ref())
+                    } else {
+                        failure.target.as_ref()
+                    };
+                    ItemFailure {
+                        path: path.map_or_else(String::new, VPath::display),
+                        error: failure.error.clone(),
+                        trash_failure: failure.trash_failure,
+                    }
+                })
+                .collect(),
             total,
         })
     }
@@ -5541,6 +6685,38 @@ impl Engine {
     /// `None` for an unknown job, like [`Self::observation`].
     pub fn file_outcomes(&self, id: JobId, offset: u64, len: u32) -> Option<FileOutcomeWindow> {
         let len = len.min(MAX_FILE_OUTCOME_WINDOW);
+        let persisted_lookup = {
+            let jobs = lock(&self.shared.jobs);
+            let record = jobs.get(&id.get())?;
+            let total = record.files_total;
+            let settled = record.files_settled_total;
+            let retained_from = record
+                .file_outcome_rows
+                .front()
+                .map_or(settled, |row| row.file_index);
+            let start = offset.min(total);
+            let end = start.saturating_add(u64::from(len)).min(total);
+            if record.state.is_terminal()
+                && self.shared.outcome_store.is_some()
+                && (record.file_outcome_rows.is_empty() || start < retained_from)
+            {
+                Some((total, start, end, record.generation))
+            } else {
+                None
+            }
+        };
+        if let (Some(store), Some((total, start, end, generation))) =
+            (&self.shared.outcome_store, persisted_lookup)
+        {
+            if let Some(page) = store.read_window(id.get(), total, start, end) {
+                return Some(FileOutcomeWindow {
+                    rows: page.rows,
+                    total,
+                    retained_from: page.retained_from,
+                    generation,
+                });
+            }
+        }
         let jobs = lock(&self.shared.jobs);
         let record = jobs.get(&id.get())?;
         let total = record.files_total;
@@ -5786,36 +6962,34 @@ impl Drop for Engine {
 fn scan_pending_failures(
     plan: &crate::Plan,
     policy: helm_api::ErrorPolicy,
-) -> BTreeMap<FailureIdentity, PendingFailure> {
+) -> (BTreeMap<FailureIdentity, PendingFailure>, Vec<VPath>) {
     if policy != helm_api::ErrorPolicy::Ask {
-        return BTreeMap::new();
+        return (BTreeMap::new(), Vec::new());
     }
     plan.scan_errors()
         .iter()
         .enumerate()
         .map(|(ordinal, error)| {
             let identity = FailureIdentity::Scan { ordinal };
-            (
-                identity.clone(),
-                PendingFailure {
-                    decisions: None,
-                    retry_proof: RetryProof::Unknown,
-                    attempt_announced_bytes: 0,
-                    retry_requested: false,
-                    identity,
-                    source: Some(error.path.display()),
-                    target: error.path.display(),
-                    reason: error.error.to_string(),
-                    verify_error: None,
-                    trash_failure: None,
-                    scan_coverage: Vec::new(),
-                    scan_coverage_total: 0,
-                    effects: Vec::new(),
-                    unavailable_reasons: Vec::new(),
-                },
-            )
+            let failure = PendingFailure {
+                decisions: None,
+                retry_proof: RetryProof::Unknown,
+                attempt_announced_bytes: 0,
+                retry_requested: false,
+                identity,
+                source: Some(error.path.display()),
+                target: error.path.display(),
+                reason: error.error.to_string(),
+                verify_error: None,
+                trash_failure: None,
+                scan_coverage: Vec::new(),
+                scan_coverage_total: 0,
+                effects: Vec::new(),
+                unavailable_reasons: Vec::new(),
+            };
+            ((failure.identity.clone(), failure), error.path.clone())
         })
-        .collect()
+        .unzip()
 }
 
 fn unavailable(reason: &str) -> DecisionAvailability {
@@ -6054,8 +7228,9 @@ fn finalize_pending_failure(
             message: failure.reason.clone(),
         });
     match failure.identity {
-        FailureIdentity::Scan { .. } => record.failures.push(ItemFailure {
-            path: failure.target.clone(),
+        FailureIdentity::Scan { ordinal } => record.failures.push(JobFailure {
+            source: None,
+            target: record.pending_scan_paths.get(ordinal).cloned(),
             error,
             trash_failure: failure.trash_failure,
         }),
@@ -6152,16 +7327,13 @@ fn prepare_deferred_plan(shared: &Arc<Shared>, id: u64) -> bool {
         record.progress.items_total = plan.item_count();
         record.progress.bytes_total = plan.total_bytes();
         record.files_total = count_file_items(plan.items());
-        record.pending_failures = scan_pending_failures(&plan, spec.error_policy);
+        (record.pending_failures, record.pending_scan_paths) =
+            scan_pending_failures(&plan, spec.error_policy);
         record.failures = plan
             .scan_errors()
             .iter()
             .filter(|_| spec.error_policy != helm_api::ErrorPolicy::Ask)
-            .map(|error| ItemFailure {
-                path: error.path.display(),
-                error: error.error.clone(),
-                trash_failure: None,
-            })
+            .map(JobFailure::from)
             .collect();
         record.needs_scan = false;
         shared.touch(&mut jobs, id)
@@ -7150,7 +8322,7 @@ struct Settled {
     /// `index`, for the `Expanded` record.
     expanded: Option<Vec<PlanItem>>,
     /// The item parked on a collision the policy did not settle. Applied to
-    /// the record by [`apply_stop`] — at once for a serial item, after the
+    /// the record by [`publish_stop`] — at once for a serial item, after the
     /// batch drains for a batched one.
     parked: Option<(usize, crate::ParkedConflict)>,
     /// The item failed under a stop-on-error policy. Applied like `parked`.
@@ -7166,30 +8338,6 @@ impl Settled {
     /// policy.
     fn stops(&self) -> bool {
         self.parked.is_some() || self.failure.is_some() || self.failed_stop
-    }
-}
-
-/// Put the record into the state a stop leaves it in. A stop-on-error
-/// failure is terminal and wins over a park.
-///
-/// `running` clears in the same lock as a park: `wait` returns on
-/// `AwaitingDecision` without looking at the flag, and a caller that then
-/// `resolve_conflict`s races `start_ready` against the later `mark_stopped`.
-/// When that loses, the job sits at `Queued` with nobody to honour a pause
-/// that was set while parked (CI flake on
-/// `a_paused_job_that_is_unparked_is_still_started_…`).
-fn apply_stop(
-    record: &mut JobRecord,
-    parked: Option<(usize, crate::ParkedConflict)>,
-    failed_stop: bool,
-) {
-    if failed_stop {
-        record.state = JobState::Failed;
-    } else if let Some((index, parked)) = parked {
-        record.running = false;
-        record.state = JobState::AwaitingDecision;
-        record.parked_on = Some(parked);
-        record.parked_index = Some(index);
     }
 }
 
@@ -7221,40 +8369,47 @@ fn publish_stop(
         }
         record.control.state()
     };
-    if control == ControlState::Cancelled {
-        // Cancel may have returned while this worker was still running. It
-        // owns the outcome even though the collision was already observed.
-        journal_terminal(shared, id, JobState::Cancelled)?;
+    if control == ControlState::Cancelled || failed_stop {
+        let state = if control == ControlState::Cancelled {
+            JobState::Cancelled
+        } else {
+            JobState::Failed
+        };
+        journal_terminal(shared, id, state)?;
         let mut jobs = lock(&shared.jobs);
         let Some(record) = jobs.get_mut(&id) else {
             return Ok(None);
         };
-        record.state = JobState::Cancelled;
+        record.state = state;
         record.parked_on = None;
         record.parked_index = None;
         return Ok(shared.touch(&mut jobs, id));
     }
     // Pause still leaves the real question answerable. Abandon decides
     // nothing, so the same unanswered facts remain available after reopening.
-    if !failed_stop {
-        if let Some((index, question)) = &parked {
-            let item = lock(&shared.jobs)
-                .get(&id)
-                .and_then(|record| record.items.get(*index))
-                .cloned();
-            if let Some(item) = item {
-                journal_write(shared, |journal| {
-                    journal.parked(JobId::new(id), *index, &item, &question.collision)
-                })?;
-            }
+    if let Some((index, question)) = &parked {
+        let item = lock(&shared.jobs)
+            .get(&id)
+            .and_then(|record| record.items.get(*index))
+            .cloned();
+        if let Some(item) = item {
+            journal_write(shared, |journal| {
+                journal.parked(JobId::new(id), *index, &item, &question.collision)
+            })?;
         }
     }
     let mut jobs = lock(&shared.jobs);
     let Some(record) = jobs.get_mut(&id) else {
         return Ok(None);
     };
-    apply_stop(record, parked, failed_stop);
-    if !failed_stop && !record.pending_failures.is_empty() {
+    // Clear running with the park so an immediate answer can restart the job.
+    if let Some((index, question)) = parked {
+        record.running = false;
+        record.state = JobState::AwaitingDecision;
+        record.parked_on = Some(question);
+        record.parked_index = Some(index);
+    }
+    if !record.pending_failures.is_empty() {
         record.running = false;
         record.state = JobState::AwaitingDecision;
         record.parked_on = None;
@@ -7591,7 +8746,7 @@ fn checkpoint_item(
         }
         // Neither consumed nor recorded: the item stays unfinished and runs
         // again once the decision is made. The park itself is applied by
-        // `apply_stop`.
+        // `publish_stop`.
         Executed::Parked(collision) => {
             settled.parked = Some((
                 index,
@@ -7768,13 +8923,9 @@ fn settle_failure(
     record_item_failure(
         record,
         index,
-        ItemFailure {
-            path: match &error {
-                VfsError::VerifyMismatch { path } | VfsError::VerifyUnreadable { path, .. } => {
-                    path.clone()
-                }
-                _ => item.target().display(),
-            },
+        JobFailure {
+            source: item.source().cloned(),
+            target: Some(item.target().clone()),
             error,
             trash_failure,
         },
@@ -7827,7 +8978,7 @@ fn settle_failure(
 /// at or below `index` recorded, before any above it — so failures of one
 /// batch that land out of order read as the serial run lists them. Failures
 /// no item recorded (scan errors, recovered ones) stay ahead of every item's.
-fn record_item_failure(record: &mut JobRecord, index: usize, failure: ItemFailure) {
+fn record_item_failure(record: &mut JobRecord, index: usize, failure: JobFailure) {
     if record.failure_items.len() > record.failures.len() {
         record.failure_items.clear();
     }
@@ -7963,7 +9114,7 @@ fn serial_step(
                 })
             } else {
                 (item.is_guarded() || dependent_rename)
-                    && !(record.failures.is_empty() && record.skipped == 0)
+                    && (record.failure_count() > 0 || record.skipped > 0)
             };
             // Derived names cannot retarget a producer while its dependent
             // move still reads the original temp. Also close submit-time
@@ -8350,12 +9501,16 @@ fn batch_step(
     false
 }
 
-fn reverse_item_path(item: &ReversePlanItem) -> String {
+fn reverse_item_paths(item: &ReversePlanItem) -> (Option<VPath>, VPath) {
     match item {
         ReversePlanItem::RemoveCreated { target, .. }
-        | ReversePlanItem::RestoreReplaced { target, .. } => target.path().display(),
-        ReversePlanItem::Relocate { source, .. } => source.path().display(),
-        ReversePlanItem::RestoreTrashed { original, .. } => original.path().display(),
+        | ReversePlanItem::RestoreReplaced { target, .. } => (None, target.path().clone()),
+        ReversePlanItem::Relocate {
+            source,
+            destination,
+            ..
+        } => (Some(source.path().clone()), destination.path().clone()),
+        ReversePlanItem::RestoreTrashed { original, .. } => (None, original.path().clone()),
     }
 }
 
@@ -8425,7 +9580,6 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
         };
         let relocated = matches!(outcome, ReverseItemOutcome::Relocated);
         let failure = reverse_failure(outcome);
-        let path = reverse_item_path(&item);
         let (event, stop) = {
             let mut jobs = lock(&shared.jobs);
             let Some(record) = jobs.get_mut(&id) else {
@@ -8434,17 +9588,14 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
             record.cursor = record.cursor.saturating_add(1);
             record.progress.items_done = record.progress.items_done.saturating_add(1);
             let stop = if let Some(error) = failure.clone() {
-                record.failures.push(ItemFailure {
-                    path,
+                let (source, target) = reverse_item_paths(&item);
+                record.failures.push(JobFailure {
+                    source,
+                    target: Some(target),
                     error,
                     trash_failure: None,
                 });
-                if record.spec.error_policy == helm_api::ErrorPolicy::Stop {
-                    record.state = JobState::Failed;
-                    true
-                } else {
-                    false
-                }
+                record.spec.error_policy == helm_api::ErrorPolicy::Stop
             } else {
                 false
             };
@@ -8474,7 +9625,15 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
             retire_replacement_backup(&shared, ownership);
         }
         // A terminal stop notifies its own, newer generation (see `mark_stopped`).
-        let superseded = stop && mark_stopped(&shared, id);
+        let superseded = if stop {
+            if let Err(error) = publish_stop(&shared, id, None, true) {
+                fail_job(&shared, id, &error);
+                return;
+            }
+            mark_stopped(&shared, id)
+        } else {
+            false
+        };
         if let (false, Some(event)) = (superseded, event) {
             (shared.sink)(event);
         }
@@ -8492,8 +9651,9 @@ fn fail_job(shared: &Arc<Shared>, id: u64, err: &OpsError) {
         if let Some(record) = jobs.get_mut(&id) {
             record.running = true;
             record.state = JobState::Failed;
-            record.failures.push(ItemFailure {
-                path: String::new(),
+            record.failures.push(JobFailure {
+                source: None,
+                target: None,
                 error: VfsError::Other {
                     message: err.to_string(),
                 },
@@ -8560,7 +9720,10 @@ fn finish(shared: &Arc<Shared>, id: u64) {
         }
     };
     if settled.is_terminal() {
-        let _ = journal_terminal(shared, id, settled);
+        if let Err(error) = journal_terminal(shared, id, settled) {
+            fail_job(shared, id, &error);
+            return;
+        }
     }
     let event = {
         let mut jobs = lock(&shared.jobs);
@@ -8609,14 +9772,10 @@ fn finish(shared: &Arc<Shared>, id: u64) {
 /// one a consumer heard.
 fn mark_stopped(shared: &Arc<Shared>, id: u64) -> bool {
     let decision_guard = lock(&shared.decision_lock);
-    let terminal = {
-        let jobs = lock(&shared.jobs);
-        jobs.get(&id).and_then(|record| {
-            matches!(record.state, JobState::Failed | JobState::Cancelled).then_some(record.state)
-        })
-    };
-    if let Some(state) = terminal {
-        let _ = journal_terminal(shared, id, state);
+    let terminal = lock(&shared.jobs)
+        .get(&id)
+        .is_some_and(|record| matches!(record.state, JobState::Failed | JobState::Cancelled));
+    if terminal {
         arm_terminal_job(shared, id);
     }
     let event = {
@@ -8624,14 +9783,11 @@ fn mark_stopped(shared: &Arc<Shared>, id: u64) -> bool {
         let Some(record) = jobs.get_mut(&id) else {
             return false;
         };
-        if terminal.is_some() {
+        if terminal {
             record.running = false;
             clear_in_flight(record);
         }
-        terminal
-            .is_some()
-            .then(|| shared.touch(&mut jobs, id))
-            .flatten()
+        terminal.then(|| shared.touch(&mut jobs, id)).flatten()
     };
     drop(decision_guard);
     let notified = event.is_some();
@@ -9138,6 +10294,7 @@ mod samples_capacity_tests {
     fn a_recovered_jobs_sample_ring_is_pre_sized() {
         let record = JobRecord::recovered(crate::journal::RecoveredJob {
             pending_failures: BTreeMap::new(),
+            pending_scan_paths: Vec::new(),
             deferred_scan: false,
             transfer_options: crate::TransferOptions::default(),
             filter_counts: None,
@@ -9151,6 +10308,7 @@ mod samples_capacity_tests {
             },
             conflict: ConflictPolicy::Fail,
             error: helm_api::ErrorPolicy::Continue,
+            retry_of: None,
             items: Vec::new(),
             cursor: 0,
             state: JobState::Completed,
@@ -9158,6 +10316,7 @@ mod samples_capacity_tests {
             bytes_done: 0,
             bytes_skipped: Some(0),
             failures: 0,
+            failed_items: None,
             skipped: 0,
             for_the_rest: None,
             named_once: None,
@@ -9175,6 +10334,10 @@ mod samples_capacity_tests {
             retired: None,
             acknowledged_issue_version: None,
             finish_time: None,
+            elapsed_ms: None,
+            files_succeeded: None,
+            files_skipped: None,
+            files_failed: None,
         });
         assert_eq!(
             record.samples.capacity(),
@@ -9220,6 +10383,64 @@ mod decision_durability_tests {
             );
             thread::yield_now();
         }
+    }
+
+    #[test]
+    fn journal_keeps_the_query_prefix_with_targetless_failures() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("queue.jsonl");
+        let vfs = Arc::new(FakeVfs::builder().file("/exists", 1).build());
+        let open = || {
+            Engine::open(vfs.clone(), Journal::open(&path).expect("journal"), |_| {})
+                .expect("engine")
+        };
+        let engine = open();
+        let id = engine
+            .submit(JobSpec::new(
+                JobRequest::CreateFile {
+                    path: vp("/exists"),
+                },
+                ConflictPolicy::Ask,
+            ))
+            .expect("submit");
+        assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+        {
+            // Missing item paths are possible in recovered scan decisions.
+            // Seed one directly before the ordinary failures to test ordering.
+            let mut jobs = lock(&engine.shared.jobs);
+            let record = jobs.get_mut(&id.get()).expect("job");
+            record
+                .failures
+                .extend((0..=FAILED_ITEMS_RECORDED_MAX).map(|i| JobFailure {
+                    source: None,
+                    target: (i != 0).then(|| vp(&format!("/item-{i}"))),
+                    error: VfsError::Other {
+                        message: format!("failure {i}"),
+                    },
+                    trash_failure: None,
+                }));
+        }
+        let rows = |engine: &Engine| {
+            engine
+                .failures(id, 0, FAILED_ITEMS_RECORDED_MAX as u32)
+                .expect("failure window")
+                .failures
+                .into_iter()
+                .map(|row| (row.path, row.error.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let expected = rows(&engine);
+        assert!(expected[0].0.is_empty());
+        engine.cancel(id).expect("cancel");
+        assert_eq!(engine.wait(id), Some(JobState::Cancelled));
+        drop(engine);
+        let recovered = rows(&open());
+        assert_eq!(recovered.first(), expected.first());
+        assert_eq!(recovered.last(), expected.last());
+        assert!(
+            recovered == expected,
+            "recovered rows differ from the live prefix"
+        );
     }
 
     #[test]
@@ -9430,20 +10651,17 @@ mod decision_durability_tests {
             ))
             .expect("submit");
         assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
-        // Model the exact failed checkpoint immediately before its terminal
-        // notifier. Its journal append is held after the state check.
-        apply_stop(
-            lock(&engine.shared.jobs).get_mut(&id.get()).expect("job"),
-            None,
-            true,
-        );
+        // Hold the journal so the failed stop can't publish until it is durable.
         let journal_guard = lock(&engine.shared.journal);
         let stopping = Arc::clone(&engine);
-        let stop = thread::spawn(move || mark_stopped(&stopping.shared, id.get()));
+        let stop = thread::spawn(move || {
+            publish_stop(&stopping.shared, id.get(), None, true).expect("publish stop");
+            mark_stopped(&stopping.shared, id.get());
+        });
         wait_for_decision_boundary(&engine);
         assert_eq!(
             engine.job(id).expect("query during terminal I/O").state,
-            JobState::Failed
+            JobState::AwaitingDecision
         );
         let cancelling = Arc::clone(&engine);
         let cancel = thread::spawn(move || cancelling.cancel(id));
@@ -9578,6 +10796,10 @@ mod decision_durability_tests {
 #[cfg(test)]
 #[path = "failure_parking_tests.rs"]
 mod failure_parking_tests;
+
+#[cfg(test)]
+#[path = "history_search_tests.rs"]
+mod history_search_tests;
 
 #[cfg(test)]
 mod phase3_skip_boundary_tests {
@@ -9790,5 +11012,354 @@ mod phase3_skip_boundary_tests {
         ];
         let (matched, _cursor) = engine.settled_mutated_targets(cursor, &delete_targets);
         assert_eq!(matched, vec![1, 2]);
+    }
+}
+
+#[cfg(test)]
+mod history_route_tests {
+    use super::*;
+    use helm_api::TransferOperation;
+    use helm_vfs::SetAttributesRequest;
+
+    #[test]
+    fn history_maps_each_request_to_a_kind_and_route() {
+        let path = |value| VPath::parse(value).expect("fixture path");
+        let from = || path("/src/first");
+        let to = || path("/dst");
+        let first = Some(("/src/first", 1));
+        let two = Some(("/src/first", 2));
+        let destination = Some("/dst");
+        let children = |operation| JobRequest::TransferChildren {
+            operation,
+            parent: path("/src"),
+            names: Arc::from([VfsName::from("first"), VfsName::from("second")]),
+            destination: to(),
+        };
+        let sources = || vec![from(), path("/src/second")];
+        let cases = [
+            (
+                children(TransferOperation::Copy),
+                OpKind::Copy,
+                two,
+                destination,
+            ),
+            (
+                children(TransferOperation::Move),
+                OpKind::Move,
+                two,
+                destination,
+            ),
+            (
+                JobRequest::Copy {
+                    sources: sources(),
+                    destination: to(),
+                },
+                OpKind::Copy,
+                two,
+                destination,
+            ),
+            (
+                JobRequest::Move {
+                    sources: sources(),
+                    destination: to(),
+                },
+                OpKind::Move,
+                two,
+                destination,
+            ),
+            (
+                JobRequest::CopyTo {
+                    source: from(),
+                    target: to(),
+                },
+                OpKind::Copy,
+                first,
+                destination,
+            ),
+            (
+                JobRequest::MoveTo {
+                    source: from(),
+                    target: to(),
+                },
+                OpKind::Move,
+                first,
+                destination,
+            ),
+            (
+                JobRequest::Delete {
+                    targets: sources(),
+                    recursive: false,
+                },
+                OpKind::DeleteAndTrash,
+                two,
+                None,
+            ),
+            (
+                JobRequest::Trash { targets: sources() },
+                OpKind::DeleteAndTrash,
+                two,
+                None,
+            ),
+            (
+                JobRequest::Rename {
+                    from: from(),
+                    to: to(),
+                },
+                OpKind::Rename,
+                first,
+                destination,
+            ),
+            (
+                JobRequest::MultiRename {
+                    pairs: vec![(from(), to()), (path("/src/second"), path("/dst2"))],
+                },
+                OpKind::Rename,
+                two,
+                destination,
+            ),
+            (
+                JobRequest::Mkdir { path: from() },
+                OpKind::NewFolder,
+                first,
+                None,
+            ),
+            (
+                JobRequest::MkdirAll {
+                    path: from(),
+                    levels: 2,
+                },
+                OpKind::NewFolder,
+                first,
+                None,
+            ),
+            (
+                JobRequest::CreateFile { path: from() },
+                OpKind::NewFolder,
+                first,
+                None,
+            ),
+            (
+                JobRequest::ChangeAttributes {
+                    targets: sources(),
+                    recursive: false,
+                    attributes: SetAttributesRequest::default(),
+                },
+                OpKind::Attributes,
+                two,
+                None,
+            ),
+            (
+                JobRequest::Pack {
+                    sources: sources(),
+                    destination: to(),
+                },
+                OpKind::Archive,
+                two,
+                destination,
+            ),
+            (
+                JobRequest::SplitFile {
+                    source: from(),
+                    destination_dir: to(),
+                    part_size_bytes: 4096,
+                    manifest: crate::SplitManifestKind::None,
+                },
+                OpKind::Archive,
+                first,
+                destination,
+            ),
+            (
+                JobRequest::CombineFiles {
+                    source: crate::CombineSource::Parts(sources()),
+                    destination: to(),
+                    verify_manifest: false,
+                },
+                OpKind::Archive,
+                two,
+                destination,
+            ),
+            (
+                JobRequest::CombineFiles {
+                    source: crate::CombineSource::Starter(from()),
+                    destination: to(),
+                    verify_manifest: false,
+                },
+                OpKind::Archive,
+                first,
+                destination,
+            ),
+            (
+                JobRequest::Undo {
+                    source_job_id: JobId::new(1),
+                },
+                OpKind::Other,
+                None,
+                None,
+            ),
+        ];
+        for (request, kind, expected_source, expected_destination) in cases {
+            assert_eq!(op_kind(&request), kind, "{request:?}");
+            let (source, destination) = history_paths(&request);
+            let source = source.map(|(path, count)| (path.display(), count));
+            assert_eq!(
+                source.as_ref().map(|(path, count)| (path.as_str(), *count)),
+                expected_source,
+                "{request:?}"
+            );
+            assert_eq!(
+                destination.map(HistoryPath::display).as_deref(),
+                expected_destination,
+                "{request:?}"
+            );
+        }
+    }
+    /// `queue.reveal`'s destination per request kind: the first source's
+    /// counterpart, never the second source's, and nothing for requests that
+    /// write nothing. The source is History's first source.
+    #[test]
+    fn reveal_destination_is_the_first_sources_counterpart_for_each_kind() {
+        let path = |value| VPath::parse(value).expect("fixture path");
+        let sources = || vec![path("/src/first"), path("/src/second")];
+        let pairs = || {
+            vec![
+                (path("/src/first"), path("/dst/one")),
+                (path("/src/second"), path("/dst/two")),
+            ]
+        };
+        let cases = [
+            (
+                JobRequest::TransferChildren {
+                    operation: TransferOperation::Copy,
+                    parent: path("/src"),
+                    names: Arc::from([VfsName::from("first"), VfsName::from("second")]),
+                    destination: path("/dst"),
+                },
+                Some("/dst/first"),
+            ),
+            (
+                JobRequest::Copy {
+                    sources: sources(),
+                    destination: path("/dst"),
+                },
+                Some("/dst/first"),
+            ),
+            (
+                JobRequest::Move {
+                    sources: sources(),
+                    destination: path("/dst"),
+                },
+                Some("/dst/first"),
+            ),
+            (
+                JobRequest::CopyTo {
+                    source: path("/src/first"),
+                    target: path("/dst/renamed"),
+                },
+                Some("/dst/renamed"),
+            ),
+            (
+                JobRequest::MoveTo {
+                    source: path("/src/first"),
+                    target: path("/dst/renamed"),
+                },
+                Some("/dst/renamed"),
+            ),
+            (
+                JobRequest::TransferPairs {
+                    op: TransferOperation::Move,
+                    pairs: pairs(),
+                },
+                Some("/dst/one"),
+            ),
+            (
+                JobRequest::Rename {
+                    from: path("/src/first"),
+                    to: path("/src/renamed"),
+                },
+                Some("/src/renamed"),
+            ),
+            (JobRequest::MultiRename { pairs: pairs() }, Some("/dst/one")),
+            (
+                JobRequest::Delete {
+                    targets: sources(),
+                    recursive: false,
+                },
+                None,
+            ),
+            (JobRequest::Trash { targets: sources() }, None),
+            (
+                JobRequest::Mkdir {
+                    path: path("/src/new"),
+                },
+                Some("/src/new"),
+            ),
+            (
+                JobRequest::MkdirAll {
+                    path: path("/src/a/b"),
+                    levels: 2,
+                },
+                Some("/src/a/b"),
+            ),
+            (
+                JobRequest::CreateFile {
+                    path: path("/src/new.txt"),
+                },
+                Some("/src/new.txt"),
+            ),
+            (
+                JobRequest::ChangeAttributes {
+                    targets: sources(),
+                    recursive: false,
+                    attributes: SetAttributesRequest::default(),
+                },
+                Some("/src/first"),
+            ),
+            (
+                JobRequest::Pack {
+                    sources: sources(),
+                    destination: path("/dst/photos.zip"),
+                },
+                Some("/dst/photos.zip"),
+            ),
+            (
+                JobRequest::SplitFile {
+                    source: path("/src/movie.bin"),
+                    destination_dir: path("/dst"),
+                    part_size_bytes: 4096,
+                    manifest: crate::SplitManifestKind::None,
+                },
+                Some("/dst/movie.bin.001"),
+            ),
+            (
+                JobRequest::CombineFiles {
+                    source: crate::CombineSource::Parts(sources()),
+                    destination: path("/dst/joined.bin"),
+                    verify_manifest: false,
+                },
+                Some("/dst/joined.bin"),
+            ),
+            (
+                JobRequest::Undo {
+                    source_job_id: JobId::new(1),
+                },
+                None,
+            ),
+        ];
+        for (request, expected) in cases {
+            assert_eq!(
+                first_destination(&request)
+                    .map(|path| path.display())
+                    .as_deref(),
+                expected,
+                "{request:?}"
+            );
+            assert_eq!(
+                history_paths(&request)
+                    .0
+                    .map(|(path, _)| path.to_vpath().display()),
+                history_paths(&request).0.map(|(path, _)| path.display()),
+                "{request:?}"
+            );
+        }
     }
 }

@@ -10,6 +10,7 @@ import {
   fileOutcomeName,
   fileOutcomeState,
   fileOutcomeTransferred,
+  fileOutcomesEmptyNote,
   filesTabLabel,
   hasMoreFileOutcomes,
   issuesTabLabel,
@@ -228,5 +229,24 @@ describe("per-row status icon — one vendored glyph per distinct state, text st
     expect(fileOutcomeIconTone(settled("Succeeded"))).not.toBe("danger");
     expect(fileOutcomeIconTone(settled("Skipped"))).not.toBe("danger");
     expect(fileOutcomeIconTone("Expired")).not.toBe("danger");
+  });
+
+  it("labels delete, trash, and rename outcomes with their own verb", () => {
+    const ok: FileOutcomeRow = {
+      Settled: { path: "/tmp/a.txt", result: "Succeeded", transferred: "Unknown", total: { Known: 10 } },
+    };
+    expect(fileOutcomeState(ok, { verb: "delete" })).toBe("Deleted");
+    expect(fileOutcomeState(ok, { verb: "trash" })).toBe("Moved to Trash");
+    expect(fileOutcomeState(ok, { verb: "rename" })).toBe("Renamed");
+  });
+
+  it("explains empty file outcome panels clearly when nothing was retained or there are no files", () => {
+    expect(fileOutcomesEmptyNote(window_([], { total: 537, retained_from: 537 }))).toBe(
+      "Individual file rows weren't saved for this operation.",
+    );
+    expect(fileOutcomesEmptyNote(window_([], { total: 0, retained_from: 0 }))).toBe(
+      "No file entries for this operation.",
+    );
+    expect(fileOutcomesEmptyNote(window_(["Expired"], { total: 1, retained_from: 1 }))).toBeUndefined();
   });
 });

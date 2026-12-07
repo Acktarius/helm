@@ -937,7 +937,7 @@ fn malformed_trash_journal_item_without_payload_is_refused() {
         let path = tmp.path().join("bad-trash-item.jsonl");
         let content = format!(
             concat!(
-                "{{\"Version\":12}}\n",
+                "{{\"Version\":14}}\n",
                 "{{\"Submitted\":{{\"deferred_scan\":false,\"job\":1,\"request\":{{\"TrashPurge\":{{\"items\":[]}}}},\"conflict\":\"Fail\",\"error\":\"Continue\"}}}}\n",
                 "{{\"Item\":{{\"job\":1,\"action\":\"{action}\",\"source\":null,\"target\":{{\"segments\":[\"victim.txt\"],\"exact\":true}},\"bytes\":0,\"guarded\":false,\"is_dir\":false}}}}\n",
                 "{{\"Planned\":{{\"job\":1}}}}\n"

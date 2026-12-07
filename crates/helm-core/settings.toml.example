@@ -102,10 +102,19 @@ record_recent_searches = false
 # drives. Results may miss files changed since the index last updated.
 use_system_index = "off"
 
+[history]
+# Days to keep finished jobs in the queue's History tab (0 to 3650).
+# 0 keeps them regardless of age; keep_jobs still applies.
+keep_days = 90
+# Most finished jobs History keeps, newest first (10 to 100000).
+keep_jobs = 1000
+
 [vcs]
 # Enable the Git Changes view when Git is installed.
 git = false
 # Show Git-ignored files in panes with dimmed text. Needs git = true.
 git_dim_ignored = false
+# Where Git/SVN status badges appear in file panes: "right" (own column) or "left" (before the name).
+badge_position = "right"
 # Enable the SVN Changes view when the SVN command-line tools are installed.
 svn = false

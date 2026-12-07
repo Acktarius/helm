@@ -5,7 +5,7 @@
 //! the rest of the crate speaks, and keeping them free of I/O is what lets the
 //! pre-scan, the runner and the journal each be tested without the other two.
 
-use helm_api::{ConflictPolicy, ErrorPolicy, JobId, JobState};
+use helm_api::{ConflictPolicy, ErrorPolicy, JobId, JobState, OpKind, TransferOperation};
 use helm_platform::trash::TrashItemRef;
 
 use crate::engine::WorkTotal;
@@ -52,6 +52,11 @@ pub enum JobRequest {
     CopyTo { source: VPath, target: VPath },
     /// Move one source to an exact target, retaining move queue/undo semantics.
     MoveTo { source: VPath, target: VPath },
+    /// Copy or move several sources, each to its own exact destination.
+    TransferPairs {
+        op: TransferOperation,
+        pairs: Vec<(VPath, VPath)>,
+    },
     /// Delete each target.
     ///
     /// `recursive` is the user's intent, not a per-call flag: the engine walks
@@ -152,6 +157,45 @@ pub enum JobRequest {
     Undo { source_job_id: JobId },
 }
 
+/// The History group for a request, independent of its execution outcome.
+pub fn op_kind(request: &JobRequest) -> OpKind {
+    match request {
+        JobRequest::TransferChildren {
+            operation: TransferOperation::Copy,
+            ..
+        }
+        | JobRequest::Copy { .. }
+        | JobRequest::CopyTo { .. }
+        | JobRequest::TransferPairs {
+            op: TransferOperation::Copy,
+            ..
+        } => OpKind::Copy,
+        JobRequest::TransferChildren {
+            operation: TransferOperation::Move,
+            ..
+        }
+        | JobRequest::Move { .. }
+        | JobRequest::MoveTo { .. }
+        | JobRequest::TransferPairs {
+            op: TransferOperation::Move,
+            ..
+        } => OpKind::Move,
+        JobRequest::Delete { .. }
+        | JobRequest::Trash { .. }
+        | JobRequest::TrashRestore { .. }
+        | JobRequest::TrashPurge { .. } => OpKind::DeleteAndTrash,
+        JobRequest::Rename { .. } | JobRequest::MultiRename { .. } => OpKind::Rename,
+        JobRequest::Mkdir { .. } | JobRequest::MkdirAll { .. } | JobRequest::CreateFile { .. } => {
+            OpKind::NewFolder
+        }
+        JobRequest::ChangeAttributes { .. } => OpKind::Attributes,
+        JobRequest::Pack { .. }
+        | JobRequest::SplitFile { .. }
+        | JobRequest::CombineFiles { .. } => OpKind::Archive,
+        JobRequest::Undo { .. } => OpKind::Other,
+    }
+}
+
 impl JobRequest {
     pub fn transfer_destination(&self) -> Option<&VPath> {
         match self {
@@ -169,9 +213,17 @@ impl JobRequest {
             Self::TransferChildren {
                 operation: helm_api::TransferOperation::Copy,
                 ..
+            }
+            | Self::TransferPairs {
+                op: TransferOperation::Copy,
+                ..
             } => "copy",
             Self::TransferChildren {
                 operation: helm_api::TransferOperation::Move,
+                ..
+            }
+            | Self::TransferPairs {
+                op: TransferOperation::Move,
                 ..
             } => "move",
             Self::Copy { .. } | Self::CopyTo { .. } => "copy",
@@ -193,7 +245,10 @@ impl JobRequest {
     }
 
     pub(crate) fn has_exact_target(&self) -> bool {
-        matches!(self, Self::CopyTo { .. } | Self::MoveTo { .. })
+        matches!(
+            self,
+            Self::CopyTo { .. } | Self::MoveTo { .. } | Self::TransferPairs { .. }
+        )
     }
 }
 
@@ -324,6 +379,8 @@ pub struct JobSpec {
     pub request: JobRequest,
     pub conflict_policy: ConflictPolicy,
     pub error_policy: ErrorPolicy,
+    /// The original job whose failures this submission retries.
+    pub retry_of: Option<JobId>,
     pub transfer_options: TransferOptions,
 }
 
@@ -334,6 +391,7 @@ impl JobSpec {
             request,
             conflict_policy,
             error_policy: ErrorPolicy::default(),
+            retry_of: None,
             transfer_options: TransferOptions::default(),
         }
     }

@@ -503,7 +503,8 @@ fn source_destination_pairs(request: &helm_ops::JobRequest) -> Vec<(&VPath, Land
         // destination is still occupied, but the item that finally lands is
         // the one targeting `to` — which is what the outcome row names and
         // therefore what proof is asked about.
-        helm_ops::JobRequest::MultiRename { pairs } => pairs
+        helm_ops::JobRequest::MultiRename { pairs }
+        | helm_ops::JobRequest::TransferPairs { pairs, .. } => pairs
             .iter()
             .map(|(from, to)| (from, Landing::At(to)))
             .collect(),
@@ -837,7 +838,12 @@ impl Workspace {
         }
         let is_copy = matches!(
             request,
-            helm_ops::JobRequest::Copy { .. } | helm_ops::JobRequest::CopyTo { .. }
+            helm_ops::JobRequest::Copy { .. }
+                | helm_ops::JobRequest::CopyTo { .. }
+                | helm_ops::JobRequest::TransferPairs {
+                    op: helm_api::TransferOperation::Copy,
+                    ..
+                }
         );
         let pairs = source_destination_pairs(request);
         let parent = parent_of(pairs.first()?.0)?;
@@ -1839,7 +1845,15 @@ mod tests {
     fn review5_active_filter_without_counts_cannot_prove_whole_selection() {
         let mut summary = helm_ops::JobSummary {
             id: JobId::new(1),
+            retry_of: None,
+            retried_as: None,
             verb: "move",
+            kind: helm_api::OpKind::Move,
+            source: None,
+            destination: None,
+            retry: helm_api::RetryAvailability::Unavailable {
+                reason: helm_api::RetryRefusal::NothingToRetry,
+            },
             state: JobState::Completed,
             progress: Default::default(),
             transfer_options: Default::default(),

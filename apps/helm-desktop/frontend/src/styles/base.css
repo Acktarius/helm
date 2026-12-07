@@ -1378,6 +1378,17 @@ body {
     var(--col-modified, 8rem);
 }
 
+/* Dedicated right-side Git/SVN status column (default vcs.badge_position = "right"). */
+.panel--git-col {
+  --panel-columns: minmax(0, 1fr) var(--col-ext, 4rem) var(--col-size, 5rem)
+    var(--col-modified, 8rem) 2.25rem;
+}
+
+.panel--fed.panel--git-col {
+  --panel-columns: minmax(0, 1fr) minmax(0, 0.8fr) var(--col-ext, 4rem) var(--col-size, 5rem)
+    var(--col-modified, 8rem) 2.25rem;
+}
+
 /* A fed pane hides its folder's breadcrumbs (UX-10). */
 .panel__breadcrumbs[hidden] {
   display: none;
@@ -2189,6 +2200,13 @@ body {
   font-size: var(--text-xs);
 }
 
+/* Match the scroller's live vertical scrollbar gutter (0px for overlay
+   scrollbars, 10px on classic Windows scrollbars) so right-side headers
+   stay pixel-aligned over row cells. */
+.panel__sort {
+  padding-inline-end: calc(var(--row-padding-x) + var(--panel-scrollbar-width, 0px));
+}
+
 /* UX-23: the sort caret follows its label (`Name ↑`), not the column's far
    edge, where it read as belonging to the next column's label. */
 .panel__sort-button {
@@ -2453,13 +2471,42 @@ img.row__icon {
   white-space: nowrap;
 }
 
+.row__name-cell > .row__git-marker,
+.row__name-cell > .row__git-marker-slot {
+  flex: 0 0 1.5rem;
+  inline-size: 1.5rem;
+  margin-inline: -0.25rem;
+}
+
 .row__git-marker {
-  flex: 0 0 auto;
-  max-inline-size: 4rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: pre;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.panel__sort-label--vcs {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.row__vcs-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.row__vcs-cell .row__git-marker {
+  flex: 0 1 auto;
+  inline-size: auto;
 }
 
 .row__match-position {
@@ -3017,9 +3064,23 @@ img.row__icon {
       var(--col-modified, 6rem);
   }
 
+  .panel--git-col {
+    --panel-columns: minmax(0, 1fr) var(--col-ext, 3rem) var(--col-size, 4rem)
+      var(--col-modified, 6rem) 2rem;
+  }
+
+  .panel--fed.panel--git-col {
+    --panel-columns: minmax(0, 1fr) minmax(0, 0.7fr) var(--col-ext, 3rem) var(--col-size, 4rem)
+      var(--col-modified, 6rem) 2rem;
+  }
+
   .panel__sort,
   .row {
     padding-inline: var(--space-2);
+  }
+
+  .panel__sort {
+    padding-inline-end: calc(var(--space-2) + var(--panel-scrollbar-width, 0px));
   }
 
   .panel__chrome,
@@ -10133,6 +10194,46 @@ img.row__icon {
   color: var(--text-secondary);
 }
 
+.vcs-badge-position__choices {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.vcs-badge-position__choice {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.vcs-badge-position__preview-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.vcs-badge-position__preview-badge {
+  flex: 0 0 2.25rem;
+  inline-size: 2.25rem;
+  text-align: center;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+}
+
+.vcs-badge-position__preview-name {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.vcs-badge-position__preview-meta {
+  color: var(--text-secondary);
+}
+
 .vcs-card__setting-error {
   margin: var(--space-2) 0 0;
   color: var(--status-error, var(--text-primary));
@@ -11537,6 +11638,10 @@ img.row__icon {
   margin: var(--space-2) 0 0;
 }
 
+.transfer-details__stats--terminal {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .transfer-details__stats > div {
   display: flex;
   flex-direction: column-reverse;
@@ -11752,6 +11857,13 @@ img.row__icon {
   margin-top: var(--space-2);
   color: var(--text-secondary);
   font-size: var(--text-xs);
+}
+
+.transfer-details__files-empty {
+  margin: var(--space-4) 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  text-align: center;
 }
 
 .transfer-details__issue-list {
@@ -12794,6 +12906,62 @@ td.catalogue__name-cell {
 .suggestion-settings__confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: var(--space-2) 0 var(--space-2) var(--space-6); padding: var(--space-2) var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--surface-raised); }
 .suggestion-settings__confirm p { margin: 0; flex-basis: 100%; }
 
+/* History retention (history-tab-improvements 6.4): a number, its unit and Reset on one line. */
+.history-settings__control { display: flex; flex: none; align-items: center; gap: var(--space-2); }
+.history-settings__number { width: 8ch; text-align: right; }
+.history-settings__unit { color: var(--text-secondary); font-size: var(--text-sm); }
+/* Same confirmation as Clear suggestions; History rows are not nested. */
+.history-settings__confirm { margin-left: 0; }
+
+/* Settings row right-hand control group and quiet per-setting Reset button.
+   Overrides `.find-overlay__select`'s full width so a select beside Reset
+   never crushes the button into multi-line wrapped text. */
+.settings-row__control {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.settings-row__control .find-overlay__select {
+  width: auto;
+  max-width: 15rem;
+}
+
+.shell-overlay__btn.settings-reset-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+  min-height: auto;
+  padding: var(--space-1) var(--space-2);
+  border-color: transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.shell-overlay__btn.settings-reset-btn:hover {
+  border-color: transparent;
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.shell-overlay__btn.settings-reset-btn:active {
+  border-color: transparent;
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+}
+
+.shell-overlay__btn.settings-reset-btn:disabled,
+.shell-overlay__btn.settings-reset-btn:disabled:hover,
+.shell-overlay__btn.settings-reset-btn:disabled:active {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  opacity: 0.38;
+  cursor: default;
+}
+
 .file-preview__rich {
   padding: var(--space-3);
   font-family: var(--font-ui);
@@ -13029,11 +13197,19 @@ td.catalogue__name-cell {
   background: var(--surface-raised);
 }
 
-/* ---- Git Changes ----
-   A wider list overlay: two status-letter columns, then the file name with its
-   folder dimmed beside it, so a long path never hides which file changed. */
+/* ---- Git / SVN Changes ----
+   Wide keyboard-first status dialogs with pinned header/metadata/columns,
+   a dedicated scrolling list, semantic status markers, and a non-shifting
+   indeterminate progress bar during scans. Zero colour literals. */
 .shell-overlay.git-changes {
-  width: min(48rem, calc(100vw - 2rem));
+  width: min(56rem, calc(100vw - 2rem));
+  max-height: min(46rem, 84vh);
+}
+
+.git-changes__header {
+  padding: var(--space-3) var(--space-4);
+  gap: var(--space-1);
+  border-bottom: none;
 }
 
 .git-changes__title-row {
@@ -13043,7 +13219,20 @@ td.catalogue__name-cell {
   gap: var(--space-3);
 }
 
-.git-changes__branch {
+.git-changes__title-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.git-changes__subtitle {
+  font-size: var(--text-xs);
+}
+
+.git-changes__branch,
+.git-changes__count-pill {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
@@ -13055,108 +13244,366 @@ td.catalogue__name-cell {
   color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.git-changes__count-pill {
+  font-family: var(--font-ui);
+  font-weight: 500;
+}
+
+.git-changes__count-pill--clean {
+  border-color: color-mix(in oklab, var(--file-color-green) 35%, var(--border-subtle));
+  background: color-mix(in oklab, var(--file-color-green) 12%, var(--surface-base));
+  color: var(--file-color-green);
+}
+
 .git-changes__branch-icon {
   flex: none;
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
+}
+
+.git-changes__close-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 1.75rem;
+  height: 1.75rem;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+
+.git-changes__close-icon-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.git-changes__close-icon-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.git-changes__close-icon {
+  width: 15px;
+  height: 15px;
+}
+
+.git-changes__progress-track {
+  position: relative;
+  flex: none;
+  height: 2px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+
+.git-changes__progress-bar {
+  position: absolute;
+  inset: 0;
+  width: 38%;
+  background: var(--action);
+  opacity: 0;
+  transform: translateX(-100%);
+}
+
+.git-changes__progress-track--active .git-changes__progress-bar {
+  opacity: 1;
+  animation: progress-strip-indeterminate 1.2s ease-in-out infinite;
 }
 
 .git-changes__body {
-  min-height: 8rem;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 11rem;
+  max-height: none;
+  overflow: hidden;
+  padding: 0;
+}
+
+.svn-changes__meta-strip {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  background: var(--surface-sunken);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.svn-changes__meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-1) var(--space-4);
+}
+
+.svn-changes__meta-item {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.svn-changes__meta-label {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.svn-changes__meta-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.svn-changes__server-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.svn-changes__server-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.svn-changes__server-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--network-status-idle);
+}
+
+.svn-changes__server-pill--ok {
+  color: var(--text-primary);
+}
+
+.svn-changes__server-pill--ok .svn-changes__server-dot {
+  background: var(--network-status-connected);
+}
+
+.svn-changes__server-pill--running {
+  color: var(--action);
+}
+
+.svn-changes__server-pill--error {
+  color: var(--danger);
+}
+
+.svn-changes__server-pill--error .svn-changes__server-dot {
+  background: var(--danger);
+}
+
+.svn-changes__server-spinner,
+.git-changes__status-spinner,
+.git-changes__btn-spinner {
+  width: 0.8em;
+  height: 0.8em;
+}
+
+.svn-changes__prev-check {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.git-changes__banners {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-base);
 }
 
 .git-changes__columns,
 .git-changes__row {
   display: grid;
-  grid-template-columns: 4rem 4rem minmax(0, 1fr) auto;
+  grid-template-columns: 3.75rem 4.5rem minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--space-2);
 }
 
+.svn-changes .git-changes__columns,
+.svn-changes .git-changes__row {
+  grid-template-columns: 3.75rem 4.75rem minmax(0, 1fr) auto;
+}
+
 .git-changes__columns {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  padding: var(--space-1) var(--space-2);
-  background: var(--surface-base);
+  flex: none;
+  padding: var(--space-1) calc(var(--space-4) + var(--space-1));
+  background: var(--surface-raised);
+  border-bottom: 1px solid var(--border-subtle);
   color: var(--text-secondary);
-  font-size: var(--text-xs);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .git-changes__columns > span:nth-child(-n + 2) {
   text-align: center;
 }
 
+.git-changes__scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-1) var(--space-3);
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+.git-changes__scroll::-webkit-scrollbar {
+  width: 10px;
+}
+
+.git-changes__scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.git-changes__scroll::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border: 3px solid transparent;
+  border-radius: 8px;
+  background-clip: padding-box;
+}
+
+.git-changes__scroll::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
 .git-changes__list {
-  gap: 0;
+  gap: 2px;
 }
 
 .git-changes__list:focus {
   outline: none;
 }
 
-.git-changes__list:focus-visible .shell-overlay__row--active {
-  box-shadow: inset 0 0 0 1px var(--accent);
-}
-
 .git-changes__row {
   padding: var(--space-1) var(--space-2);
+  min-height: 2rem;
+  border-radius: var(--radius-md);
+  scroll-margin-block: var(--space-2);
+}
+
+.git-changes__row:hover:not(.shell-overlay__row--active) {
+  background: var(--surface-hover);
+}
+
+.git-changes__row.shell-overlay__row--active,
+.git-changes__row.shell-overlay__row--active:hover {
+  background: var(--selection-bg);
+  color: var(--selection-text);
+  box-shadow: inset 3px 0 0 var(--accent-edge);
+}
+
+.git-changes__list:focus-visible .git-changes__row.shell-overlay__row--active {
+  box-shadow: inset 3px 0 0 var(--accent-edge), inset 0 0 0 1px var(--accent);
 }
 
 .git-changes__row[aria-disabled="true"] {
   cursor: default;
-  opacity: 0.6;
 }
 
-.svn-changes .git-changes__columns,
-.svn-changes .git-changes__row {
-  grid-template-columns: 4rem 5rem minmax(0, 1fr) auto;
-}
-
-.svn-changes__metadata,
-.svn-changes__details {
+.git-changes__row[aria-disabled="true"]:not(.shell-overlay__row--active) .git-changes__name {
   color: var(--text-secondary);
-  font-size: var(--text-xs);
-  overflow-wrap: anywhere;
 }
 
-.svn-changes__details {
-  grid-column: 3 / -1;
-  white-space: normal;
+.git-changes__row[aria-disabled="true"]:not(.shell-overlay__row--active) .git-changes__marker:not(.git-changes__marker--none) {
+  opacity: 0.78;
 }
 
 .git-changes__marker {
   justify-self: center;
   min-width: 1.5rem;
   padding: 1px var(--space-1);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: var(--surface-sunken);
   color: var(--text-primary);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   font-weight: 600;
+  line-height: 1.3;
   text-align: center;
 }
 
+.git-changes__marker--added {
+  background: color-mix(in oklab, var(--file-color-green) 15%, var(--surface-base));
+  color: var(--file-color-green);
+}
+
+.git-changes__marker--modified {
+  background: color-mix(in oklab, var(--attention) 16%, var(--surface-base));
+  color: var(--attention);
+}
+
 .git-changes__marker--staged {
-  background: color-mix(in oklab, var(--action) 18%, var(--surface-base));
+  background: color-mix(in oklab, var(--action) 16%, var(--surface-base));
   color: var(--action);
 }
 
 .git-changes__marker--deleted {
-  background: color-mix(in oklab, var(--danger) 14%, var(--surface-base));
+  background: color-mix(in oklab, var(--danger) 15%, var(--surface-base));
   color: var(--danger);
+}
+
+.git-changes__marker--external {
+  background: color-mix(in oklab, var(--file-color-purple) 15%, var(--surface-base));
+  color: var(--file-color-purple);
+}
+
+.git-changes__marker--untracked {
+  border-color: var(--border-subtle);
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
 }
 
 .git-changes__marker--none {
   background: transparent;
-  color: var(--text-secondary);
+  color: color-mix(in oklab, var(--text-secondary) 55%, transparent);
   font-weight: 400;
+}
+
+.svn-changes .git-changes__marker--none::after {
+  content: "·";
+}
+
+.git-changes__row.shell-overlay__row--active .git-changes__marker:not(.git-changes__marker--none) {
+  border-color: color-mix(in oklab, var(--selection-text) 32%, transparent);
+  background: color-mix(in oklab, var(--selection-text) 16%, transparent);
+  color: var(--selection-text);
+}
+
+.git-changes__row.shell-overlay__row--active .git-changes__marker--none {
+  color: color-mix(in oklab, var(--selection-text) 55%, transparent);
 }
 
 .git-changes__path {
@@ -13168,94 +13615,254 @@ td.catalogue__name-cell {
 }
 
 .git-changes__name {
-  flex: none;
-  max-width: 60%;
+  flex: 0 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--text-primary);
+  font-weight: 500;
 }
 
-.git-changes__folder {
+.git-changes__name:not(:last-child) {
+  max-width: 55%;
+}
+
+.git-changes__folder,
+.git-changes__renamed {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--text-secondary);
+  font-family: var(--font-mono);
   font-size: var(--text-xs);
+}
+
+.git-changes__folder {
+  flex: 1 1 auto;
+}
+
+.git-changes__renamed {
+  flex: 0 1 auto;
+}
+
+.git-changes__row.shell-overlay__row--active .git-changes__name {
+  color: var(--selection-text);
+  font-weight: 600;
+}
+
+.git-changes__row.shell-overlay__row--active .git-changes__folder,
+.git-changes__row.shell-overlay__row--active .git-changes__renamed {
+  color: color-mix(in oklab, var(--selection-text) 80%, transparent);
+}
+
+.git-changes__row-end {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.git-changes__row-enter {
+  padding: 0 5px;
+  border: 1px solid color-mix(in oklab, var(--selection-text) 38%, transparent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklab, var(--selection-text) 14%, transparent);
+  color: var(--selection-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.4;
 }
 
 .git-changes__conflict {
   padding: 1px var(--space-2);
   border-radius: 999px;
-  background: color-mix(in oklab, var(--danger) 14%, var(--surface-base));
+  background: color-mix(in oklab, var(--danger) 15%, var(--surface-base));
   color: var(--danger);
   font-size: var(--text-xs);
   font-weight: 600;
+  white-space: nowrap;
 }
 
-.git-changes__status,
-.git-changes__clean {
+.git-changes__row.shell-overlay__row--active .git-changes__conflict {
+  background: color-mix(in oklab, var(--selection-text) 18%, transparent);
+  color: var(--selection-text);
+}
+
+.svn-changes__details {
+  grid-column: 3 / -1;
   display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding-top: 2px;
+}
+
+.svn-changes__chip {
+  display: inline-flex;
   align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  font-size: 0.6875rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.svn-changes__chip--attention {
+  border-color: color-mix(in oklab, var(--attention) 35%, var(--border-subtle));
+  background: color-mix(in oklab, var(--attention) 12%, var(--surface-base));
+  color: var(--attention);
+}
+
+.svn-changes__chip--external {
+  border-color: color-mix(in oklab, var(--file-color-purple) 35%, var(--border-subtle));
+  background: color-mix(in oklab, var(--file-color-purple) 12%, var(--surface-base));
+  color: var(--file-color-purple);
+}
+
+.git-changes__row.shell-overlay__row--active .svn-changes__chip {
+  border-color: color-mix(in oklab, var(--selection-text) 32%, transparent);
+  background: color-mix(in oklab, var(--selection-text) 14%, transparent);
+  color: var(--selection-text);
+}
+
+.git-changes__state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   gap: var(--space-2);
+  flex: 1 1 auto;
+  padding: var(--space-8) var(--space-4);
+  text-align: center;
+}
+
+.git-changes__state-spinner {
+  width: 1.5rem;
+  height: 1.5rem;
+  color: var(--action);
+}
+
+.git-changes__state-icon {
+  width: 28px;
+  height: 28px;
+  color: var(--text-secondary);
+}
+
+.git-changes__clean-icon {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  color: var(--file-color-green);
+}
+
+.git-changes__state-title {
   margin: 0;
-  padding: var(--space-2) 0;
+  color: var(--text-primary);
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+.git-changes__state-detail {
+  margin: 0;
   color: var(--text-secondary);
   font-size: var(--text-sm);
 }
 
-.git-changes__clean {
-  justify-content: center;
-  padding: var(--space-6) 0;
+.git-changes__status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 2px 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
 }
 
 .git-changes__status-icon,
-.git-changes__clean-icon,
 .git-changes__notice-icon {
   flex: none;
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
 }
 
-.git-changes__clean-icon {
-  color: var(--action);
+.git-changes__spin {
+  animation: panel-listing-spin 800ms linear infinite;
 }
 
 .git-changes__notice {
   display: flex;
   align-items: flex-start;
   gap: var(--space-2);
-  margin: var(--space-2) 0;
-  padding: var(--space-3);
+  padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border-subtle);
   border-left: 3px solid var(--danger);
   border-radius: var(--radius-sm);
   background: var(--surface-sunken);
 }
 
+.git-changes__notice--padded {
+  margin: var(--space-4);
+}
+
+.git-changes__notice--warn {
+  border-left-color: var(--attention);
+}
+
 .git-changes__notice-icon {
   color: var(--danger);
+  margin-top: 1px;
+}
+
+.git-changes__notice-icon--warn {
+  color: var(--attention);
 }
 
 .git-changes__notice-text {
   margin: 0;
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
   overflow-wrap: anywhere;
 }
 
 .git-changes__actions {
+  display: flex;
   align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3) var(--space-4);
+}
+
+.git-changes__footer-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
 }
 
 .git-changes__pager {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  margin-right: auto;
+  gap: var(--space-1);
+}
+
+.git-changes__page-edge {
+  min-width: 1.85rem;
+  padding-inline: var(--space-1);
+}
+
+.git-changes__range-group {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  padding: 0 var(--space-1);
+  white-space: nowrap;
 }
 
 .git-changes__range {
-  color: var(--text-secondary);
-  font-size: var(--text-sm);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
 }
 
@@ -13548,4 +14155,67 @@ td.catalogue__name-cell {
 
 .trash-panel__context-item--danger {
   color: var(--danger);
+}
+
+.git-changes__page-num {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.git-changes__hints {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.git-changes__hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.git-changes__kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--border-subtle);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  line-height: 1.3;
+}
+
+.git-changes__buttons {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+.git-changes__action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.git-changes__btn-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+@media (max-width: 720px) {
+  .svn-changes__meta-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .git-changes__hints {
+    display: none;
+  }
 }

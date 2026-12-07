@@ -263,6 +263,7 @@ fn queue_window_rejects_oversize_request_without_touching_the_engine() {
     let requested = MAX_ROW_WINDOW_LEN + 1;
     let err = wire
         .ask(Query::QueueWindow {
+            filter: None,
             view: QueueView::Active,
             offset: 0,
             len: requested,
@@ -318,6 +319,7 @@ fn queue_window_zero_length_is_a_valid_count_only_read() {
 
     let window = match wire
         .ask(Query::QueueWindow {
+            filter: None,
             view: QueueView::History,
             offset: 0,
             len: 0,
@@ -529,6 +531,7 @@ fn queue_window_and_summary_report_the_same_order_generation_at_rest() {
     };
     let window = match wire
         .ask(Query::QueueWindow {
+            filter: None,
             view: QueueView::History,
             offset: 0,
             len: 10,
@@ -674,6 +677,7 @@ fn queue_window_accepts_a_request_at_exactly_the_maximum_length() {
 
     match wire
         .ask(Query::QueueWindow {
+            filter: None,
             view: QueueView::Active,
             offset: 0,
             len: MAX_ROW_WINDOW_LEN,
@@ -737,6 +741,7 @@ fn a_job_crossing_from_active_to_history_bumps_the_order_generation_a_client_see
 
     let active = match wire
         .ask(Query::QueueWindow {
+            filter: None,
             view: QueueView::Active,
             offset: 0,
             len: 10,
@@ -759,6 +764,7 @@ fn a_job_crossing_from_active_to_history_bumps_the_order_generation_a_client_see
 
     let history = match wire
         .ask(Query::QueueWindow {
+            filter: None,
             view: QueueView::History,
             offset: 0,
             len: 10,
@@ -774,6 +780,7 @@ fn a_job_crossing_from_active_to_history_bumps_the_order_generation_a_client_see
 
     let active_after = match wire
         .ask(Query::QueueWindow {
+            filter: None,
             view: QueueView::Active,
             offset: 0,
             len: 10,

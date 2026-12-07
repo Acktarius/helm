@@ -539,7 +539,8 @@
 //! `folders.forget_suggestion` answers [`QueryResult::ForgetSuggestion`] and
 //! `folders.clear_suggestions` answers [`QueryResult::ClearSuggestions`].
 //! Suggestion-control changes through `UpdateSettings` answer
-//! [`QueryResult::SuggestionSettingsUpdated`]; unrelated updates keep no payload.
+//! [`QueryResult::SuggestionSettingsUpdated`] with a History outcome when both change.
+//! History-only retention changes answer [`QueryResult::HistorySettingsUpdated`].
 //! Until a suggestions store is attached, the observation is `not_attached`
 //! and those commands answer [`ApiErrorKind::SuggestionsStoreInactive`].
 //!
@@ -869,6 +870,10 @@ pub enum Category {
 /// keybinding acts on. A frontend that wants to act on a specific,
 /// possibly-inactive tab first switches to it (`Execute` with a
 /// tab/pane-switching command id), then dispatches.
+// ponytail: `UpdateSettings` is the large variant (a flat list of optional
+// fields). A command is built once per call and moved, never stored in bulk;
+// boxing it would change every constructor for no measurable gain.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Command {
     /// Validate or save managed-folder settings through the same loader as the CLI.
@@ -876,6 +881,10 @@ pub enum Command {
         edit: ManagedConfigEdit,
         #[serde(default)]
         dry_run: bool,
+    },
+    /// Install or remove Helm's user-level daily managed-folders scheduled check.
+    SetManagedSchedule {
+        enabled: bool,
     },
     /// Save the folder tree layout and apply it to the open workspace.
     SetFolderTreeLayout {
@@ -888,6 +897,10 @@ pub enum Command {
     },
     SetGitDimIgnored {
         enabled: bool,
+    },
+    /// Choose where Git/SVN status badges appear in file panes.
+    SetVcsBadgePosition {
+        position: VcsBadgePosition,
     },
     /// Check the revision and atomically replace the ordered file colour rules.
     SetFileColorRules {
@@ -1133,6 +1146,25 @@ pub enum Command {
     DismissHistoryJob {
         job: JobId,
     },
+    /// Retry the recorded failed items of a finished operation.
+    RetryFailed {
+        job: JobId,
+        #[serde(default, skip_serializing_if = "is_false")]
+        dry_run: bool,
+    },
+    /// Show a finished operation's first source, or that source's
+    /// counterpart where the operation wrote it, in a pane with the cursor
+    /// on it. `source` defaults to the active pane, `destination` to the
+    /// other one. Answers [`QueryResult::Revealed`]; the selection is never
+    /// changed. A job not in History is [`ApiErrorKind::UnknownJob`], a side
+    /// the job does not have [`ApiErrorKind::NothingToReveal`], an
+    /// unreachable folder [`ApiErrorKind::RevealUnavailable`].
+    RevealJobPath {
+        job: JobId,
+        which: RevealWhich,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pane: Option<PaneSide>,
+    },
     /// Stop the provider-owned retry attempt at `attempt`, addressed by
     /// attempt id — never job-scoped (`remote-connect` spec: "Stop retrying
     /// SHALL address that attempt... UI and job observers MUST NOT start
@@ -1303,6 +1335,15 @@ pub enum Command {
         /// untouched. `false` stops discovery and clears the session cache.
         #[serde(default)]
         project_places: Option<bool>,
+        /// Days of History to keep. Zero disables the age limit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history_keep_days: Option<u32>,
+        /// Maximum number of finished jobs to keep in History.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history_keep_jobs: Option<u32>,
+        /// Preview a History change by counting removals without saving settings.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dry_run: Option<bool>,
     },
 
     // ---------------------------------------------------------- session ---
@@ -1872,6 +1913,8 @@ pub enum Query {
         refresh: bool,
     },
     ManagedSettings,
+    /// Most recent report written by `helm-cli managed run-scheduled`, if any.
+    ManagedLastReport,
     /// What a proposed location would report, using an unsaved configuration.
     ManagedSettingsPreview {
         draft: ManagedLocationDraft,
@@ -2278,6 +2321,8 @@ pub enum Query {
         view: QueueView,
         offset: u64,
         len: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<HistoryFilter>,
     },
     /// A fixed-size digest of the whole queue — see [`QueueSummary`]. Bounded
     /// by job-state cardinality (ADR-0002), never by queue length.
@@ -2789,12 +2834,16 @@ pub enum QueryResult {
     ManagedQuarantineWindow(ManagedQuarantineWindow),
     ManagedSettings(ManagedSettingsSnapshot),
     ManagedSettingsChange(ManagedConfigChange),
+    ManagedLastReport(Option<ManagedLastReport>),
+    ManagedSchedule(ManagedScheduleState),
     FolderTree(FolderTreeResult),
     GitSettings {
         installed: bool,
         enabled: bool,
         #[serde(default)]
         dim_ignored: bool,
+        #[serde(default)]
+        badge_position: VcsBadgePosition,
     },
     GitChanges(GitChangesPage),
     SvnSettings {
@@ -2858,7 +2907,12 @@ pub enum QueryResult {
         disabled: Option<SuggestionSettingsTransition>,
         purge: Option<ExclusionPurgeOutcome>,
         fresh: bool,
+        /// History outcome when the same command also changed retention.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history: Option<HistorySettingsUpdate>,
     },
+    /// A saved or previewed History retention change.
+    HistorySettingsUpdated(HistorySettingsUpdate),
     FolderQuickMenu(FolderQuickMenu),
     FolderContext(FolderOpenContext),
     /// Answers [`Query::PlaceAvailability`].
@@ -2934,6 +2988,18 @@ pub enum QueryResult {
     /// caller that could not learn the id would have to guess which of the
     /// queue's jobs was its own.
     JobQueued(JobId),
+    /// Answers [`Command::RetryFailed`], including refusals and dry runs.
+    RetryFailed(RetryOutcome),
+    /// Answers [`Command::RevealJobPath`]: the pane shows `folder`. `item`
+    /// is the job's path that was asked for. When it no longer exists,
+    /// `missing` is the first path below `folder` that is gone (the item
+    /// itself when only it is gone) and the cursor is not on it.
+    Revealed {
+        folder: VPathRepr,
+        item: VPathRepr,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        missing: Option<VPathRepr>,
+    },
     /// Answers [`Query::Settings`].
     Settings(SettingsSnapshot),
     /// Answers [`Query::EditorDiagnostics`].
@@ -6931,6 +6997,97 @@ pub struct JobInfo {
     /// Missing parent directories recreated during a trash-restore job (bounded).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recreated_parents: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<OpKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<PathDisplay>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_of: Option<JobId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retried_as: Option<JobId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<RetryAvailability>,
+}
+
+/// Operation groups used by the History filter and job rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum OpKind {
+    Copy,
+    Move,
+    DeleteAndTrash,
+    Rename,
+    NewFolder,
+    Attributes,
+    Archive,
+    Other,
+}
+
+/// The first displayed path and the number of sources it represents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PathDisplay {
+    pub path: String,
+    pub count: u64,
+}
+
+/// Whether the engine has enough information to retry a job's failures.
+///
+/// For a multi-rename, `covered` is an upper bound until a dry run or retry
+/// checks where each file is now: pairs whose file is gone are left out then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum RetryAvailability {
+    Available { covered: u64, total: u64 },
+    Unavailable { reason: RetryRefusal },
+}
+
+/// Why the engine cannot retry the failed work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum RetryRefusal {
+    NotFinished,
+    NotInHistory,
+    NothingToRetry,
+    DetailsUnavailable,
+    Unsupported,
+}
+
+/// Which path of a finished job [`Command::RevealJobPath`] shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RevealWhich {
+    /// The first source, in its folder.
+    Source,
+    /// The first source's counterpart in the folder the operation wrote to.
+    Destination,
+}
+
+/// One input path or source/target pair that a retry would submit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RetryItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<VPathRepr>,
+    pub target: VPathRepr,
+}
+
+/// Result of attempting to retry recorded failed work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum RetryOutcome {
+    Submitted {
+        job: JobId,
+        covered: u64,
+        total: u64,
+    },
+    /// The rebuilt inputs, bounded by the journal's per-job failure cap.
+    DryRun {
+        items: Vec<RetryItem>,
+        /// How many recorded failures the items cover — the count a
+        /// submission would report. Fewer than `items` for a multi-rename
+        /// that also finishes cycle partners no failure names.
+        #[serde(default)]
+        covered: u64,
+    },
+    Refused(RetryRefusal),
 }
 
 /// Display facts for a parked failure. Internal retry proofs and mutation
@@ -6986,11 +7143,7 @@ impl JobInfo {
     /// differently sooner or later — the same reasoning that put
     /// `is_clean_success` here.
     pub fn is_clean_outcome(&self) -> bool {
-        match self.state {
-            JobState::Completed => true,
-            JobState::CompletedWithErrors => self.failure_count == 0,
-            _ => false,
-        }
+        StatusGroup::for_job(self.state, self.failure_count) == Some(StatusGroup::Completed)
     }
 }
 
@@ -7048,6 +7201,48 @@ pub enum QueueView {
     History,
 }
 
+/// Criteria for History, applied together. An empty kind set matches every kind.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct HistoryFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<StatusGroup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<OpKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum StatusGroup {
+    Problems,
+    Completed,
+    Cancelled,
+}
+
+impl StatusGroup {
+    /// Classify a queue row. Skipped items alone are a clean finish.
+    pub fn for_job(state: JobState, failure_count: u64) -> Option<Self> {
+        match state {
+            JobState::Failed => Some(Self::Problems),
+            JobState::CompletedWithErrors if failure_count != 0 => Some(Self::Problems),
+            JobState::Completed | JobState::CompletedWithErrors => Some(Self::Completed),
+            JobState::Cancelled => Some(Self::Cancelled),
+            JobState::Queued
+            | JobState::Running
+            | JobState::Paused
+            | JobState::AwaitingDecision => None,
+        }
+    }
+}
+
+/// Status counts for the current kind and path filters, before applying status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct HistoryCounts {
+    pub problems: u64,
+    pub completed: u64,
+    pub cancelled: u64,
+}
+
 /// One page of a [`QueueView`] — wire mirror of `helm_ops::QueueWindow`.
 /// Answers [`Query::QueueWindow`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -7060,6 +7255,9 @@ pub struct QueueWindow {
     /// reports; a caller comparing the two knows whether its page and its
     /// summary describe the same membership/order.
     pub order_generation: u64,
+    /// Present for History, including an empty History window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<HistoryCounts>,
 }
 
 /// One count per [`JobState`] variant, across every job the engine holds —
@@ -7856,6 +8054,27 @@ pub struct ViewerSettingsSnapshot {
     pub maximized_f3: bool,
 }
 
+/// Where version-control status badges appear in a file pane.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VcsBadgePosition {
+    /// Own column on the far right (after Modified).
+    #[default]
+    Right,
+    /// Fixed slot on the left, before the entry icon and name.
+    Left,
+}
+
+impl VcsBadgePosition {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Right => "right",
+            Self::Left => "left",
+        }
+    }
+}
+
 /// The `[panel]` settings section, on the wire — part of [`SettingsSnapshot`].
 ///
 /// `sort_key`/`sort_direction` reuse [`SortKey`]/[`SortDirection`] (the same
@@ -7903,6 +8122,43 @@ pub struct SettingsSnapshot {
     /// still carries it.
     #[serde(default)]
     pub find: FindSettingsSnapshot,
+    /// History retention. Older snapshots deserialize with the shipped defaults.
+    #[serde(default)]
+    pub history: HistorySettingsSnapshot,
+}
+
+/// The settings that bound finished jobs in History.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct HistorySettingsSnapshot {
+    /// Days to keep. Zero disables the age limit.
+    pub keep_days: u32,
+    /// Maximum finished jobs to keep.
+    pub keep_jobs: u32,
+}
+
+impl Default for HistorySettingsSnapshot {
+    fn default() -> Self {
+        Self {
+            keep_days: 90,
+            keep_jobs: 1_000,
+        }
+    }
+}
+
+/// The effect of applying or previewing a History settings change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HistorySettingsUpdate {
+    /// Finished jobs removed, or the number that would be removed in a dry run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u64>,
+    /// The saved retention policy will take effect the next time History opens.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub apply_on_next_open: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 /// Saved copy and move defaults.
@@ -8310,6 +8566,12 @@ pub enum ApiErrorKind {
     /// must handle both error shapes for the same underlying condition, not
     /// just this one.**
     UnknownJob,
+    /// A reveal could not reach the folder that holds the item (provider
+    /// failure or no mount). `target` names the folder; no pane changed.
+    RevealUnavailable,
+    /// A reveal asked for a side the job does not have: a delete, trash or
+    /// undo wrote no destination, and an undo names no source.
+    NothingToReveal,
     /// A bounded row window (`Query::QueueWindow`/`Query::FileOutcomeWindow`)
     /// asked for more rows than [`MAX_ROW_WINDOW_LEN`] allows. Refused
     /// outright rather than silently answered with fewer rows than asked —
@@ -10853,6 +11115,12 @@ quick_search: None,
                 awaiting_resume: false,
                 finish_time: None,
                 recreated_parents: Vec::new(),
+                kind: None,
+                source: None,
+                destination: None,
+                retry_of: None,
+                retried_as: None,
+                retry: None,
             }]),
             query_result_job: QueryResult::Job(Some(JobInfo {
                 transfer: None,
@@ -10880,6 +11148,12 @@ quick_search: None,
                 awaiting_resume: false,
                 finish_time: None,
                 recreated_parents: Vec::new(),
+                kind: None,
+                source: None,
+                destination: None,
+                retry_of: None,
+                retried_as: None,
+                retry: None,
             })),
             query_result_job_errors: QueryResult::JobErrors(JobErrorWindow {
                 errors: vec![JobError {
@@ -10912,9 +11186,16 @@ quick_search: None,
                     awaiting_resume: false,
                     finish_time: None,
                     recreated_parents: Vec::new(),
+                    kind: None,
+                    source: None,
+                    destination: None,
+                    retry_of: None,
+                    retried_as: None,
+                    retry: None,
                 }],
                 total: 1,
                 order_generation: 2,
+                counts: None,
             }),
             query_result_queue_summary: QueryResult::QueueSummary(QueueSummary {
                 counts: QueueStateCounts {
@@ -10991,6 +11272,7 @@ quick_search: None,
             }),
             query_result_job_queued: QueryResult::JobQueued(JobId::new(5)),
             query_result_settings: QueryResult::Settings(SettingsSnapshot {
+                history: Default::default(),
                 transfer: None,
                 favorites: FavoritesSettingsSnapshot::default(),
                 navigation: NavigationSettingsSnapshot::default(),
@@ -11686,6 +11968,12 @@ quick_search: None,
             awaiting_resume: false,
             finish_time: None,
             recreated_parents: Vec::new(),
+            kind: None,
+            source: None,
+            destination: None,
+            retry_of: None,
+            retried_as: None,
+            retry: None,
         };
         let text = serde_json::to_string(&info).expect("serialises");
         for expected in [
@@ -11724,6 +12012,12 @@ quick_search: None,
             awaiting_resume: false,
             finish_time: None,
             recreated_parents: Vec::new(),
+            kind: None,
+            source: None,
+            destination: None,
+            retry_of: None,
+            retried_as: None,
+            retry: None,
         };
 
         let skipped_only = job(JobState::CompletedWithErrors, 0, 3);
@@ -11811,6 +12105,12 @@ quick_search: None,
             pending_failure_count: 0,
             finish_time: None,
             recreated_parents: Vec::new(),
+            kind: None,
+            source: None,
+            destination: None,
+            retry_of: None,
+            retried_as: None,
+            retry: None,
         }));
         let answered = Command::ResolveConflict {
             job: JobId::new(1),
@@ -11976,6 +12276,9 @@ quick_search: None,
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
                 project_places: None,
+                history_keep_days: None,
+                history_keep_jobs: None,
+                dry_run: None,
             }
         );
 
@@ -12014,6 +12317,9 @@ quick_search: None,
             suggest_removable_folders: None,
             suggestion_exclusions: None,
             project_places: None,
+            history_keep_days: None,
+            history_keep_jobs: None,
+            dry_run: None,
         };
         let value = serde_json::to_value(&partial).expect("serialize");
         assert_eq!(
@@ -12099,6 +12405,9 @@ quick_search: None,
             suggest_removable_folders: None,
             suggestion_exclusions: None,
             project_places: None,
+            history_keep_days: None,
+            history_keep_jobs: None,
+            dry_run: None,
         };
         let value = serde_json::to_value(&full).expect("serialize");
         assert_eq!(
@@ -12259,6 +12568,9 @@ quick_search: None,
             suggest_removable_folders: None,
             suggestion_exclusions: None,
             project_places: None,
+            history_keep_days: None,
+            history_keep_jobs: None,
+            dry_run: None,
         };
         let value = serde_json::to_value(&command).expect("serialize update");
         assert_eq!(
@@ -12309,6 +12621,7 @@ quick_search: None,
     #[test]
     fn settings_query_result_round_trips_theme_and_first_run() {
         let result = QueryResult::Settings(SettingsSnapshot {
+            history: Default::default(),
             transfer: None,
             favorites: FavoritesSettingsSnapshot::default(),
             navigation: NavigationSettingsSnapshot::default(),
@@ -12398,6 +12711,7 @@ quick_search: None,
     #[test]
     fn settings_snapshot_new_sections_round_trip() {
         let snapshot = SettingsSnapshot {
+            history: Default::default(),
             transfer: None,
             favorites: FavoritesSettingsSnapshot::default(),
             navigation: NavigationSettingsSnapshot::default(),

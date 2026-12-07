@@ -1,4 +1,4 @@
-# 0177. Trash browsing is a session-scoped pane route over a platform inventory port
+# 0181. Trash browsing is a session-scoped pane route over a platform inventory port
 
 - **Status**: Accepted — refines [ADR-0025](0025-recoverable-delete-is-os-trash-via-platform.md) (adds an in-Helm Trash browser while keeping OS trash outside `VfsProvider`) and extends [ADR-0160](0160-let-windows-request-consent-for-recycling.md)
 - **Date**: 2026-12-07
@@ -59,7 +59,7 @@ macOS provides no supported programmatic restore API for Finder Trash.
    offer **Open Trash in Finder** via `Command::OpenOsTrash` → `SystemOpener`.
 5. **Queued no-overwrite restore and fail-closed permanent delete.**
    Restore (`JobRequest::TrashRestore`) and purge/empty (`JobRequest::TrashPurge`)
-   run through `helm-ops` with Journal Format 12 payloads (missing payloads fail
+   run through `helm-ops` with Journal Format 14 payloads (missing payloads fail
    closed on recovery). Restore strictly forbids `Overwrite` / `OverwriteOlder`
    at API validation, conflict resolution, and platform port layers — collisions
    offer only `Ask`, `Skip`, `Rename` (race-free unique candidate validated

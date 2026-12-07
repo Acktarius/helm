@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>History — B: Query field + timeline</title>
+<link rel="stylesheet" href="mock.css">
+<style>
+  .qbar { display: flex; align-items: center; gap: var(--space-2); padding: 8px var(--space-3); border-bottom: 1px solid var(--border-subtle); position: relative; }
+  .q { flex: 1; height: 30px; }
+  .token { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 4px 0 8px; border-radius: var(--radius-sm);
+    background: color-mix(in oklab, var(--action) 16%, var(--surface-raised)); color: oklch(0.86 0.08 258); font-size: var(--text-xs); white-space: nowrap; }
+  .token .k { color: var(--text-secondary); }
+  .token .ic { width: 10px; height: 10px; }
+  .suggest { position: absolute; left: 300px; top: 40px; width: 280px; z-index: 5; padding: 4px; border-radius: var(--radius-md);
+    background: var(--surface-raised); border: 1px solid var(--border-subtle); box-shadow: var(--shadow-dialog); }
+  .suggest .h { padding: 4px 8px; color: var(--text-secondary); font-size: var(--text-xs); }
+  .suggest .o { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: var(--radius-sm); font-size: var(--text-xs); color: var(--text-primary); }
+  .suggest .o.on { background: var(--surface-hover); }
+  .suggest .o .c { margin-left: auto; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+  .tl { display: grid; grid-template-columns: 116px 1fr; }
+  .gut { padding: 9px var(--space-3) 0; border-right: 1px solid var(--row-divider); color: var(--text-secondary); font-size: var(--text-xs); }
+  .gut b { display: block; color: var(--text-primary); font-weight: 600; font-size: var(--text-sm); }
+  .rowsB { border-bottom: 1px solid var(--border-subtle); }
+  .r { display: grid; grid-template-columns: 44px 22px minmax(0, 220px) minmax(0, 1fr) 170px 76px; align-items: center; gap: 10px;
+    height: 32px; padding: 0 var(--space-3) 0 var(--space-2); border-bottom: 1px solid var(--row-divider); position: relative; }
+  .r:last-child { border-bottom: 0; }
+  .r:hover { background: var(--surface-base); }
+  .r.cursor { background: var(--surface-base); box-shadow: inset 0 0 0 1px var(--cursor-outline); border-radius: var(--radius-sm); }
+  .r .op { width: 22px; height: 22px; }
+  .r .ic { width: 13px; height: 13px; }
+  .r .status { text-align: right; }
+  .menu { position: absolute; right: 12px; top: 30px; z-index: 5; width: 270px; padding: 4px; border-radius: var(--radius-md);
+    background: var(--surface-raised); border: 1px solid var(--border-subtle); box-shadow: var(--shadow-dialog); }
+  .mi { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: var(--radius-sm); color: var(--text-primary); font-size: var(--text-xs); }
+  .mi.on { background: var(--surface-hover); }
+  .mi kbd { margin-left: auto; }
+  .mi.retry { color: oklch(0.86 0.08 258); font-weight: 600; }
+  .sep { height: 1px; margin: 4px 2px; background: var(--border-subtle); }
+</style></head>
+<body>
+<div class="window">
+  <div class="toolbar"><span>Locations</span><span>New folder</span><span>Quick view</span><span>Find files</span></div>
+  <div class="panes">
+    <div class="pane active"><div class="tabs"></div><div class="path">C: › Users › Irena › Pictures</div><div class="rows"></div></div>
+    <div class="splitter"></div>
+    <div class="pane"><div class="tabs"></div><div class="path">E: › Backup › Pictures</div><div class="rows"></div></div>
+  </div>
+
+  <section class="drawer" aria-label="Operations">
+    <div class="dh">
+      <h2>Operations</h2>
+      <span class="tab">Active <span class="count">0</span></span>
+      <span class="tab on">History <span class="count">214</span></span>
+      <span class="spacer"></span>
+      <button class="btn ghost">Clear history…</button>
+      <button class="btn ghost icon-btn" aria-label="Collapse"><i data-icon="caret-down"></i></button>
+    </div>
+
+    <div class="qbar">
+      <label class="field q"><i data-icon="magnifying-glass"></i>
+        <span class="token"><span class="k">status</span> problems <i data-icon="close"></i></span>
+        <span class="token"><span class="k">type</span> copy <i data-icon="close"></i></span>
+        <input value="lisbon" aria-label="Search history"></label>
+      <span class="shown time">1 match</span>
+      <div class="suggest" role="listbox">
+        <div class="h">Narrow by type</div>
+        <div class="o on"><i data-icon="copy"></i> type: copy <span class="c">96</span></div>
+        <div class="o"><i data-icon="arrow-right"></i> type: move <span class="c">41</span></div>
+        <div class="o"><i data-icon="empty-queue"></i> type: delete or trash <span class="c">58</span></div>
+        <div class="o"><i data-icon="wrench"></i> type: rename or attributes <span class="c">19</span></div>
+      </div>
+    </div>
+
+    <div class="list">
+      <div class="tl">
+        <div class="gut"><b>Today</b>Sat 5 Dec</div>
+        <div class="rowsB">
+          <div class="r cursor">
+            <span class="time">14:32</span><span class="op bad"><i data-icon="copy"></i></span>
+            <span class="title">Copied 214 files</span>
+            <span class="route"><span class="p src">…\Pictures\2026-11 Lisbon</span><i data-icon="arrow-right"></i><span class="p">E:\Backup\Pictures</span></span>
+            <span class="status bad">3 failed · 211 copied</span>
+            <button class="btn ghost" aria-label="Actions">Actions <i data-icon="caret-down"></i></button>
+            <div class="menu" role="menu">
+              <div class="mi retry on"><i data-icon="arrow-clockwise"></i>Retry 3 failed files <kbd>R</kbd></div>
+              <div class="sep"></div>
+              <div class="mi"><i data-icon="dir"></i>Show source in left pane <kbd>S</kbd></div>
+              <div class="mi"><i data-icon="arrow-right"></i>Show destination in right pane <kbd>D</kbd></div>
+              <div class="mi"><i data-icon="info"></i>Details <kbd>Enter</kbd></div>
+              <div class="sep"></div>
+              <div class="mi"><i data-icon="close"></i>Remove from history <kbd>Del</kbd></div>
+            </div>
+          </div>
+          <div class="r"><span class="time">13:05</span><span class="op"><i data-icon="arrow-right"></i></span><span class="title">Moved 12 files</span>
+            <span class="route"><span class="p src">C:\Users\Irena\Downloads</span><i data-icon="arrow-right"></i><span class="p">D:\Projects\helm\fixtures</span></span><span class="status">Completed</span><span></span></div>
+          <div class="r"><span class="time">11:48</span><span class="op"><i data-icon="empty-queue"></i></span><span class="title">Moved 3 items to Trash</span>
+            <span class="route"><span class="p">D:\Projects\scratch</span></span><span class="status">Completed</span><span></span></div>
+          <div class="r"><span class="time">09:14</span><span class="op muted"><i data-icon="copy"></i></span><span class="title">Copied sample-desktop.iso</span>
+            <span class="route"><span class="p src">D:\ISO</span><i data-icon="arrow-right"></i><span class="p">\\nas\share\iso</span></span><span class="status warn">Cancelled at 62%</span><span></span></div>
+        </div>
+      </div>
+      <div class="tl">
+        <div class="gut"><b>Yesterday</b>Fri 4 Dec</div>
+        <div class="rowsB">
+          <div class="r"><span class="time">18:40</span><span class="op bad"><i data-icon="empty-queue"></i></span><span class="title">Deleted 1,208 files</span>
+            <span class="route"><span class="p">D:\tmp\build-cache</span></span><span class="status bad">17 failed · 1,191 deleted</span><span></span></div>
+          <div class="r"><span class="time">16:02</span><span class="op"><i data-icon="copy"></i></span><span class="title">Copied 4 files</span>
+            <span class="route"><span class="p src">sftp://deploy@web01/var/log/nginx</span><i data-icon="arrow-right"></i><span class="p">C:\logs\web01</span></span><span class="status">Completed</span><span></span></div>
+          <div class="r"><span class="time">09:30</span><span class="op"><i data-icon="folder-plus"></i></span><span class="title">Created folder 2026-12</span>
+            <span class="route"><span class="p">D:\Invoices</span></span><span class="status">Completed</span><span></span></div>
+        </div>
+      </div>
+      <div class="tl">
+        <div class="gut"><b>Wednesday</b>2 Dec</div>
+        <div class="rowsB">
+          <div class="r"><span class="time">17:11</span><span class="op"><i data-icon="wrench"></i></span><span class="title">Changed attributes of 40 files</span>
+            <span class="route"><span class="p">D:\Photos\Export</span></span><span class="status">Completed · 2 skipped</span><span></span></div>
+          <div class="r"><span class="time">12:00</span><span class="op"><i data-icon="arrow-right"></i></span><span class="title">Moved folder old-site</span>
+            <span class="route"><span class="p src">D:\Web</span><i data-icon="arrow-right"></i><span class="p">E:\Archive</span></span><span class="status">Completed</span><span></span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="fnbar"><span><b>F3</b>View</span><span><b>F4</b>Edit</span><span><b>F5</b>Copy</span><span><b>F6</b>Move</span><span><b>F7</b>New folder</span><span><b>Del</b>Delete</span><span><b>F9</b>Terminal</span><span><b>Ctrl+P</b>Commands</span></div>
+</div>
+<p class="note"><b>B — Query field + timeline.</b> One search field takes typed filters as removable tokens (<kbd>status: problems</kbd>, <kbd>type: copy</kbd>) plus free path text, with suggestions and counts. Days sit in a left gutter so rows stay one line and twice as many fit. All row actions live in one menu (<b>Actions</b> on the cursor row, or <kbd>Shift+F10</kbd>); letter keys still work on the cursor row.</p>
+<script src="icons.js"></script>
+</body></html>

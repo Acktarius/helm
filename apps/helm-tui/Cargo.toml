@@ -29,6 +29,7 @@ thiserror = { workspace = true }
 helm-testkit = { path = "../../crates/helm-testkit" }
 insta = { workspace = true }
 tempfile = "3"
+toml = "0.8"
 
 [lints]
 workspace = true

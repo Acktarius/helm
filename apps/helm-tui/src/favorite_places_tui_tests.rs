@@ -1376,12 +1376,36 @@ fn favorite_places_tui_feedback_names_come_from_the_ids_not_the_first_page() {
     let root = tempfile::tempdir().expect("root");
     let camera = dir_with(root.path(), "camera", &["a.raw"]);
     let library = dir_with(root.path(), "library", &["b.txt"]);
-    let mut app = open_at(root.path());
-    // More records than one hotlist page holds, the pair last.
-    for index in 0..201 {
-        let dir = dir_with(root.path(), &format!("filler-{index:03}"), &[]);
-        add_folder(&mut app, &format!("Filler {index:03}"), &dir, None);
+    // More records than one hotlist page holds, the pair last. The fillers are
+    // seeded in the store file: adding 201 through the app one by one took
+    // minutes, and adding a record is what the other tests here exercise.
+    #[derive(serde::Serialize)]
+    struct Seed {
+        version: u32,
+        revision: u64,
+        group: Vec<helm_api::FavoriteGroup>,
+        favorite: Vec<FavoriteRecord>,
     }
+    let favorite = (0..201)
+        .map(|index| {
+            let dir = dir_with(root.path(), &format!("filler-{index:03}"), &[]);
+            FavoriteRecord::folder(
+                format!("filler-{index:03}"),
+                format!("Filler {index:03}"),
+                target_of(&dir),
+            )
+        })
+        .collect();
+    let seed = Seed {
+        version: 2,
+        revision: 1,
+        group: Vec::new(),
+        favorite,
+    };
+    let seed = toml::to_string(&seed).expect("seed hotlist");
+    let mut app = crate::test_support::open_isolated_app_with_hotlist(root.path(), &seed);
+    settle(&app);
+    assert_eq!(hotlist(&app).total, 201, "every seeded filler loaded");
     let id = add_pair(&mut app, "Last", side(&camera, None), side(&library, None));
     let sides = pair_sides(&app, &id);
     let result = helm_api::PairOpenResult {

@@ -1150,6 +1150,43 @@ fn job_errors_are_windowed_with_the_total_reported_separately() {
     assert_eq!(past_the_end.total, 3);
 }
 
+#[test]
+fn job_errors_keep_the_same_paths_and_reasons_after_reopen_and_compaction() {
+    let vfs = three_collisions();
+    let dir = tempfile::tempdir().expect("journal directory");
+    let provider = Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>;
+    let mut wire = Wire::with_reopened_engine(&vfs, Arc::clone(&provider), dir.path());
+    let id = wire.submit(copy_three(), ConflictPolicy::Fail);
+    until("the failing job to finish", || wire.state(id).is_terminal());
+    let query = Query::JobErrors {
+        job: id,
+        offset: 0,
+        len: wire.job(id).failure_count as u32,
+    };
+    let QueryResult::JobErrors(expected) = wire.ask(query.clone()).expect("live job errors") else {
+        panic!("expected job errors");
+    };
+    assert!(!expected.errors.is_empty());
+    drop(wire);
+
+    let mut reopened = Wire::with_reopened_engine(&vfs, Arc::clone(&provider), dir.path());
+    assert_eq!(
+        reopened.ask(query.clone()).expect("recovered job errors"),
+        QueryResult::JobErrors(expected.clone()),
+    );
+    drop(reopened);
+
+    let mut journal = helm_ops::Journal::open(dir.path().join("queue.jsonl")).expect("journal");
+    assert!(journal.compact().expect("compact failed job"));
+    drop(journal);
+
+    let mut compacted = Wire::with_reopened_engine(&vfs, provider, dir.path());
+    assert_eq!(
+        compacted.ask(query).expect("compacted job errors"),
+        QueryResult::JobErrors(expected),
+    );
+}
+
 /// A submission carrying a path the VFS cannot parse fails as the same typed
 /// error every other path on the wire gets — before anything is queued.
 #[test]

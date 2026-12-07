@@ -27,22 +27,46 @@ use std::{
 };
 
 const MAX_WORKERS: usize = 2;
-// The permit belongs to the physical worker, including after workspace destruction.
-static WORKERS: AtomicUsize = AtomicUsize::new(0);
-struct Permit;
-impl Permit {
-    fn acquire() -> Option<Self> {
-        WORKERS
+
+/// The physical favorites-import source workers that the workspaces sharing
+/// this pool may run at once (two). A permit belongs to the worker thread, so
+/// it stays taken after the workspace that started the worker is dropped.
+///
+/// Every workspace uses [`FavoritesImportWorkers::process`] unless it is
+/// given its own pool, which tests do so that parallel tests in one process
+/// cannot take each other's permits.
+#[derive(Clone, Debug)]
+pub struct FavoritesImportWorkers(Arc<AtomicUsize>);
+impl Default for FavoritesImportWorkers {
+    /// A new, empty pool (not the process-wide one).
+    fn default() -> Self {
+        Self(Arc::new(AtomicUsize::new(0)))
+    }
+}
+impl FavoritesImportWorkers {
+    /// The process-wide pool every workspace uses by default.
+    pub fn process() -> Self {
+        static PROCESS: std::sync::LazyLock<FavoritesImportWorkers> =
+            std::sync::LazyLock::new(FavoritesImportWorkers::default);
+        PROCESS.clone()
+    }
+    /// Workers currently holding a permit.
+    pub fn occupied(&self) -> usize {
+        self.0.load(Ordering::Acquire)
+    }
+    fn acquire(&self) -> Option<Permit> {
+        self.0
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < MAX_WORKERS).then_some(n + 1)
             })
             .ok()
-            .map(|_| Self)
+            .map(|_| Permit(self.0.clone()))
     }
 }
+struct Permit(Arc<AtomicUsize>);
 impl Drop for Permit {
     fn drop(&mut self) {
-        WORKERS.fetch_sub(1, Ordering::AcqRel);
+        self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -90,6 +114,7 @@ pub(super) struct ImportPreviews {
     queued: Option<Work>,
     workers: Vec<Worker>,
     probe: Arc<dyn QuickAccessProbe>,
+    pool: FavoritesImportWorkers,
 }
 impl Default for ImportPreviews {
     fn default() -> Self {
@@ -98,6 +123,7 @@ impl Default for ImportPreviews {
             queued: None,
             workers: Vec::new(),
             probe: Arc::new(OsQuickAccess),
+            pool: FavoritesImportWorkers::process(),
         }
     }
 }
@@ -160,7 +186,7 @@ impl ImportPreviews {
         if self.queued.is_none() || self.workers.len() >= MAX_WORKERS {
             return;
         }
-        let Some(permit) = Permit::acquire() else {
+        let Some(permit) = self.pool.acquire() else {
             return;
         };
         let Some(work) = self.queued.take() else {
@@ -483,6 +509,13 @@ impl Workspace {
     /// Inject the lazy platform probe. No enumeration happens during configuration.
     pub fn set_favorites_import_explorer_probe(&mut self, probe: Arc<dyn QuickAccessProbe>) {
         self.import_previews.probe = probe;
+    }
+
+    /// Run this workspace's import source workers under `workers` instead of
+    /// the process-wide pool. Give the same pool to a replacement workspace to
+    /// keep the permits its predecessor's hung workers still hold.
+    pub fn set_favorites_import_workers(&mut self, workers: FavoritesImportWorkers) {
+        self.import_previews.pool = workers;
     }
 
     /// Capture handles only; source, store, parsing and classification run off-lock.
@@ -863,7 +896,7 @@ mod tests {
             Ok(QuickAccessSnapshot::default())
         }
     }
-    struct Release(mpsc::Sender<()>);
+    struct Release(mpsc::Sender<()>, FavoritesImportWorkers);
     impl Drop for Release {
         fn drop(&mut self) {
             // Also release the extra worker admitted by the off-by-one mutation.
@@ -871,7 +904,7 @@ mod tests {
                 let _ = self.0.send(());
             }
             let safety = Instant::now() + std::time::Duration::from_secs(10);
-            while WORKERS.load(Ordering::Acquire) != 0 && Instant::now() < safety {
+            while self.1.occupied() != 0 && Instant::now() < safety {
                 std::thread::yield_now();
             }
         }
@@ -910,9 +943,15 @@ mod tests {
             started: Instant::now(),
         });
     }
+    fn previews(pool: &FavoritesImportWorkers) -> ImportPreviews {
+        let mut previews = ImportPreviews::default();
+        previews.pool = pool.clone();
+        previews
+    }
+    /// Pools are independent: workers hung in one pool (another test, or another
+    /// set of workspaces) never take the permits of a workspace given its own.
     #[test]
-    fn physical_permits_survive_owner_drop_and_queue_deadline_is_not_restarted() {
-        let _fixture = FIXTURE.lock().unwrap_or_else(|p| p.into_inner());
+    fn a_full_pool_does_not_take_permits_from_a_separate_pool() {
         let dir = tempfile::tempdir().expect("dir");
         let store = FavoriteStore::at(dir.path().join("favorites.toml"));
         let (entered_tx, entered_rx) = mpsc::channel();
@@ -921,8 +960,46 @@ mod tests {
             entered: entered_tx,
             release: Mutex::new(release_rx),
         });
-        let release = Release(release_tx);
-        let mut owner = ImportPreviews::default();
+        let full = FavoritesImportWorkers::default();
+        let release = Release(release_tx, full.clone());
+        let mut owner = previews(&full);
+        for _ in 0..MAX_WORKERS {
+            queue(&mut owner, &store, probe.clone());
+            owner.poll();
+            entered_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("worker entered");
+        }
+        assert_eq!(full.occupied(), MAX_WORKERS);
+        let separate = FavoritesImportWorkers::default();
+        let mut other = previews(&separate);
+        queue(&mut other, &store, Arc::new(Empty));
+        other.poll();
+        assert_eq!(
+            other.workers.len(),
+            1,
+            "a separate pool admits its own worker"
+        );
+        assert_eq!(full.occupied(), MAX_WORKERS);
+        drop(other);
+        drop(owner);
+        drop(release);
+        assert_eq!(full.occupied(), 0);
+    }
+    #[test]
+    fn physical_permits_survive_owner_drop_and_queue_deadline_is_not_restarted() {
+        let _fixture = FIXTURE.lock().unwrap_or_else(|p| p.into_inner());
+        let pool = FavoritesImportWorkers::default();
+        let dir = tempfile::tempdir().expect("dir");
+        let store = FavoriteStore::at(dir.path().join("favorites.toml"));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let probe = Arc::new(Blocking {
+            entered: entered_tx,
+            release: Mutex::new(release_rx),
+        });
+        let release = Release(release_tx, pool.clone());
+        let mut owner = previews(&pool);
         for _ in 0..MAX_WORKERS {
             queue(&mut owner, &store, probe.clone());
             owner.poll();
@@ -931,7 +1008,7 @@ mod tests {
                 .expect("worker entered");
         }
         drop(owner);
-        let mut next = ImportPreviews::default();
+        let mut next = previews(&pool);
         queue(&mut next, &store, probe.clone());
         next.poll();
         assert!(
@@ -954,7 +1031,7 @@ mod tests {
         drop(release);
         // Join only after releasing controlled work; no hung thread escapes this test.
         let deadline = Instant::now() + std::time::Duration::from_secs(10);
-        while WORKERS.load(Ordering::Acquire) != 0 {
+        while pool.occupied() != 0 {
             assert!(Instant::now() < deadline);
             std::thread::yield_now();
         }
@@ -971,6 +1048,7 @@ mod tests {
     #[test]
     fn active_deadline_times_out_without_releasing_workers_and_keeps_timely_buffered_results() {
         let _fixture = FIXTURE.lock().unwrap_or_else(|p| p.into_inner());
+        let pool = FavoritesImportWorkers::default();
         let dir = tempfile::tempdir().expect("dir");
         let store = FavoriteStore::at(dir.path().join("favorites.toml"));
         let (entered_tx, entered_rx) = mpsc::channel();
@@ -979,14 +1057,14 @@ mod tests {
             entered: entered_tx,
             release: Mutex::new(release_rx),
         });
-        let release = Release(release_tx);
-        let mut owner = ImportPreviews::default();
+        let release = Release(release_tx, pool.clone());
+        let mut owner = previews(&pool);
         queue(&mut owner, &store, probe);
         owner.poll();
         entered_rx
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("worker entered");
-        let occupied = WORKERS.load(Ordering::Acquire);
+        let occupied = pool.occupied();
         owner.active.as_mut().expect("active").deadline =
             Some(Instant::now() - std::time::Duration::from_nanos(1));
         owner.poll();
@@ -998,7 +1076,7 @@ mod tests {
             "active Explorer I/O must publish a logical timeout"
         );
         assert_eq!(
-            WORKERS.load(Ordering::Acquire),
+            pool.occupied(),
             occupied,
             "timeout must retain the actual blocked physical permit"
         );

@@ -241,7 +241,31 @@ impl DriveCache {
             Self::new(Box::new(WindowsDriveProbe))
         }
     }
+}
 
+/// Query free bytes available to the caller on the local volume containing `path`.
+#[must_use]
+pub fn local_available_bytes(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        UnixDriveProbe
+            .probe_local_capacity(path)
+            .map(|(_, available)| available)
+    }
+    #[cfg(windows)]
+    {
+        WindowsDriveProbe
+            .probe_local_capacity(path)
+            .map(|(_, available)| available)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+impl DriveCache {
     /// Return the cached snapshot, probing on first access. Repeated calls
     /// reuse the cache until [`Self::refresh`] is called.
     pub fn read(&self) -> DriveSnapshot {

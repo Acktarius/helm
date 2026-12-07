@@ -192,3 +192,35 @@ fn git_markers_event_requests_listing_redraw() {
     }
     assert!(app.query_counts().workspace > before);
 }
+
+#[test]
+fn git_markers_follow_vcs_badge_position_right_and_left() {
+    let theme = TuiTheme::from_choice(helm_api::ThemeChoice::Dark);
+    let width = 84;
+    let pane = pane(GitScanState::Current, width);
+
+    let disk_right = tempfile::tempdir().unwrap();
+    let app_right = crate::test_support::open_isolated_app_with_settings(
+        disk_right.path(),
+        "version = 1\n[vcs]\ngit = true\nbadge_position = \"right\"\n",
+    );
+    let right_buf = paint(&app_right, &pane, &theme, width);
+    let body = calculate_pane_layout(right_buf.area, false).body;
+    let right_row = line(&right_buf, body.y);
+    assert!(
+        right_row.find("M ").unwrap() > right_row.find("file").unwrap(),
+        "expected badge right of name: {right_row}"
+    );
+
+    let disk_left = tempfile::tempdir().unwrap();
+    let app_left = crate::test_support::open_isolated_app_with_settings(
+        disk_left.path(),
+        "version = 1\n[vcs]\ngit = true\nbadge_position = \"left\"\n",
+    );
+    let left_buf = paint(&app_left, &pane, &theme, width);
+    let left_row = line(&left_buf, body.y);
+    assert!(
+        left_row.find("M ").unwrap() < left_row.find("file").unwrap(),
+        "expected badge left of name: {left_row}"
+    );
+}

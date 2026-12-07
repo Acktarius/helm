@@ -16,27 +16,33 @@ pub(super) struct GitView {
 }
 
 impl App {
-    fn git_settings(&self) -> Option<(bool, bool, bool)> {
+    fn git_settings(&self) -> Option<(bool, bool, bool, helm_api::VcsBadgePosition)> {
         self.shell.with_workspace(|ws, registry, keymap| {
             match handle_query(Some(ws), registry, keymap, Query::GitSettings).ok()? {
                 QueryResult::GitSettings {
                     installed,
                     enabled,
                     dim_ignored,
-                } => Some((installed, enabled, dim_ignored)),
+                    badge_position,
+                } => Some((installed, enabled, dim_ignored, badge_position)),
                 _ => None,
             }
         })
     }
 
     pub(super) fn installed_git_setting(&self) -> Option<bool> {
-        let (installed, enabled, _) = self.git_settings()?;
+        let (installed, enabled, _, _) = self.git_settings()?;
         installed.then_some(enabled)
     }
 
     pub(super) fn dim_git_ignored(&self) -> bool {
         self.git_settings()
-            .is_some_and(|(_, enabled, dim)| enabled && dim)
+            .is_some_and(|(_, enabled, dim, _)| enabled && dim)
+    }
+
+    pub(super) fn vcs_badge_position(&self) -> helm_api::VcsBadgePosition {
+        self.git_settings()
+            .map_or(helm_api::VcsBadgePosition::Right, |(_, _, _, pos)| pos)
     }
 
     pub(super) fn toggle_git_setting(&mut self) {
@@ -71,7 +77,10 @@ impl App {
     }
 
     pub(super) fn open_git_view(&mut self) -> bool {
-        if !self.git_settings().is_some_and(|(_, enabled, _)| enabled) {
+        if !self
+            .git_settings()
+            .is_some_and(|(_, enabled, _, _)| enabled)
+        {
             return false;
         }
         match self.git_command(Command::OpenGitChanges {

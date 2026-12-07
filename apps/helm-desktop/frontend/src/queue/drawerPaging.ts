@@ -31,12 +31,15 @@ export interface QueueWindowState {
  * accumulating rows a stale earlier page already produced. Any other offset
  * appends after the jobs already loaded up to that offset, so paging in
  * order ("load more") grows the loaded set — never "the latest N jobs
- * treated as the whole queue".
+ * treated as the whole queue". A page that would start past the loaded rows
+ * (they were replaced by a shorter offset-0 page meanwhile) is dropped: it
+ * would leave a gap.
  */
 export function mergeQueueWindowPage(
   prev: QueueWindowState,
   page: { jobs: JobInfo[]; offset: number; total: number },
 ): QueueWindowState {
+  if (page.offset > prev.jobs.length) return prev;
   const jobs = page.offset === 0 ? page.jobs : [...prev.jobs.slice(0, page.offset), ...page.jobs];
   return { jobs, total: page.total };
 }

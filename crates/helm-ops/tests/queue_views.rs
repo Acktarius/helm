@@ -260,7 +260,7 @@ fn activity_terminal_featured_ids_do_not_count_as_unfinished_running_work() {
         ))
         .expect("queued");
     let summary = engine.queue_summary();
-    let active = engine.queue_window(QueueView::Active, 0, 2);
+    let active = engine.queue_window(QueueView::Active, 0, 2, None);
     gate.open();
     assert_eq!(engine.wait(running), Some(JobState::Completed));
     assert_eq!(engine.wait(queued), Some(JobState::Completed));
@@ -362,7 +362,7 @@ fn active_is_unaffected_by_how_history_is_paged() {
         ))
         .expect("submit queued");
 
-    let active_before = engine.queue_window(QueueView::Active, 0, 10);
+    let active_before = engine.queue_window(QueueView::Active, 0, 10, None);
     assert_eq!(
         source_ids(&active_before),
         vec![running.get(), queued.get()]
@@ -371,12 +371,12 @@ fn active_is_unaffected_by_how_history_is_paged() {
     // Read History at several offsets and lengths — a caller reading *any*
     // page of terminal work must not change what Active reports.
     for (offset, len) in [(0u64, 1u32), (2, 2), (10, 5), (0, 100)] {
-        let history = engine.queue_window(QueueView::History, offset, len);
+        let history = engine.queue_window(QueueView::History, offset, len, None);
         assert_eq!(
             history.total, TERMINAL as u64,
             "reading offset {offset} len {len} must not change History's own total"
         );
-        let active_after = engine.queue_window(QueueView::Active, 0, 10);
+        let active_after = engine.queue_window(QueueView::Active, 0, 10, None);
         assert_eq!(
             source_ids(&active_after),
             vec![running.get(), queued.get()],
@@ -422,7 +422,7 @@ fn byte_progress_does_not_change_ordering_generation_or_reorder() {
         .expect("submit small");
 
     let generation_before = engine.queue_summary().order_generation;
-    let window_before = engine.queue_window(QueueView::Active, 0, 10);
+    let window_before = engine.queue_window(QueueView::Active, 0, 10, None);
     assert_eq!(source_ids(&window_before), vec![big.get(), small.get()]);
     let bytes_before = engine.job(big).expect("job").progress.bytes_done;
     assert!(bytes_before > 0, "progress must already have moved");
@@ -442,7 +442,7 @@ fn byte_progress_does_not_change_ordering_generation_or_reorder() {
     );
 
     let generation_after = engine.queue_summary().order_generation;
-    let window_after = engine.queue_window(QueueView::Active, 0, 10);
+    let window_after = engine.queue_window(QueueView::Active, 0, 10, None);
     assert_eq!(
         generation_after, generation_before,
         "byte progress alone must not bump the ordering generation"
@@ -605,7 +605,7 @@ fn active_priority_order_and_stable_submission_order_within_a_group() {
     assert_eq!(engine.job(q1).expect("job").state, JobState::Queued);
     assert_eq!(engine.job(q2).expect("job").state, JobState::Queued);
 
-    let active = engine.queue_window(QueueView::Active, 0, 10);
+    let active = engine.queue_window(QueueView::Active, 0, 10, None);
     assert_eq!(
         source_ids(&active),
         vec![p.get(), a.get(), u.get(), q1.get(), q2.get()],
@@ -688,7 +688,7 @@ fn a_recovered_job_sorts_above_a_running_job() {
     until("c to be held running", || gate2.arrivals() == 1);
     assert_eq!(engine2.job(id_c).expect("job").state, JobState::Running);
 
-    let active = engine2.queue_window(QueueView::Active, 0, 10);
+    let active = engine2.queue_window(QueueView::Active, 0, 10, None);
     assert_eq!(
         source_ids(&active),
         vec![id_a.get(), id_c.get()],
@@ -777,15 +777,15 @@ fn paging_past_the_end_returns_empty_with_the_true_total_and_honors_length() {
         ))
         .expect("submit queued");
 
-    let history_past_end = engine.queue_window(QueueView::History, 100, 5);
+    let history_past_end = engine.queue_window(QueueView::History, 100, 5, None);
     assert!(history_past_end.jobs.is_empty());
     assert_eq!(history_past_end.total, 3);
 
-    let active_past_end = engine.queue_window(QueueView::Active, 100, 5);
+    let active_past_end = engine.queue_window(QueueView::Active, 100, 5, None);
     assert!(active_past_end.jobs.is_empty());
     assert_eq!(active_past_end.total, 2);
 
-    let history_page = engine.queue_window(QueueView::History, 0, 2);
+    let history_page = engine.queue_window(QueueView::History, 0, 2, None);
     assert_eq!(
         history_page.jobs.len(),
         2,
@@ -793,7 +793,7 @@ fn paging_past_the_end_returns_empty_with_the_true_total_and_honors_length() {
     );
     assert_eq!(history_page.total, 3);
 
-    let active_page = engine.queue_window(QueueView::Active, 0, 1);
+    let active_page = engine.queue_window(QueueView::Active, 0, 1, None);
     assert_eq!(active_page.jobs.len(), 1);
     assert_eq!(active_page.total, 2);
 

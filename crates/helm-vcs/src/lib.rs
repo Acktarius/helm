@@ -23,6 +23,17 @@ pub struct Status {
     pub marker_index: Option<MarkerIndex>,
 }
 
+impl PartialEq for Status {
+    fn eq(&self, other: &Self) -> bool {
+        self.branch == other.branch
+            && self.oid == other.oid
+            && self.ahead_behind == other.ahead_behind
+            && self.changes == other.changes
+    }
+}
+
+impl Eq for Status {}
+
 pub fn discover(directory: &Path, cancel: &AtomicBool) -> io::Result<PathBuf> {
     rev_parse_path(directory, "--show-toplevel", cancel)
 }

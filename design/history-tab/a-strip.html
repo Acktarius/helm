@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>History — A: Filter strip</title>
+<link rel="stylesheet" href="mock.css">
+<style>
+  .filters { display: flex; align-items: center; gap: var(--space-2); padding: 8px var(--space-3); border-bottom: 1px solid var(--border-subtle); }
+  .filters .field { width: 300px; }
+  .shown { color: var(--text-secondary); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+  .row { display: grid; grid-template-columns: 26px minmax(0, 1fr) 150px 48px 252px; align-items: center; gap: 12px;
+    padding: 7px var(--space-3); border-bottom: 1px solid var(--row-divider); position: relative; }
+  .row:hover { background: var(--surface-base); }
+  .row.cursor { background: var(--surface-base); box-shadow: inset 0 0 0 1px var(--cursor-outline); border-radius: var(--radius-sm); }
+  .main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .acts { display: flex; justify-content: flex-end; gap: 4px; }
+  .acts .quiet { opacity: 0; }
+  .row:hover .acts .quiet, .row.cursor .acts .quiet { opacity: 1; }
+  .fail-peek { grid-column: 2 / -1; display: flex; gap: 14px; color: var(--text-secondary); font-size: var(--text-xs); margin-top: -2px; }
+  .fail-peek span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 320px; }
+  .fail-peek .ic { width: 12px; height: 12px; color: var(--danger); vertical-align: -2px; margin-right: 4px; }
+  .tip { position: absolute; right: 158px; top: -26px; padding: 3px 8px; border-radius: var(--radius-sm); background: var(--surface-raised);
+    border: 1px solid var(--border-subtle); box-shadow: var(--shadow-dialog); color: var(--text-primary); font-size: var(--text-xs); white-space: nowrap; z-index: 3; }
+</style></head>
+<body>
+<div class="window">
+  <div class="toolbar"><span>Locations</span><span>New folder</span><span>Quick view</span><span>Find files</span></div>
+  <div class="panes">
+    <div class="pane active"><div class="tabs"></div><div class="path">C: › Users › Irena › Pictures</div><div class="rows"></div></div>
+    <div class="splitter"></div>
+    <div class="pane"><div class="tabs"></div><div class="path">E: › Backup › Pictures</div><div class="rows"></div></div>
+  </div>
+
+  <section class="drawer" aria-label="Operations">
+    <div class="dh">
+      <h2>Operations</h2>
+      <span class="tab">Active <span class="count">0</span></span>
+      <span class="tab on">History <span class="count">214</span></span>
+      <span class="spacer"></span>
+      <button class="btn ghost">Clear history…</button>
+      <button class="btn ghost icon-btn" aria-label="Collapse"><i data-icon="caret-down"></i></button>
+    </div>
+
+    <div class="filters" role="toolbar" aria-label="Filter history">
+      <div class="seg" role="radiogroup" aria-label="Status">
+        <button class="on">All</button>
+        <button>Problems <span class="n bad">2</span></button>
+        <button>Completed</button>
+        <button>Cancelled</button>
+      </div>
+      <span class="select"><span class="lbl">Type</span> All types <i data-icon="caret-down"></i></span>
+      <label class="field"><i data-icon="magnifying-glass"></i><input placeholder="Filter by path or name"><kbd>/</kbd></label>
+      <span class="spacer"></span>
+      <span class="shown">11 of 214 loaded</span>
+    </div>
+
+    <div class="list">
+      <div class="day"><b>Today</b> Saturday 5 December <span class="rule"></span></div>
+
+      <div class="row cursor">
+        <span class="op bad"><i data-icon="copy"></i></span>
+        <div class="main"><span class="title">Copied 214 files</span>
+          <span class="route"><span class="p src">C:\Users\Irena\Pictures\2026-11 Lisbon</span><i data-icon="arrow-right"></i><span class="p">E:\Backup\Pictures</span></span></div>
+        <span class="status bad">3 failed · 211 copied</span>
+        <span class="time">14:32</span>
+        <span class="acts">
+          <span class="tip">Show source in the left pane <kbd>S</kbd></span>
+          <button class="btn primary"><i data-icon="arrow-clockwise"></i>Retry 3</button>
+          <button class="btn icon-btn quiet" aria-label="Show source"><i data-icon="dir"></i></button>
+          <button class="btn icon-btn quiet" aria-label="Show destination"><i data-icon="arrow-right"></i></button>
+          <button class="btn quiet">Details</button>
+          <button class="btn ghost icon-btn quiet" aria-label="Remove from history"><i data-icon="close"></i></button>
+        </span>
+        <div class="fail-peek"><span><i data-icon="warning"></i>IMG_4410.HEIC — file is in use</span><span><i data-icon="warning"></i>IMG_4411.HEIC — file is in use</span><span>+1 more</span></div>
+      </div>
+
+      <div class="row">
+        <span class="op"><i data-icon="arrow-right"></i></span>
+        <div class="main"><span class="title">Moved 12 files</span>
+          <span class="route"><span class="p src">C:\Users\Irena\Downloads</span><i data-icon="arrow-right"></i><span class="p">D:\Projects\helm\fixtures</span></span></div>
+        <span class="status">Completed</span><span class="time">13:05</span>
+        <span class="acts"><button class="btn icon-btn quiet"><i data-icon="dir"></i></button><button class="btn icon-btn quiet"><i data-icon="arrow-right"></i></button><button class="btn quiet">Details</button><button class="btn ghost icon-btn quiet"><i data-icon="close"></i></button></span>
+      </div>
+
+      <div class="row">
+        <span class="op"><i data-icon="empty-queue"></i></span>
+        <div class="main"><span class="title">Moved 3 items to Trash</span>
+          <span class="route"><span class="p">D:\Projects\scratch</span></span></div>
+        <span class="status">Completed</span><span class="time">11:48</span>
+        <span class="acts"><button class="btn icon-btn quiet"><i data-icon="dir"></i></button><button class="btn quiet">Details</button><button class="btn ghost icon-btn quiet"><i data-icon="close"></i></button></span>
+      </div>
+
+      <div class="row">
+        <span class="op"><i data-icon="wrench"></i></span>
+        <div class="main"><span class="title">Renamed draft-v3.md to proposal.md</span>
+          <span class="route"><span class="p">D:\Docs\Clients\Contoso</span></span></div>
+        <span class="status">Completed</span><span class="time">10:20</span>
+        <span class="acts"><button class="btn icon-btn quiet"><i data-icon="dir"></i></button><button class="btn quiet">Details</button><button class="btn ghost icon-btn quiet"><i data-icon="close"></i></button></span>
+      </div>
+
+      <div class="row">
+        <span class="op muted"><i data-icon="copy"></i></span>
+        <div class="main"><span class="title">Copied sample-desktop.iso</span>
+          <span class="route"><span class="p src">D:\ISO</span><i data-icon="arrow-right"></i><span class="p">\\nas\share\iso</span></span></div>
+        <span class="status warn">Cancelled at 62%</span><span class="time">09:14</span>
+        <span class="acts"><button class="btn icon-btn quiet"><i data-icon="dir"></i></button><button class="btn icon-btn quiet"><i data-icon="arrow-right"></i></button><button class="btn quiet">Details</button><button class="btn ghost icon-btn quiet"><i data-icon="close"></i></button></span>
+      </div>
+
+      <div class="day"><b>Yesterday</b> Friday 4 December <span class="rule"></span></div>
+
+      <div class="row">
+        <span class="op bad"><i data-icon="empty-queue"></i></span>
+        <div class="main"><span class="title">Deleted 1,208 files</span>
+          <span class="route"><span class="p">D:\tmp\build-cache</span></span></div>
+        <span class="status bad">17 failed · 1,191 deleted</span><span class="time">18:40</span>
+        <span class="acts"><button class="btn primary"><i data-icon="arrow-clockwise"></i>Retry 17</button><button class="btn icon-btn quiet"><i data-icon="dir"></i></button><button class="btn quiet">Details</button><button class="btn ghost icon-btn quiet"><i data-icon="close"></i></button></span>
+      </div>
+
+      <div class="row">
+        <span class="op"><i data-icon="copy"></i></span>
+        <div class="main"><span class="title">Copied 4 files</span>
+          <span class="route"><span class="p src">sftp://deploy@web01/var/log/nginx</span><i data-icon="arrow-right"></i><span class="p">C:\logs\web01</span></span></div>
+        <span class="status">Completed</span><span class="time">16:02</span>
+        <span class="acts"><button class="btn icon-btn quiet"><i data-icon="dir"></i></button><button class="btn icon-btn quiet"><i data-icon="arrow-right"></i></button><button class="btn quiet">Details</button><button class="btn ghost icon-btn quiet"><i data-icon="close"></i></button></span>
+      </div>
+
+      <div class="row">
+        <span class="op"><i data-icon="folder-plus"></i></span>
+        <div class="main"><span class="title">Created folder 2026-12</span>
+          <span class="route"><span class="p">D:\Invoices</span></span></div>
+        <span class="status">Completed</span><span class="time">09:30</span>
+        <span class="acts"><button class="btn icon-btn quiet"><i data-icon="dir"></i></button><button class="btn quiet">Details</button><button class="btn ghost icon-btn quiet"><i data-icon="close"></i></button></span>
+      </div>
+
+      <div class="day"><b>Wednesday</b> 2 December <span class="rule"></span></div>
+      <div class="row">
+        <span class="op"><i data-icon="wrench"></i></span>
+        <div class="main"><span class="title">Changed attributes of 40 files</span>
+          <span class="route"><span class="p">D:\Photos\Export</span></span></div>
+        <span class="status">Completed · 2 skipped</span><span class="time">17:11</span>
+        <span class="acts"><button class="btn icon-btn quiet"><i data-icon="dir"></i></button><button class="btn quiet">Details</button><button class="btn ghost icon-btn quiet"><i data-icon="close"></i></button></span>
+      </div>
+    </div>
+
+    <div class="hintbar">
+      <span><kbd>Enter</kbd> Details</span><span><kbd>R</kbd> Retry failed</span><span><kbd>S</kbd> Show source</span>
+      <span><kbd>D</kbd> Show destination</span><span><kbd>Del</kbd> Remove</span><span><kbd>/</kbd> Filter</span>
+    </div>
+  </section>
+
+  <div class="fnbar"><span><b>F3</b>View</span><span><b>F4</b>Edit</span><span><b>F5</b>Copy</span><span><b>F6</b>Move</span><span><b>F7</b>New folder</span><span><b>Del</b>Delete</span><span><b>F9</b>Terminal</span><span><b>Ctrl+P</b>Commands</span></div>
+</div>
+<p class="note"><b>A — Filter strip.</b> One quiet strip: status segments (Problems carries a red count), a type menu and a path field (<kbd>/</kbd>). Days are sticky headers. Rows that failed always show <b>Retry N</b> and a peek at the first failures; the other actions (show source, show destination, Details, remove) appear on hover and on the keyboard cursor, with letter keys listed underneath.</p>
+<script src="icons.js"></script>
+</body></html>

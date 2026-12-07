@@ -2,6 +2,15 @@
 
 use thiserror::Error;
 
+/// Why an engine could not preview or apply History retention.
+#[derive(Debug, Error)]
+pub enum RetentionError {
+    #[error("undo is being submitted. Try changing History retention again")]
+    Busy,
+    #[error(transparent)]
+    Journal(#[from] OpsError),
+}
+
 /// Typed reasons a global undo submission was not accepted.
 #[derive(Debug, Error)]
 pub enum UndoSubmitError {

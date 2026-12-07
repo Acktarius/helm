@@ -325,21 +325,43 @@ mod tests {
                     ),
                 ),
             ]);
-        for (name, quoted) in cases {
-            let quoted = quoted.unwrap();
-            let line = match grammar {
-                Posix => format!("printf '%s\\n' {quoted}"),
-                PowerShell => format!("Write-Output -NoEnumerate {quoted}"),
-                Cmd if !name.contains('"') && !name.ends_with('\\') => {
-                    format!("for %I in ({quoted}) do @echo(%~I")
-                }
-                // Cmd's echo displays raw syntax for embedded quotes. Use the
-                // native argv parser to check the actual argument in these cases.
-                Cmd => format!(
-                    r#""{}" --exact workspace::cmdline::quote::tests::cmd_argv_probe --nocapture -- {quoted}"#,
-                    std::env::current_exe().unwrap().display()
-                ),
-            };
+        // `runs` pairs a shell line with the names it must print, one per line.
+        // Posix and PowerShell check every case in one shell (a PowerShell per
+        // case took ~20 s); a separator mistake would garble every later line.
+        let cases: Vec<(&str, String)> = cases
+            .map(|(name, quoted)| (name, quoted.unwrap()))
+            .collect();
+        let probe = |name: &str| grammar == Cmd && (name.contains('"') || name.ends_with('\\'));
+        let runs: Vec<(Vec<&str>, String)> = match grammar {
+            Posix | PowerShell => vec![(
+                cases.iter().map(|(name, _)| *name).collect(),
+                cases
+                    .iter()
+                    .map(|(_, quoted)| match grammar {
+                        Posix => format!("printf '%s\\n' {quoted}"),
+                        _ => format!("Write-Output -NoEnumerate {quoted}"),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            )],
+            Cmd => cases
+                .iter()
+                .map(|(name, quoted)| {
+                    let line = if probe(name) {
+                        // Cmd's echo displays raw syntax for embedded quotes. Use the
+                        // native argv parser to check the actual argument in these cases.
+                        format!(
+                            r#""{}" --exact workspace::cmdline::quote::tests::cmd_argv_probe --nocapture -- {quoted}"#,
+                            std::env::current_exe().unwrap().display()
+                        )
+                    } else {
+                        format!("for %I in ({quoted}) do @echo(%~I")
+                    };
+                    (vec![*name], line)
+                })
+                .collect(),
+        };
+        for (names, line) in runs {
             let handle = OsShellRunner::new()
                 .spawn(&shell, grammar, &line, &cwd)
                 .unwrap();
@@ -362,26 +384,15 @@ mod tests {
             assert_eq!(exit, RunExit::Exited(0), "{}", context());
             assert!(stderr.is_empty(), "{}", context());
             let stdout = std::str::from_utf8(&stdout).unwrap();
-            if grammar == Cmd && (name.contains('"') || name.ends_with('\\')) {
-                assert_eq!(
-                    stdout
-                        .lines()
-                        .filter_map(|line| line.strip_prefix("CMD_ARG:"))
-                        .collect::<Vec<_>>(),
-                    [name],
-                    "{}",
-                    context()
-                );
+            let printed: Vec<&str> = if probe(names[0]) {
+                stdout
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("CMD_ARG:"))
+                    .collect()
             } else {
-                assert_eq!(
-                    stdout
-                        .strip_suffix("\r\n")
-                        .or_else(|| stdout.strip_suffix('\n')),
-                    Some(name),
-                    "{}",
-                    context()
-                );
-            }
+                stdout.lines().collect()
+            };
+            assert_eq!(printed, names, "{}", context());
         }
     }
 

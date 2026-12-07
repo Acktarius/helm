@@ -79,6 +79,9 @@ function fileOutcomeKind(row: FileOutcomeRow, opts: { currentPath?: string }): F
 function verbLabel(verb: string, kind: "succeeded" | "transferring"): string {
   if (verb === "copy") return kind === "succeeded" ? "Copied" : "Copying";
   if (verb === "move") return kind === "succeeded" ? "Moved" : "Moving";
+  if (verb === "delete") return kind === "succeeded" ? "Deleted" : "Deleting";
+  if (verb === "trash") return kind === "succeeded" ? "Moved to Trash" : "Moving to Trash";
+  if (verb === "rename" || verb === "multi-rename") return kind === "succeeded" ? "Renamed" : "Renaming";
   return kind === "succeeded" ? "Done" : "Working";
 }
 
@@ -177,6 +180,14 @@ export function fileOutcomeTransferred(row: FileOutcomeRow, current?: CurrentIte
     return bytesText(bytes_read, total_bytes);
   }
   return bytesText(knownBytes(row.Settled.transferred), knownBytes(row.Settled.total));
+}
+
+/** Plain-language explanation when the Files tab has no rows to render. */
+export function fileOutcomesEmptyNote(page: FileOutcomeWindow | undefined): string | undefined {
+  if (!page || page.rows.length > 0) return undefined;
+  if (page.total === 0) return "No file entries for this operation.";
+  if (page.retained_from >= page.total) return "Individual file rows weren't saved for this operation.";
+  return undefined;
 }
 
 /** `offset` is the absolute index of `page.rows[0]` (the store's `fileOutcomeOffset`). */

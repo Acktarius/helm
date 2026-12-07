@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>History tab — pick a layout</title>
+<link rel="stylesheet" href="mock.css">
+<style>
+  body { max-width: 980px; margin: 0 auto; padding: 40px 24px; }
+  h1 { font-size: 1.25rem; margin: 0 0 6px; }
+  p { color: var(--text-secondary); margin: 0 0 24px; line-height: 1.5; max-width: 70ch; }
+  a.v { display: grid; grid-template-columns: 40px 1fr; gap: 4px 14px; padding: 16px; margin-bottom: 10px; border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle); background: var(--surface-base); color: inherit; text-decoration: none; }
+  a.v:hover, a.v:focus-visible { background: var(--surface-hover); border-color: var(--border-strong); outline: none; }
+  a.v b { font-size: 1.1rem; color: var(--accent); grid-row: span 2; }
+  a.v span { color: var(--text-secondary); line-height: 1.45; }
+</style></head>
+<body>
+<h1>Operations drawer: History tab</h1>
+<p>Three layouts for day grouping, filters and the row actions <em>Show source</em>, <em>Show destination</em> and <em>Retry failed</em>. Same data in each, Night Helm dark tokens, drawer open over the workspace. The panes above are placeholders.</p>
+<a class="v" href="a-strip.html"><b>A</b><strong>Filter strip</strong><span>Status segments, a type menu and a path field. Sticky day headers, two-line rows. Retry is always visible on failed rows; the other actions show on hover or keyboard cursor. Closest to today's drawer.</span></a>
+<a class="v" href="b-query.html"><b>B</b><strong>Query field + timeline</strong><span>One search field with typed tokens and suggestions. Days in a left gutter, one-line rows, all actions in one Actions menu. Densest.</span></a>
+<a class="v" href="c-inspector.html"><b>C</b><strong>List + inspector</strong><span>A dense list on the left. The job under the cursor shows full paths, a tally, failed files with reasons and big actions on the right. Most informative, but it overlaps Details and needs width.</span></a>
+</body></html>

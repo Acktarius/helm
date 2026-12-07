@@ -82,7 +82,7 @@ use helm_api::{
 };
 use helm_vfs::{FileType, VPath};
 
-use crate::command::{phase2a_commands, Category as CoreCategory, Registry};
+use crate::command::{phase2a_catalog, Category as CoreCategory, Registry};
 use crate::connections::ConnectionKind as CoreConnectionKind;
 use crate::error::{CoreError, Result};
 #[cfg(test)]
@@ -248,14 +248,6 @@ fn handle_command_api(
     {
         return Err(CoreError::FileCommandInFolderTree.into());
     }
-    if let Some(prepared) = workspace
-        .prepare_favorite_health_settings(&cmd)
-        .map_err(ApiError::from)?
-    {
-        return workspace
-            .finish_favorite_health_settings(prepared.perform())
-            .map_err(ApiError::from);
-    }
     let binding_chord = if let Command::Execute { binding_chord, .. } = &cmd {
         normalize_binding_chord(binding_chord.as_deref()).map_err(ApiError::from)?
     } else {
@@ -343,6 +335,9 @@ fn handle_command_core(
         Command::EditManagedSettings { edit, dry_run } => workspace
             .edit_managed_settings(edit, dry_run)
             .map(|change| Some(QueryResult::ManagedSettingsChange(change))),
+        Command::SetManagedSchedule { enabled } => workspace
+            .set_managed_schedule(enabled)
+            .map(|state| Some(QueryResult::ManagedSchedule(state))),
         Command::CmdlineSubmit {
             pane,
             line,
@@ -410,6 +405,29 @@ fn handle_command_core(
             Ok(None)
         }
         Command::Execute { id, args, .. } => {
+            if id == "queue.retry_failed" {
+                registry.validate_args(&id, &args)?;
+                let args: crate::command::JobIdArgs =
+                    serde_json::from_value(args).map_err(|error| CoreError::InvalidArguments {
+                        id,
+                        message: error.to_string(),
+                    })?;
+                return workspace
+                    .retry_failed(args.job, false)
+                    .map(QueryResult::RetryFailed)
+                    .map(Some);
+            }
+            if id == "queue.reveal" {
+                registry.validate_args(&id, &args)?;
+                let args: crate::command::RevealJobArgs =
+                    serde_json::from_value(args).map_err(|error| CoreError::InvalidArguments {
+                        id,
+                        message: error.to_string(),
+                    })?;
+                return workspace
+                    .reveal_job_path(args.job, args.which, args.pane)
+                    .map(Some);
+            }
             if matches!(id.as_str(), "cmdline.run" | "cmdline.run_in_terminal") {
                 registry.validate_args(&id, &args)?;
                 let args: crate::cmdline::SubmitArgs =
@@ -883,6 +901,12 @@ fn handle_command_core(
                 .map_err(from_ops)?;
             Ok(None)
         }
+        Command::RetryFailed { job, dry_run } => Ok(Some(QueryResult::RetryFailed(
+            workspace.retry_failed(job, dry_run)?,
+        ))),
+        Command::RevealJobPath { job, which, pane } => {
+            workspace.reveal_job_path(job, which, pane).map(Some)
+        }
         Command::StopRecoveryAttempt {
             path,
             attempt,
@@ -893,89 +917,11 @@ fn handle_command_core(
                 .map(|result| Some(QueryResult::RecoveryStop(result)))
         }
 
-        // Settings ride on the store handle injected into the workspace (the
-        // same pattern as the connections store). The update is
-        // all-or-nothing: every named field is validated before anything is
-        // saved, so a refused update leaves the stored settings untouched.
-        // The validate-apply-save logic itself lives in
-        // [`Workspace::update_settings`] — `ui.theme_cycle`'s registry
-        // handler writes through that same path rather than duplicating it.
-        Command::UpdateSettings {
-            quick_search,
-            record_health: _,
-            theme,
-            first_run_seen,
-            pane_split_percent,
-            column_widths,
-            fn_bar_hidden,
-            dock,
-            preset,
-            editor,
-            editor_rules,
-            open_created_file_in_editor,
-            default_mode,
-            wrap_f3,
-            wrap_quick_view,
-            maximized_f3,
-            show_hidden,
-            sort_key,
-            sort_direction,
-            confirm_permanent_delete,
-            confirm_trash,
-            density,
-            icon_size,
-            cursor_style,
-            selection_style,
-            selection_opacity,
-            record_recent_searches,
-            use_system_index,
-            record_recent_folders,
-            folder_suggestions,
-            suggest_network_folders,
-            suggest_removable_folders,
-            suggestion_exclusions,
-            project_places,
-        } => {
-            let report = workspace.update_settings(
-                quick_search,
-                theme,
-                first_run_seen,
-                pane_split_percent,
-                column_widths,
-                fn_bar_hidden,
-                preset,
-                editor,
-                editor_rules,
-                open_created_file_in_editor,
-                default_mode,
-                wrap_f3,
-                wrap_quick_view,
-                maximized_f3,
-                show_hidden,
-                sort_key,
-                sort_direction,
-                confirm_permanent_delete,
-                density,
-                icon_size,
-                cursor_style,
-                selection_style,
-                selection_opacity,
-                confirm_trash,
-                record_recent_searches,
-                use_system_index,
-                record_recent_folders,
-                folder_suggestions,
-                suggest_network_folders,
-                suggest_removable_folders,
-                suggestion_exclusions,
-                project_places,
-                dock,
-            )?;
-            Ok(report.map(|report| QueryResult::SuggestionSettingsUpdated {
-                disabled: report.disabled,
-                purge: report.purge,
-                fresh: report.fresh,
-            }))
+        command @ Command::UpdateSettings { .. } => {
+            let Some(prepared) = workspace.prepare_favorite_health_settings(&command)? else {
+                return Ok(None);
+            };
+            workspace.finish_favorite_health_settings(prepared.perform())
         }
 
         Command::SetFolderTreeLayout { layout } => {
@@ -992,6 +938,10 @@ fn handle_command_core(
         }
         Command::SetGitDimIgnored { enabled } => {
             workspace.set_git_dim_ignored(enabled)?;
+            Ok(None)
+        }
+        Command::SetVcsBadgePosition { position } => {
+            workspace.set_vcs_badge_position(position)?;
             Ok(None)
         }
         Command::OpenGitChanges { pane } => {
@@ -1059,7 +1009,7 @@ fn handle_command_core(
         Command::UnbindKey { chord } => {
             let sequence = parse_chord_sequence(&chord)?;
             let store = user_keymap_store(workspace)?;
-            let mut overrides = store.load(&phase2a_commands())?;
+            let mut overrides = store.load(phase2a_catalog())?;
             overrides.mask(sequence);
             crate::keymap::picker::compose_picker(overrides.layer(), workspace.keymap_variant())?;
             store.save(&overrides)?;
@@ -1071,7 +1021,7 @@ fn handle_command_core(
             match chord {
                 Some(chord) => {
                     let sequence = parse_chord_sequence(&chord)?;
-                    let mut overrides = store.load(&phase2a_commands())?;
+                    let mut overrides = store.load(phase2a_catalog())?;
                     overrides.clear(&sequence);
                     crate::keymap::picker::compose_picker(
                         overrides.layer(),
@@ -1681,7 +1631,12 @@ fn handle_query_core(
         // requests with typed errors ... without materializing the full
         // job"). `len: 0` reaches the engine unchanged and answers counts
         // and generation with no rows, straight from `Engine::queue_window`.
-        Query::QueueWindow { view, offset, len } => {
+        Query::QueueWindow {
+            view,
+            offset,
+            len,
+            filter,
+        } => {
             if len > MAX_ROW_WINDOW_LEN {
                 return Err(CoreError::WindowLenExceeded {
                     requested: len,
@@ -1689,7 +1644,7 @@ fn handle_query_core(
                 });
             }
             let engine = engine(workspace.ok_or(CoreError::NoWorkspace)?)?;
-            let window = engine.queue_window(to_ops_queue_view(view), offset, len);
+            let window = engine.queue_window(to_ops_queue_view(view), offset, len, filter.as_ref());
             Ok(QueryResult::QueueWindow(to_api_queue_window(&window)))
         }
         Query::QueueSummary => {
@@ -1968,6 +1923,10 @@ fn handle_query_core(
             .ok_or(CoreError::NoWorkspace)?
             .managed_settings()
             .map(QueryResult::ManagedSettings),
+        Query::ManagedLastReport => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .managed_last_report()
+            .map(QueryResult::ManagedLastReport),
         Query::ManagedSettingsPreview {
             draft,
             offset,
@@ -2655,6 +2614,10 @@ impl crate::Settings {
 /// types the snapshot side carries.
 fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSnapshot {
     helm_api::SettingsSnapshot {
+        history: helm_api::HistorySettingsSnapshot {
+            keep_days: settings.history.keep_days,
+            keep_jobs: settings.history.keep_jobs,
+        },
         transfer: Some(helm_api::TransferSettingsSnapshot {
             verify: settings.transfer.verify,
             speed_limit: settings.transfer.speed_limit,
@@ -4164,6 +4127,12 @@ fn to_api_job_info(summary: &helm_ops::JobSummary) -> JobInfo {
         awaiting_resume: summary.awaiting_resume,
         finish_time: to_api_finish_time(summary.finish_time),
         recreated_parents: summary.recreated_parents.clone(),
+        kind: Some(summary.kind),
+        source: summary.source.clone(),
+        destination: summary.destination.clone(),
+        retry_of: summary.retry_of,
+        retried_as: summary.retried_as,
+        retry: Some(summary.retry),
     }
 }
 
@@ -4308,6 +4277,7 @@ fn to_api_queue_window(window: &helm_ops::QueueWindow) -> ApiQueueWindow {
         jobs: window.jobs.iter().map(to_api_job_info).collect(),
         total: window.total,
         order_generation: window.order_generation,
+        counts: window.counts,
     }
 }
 
@@ -8510,6 +8480,9 @@ mod dispatch_tests {
             suggest_removable_folders: None,
             suggestion_exclusions: None,
             project_places: None,
+            history_keep_days: None,
+            history_keep_jobs: None,
+            dry_run: None,
         }
     }
 
@@ -8561,6 +8534,7 @@ mod dispatch_tests {
         confirm_trash: bool,
     ) -> helm_api::SettingsSnapshot {
         helm_api::SettingsSnapshot {
+            history: Default::default(),
             transfer: Some(helm_api::TransferSettingsSnapshot::default()),
             favorites: helm_api::FavoritesSettingsSnapshot::default(),
             ui: helm_api::UiSettingsSnapshot {
@@ -8834,6 +8808,9 @@ mod dispatch_tests {
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
                 project_places: None,
+                history_keep_days: None,
+                history_keep_jobs: None,
+                dry_run: None,
             },
         )
         .expect("valid pane split must update");
@@ -8943,6 +8920,9 @@ mod dispatch_tests {
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
                 project_places: None,
+                history_keep_days: None,
+                history_keep_jobs: None,
+                dry_run: None,
             },
         )
         .expect("update naming every new field must succeed");
@@ -9045,6 +9025,9 @@ mod dispatch_tests {
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
                 project_places: None,
+                history_keep_days: None,
+                history_keep_jobs: None,
+                dry_run: None,
             },
         )
         .expect("update quick-view wrap only");
@@ -9098,6 +9081,9 @@ mod dispatch_tests {
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
                 project_places: None,
+                history_keep_days: None,
+                history_keep_jobs: None,
+                dry_run: None,
             },
         )
         .expect_err("blocked temp path must refuse save");
@@ -9173,6 +9159,9 @@ mod dispatch_tests {
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
                 project_places: None,
+                history_keep_days: None,
+                history_keep_jobs: None,
+                dry_run: None,
             },
         )
         .expect("update maximized_f3 only");
@@ -9229,6 +9218,9 @@ mod dispatch_tests {
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
                 project_places: None,
+                history_keep_days: None,
+                history_keep_jobs: None,
+                dry_run: None,
             },
         )
         .expect_err("blocked temp path must refuse save");
@@ -9306,6 +9298,9 @@ mod dispatch_tests {
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
                 project_places: None,
+                history_keep_days: None,
+                history_keep_jobs: None,
+                dry_run: None,
             },
         )
         .expect_err("an out-of-set sort_key must refuse the whole update");
@@ -9368,6 +9363,9 @@ mod dispatch_tests {
                     suggest_removable_folders: None,
                     suggestion_exclusions: None,
                     project_places: None,
+                    history_keep_days: None,
+                    history_keep_jobs: None,
+                    dry_run: None,
                 },
                 "keymap.preset",
             ),
@@ -9407,6 +9405,9 @@ mod dispatch_tests {
                     suggest_removable_folders: None,
                     suggestion_exclusions: None,
                     project_places: None,
+                    history_keep_days: None,
+                    history_keep_jobs: None,
+                    dry_run: None,
                 },
                 "viewer.default_mode",
             ),
@@ -9446,6 +9447,9 @@ mod dispatch_tests {
                     suggest_removable_folders: None,
                     suggestion_exclusions: None,
                     project_places: None,
+                    history_keep_days: None,
+                    history_keep_jobs: None,
+                    dry_run: None,
                 },
                 "panel.sort_key",
             ),
@@ -9485,6 +9489,9 @@ mod dispatch_tests {
                     suggest_removable_folders: None,
                     suggestion_exclusions: None,
                     project_places: None,
+                    history_keep_days: None,
+                    history_keep_jobs: None,
+                    dry_run: None,
                 },
                 "panel.sort_direction",
             ),
@@ -11096,7 +11103,7 @@ mod dispatch_tests {
         let reloaded = ws
             .user_keymap_store()
             .expect("store attached")
-            .load(&phase2a_commands())
+            .load(phase2a_catalog())
             .expect("the file reset-all wrote must itself load cleanly");
         assert_eq!(reloaded.bindings().count(), 0);
         assert_eq!(reloaded.masked().count(), 0);

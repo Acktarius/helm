@@ -942,16 +942,28 @@ impl<'de> Deserialize<'de> for RenameArgs {
     }
 }
 
-/// Exactly one opaque job identifier — the argument for queue-control
-/// registry commands that name a job (today: `queue.resume_recovered`).
+/// One job identifier for queue-control registry commands.
 ///
-/// Field name matches the wire [`helm_api::Command::ResumeRecovered`] payload
-/// so a frontend that already holds a `JobId` from `Query::Jobs` can pass the
-/// same shape through `Command::Execute` without renaming.
+/// The field matches the wire payloads for [`helm_api::Command::ResumeRecovered`]
+/// and [`helm_api::Command::RetryFailed`], so the same id works with
+/// `Command::Execute`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobIdArgs {
     /// The job to act on.
     pub job: helm_api::JobId,
+}
+
+/// Arguments for `queue.reveal`, matching [`helm_api::Command::RevealJobPath`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RevealJobArgs {
+    /// The finished job to show.
+    pub job: helm_api::JobId,
+    /// `source` or `destination`.
+    pub which: helm_api::RevealWhich,
+    /// The pane to use; by default the active pane for `source` and the
+    /// other pane for `destination`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<PaneSide>,
 }
 
 /// Optional refresh flag for `locations.list`.

@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>History — C: List + inspector</title>
+<link rel="stylesheet" href="mock.css">
+<style>
+  .filters { display: flex; align-items: center; gap: var(--space-2); padding: 8px var(--space-3); border-bottom: 1px solid var(--border-subtle); }
+  .filters .field { width: 260px; }
+  .split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 400px; }
+  .r { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto 44px; align-items: center; gap: 10px;
+    height: 32px; padding: 0 var(--space-3); border-bottom: 1px solid var(--row-divider); }
+  .r:hover { background: var(--surface-base); }
+  .r.cursor { background: var(--surface-base); box-shadow: inset 0 0 0 1px var(--cursor-outline); border-radius: var(--radius-sm); }
+  .r .op { width: 22px; height: 22px; }
+  .r .ic { width: 13px; height: 13px; }
+  .r .time { text-align: right; }
+  .insp { border-left: 1px solid var(--border-subtle); background: var(--surface-base); display: flex; flex-direction: column; min-height: 0; }
+  .ih { padding: 12px 16px 10px; border-bottom: 1px solid var(--row-divider); }
+  .ih h3 { margin: 0 0 2px; font-size: var(--text-base); font-weight: 600; }
+  .ih .sub { color: var(--text-secondary); font-size: var(--text-xs); }
+  .paths { padding: 10px 16px; display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 6px 10px; align-items: center;
+    border-bottom: 1px solid var(--row-divider); font-size: var(--text-xs); }
+  .paths .k { color: var(--text-secondary); }
+  .paths .v { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tally { display: flex; gap: 16px; padding: 8px 16px; font-size: var(--text-xs); color: var(--text-secondary); border-bottom: 1px solid var(--row-divider); font-variant-numeric: tabular-nums; }
+  .tally b { color: var(--text-primary); font-weight: 600; }
+  .tally .bad b { color: var(--danger); }
+  .fails { flex: 1; overflow: auto; padding: 6px 16px; }
+  .fails .h { color: var(--text-secondary); font-size: var(--text-xs); margin: 4px 0 6px; }
+  .f { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 2px 8px; padding: 5px 0; border-bottom: 1px solid var(--row-divider); font-size: var(--text-xs); }
+  .f .ic { width: 12px; height: 12px; color: var(--danger); margin-top: 2px; }
+  .f .why { grid-column: 2; color: var(--text-secondary); }
+  .ifoot { display: flex; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--border-subtle); }
+  .btn.big { height: var(--control-height); padding: 0 12px; font-size: var(--text-sm); }
+</style></head>
+<body>
+<div class="window">
+  <div class="toolbar"><span>Locations</span><span>New folder</span><span>Quick view</span><span>Find files</span></div>
+  <div class="panes">
+    <div class="pane active"><div class="tabs"></div><div class="path">C: › Users › Irena › Pictures</div><div class="rows"></div></div>
+    <div class="splitter"></div>
+    <div class="pane"><div class="tabs"></div><div class="path">E: › Backup › Pictures</div><div class="rows"></div></div>
+  </div>
+
+  <section class="drawer" aria-label="Operations">
+    <div class="dh">
+      <h2>Operations</h2>
+      <span class="tab">Active <span class="count">0</span></span>
+      <span class="tab on">History <span class="count">214</span></span>
+      <span class="spacer"></span>
+      <button class="btn ghost">Clear history…</button>
+      <button class="btn ghost icon-btn" aria-label="Collapse"><i data-icon="caret-down"></i></button>
+    </div>
+    <div class="filters">
+      <div class="seg"><button class="on">All</button><button>Problems <span class="n bad">2</span></button><button>Completed</button><button>Cancelled</button></div>
+      <span class="select"><span class="lbl">Type</span> All types <i data-icon="caret-down"></i></span>
+      <label class="field"><i data-icon="magnifying-glass"></i><input placeholder="Filter by path or name"><kbd>/</kbd></label>
+      <span class="spacer"></span><span class="time">11 of 214 loaded</span>
+    </div>
+
+    <div class="split">
+      <div class="list">
+        <div class="day"><b>Today</b> Saturday 5 December <span class="rule"></span></div>
+        <div class="r cursor"><span class="op bad"><i data-icon="copy"></i></span><span class="title">Copied 214 files to E:\Backup\Pictures</span><span class="status bad">3 failed</span><span class="time">14:32</span></div>
+        <div class="r"><span class="op"><i data-icon="arrow-right"></i></span><span class="title">Moved 12 files to D:\Projects\helm\fixtures</span><span class="status">Completed</span><span class="time">13:05</span></div>
+        <div class="r"><span class="op"><i data-icon="empty-queue"></i></span><span class="title">Moved 3 items to Trash</span><span class="status">Completed</span><span class="time">11:48</span></div>
+        <div class="r"><span class="op"><i data-icon="wrench"></i></span><span class="title">Renamed draft-v3.md to proposal.md</span><span class="status">Completed</span><span class="time">10:20</span></div>
+        <div class="r"><span class="op muted"><i data-icon="copy"></i></span><span class="title">Copied sample-desktop.iso to \\nas\share\iso</span><span class="status warn">Cancelled</span><span class="time">09:14</span></div>
+        <div class="day"><b>Yesterday</b> Friday 4 December <span class="rule"></span></div>
+        <div class="r"><span class="op bad"><i data-icon="empty-queue"></i></span><span class="title">Deleted 1,208 files</span><span class="status bad">17 failed</span><span class="time">18:40</span></div>
+        <div class="r"><span class="op"><i data-icon="copy"></i></span><span class="title">Copied 4 files to C:\logs\web01</span><span class="status">Completed</span><span class="time">16:02</span></div>
+        <div class="r"><span class="op"><i data-icon="folder-plus"></i></span><span class="title">Created folder 2026-12</span><span class="status">Completed</span><span class="time">09:30</span></div>
+        <div class="day"><b>Wednesday</b> 2 December <span class="rule"></span></div>
+        <div class="r"><span class="op"><i data-icon="wrench"></i></span><span class="title">Changed attributes of 40 files</span><span class="status">2 skipped</span><span class="time">17:11</span></div>
+      </div>
+
+      <aside class="insp" aria-label="Selected operation">
+        <div class="ih"><h3>Copied 214 files</h3><span class="sub">Today 14:32 · took 3 min 12 s · 4.8 GB</span></div>
+        <div class="paths">
+          <span class="k">From</span><span class="v">C:\Users\Irena\Pictures\2026-11 Lisbon</span><button class="btn"><i data-icon="dir"></i>Show <kbd>S</kbd></button>
+          <span class="k">To</span><span class="v">E:\Backup\Pictures</span><button class="btn"><i data-icon="dir"></i>Show <kbd>D</kbd></button>
+        </div>
+        <div class="tally"><span><b>211</b> copied</span><span class="bad"><b>3</b> failed</span><span><b>0</b> skipped</span></div>
+        <div class="fails">
+          <div class="h">Failed files</div>
+          <div class="f"><i data-icon="warning"></i><span>IMG_4410.HEIC</span><span class="why">The file is in use by another program.</span></div>
+          <div class="f"><i data-icon="warning"></i><span>IMG_4411.HEIC</span><span class="why">The file is in use by another program.</span></div>
+          <div class="f"><i data-icon="warning"></i><span>clips\VID_0093.MOV</span><span class="why">Not enough space on E: (needs 1.2 GB).</span></div>
+        </div>
+        <div class="ifoot">
+          <button class="btn primary big"><i data-icon="arrow-clockwise"></i>Retry 3 failed files <kbd>R</kbd></button>
+          <button class="btn big">Details</button>
+          <span class="spacer"></span>
+          <button class="btn ghost big icon-btn" aria-label="Remove from history"><i data-icon="close"></i></button>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <div class="fnbar"><span><b>F3</b>View</span><span><b>F4</b>Edit</span><span><b>F5</b>Copy</span><span><b>F6</b>Move</span><span><b>F7</b>New folder</span><span><b>Del</b>Delete</span><span><b>F9</b>Terminal</span><span><b>Ctrl+P</b>Commands</span></div>
+</div>
+<p class="note"><b>C — List + inspector.</b> Same filter strip as A; the list becomes one dense line per job, and the job under the cursor shows full paths, a tally, the actual failed files with reasons and big actions on the right. Most informative, but it overlaps the Details dialog and needs width; under ~1000px the inspector would drop below the list.</p>
+<script src="icons.js"></script>
+</body></html>

@@ -77,7 +77,7 @@ use super::presets::preset_keymap;
 use super::resolve::Keymap;
 use super::terminal::terminal_keymap;
 use super::user::{UserKeymapStore, UserOverrides};
-use crate::command::phase2a_commands;
+use crate::command::phase2a_catalog;
 use crate::error::Result;
 use crate::settings::SettingsStore;
 
@@ -249,7 +249,7 @@ fn user_layer(
     };
 
     store
-        .load(&phase2a_commands())
+        .load(phase2a_catalog())
         .map_err(|err| KeymapConfigError {
             path: store.path().to_path_buf(),
             reason: err.to_string(),
@@ -572,7 +572,7 @@ mod tests {
 
     #[test]
     fn a_saved_user_override_genuinely_changes_what_the_shipped_default_resolves_to() {
-        let commands = phase2a_commands();
+        let commands = crate::phase2a_commands();
         let default = default_keymap().expect("shipped default must load");
 
         let (chord_seq, original_command) = a_shipped_single_chord_binding();
@@ -767,7 +767,7 @@ mod tests {
         let (_dir, settings, user) = empty_stores();
         let (chord_seq, original_command) = a_shipped_single_chord_binding();
         let chord_text = toml_escaped(&super::super::chord::display_sequence(&chord_seq));
-        let replacement = phase2a_commands()
+        let replacement = crate::phase2a_commands()
             .iter()
             .map(|m| m.id.as_str().to_string())
             .find(|id| *id != original_command)

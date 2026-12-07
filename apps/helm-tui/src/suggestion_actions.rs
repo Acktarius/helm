@@ -208,6 +208,7 @@ pub(super) fn settings_outcome_message(answer: Option<&QueryResult>) -> Option<S
         disabled,
         purge,
         fresh,
+        ..
     } = answer?
     else {
         return None;

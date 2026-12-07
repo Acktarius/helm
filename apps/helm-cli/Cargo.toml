@@ -16,6 +16,7 @@ dev-fixtures = ["dep:helm-testkit", "dep:sha2"]
 unrar = ["helm-core/unrar", "helm-vfs/unrar"]
 
 [dependencies]
+chrono = { workspace = true }
 clap = { version = "4.5", features = ["derive", "env"] }
 helm-api = { path = "../../crates/helm-api" }
 helm-core = { path = "../../crates/helm-core" }

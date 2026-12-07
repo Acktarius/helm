@@ -281,7 +281,8 @@ fn reopen_finishes_a_return_proof_after_the_inverse_checkpoint() {
         .path();
     let blocked = proof.with_extension("tmp");
     fs::create_dir(&blocked).unwrap();
-    let after_retention = Some(1 + crate::HISTORY_RETENTION_MAX_AGE_SECS);
+    // Past the default 90-day History age limit.
+    let after_retention = Some(1 + 90 * 86_400);
     let mut reopened = Journal::open_at(&file, after_retention).unwrap();
     assert!(!reopened
         .managed_proofs()

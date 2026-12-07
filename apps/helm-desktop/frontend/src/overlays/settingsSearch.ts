@@ -241,6 +241,20 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     keywords: ["safety", "recycle"],
   },
   {
+    id: "history.keep_days",
+    section: "general",
+    label: "Keep history for",
+    description: "Finished jobs older than this are removed from History. Forever keeps them regardless of age.",
+    keywords: ["history", "retention", "forever", "days", "operations", "queue", "history.keep_days"],
+  },
+  {
+    id: "history.keep_jobs",
+    section: "general",
+    label: "Keep at most",
+    description: "When History holds more finished jobs than this, the oldest are removed.",
+    keywords: ["history", "retention", "entries", "limit", "operations", "queue", "history.keep_jobs"],
+  },
+  {
     id: "general.fn-bar-hidden",
     section: "general",
     label: "Hide the bottom function-key bar",
@@ -281,6 +295,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     label: "SVN integration",
     description: "Adds SVN Changes to the Tools menu for local working copies.",
     keywords: ["svn", "subversion", "tortoise", "tortoisesvn", "vcs.svn", "working copy"],
+  },
+  {
+    id: "vcs.badge-position",
+    section: "vcs",
+    label: "Status badge position",
+    description: "Choose where Git and SVN status badges appear in file panes.",
+    keywords: ["git", "svn", "badge", "column", "position", "left", "right", "vcs.badge_position", "status"],
   },
 ];
 

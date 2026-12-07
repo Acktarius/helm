@@ -90,6 +90,9 @@ use transfer_request::{TransferDialog, TransferWorker};
 #[cfg(test)]
 #[path = "favorite_destination_tests.rs"]
 mod favorite_destination_tests;
+#[cfg(test)]
+#[path = "history_tui_tests.rs"]
+mod history_tui_tests;
 
 #[cfg(test)]
 #[path = "commands_screen_tests.rs"]
@@ -154,6 +157,9 @@ pub(crate) mod managed_folders;
 #[cfg(test)]
 #[path = "managed_folders_tests.rs"]
 mod managed_folders_tests;
+#[cfg(test)]
+#[path = "managed_schedule_tests.rs"]
+mod managed_schedule_tests;
 #[path = "multi_rename.rs"]
 mod multi_rename;
 #[cfg(test)]
@@ -686,6 +692,8 @@ pub struct App {
     /// The latest pair, group or Undo open result, shown in the status line
     /// until the next key (favorite-places 6.1).
     place_notice: Option<String>,
+    /// Calm startup notice loaded from the latest `last-report.json`.
+    managed_startup_notice: Option<(String, bool)>,
     favorites_height: std::cell::Cell<u16>,
     folder_intent: u64,
     network_panes: std::cell::RefCell<[Option<network_routes::NetworkPane>; 2]>,
@@ -709,6 +717,15 @@ pub struct App {
     queue_offsets: [u64; 2],
     queue_page_total: u64,
     queue_order_generation: Option<u64>,
+    /// History's status, type and path filter; kept while the app runs.
+    history_filter: crate::history_filter::HistoryFilterState,
+    /// The path filter text while `/` edits it; every key goes here.
+    history_path_draft: Option<String>,
+    /// Per-status counts from the last History window.
+    history_counts: Option<helm_api::HistoryCounts>,
+    /// Finish time of the job just above the History page, keyed by the
+    /// page offset and order generation it was read at.
+    history_previous: Option<(u64, u64, Option<u64>)>,
     /// Last painted choice, separate from unseen invalidation refreshes.
     painted_job: Option<JobInfo>,
     /// Details/actions own their address even when the list changes.
@@ -738,6 +755,9 @@ pub struct App {
     last_locations_open_id: Option<String>,
     #[cfg(test)]
     job_command_interleave: Option<fn(&App, JobId)>,
+    /// History day headings' "now" (Unix ms) and fixed UTC offset (seconds).
+    #[cfg(test)]
+    history_clock: Option<(i64, i32)>,
 }
 
 #[cfg(test)]
@@ -753,6 +773,7 @@ struct QueryCounts {
     queue_window: u32,
     queue_rows_requested: u32,
     last_queue_len: Option<u32>,
+    history_previous: u32,
     transfer_detail: u32,
     file_outcomes: u32,
     last_file_outcomes_len: Option<u32>,
@@ -817,6 +838,17 @@ impl App {
                 "File colours could not load {}. Open File colours in Settings for details.",
                 path.display(),
             ))
+                }
+                _ => None,
+            });
+        let managed_startup_notice = shell
+            .with_workspace(|ws, reg, km| {
+                helm_core::handle_query(Some(ws), reg, km, Query::ManagedLastReport)
+            })
+            .ok()
+            .and_then(|reply| match reply {
+                QueryResult::ManagedLastReport(Some(report)) => {
+                    app_managed::format_managed_startup_notice(&report)
                 }
                 _ => None,
             });
@@ -885,6 +917,7 @@ impl App {
             favorite_observations_seen: 0,
             manager: None,
             place_notice: None,
+            managed_startup_notice,
             favorites_height: std::cell::Cell::new(24),
             folder_intent: 0,
             network_panes: std::cell::RefCell::new([None, None]),
@@ -908,6 +941,10 @@ impl App {
             queue_offsets: [0, 0],
             queue_page_total: 0,
             queue_order_generation: None,
+            history_filter: Default::default(),
+            history_path_draft: None,
+            history_counts: None,
+            history_previous: None,
             painted_job: None,
             inspected_job: None,
             job_actions_body: None,
@@ -934,6 +971,8 @@ impl App {
             last_locations_open_id: None,
             #[cfg(test)]
             job_command_interleave: None,
+            #[cfg(test)]
+            history_clock: None,
         };
         if let Ok(settings) = app.query_settings() {
             app.filename_search_mode.set(settings.keymap.quick_search);
@@ -3566,6 +3605,9 @@ impl App {
             }
         }
         if matches!(self.mode, UiMode::Jobs { .. }) {
+            if self.history_path_draft.is_some() {
+                return self.handle_history_path_key(event);
+            }
             if event.code == KeyCode::Char('q')
                 && event.modifiers.is_empty()
                 && !matches!(
@@ -6890,6 +6932,7 @@ impl App {
         self.queue_view = QueueView::Active;
         self.queue_selections = [None, None];
         self.queue_offsets = [0, 0];
+        self.history_path_draft = None;
         self.painted_job = None;
         self.inspected_job = None;
         self.job_actions_body = None;
@@ -7074,6 +7117,10 @@ impl App {
                     message: format_undo_error(&error),
                 }),
             };
+        }
+
+        if let Some(outcome) = self.handle_history_list_key(event) {
+            return outcome;
         }
 
         if event.code == KeyCode::Char('d') {
@@ -7404,6 +7451,252 @@ impl App {
             return FeedOutcome::Ignored;
         }
         FeedOutcome::Ignored
+    }
+
+    /// History's own keys on its list: `f` status, `t` type, `/` path. Other
+    /// views and Active keep every key's existing meaning.
+    fn handle_history_list_key(
+        &mut self,
+        event: crossterm::event::KeyEvent,
+    ) -> Option<FeedOutcome> {
+        use crossterm::event::KeyCode;
+
+        if self.queue_view != QueueView::History
+            || !matches!(
+                self.mode,
+                UiMode::Jobs {
+                    view: JobPanelView::List,
+                    ..
+                }
+            )
+        {
+            return None;
+        }
+        let KeyCode::Char(key) = event.code else {
+            return None;
+        };
+        if !is_text_input(event.modifiers, key) {
+            return None;
+        }
+        match key {
+            'f' => self.history_filter.cycle_status(),
+            't' => self.history_filter.cycle_kind(),
+            '/' => {
+                self.history_path_draft = Some(self.history_filter.path.clone());
+                return Some(FeedOutcome::Ignored);
+            }
+            'R' | 'S' | 'D' => {
+                let UiMode::Jobs {
+                    selected: Some(job),
+                    ..
+                } = self.mode
+                else {
+                    return Some(FeedOutcome::Ignored);
+                };
+                return Some(match key {
+                    'R' => self.retry_history_job(job),
+                    'S' => self.reveal_history_job(job, helm_api::RevealWhich::Source),
+                    _ => self.reveal_history_job(job, helm_api::RevealWhich::Destination),
+                });
+            }
+            _ => return None,
+        }
+        self.reload_filtered_history();
+        Some(FeedOutcome::Ignored)
+    }
+
+    /// `R`: retry the selected History job's failed items. The new job runs
+    /// in Active; History stays shown.
+    fn retry_history_job(&mut self, job: JobId) -> FeedOutcome {
+        let outcome = match self.shell.dispatch_command(Command::RetryFailed {
+            job,
+            dry_run: false,
+        }) {
+            Ok(Some(QueryResult::RetryFailed(outcome))) => outcome,
+            Ok(other) => {
+                return self.record_outcome(FeedOutcome::Failed {
+                    message: format!("Unexpected retry answer: {other:?}"),
+                })
+            }
+            Err(error) => {
+                return self.record_outcome(FeedOutcome::Failed {
+                    message: format_api_error(&error),
+                })
+            }
+        };
+        let (retry, covered, total) = match outcome {
+            helm_api::RetryOutcome::Submitted {
+                job,
+                covered,
+                total,
+            } => (job, covered, total),
+            helm_api::RetryOutcome::Refused(reason) => {
+                return self.record_outcome(FeedOutcome::Failed {
+                    message: format!("Couldn't retry: {}", retry_refusal_text(reason)),
+                })
+            }
+            helm_api::RetryOutcome::DryRun { .. } => return FeedOutcome::Ignored,
+        };
+        let items = if covered == total {
+            format!("{covered}")
+        } else {
+            format!("{covered} of {total}")
+        };
+        self.job_control_result = Some(format!("Retrying {items} failed items as job {retry}"));
+        let page = self
+            .refresh_queue_summary()
+            .and_then(|()| self.query_queue_page(self.queue_page_offset, self.jobs_page_len()));
+        match page {
+            Ok(jobs) => self.queue_jobs = jobs,
+            Err(error) => self.last_error = Some(format_api_error(&error)),
+        }
+        self.reconcile_job_selection();
+        self.record_outcome(FeedOutcome::Executed {
+            id: "queue.retry_failed".into(),
+        })
+    }
+
+    /// `S` / `D`: show the selected History job's source or destination in a
+    /// pane. On success the Jobs view closes so the pane is in view; a missing
+    /// item is named in the status line with the folder shown instead.
+    fn reveal_history_job(&mut self, job: JobId, which: helm_api::RevealWhich) -> FeedOutcome {
+        let side = match which {
+            helm_api::RevealWhich::Source => "source",
+            helm_api::RevealWhich::Destination => "destination",
+        };
+        match self.shell.dispatch_command(Command::RevealJobPath {
+            job,
+            which,
+            pane: None,
+        }) {
+            Ok(Some(QueryResult::Revealed {
+                folder, missing, ..
+            })) => {
+                self.mode = UiMode::Normal;
+                self.visible_job_errors = None;
+                self.inspected_job = None;
+                self.painted_job = None;
+                self.transfer_observation = None;
+                self.place_notice = missing.map(|missing| {
+                    format!(
+                        "{} is missing; opened {}",
+                        display_path(&missing),
+                        display_path(&folder)
+                    )
+                });
+                self.record_outcome(FeedOutcome::Executed {
+                    id: "queue.reveal".into(),
+                })
+            }
+            Ok(other) => self.record_outcome(FeedOutcome::Failed {
+                message: format!("Unexpected reveal answer: {other:?}"),
+            }),
+            Err(error) => {
+                let message = match error.kind {
+                    helm_api::ApiErrorKind::NothingToReveal => {
+                        format!("This job has no {side} to show")
+                    }
+                    helm_api::ApiErrorKind::RevealUnavailable => {
+                        format!("Couldn't show the {side}: {}", format_api_error(&error))
+                    }
+                    _ => format_api_error(&error),
+                };
+                self.record_outcome(FeedOutcome::Failed { message })
+            }
+        }
+    }
+
+    /// The `/` edit line: `Enter` applies the text, `Escape` clears the path
+    /// filter; both close it. Nothing else reaches the Jobs view meanwhile.
+    fn handle_history_path_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::KeyCode;
+
+        let Some(draft) = self.history_path_draft.as_mut() else {
+            return FeedOutcome::Ignored;
+        };
+        match event.code {
+            KeyCode::Enter => {
+                self.history_filter.path = draft.trim().to_string();
+                self.history_path_draft = None;
+                self.reload_filtered_history();
+            }
+            KeyCode::Esc => {
+                self.history_filter.path.clear();
+                self.history_path_draft = None;
+                self.reload_filtered_history();
+            }
+            KeyCode::Backspace => {
+                draft.pop();
+            }
+            KeyCode::Char(c) if is_text_input(event.modifiers, c) => draft.push(c),
+            _ => {}
+        }
+        FeedOutcome::Ignored
+    }
+
+    /// A History filter changed: list from the top with the first row selected.
+    fn reload_filtered_history(&mut self) {
+        self.history_previous = None;
+        self.painted_job = None;
+        self.inspected_job = None;
+        self.visible_job_errors = None;
+        match self.query_queue_page(0, self.jobs_page_len()) {
+            Ok(jobs) => self.queue_jobs = jobs,
+            Err(error) => {
+                self.queue_jobs.clear();
+                self.last_error = Some(format_api_error(&error));
+            }
+        }
+        self.queue_page_offset = 0;
+        let first = self.queue_jobs.first().map(|job| job.id);
+        if let UiMode::Jobs {
+            selected,
+            scroll,
+            view,
+        } = &mut self.mode
+        {
+            *selected = first;
+            *scroll = 0;
+            *view = JobPanelView::List;
+        }
+    }
+
+    /// Finish time of the job just above the History page, so a page that
+    /// starts inside a day does not repeat that day's heading. `None` on the
+    /// first page or when it cannot be read.
+    fn history_previous_finish(&mut self) -> Option<Option<u64>> {
+        let offset = self.queue_page_offset;
+        let generation = self.queue_order_generation?;
+        if offset == 0 {
+            return None;
+        }
+        if let Some((at, seen, finish)) = self.history_previous {
+            if at == offset && seen == generation {
+                return Some(finish);
+            }
+        }
+        let window = self.query_history_previous(offset - 1).ok()?;
+        if window.order_generation != generation {
+            return None;
+        }
+        let finish = window.jobs.first()?.finish_time;
+        self.history_previous = Some((offset, generation, finish));
+        Some(finish)
+    }
+
+    /// History's "now" in Unix milliseconds and, when pinned by a test, the
+    /// UTC offset to use instead of the machine's local zone.
+    fn history_clock(&self) -> (i64, Option<i32>) {
+        #[cfg(test)]
+        if let Some((now, offset)) = self.history_clock {
+            return (now, Some(offset));
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+            });
+        (now, None)
     }
 
     fn run_job_command(&mut self, command: Command, label: &str) -> FeedOutcome {
@@ -11141,7 +11434,7 @@ impl App {
                 layout.path,
             );
         }
-        let columns = pane_columns(pane, area.width);
+        let columns = pane_columns(pane, area.width, self.vcs_badge_position());
         if layout.columns.height > 0 {
             frame.render_widget(
                 Paragraph::new(columns.header()).style(theme.muted),
@@ -11185,21 +11478,7 @@ impl App {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(theme.active_border)
-            .style(theme.surface)
-            .title(format!(
-                " Jobs: {} | Active {} | History {} ",
-                if self.queue_view == QueueView::Active {
-                    "Active"
-                } else {
-                    "History"
-                },
-                self.queue_summary
-                    .as_ref()
-                    .map_or(0, |queue| queue.active_total),
-                self.queue_summary
-                    .as_ref()
-                    .map_or(0, |queue| queue.history_total)
-            ));
+            .style(theme.surface);
         let inner = block.inner(jobs_area);
         if matches!(
             self.mode,
@@ -11263,13 +11542,38 @@ impl App {
             self.painted_job = selected_info.clone();
         }
 
-        frame.render_widget(block, jobs_area);
+        let history = self.queue_view == QueueView::History;
+        let title = format!(
+            " Jobs: {} | Active {} | History {}",
+            if history { "History" } else { "Active" },
+            self.queue_summary
+                .as_ref()
+                .map_or(0, |queue| queue.active_total),
+            self.queue_summary
+                .as_ref()
+                .map_or(0, |queue| queue.history_total)
+        );
+        let title = if history {
+            crate::history_filter::history_title(
+                &title,
+                &self.history_filter,
+                self.history_counts,
+                usize::from(jobs_area.width.saturating_sub(2)),
+            )
+        } else {
+            format!("{title} ")
+        };
+        frame.render_widget(block.title(title), jobs_area);
 
         if self.queue_jobs.is_empty() {
+            let filtered_empty = (history && self.history_filter.is_filtered())
+                .then(|| crate::history_filter::history_empty_text(&self.history_filter));
             let message = if !self.shell.writes_available() {
                 "Queue unavailable. File operations are disabled."
             } else if self.queue_page_total > 0 {
                 "No jobs on this page. Selected job may be outside the page."
+            } else if let Some(message) = filtered_empty.as_deref() {
+                message
             } else if self.queue_summary.as_ref().is_some_and(|summary| {
                 summary.active_total.saturating_add(summary.history_total) > 0
             }) {
@@ -11305,29 +11609,68 @@ impl App {
                 inner.width,
                 detail_height,
             );
-            let items = self
-                .queue_jobs
-                .iter()
-                .take(list_height as usize)
-                .map(|job| {
-                    let marker = if Some(job.id) == selected { ">" } else { " " };
-                    ListItem::new(format!(
-                        "{marker} #{} {} [{}]{}",
-                        job.id,
-                        job.verb,
-                        job_state_marker(job),
-                        if self.queue_view == QueueView::History {
-                            crate::transfer::history_outcomes(job)
-                        } else {
-                            String::new()
-                        }
-                    ))
-                    .style(if Some(job.id) == selected {
-                        theme.selection
-                    } else {
-                        theme.primary
+            let job_item = |job: &JobInfo, text: String| {
+                ListItem::new(text).style(if Some(job.id) == selected {
+                    theme.selection
+                } else {
+                    theme.primary
+                })
+            };
+            let marker = |job: &JobInfo| if Some(job.id) == selected { ">" } else { " " };
+            let items: Vec<ListItem> = if history {
+                let previous = self.history_previous_finish();
+                let (now_ms, pinned) = self.history_clock();
+                let utc_offset = |unix_secs: i64| {
+                    pinned.unwrap_or_else(|| {
+                        helm_platform::local_time::local_utc_offset_seconds(unix_secs).unwrap_or(0)
                     })
-                });
+                };
+                let finishes: Vec<Option<u64>> =
+                    self.queue_jobs.iter().map(|job| job.finish_time).collect();
+                let lines =
+                    crate::history_groups::history_lines(previous, &finishes, now_ms, &utc_offset);
+                // Headings take rows too: keep the selected row in view.
+                let rows = usize::from(list_height);
+                let start = lines
+                    .iter()
+                    .position(|line| {
+                        matches!(line, crate::history_groups::HistoryLine::Job(index)
+                            if self.queue_jobs.get(*index).map(|job| job.id) == selected)
+                    })
+                    .map_or(0, |line| (line + 1).saturating_sub(rows));
+                lines
+                    .iter()
+                    .skip(start)
+                    .take(rows)
+                    .filter_map(|line| match line {
+                        crate::history_groups::HistoryLine::Heading(label) => {
+                            Some(ListItem::new(label.clone()).style(theme.muted))
+                        }
+                        crate::history_groups::HistoryLine::Job(index) => {
+                            self.queue_jobs.get(*index).map(|job| {
+                                job_item(job, history_row_text(job, marker(job), &utc_offset))
+                            })
+                        }
+                    })
+                    .collect()
+            } else {
+                self.queue_jobs
+                    .iter()
+                    .take(list_height as usize)
+                    .map(|job| {
+                        job_item(
+                            job,
+                            format!(
+                                "{} #{} {} [{}]",
+                                marker(job),
+                                job.id,
+                                job.verb,
+                                job_state_marker(job)
+                            ),
+                        )
+                    })
+                    .collect()
+            };
             frame.render_widget(List::new(items), list_area);
 
             if let Some(job) = selected_info.as_ref() {
@@ -11372,18 +11715,44 @@ impl App {
         }
 
         self.draw_job_nested_surface(frame, jobs_area, selected_info.as_ref(), theme);
-        let actions = if area.width < 60 {
-            "d Details | Tab | Esc"
-        } else {
-            "Tab Views  ↑/↓ Select  d: Details  Enter: Actions  e: Issues  Esc: Browse"
-        };
-        let actions = if matches!(
+        let list_view = matches!(
             self.mode,
             UiMode::Jobs {
                 view: JobPanelView::List,
                 ..
             }
-        ) {
+        );
+        let actions = if area.width < 60 {
+            "d Details | Tab | Esc"
+        } else {
+            "Tab Views  ↑/↓ Select  d: Details  Enter: Actions  e: Issues  Esc: Browse"
+        };
+        let actions = if let Some(draft) = self.history_path_draft.as_ref() {
+            format!(
+                "Path filter: {}_  Enter Apply · Esc Clear",
+                presentation::escape(draft)
+            )
+        } else if history && list_view {
+            let undo = match self.query_undo() {
+                Ok(info) if info.state == helm_api::UndoState::Ready => Some(
+                    info.operation_label
+                        .unwrap_or_else(|| "operation".to_string()),
+                ),
+                _ => None,
+            };
+            let keys = if area.width < 60 {
+                "f t / R S D | d | Tab | Esc"
+            } else if area.width < 130 || undo.is_some() {
+                "f Status  t Type  / Path  R Retry  S/D Show  Esc: Browse"
+            } else {
+                "f Status  t Type  / Path  R Retry  S Source  D Destination  Tab Views  ↑/↓ Select  d: Details  Enter: Actions  Esc: Browse"
+            };
+            match undo {
+                Some(label) if area.width >= 100 => format!("{keys}  |  u Undo latest {label}"),
+                Some(_) => format!("u Undo  {keys}"),
+                None => keys.into(),
+            }
+        } else if list_view {
             match self.query_undo() {
                 Ok(info) if info.state == helm_api::UndoState::Ready => {
                     if area.width < 100 {
@@ -12513,8 +12882,40 @@ impl App {
             counts.queue_rows_requested += len;
             counts.last_queue_len = Some(len);
         });
+        self.fetch_queue_window(view, offset, len)
+    }
+
+    /// The single job just above the History page, read only to decide its
+    /// first day heading; counted apart from the page windows.
+    fn query_history_previous(&self, offset: u64) -> Result<helm_api::QueueWindow, ApiError> {
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.history_previous += 1);
+        self.fetch_queue_window(QueueView::History, offset, 1)
+    }
+
+    fn fetch_queue_window(
+        &self,
+        view: QueueView,
+        offset: u64,
+        len: u32,
+    ) -> Result<helm_api::QueueWindow, ApiError> {
+        // Active ignores the History filter.
+        let filter = match view {
+            QueueView::History => self.history_filter.query(cfg!(windows)),
+            QueueView::Active => None,
+        };
         self.shell.with_workspace(|ws, reg, km| {
-            match handle_query(Some(ws), reg, km, Query::QueueWindow { view, offset, len })? {
+            match handle_query(
+                Some(ws),
+                reg,
+                km,
+                Query::QueueWindow {
+                    view,
+                    offset,
+                    len,
+                    filter,
+                },
+            )? {
                 QueryResult::QueueWindow(window) => Ok(window),
                 other => Err(api_internal(format!("expected QueueWindow, got {other:?}"))),
             }
@@ -12538,6 +12939,9 @@ impl App {
         self.queue_page_total = window.total;
         self.queue_order_generation = Some(window.order_generation);
         self.queue_page_offset = offset;
+        if self.queue_view == QueueView::History {
+            self.history_counts = window.counts;
+        }
         Ok(window.jobs)
     }
 
@@ -13208,6 +13612,16 @@ impl App {
                 theme.muted,
             ));
         }
+        if let Some((notice, is_warning)) = &self.managed_startup_notice {
+            return Some((
+                notice.clone(),
+                if *is_warning {
+                    theme.warning
+                } else {
+                    theme.muted
+                },
+            ));
+        }
         None
     }
 
@@ -13843,7 +14257,12 @@ fn pane_rows(pane: &PaneRender, theme: &TuiTheme) -> Vec<ListItem<'static>> {
 
 #[cfg(test)]
 fn pane_rows_at_width(pane: &PaneRender, theme: &TuiTheme, width: u16) -> Vec<ListItem<'static>> {
-    pane_rows_with_details(pane, theme, &pane_columns(pane, width), false)
+    pane_rows_with_details(
+        pane,
+        theme,
+        &pane_columns(pane, width, helm_api::VcsBadgePosition::Right),
+        false,
+    )
 }
 
 fn visible_pane_git(pane: &PaneRender) -> Option<&helm_api::GitWindow> {
@@ -13859,14 +14278,18 @@ fn visible_window_git(window: &WindowResult) -> Option<&helm_api::GitWindow> {
     })
 }
 
-fn pane_columns(pane: &PaneRender, width: u16) -> Columns {
+fn pane_columns(
+    pane: &PaneRender,
+    width: u16,
+    git_position: helm_api::VcsBadgePosition,
+) -> Columns {
     let usage_active = pane
         .window
         .as_ref()
         .is_some_and(|window| window.usage.is_some());
     let columns = Columns::for_usage(width, usage_active);
     if width >= 32 && visible_pane_git(pane).is_some() {
-        columns.with_git()
+        columns.with_git(git_position)
     } else {
         columns
     }
@@ -14092,18 +14515,14 @@ fn format_row_with_details(
     if row.is_parent {
         // The parent entry is navigation, identified by the wire flag: an
         // up-arrow and `..`, no mark, and empty Ext/Size/Modified cells.
-        let mut spans = vec![
-            cursor,
-            Span::raw(" "),
-            Span::raw(" "),
-            Span::styled(
-                presentation::padded("↑ ..", columns.name, false),
-                theme.directory,
-            ),
-        ];
-        if columns.git_width > 0 {
+        let mut spans = vec![cursor, Span::raw(" "), Span::raw(" ")];
+        if columns.git_width > 0 && columns.git_position == helm_api::VcsBadgePosition::Left {
             spans.push(Span::raw(" ".repeat(columns.git_width + 1)));
         }
+        spans.push(Span::styled(
+            presentation::padded("↑ ..", columns.name, false),
+            theme.directory,
+        ));
         if columns.extended {
             spans.push(Span::raw(format!(
                 " {}",
@@ -14115,6 +14534,12 @@ fn format_row_with_details(
                 " {}",
                 presentation::padded("", columns.size_width, true)
             )));
+        }
+        if columns.extended {
+            spans.push(Span::raw("           "));
+        }
+        if columns.git_width > 0 && columns.git_position == helm_api::VcsBadgePosition::Right {
+            spans.push(Span::raw(" ".repeat(columns.git_width + 1)));
         }
         return Line::from(spans);
     }
@@ -14145,19 +14570,19 @@ fn format_row_with_details(
         theme.muted
     };
     let mut spans = vec![cursor, mark, cut];
-    if !link_tag.is_empty() {
-        spans.push(Span::styled(link_tag, kind_style));
-    }
-    spans.push(name);
-    if columns.git_width > 0 {
+    if columns.git_width > 0 && columns.git_position == helm_api::VcsBadgePosition::Left {
         let text = details
             .marker
             .map_or_else(String::new, git_changes::pane_git_marker);
         spans.push(Span::styled(
-            format!(" {}", presentation::padded(&text, columns.git_width, false)),
+            format!("{} ", presentation::padded(&text, columns.git_width, false)),
             metadata_style,
         ));
     }
+    if !link_tag.is_empty() {
+        spans.push(Span::styled(link_tag, kind_style));
+    }
+    spans.push(name);
     if columns.extended {
         spans.push(Span::styled(
             format!(" {}", presentation::padded(extension, 7, false)),
@@ -14193,6 +14618,15 @@ fn format_row_with_details(
     if columns.extended {
         spans.push(Span::styled(
             format!(" {}", presentation::modified(row.mtime)),
+            metadata_style,
+        ));
+    }
+    if columns.git_width > 0 && columns.git_position == helm_api::VcsBadgePosition::Right {
+        let text = details
+            .marker
+            .map_or_else(String::new, git_changes::pane_git_marker);
+        spans.push(Span::styled(
+            format!(" {}", presentation::padded(&text, columns.git_width, false)),
             metadata_style,
         ));
     }
@@ -14312,6 +14746,61 @@ fn format_usage_time(unix_ms: i64, utc_offset_secs: i32) -> String {
     let hh = local_secs / 3_600;
     let mm = (local_secs % 3_600) / 60;
     format!("{hh:02}:{mm:02}")
+}
+
+/// Why a retry was refused, in the desktop's words.
+fn retry_refusal_text(reason: helm_api::RetryRefusal) -> &'static str {
+    match reason {
+        helm_api::RetryRefusal::DetailsUnavailable => {
+            "failure details weren't recorded for this job"
+        }
+        helm_api::RetryRefusal::Unsupported => "this kind of operation can't be retried",
+        helm_api::RetryRefusal::NothingToRetry => "nothing failed, so there is nothing to retry",
+        helm_api::RetryRefusal::NotFinished => "the operation hasn't finished yet",
+        helm_api::RetryRefusal::NotInHistory => "the operation is no longer in History",
+    }
+}
+
+/// One History row: local finish time, operation, status, transfer outcomes
+/// and the route summary (the source's name and the destination, or the full
+/// source when nothing was written elsewhere).
+fn history_row_text(job: &JobInfo, marker: &str, utc_offset: &dyn Fn(i64) -> i32) -> String {
+    let mut text = marker.to_string();
+    if let Some(ms) = job.finish_time {
+        let ms = i64::try_from(ms).unwrap_or(i64::MAX);
+        text.push(' ');
+        text.push_str(&format_usage_time(ms, utc_offset(ms.div_euclid(1_000))));
+    }
+    text.push_str(&format!(
+        " #{} {} [{}]{}",
+        job.id,
+        job.verb,
+        job_state_marker(job),
+        crate::transfer::history_outcomes(job)
+    ));
+    let mut route = String::new();
+    if let Some(source) = &job.source {
+        let path = source.path.as_str();
+        route.push_str(match job.destination {
+            Some(_) => path
+                .rsplit('/')
+                .find(|name| !name.is_empty())
+                .unwrap_or(path),
+            None => path,
+        });
+        if source.count > 1 {
+            route.push_str(&format!(" +{}", source.count - 1));
+        }
+    }
+    if let Some(destination) = &job.destination {
+        route.push_str(" → ");
+        route.push_str(destination);
+    }
+    if !route.is_empty() {
+        text.push_str(" · ");
+        text.push_str(&presentation::escape(route.trim_start()));
+    }
+    text
 }
 
 fn format_usage_footer_with_offset_and_volume(
@@ -28622,6 +29111,12 @@ theme = \"dark\"
             // whose finish time is not what the test is about.
             finish_time: None,
             recreated_parents: Vec::new(),
+            kind: None,
+            source: None,
+            destination: None,
+            retry_of: None,
+            retried_as: None,
+            retry: None,
         };
         let running = JobInfo {
             transfer: None,
@@ -28704,6 +29199,12 @@ theme = \"dark\"
             // whose finish time is not what the test is about.
             finish_time: None,
             recreated_parents: Vec::new(),
+            kind: None,
+            source: None,
+            destination: None,
+            retry_of: None,
+            retried_as: None,
+            retry: None,
         };
         app.queue_jobs = vec![job.clone()];
         app.mode = UiMode::Jobs {
@@ -28761,6 +29262,12 @@ theme = \"dark\"
             // whose finish time is not what the test is about.
             finish_time: None,
             recreated_parents: Vec::new(),
+            kind: None,
+            source: None,
+            destination: None,
+            retry_of: None,
+            retried_as: None,
+            retry: None,
         };
         let second = JobInfo {
             transfer: None,
@@ -28830,6 +29337,12 @@ theme = \"dark\"
             // whose finish time is not what the test is about.
             finish_time: None,
             recreated_parents: Vec::new(),
+            kind: None,
+            source: None,
+            destination: None,
+            retry_of: None,
+            retried_as: None,
+            retry: None,
         };
         app.queue_jobs = vec![replacement.clone()];
         app.mode = UiMode::Jobs {
@@ -31923,6 +32436,12 @@ theme = \"dark\"
             awaiting_resume: false,
             finish_time: None,
             recreated_parents: Vec::new(),
+            kind: None,
+            source: None,
+            destination: None,
+            retry_of: None,
+            retried_as: None,
+            retry: None,
         };
         let second = JobInfo {
             transfer: None,

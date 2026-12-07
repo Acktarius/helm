@@ -49,26 +49,28 @@ mod workers;
 
 pub use engine::{
     BackupCleanupFailure, BackupCleanupFailureKind, Clock, CurrentItem, ElapsedTime, Engine,
-    EngineUndoDescriptor, EngineUndoStatus, FailureIdentity, FailureWindow, FileOutcomeResult,
-    FileOutcomeRow, FileOutcomeWindow, FileOutcomes, ItemFailure, JobEvent, JobSummary,
-    JobUndoFacts, MutationTarget, Observation, PendingFailure, Phase, PreparedDeferredSubmission,
-    Progress, QueueStateCounts, QueueSummary, QueueView, QueueWindow, RetryProof, RouteSummary,
-    SourceSummary, SystemClock, Timing, TrashItemFailureKind, VerificationProgress, WorkTotal,
-    WorkUnit, MAX_FILE_OUTCOMES_PER_ENGINE, MAX_FILE_OUTCOMES_PER_JOB, MAX_FILE_OUTCOME_WINDOW,
+    EngineUndoDescriptor, EngineUndoStatus, FailureDetails, FailureIdentity, FailureWindow,
+    FileOutcomeResult, FileOutcomeRow, FileOutcomeWindow, FileOutcomes, ItemFailure, JobEvent,
+    JobSummary, JobUndoFacts, MutationTarget, Observation, PendingFailure, Phase,
+    PreparedDeferredSubmission, Progress, QueueStateCounts, QueueSummary, QueueView, QueueWindow,
+    RetentionOutcome, RetryProof, RevealPaths, RouteSummary, SourceSummary, SystemClock, Timing,
+    TrashItemFailureKind, VerificationProgress, WorkTotal, WorkUnit, MAX_FILE_OUTCOMES_PER_ENGINE,
+    MAX_FILE_OUTCOMES_PER_JOB, MAX_FILE_OUTCOME_WINDOW,
 };
-pub use error::{OpsError, Result, UndoSubmitError};
+pub use error::{OpsError, Result, RetentionError, UndoSubmitError};
 pub use helm_api::{
     ConflictDecision, ConflictDecisions, ConflictPolicy, DecisionAvailability, ErrorPolicy,
     FailureDecision, FailureDecisions, JobState, ParkedDecisions,
 };
 pub use job::{
-    parse_transfer_speed_limit, validate_transfer_speed_limit, Collision, FilterCounts, ItemAction,
-    Job, JobRequest, JobSpec, ParkedConflict, Plan, PlanItem, ScanError, TransferFilter,
-    TransferOptions, TrashRestoreDestination, MAX_TRANSFER_SPEED_LIMIT, MIN_TRANSFER_SPEED_LIMIT,
+    op_kind, parse_transfer_speed_limit, validate_transfer_speed_limit, Collision, FilterCounts,
+    ItemAction, Job, JobRequest, JobSpec, ParkedConflict, Plan, PlanItem, ScanError,
+    TransferFilter, TransferOptions, TrashRestoreDestination, MAX_TRANSFER_SPEED_LIMIT,
+    MIN_TRANSFER_SPEED_LIMIT,
 };
 pub use journal::{
     replay, BackupState, Journal, Recovered, RecoveredBackup, RecoveredJob, RecoveredUndo,
-    RetiredTotals, HISTORY_RETENTION_MAX_AGE_SECS,
+    RetentionPolicy, RetentionPolicyError, RetiredTotals,
 };
 pub use plan::{scan, scan_until};
 pub use reverse::{

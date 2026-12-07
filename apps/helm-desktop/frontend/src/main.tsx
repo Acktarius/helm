@@ -208,6 +208,12 @@ import {
   initialReconnectNoticeState,
   loadReconnectNotice,
 } from "./overlays/reconnectNoticeState";
+import { ManagedStartupNotice } from "./overlays/ManagedStartupNotice";
+import {
+  dismissManagedStartupNotice,
+  initialManagedStartupNoticeState,
+  loadManagedStartupNotice,
+} from "./overlays/managedStartupNoticeState";
 import {
   connectionsAutorunRequested,
   loadConnectionsAutorunFixture,
@@ -316,6 +322,7 @@ import { QueueConflictCard } from "./queue/QueueConflictCard";
 import { conflictQuestionOpen } from "./queue/conflict";
 import { suppressUnavailableUndo } from "./queue/activityRow";
 import { JobPanel } from "./queue/JobPanel";
+import { retryOutcomeMessage, revealMessage } from "./queue/historyActions";
 import { CommandDock, commandDockBindings, isCommandDockChord } from "./CommandDock";
 import { createCommandDock, errorText, isDockEntry } from "./commandDockState";
 import { createCommandDockRuns } from "./commandDockRuns";
@@ -412,6 +419,7 @@ import type {
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/folderTree.css";
+import "./styles/history.css";
 
 /**
  * Warning-triangle icon shared by the two shell-level failure states
@@ -521,6 +529,7 @@ function Pane(props: {
   onTreeClosedWithFocus: () => void;
   revisionOf: (tab: number) => number;
   gitDimIgnored: boolean;
+  gitBadgePosition: "right" | "left";
   capacityRevision: number;
   capacityPending: boolean;
   /** Drive-menu button in the pane chrome — opens this pane's locations dropdown. */
@@ -879,6 +888,7 @@ function Pane(props: {
                 chromeIdentity={paneChromeIdentity(fileTab(), props.revisionOf(fileTab().tab))}
                 revision={props.revisionOf(fileTab().tab)}
                 gitDimIgnored={props.gitDimIgnored}
+                gitBadgePosition={props.gitBadgePosition}
                 capacityRevision={props.capacityRevision}
                 capacityPending={props.capacityPending}
                 side={props.pane.side}
@@ -1174,6 +1184,9 @@ function App(props: AppProps) {
   // The saved-connection recovery notice is local to this process. Its state
   // remembers dismissal even if diagnostics are read again during this launch.
   const [reconnectNotice, setReconnectNotice] = createSignal(initialReconnectNoticeState());
+  const [managedStartupNotice, setManagedStartupNotice] = createSignal(
+    initialManagedStartupNoticeState(),
+  );
   // The diagnostics *read* failing is its own fact, distinct from any store
   // having failed to load — see the catch in `onMount`.
   const [diagnosticsError, setDiagnosticsError] = createSignal<string | null>(null);
@@ -5966,6 +5979,18 @@ function App(props: AppProps) {
         setDiagnosticsError(err instanceof Error ? err.message : String(err));
       });
 
+    void query("ManagedLastReport")
+      .then((reply) => {
+        if ("ManagedLastReport" in reply) {
+          setManagedStartupNotice((state) =>
+            loadManagedStartupNotice(state, reply.ManagedLastReport),
+          );
+        }
+      })
+      .catch(() => {
+        // Missing or unreadable last-report.json stays quiet at startup.
+      });
+
     // Task 8.3: HELM_UI_AUTORUN=intro drives the intro's own dismissal path
     // (via `introDismiss`, exposed once `IntroOverlay` mounts) rather than
     // writing the settings flag directly — see `runIntroAutorun`'s doc.
@@ -6323,6 +6348,7 @@ function App(props: AppProps) {
                   active={ws().left.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
                   gitDimIgnored={gitSettings()?.enabled === true && gitSettings()?.dim_ignored === true}
+                  gitBadgePosition={gitSettings()?.badge_position ?? "right"}
                   capacityRevision={paneCapacityRevision()}
                   capacityPending={paneCapacityPending()}
                   onDriveMenu={() => void driveMenuFor("left")}
@@ -6404,6 +6430,7 @@ function App(props: AppProps) {
                   active={ws().right.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
                   gitDimIgnored={gitSettings()?.enabled === true && gitSettings()?.dim_ignored === true}
+                  gitBadgePosition={gitSettings()?.badge_position ?? "right"}
                   capacityRevision={paneCapacityRevision()}
                   capacityPending={paneCapacityPending()}
                   onDriveMenu={() => void driveMenuFor("right")}
@@ -6750,6 +6777,11 @@ function App(props: AppProps) {
       <Show when={settingsOpen()}>
         <SettingsOverlay
           activeSide={workspace()?.active_side}
+          activeFolderPath={(() => {
+            const ws = workspace();
+            if (!ws) return undefined;
+            return activePanePath(ws, ws.active_side === "right" ? "right" : "left") ?? undefined;
+          })()}
           folderTree={folderTreeLayout()}
           onFolderTreeSaved={setFolderTreeLayout}
           gitSettings={gitSettings()}
@@ -6766,11 +6798,16 @@ function App(props: AppProps) {
             await coreCommands.dispatch({ SetGitDimIgnored: { enabled } });
             await refetchGitSettings();
           }}
+          onVcsBadgePositionChange={async (position) => {
+            await coreCommands.dispatch({ SetVcsBadgePosition: { position } });
+            await refetchGitSettings();
+          }}
           svnSettings={svnSettings()}
           onSvnSettingChange={async (enabled) => {
             await coreCommands.dispatch({ SetSvnEnabled: { enabled } });
             await refetchSvnSettings();
           }}
+          onHistorySettingsSaved={() => void queue.syncAfterHistoryCleared().catch(() => {})}
           initialSection={settingsEntrySection()}
           initialSettingId={settingsTargetId()}
           keymapTargetCommandId={keymapTargetCommandId()}
@@ -6913,6 +6950,43 @@ function App(props: AppProps) {
         queueSummary={queue.queueSummary()}
         activeWindow={queue.queueWindow("Active")()}
         historyWindow={queue.queueWindow("History")()}
+        historyFilter={queue.historyFilter()}
+        historyWindowFilter={queue.historyWindowFilter()}
+        historyCounts={queue.historyCounts()}
+        onHistoryFilterChange={(next) => {
+          void queue.setHistoryFilter(next).catch((err) => {
+            setMessage(err instanceof Error ? err.message : String(err));
+          });
+        }}
+        onNeedJobErrors={(jobId) => {
+          void queue.refreshJobErrors(jobId).catch(() => {
+            // Best-effort: the failure peek stays empty until a later refresh.
+          });
+        }}
+        onRetryFailed={(jobId) => {
+          void queue.retryFailed(jobId).then((outcome) => {
+            const text = outcome ? retryOutcomeMessage(outcome) : null;
+            if (text) setMessage(text);
+          }).catch((err) => {
+            setMessage(err instanceof Error ? err.message : String(err));
+          });
+        }}
+        onRevealJobPath={(jobId, which) => {
+          void queue.revealJobPath(jobId, which).then((shown) => {
+            // Core navigated a pane; show its new listing.
+            void refetch();
+            const text = revealMessage(shown);
+            if (text) setMessage(text);
+          }).catch((err) => {
+            setMessage(err instanceof Error ? err.message : String(err));
+          });
+        }}
+        lookupJob={(id) => queue.job(id)()}
+        onNeedJob={(id) => {
+          void queue.refreshJob(id).catch(() => {
+            // Best-effort: the "Retry of …" line names no original until this lands.
+          });
+        }}
         remainingParked={queue.remainingParked()}
         errorsFor={(id) => queue.jobErrors(id)()}
         observation={(jobId) => queue.transferDetail(jobId)()}
@@ -7085,6 +7159,19 @@ function App(props: AppProps) {
               reason={reason()}
               onOpenConnections={() => setConnectionsOpen(true)}
               onDismiss={() => setReconnectNotice(dismissReconnectNotice)}
+            />
+          )}
+        </Show>
+        <Show when={managedStartupNotice().message}>
+          {(message) => (
+            <ManagedStartupNotice
+              message={message()}
+              hasWarning={managedStartupNotice().hasWarning}
+              onOpenManaged={() => {
+                setManagedStartupNotice(dismissManagedStartupNotice);
+                setManagedFoldersOpen(true);
+              }}
+              onDismiss={() => setManagedStartupNotice(dismissManagedStartupNotice)}
             />
           )}
         </Show>

@@ -820,6 +820,57 @@ pub struct Settings {
     pub safety: SafetySettings,
     /// `[find]` section.
     pub find: FindSettings,
+    /// Limits for finished operations in History.
+    pub history: HistorySettings,
+}
+
+/// History retention preferences. A zero day limit keeps jobs of any age.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct HistorySettings {
+    pub keep_days: u32,
+    pub keep_jobs: u32,
+}
+
+impl Default for HistorySettings {
+    fn default() -> Self {
+        let defaults = helm_api::HistorySettingsSnapshot::default();
+        Self {
+            keep_days: defaults.keep_days,
+            keep_jobs: defaults.keep_jobs,
+        }
+    }
+}
+
+impl HistorySettings {
+    /// Check the settings and translate zero days to no age limit.
+    pub fn retention_policy(self) -> Result<helm_ops::RetentionPolicy, SettingsError> {
+        helm_ops::RetentionPolicy::new(
+            self.keep_jobs,
+            (self.keep_days != 0).then_some(self.keep_days),
+        )
+        .map_err(|error| match error {
+            helm_ops::RetentionPolicyError::KeepDays(days) => history_days_error(i64::from(days)),
+            helm_ops::RetentionPolicyError::KeepJobs(jobs) => history_jobs_error(i64::from(jobs)),
+        })
+    }
+}
+
+fn history_days_error(value: i64) -> SettingsError {
+    SettingsError::InvalidRange {
+        key: "history.keep_days".to_owned(),
+        value,
+        min: 0,
+        max: 3_650,
+    }
+}
+
+fn history_jobs_error(value: i64) -> SettingsError {
+    SettingsError::InvalidRange {
+        key: "history.keep_jobs".to_owned(),
+        value,
+        min: 10,
+        max: 100_000,
+    }
 }
 
 /// Defaults for new copies and moves, and the shared live byte limit.
@@ -851,6 +902,8 @@ pub struct VcsSettings {
     pub git: bool,
     #[serde(default)]
     pub git_dim_ignored: bool,
+    #[serde(default)]
+    pub badge_position: helm_api::VcsBadgePosition,
     pub svn: bool,
 }
 
@@ -902,6 +955,11 @@ impl SettingsStore {
         &self.path
     }
 
+    /// Load the saved policy for a host opening its queue journal.
+    pub fn load_history_retention(&self) -> Result<helm_ops::RetentionPolicy, SettingsError> {
+        self.load()?.history.retention_policy()
+    }
+
     /// Load settings. A missing file yields [`Settings::default`]; a
     /// malformed or wrong-version file fails fast.
     pub fn load(&self) -> Result<Settings, SettingsError> {
@@ -924,6 +982,7 @@ impl SettingsStore {
     /// then rename it over. A crash mid-save leaves the old complete file
     /// or the new one, never a partial.
     pub fn save(&self, settings: &Settings) -> Result<(), SettingsError> {
+        settings.history.retention_policy()?;
         validate_transfer_speed_limit(settings.transfer.speed_limit)?;
         validate_editor_line_args(settings.tools.editor_line_args.as_deref())?;
         validate_suggestion_exclusions(&settings.navigation.suggestion_exclusions)?;
@@ -947,6 +1006,7 @@ impl SettingsStore {
         }
 
         let doc = RawSettingsDocOut {
+            history: settings.history,
             transfer: settings.transfer,
             vcs: &settings.vcs,
             favorites: settings.favorites.clone(),
@@ -1066,6 +1126,30 @@ struct RawSettingsDoc {
     find: RawFindSettings,
     #[serde(default)]
     navigation: RawNavigationSettings,
+    #[serde(default)]
+    history: RawHistorySettings,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawHistorySettings {
+    keep_days: Option<i64>,
+    keep_jobs: Option<i64>,
+}
+
+impl TryFrom<RawHistorySettings> for HistorySettings {
+    type Error = SettingsError;
+
+    fn try_from(raw: RawHistorySettings) -> Result<Self, Self::Error> {
+        let defaults = Self::default();
+        let days = raw.keep_days.unwrap_or(i64::from(defaults.keep_days));
+        let jobs = raw.keep_jobs.unwrap_or(i64::from(defaults.keep_jobs));
+        let settings = Self {
+            keep_days: u32::try_from(days).map_err(|_| history_days_error(days))?,
+            keep_jobs: u32::try_from(jobs).map_err(|_| history_jobs_error(jobs))?,
+        };
+        settings.retention_policy()?;
+        Ok(settings)
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1215,6 +1299,7 @@ struct RawSettingsDocOut<'a> {
     safety: RawSafetySettingsOut,
     find: RawFindSettingsOut,
     navigation: RawNavigationSettingsOut<'a>,
+    history: HistorySettings,
 }
 
 fn transfer_settings_are_default(settings: &TransferSettings) -> bool {
@@ -1460,6 +1545,7 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         .transpose()?;
     validate_transfer_speed_limit(speed_limit)?;
     let settings = Settings {
+        history: doc.history.try_into()?,
         transfer: TransferSettings {
             verify: doc.transfer.verify,
             speed_limit,
@@ -1707,6 +1793,28 @@ fn exclusions_error(err: crate::suggestions::SuggestionStoreError) -> SettingsEr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_retention_defaults_match_engine_defaults() {
+        assert_eq!(
+            HistorySettings::default()
+                .retention_policy()
+                .expect("default policy"),
+            helm_ops::RetentionPolicy::DEFAULT
+        );
+    }
+
+    #[test]
+    fn history_retention_zero_days_disables_age_limit() {
+        let history = HistorySettings {
+            keep_days: 0,
+            keep_jobs: 10,
+        };
+        assert_eq!(
+            history.retention_policy().expect("settings policy"),
+            helm_ops::RetentionPolicy::new(10, None).expect("engine policy")
+        );
+    }
 
     #[test]
     fn missing_file_loads_defaults() {

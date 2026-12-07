@@ -22,6 +22,7 @@ mod git_rescan_tests;
 const DISCOVERY_LIMIT: usize = 32;
 const WATCH_TICK: Duration = Duration::from_millis(50);
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(100);
+const FOLDER_WATCH_DEBOUNCE: Duration = Duration::from_millis(250);
 
 #[derive(Clone)]
 enum Directory {
@@ -40,6 +41,7 @@ struct Checked {
     generation: u64,
     pending: bool,
     names: HashMap<VfsName, bool>,
+    previous: HashMap<VfsName, bool>,
 }
 
 struct Cache {
@@ -48,6 +50,7 @@ struct Cache {
     checked: HashMap<PathBuf, Checked>,
     tabs: HashMap<TabId, PathBuf>,
     visible: [Option<TabId>; 2],
+    worker: Option<Sender<Work>>,
     discovery_ticket: u64,
     generation: u64,
 }
@@ -131,13 +134,20 @@ impl Shared {
         }
         if let Some(Directory::Worktree { root, .. }) = cache.tab_directory(tab) {
             let root = root.clone();
-            cache.scans.request(&root, true);
+            if let Some(worker) = &cache.worker {
+                let _ = worker.send(Work::FolderChanged { root });
+            } else {
+                cache.scans.request(&root, true);
+            }
         }
     }
 }
 
 enum Work {
     SyncWatches,
+    FolderChanged {
+        root: PathBuf,
+    },
     Discover {
         path: PathBuf,
         ticket: u64,
@@ -172,6 +182,7 @@ impl GitMarkers {
                     checked: HashMap::new(),
                     tabs: HashMap::new(),
                     visible: [None, None],
+                    worker: None,
                     discovery_ticket: 0,
                     generation: 0,
                 }),
@@ -238,6 +249,7 @@ impl GitMarkers {
             !matches!(entry, Some(Directory::OutsideWorktree))
         });
         cache.tabs.clear();
+        cache.worker = None;
         cache.scans.reset();
         cache.directories.clear();
         cache.checked.clear();
@@ -303,9 +315,13 @@ impl GitMarkers {
                 if generation != 0 {
                     let checked = cache.checked.entry(path.clone()).or_default();
                     if checked.generation != generation {
+                        let mut previous = std::mem::take(&mut checked.previous);
+                        previous.extend(std::mem::take(&mut checked.names));
                         *checked = Checked {
                             generation,
-                            ..Checked::default()
+                            pending: false,
+                            names: HashMap::new(),
+                            previous,
                         };
                     }
                     let mut missing = Vec::new();
@@ -314,12 +330,14 @@ impl GitMarkers {
                             match checked.names.get(name) {
                                 Some(true) => *marker = Some(GitMarker::Ignored),
                                 Some(false) => {}
-                                None if !checked.pending
-                                    && window.state == GitScanState::Current =>
-                                {
-                                    missing.push(name.clone());
+                                None => {
+                                    if checked.previous.get(name) == Some(&true) {
+                                        *marker = Some(GitMarker::Ignored);
+                                    }
+                                    if !checked.pending && window.state == GitScanState::Current {
+                                        missing.push(name.clone());
+                                    }
                                 }
-                                None => {}
                             }
                         }
                     }
@@ -350,6 +368,7 @@ impl GitMarkers {
         std::thread::Builder::new()
             .name("helm-git-markers".into())
             .spawn(move || run_worker(receive, &shared, &cancel))?;
+        self.shared.lock().worker = Some(send.clone());
         self.worker = Some(send.clone());
         Ok(send)
     }
@@ -431,11 +450,13 @@ fn scan_window(
 fn run_worker(receive: Receiver<Work>, shared: &Weak<Shared>, cancel: &AtomicBool) {
     let mut ignore = IgnoreCache::default();
     let mut watches = HashMap::new();
+    let mut folder_deadlines: HashMap<PathBuf, Instant> = HashMap::new();
     loop {
-        let work = if !watches
-            .values()
-            .any(|watch: &MetadataWatch| watch.stream.is_some())
-        {
+        let polling = !folder_deadlines.is_empty()
+            || watches
+                .values()
+                .any(|watch: &MetadataWatch| watch.stream.is_some());
+        let work = if !polling {
             match receive.recv() {
                 Ok(work) => Some(work),
                 Err(_) => break,
@@ -457,6 +478,9 @@ fn run_worker(receive: Receiver<Work>, shared: &Weak<Shared>, cancel: &AtomicBoo
         match work {
             Some(Work::Discover { path, ticket }) => {
                 discover(&shared, cancel, &path, ticket, &mut watches);
+            }
+            Some(Work::FolderChanged { root }) => {
+                folder_deadlines.insert(root, Instant::now() + FOLDER_WATCH_DEBOUNCE);
             }
             Some(Work::Check {
                 root,
@@ -480,6 +504,32 @@ fn run_worker(receive: Receiver<Work>, shared: &Weak<Shared>, cancel: &AtomicBoo
             sync_metadata_watches(&shared, &mut watches);
         }
         poll_metadata_watches(&shared, &mut watches);
+        poll_folder_deadlines(&shared, &mut folder_deadlines);
+    }
+}
+
+fn poll_folder_deadlines(shared: &Shared, deadlines: &mut HashMap<PathBuf, Instant>) {
+    if deadlines.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    let due: Vec<PathBuf> = deadlines
+        .iter()
+        .filter(|(_, deadline)| now >= **deadline)
+        .map(|(root, _)| root.clone())
+        .collect();
+    if due.is_empty() {
+        return;
+    }
+    let mut cache = shared.lock();
+    for root in due {
+        deadlines.remove(&root);
+        if cache
+            .visible_worktrees()
+            .any(|(visible, _)| visible == &root)
+        {
+            cache.scans.request(&root, true);
+        }
     }
 }
 
@@ -647,9 +697,7 @@ fn check_ignored(
         return;
     }
     let native: Vec<_> = names.iter().map(VfsName::as_os_str).collect();
-    let flags = ignore
-        .check_window(path, generation, &native, cancel)
-        .unwrap_or_else(|_| vec![false; names.len()]);
+    let flags = ignore.check_window(path, generation, &native, cancel).ok();
     publish_checked(shared, cancel, root, path, generation, names, flags);
 }
 
@@ -668,7 +716,7 @@ fn publish_checked(
     path: &Path,
     generation: u64,
     names: Vec<VfsName>,
-    flags: Vec<bool>,
+    flags: Option<Vec<bool>>,
 ) {
     let mut cache = shared.lock();
     if cancel.load(Ordering::Acquire)
@@ -676,14 +724,42 @@ fn publish_checked(
     {
         return;
     }
+    let mut visible_changed = false;
     if let Some(checked) = cache.checked.get_mut(path) {
         checked.pending = false;
-        // A failed batch is remembered as "not ignored" until the next scan
-        // generation, so polling cannot retry it in a tight loop. On screen
-        // that is the same as unknown: neither shows an ignored marker.
-        checked.names.extend(names.into_iter().zip(flags));
+        // A failed batch keeps each entry's previous known ignore state (or
+        // false when never checked) until the next scan generation, so polling
+        // cannot retry it in a tight loop and a transient error never drops
+        // known ignored markers.
+        match flags {
+            Some(flags) => {
+                for (name, ignored) in names.into_iter().zip(flags) {
+                    let was_ignored = checked
+                        .previous
+                        .remove(&name)
+                        .or_else(|| checked.names.get(&name).copied())
+                        .unwrap_or(false);
+                    if was_ignored != ignored {
+                        visible_changed = true;
+                    }
+                    checked.names.insert(name, ignored);
+                }
+            }
+            None => {
+                for name in names {
+                    let preserved = checked
+                        .previous
+                        .remove(&name)
+                        .or_else(|| checked.names.get(&name).copied())
+                        .unwrap_or(false);
+                    checked.names.insert(name, preserved);
+                }
+            }
+        }
     }
-    cache.notify(&shared.events, |_, entry| {
-        matches!(entry, Some(Directory::Worktree { path: current, .. }) if current == path)
-    });
+    if visible_changed {
+        cache.notify(&shared.events, |_, entry| {
+            matches!(entry, Some(Directory::Worktree { path: current, .. }) if current == path)
+        });
+    }
 }

@@ -1,0 +1,15 @@
+{
+  "change": "history-tab-improvements",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-helm-cli",
+      "cmd": "cargo build -p helm-cli --bins --jobs 2"
+    },
+    {
+      "name": "cli-product-loop",
+      "cmd": "cargo test -p helm-cli --jobs 2 --test integration history_product:: -- --test-threads=2",
+      "expect": "test result: ok\\. [1-9][0-9]* passed; 0 failed"
+    }
+  ]
+}

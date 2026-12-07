@@ -3,10 +3,17 @@ import { query } from "../api";
 import type { ManagedConfigEdit, ManagedLocationDraft, ManagedReportWindow, ManagedSettingsSnapshot } from "../generated/api";
 import { displayPath, displayPathText } from "../nativePath";
 import { formatBytes } from "../panel/format";
+import { Glyph } from "./Glyph";
 import { editManagedSettings, locationName, managedSettingsError } from "./managedSettings";
 
 const PREVIEW_ROWS = 15;
 type Step = "folder" | "type" | "keep" | "preview";
+const STEPS: readonly { id: Step; label: string }[] = [
+  { id: "folder", label: "Folder" },
+  { id: "type", label: "Type" },
+  { id: "keep", label: "Keep time" },
+  { id: "preview", label: "Preview" },
+];
 
 export function ManagedLocationWizard(props: {
   settings: ManagedSettingsSnapshot;
@@ -43,6 +50,7 @@ export function ManagedLocationWizard(props: {
   const key = () => JSON.stringify(draft());
   const kindHasExpiry = () => chosen()?.retainDays != null;
   const ready = () => key() === validated();
+  const stepIndex = () => STEPS.findIndex(item => item.id === step());
 
   createEffect(() => {
     const current = draft();
@@ -91,6 +99,12 @@ export function ManagedLocationWizard(props: {
     onCleanup(() => { active = false; clearTimeout(timer); });
   });
 
+  function selectKind(kindId: string) {
+    setType(kindId);
+    const nextKind = props.settings.kinds?.find(kind => kind.id === kindId);
+    setDays(String(nextKind?.retainDays ?? ""));
+  }
+
   function navigate(target: Step) {
     if (target === "preview") {
       refreshPreview = true;
@@ -119,89 +133,287 @@ export function ManagedLocationWizard(props: {
   }
 
   onMount(() => folderField?.focus());
+
   return (
-    <form class="managed-settings__wizard" aria-label="Add a managed location" onSubmit={event => {
-      event.preventDefault();
-      if (step() === "preview") {
-        if (preview() && ready() && !props.busy) void props.onSave({ action: "add-location", draft: draft() });
-      } else next();
-    }}>
-      <Switch>
-        <Match when={step() === "folder"}>
-          <label for="managed-location-path">{pathDescription()?.label ?? "Folder on this machine"}</label>
-          <input ref={folderField} id="managed-location-path" data-testid="managed-location-path"
-            class="shell-overlay__filter" value={path()} onInput={event => setPath(event.currentTarget.value)}
-            autocomplete="off" aria-describedby="managed-location-field-help" aria-invalid={!!validationError()} />
-          <p id="managed-location-field-help">{pathDescription()?.allowedValues ?? "Enter the full path to an existing folder."}</p>
-          <label for="managed-location-name">Managed location name</label>
-          <input id="managed-location-name" class="shell-overlay__filter" value={id()}
-            onInput={event => setName(event.currentTarget.value)} autocomplete="off" />
-        </Match>
-        <Match when={step() === "type"}>
-          <label for="managed-location-type">What does this location hold?</label>
-          <select ref={kindField} id="managed-location-type" data-testid="managed-location-type"
-            class="shell-overlay__filter" onChange={event => {
-              setType(event.currentTarget.value);
-              setDays(String(chosen()?.retainDays ?? ""));
-            }}>
-            <For each={props.settings.kinds}>{kind =>
-              <option value={kind.id} selected={type() === kind.id}>{kind.label}</option>
-            }</For>
-          </select>
-          <p>{chosen()?.example}</p>
-        </Match>
-        <Match when={step() === "keep"}>
-          <Show when={kindHasExpiry()} fallback={<p>Folders of this type have no age-based expiry.</p>}>
-            <label for="managed-location-days">{keepDescription()?.label ?? "Keep for"} (days)</label>
-            <input ref={keepField} id="managed-location-days" data-testid="managed-location-days" inputmode="numeric"
-              class="shell-overlay__filter" value={days()} onInput={event => setDays(event.currentTarget.value)}
-              aria-describedby="managed-location-keep-help" aria-invalid={!!validationError()} />
-            <p id="managed-location-keep-help">{keepDescription()?.description} Suggested keep time is {chosen()?.retainDays} days.</p>
-          </Show>
-        </Match>
-        <Match when={step() === "preview"}>
-          <h4 ref={previewHeading} tabIndex={-1}>Preview what Helm will report</h4>
-          <p>Saving watches this location. No folders are moved or deleted.</p>
-          <Show when={previewError()}><p role="alert">{previewError()}</p></Show>
-          <Show when={preview()} fallback={<Show when={!previewError()}><p role="status">Reading the folder…</p></Show>}>
-            {page => <>
-              <p>{page().total} {page().total === 1 ? "folder" : "folders"} found.</p>
-              <ul class="managed-settings__preview" aria-label="Folders in preview">
-                <For each={page().rows}>{({ folder, group }) => <li>
-                  <strong>{displayPath(folder.path)}</strong>
-                  <span>{[group, folder.size.state === "known" ? formatBytes(folder.size.bytes) : "Size pending",
-                    folder.retainUntil ? `Keep until ${new Date(folder.retainUntil).toLocaleDateString()}` : undefined].filter(Boolean).join(" · ")}</span>
-                </li>}</For>
-              </ul>
-              <For each={page().issues}>{issue => <p>{displayPathText(issue)}</p>}</For>
-              <Show when={page().total > PREVIEW_ROWS}>
-                <div class="managed-settings__actions">
-                  <button type="button" class="shell-overlay__btn" disabled={props.busy || offset() === 0}
-                    onClick={() => setOffset(offset() - PREVIEW_ROWS)}>Previous page</button>
-                  <button type="button" class="shell-overlay__btn" disabled={props.busy || offset() + PREVIEW_ROWS >= page().total}
-                    onClick={() => setOffset(offset() + PREVIEW_ROWS)}>Next page</button>
-                </div>
+    <form
+      class="managed-settings__wizard"
+      aria-label="Add a managed location"
+      onSubmit={event => {
+        event.preventDefault();
+        if (step() === "preview") {
+          if (preview() && ready() && !props.busy) void props.onSave({ action: "add-location", draft: draft() });
+        } else next();
+      }}
+    >
+      <div class="managed-wizard__head">
+        <div class="managed-wizard__title-row">
+          <Glyph name="folderPlus" class="managed-wizard__title-icon" />
+          <h4 class="managed-wizard__title">Add a managed location</h4>
+        </div>
+        <ol class="managed-stepper" aria-label="Setup steps">
+          <For each={STEPS}>{(item, index) => (
+            <li
+              class="managed-stepper__step"
+              classList={{
+                "managed-stepper__step--current": index() === stepIndex(),
+                "managed-stepper__step--done": index() < stepIndex(),
+              }}
+              aria-current={index() === stepIndex() ? "step" : undefined}
+            >
+              <span class="managed-stepper__num" aria-hidden="true">
+                <Show when={index() < stepIndex()} fallback={index() + 1}>
+                  <Glyph name="check" class="managed-stepper__check" />
+                </Show>
+              </span>
+              <span>{item.label}</span>
+            </li>
+          )}</For>
+        </ol>
+      </div>
+
+      <div class="managed-wizard__body">
+        <Switch>
+          <Match when={step() === "folder"}>
+            <div class="managed-wizard__field">
+              <label for="managed-location-path" class="managed-control__label">
+                {pathDescription()?.label ?? "Folder on this machine"}
+              </label>
+              <input
+                ref={folderField}
+                id="managed-location-path"
+                data-testid="managed-location-path"
+                class="shell-overlay__filter managed-input"
+                placeholder="e.g. C:\Scratch or /tmp/scratch"
+                value={path()}
+                onInput={event => setPath(event.currentTarget.value)}
+                autocomplete="off"
+                aria-describedby="managed-location-field-help"
+                aria-invalid={!!validationError()}
+              />
+              <p id="managed-location-field-help" class="managed-control__help">
+                {pathDescription()?.allowedValues ?? "Enter the full path to an existing folder."}
+              </p>
+            </div>
+            <div class="managed-wizard__field">
+              <label for="managed-location-name" class="managed-control__label">Managed location name</label>
+              <input
+                id="managed-location-name"
+                class="shell-overlay__filter managed-input"
+                value={id()}
+                onInput={event => setName(event.currentTarget.value)}
+                autocomplete="off"
+              />
+              <p class="managed-control__help">
+                Short identifier shared across machines. Auto-filled from the folder name.
+              </p>
+            </div>
+          </Match>
+
+          <Match when={step() === "type"}>
+            <div class="managed-wizard__field">
+              <label for="managed-location-type" class="managed-control__label">What does this location hold?</label>
+              <select
+                ref={kindField}
+                id="managed-location-type"
+                data-testid="managed-location-type"
+                class="shell-overlay__filter managed-select"
+                value={type()}
+                onChange={event => selectKind(event.currentTarget.value)}
+              >
+                <For each={props.settings.kinds}>{kind =>
+                  <option value={kind.id} selected={type() === kind.id}>{kind.label}</option>
+                }</For>
+              </select>
+              <Show when={chosen()?.example}>
+                {example => <p class="managed-control__help">{example()}</p>}
               </Show>
-            </>}
+            </div>
+            <Show when={(props.settings.kinds?.length ?? 0) > 0}>
+              <div class="managed-kind-grid" aria-hidden="true">
+                <For each={props.settings.kinds}>{kind => (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    class="managed-kind-card"
+                    classList={{ "managed-kind-card--selected": type() === kind.id }}
+                    onClick={() => selectKind(kind.id)}
+                  >
+                    <span class="managed-kind-card__head">
+                      <strong>{kind.label}</strong>
+                      <span class="managed-pill">
+                        {kind.retainDays != null ? `${kind.retainDays}d` : "No expiry"}
+                      </span>
+                    </span>
+                    <span class="managed-kind-card__example">{kind.example}</span>
+                  </button>
+                )}</For>
+              </div>
+            </Show>
+          </Match>
+
+          <Match when={step() === "keep"}>
+            <Show
+              when={kindHasExpiry()}
+              fallback={
+                <div class="managed-note">
+                  <Glyph name="info" class="managed-note__icon" />
+                  <span>Folders of this type have no age-based expiry.</span>
+                </div>
+              }
+            >
+              <div class="managed-wizard__field">
+                <label for="managed-location-days" class="managed-control__label">
+                  {keepDescription()?.label ?? "Keep for"} (days)
+                </label>
+                <div class="managed-field-wrap">
+                  <input
+                    ref={keepField}
+                    id="managed-location-days"
+                    data-testid="managed-location-days"
+                    inputmode="numeric"
+                    class="shell-overlay__filter managed-input--days"
+                    value={days()}
+                    onInput={event => setDays(event.currentTarget.value)}
+                    aria-describedby="managed-location-keep-help"
+                    aria-invalid={!!validationError()}
+                  />
+                  <span class="managed-field-unit">days</span>
+                </div>
+                <p id="managed-location-keep-help" class="managed-control__help">
+                  {keepDescription()?.description} Suggested keep time is {chosen()?.retainDays} days.
+                </p>
+              </div>
+            </Show>
+          </Match>
+
+          <Match when={step() === "preview"}>
+            <h4 ref={previewHeading} tabIndex={-1} class="managed-wizard__preview-title">
+              Preview what Helm will report
+            </h4>
+            <div class="managed-draft-summary">
+              <span class="managed-pill">{id()}</span>
+              <span class="managed-draft-summary__path" title={displayPath(path().trim())}>{displayPath(path().trim())}</span>
+              <Show when={chosen()}>
+                {k => <span class="managed-pill">{k().label}</span>}
+              </Show>
+              <Show when={kindHasExpiry() && days()}>
+                <span class="managed-pill">{days()} days</span>
+              </Show>
+            </div>
+            <p class="managed-note">
+              <Glyph name="info" class="managed-note__icon" />
+              <span>Saving watches this location. No folders are moved or deleted.</span>
+            </p>
+            <Show when={previewError()}>
+              <p class="managed-control__error" role="alert">
+                <Glyph name="warning" class="managed-control__error-icon" />
+                <span>{previewError()}</span>
+              </p>
+            </Show>
+            <Show
+              when={preview()}
+              fallback={
+                <Show when={!previewError()}>
+                  <div class="managed-loading" role="status">
+                    <span class="action-spinner" aria-hidden="true" />
+                    <span>Reading the folder…</span>
+                  </div>
+                </Show>
+              }
+            >
+              {page => <>
+                <p class="managed-preview-count">
+                  {page().total} {page().total === 1 ? "folder" : "folders"} found.
+                </p>
+                <Show when={page().rows.length > 0}>
+                  <ul class="managed-settings__preview" aria-label="Folders in preview">
+                    <For each={page().rows}>{({ folder, group }) => (
+                      <li class="managed-preview-row">
+                        <div class="managed-preview-row__top">
+                          <strong class="managed-preview-row__path">{displayPath(folder.path)}</strong>
+                          <span class={`managed-group-pill managed-group-pill--${group}`}>{group}</span>
+                        </div>
+                        <span class="managed-preview-row__meta">
+                          {[
+                            folder.size.state === "known" ? formatBytes(folder.size.bytes) : "Size pending",
+                            folder.retainUntil ? `Keep until ${new Date(folder.retainUntil).toLocaleDateString()}` : undefined,
+                          ].filter(Boolean).join(" · ")}
+                        </span>
+                      </li>
+                    )}</For>
+                  </ul>
+                </Show>
+                <For each={page().issues}>{issue => (
+                  <p class="managed-note managed-note--inline">
+                    <Glyph name="warning" class="managed-note__icon" />
+                    <span>{displayPathText(issue)}</span>
+                  </p>
+                )}</For>
+                <Show when={page().total > PREVIEW_ROWS}>
+                  <div class="managed-settings__actions">
+                    <button
+                      type="button"
+                      class="shell-overlay__btn"
+                      disabled={props.busy || offset() === 0}
+                      onClick={() => setOffset(offset() - PREVIEW_ROWS)}
+                    >Previous page</button>
+                    <button
+                      type="button"
+                      class="shell-overlay__btn"
+                      disabled={props.busy || offset() + PREVIEW_ROWS >= page().total}
+                      onClick={() => setOffset(offset() + PREVIEW_ROWS)}
+                    >Next page</button>
+                  </div>
+                </Show>
+              </>}
+            </Show>
+          </Match>
+        </Switch>
+
+        <Show when={validationError()}>
+          <p class="managed-control__error" role="alert">
+            <Glyph name="warning" class="managed-control__error-icon" />
+            <span>{validationError()}</span>
+          </p>
+        </Show>
+        <Show when={path().trim() && !ready() && !validationError()}>
+          <div class="managed-loading managed-loading--compact" role="status">
+            <span class="action-spinner" aria-hidden="true" />
+            <span>Checking the settings…</span>
+          </div>
+        </Show>
+      </div>
+
+      <div class="managed-wizard__foot">
+        <div class="managed-settings__actions">
+          <Show when={step() !== "folder"}>
+            <button type="button" class="shell-overlay__btn" disabled={props.busy} onClick={back}>Back</button>
           </Show>
-        </Match>
-      </Switch>
-      <Show when={validationError()}><p class="shell-overlay__error" role="alert">{validationError()}</p></Show>
-      <Show when={path().trim() && !ready() && !validationError()}><p role="status">Checking the settings…</p></Show>
-      <div class="managed-settings__actions">
-        <Show when={step() !== "folder"}>
-          <button type="button" class="shell-overlay__btn" disabled={props.busy} onClick={back}>Back</button>
-        </Show>
-        <button type="button" class="shell-overlay__btn" disabled={props.busy} onClick={props.onCancel}>Cancel</button>
-        <Show when={step() === "preview"} fallback={
-          <button ref={nextButton} type="submit" class="shell-overlay__btn shell-overlay__btn--primary"
-            data-testid="managed-location-next" disabled={props.busy || !ready()}>
-            {step() === "keep" ? "Preview" : "Next"}
-          </button>
-        }>
-          <button type="submit" class="shell-overlay__btn shell-overlay__btn--primary" data-testid="managed-location-save"
-            disabled={props.busy || !ready() || !preview()}>Save location</button>
-        </Show>
+        </div>
+        <div class="managed-settings__actions">
+          <button type="button" class="shell-overlay__btn" disabled={props.busy} onClick={props.onCancel}>Cancel</button>
+          <Show
+            when={step() === "preview"}
+            fallback={
+              <button
+                ref={nextButton}
+                type="submit"
+                class="shell-overlay__btn shell-overlay__btn--primary"
+                data-testid="managed-location-next"
+                disabled={props.busy || !ready()}
+              >
+                {step() === "keep" ? "Preview" : "Next"}
+              </button>
+            }
+          >
+            <button
+              type="submit"
+              class="shell-overlay__btn shell-overlay__btn--primary"
+              data-testid="managed-location-save"
+              disabled={props.busy || !ready() || !preview()}
+            >Save location</button>
+          </Show>
+        </div>
       </div>
     </form>
   );

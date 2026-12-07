@@ -57,6 +57,11 @@ describe("mergeQueueWindowPage — bounded pagination, not 'latest N treated as 
     expect(second.total).toBe(5);
   });
 
+  it("drops a page that would start past the loaded rows instead of leaving a gap", () => {
+    const loaded = { jobs: [job(1), job(2)], total: 9 };
+    expect(mergeQueueWindowPage(loaded, { jobs: [job(5), job(6)], offset: 4, total: 9 })).toBe(loaded);
+  });
+
   it("a fresh offset-0 page (reopen/regroup) replaces the loaded set rather than accumulating stale rows", () => {
     const first = mergeQueueWindowPage(
       { jobs: [], total: 0 },

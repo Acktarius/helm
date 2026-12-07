@@ -25,6 +25,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 
+use helm_api::TransferOperation;
 use helm_vfs::name::BasenameExclusions;
 use helm_vfs::{FileType, ListOptions, VPath, VfsName, VfsProvider};
 
@@ -141,6 +142,7 @@ pub fn scan_until(
                     request,
                     conflict_policy: spec.conflict_policy,
                     error_policy: spec.error_policy,
+                    retry_of: spec.retry_of,
                     transfer_options: spec.transfer_options.clone(),
                 },
                 stop,
@@ -189,38 +191,57 @@ pub fn scan_until(
                 );
             }
         }
-        JobRequest::CopyTo { source, target } => {
-            require_pack_parent(provider, target)?;
-            scan_copy_to_with(
-                provider,
-                source,
-                target,
-                Known::default(),
-                stop,
-                &mut items,
-                &mut errors,
-            );
-            strict_targets(provider, &mut items)?;
-        }
-        JobRequest::MoveTo { source, target } => {
-            require_pack_parent(provider, target)?;
-            validate_projection(provider, target)?;
-            match provider.metadata(source) {
-                Ok(meta) => {
-                    let mut item = PlanItem::move_entry(source.clone(), target.clone(), meta.size);
-                    if meta.is_dir() {
-                        item = item.as_directory();
-                    }
-                    if let Some(collision) = look_for_collision(provider, target) {
-                        item = item.with_collision(collision);
-                    }
-                    item.strict_target();
-                    items.push(item);
+        JobRequest::CopyTo { source, target } => scan_exact_transfer(
+            provider,
+            TransferOperation::Copy,
+            (source, target),
+            stop,
+            &mut items,
+            &mut errors,
+        )?,
+        JobRequest::MoveTo { source, target } => scan_exact_transfer(
+            provider,
+            TransferOperation::Move,
+            (source, target),
+            stop,
+            &mut items,
+            &mut errors,
+        )?,
+        JobRequest::TransferPairs { op, pairs } => {
+            require_sources(pairs)?;
+            for (source, target) in pairs {
+                if stop() {
+                    break;
                 }
-                Err(error) => errors.push(ScanError {
-                    path: source.clone(),
-                    error,
-                }),
+                // Retry requests enter the engine directly, outside the transfer dialog.
+                let source_segments = source.segments();
+                let target_segments = target.segments();
+                let insensitive = provider.case_insensitive_names(source);
+                if target_segments.len() >= source_segments.len()
+                    && source_segments
+                        .iter()
+                        .zip(target_segments)
+                        .all(|(from, to)| {
+                            from == to
+                                || (insensitive
+                                    && from.as_os_str().eq_ignore_ascii_case(to.as_os_str()))
+                        })
+                {
+                    return Err(OpsError::InvalidRequest {
+                        message: format!(
+                            "exact target {} is the source or inside it",
+                            target.display()
+                        ),
+                    });
+                }
+                scan_exact_transfer(
+                    provider,
+                    *op,
+                    (source, target),
+                    stop,
+                    &mut items,
+                    &mut errors,
+                )?;
             }
         }
         JobRequest::Delete { targets, recursive } => {
@@ -435,7 +456,54 @@ pub fn scan_until(
     Ok(Plan::new(items, errors))
 }
 
-fn require_sources(sources: &[VPath]) -> Result<()> {
+fn scan_exact_transfer(
+    provider: &dyn VfsProvider,
+    op: TransferOperation,
+    (source, target): (&VPath, &VPath),
+    stop: &dyn Fn() -> bool,
+    items: &mut Vec<PlanItem>,
+    errors: &mut Vec<ScanError>,
+) -> Result<()> {
+    require_pack_parent(provider, target)?;
+    match op {
+        TransferOperation::Copy => {
+            let first = items.len();
+            scan_copy_to_with(
+                provider,
+                source,
+                target,
+                Known::default(),
+                stop,
+                items,
+                errors,
+            );
+            strict_targets(provider, &mut items[first..])?;
+        }
+        TransferOperation::Move => {
+            validate_projection(provider, target)?;
+            match provider.metadata(source) {
+                Ok(meta) => {
+                    let mut item = PlanItem::move_entry(source.clone(), target.clone(), meta.size);
+                    if meta.is_dir() {
+                        item = item.as_directory();
+                    }
+                    if let Some(collision) = look_for_collision(provider, target) {
+                        item = item.with_collision(collision);
+                    }
+                    item.strict_target();
+                    items.push(item);
+                }
+                Err(error) => errors.push(ScanError {
+                    path: source.clone(),
+                    error,
+                }),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn require_sources<T>(sources: &[T]) -> Result<()> {
     if sources.is_empty() {
         return Err(OpsError::InvalidRequest {
             message: "a job needs at least one source".to_owned(),
@@ -475,6 +543,25 @@ fn trash_item_display_target(
         }
     }
     VPath::from_segments(vec![trash_item_leaf_name(item)])
+}
+
+pub(crate) fn validate_exact_projections(
+    provider: &dyn VfsProvider,
+    request: &JobRequest,
+) -> Result<()> {
+    match request {
+        JobRequest::CopyTo { target, .. } | JobRequest::MoveTo { target, .. } => {
+            validate_projection(provider, target)
+        }
+        JobRequest::TransferPairs { pairs, .. } => {
+            require_sources(pairs)?;
+            for (_, target) in pairs {
+                validate_projection(provider, target)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 fn scan_filtered(
@@ -844,8 +931,8 @@ fn look_for_collision(provider: &dyn VfsProvider, path: &VPath) -> Option<Collis
 /// When any destination is still occupied by a participant source (`to` is
 /// among the `from` set and `from ≠ to`), use a classic two-phase scheme:
 ///
-/// 1. Park every non-noop source at a unique sibling temp `.helm-mr-<i>`
-///    (same parent as `from`, index = pair index in the request).
+/// 1. Park every non-noop source at a unique sibling temp `.helm-mr-<n>`
+///    (same parent as `from`, see [`multi_rename_temps`]).
 /// 2. Move each temp to its final destination.
 ///
 /// Otherwise emit one [`ItemAction::MoveEntry`] per pair. Participant
@@ -878,9 +965,10 @@ fn scan_multi_rename(
         .any(|(_, from, to, _)| participants.contains(to) && from != to);
 
     if needs_temps {
+        let temps = multi_rename_temps(pairs);
         let mut parked: Vec<(VPath, VPath, u64)> = Vec::new();
         for (index, from, to, size) in &workable {
-            let Some(temp) = sibling_temp(from, *index) else {
+            let Some(temp) = temps[*index].clone() else {
                 errors.push(ScanError {
                     path: from.clone(),
                     error: helm_vfs::VfsError::InvalidInput {
@@ -916,15 +1004,34 @@ fn scan_multi_rename(
     }
 }
 
-/// `.helm-mr-<index>` under the same parent as `from`.
-fn sibling_temp(from: &VPath, index: usize) -> Option<VPath> {
-    let segments = from.segments();
-    if segments.is_empty() {
-        return None;
-    }
-    let mut temp = VPath::from_segments(segments[..segments.len() - 1].to_vec());
-    temp.push(VfsName::from(format!(".helm-mr-{index}")));
-    Some(temp)
+/// The temp each pair of a multi-rename parks under: `.helm-mr-<n>` beside its
+/// `from`, the lowest `n` from the pair's index that names no pair's `from` or
+/// `to` and no earlier pair's temp. `None` for a provider root.
+///
+/// A pure function of the request, so a retry can name the temps the failed
+/// job used. A retry starts some pairs from a leftover `.helm-mr-<n>`; skipping
+/// those names keeps a park from landing on another file of the same request.
+/// Any other occupant of a temp name is a collision, which multi-rename fails.
+pub(crate) fn multi_rename_temps(pairs: &[(VPath, VPath)]) -> Vec<Option<VPath>> {
+    let named: HashSet<&VPath> = pairs.iter().flat_map(|(from, to)| [from, to]).collect();
+    let mut minted: HashSet<VPath> = HashSet::new();
+    pairs
+        .iter()
+        .enumerate()
+        .map(|(index, (from, _))| {
+            let segments = from.segments();
+            let parent = VPath::from_segments(segments[..segments.len().checked_sub(1)?].to_vec());
+            let temp = (index..)
+                .map(|n| {
+                    let mut temp = parent.clone();
+                    temp.push(VfsName::from(format!(".helm-mr-{n}")));
+                    temp
+                })
+                .find(|temp| !named.contains(temp) && !minted.contains(temp))?;
+            minted.insert(temp.clone());
+            Some(temp)
+        })
+        .collect()
 }
 
 fn scan_copy(

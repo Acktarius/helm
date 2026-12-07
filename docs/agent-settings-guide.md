@@ -67,9 +67,11 @@ Store commands accept a path override such as `--store PATH` or
 | "Stop asking before deleting" | Explain the risk first. Only on an explicit yes: `settings set safety.confirm_permanent_delete false` |
 | "Check my copies" | Preview with `helm-cli settings set transfer.verify true --dry-run --json`. New copy and move requests start with verification enabled. Helm reads the copied data back before publishing it, which takes about twice as long. Reset with `transfer.verify false`. In the app, the palette command **Toggle Verify Copies** (`transfer.verify_toggle`) flips it. |
 | "Limit transfer bandwidth" | Preview with `helm-cli settings set transfer.speed_limit 20M --dry-run --json`. The limit caps the combined speed of all copies and moves, including running transfers. Use `off` or 64 KiB/s through 100 GiB/s. Numbers are bytes per second. `K`, `M`, and `G` use powers of 1024. Reset with `transfer.speed_limit off`. |
+| "Keep fewer operations in History" | Read `history.keep_days` and `history.keep_jobs` with `helm-cli settings get <field> --json`. Preview a lower limit before saving. See [Operations History retention](#operations-history-retention). |
 | "Don't remember my searches" | `helm-cli settings set find.record_recent_searches false` (clears the history) |
 | "Show my Git changes" | `helm-cli settings set vcs.git true`, then the person opens **Git Changes** from the toolbar **Tools** menu (Version control). Refused with `Git is unavailable` when Git is not installed: say so and suggest installing Git and restarting Helm. Undo with `vcs.git false` |
 | "Dim ignored Git files" | `helm-cli settings set vcs.git_dim_ignored true`. If Helm says `Needs Git integration`, enable `vcs.git` first. The desktop control is **Settings → Version control → Dim ignored files**. Undo with `helm-cli settings set vcs.git_dim_ignored false` |
+| "Move Git/SVN badges left or right" | Preview with `helm-cli settings set vcs.badge_position left --dry-run --json` (or `right` for the default column after Modified). Applies immediately in file panes. The desktop control is **Settings → Version control → Status badge position**. Reset with `helm-cli settings set vcs.badge_position right` |
 | "Show my SVN changes" | `helm-cli settings set vcs.svn true`, then have the person open **Tools → Version control → SVN Changes**. If the command reports `SVN is unavailable`, install the SVN command-line client and restart Helm. Turn it off with `helm-cli settings set vcs.svn false` |
 
 The editor line setting passes each array item as one argument. Use `{path}`
@@ -82,6 +84,26 @@ to leave the setting unset.
 
 The full list of fields, values and defaults is in [running-helm.md](running-helm.md)
 § Settings fields.
+
+## Operations History retention
+
+`history.keep_days` accepts whole days from 0 to 3650 and defaults to 90.
+Use 0 for no age limit. `history.keep_jobs` accepts 10 to 100,000 finished
+jobs and defaults to 1,000. Both limits apply when Helm opens the queue.
+
+Preview with `helm-cli settings set history.keep_jobs 100 --dry-run --json`.
+The `removed` count shows how many finished jobs would leave History.
+The preview reads the platform queue by default. Set `HELM_QUEUE_DIR` to
+the directory passed to `--queue` when previewing a custom queue.
+
+Drop `--dry-run` to save. A successful CLI save reports
+`"apply_on_next_open": true`. The next queue open applies the policy and
+keeps jobs needed for pending backup cleanup.
+
+In desktop, use **Settings → General → History**: **Keep history for** (days,
+or **Forever** for 0) and **Keep at most** (entries). A lower value is
+previewed first; when it would remove entries, Helm asks before saving.
+**Reset to default** restores 90 days or 1,000 entries.
 
 ## Reading and previewing settings
 
@@ -198,6 +220,12 @@ quarantine for you to review before a later purge.
 | “Put new session folders here” | `managed config set sessions.root ID` with an allocate location |
 | “Use these locations for tool output” | `managed config set sessions.caches ID` or `managed config set sessions.scratch ID` |
 | “Use this tool's managed paths” | `managed profiles enable ID`, reversed with `managed profiles disable ID` |
+| “Check my managed folders daily” | Preview the OS scheduler entry with `managed schedule print --json` (installs nothing), confirm, then install with `managed schedule install --json`. Undo with `managed schedule remove --json`. |
+| “Set aside expired folders automatically during the daily check” | Explain that this moves expired folders from closed sessions only (open sessions stay untouched). Preview with `managed config set root.ID.auto_quarantine true --dry-run --json`, confirm, then apply with `--yes --json`. Undo with `managed config set root.ID.auto_quarantine false --json`. |
+| “Delete set-aside folders automatically after N days” | Explain that this permanently deletes quarantined folders once older than `quarantine_days` and cannot be undone. Ensure `root.ID.quarantine_days` is set, preview with `managed config set root.ID.auto_purge true --dry-run --json`, confirm, then apply with `--yes --json`. Undo with `managed config set root.ID.auto_purge false --json`. |
+| “Warn me when disk space is low in this location” | Preview with `managed config set root.ID.low_free_space_bytes 10G --dry-run --json` (accepts bytes or K/M/G/T binary units), then save without `--dry-run`. Undo with `managed config reset root.ID.low_free_space_bytes --json`. |
+
+Run `helm-cli managed run-scheduled --json` to execute the scheduled check immediately and update `last-report.json`. Under default settings it writes `last-report.json` and changes nothing. Desktop and terminal show a calm startup notice from `last-report.json` when folders are ready to quarantine or a location's volume is below `low_free_space_bytes`. In Settings → Managed Folders, **Set aside expired folders automatically** and **Delete set-aside folders after N days** stay unavailable until **Check daily** is installed, and enabling either asks for confirmation.
 
 Use `managed config set policy.max_retain_days DAYS` to change the upper limit.
 Each type's keep period must fit within that limit. See [running Helm](running-helm.md#managed-folders).

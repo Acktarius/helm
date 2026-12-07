@@ -74,14 +74,14 @@ pub use alias_paths::{
 pub use availability::{connection_availability, location_availability};
 pub use clock::{Clock, SystemClock, SystemWallClock, WallClock};
 pub use command::{
-    phase2a_commands, CaseArg, Category, CommandId, CommandMeta, ConnectionsConnectArgs,
-    ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, FileCreateArgs, FileEditArgs,
-    FindCriteria, FindJumpArgs, FindStartArgs, FindTargetArg, HotlistTargetArgs, JobIdArgs,
-    LocationsBrowseSharesArgs, LocationsConnectArgs, LocationsDisconnectArgs,
-    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
-    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PaneSide, PatternArgs, Registry,
-    SortArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs,
-    ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
+    phase2a_catalog, phase2a_commands, CaseArg, Category, CommandId, CommandMeta,
+    ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs,
+    FileCreateArgs, FileEditArgs, FindCriteria, FindJumpArgs, FindStartArgs, FindTargetArg,
+    HotlistTargetArgs, JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs,
+    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
+    LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PaneSide,
+    PatternArgs, Registry, SortArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs,
+    ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
 };
 pub use connections::{
     default_path as connections_default_path, ConnectionKind, ConnectionStore, SavedAuth,
@@ -135,9 +135,9 @@ pub use workspace::cmdline;
 pub use workspace::{
     select_favorites_import_candidates, validate_favorites_import_bindings, DroppedFavoriteOutcome,
     FavoriteRelocationCompletion, FavoriteRelocationPreparation, FavoritesImportSelection,
-    FavoritesImportWrite, FavoritesImportWriteOutcome, FavoritesInterchangeWrite,
-    FavoritesInterchangeWriteOutcome, PickControl, PickOutcome, PreparedDroppedFavorite,
-    PreparedPick,
+    FavoritesImportWorkers, FavoritesImportWrite, FavoritesImportWriteOutcome,
+    FavoritesInterchangeWrite, FavoritesInterchangeWriteOutcome, PickControl, PickOutcome,
+    PreparedDroppedFavorite, PreparedPick,
 };
 pub use workspace::{
     FavoriteActivation, FavoriteActivationOutcome, FavoriteHealthSettingsOutcome, FavoriteWrite,
@@ -179,9 +179,9 @@ pub use session_store::{
 pub use settings::{
     default_path as settings_default_path, parse_folder_tree_layout, resolve_folder_suggestions,
     validate_transfer_speed_limit, CursorStyleChoice, EditorRule, FavoritesSettings, FindSettings,
-    KeymapPreset, KeymapSettings, NavigationSettings, PanelSettings, SafetySettings,
-    SelectionStyleChoice, Settings, SettingsError, SettingsStore, ThemeChoice, ToolsSettings,
-    TransferSettings, UiSettings, UseSystemIndex, ViewerDefaultMode, ViewerSettings,
+    HistorySettings, KeymapPreset, KeymapSettings, NavigationSettings, PanelSettings,
+    SafetySettings, SelectionStyleChoice, Settings, SettingsError, SettingsStore, ThemeChoice,
+    ToolsSettings, TransferSettings, UiSettings, UseSystemIndex, ViewerDefaultMode, ViewerSettings,
     SCHEMA_VERSION, SELECTION_OPACITY_DEFAULT, SELECTION_OPACITY_MAX, SELECTION_OPACITY_MIN,
 };
 pub use viewer::{
@@ -206,12 +206,12 @@ pub use workspace::{
     EventBus, EventSubscription, FolderTreeLayout, History, Hotlist, HotlistEntry, OpenIntent,
     OpenOutcome, OperationReconciliation, PaneColumn, PendingConnectionAttempt,
     PendingExecutableLaunch, PlaceOpenReceipt, ProjectPlaceActivation, ProjectPlaceProbe,
-    ReconciliationOutcome, RetainedObservation, SessionTabRestoreFailure, SubscriberId, Tab, TabId,
-    TaggedEvent, TerminalConnectionAttempt, Workspace, WorkspaceEvent, WorkspaceRestoreReport,
-    DEFAULT_ATTEMPT_WINDOW, MAX_ATTEMPT_SETTLE, MAX_ATTEMPT_SUBSCRIBERS, MAX_ATTEMPT_WINDOW,
-    MAX_CAPTURED_OPERATIONS, MAX_CAPTURED_SOURCES, MAX_DISCOVERED_LOCATIONS, MAX_DISCOVERY_ERRORS,
-    MAX_DISCOVERY_SUBSCRIBERS, MAX_OPEN_SETTLE, MAX_PENDING_ATTEMPTS, MAX_REPORTED_OPENS,
-    MAX_RETAINED_ATTEMPTS, MAX_SHARE_BROWSE_SETTLE, ROUTED_ATTEMPT_BASE,
+    ReconciliationOutcome, RetainedObservation, RevealOutcome, SessionTabRestoreFailure,
+    SubscriberId, Tab, TabId, TaggedEvent, TerminalConnectionAttempt, Workspace, WorkspaceEvent,
+    WorkspaceRestoreReport, DEFAULT_ATTEMPT_WINDOW, MAX_ATTEMPT_SETTLE, MAX_ATTEMPT_SUBSCRIBERS,
+    MAX_ATTEMPT_WINDOW, MAX_CAPTURED_OPERATIONS, MAX_CAPTURED_SOURCES, MAX_DISCOVERED_LOCATIONS,
+    MAX_DISCOVERY_ERRORS, MAX_DISCOVERY_SUBSCRIBERS, MAX_OPEN_SETTLE, MAX_PENDING_ATTEMPTS,
+    MAX_REPORTED_OPENS, MAX_RETAINED_ATTEMPTS, MAX_SHARE_BROWSE_SETTLE, ROUTED_ATTEMPT_BASE,
 };
 
 #[cfg(test)]

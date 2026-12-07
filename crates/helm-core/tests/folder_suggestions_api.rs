@@ -1166,7 +1166,8 @@ fn atomic_assert_pending_exclusion(
         Some(QueryResult::SuggestionSettingsUpdated {
             disabled: None,
             purge: Some(helm_api::ExclusionPurgeOutcome::Pending),
-            fresh: false
+            fresh: false,
+            history: None,
         })
     );
     assert!(settings

@@ -216,10 +216,24 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: cargo clean
 
+      # Each crate with a coverage gate below runs its whole suite (except
+      # doctests) inside its `cargo llvm-cov -p <crate>` step. The plain run
+      # skips those crates, so their tests no longer run twice, and the next
+      # step runs their doctests, which llvm-cov does not.
       - name: Test
         env:
           CARGO_PROFILE_TEST_DEBUG: "0"
-        run: cargo test --workspace
+        run: >-
+          cargo test --workspace
+          --exclude helm-core --exclude helm-vfs --exclude helm-ops
+          --exclude helm-platform --exclude helm-testkit --exclude helm-desktop
+
+      - name: Doctests (coverage-gated crates)
+        env:
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: >-
+          cargo test --doc
+          -p helm-core -p helm-vfs -p helm-ops -p helm-platform -p helm-testkit -p helm-desktop
 
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@v2
@@ -283,8 +297,8 @@ jobs:
 
       # -- Real-filesystem hostile matrix (spec: "WHEN CI runs on all three
       # OSes THEN the real-FS fixture tests execute (with per-OS applicability
-      # skips) and pass") -- these tests already run inside the `Test` step
-      # above (cargo test --workspace); these two steps re-run them alone,
+      # skips) and pass") -- these tests already run inside the
+      # helm-vfs coverage gate above; these two steps re-run them alone,
       # under their own name, on all three OSes, purely so a maintainer can
       # see per-OS hostile/symlink coverage in the Actions UI without
       # scrolling the whole workspace test log.

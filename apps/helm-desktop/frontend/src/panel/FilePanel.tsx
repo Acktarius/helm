@@ -28,7 +28,7 @@ import {
 } from "../context-menu/contextMenuOrchestration";
 import type { AddressedOutcome, CoreCommandGateway } from "../coreCommandGateway";
 import { recordRoundtrip, registerPanel } from "../instrument";
-import type { ColumnWidths, FileSource, ProviderKind, PaneSide, Row, SelectionSummary, WorkspaceSnapshot } from "../generated/api";
+import type { ColumnWidths, FileSource, ProviderKind, PaneSide, Row, SelectionSummary, VcsBadgePosition, WorkspaceSnapshot } from "../generated/api";
 import { createFilePanelSortOrchestrator } from "./filePanelSortOrchestrator";
 import { closeFindResults } from "./paneChromeController";
 import { FindResultsStrip, findResultsHeading, matchCount } from "./FindResultsStrip";
@@ -232,6 +232,7 @@ export interface FilePanelProps {
   /** Bumped by the owner to force a bounded window re-read after listing invalidation. */
   revision?: number;
   gitDimIgnored?: boolean;
+  gitBadgePosition?: VcsBadgePosition;
   /**
    * UX-23: a column-edge drag in the header. `preview` fires on every move,
    * `complete` once on release; the shell applies the widths to both panes
@@ -352,6 +353,17 @@ export function FilePanel(props: FilePanelProps) {
   const owningTab = () => props.tab;
   const window_ = projectionState.window;
   const git = () => window_()?.git;
+  const gitHeaderText = createMemo(() => {
+    const status = git();
+    return status ? gitHeader(status) : null;
+  });
+  const hasGitGutter = createMemo(() => {
+    const status = git();
+    return status != null && status.state !== "unavailable";
+  });
+  const badgePosition = () => props.gitBadgePosition ?? "right";
+  const showLeftGitBadge = () => hasGitGutter() && badgePosition() === "left";
+  const showRightGitColumn = () => hasGitGutter() && badgePosition() === "right";
   const chrome = projectionState.chrome;
   const savedFolder = () => chrome()?.saved_folder;
   const savedName = () => { const saved = savedFolder(); return saved?.kind === "saved" ? saved.name : null; };
@@ -400,6 +412,11 @@ export function FilePanel(props: FilePanelProps) {
 
   let scroller: HTMLDivElement | undefined;
   let filterInput: HTMLInputElement | undefined;
+  const [scrollbarWidth, setScrollbarWidth] = createSignal(0);
+  const syncScrollbarWidth = () => {
+    if (scroller == null) return;
+    setScrollbarWidth(Math.max(0, scroller.offsetWidth - scroller.clientWidth));
+  };
 
   // UX-09: the breadcrumb bar keeps the current folder visible by collapsing
   // leading ancestors into "…", and turns into an editable path (Ctrl+L, or a
@@ -749,6 +766,7 @@ export function FilePanel(props: FilePanelProps) {
   createEffect(on([tabIdentity, chromeIdentity], () => {
     glideTargetPx = null;
   }, { defer: true }));
+  createEffect(on(window_, () => queueMicrotask(syncScrollbarWidth), { defer: true }));
 
   const initialReading = () => !fedPane()
     && panelWorkingIndicator(panelState(failure(), window_()))
@@ -1179,8 +1197,14 @@ export function FilePanel(props: FilePanelProps) {
       requestFrame: (run) => requestAnimationFrame(run),
       cancelFrame: (handle) => cancelAnimationFrame(handle),
     });
-    const resizeObserver = new ResizeObserver(() => viewportResize.observe());
-    if (scroller != null) resizeObserver.observe(scroller);
+    const resizeObserver = new ResizeObserver(() => {
+      syncScrollbarWidth();
+      viewportResize.observe();
+    });
+    if (scroller != null) {
+      syncScrollbarWidth();
+      resizeObserver.observe(scroller);
+    }
     onCleanup(() => {
       resizeObserver.disconnect();
       viewportResize.dispose();
@@ -1589,7 +1613,14 @@ export function FilePanel(props: FilePanelProps) {
   }
 
   return (
-    <div class="panel" classList={{ "panel--fed": fedPane(), "panel--folder-tree": props.treeMode }}>
+    <div
+      class="panel"
+      classList={{
+        "panel--fed": fedPane(),
+        "panel--folder-tree": props.treeMode,
+        "panel--git-col": showRightGitColumn(),
+      }}
+    >
       {/* Fed find results are not a folder: the pane gets its own search
           strip under the tab bar — the accent chip names what produced the
           results, with Edit search and Close results beside it and the
@@ -1815,8 +1846,8 @@ export function FilePanel(props: FilePanelProps) {
       {/* Provider-retry banner slot (N13) — between the chrome it belongs
           under and the listing it speaks about. */}
       {props.banner}
-      <Show when={git()}>{status => (
-        <div class="panel__git-status" title={gitHeader(status())}>{gitHeader(status())}</div>
+      <Show when={gitHeaderText()}>{header => (
+        <div class="panel__git-status" title={header()}>{header()}</div>
       )}</Show>
       <Show when={window_()?.quick_search}>{search => (
         <div class="panel__filename-search" aria-hidden="true">
@@ -1839,7 +1870,12 @@ export function FilePanel(props: FilePanelProps) {
       >{statusMessage()}<Show when={window_()?.quick_search}>{search => (
         <span> Jump to: {search().prefix}. {search().matched ? "" : "No match. "}Ctrl+Up or Down finds another match; Escape clears.</span>
       )}</Show></p>
-      <div class="panel__sort" role="group" aria-label={`${paneLabel()} sort controls`}>
+      <div
+        class="panel__sort"
+        style={{ "--panel-scrollbar-width": `${scrollbarWidth()}px` }}
+        role="group"
+        aria-label={`${paneLabel()} sort controls`}
+      >
         <For each={headers()}>
           {(header) => (<>
             {/* A fed pane's Location column (UX-10) sits right of Name. It
@@ -1875,6 +1911,9 @@ export function FilePanel(props: FilePanelProps) {
             </button>
           </>)}
         </For>
+        <Show when={showRightGitColumn()}>
+          <span class="panel__sort-label panel__sort-label--vcs" data-testid={`pane-${props.side}-vcs-header`}>Git</span>
+        </Show>
       </div>
       <Show when={failureMessage()}>
         {(message) => <p class="panel__error" role="alert" data-testid={`pane-${props.side}-listing-error`}>{message()}</p>}
@@ -1934,14 +1973,21 @@ export function FilePanel(props: FilePanelProps) {
                     {(entry, rowIdx) => {
                       const option = () => virtualOptionMetadata(props.side, entry(), listingTotal());
                       const marker = () => gitMarkerAt(git(), rowIdx);
-                      const markerDescription = createMemo(() => {
-                        const value = marker();
-                        return value == null ? null : describeGitMarker(value);
-                      });
+                      const markerDescription = createMemo(
+                        () => {
+                          const value = marker();
+                          return value == null ? null : describeGitMarker(value);
+                        },
+                        undefined,
+                        {
+                          equals: (prev, next) =>
+                            prev?.text === next?.text && prev?.label === next?.label,
+                        },
+                      );
                       const describedBy = () => {
                         const descriptions = [];
                         if (entry().row.pending_cut) descriptions.push(`${option().id}-cut`);
-                        if (marker()) descriptions.push(`${option().id}-git`);
+                        if (markerDescription()) descriptions.push(`${option().id}-git`);
                         return descriptions.join(" ") || undefined;
                       };
                       return (
@@ -2050,6 +2096,22 @@ export function FilePanel(props: FilePanelProps) {
                             }}
                           />
                           </Show>
+                          <Show when={showLeftGitBadge()}>
+                            <Show
+                              when={markerDescription()}
+                              fallback={<span class="row__git-marker-slot" aria-hidden="true" />}
+                            >
+                              {description => (
+                                <span
+                                  class="row__git-marker"
+                                  id={`${option().id}-git`}
+                                  role="img"
+                                  aria-label={description().label}
+                                  title={description().label}
+                                >{description().text}</span>
+                              )}
+                            </Show>
+                          </Show>
                           <Show
                             when={!isParentRow(entry().row)}
                             fallback={<ParentEntryIcon />}
@@ -2127,15 +2189,6 @@ export function FilePanel(props: FilePanelProps) {
                               {(position) => <span class="row__match-position">{`Line ${position()}`}</span>}
                             </Show>
                           </Show>
-                          <Show when={markerDescription()}>{description => (
-                            <span
-                              class="row__git-marker"
-                              id={`${option().id}-git`}
-                              role="img"
-                              aria-label={description().label}
-                              title={description().label}
-                            >{description().text}</span>
-                          )}</Show>
                           {/* Its own appearance and its own words — never the
                               selected style and never the selected aria text.
                               "Waiting" on purpose: a staged Cut has removed
@@ -2240,6 +2293,21 @@ export function FilePanel(props: FilePanelProps) {
                             {isParentRow(entry().row) ? parentEntryCells(entry().row).modified : formatModifiedCompact(entry().row.mtime)}
                           </span>
                         </span>
+                        <Show when={showRightGitColumn()}>
+                          <span class="row__vcs-cell">
+                            <Show when={markerDescription()}>
+                              {description => (
+                                <span
+                                  class="row__git-marker"
+                                  id={`${option().id}-git`}
+                                  role="img"
+                                  aria-label={description().label}
+                                  title={description().label}
+                                >{description().text}</span>
+                              )}
+                            </Show>
+                          </span>
+                        </Show>
                       </div>
                       );
                     }}

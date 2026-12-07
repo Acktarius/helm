@@ -31,6 +31,8 @@ pub mod queue_dir;
 pub mod saved_searches_file;
 // Pure search pieces are wired into the input/draw loop in later work groups.
 mod help;
+mod history_filter;
+mod history_groups;
 mod managed_settings;
 #[cfg(test)]
 mod pane_item_activation_failure;

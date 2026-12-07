@@ -55,7 +55,7 @@ use super::args::{
     FindSavedRenameArgs, FindSavedSaveArgs, FindSetCursorArgs, FindStartArgs, JobIdArgs,
     LocationsBrowseSharesArgs, LocationsConnectArgs, LocationsDisconnectArgs,
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
-    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, RenameArgs,
+    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, RenameArgs, RevealJobArgs,
     SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs,
     SelectRangeToArgs, SelectToggleAtArgs, SortArgs, SplitFileArgs, TabActivateArgs, TabCloseArgs,
     TabLockArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs,
@@ -69,7 +69,25 @@ use crate::workspace::{
 
 /// Every command this phase registers. Order here is presentation-only —
 /// [`crate::Registry::enumerate`] sorts by id regardless.
+///
+/// An owned copy of [`phase2a_catalog`]; prefer that where a slice will do.
 pub fn phase2a_commands() -> Vec<CommandMeta> {
+    phase2a_catalog().to_vec()
+}
+
+/// The [`phase2a_commands`] catalog, built once per process.
+///
+/// Building it generates every command's argument JSON schema (tens of
+/// milliseconds unoptimized), and keymap loads, rebinds, binding previews and
+/// registry construction all need it. The catalog is fixed at compile time,
+/// so one shared copy is exact.
+pub fn phase2a_catalog() -> &'static [CommandMeta] {
+    static CATALOG: std::sync::LazyLock<Vec<CommandMeta>> =
+        std::sync::LazyLock::new(build_phase2a_commands);
+    &CATALOG
+}
+
+fn build_phase2a_commands() -> Vec<CommandMeta> {
     let mut commands = vec![
         // --- Panel ---------------------------------------------------
         CommandMeta::new::<NoArgs>(
@@ -942,6 +960,20 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             None,
         )
         .with_description("Remove all finished operations from History without affecting active work or Undo."),
+        CommandMeta::new::<JobIdArgs>(
+            CommandId::new("queue.retry_failed"),
+            "Retry Failed Items",
+            Category::File,
+            None,
+        )
+        .with_description("Submit a new operation for the recorded failures of a finished job."),
+        CommandMeta::new::<RevealJobArgs>(
+            CommandId::new("queue.reveal"),
+            "Show Operation Source or Destination",
+            Category::Navigation,
+            None,
+        )
+        .with_description("Open the folder of a finished operation's first item with the cursor on it."),
         // --- Locations (Phase 5 Tier 1) ---------------------------------
         // Product path for Alt+F1/F2 drive selection: list mounts, then open
         // one into a pane. Frontends render the menu; `panel.drive_menu` is
@@ -1413,6 +1445,21 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
 mod tests {
     use super::*;
     use crate::Registry;
+
+    /// Test-suite speed: every keymap load, rebind, preview and registry build
+    /// reads the catalog, and regenerating its schemas each time cost tens of
+    /// milliseconds per call. It is built once and shared.
+    #[test]
+    fn catalog_is_built_once_and_owned_copies_match_it() {
+        let first = phase2a_catalog();
+        assert!(std::ptr::eq(first, phase2a_catalog()));
+        let owned = phase2a_commands();
+        assert_eq!(owned.len(), first.len());
+        assert!(owned
+            .iter()
+            .zip(first)
+            .all(|(a, b)| a.id == b.id && a.args_schema == b.args_schema));
+    }
 
     /// Load the full catalog into a real [`Registry`] — the same
     /// integration path group 4's keymap loader will use to validate

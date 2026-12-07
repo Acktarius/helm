@@ -109,14 +109,14 @@
 use helm_vfs::{VPath, VfsError, VfsName};
 
 use crate::command::{
-    phase2a_commands, ChangeAttributesArgs, ClipboardCaptureArgs, ClipboardOfferLostArgs,
+    phase2a_catalog, ChangeAttributesArgs, ClipboardCaptureArgs, ClipboardOfferLostArgs,
     CombineFilesArgs, CommandId, ConnectionsConnectArgs, ConnectionsCreateArgs,
     ConnectionsDeleteArgs, ConnectionsForgetArgs, ConnectionsRenameArgs, ConnectionsSaveArgs,
     ConnectionsUpdateArgs, CursorToArgs, DeletePermanentArgs, FileActivateArgs, FileCreateArgs,
     FileEditArgs, FileOpenSystemArgs, FindCloseResultsArgs, FindJumpArgs, FindStartArgs, JobIdArgs,
     LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
     LocationsOpenArgs, LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs,
-    PaneArgs, PatternArgs, Registry, RenameArgs, SelectContextPrepareArgs,
+    PaneArgs, PatternArgs, Registry, RenameArgs, RevealJobArgs, SelectContextPrepareArgs,
     SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs, SelectRangeToArgs,
     SelectToggleAtArgs, SortArgs, SplitFileArgs, SplitManifestKind, TabActivateArgs, TabCloseArgs,
     TabLockArgs, TransferArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg,
@@ -140,7 +140,7 @@ use super::Workspace;
 /// docs for exactly which ids.
 pub fn build_registry() -> Result<Registry<Workspace>> {
     let mut registry = Registry::<Workspace>::new();
-    for meta in phase2a_commands() {
+    for meta in phase2a_catalog().iter().cloned() {
         registry.register_meta(meta)?;
     }
     attach_handlers(&mut registry)?;
@@ -507,6 +507,23 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NoArgs, _>(CommandId::new("queue.clear_history"), |ws, NoArgs| {
         ws.clear_history()
     })?;
+    registry.attach_handler::<JobIdArgs, _>(
+        CommandId::new("queue.retry_failed"),
+        |ws, args: JobIdArgs| match ws.retry_failed(args.job, false)? {
+            helm_api::RetryOutcome::Refused(reason) => Err(CoreError::Ops(format!(
+                "Cannot retry job {} ({reason:?})",
+                args.job
+            ))),
+            _ => Ok(()),
+        },
+    )?;
+    registry.attach_handler::<RevealJobArgs, _>(
+        CommandId::new("queue.reveal"),
+        |ws, args: RevealJobArgs| {
+            ws.reveal_job_path(args.job, args.which, args.pane)
+                .map(|_| ())
+        },
+    )?;
     registry.attach_handler::<MultiRenameArgs, _>(
         CommandId::new("file.multi_rename.preview"),
         |ws, args: MultiRenameArgs| {
@@ -2298,6 +2315,17 @@ impl Workspace {
             .map_err(crate::dispatch::from_ops)
     }
 
+    pub(crate) fn retry_failed(
+        &self,
+        job: helm_api::JobId,
+        dry_run: bool,
+    ) -> Result<helm_api::RetryOutcome> {
+        self.engine()
+            .ok_or(CoreError::NoEngine)?
+            .retry_failed(job, dry_run)
+            .map_err(crate::dispatch::from_ops)
+    }
+
     /// Consume the engine-owned global undo slot and queue its reverse job.
     pub(crate) fn submit_undo(&mut self) -> Result<()> {
         let engine = self.engine().ok_or(CoreError::NoEngine)?;
@@ -2438,6 +2466,9 @@ impl Workspace {
             suggest_removable_folders,
             suggestion_exclusions,
             project_places,
+            history_keep_days: None,
+            history_keep_jobs: None,
+            dry_run: None,
             dock,
         };
         super::health_settings::merge(&mut settings, command)?;
@@ -2711,7 +2742,7 @@ mod tests {
     #[test]
     fn build_registry_registers_the_whole_catalog_without_duplicates() {
         let registry = build_registry().expect("registry must build");
-        assert_eq!(registry.enumerate().len(), phase2a_commands().len());
+        assert_eq!(registry.enumerate().len(), crate::phase2a_commands().len());
     }
 
     /// Dispatching `nav.parent` through the REGISTRY (not calling

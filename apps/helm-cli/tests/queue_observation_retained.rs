@@ -101,21 +101,19 @@ fn queue_show_folds_in_live_detail_for_a_job_this_sessions_engine_ran() {
 }
 
 /// The reopened-queue half of the same contract, through the one-shot
-/// `queue show` subcommand rather than a live `QueueSession`: a second
-/// process (a fresh `run_queue` invocation) can see the durable file-count
-/// totals a completed job left behind, but not the volatile timing/session
-/// state nothing wrote to the journal — that must read as **unavailable**,
-/// not as zero and not as a fabricated split.
+/// `queue show` subcommand and a fresh `QueueSession`: a newly completed job
+/// persists its frozen elapsed time, file-outcome split, and per-file outcome
+/// rows across process restarts, while a legacy pre-format-13 journal without
+/// those fields still reports them as **unavailable** (never zero).
 #[test]
-fn a_reopened_queue_reports_missing_volatile_detail_as_unavailable_not_zero() {
+fn a_reopened_queue_preserves_persisted_outcomes_and_keeps_legacy_unavailable() {
     let dir = workspace();
     let queue = queue_dir(&dir);
     put(&dir.path().join("src/a.txt"), b"alpha");
     put(&dir.path().join("src/b.txt"), b"bravo");
     fs::create_dir(dir.path().join("dst")).expect("destination");
 
-    // First invocation: runs and completes the copy, then exits — its engine
-    // (and every volatile sample it held) goes away with it.
+    // First invocation: runs and completes the copy, then exits.
     {
         let mut session = QueueSession::open(Some(&queue)).expect("the queue must open");
         session
@@ -128,8 +126,8 @@ fn a_reopened_queue_reports_missing_volatile_detail_as_unavailable_not_zero() {
             .expect("the copy must complete");
     }
 
-    // Second invocation: the one-shot `queue show` subcommand, a fresh
-    // process's-worth of engine over the same durable journal.
+    // Second invocation: the one-shot `queue show` subcommand, a fresh engine
+    // over the same durable journal, sees the persisted elapsed time and split.
     let shown = run_queue(QueueAction::Show {
         job: 1,
         at: QueueLocation {
@@ -142,31 +140,34 @@ fn a_reopened_queue_reports_missing_volatile_detail_as_unavailable_not_zero() {
         "the durable terminal state must still be reported, got:\n{shown}"
     );
     assert!(
-        shown.contains("elapsed_ms=unavailable"),
-        "a session that never ran this job cannot know how long it took, \
-         got:\n{shown}"
+        !shown.contains("elapsed_ms=unavailable"),
+        "a newly completed job must persist its frozen elapsed time across restart, got:\n{shown}"
     );
     assert!(
         shown.contains("current_item=(none)"),
-        "a session that never ran this job has no current item to report, \
-         got:\n{shown}"
+        "a completed job has no current item to report, got:\n{shown}"
     );
     assert!(
-        shown.contains("files_split_known=false"),
-        "the per-file succeeded/skipped/failed split was never journaled, so \
-         a reopened session must say so rather than answer a fabricated \
-         all-zero split, got:\n{shown}"
-    );
-    assert!(
-        !shown.contains("files_succeeded=2"),
-        "a reopened session must not claim the live succeeded count it never \
-         observed, got:\n{shown}"
+        shown.contains("files_split_known=true") && shown.contains("files_succeeded=2"),
+        "a newly completed job must persist its file outcome split across restart, got:\n{shown}"
     );
 
-    // And nothing here resumed anything: `queue show` is read-only, and the
-    // job is terminal regardless.
+    // A fresh session also reads the persisted per-file outcome rows from disk.
     let mut later = QueueSession::open(Some(&queue)).expect("the queue must reopen again");
     assert_eq!(state(&mut later, JobId::new(1)), JobState::Completed);
+    let outcomes = later
+        .file_outcome_window(JobId::new(1), 0, 10)
+        .expect("file outcomes must load across restart");
+    assert_eq!(outcomes.total, 2);
+    assert_eq!(outcomes.retained_from, 0);
+    assert_eq!(outcomes.rows.len(), 2);
+    assert!(outcomes.rows.iter().all(|row| matches!(
+        row,
+        helm_api::FileOutcomeRow::Settled {
+            result: helm_api::FileOutcomeResult::Succeeded,
+            ..
+        }
+    )));
 }
 
 /// A job parked on a conflict is a live, non-terminal, in-process boundary:

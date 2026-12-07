@@ -9,7 +9,7 @@ use helm_api::{GitChangeRow, GitChangesPage, QueryResult};
 use helm_vcs::Page;
 
 use super::git_markers::GitMarkers;
-use super::{history::HistoryMode, TaggedEvent, Workspace};
+use super::{RevealOutcome, TaggedEvent, Workspace};
 use crate::{command::PaneSide, settings::VcsSettings, CoreError, Result};
 
 pub(super) struct GitChanges {
@@ -156,6 +156,7 @@ impl Workspace {
             installed: helm_vcs::installed(),
             enabled: vcs.git,
             dim_ignored: vcs.git_dim_ignored,
+            badge_position: vcs.badge_position,
         }
     }
 
@@ -183,6 +184,21 @@ impl Workspace {
         let mut settings = store.load()?;
         Self::validate_git_dim_ignored(settings.vcs.git)?;
         settings.vcs.git_dim_ignored = enabled;
+        store.save(&settings)?;
+        Ok(())
+    }
+
+    pub(crate) fn set_vcs_badge_position(
+        &self,
+        position: helm_api::VcsBadgePosition,
+    ) -> Result<()> {
+        let _guard =
+            self.favorite_health.settings_gate.try_lock().map_err(|_| {
+                CoreError::SettingsIo("another settings update is in progress".into())
+            })?;
+        let store = crate::dispatch::settings_store(self)?;
+        let mut settings = store.load()?;
+        settings.vcs.badge_position = position;
         store.save(&settings)?;
         Ok(())
     }
@@ -410,42 +426,19 @@ impl Workspace {
         let leaf = path
             .file_name()
             .ok_or_else(|| refused("The changed path has no name"))?;
-        self.reveal_vcs_path(side, target, leaf, metadata.is_hidden, refused)
+        let outcome = self.reveal_path(side, target, leaf, metadata.is_hidden)?;
+        reveal_change(outcome, refused)
     }
+}
 
-    pub(super) fn reveal_vcs_path(
-        &mut self,
-        side: PaneSide,
-        target: VPath,
-        leaf: &std::ffi::OsStr,
-        hidden: bool,
-        refused: impl Fn(&'static str) -> CoreError,
-    ) -> Result<()> {
-        let tab_index = self.column(side).active_index();
-        self.navigate_tab(side, tab_index, target, HistoryMode::Push)?;
-        let tab_index = self.column(side).active_index();
-        if hidden {
-            self.column(side)
-                .active()
-                .file()?
-                .session()
-                .set_show_hidden(true);
-        }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let tab = self
-                .column_mut(side)
-                .tab_mut(tab_index)
-                .ok_or_else(|| refused("Pane is unavailable"))?;
-            let complete = tab.file()?.session().is_complete();
-            if tab.file_mut()?.set_cursor_to_native_name(leaf) {
-                self.sync_quick_view();
-                return Ok(());
-            }
-            if complete || std::time::Instant::now() >= deadline {
-                return Err(refused("The changed path could not be selected"));
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+/// Git and SVN Changes jump only to a file they just saw on disk, so a leaf
+/// the listing does not show is their own refusal, never a partial reveal.
+pub(super) fn reveal_change(
+    outcome: RevealOutcome,
+    refused: impl FnOnce(&'static str) -> CoreError,
+) -> Result<()> {
+    match outcome {
+        RevealOutcome::Revealed => Ok(()),
+        RevealOutcome::ParentOnly { .. } => Err(refused("The changed path could not be selected")),
     }
 }

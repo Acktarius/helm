@@ -51,7 +51,7 @@ export function FolderTreeSettingRow(props: {
               {choice.label}
             </label>
           )}</For>
-          <button type="button" class="shell-overlay__btn" aria-label="Reset Folder tree to default"
+          <button type="button" class="shell-overlay__btn settings-reset-btn" aria-label="Reset Folder tree to default"
             disabled={busy() || (saved() === "off" && draft() === "off")} onClick={() => void save("off")}>
             Reset to default
           </button>

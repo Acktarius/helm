@@ -4,10 +4,10 @@ use std::thread;
 
 use helm_api::{
     ApiError, ManagedApplyOutcome, ManagedApplyReport, ManagedConfigChange, ManagedConfigEdit,
-    ManagedConfirmArgs, ManagedFolderCommand, ManagedFolderGroup, ManagedLocationDraft,
-    ManagedMutation, ManagedPathArgs, ManagedPlan, ManagedPlanQuery, ManagedPlanWindow,
-    ManagedQuarantineWindow, ManagedReportWindow, ManagedRestoreCommand, ManagedSettingsSnapshot,
-    ManagedVerdict, MANAGED_WINDOW_LIMIT,
+    ManagedConfirmArgs, ManagedFolderCommand, ManagedFolderGroup, ManagedLastReport,
+    ManagedLocationDraft, ManagedMutation, ManagedPathArgs, ManagedPlan, ManagedPlanQuery,
+    ManagedPlanWindow, ManagedQuarantineWindow, ManagedReportWindow, ManagedRestoreCommand,
+    ManagedScheduleState, ManagedSettingsSnapshot, ManagedVerdict, MANAGED_WINDOW_LIMIT,
 };
 use helm_vfs::{ProviderKind, VPath};
 
@@ -395,6 +395,15 @@ impl Workspace {
         Ok(self
             .managed_store()?
             .settings_snapshot(local_folder.as_deref())?)
+    }
+
+    pub(crate) fn managed_last_report(&self) -> Result<Option<ManagedLastReport>> {
+        Ok(self.managed_store()?.last_report()?)
+    }
+
+    pub(crate) fn set_managed_schedule(&mut self, enabled: bool) -> Result<ManagedScheduleState> {
+        self.managed_config_available()?;
+        Ok(self.managed_store()?.set_schedule(enabled)?)
     }
 
     pub(crate) fn edit_managed_settings(

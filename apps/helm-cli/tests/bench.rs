@@ -176,6 +176,8 @@ fn bench_check_fails_when_multiplier_is_absurdly_low() {
         "re-sort",
         "filter-keystroke",
         "file-colors-window",
+        "history-filter-path",
+        "history-filter-status",
     ] {
         assert!(
             stderr.contains(id),
@@ -206,4 +208,39 @@ fn bench_invalid_multiplier_exits_non_zero_with_stderr_message() {
         "a non-numeric HELM_BENCH_MULTIPLIER must not silently succeed"
     );
     assert!(!output.stderr.is_empty(), "expected an error message");
+}
+
+/// The History filter scenarios (history-tab-improvements 9.3) run in every
+/// `bench`, so `--check` judges them with the rest, each against the budget
+/// recorded in `docs/benchmarks.md` § History filter.
+#[test]
+fn bench_reports_both_history_filter_scenarios() {
+    let output = run(&["bench".as_ref(), "--entries".as_ref(), "0".as_ref()]);
+    assert!(
+        output.status.success(),
+        "stderr:
+{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for (id, strict_ms_text) in [
+        ("history-filter-path", "30.000 ms"),
+        ("history-filter-status", "30.000 ms"),
+    ] {
+        let ms = measured_ms(&stdout, id);
+        assert!(
+            ms.is_finite() && ms >= 0.0,
+            "expected a sane non-negative ms value for `{id}`, got {ms} in:
+{stdout}"
+        );
+        let line = stdout
+            .lines()
+            .find(|line| line.starts_with(&format!("{id}: ")))
+            .expect("report line");
+        assert!(
+            line.contains(&format!("(budget {strict_ms_text} x")),
+            "`{id}` must report its strict budget {strict_ms_text}, got:
+{line}"
+        );
+    }
 }

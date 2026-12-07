@@ -55,13 +55,17 @@ const SECTION_ICONS: Record<SettingsSectionId, PhosphorIconName> = {
 
 export interface SettingsOverlayProps {
   activeSide?: PaneSide;
+  activeFolderPath?: string;
   folderTree?: FolderTreeLayout;
   onFolderTreeSaved?: (layout: FolderTreeLayout) => void;
   gitSettings?: VcsSectionProps["git"];
   onGitSettingChange?: (enabled: boolean) => Promise<void>;
   onGitDimIgnoredSettingChange?: (enabled: boolean) => Promise<void>;
+  onVcsBadgePositionChange?: VcsSectionProps["onVcsBadgePositionChange"];
   svnSettings?: { installed: boolean; enabled: boolean };
   onSvnSettingChange?: (enabled: boolean) => Promise<void>;
+  /** A History retention limit was saved — the parent reloads History. */
+  onHistorySettingsSaved?: () => void;
   /** Dialog closed (Esc or the Done button) — parent clears its open signal. */
   onDismissed: () => void;
   /** A keymap edit changed live command labels or bindings. */
@@ -443,18 +447,20 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
                 git={props.gitSettings}
                 onGitChange={props.onGitSettingChange}
                 onGitDimIgnoredChange={props.onGitDimIgnoredSettingChange}
+                onVcsBadgePositionChange={props.onVcsBadgePositionChange}
                 svn={props.svnSettings}
                 onSvnChange={props.onSvnSettingChange}
                 trackWrite={(write) => saveTracker.track(write)}
               />
             </Match>
             <Match when={activeSection() === "general"}>
-              <GeneralSection />
+              <GeneralSection onHistorySettingsSaved={props.onHistorySettingsSaved} />
             </Match>
             <Match when={activeSection() === "managed"}>
               <ManagedFoldersSettings
                 snapshot={managedSettings()?.snapshot}
                 loadError={managedSettings()?.error}
+                activeFolderPath={props.activeFolderPath}
                 onReload={refreshManagedSettings}
                 trackWrite={(write) => saveTracker.track(write)}
               />

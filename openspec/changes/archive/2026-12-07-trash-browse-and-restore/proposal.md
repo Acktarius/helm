@@ -60,4 +60,4 @@ Finder, Explorer and Dolphin let users open the Trash or Recycle Bin later, see 
 
 ## Decision record
 
-- [ADR-0177: Trash browsing is a session-scoped pane route over a platform inventory port](../../../../docs/adr/0177-trash-browsing-session-route-platform-inventory.md)
+- [ADR-0181: Trash browsing is a session-scoped pane route over a platform inventory port](../../../../docs/adr/0181-trash-browsing-session-route-platform-inventory.md)

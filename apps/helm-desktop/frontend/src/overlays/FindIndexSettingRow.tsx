@@ -49,14 +49,16 @@ export function FindIndexSettingRow(props: { initial: FindIndexSetting }) {
           </Show>
         </p>
       </div>
-      <select id="find-index-default" class="find-overlay__select" data-setting-id="find.use_system_index"
-        aria-describedby="find-index-default-help find-index-default-availability" aria-busy={busy()}
-        disabled={busy()} onChange={event => void save(event.currentTarget.value as FindIndexSetting)}>
-        <option value="off" selected={draft() === "off"}>Search folders</option>
-        <option value="auto" selected={draft() === "auto"}>Use {indexBackendName(probe()?.backend)} when possible</option>
-      </select>
-      <button type="button" class="shell-overlay__btn" disabled={busy() || (saved() === "off" && draft() === "off")}
-        aria-label="Reset fast name search to default" onClick={() => void save("off")}>Reset to default</button>
+      <div class="settings-row__control">
+        <select id="find-index-default" class="find-overlay__select" data-setting-id="find.use_system_index"
+          aria-describedby="find-index-default-help find-index-default-availability" aria-busy={busy()}
+          disabled={busy()} onChange={event => void save(event.currentTarget.value as FindIndexSetting)}>
+          <option value="off" selected={draft() === "off"}>Search folders</option>
+          <option value="auto" selected={draft() === "auto"}>Use {indexBackendName(probe()?.backend)} when possible</option>
+        </select>
+        <button type="button" class="shell-overlay__btn settings-reset-btn" disabled={busy() || (saved() === "off" && draft() === "off")}
+          aria-label="Reset fast name search to default" onClick={() => void save("off")}>Reset to default</button>
+      </div>
     </div>
     <Show when={feedback()}>{result =>
       <p class={result().failed ? "shell-overlay__error" : "appearance-choice__help"} role={result().failed ? "alert" : "status"}>

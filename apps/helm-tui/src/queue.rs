@@ -547,6 +547,12 @@ mod tests {
             // whose finish time is not what the test is about.
             finish_time: None,
             recreated_parents: Vec::new(),
+            kind: None,
+            source: None,
+            destination: None,
+            retry_of: None,
+            retried_as: None,
+            retry: None,
         }
     }
 
