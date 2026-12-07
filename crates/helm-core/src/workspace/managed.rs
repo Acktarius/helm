@@ -497,6 +497,23 @@ impl Workspace {
         self.vfs_provider().to_os_path(&path).ok()
     }
 
+    /// Clone the managed store handle so callers can run blocking scans/intakes
+    /// outside the workspace mutex lock.
+    pub fn managed_store_handle(&self) -> Result<ManagedStore> {
+        self.managed_store()
+    }
+
+    /// Clone the attached operations engine so callers can run blocking intake
+    /// batches outside the workspace mutex lock while keeping queue queries live.
+    pub fn managed_engine_handle(&self) -> Result<std::sync::Arc<helm_ops::Engine>> {
+        self.engine().cloned().ok_or(CoreError::NoEngine)
+    }
+
+    /// Mark the cached managed folder report stale after an out-of-lock intake.
+    pub fn mark_managed_report_stale(&mut self) {
+        self.managed.report_stale = true;
+    }
+
     pub(crate) fn managed_scan(
         &self,
         request: &helm_api::ManagedScanRequest,

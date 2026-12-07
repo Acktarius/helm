@@ -96,6 +96,14 @@ export function ManagedFoldersOverlay(props: {
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal("");
   const [acting, setActing] = createSignal(false);
+  const [scanning, setScanning] = createSignal(false);
+  const [intakeProgress, setIntakeProgress] = createSignal<{
+    total: number;
+    totalBytes: number;
+    done?: number;
+    bytesDone?: number;
+    failed?: number;
+  }>();
   const [pickingScanFolder, setPickingScanFolder] = createSignal(false);
   const [mutation, setMutation] = createSignal<ManagedMutation>({ state: "idle" });
   const [scanRootsText, setScanRootsText] = createSignal(
@@ -112,6 +120,7 @@ export function ManagedFoldersOverlay(props: {
   let mutationRevision = 0;
   let pageTimer: ReturnType<typeof setTimeout> | undefined;
   let mutationTimer: ReturnType<typeof setTimeout> | undefined;
+  let intakePollTimer: ReturnType<typeof setInterval> | undefined;
   let reviewedPlanId: string | undefined;
   let disposed = false;
 
@@ -479,6 +488,7 @@ export function ManagedFoldersOverlay(props: {
       return;
     }
     setActing(true);
+    setScanning(true);
     setError("");
     setIntakeReport(undefined);
     try {
@@ -504,35 +514,84 @@ export function ManagedFoldersOverlay(props: {
     } catch (failure) {
       setError(errorText(failure));
     } finally {
+      setScanning(false);
       setActing(false);
+    }
+  }
+
+  async function pollIntakeJobProgress(expectedTotal: number, expectedBytes: number) {
+    try {
+      const reply = await query("Jobs");
+      if (disposed || !intakeProgress() || !("Jobs" in reply)) return;
+      const running = [...reply.Jobs]
+        .reverse()
+        .find(job => job.state === "Running" && job.kind === "move");
+      if (!running) return;
+      setIntakeProgress({
+        total: running.progress.items_total || expectedTotal,
+        totalBytes: running.progress.bytes_total || expectedBytes,
+        done: running.progress.items_done,
+        bytesDone: running.progress.bytes_done,
+        failed: running.failure_count,
+      });
+    } catch {
+      // Best-effort live progress polling; completion comes from ManagedIntake.
     }
   }
 
   async function confirmIntake() {
     const report = scanReport();
     if (!report || busy()) return;
-    const choices: ManagedIntakeChoice[] = report.candidates
-      .filter(cand => scanChecked()[cand.path] && (scanActions()[cand.path] ?? cand.recommendedAction) !== "skip")
-      .map(cand => ({
-        path: cand.path,
-        kind: cand.kind,
-        tool: cand.tool ?? null,
-        targetRoot: cand.targetRoot ?? null,
-        action: scanActions()[cand.path] ?? cand.recommendedAction,
-      }));
+    const selected = report.candidates.filter(
+      cand => scanChecked()[cand.path] && (scanActions()[cand.path] ?? cand.recommendedAction) !== "skip",
+    );
+    const choices: ManagedIntakeChoice[] = selected.map(cand => ({
+      path: cand.path,
+      kind: cand.kind,
+      tool: cand.tool ?? null,
+      targetRoot: cand.targetRoot ?? null,
+      action: scanActions()[cand.path] ?? cand.recommendedAction,
+    }));
     if (choices.length === 0) {
       setError("Check at least one folder to move, link, or watch in place.");
       return;
     }
+    const plannedBytes = selected.reduce((sum, cand) => sum + (cand.bytes ?? 0), 0);
     setActing(true);
     setError("");
+    setIntakeReport(undefined);
+    setIntakeProgress({ total: choices.length, totalBytes: plannedBytes });
+    clearInterval(intakePollTimer);
+    intakePollTimer = setInterval(() => {
+      void pollIntakeJobProgress(choices.length, plannedBytes);
+    }, 200);
     try {
       const reply = await query({ ManagedIntake: { items: choices, dry_run: false } });
       if (!("ManagedIntake" in reply)) throw new Error("Helm did not return the Scan & Move outcome.");
-      setIntakeReport(reply.ManagedIntake);
+      const outcome = reply.ManagedIntake;
+      setIntakeReport(outcome);
+      const settledPaths = new Set(
+        outcome.items
+          .filter(item =>
+            item.status === "moved"
+            || item.status === "moved_and_linked"
+            || item.status === "watched_in_place")
+          .map(item => item.path),
+      );
+      if (settledPaths.size > 0) {
+        setScanReport(prev => {
+          if (!prev) return prev;
+          const remaining = prev.candidates.filter(cand => !settledPaths.has(cand.path));
+          const remainingBytes = remaining.reduce((sum, cand) => sum + (cand.bytes ?? 0), 0);
+          return { ...prev, candidates: remaining, totalBytes: remainingBytes };
+        });
+      }
     } catch (failure) {
       setError(errorText(failure));
     } finally {
+      clearInterval(intakePollTimer);
+      intakePollTimer = undefined;
+      setIntakeProgress(undefined);
       setActing(false);
     }
   }
@@ -553,6 +612,7 @@ export function ManagedFoldersOverlay(props: {
     ++mutationRevision;
     clearTimeout(pageTimer);
     clearTimeout(mutationTimer);
+    clearInterval(intakePollTimer);
   });
 
   return (
@@ -662,7 +722,7 @@ export function ManagedFoldersOverlay(props: {
                   data-testid="managed-scan-run"
                   disabled={busy() || parsedScanRoots().length === 0}
                 >
-                  {acting() && !scanReport() ? "Scanning…" : "Scan"}
+                  {scanning() ? "Scanning…" : "Scan"}
                 </button>
               </form>
 
@@ -716,14 +776,107 @@ export function ManagedFoldersOverlay(props: {
               </div>
             </div>
 
-            <Show when={acting() && !scanReport()}>
-              <div class="managed-scan-empty" role="status">
-                <span class="action-spinner" aria-hidden="true" />
-                <p class="managed-scan-empty__title">Scanning folders and measuring sizes…</p>
+            <Show when={scanning()}>
+              <div class="managed-scan-progress" role="status" aria-live="polite" data-testid="managed-scan-progress">
+                <div class="managed-scan-progress__head">
+                  <span class="managed-scan-progress__title">Scanning folders and measuring sizes…</span>
+                  <span class="managed-scan-progress__meta">{parsedScanRoots().length} {parsedScanRoots().length === 1 ? "location" : "locations"}</span>
+                </div>
+                <div class="managed-scan-progress__track" role="progressbar" aria-label="Scanning folders">
+                  <div class="managed-scan-progress__fill managed-scan-progress__fill--indeterminate" />
+                </div>
               </div>
             </Show>
 
-            <Show when={!acting() && !scanReport()}>
+            <Show when={intakeProgress()}>{progress => {
+              const determinate = () => progress().done !== undefined && progress().total > 0;
+              const pct = () => determinate()
+                ? Math.min(100, Math.round(((progress().done ?? 0) / progress().total) * 100))
+                : 0;
+              return (
+                <div class="managed-scan-progress" role="status" aria-live="polite" data-testid="managed-intake-progress">
+                  <div class="managed-scan-progress__head">
+                    <span class="managed-scan-progress__title">
+                      <Show
+                        when={determinate()}
+                        fallback={
+                          <>Preparing and moving {progress().total} {progress().total === 1 ? "folder" : "folders"}…</>
+                        }
+                      >
+                        Moving {progress().done} of {progress().total} {progress().total === 1 ? "folder" : "folders"}
+                      </Show>
+                    </span>
+                    <span class="managed-scan-progress__meta managed-folders__numbers">
+                      <Show when={determinate()}>
+                        {pct()}%
+                        <Show when={progress().totalBytes > 0}>
+                          {" · "}{formatBytes(progress().bytesDone ?? 0)} / {formatBytes(progress().totalBytes)}
+                        </Show>
+                        <Show when={(progress().failed ?? 0) > 0}>
+                          {" · "}{progress().failed} failed
+                        </Show>
+                      </Show>
+                      <Show when={!determinate() && progress().totalBytes > 0}>
+                        {formatBytes(progress().totalBytes)}
+                      </Show>
+                    </span>
+                  </div>
+                  <div
+                    class="managed-scan-progress__track"
+                    role="progressbar"
+                    aria-label="Moving selected folders"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={determinate() ? pct() : undefined}
+                  >
+                    <div
+                      class="managed-scan-progress__fill"
+                      classList={{ "managed-scan-progress__fill--indeterminate": !determinate() }}
+                      style={determinate() ? { width: `${pct()}%` } : undefined}
+                    />
+                  </div>
+                </div>
+              );
+            }}</Show>
+
+            <Show when={intakeReport()}>{result => {
+              const items = () => result().items;
+              const movedCount = () => items().filter(
+                item => item.status === "moved" || item.status === "moved_and_linked",
+              ).length;
+              const watchedCount = () => items().filter(item => item.status === "watched_in_place").length;
+              const failedItems = () => items().filter(item => item.status === "failed");
+              return (
+                <>
+                  <Show when={failedItems().length > 0}>
+                    <div class="managed-scan-banner managed-scan-banner--error" role="alert" data-testid="managed-intake-failures">
+                      <p class="managed-scan-banner__title">
+                        {movedCount() === 0 && watchedCount() === 0
+                          ? `Scan & Move could not move any selected folders (${failedItems().length} failed).`
+                          : `Scan & Move finished with ${failedItems().length} failed (${movedCount()} moved, ${formatBytes(result().movedBytes)} relocated, ${watchedCount()} watched).${movedCount() > 0 ? " Use Undo to restore moved folders." : ""}`}
+                      </p>
+                      <ul class="managed-scan-banner__list">
+                        <For each={failedItems()}>{item => (
+                          <li>
+                            <strong>{displayPath(item.path)}</strong> — {displayPathText(item.reason ?? "Could not move folder.")}
+                          </li>
+                        )}</For>
+                      </ul>
+                    </div>
+                  </Show>
+                  <Show when={failedItems().length === 0}>
+                    <div class="managed-scan-banner managed-scan-banner--success" role="status" data-testid="managed-intake-status">
+                      <p class="managed-scan-banner__title">
+                        Scan &amp; Move finished ({movedCount()} moved, {formatBytes(result().movedBytes)} relocated, {watchedCount()} watched).
+                        {movedCount() > 0 ? " Use Undo to restore moved folders." : ""}
+                      </p>
+                    </div>
+                  </Show>
+                </>
+              );
+            }}</Show>
+
+            <Show when={!scanning() && !scanReport()}>
               <div class="managed-scan-guide">
                 <p class="managed-scan-guide__title">How Scan &amp; Move works</p>
                 <ul class="managed-scan-guide__list">
@@ -853,41 +1006,6 @@ export function ManagedFoldersOverlay(props: {
                 </Show>
               </div>
             )}</Show>
-
-            <Show when={intakeReport()}>{result => {
-              const items = () => result().items;
-              const movedCount = () => items().filter(
-                item => item.status === "moved" || item.status === "moved_and_linked",
-              ).length;
-              const watchedCount = () => items().filter(item => item.status === "watched_in_place").length;
-              const failedItems = () => items().filter(item => item.status === "failed");
-              return (
-                <>
-                  <Show when={failedItems().length > 0}>
-                    <div class="shell-overlay__error managed-folders__messages" role="alert" data-testid="managed-intake-failures">
-                      <p>
-                        {movedCount() === 0 && watchedCount() === 0
-                          ? `Scan & Move could not move any selected folders (${failedItems().length} failed).`
-                          : `Scan & Move finished with ${failedItems().length} failed (${movedCount()} moved, ${formatBytes(result().movedBytes)} relocated, ${watchedCount()} watched).${movedCount() > 0 ? " Use Undo to restore moved folders." : ""}`}
-                      </p>
-                      <ul>
-                        <For each={failedItems()}>{item => (
-                          <li>
-                            {displayPath(item.path)} — {displayPathText(item.reason ?? "Could not move folder.")}
-                          </li>
-                        )}</For>
-                      </ul>
-                    </div>
-                  </Show>
-                  <Show when={failedItems().length === 0}>
-                    <p class="shell-overlay__hint managed-folders__messages" role="status" data-testid="managed-intake-status">
-                      Scan &amp; Move finished ({movedCount()} moved, {formatBytes(result().movedBytes)} relocated, {watchedCount()} watched).
-                      {movedCount() > 0 ? " Use Undo to restore moved folders." : ""}
-                    </p>
-                  </Show>
-                </>
-              );
-            }}</Show>
           </div>
         </Show>
         <Show when={issues().length}>
@@ -944,9 +1062,14 @@ export function ManagedFoldersOverlay(props: {
               data-testid="managed-intake-confirm"
               disabled={busy() || selectedScanCandidates().length === 0}
               onClick={() => void confirmIntake()}>
-              {selectedScanCandidates().length > 0
-                ? `Confirm & Move (${selectedScanCandidates().length})`
-                : "Confirm & Move"}
+              <Show
+                when={intakeProgress()}
+                fallback={
+                  selectedScanCandidates().length > 0
+                    ? `Confirm & Move (${selectedScanCandidates().length})`
+                    : "Confirm & Move"
+                }
+              >{p => p().done !== undefined ? `Moving ${p().done} / ${p().total}…` : "Moving…"}</Show>
             </button>
           </Match>
           <Match when={section() === "plan"}>

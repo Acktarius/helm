@@ -728,6 +728,56 @@ pub(crate) async fn ask_async(state: &ShellState, query: Query) -> BridgeResult<
             },
         );
     }
+    if let Query::ManagedScan { request } = query {
+        let store = state.with_workspace(|workspace, _, _| {
+            workspace.managed_store_handle().map_err(ApiError::from)
+        })?;
+        let report = tauri::async_runtime::spawn_blocking(move || {
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            store
+                .scan(&request, &cancel)
+                .map_err(helm_core::CoreError::from)
+                .map_err(ApiError::from)
+        })
+        .await
+        .map_err(|error| ApiError {
+            kind: helm_api::ApiErrorKind::Ops,
+            target: None,
+            reason: format!("Managed folder scan worker failed: {error}"),
+            action: Some("Try scanning again".into()),
+        })??;
+        return Ok(QueryResult::ManagedScan(report));
+    }
+    if let Query::ManagedIntake { items, dry_run } = query {
+        let (store, engine) = state.with_workspace(|workspace, _, _| {
+            let store = workspace.managed_store_handle().map_err(ApiError::from)?;
+            let engine = workspace.managed_engine_handle().map_err(ApiError::from)?;
+            Ok::<_, ApiError>((store, engine))
+        })?;
+        let report = tauri::async_runtime::spawn_blocking(move || {
+            let plan = store
+                .build_intake_plan(items)
+                .map_err(helm_core::CoreError::from)
+                .map_err(ApiError::from)?;
+            store
+                .intake_in_workspace(plan, engine, dry_run)
+                .map_err(helm_core::CoreError::from)
+                .map_err(ApiError::from)
+        })
+        .await
+        .map_err(|error| ApiError {
+            kind: helm_api::ApiErrorKind::Ops,
+            target: None,
+            reason: format!("Managed folder move worker failed: {error}"),
+            action: Some("Check Operations for partial progress and try again".into()),
+        })??;
+        if !dry_run {
+            state.with_workspace(|workspace, _, _| {
+                workspace.mark_managed_report_stale();
+            });
+        }
+        return Ok(QueryResult::ManagedIntake(report));
+    }
     ask(state, query)
 }
 

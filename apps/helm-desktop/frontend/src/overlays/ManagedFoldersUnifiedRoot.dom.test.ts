@@ -521,4 +521,111 @@ describe("Group 4: quick access, unified root wizard, and Scan & Move", () => {
     document.querySelector<HTMLButtonElement>('button[aria-label="Remove /work/active"]')!.click();
     expect(input.value).toBe("/work/projects");
   });
+
+  it("shows a live progress bar while moving and prunes moved items after completion", async () => {
+    let resolveIntake: ((value: unknown) => void) | undefined;
+    query.mockImplementation(async (request: Query) => {
+      if (request === "ManagedMutation") return { ManagedMutation: { state: "idle" } };
+      if (request === "Jobs") {
+        return {
+          Jobs: [
+            {
+              id: 77,
+              state: "Running",
+              kind: "move",
+              generation: 1,
+              awaiting_resume: false,
+              failure_count: 0,
+              progress: { items_done: 1, items_total: 2, bytes_done: 1024, bytes_total: 2048 },
+            },
+          ],
+        };
+      }
+      if (typeof request === "object" && "ManagedScan" in request) {
+        return {
+          ManagedScan: {
+            version: 1,
+            roots: ["/work"],
+            totalBytes: 2048,
+            visitedEntries: 10,
+            incomplete: false,
+            skippedManagedRoots: 0,
+            skippedProtected: 0,
+            warnings: [],
+            candidates: [
+              {
+                path: "/work/tmp-a",
+                kind: "tmp",
+                bytes: 1024,
+                targetRoot: "main",
+                recommendedAction: "move",
+                reason: "Move tmp",
+                sameVolume: true,
+                crossVolumeWarning: false,
+              },
+              {
+                path: "/work/tmp-b",
+                kind: "tmp",
+                bytes: 1024,
+                targetRoot: "main",
+                recommendedAction: "move",
+                reason: "Move tmp",
+                sameVolume: true,
+                crossVolumeWarning: false,
+              },
+            ],
+          },
+        };
+      }
+      if (typeof request === "object" && "ManagedIntake" in request) {
+        return new Promise(resolve => { resolveIntake = resolve; });
+      }
+      throw new Error(`Unexpected query: ${JSON.stringify(request)}`);
+    });
+
+    dispose = render(
+      () =>
+        createComponent(ManagedFoldersOverlay, {
+          initialSection: "scan",
+          activeFolderPath: "/work",
+          onClose: vi.fn(),
+          onOpenFolder: vi.fn(),
+          onOperations: vi.fn(),
+        }),
+      document.body,
+    );
+
+    document.querySelector<HTMLButtonElement>('[data-testid="managed-scan-run"]')!.click();
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('[data-testid="managed-scan-row"]').length).toBe(2);
+    });
+
+    document.querySelector<HTMLButtonElement>('[data-testid="managed-intake-confirm"]')!.click();
+    await vi.waitFor(() => {
+      const progress = document.querySelector('[data-testid="managed-intake-progress"]');
+      expect(progress).not.toBeNull();
+      expect(progress?.textContent).toContain("Moving 1 of 2 folders");
+      expect(progress?.textContent).toContain("50%");
+    });
+
+    resolveIntake!({
+      ManagedIntake: {
+        planId: "blake3:done",
+        dryRun: false,
+        job: 77,
+        movedBytes: 1024,
+        items: [
+          { path: "/work/tmp-a", action: "move", status: "moved", destination: "/managed/tmp/tmp-a", bytes: 1024 },
+          { path: "/work/tmp-b", action: "move", status: "failed", reason: "Access denied", bytes: 0 },
+        ],
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="managed-intake-progress"]')).toBeNull();
+      expect(document.querySelector('[data-testid="managed-intake-failures"]')?.textContent).toContain("Access denied");
+      // Only the failed folder remains in the candidate list.
+      expect(document.querySelectorAll('[data-testid="managed-scan-row"]').length).toBe(1);
+    });
+  });
 });

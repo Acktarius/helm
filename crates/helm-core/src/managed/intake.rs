@@ -529,7 +529,7 @@ impl ManagedStore {
                     },
                     ConflictPolicy::Fail,
                 )
-                .with_error_policy(ErrorPolicy::Stop);
+                .with_error_policy(ErrorPolicy::Continue);
 
                 let move_map = Arc::new(move_map);
                 let worker_moves = Arc::clone(&move_map);
@@ -1999,6 +1999,91 @@ mod intake_unit_tests {
         assert!(
             paths.iter().any(|p| p.ends_with("target")),
             "BFS should reach zzz-projects/app/target before aaa-huge deep files exhaust budget: {paths:?}"
+        );
+    }
+
+    #[test]
+    fn intake_continues_moving_remaining_folders_after_one_item_fails() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cfg_dir = tmp.path().join("cfg");
+        let managed_root = tmp.path().join("managed");
+        let src_dir = tmp.path().join("work");
+        let folder_a = src_dir.join("folder-a");
+        let folder_b = src_dir.join("folder-b");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::create_dir_all(&managed_root).unwrap();
+        fs::create_dir_all(&folder_a).unwrap();
+        fs::create_dir_all(&folder_b).unwrap();
+        fs::write(folder_a.join("a.txt"), b"hello").unwrap();
+        fs::write(folder_b.join("b.txt"), b"world").unwrap();
+
+        let store = ManagedStore::at(&cfg_dir);
+        let add_root = ManagedConfigEdit::AddLocation {
+            draft: ManagedLocationDraft {
+                id: "main".into(),
+                mode: ManagedRootMode::Allocate,
+                path: managed_root.display().to_string(),
+                kind: None,
+                kinds: Some(vec!["all".into()]),
+                layout: Some(ManagedRootLayout::ByKind),
+                retain_days: None,
+                auto_quarantine: None,
+                auto_purge: None,
+                auto_configure_tools: false,
+            },
+        };
+        store.edit_config(add_root, false).unwrap();
+
+        // Pre-place `.helm-lease.json` in folder_a so `prepare_intake_move` admits both
+        // folders into the single Engine batch, then `execute_one_intake_move` fails on
+        // folder_a (create_new collision) and rolls it back. With ErrorPolicy::Continue,
+        // folder_b MUST still be moved in the same batch instead of stopping at folder_a.
+        fs::write(folder_a.join(".helm-lease.json"), b"{}").unwrap();
+        let plan = store
+            .build_intake_plan(vec![
+                ManagedIntakeChoice {
+                    path: folder_a.display().to_string(),
+                    kind: "tmp".into(),
+                    tool: None,
+                    target_root: Some("main".into()),
+                    action: ManagedIntakeAction::Move,
+                },
+                ManagedIntakeChoice {
+                    path: folder_b.display().to_string(),
+                    kind: "tmp".into(),
+                    tool: None,
+                    target_root: Some("main".into()),
+                    action: ManagedIntakeAction::Move,
+                },
+            ])
+            .expect("build plan");
+
+        let queue_dir = tmp.path().join("queue");
+        fs::create_dir_all(&queue_dir).unwrap();
+        let report = store
+            .intake(
+                plan,
+                |_| {
+                    let journal = helm_ops::Journal::open(queue_dir.join("queue.jsonl"))
+                        .map_err(|err| ManagedError::Quarantine(err.to_string()))?;
+                    let provider = Arc::new(helm_vfs::MountedProvider::new(
+                        helm_vfs::MountTable::platform_local(),
+                    ));
+                    Engine::open(provider, journal, |_| {})
+                        .map(Arc::new)
+                        .map_err(|err| ManagedError::Quarantine(err.to_string()))
+                },
+                false,
+            )
+            .expect("intake");
+
+        assert_eq!(report.items.len(), 2);
+        assert_eq!(report.items[0].status, ManagedIntakeItemStatus::Failed);
+        assert_eq!(report.items[1].status, ManagedIntakeItemStatus::Moved);
+        assert!(folder_a.exists(), "failed folder_a should stay rolled back");
+        assert!(
+            !folder_b.exists(),
+            "folder_b must still move after folder_a fails"
         );
     }
 }
