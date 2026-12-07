@@ -253,57 +253,90 @@ export function ManagedLocationWizard(props: {
           </Match>
 
           <Match when={step() === "type"}>
-            <fieldset class="managed-wizard__field">
+            <fieldset class="managed-wizard__fieldset">
               <legend class="managed-control__label">What should this managed location hold?</legend>
-              <label class="managed-control__help">
-                <input
-                  ref={scopeAllField}
-                  type="radio"
-                  name="managed-scope"
-                  data-testid="managed-scope-all"
-                  checked={scope() === "all"}
-                  onChange={() => { setScope("all"); setDays(""); }}
-                />
-                {" "}All types (unified root) — organizes temporary, scratch, caches, evidence, and worktrees into subfolders
-              </label>
-              <label class="managed-control__help">
-                <input
-                  type="radio"
-                  name="managed-scope"
-                  data-testid="managed-scope-selected"
-                  checked={scope() === "selected"}
-                  onChange={() => { setScope("selected"); setDays(""); }}
-                />
-                {" "}Selected types — choose a subset of folder types for this location
-              </label>
-              <label class="managed-control__help">
-                <input
-                  type="radio"
-                  name="managed-scope"
-                  data-testid="managed-scope-one"
-                  checked={scope() === "one"}
-                  onChange={() => {
-                    setScope("one");
-                    setDays(String(chosen()?.retainDays ?? ""));
-                  }}
-                />
-                {" "}One type (watch existing flat folder)
-              </label>
+              <div class="managed-scope-options">
+                <label class="managed-scope-card" classList={{ "managed-scope-card--selected": scope() === "all" }}>
+                  <input
+                    ref={scopeAllField}
+                    type="radio"
+                    name="managed-scope"
+                    data-testid="managed-scope-all"
+                    checked={scope() === "all"}
+                    onChange={() => { setScope("all"); setDays(""); }}
+                  />
+                  <span class="managed-scope-card__body">
+                    <span class="managed-scope-card__title">
+                      All types <span class="managed-pill managed-pill--active">Recommended</span>
+                    </span>
+                    <span class="managed-scope-card__desc">
+                      Organizes temporary, scratch, caches, evidence, and worktrees into subfolders.
+                    </span>
+                  </span>
+                </label>
+                <label class="managed-scope-card" classList={{ "managed-scope-card--selected": scope() === "selected" }}>
+                  <input
+                    type="radio"
+                    name="managed-scope"
+                    data-testid="managed-scope-selected"
+                    checked={scope() === "selected"}
+                    onChange={() => { setScope("selected"); setDays(""); }}
+                  />
+                  <span class="managed-scope-card__body">
+                    <span class="managed-scope-card__title">Selected types</span>
+                    <span class="managed-scope-card__desc">
+                      Pick a subset of folder types to store in subfolders here.
+                    </span>
+                  </span>
+                </label>
+                <label class="managed-scope-card" classList={{ "managed-scope-card--selected": scope() === "one" }}>
+                  <input
+                    type="radio"
+                    name="managed-scope"
+                    data-testid="managed-scope-one"
+                    checked={scope() === "one"}
+                    onChange={() => {
+                      setScope("one");
+                      setDays(String(chosen()?.retainDays ?? ""));
+                    }}
+                  />
+                  <span class="managed-scope-card__body">
+                    <span class="managed-scope-card__title">One type (flat folder)</span>
+                    <span class="managed-scope-card__desc">
+                      Watch an existing folder holding one type of files without subfolders.
+                    </span>
+                  </span>
+                </label>
+              </div>
             </fieldset>
 
             <Show when={scope() === "selected"}>
-              <div class="managed-wizard__field" role="group" aria-label="Choose folder types">
-                <For each={props.settings.kinds}>{kind => (
-                  <label class="managed-control__help">
-                    <input
-                      type="checkbox"
-                      data-testid={`managed-kind-check-${kind.id}`}
-                      checked={selectedKinds().includes(kind.id)}
-                      onChange={() => toggleSelectedKind(kind.id)}
-                    />
-                    {" "}<strong>{kind.label}</strong> — {kind.example}
-                  </label>
-                )}</For>
+              <div class="managed-kind-grid" role="group" aria-label="Choose folder types">
+                <For each={props.settings.kinds}>{kind => {
+                  const checked = () => selectedKinds().includes(kind.id);
+                  return (
+                    <label
+                      class="managed-kind-card"
+                      classList={{ "managed-kind-card--selected": checked() }}
+                    >
+                      <span class="managed-kind-card__head">
+                        <span class="managed-kind-card__check-label">
+                          <input
+                            type="checkbox"
+                            data-testid={`managed-kind-check-${kind.id}`}
+                            checked={checked()}
+                            onChange={() => toggleSelectedKind(kind.id)}
+                          />
+                          <strong>{kind.label}</strong>
+                        </span>
+                        <Show when={kind.retainDays != null}>
+                          <span class="managed-pill">{kind.retainDays}d</span>
+                        </Show>
+                      </span>
+                      <span class="managed-kind-card__example">{kind.example}</span>
+                    </label>
+                  );
+                }}</For>
               </div>
             </Show>
 
@@ -329,20 +362,22 @@ export function ManagedLocationWizard(props: {
             </Show>
 
             <Show when={isUnified()}>
-              <div class="managed-wizard__field">
-                <label class="managed-control__label">
-                  <input
-                    type="checkbox"
-                    data-testid="managed-location-auto-tools"
-                    checked={autoTools()}
-                    onChange={event => setAutoTools(event.currentTarget.checked)}
-                  />
-                  {" "}Auto-configure tools (Cargo, npm/pnpm, Go, Gradle, pip/uv, Playwright, Helm terminals)
-                </label>
-                <p class="managed-control__help">
-                  Wires unset session paths to this root, enables bundled tool profiles, and passes them into Helm terminals and Command Dock.
-                </p>
-              </div>
+              <label class="managed-check-card">
+                <input
+                  type="checkbox"
+                  data-testid="managed-location-auto-tools"
+                  checked={autoTools()}
+                  onChange={event => setAutoTools(event.currentTarget.checked)}
+                />
+                <span class="managed-check-card__body">
+                  <span class="managed-control__label">
+                    Auto-configure tools (Cargo, npm/pnpm, Go, Gradle, pip/uv, Playwright, Helm terminals)
+                  </span>
+                  <span class="managed-control__help">
+                    Wires unset session paths to this root, enables bundled tool profiles, and passes them into Helm terminals and Command Dock.
+                  </span>
+                </span>
+              </label>
             </Show>
           </Match>
 
@@ -406,14 +441,17 @@ export function ManagedLocationWizard(props: {
                 <span class="managed-pill">{days()} days</span>
               </Show>
             </div>
-            <label class="managed-control__help">
+            <label class="managed-check-card">
               <input
                 type="checkbox"
                 data-testid="managed-location-pin-favorite"
                 checked={pinFavorite()}
                 onChange={event => setPinFavorite(event.currentTarget.checked)}
               />
-              {" "}Pin this managed location to Favorites for quick access
+              <span class="managed-check-card__body">
+                <span class="managed-control__label">Pin this managed location to Favorites</span>
+                <span class="managed-control__help">Adds a shortcut to the Favorites menu for quick access.</span>
+              </span>
             </label>
             <p class="managed-note">
               <Glyph name="info" class="managed-note__icon" />

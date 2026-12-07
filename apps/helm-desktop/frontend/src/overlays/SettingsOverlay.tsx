@@ -99,11 +99,13 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
   const [searchQuery, setSearchQuery] = createSignal("");
   const [searchResults, setSearchResults] = createSignal<SettingsSearchEntry[]>([]);
   const [searchHighlight, setSearchHighlight] = createSignal(0);
+  const [managedTargetSetting, setManagedTargetSetting] = createSignal<
+    { id: string; seq: number } | undefined
+  >(props.initialSettingId ? { id: props.initialSettingId, seq: 0 } : undefined);
   const saveTracker = new SettingsSaveTracker(setSaveState);
   let dialogRef: HTMLDialogElement | undefined;
   let sectionListRef: HTMLUListElement | undefined;
   let fileColorsGuard: FileColorsCloseGuard | null = null;
-  let initialSettingFocused = false;
   /** Set by Back so the one dialog close path can tell a contextual return
    *  from an ordinary dismissal — same shape as Help's customize handoff. */
   let returningToHelp = false;
@@ -119,11 +121,6 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
   createEffect(() => {
     const snapshot = managedSettings()?.snapshot;
     search.replaceIndex([...SETTINGS_SEARCH_INDEX, ...managedSettingsSearch(snapshot)]);
-    const target = props.initialSettingId;
-    if (snapshot && target && activeSection() === "managed" && !initialSettingFocused) {
-      initialSettingFocused = true;
-      focusSettingWhenPresent(dialogRef, target, rafFocusClock);
-    }
   });
 
   onMount(() => {
@@ -165,7 +162,11 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
   function activateSearchEntry(entry: SettingsSearchEntry) {
     const index = SETTINGS_SECTIONS.findIndex((section) => section.id === entry.section);
     selectIndex(index);
-    focusSettingWhenPresent(dialogRef, entry.id, rafFocusClock);
+    if (entry.section === "managed") {
+      setManagedTargetSetting((prev) => ({ id: entry.id, seq: (prev?.seq ?? 0) + 1 }));
+    } else {
+      focusSettingWhenPresent(dialogRef, entry.id, rafFocusClock);
+    }
   }
 
   function onSearchInput(event: InputEvent & { currentTarget: HTMLInputElement }) {
@@ -410,7 +411,10 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
         </button>
         <div
           class="settings-overlay__panel settings-overlay__scroll"
-          classList={{ "settings-overlay__panel--file-colors": activeSection() === "file-colors" }}
+          classList={{
+            "settings-overlay__panel--file-colors": activeSection() === "file-colors",
+            "settings-overlay__panel--managed": activeSection() === "managed",
+          }}
           data-testid={`settings-section-${activeSection()}`}
           // Named after the section it holds: the panel's contents swap when
           // the nav highlight moves, and a region a screen reader can name is
@@ -463,6 +467,7 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
                 snapshot={managedSettings()?.snapshot}
                 loadError={managedSettings()?.error}
                 activeFolderPath={props.activeFolderPath}
+                targetSetting={managedTargetSetting()}
                 onReload={refreshManagedSettings}
                 onOpenScanMove={props.onOpenManagedScan}
                 trackWrite={(write) => saveTracker.track(write)}

@@ -11,6 +11,61 @@ import type { SettingsSearchEntry } from "./settingsSearch";
 export const ADD_MANAGED_LOCATION = "managed.add-location";
 export const SCHEDULE_DAILY_SETTING = "schedule.daily";
 
+export type ManagedSettingsTab = "locations" | "automation" | "tools" | "protection";
+
+export function tabForManagedSetting(settingId: string): ManagedSettingsTab {
+  if (settingId === SCHEDULE_DAILY_SETTING || settingId.startsWith("kind.")) {
+    return "automation";
+  }
+  if (
+    settingId === "managed.tools-heading"
+    || settingId === "profiles"
+    || settingId.startsWith("profiles.")
+    || settingId.startsWith("sessions.")
+  ) {
+    return "tools";
+  }
+  if (settingId.startsWith("policy.") || settingId.startsWith("local.policy.")) {
+    return "protection";
+  }
+  return "locations";
+}
+
+export function locationIdForSetting(settingId: string): string | undefined {
+  const rootMatch = /^root\.([^.]+)\./.exec(settingId);
+  if (rootMatch) return rootMatch[1];
+  const pathMatch = /^paths\.([^.]+)$/.exec(settingId);
+  if (pathMatch) return pathMatch[1];
+  const stopMatch = /^managed\.stop(?:\.cancel)?\.([^.]+)$/.exec(settingId);
+  if (stopMatch) return stopMatch[1];
+  return undefined;
+}
+
+const BYTE_UNITS: ReadonlyArray<readonly [string, number]> = [
+  ["T", 1024 ** 4],
+  ["G", 1024 ** 3],
+  ["M", 1024 ** 2],
+  ["K", 1024],
+];
+
+/** Format a stored byte threshold back into a compact editable string (e.g. 10G, 500M). */
+export function formatByteThreshold(bytes: unknown): string {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) return "";
+  for (const [suffix, unit] of BYTE_UNITS) {
+    if (bytes >= unit && bytes % unit === 0) {
+      return `${bytes / unit}${suffix}`;
+    }
+  }
+  return String(Math.round(bytes));
+}
+
+export function autoPurgeLabel(quarantineDays?: number): string {
+  if (quarantineDays === undefined) return "Delete set-aside folders permanently";
+  if (quarantineDays === 0) return "Delete set-aside folders immediately (0 days)";
+  if (quarantineDays === 1) return "Delete set-aside folders after 1 day";
+  return `Delete set-aside folders after ${quarantineDays} days`;
+}
+
 export function isAutomaticCleanupSetting(key: string): boolean {
   return /^root\.[^.]+\.(auto_quarantine|auto_purge)$/.test(key);
 }

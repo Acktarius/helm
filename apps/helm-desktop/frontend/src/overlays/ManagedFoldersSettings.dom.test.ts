@@ -292,19 +292,29 @@ it("renders empty-state setup, formatted tool labels with counts, grouped defaul
   mount(undefined, "/projects/helm");
   await vi.waitFor(() => expect(document.body.textContent).toContain("No managed locations yet"));
 
-  expect(document.querySelector('[role="switch"][aria-label="Go"]')).not.toBeNull();
+  // Automation tab shows the compact Folder types table.
+  node("managed-tab-automation").click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Folder types"));
+  expect(document.body.textContent).toContain("Temporary");
+
+  // Tools & Shells tab shows formatted tool labels, counts, active-folder badge, and Session folders.
+  node("managed-tab-tools").click();
+  await vi.waitFor(() => expect(document.querySelector('[role="switch"][aria-label="Go"]')).not.toBeNull());
   expect(document.querySelector('[role="switch"][aria-label="Gradle"]')).not.toBeNull();
-  const text = document.body.textContent ?? "";
-  expect(text).toContain("1 in active folder");
-  expect(text).toContain("In active folder");
-  expect(text).toContain("Project match checked in /projects/helm");
-  expect(text).not.toContain("Not detected");
-  expect(text).toContain("1 enabled");
-  expect(text).toContain("Folder types");
-  expect(text).toContain("Protection and limits");
-  expect(text).toContain("Session folders");
-  expect(text).toContain("Shared");
-  expect(text).toContain("This machine");
+  const toolsText = document.body.textContent ?? "";
+  expect(toolsText).toContain("1 in active folder");
+  expect(toolsText).toContain("In active folder");
+  expect(toolsText).toContain("Project match checked in /projects/helm");
+  expect(toolsText).not.toContain("Not detected");
+  expect(toolsText).toContain("1 enabled");
+  expect(toolsText).toContain("Session folders");
+
+  // Protection tab shows Protection and limits with Shared / This machine scopes and Discard.
+  node("managed-tab-protection").click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Protection and limits"));
+  const protectionText = document.body.textContent ?? "";
+  expect(protectionText).toContain("Shared");
+  expect(protectionText).toContain("This machine");
 
   const maxInput = document.querySelector<HTMLInputElement>('[data-setting-id="policy.max_retain_days"]')!;
   maxInput.value = "45";
@@ -316,4 +326,73 @@ it("renders empty-state setup, formatted tool labels with counts, grouped defaul
   });
   discard.click();
   expect(maxInput.value).toBe("90");
+});
+
+it("formats low free space bytes, avoids literal N-day purge label, renders compact folder type rows, and switches tabs on search", async () => {
+  const richDescriptions = [
+    { id: "schedule.daily", label: "Check daily", description: "Daily check.", allowedValues: "On/Off", default: "Off", synonyms: ["daily", "schedule"] },
+    { id: "root.id", label: "Managed location name", description: "Names a location.", allowedValues: "id", default: "None", synonyms: ["location"] },
+    { id: "root.<id>.kinds", label: "Types at this location", description: "Folder types.", allowedValues: "all or array", default: "all", synonyms: ["types"] },
+    { id: "root.<id>.kind", label: "Type at this location", description: "Single type.", allowedValues: "type", default: "Unset", synonyms: ["type"] },
+    { id: "root.<id>.quarantine_days", label: "Days to keep quarantined folders", description: "Days before delete.", allowedValues: "days", default: "Unset", synonyms: ["quarantine"] },
+    { id: "root.<id>.auto_purge", label: "Delete set-aside folders after N days", description: "Deletes set-aside folders.", allowedValues: "bool", default: "Off", synonyms: ["purge"] },
+    { id: "root.<id>.low_free_space_bytes", label: "Low free space warning", description: "Warn when low.", allowedValues: "size", default: "Unset", synonyms: ["space"] },
+    { id: "kind.retain_days", label: "Days to keep this type", description: "Default keep days.", allowedValues: "days", default: "1", synonyms: ["keep"] },
+    { id: "kind.auto_quarantine", label: "Auto-quarantine this type", description: "Auto set-aside.", allowedValues: "bool", default: "Off", synonyms: ["auto"] },
+    { id: "kind.auto_purge", label: "Auto-purge this type", description: "Auto delete.", allowedValues: "bool", default: "Off", synonyms: ["auto"] },
+    { id: "policy.never_touch", label: "Always keep matching folders", description: "Protects folders.", allowedValues: "patterns", default: "None", synonyms: ["protect"] },
+  ];
+  query.mockResolvedValue({
+    ManagedSettings: {
+      kinds: [
+        { id: "tmp", label: "Temporary", example: "Short-lived build output", retainDays: 1 },
+        { id: "cache", label: "Cache", example: "Reusable downloads", retainDays: null },
+      ],
+      descriptions: richDescriptions,
+      schedule: { installed: false, backend: "Windows Task Scheduler" },
+      values: [
+        { key: "root.main.id", descriptionId: "root.id", value: "main", source: { kind: "user", path: "/managed.toml" } },
+        { key: "root.main.kinds", descriptionId: "root.<id>.kinds", value: ["all"], defaultValue: null, source: { kind: "user", path: "/managed.toml" } },
+        { key: "root.main.kind", descriptionId: "root.<id>.kind", value: null, defaultValue: null, source: { kind: "default" } },
+        { key: "root.main.quarantine_days", descriptionId: "root.<id>.quarantine_days", value: null, defaultValue: null, source: { kind: "default" } },
+        { key: "root.main.auto_purge", descriptionId: "root.<id>.auto_purge", value: false, defaultValue: false, source: { kind: "default" } },
+        { key: "root.main.low_free_space_bytes", descriptionId: "root.<id>.low_free_space_bytes", value: 10 * 1024 ** 3, defaultValue: null, source: { kind: "user", path: "/managed.toml" } },
+        { key: "kind.tmp.retain_days", descriptionId: "kind.retain_days", value: 1, defaultValue: 1, source: { kind: "default" } },
+        { key: "kind.tmp.auto_quarantine", descriptionId: "kind.auto_quarantine", value: false, defaultValue: false, source: { kind: "default" } },
+        { key: "kind.tmp.auto_purge", descriptionId: "kind.auto_purge", value: false, defaultValue: false, source: { kind: "default" } },
+        { key: "kind.cache.retain_days", descriptionId: "kind.retain_days", value: null, defaultValue: null, source: { kind: "default" } },
+        { key: "kind.cache.auto_quarantine", descriptionId: "kind.auto_quarantine", value: false, defaultValue: false, source: { kind: "default" } },
+        { key: "kind.cache.auto_purge", descriptionId: "kind.auto_purge", value: false, defaultValue: false, source: { kind: "default" } },
+        { key: "policy.never_touch", descriptionId: "policy.never_touch", value: [], defaultValue: [], source: { kind: "default" } },
+      ],
+      tools: [{ id: "cargo", description: "Cargo build files", detected: false, active: false }],
+    },
+  });
+
+  mount();
+  await vi.waitFor(() => expect(document.querySelector('[data-testid="managed-location-card-main"]')).not.toBeNull());
+
+  // Low free space formats 10 GiB cleanly as 10G and has an example placeholder.
+  const spaceInput = document.querySelector<HTMLInputElement>('[data-setting-id="root.main.low_free_space_bytes"]')!;
+  expect(spaceInput.value).toBe("10G");
+  expect(spaceInput.placeholder).toContain("10G");
+
+  // Auto-purge does not display literal "after N days" when quarantine_days is unset.
+  const autoPurgeSwitch = document.querySelector<HTMLButtonElement>('[data-testid="managed-auto-toggle-root.main.auto_purge"]')!;
+  expect(autoPurgeSwitch.getAttribute("aria-label")).toBe("Delete set-aside folders permanently");
+  expect(document.body.textContent).not.toContain("after N days");
+
+  // Unified kinds control renders segmented All types instead of a raw textarea.
+  expect(document.querySelector('textarea[data-setting-id="root.main.kinds"]')).toBeNull();
+  expect(document.querySelector('[data-setting-id="root.main.kinds"] [role="radio"][aria-checked="true"]')?.textContent).toBe("All types");
+
+  // Search for "daily" switches automatically to the Automation tab and focuses schedule.daily.
+  input("settings-search-input", "daily");
+  node("settings-search-input").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(document.activeElement?.getAttribute("data-setting-id")).toBe("schedule.daily"));
+
+  // Automation tab renders one compact row per folder type (Cache auto-cleanup shows Never, not a switch).
+  expect(document.querySelectorAll(".managed-kind-table__row")).toHaveLength(2);
+  expect(document.querySelector('[data-testid="managed-kind-auto-quarantine-tmp"]')).not.toBeNull();
+  expect(document.querySelector('[data-testid="managed-kind-auto-quarantine-cache"]')).toBeNull();
 });

@@ -121,23 +121,28 @@ it("disables automatic options until Check daily is installed and requires confi
 
   mount();
   await vi.waitFor(() => {
-    expect(document.querySelector('[data-testid="managed-schedule-toggle"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="managed-auto-toggle-root.scratch.auto_quarantine"]')).not.toBeNull();
   });
 
   const autoQBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="managed-auto-toggle-root.scratch.auto_quarantine"]')!;
   const autoPBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="managed-auto-toggle-root.scratch.auto_purge"]')!;
   const scheduleBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="managed-schedule-toggle"]')!;
 
-  // Automatic options are disabled until Check daily is installed.
+  // Automatic options are disabled until Check daily is installed, with a direct link to Automation.
   expect(autoQBtn().disabled).toBe(true);
   expect(autoPBtn().disabled).toBe(true);
-  expect(autoPBtn().textContent).toContain("Delete set-aside folders after 7 days");
-  expect(document.body.textContent).toContain("Install Check daily above");
+  expect(autoPBtn().getAttribute("aria-label")).toBe("Delete set-aside folders after 7 days");
+  expect(document.querySelector('[data-testid="managed-schedule-gate-scratch"]')?.textContent).toContain("Check daily");
 
-  // Install Check daily.
+  // Jump straight to Automation via the inline gate button and install Check daily.
+  document.querySelector<HTMLButtonElement>('[data-testid="managed-open-automation-scratch"]')!.click();
+  await vi.waitFor(() => expect(scheduleBtn()).not.toBeNull());
   scheduleBtn().click();
   await vi.waitFor(() => expect(scheduleBtn().getAttribute("aria-checked")).toBe("true"));
-  expect(autoQBtn().disabled).toBe(false);
+
+  // Return to Locations; automatic options are now unlocked.
+  document.querySelector<HTMLButtonElement>('[data-testid="managed-tab-locations"]')!.click();
+  await vi.waitFor(() => expect(autoQBtn().disabled).toBe(false));
   expect(autoPBtn().disabled).toBe(false);
 
   // Turning on automatic set-aside asks for confirmation with consequence sentence; Cancel saves nothing.
