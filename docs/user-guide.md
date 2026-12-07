@@ -1735,8 +1735,9 @@ items are not removed blindly.
 
 **Platform limits:**
 
-- **Windows:** Enumerates and restores from the Windows Recycle Bin on **fixed
-  local volumes only** (removable drives and network recycle bins are excluded).
+- **Windows:** Enumerates and restores items exposed by the Windows Recycle Bin
+  (typically fixed local NTFS volumes; FAT/exFAT removable drives and network
+  shares do not have a Recycle Bin).
 - **Linux:** Reads and restores freedesktop Trash 1.0 bins (`$XDG_DATA_HOME/Trash`
   and mounted local volume topdirs). Network mounts are reported as **Not
   checked** and never walked; restoring across file systems is refused (choose a

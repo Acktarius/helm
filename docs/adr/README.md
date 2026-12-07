@@ -180,4 +180,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0174](0174-review-managed-folders-through-shared-operations.md) | Review managed folders through shared operations | Accepted | 2026-12-05 |
 | [0175](0175-file-colours-semantic-slots-and-core-window-decoration.md) | File colours: semantic slots, evaluated by core at window decoration | Accepted | 2026-12-06 |
 | [0176](0176-verify-transfers-before-publishing.md) | Verify transfers before publishing the destination | Accepted | 2026-12-05 |
-| [0177](0177-trash-browsing-session-route-platform-inventory.md) | Trash browsing is a session-scoped pane route over a platform inventory port | Accepted | 2026-12-06 |
+| [0177](0177-trash-browsing-session-route-platform-inventory.md) | Trash browsing is a session-scoped pane route over a platform inventory port | Accepted | 2026-12-07 |

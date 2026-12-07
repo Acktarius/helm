@@ -1,9 +1,9 @@
 # 0177. Trash browsing is a session-scoped pane route over a platform inventory port
 
 - **Status**: Accepted — refines [ADR-0025](0025-recoverable-delete-is-os-trash-via-platform.md) (adds an in-Helm Trash browser while keeping OS trash outside `VfsProvider`) and extends [ADR-0160](0160-let-windows-request-consent-for-recycling.md)
-- **Date**: 2026-12-06
+- **Date**: 2026-12-07
 - **Area**: `helm-platform` / `helm-ops` / `helm-core` / `helm-api` / frontends
-- **Related**: [ADR-0025](0025-recoverable-delete-is-os-trash-via-platform.md), [ADR-0160](0160-let-windows-request-consent-for-recycling.md), [ADR-0084](0084-global-undo-is-one-durable-operation-slot.md), [trash-browse-and-restore](../../openspec/changes/archive/2026-12-06-trash-browse-and-restore/proposal.md)
+- **Related**: [ADR-0025](0025-recoverable-delete-is-os-trash-via-platform.md), [ADR-0160](0160-let-windows-request-consent-for-recycling.md), [ADR-0084](0084-global-undo-is-one-durable-operation-slot.md), [trash-browse-and-restore](../../openspec/changes/archive/2026-12-07-trash-browse-and-restore/proposal.md)
 
 ## Context
 
@@ -113,7 +113,7 @@ macOS provides no supported programmatic restore API for Finder Trash.
 
 ## References
 
-- Archive: `openspec/changes/archive/2026-12-06-trash-browse-and-restore/`
+- Archive: `openspec/changes/archive/2026-12-07-trash-browse-and-restore/`
 - Specs: `openspec/specs/trash-browser/spec.md`, `openspec/specs/os-trash/spec.md`,
   `openspec/specs/operation-engine/spec.md`, `openspec/specs/frontend-api/spec.md`,
   `openspec/specs/command-registry/spec.md`, `openspec/specs/workspace-session/spec.md`,

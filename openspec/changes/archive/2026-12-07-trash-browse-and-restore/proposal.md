@@ -57,3 +57,7 @@ Finder, Explorer and Dolphin let users open the Trash or Recycle Bin later, see 
   - `docs/agent-settings-guide.md`: the "not a setting" note.
   - `docs/roadmap.md`: status.
   - A new ADR that refines ADR-0025 and ADR-0160.
+
+## Decision record
+
+- [ADR-0177: Trash browsing is a session-scoped pane route over a platform inventory port](../../../../docs/adr/0177-trash-browsing-session-route-platform-inventory.md)

@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change global-file-operation-undo. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: Undo is one global single-step action
 Helm SHALL maintain one workspace-global undo slot for the latest completed
 mutating job by submission sequence. The slot MUST NOT depend on the active
@@ -93,11 +95,15 @@ safe inverse. The reverse plan SHALL contain those successful effects only.
 - **THEN** undo reverses only the successful copied item and does not touch the refused source or destination
 
 ### Requirement: Unsupported inverse operations explain recovery concisely
-A completed rename or trash action without safe inverse support SHALL replace Undo with an unavailable barrier and a short actionable reason. Windows trash SHALL identify the Recycle Bin as the recovery route. Provider paths and internal proof terminology SHALL NOT be needed to understand the primary reason. The original action SHALL remain successful; no weaker identity proof SHALL be substituted to arm Undo.
+A completed rename or trash action without safe inverse support SHALL replace Undo with an unavailable barrier and a short actionable reason. On Windows and Linux, trash without an exact receipt SHALL name Helm's Trash view (the Recycle Bin on Windows) as the recovery route. On macOS it SHALL name the Finder Trash. Provider paths and internal proof terminology SHALL NOT be needed to understand the primary reason. The original action SHALL remain successful. No weaker identity proof SHALL be substituted to arm Undo.
 
 #### Scenario: Unsupported rename remains successful
 - **WHEN** a rename completes on a provider without guarded relocation support
 - **THEN** the new name exists, Undo is unavailable with a concise explanation, and no older action is offered instead
+
+#### Scenario: Windows trash points to the Trash view
+- **WHEN** a Windows trash job completes without an exact receipt
+- **THEN** Undo is unavailable, and its reason says to restore the item from Trash in Helm or from the Recycle Bin
 
 ### Requirement: Local undo identity is native and strong on Linux and Windows NTFS
 The local provider SHALL claim strong mutation proofs, undo backups and guarded relocation only where the platform proves object identity from the file system itself: device and inode on Linux, and volume serial number plus file ID read from an open handle on Windows (ADR-0150). Proofs SHALL also cover content (or a directory's direct child names) and the platform change time, so a same-size edit or a replacement under the same name is detected. A Windows relocation token SHALL be the volume serial, file ID and creation time, which survive a same-volume rename and content edits but not a replacement. A Windows volume whose file system is not NTFS, a volume that reports no file ID, a file ID wider than 64 bits, a reparse-point ancestor or a path on another volume SHALL report the capabilities unavailable. Size and modification time alone SHALL NOT arm Undo. Any other result the provider cannot prove SHALL leave a short plain reason with no internal path or error text.
@@ -109,3 +115,18 @@ The local provider SHALL claim strong mutation proofs, undo backups and guarded 
 #### Scenario: Unprovable result explains itself without internals
 - **WHEN** a local result is published where no strong proof can be captured
 - **THEN** Undo is unavailable with a short reason that contains no provider path and no proof terminology
+
+### Requirement: Trash-view actions are undo barriers
+A completed restore-from-trash, purge-from-trash or empty-trash job SHALL publish an unavailable undo descriptor, which acts as a barrier, with a short reason:
+- after a restore: restored items can be sent to Trash again;
+- after a purge or an empty: permanently deleted items cannot be recovered.
+
+`file.undo` MUST NOT skip that descriptor to alter an older action. When a restore consumes a trash item that an older receipt names, that receipt SHALL resolve as missing or spent.
+
+#### Scenario: Undo after a restore is refused honestly
+- **WHEN** a restore from the Trash view completes and `file.undo` is invoked
+- **THEN** a typed unavailable error with the restore reason is returned and no reverse job is submitted
+
+#### Scenario: Restoring the receipt's item spends the receipt
+- **WHEN** an item trashed by Helm with an exact receipt is restored from the Trash view, and an older undo entry for that trash is later invoked
+- **THEN** undo refuses as missing or spent and changes nothing
