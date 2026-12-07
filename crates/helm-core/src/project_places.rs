@@ -129,7 +129,7 @@ fn spoofing_character(ch: char) -> bool {
 
 // Stream escaped text into the final bounded allocation. Never format an
 // unbounded input/error string and truncate it afterwards.
-fn safe_message(parts: &[&str]) -> String {
+pub(crate) fn safe_message(parts: &[&str]) -> String {
     let mut message = String::with_capacity(PROJECT_PLACES_MAX_DIAGNOSTIC_BYTES);
     for ch in parts.iter().flat_map(|part| part.chars()) {
         if spoofing_character(ch) {
@@ -287,7 +287,7 @@ fn take_header(bytes: &[u8], mut index: usize) -> Result<(usize, u32), ()> {
     Ok((index, depth))
 }
 
-fn expanded_nesting_exceeds(source: &str) -> bool {
+pub(crate) fn expanded_nesting_exceeds(source: &str) -> bool {
     let bytes = source.as_bytes();
     let mut index = 0;
     let mut stack = vec![NestFrame {
@@ -672,7 +672,7 @@ pub fn append_target(root: &VPath, target: &str) -> Result<VPath, &'static str> 
     Ok(path)
 }
 
-fn target_reason(target: &str) -> Option<&'static str> {
+pub(crate) fn target_reason(target: &str) -> Option<&'static str> {
     if target == "." {
         return None;
     }

@@ -11,6 +11,7 @@ use super::actions::{lease_read_error, STAGING_PREFIX};
 use super::config::{canonical_folder, Config, Documents, EffectiveRoot};
 use super::lease::{self, Lease};
 use super::plan::LeaseProcess;
+use super::project_rules::{self, ProjectRulesCache};
 
 pub(super) const SIZE_BUDGET: usize = 10_000;
 
@@ -165,6 +166,7 @@ pub(super) struct NoteFacts {
     pub pin_error: Option<String>,
     pub retention: Option<NoteRetention>,
     pub supervision_lost: Option<String>,
+    pub project_never_touch: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -208,6 +210,7 @@ impl Inspection<'_> {
                 .push("No folder is set for this managed location on this machine.".into());
             return report;
         };
+        let mut project_cache = ProjectRulesCache::default();
         for item in managed_entries(
             self.provider,
             base,
@@ -232,7 +235,13 @@ impl Inspection<'_> {
                         .reasons
                         .push("Unfinished folder creation by Helm; safe to delete".into());
                 }
-                self.inspect(&item.relative, &item.path, &mut folder, budget)
+                self.inspect_with_cache(
+                    &item.relative,
+                    &item.path,
+                    &mut folder,
+                    budget,
+                    &mut project_cache,
+                )
             };
             if folder.state == ManagedLeaseState::Unclassified && folder.kind.is_none() {
                 folder.kind = item.bucket_kind;
@@ -248,6 +257,18 @@ impl Inspection<'_> {
         path: &Path,
         folder: &mut ManagedFolderReport,
         budget: &mut usize,
+    ) -> NoteFacts {
+        let mut cache = ProjectRulesCache::default();
+        self.inspect_with_cache(relative, path, folder, budget, &mut cache)
+    }
+
+    pub(super) fn inspect_with_cache(
+        &self,
+        relative: &VPath,
+        path: &Path,
+        folder: &mut ManagedFolderReport,
+        budget: &mut usize,
+        project_cache: &mut ProjectRulesCache,
     ) -> NoteFacts {
         let Ok(metadata) = self.provider.metadata_no_follow(relative) else {
             folder.reasons.push("Could not inspect this folder.".into());
@@ -281,22 +302,57 @@ impl Inspection<'_> {
             Ok(bytes) => folder.size = ManagedSize::Known { bytes },
             Err(error) => folder.reasons.push(error.reason().into()),
         }
-        self.read_notes(relative, path, folder, real)
+        let mut facts = self.read_notes(relative, path, folder, real);
+        if real && folder.state != ManagedLeaseState::Link {
+            project_rules::apply_to_folder(
+                path,
+                folder,
+                &mut facts,
+                self.config,
+                self.root,
+                project_cache,
+            );
+            folder
+                .reasons
+                .extend(facts.project_never_touch.iter().cloned());
+        }
+        facts
     }
 
+    #[cfg(test)]
     pub(super) fn inspect_notes(
         &self,
         relative: &VPath,
         path: &Path,
         folder: &mut ManagedFolderReport,
     ) -> NoteFacts {
+        let mut cache = ProjectRulesCache::default();
+        self.inspect_notes_with_cache(relative, path, folder, &mut cache)
+    }
+
+    pub(super) fn inspect_notes_with_cache(
+        &self,
+        relative: &VPath,
+        path: &Path,
+        folder: &mut ManagedFolderReport,
+        project_cache: &mut ProjectRulesCache,
+    ) -> NoteFacts {
         match self.provider.metadata_no_follow(relative) {
-            Ok(metadata) if metadata.is_dir() => self.read_notes(
-                relative,
-                path,
-                folder,
-                self.provider.to_os_path(relative).is_ok(),
-            ),
+            Ok(metadata) if metadata.is_dir() => {
+                let real = self.provider.to_os_path(relative).is_ok();
+                let mut facts = self.read_notes(relative, path, folder, real);
+                if real && folder.state != ManagedLeaseState::Link {
+                    project_rules::apply_to_folder(
+                        path,
+                        folder,
+                        &mut facts,
+                        self.config,
+                        self.root,
+                        project_cache,
+                    );
+                }
+                facts
+            }
             Ok(_) => {
                 folder.state = ManagedLeaseState::Link;
                 folder

@@ -13,6 +13,9 @@ mod plan_file_tests;
 #[cfg(test)]
 mod plan_tests;
 mod profiles;
+mod project_rules;
+#[cfg(test)]
+mod project_rules_tests;
 mod quarantine;
 mod quarantine_actions;
 mod quarantine_purge;

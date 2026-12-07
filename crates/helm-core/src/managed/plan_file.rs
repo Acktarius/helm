@@ -21,6 +21,7 @@ use super::plan::{
     allows_quarantine, contains_path, decide_with_blocks, Decision, ExtraBlocks, FolderFacts,
     GitIssue, Platform, ProbeFacts, WalkFacts,
 };
+use super::project_rules::ProjectRulesCache;
 use super::report::{self, Inspection, NoteFacts};
 use super::{capture_folder_identity, now, ManagedError, ManagedStore};
 
@@ -187,12 +188,14 @@ impl ManagedStore {
                 root: Some(root_config),
                 now: created,
             };
+            let mut project_cache = ProjectRulesCache::default();
             for item in entries {
-                let (mut report, identity, decision) = assess_folder(
+                let (mut report, identity, decision) = assess_folder_with_cache(
                     &inspection,
                     &item.relative,
                     &item.path,
                     item.entry.metadata.is_symlink(),
+                    &mut project_cache,
                     || probe(&provider, root_path, &item.relative, &item.path),
                 );
                 if report.state == ManagedLeaseState::Unclassified && report.kind.is_none() {
@@ -257,6 +260,18 @@ pub(super) fn assess_folder(
     link: bool,
     probe: impl FnOnce() -> ProbeFacts,
 ) -> (ManagedFolderReport, Option<FolderIdentity>, Decision) {
+    let mut cache = ProjectRulesCache::default();
+    assess_folder_with_cache(inspection, relative, path, link, &mut cache, probe)
+}
+
+fn assess_folder_with_cache(
+    inspection: &Inspection<'_>,
+    relative: &VPath,
+    path: &Path,
+    link: bool,
+    project_cache: &mut ProjectRulesCache,
+    probe: impl FnOnce() -> ProbeFacts,
+) -> (ManagedFolderReport, Option<FolderIdentity>, Decision) {
     let mut report = report::blank(path);
     let (identity, notes) = if link {
         report.state = ManagedLeaseState::Link;
@@ -265,7 +280,7 @@ pub(super) fn assess_folder(
     } else {
         (
             capture_folder_identity(path),
-            inspection.inspect_notes(relative, path, &mut report),
+            inspection.inspect_notes_with_cache(relative, path, &mut report, project_cache),
         )
     };
     let decision = decide_from_report(inspection, path, &report, notes, identity.is_some(), probe);
@@ -294,7 +309,7 @@ pub(super) fn decide_from_report(
         &inspection.config.never_touch,
         ExtraBlocks {
             supervision_lost: notes.supervision_lost.as_deref(),
-            project_never_touch: Vec::new(),
+            project_never_touch: notes.project_never_touch,
         },
         probe,
     )

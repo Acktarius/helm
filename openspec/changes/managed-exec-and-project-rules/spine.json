@@ -10,6 +10,15 @@
       "reads": "ManagedStore config (roots, profiles, session env) and OS job/process-group supervision state",
       "uiConsumer": "apps/helm-cli/src/managed.rs (managed report / managed plan) via ManagedFolderReport.reasons and ManagedPlannedFolder.checks",
       "evidence": "crates/helm-platform/src/managed_exec.rs tests + crates/helm-core/src/managed/exec_tests.rs"
+    },
+    {
+      "capability": "managed-project-rules: confined protection-only .helm/managed.toml loader, retention lengthening, never_touch blocking, rule source attribution",
+      "library": "crates/helm-core/src/managed/project_rules.rs (reusing crates/helm-core/src/project_places.rs and project_discovery.rs)",
+      "runtimeOwner": "crates/helm-core/src/managed/report.rs (Inspection::inspect_with_cache / inspect_notes_with_cache) + plan_file.rs (assess_folder_with_cache)",
+      "writes": "ManagedFolderReport (kind, retain_until, reasons) and ManagedPlan (verdict, checks[NeverTouch], reasons)",
+      "reads": "Nearest .helm/managed.toml inside/above folders under configured roots, validated against ManagedStore user config",
+      "uiConsumer": "apps/helm-cli/src/managed.rs (managed report / managed plan) and crates/helm-core/src/managed/view.rs + quarantine.rs",
+      "evidence": "crates/helm-core/src/managed/project_rules_tests.rs"
     }
   ]
 }

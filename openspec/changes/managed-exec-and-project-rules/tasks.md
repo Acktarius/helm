@@ -5,8 +5,8 @@
 
 ## 2. Project rules
 
-- [ ] 2.1 Test the loader: allowed keys, rejection of absolute paths, `..`, links, unknown keys, oversized files; no effect outside roots.
-- [ ] 2.2 Test that project rules can lengthen retention and add `never_touch` but cannot shorten retention; report shows the rule source.
+- [x] 2.1 Test the loader: allowed keys, rejection of absolute paths, `..`, links, unknown keys, oversized files; no effect outside roots.
+- [x] 2.2 Test that project rules can lengthen retention and add `never_touch` but cannot shorten retention; report shows the rule source.
 
 ## 3. Product loop
 
