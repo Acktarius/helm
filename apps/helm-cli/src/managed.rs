@@ -540,6 +540,12 @@ pub fn run(args: ManagedArgs) -> Result<i32, CliError> {
                 &argv,
             )
             .map_err(fail)?;
+        if let Some(reason) = &result.supervision_lost {
+            eprintln!(
+                "helm: warning: managed session {} stays open because supervision was lost: {reason}",
+                result.path.display()
+            );
+        }
         return Ok(result.exit_code);
     }
     run_non_exec(store, action, args.json).map(|()| 0)

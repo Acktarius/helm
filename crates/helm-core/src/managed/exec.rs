@@ -111,7 +111,19 @@ impl ManagedStore {
             Ok(outcome) => outcome,
             Err(error) => {
                 // Close the session so a failed spawn does not leave an open lease.
-                let _ = self.finalize_exec_lease(&session_path, None);
+                if let Err(close_error) = self.finalize_exec_lease(&session_path, None) {
+                    return Err(ManagedError::io(
+                        Path::new(program),
+                        "run supervised command",
+                        std::io::Error::new(
+                            error.kind(),
+                            format!(
+                                "{error}; additionally could not close session {} ({close_error})",
+                                session_path.display()
+                            ),
+                        ),
+                    ));
+                }
                 return Err(ManagedError::io(
                     Path::new(program),
                     "run supervised command",

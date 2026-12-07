@@ -403,7 +403,7 @@ impl Inspection<'_> {
                 .push(format!("Supervision was lost: {reason}"));
             facts.supervision_lost = Some(reason);
         }
-        if let (Some(code), Some(_)) = (lease.exit_code, folder.ended.as_ref()) {
+        if let Some(code) = lease.exit_code {
             folder
                 .reasons
                 .push(format!("Command exited with code {code}."));
