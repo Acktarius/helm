@@ -165,6 +165,10 @@ impl Workspace {
         };
     }
 
+    pub(super) fn has_explicit_managed_store(&self) -> bool {
+        self.managed.store.is_some()
+    }
+
     pub(super) fn managed_store(&self) -> Result<ManagedStore> {
         self.managed
             .store

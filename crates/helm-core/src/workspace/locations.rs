@@ -523,8 +523,12 @@ impl Workspace {
     }
 
     /// Active (non-dormant) managed roots and their Quarantine folders from
-    /// `managed.toml` / `managed.local.toml`, without scanning directory trees.
+    /// `managed.toml` / `managed.local.toml`, without scanning directory trees
+    /// or calling VFS providers on synthetic workspaces.
     fn managed_locations(&self) -> Vec<(Location, DriveAccess)> {
+        if !self.has_explicit_managed_store() && !self.mounts.is_platform_local() {
+            return Vec::new();
+        }
         let Ok(store) = self.managed_store() else {
             return Vec::new();
         };
@@ -536,11 +540,13 @@ impl Workspace {
             let Some(path) = root.path else {
                 continue;
             };
-            let Ok(vpath) = VPath::from_os_path(&path) else {
-                continue;
-            };
-            if !crate::managed::maps_to_local_path(&self.mounts, &vpath, &path) {
-                continue;
+            if !self.mounts.is_platform_local() {
+                let Ok(vpath) = VPath::from_os_path(&path) else {
+                    continue;
+                };
+                if !crate::managed::maps_to_local_path(&self.mounts, &vpath, &path) {
+                    continue;
+                }
             }
             let quarantine = path.join(".helm-quarantine");
             out.push((

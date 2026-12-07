@@ -44,6 +44,7 @@ struct Mount {
 pub struct MountTable {
     mounts: Vec<Mount>,
     revision: u64,
+    platform_local: bool,
     #[cfg(windows)]
     native_unc: Option<Arc<NativeUncProviders>>,
 }
@@ -185,8 +186,17 @@ impl MountTable {
     pub fn platform_local() -> Self {
         static PLATFORM_MOUNTS: OnceLock<MountTable> = OnceLock::new();
         PLATFORM_MOUNTS
-            .get_or_init(|| Self::from_drive_snapshot(&DriveCache::native().read()))
+            .get_or_init(|| {
+                let mut table = Self::from_drive_snapshot(&DriveCache::native().read());
+                table.platform_local = true;
+                table
+            })
             .clone()
+    }
+
+    /// True when this mount table was assembled from the host's native local drives.
+    pub fn is_platform_local(&self) -> bool {
+        self.platform_local
     }
 
     /// Build a mount table directly from an already-obtained
@@ -402,6 +412,11 @@ impl MountedProvider {
     /// a nested overlay, invalidates an earlier revision. Shared handles agree.
     pub fn routing_revision(&self) -> u64 {
         self.with_table(|table| table.revision)
+    }
+
+    /// True when the underlying mount table was assembled from the host's native local drives.
+    pub fn is_platform_local(&self) -> bool {
+        self.with_table(MountTable::is_platform_local)
     }
 
     /// `Arc<dyn VfsProvider>` over a shared handle — what `Engine::open` takes.
