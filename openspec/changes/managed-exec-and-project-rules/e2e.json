@@ -7,9 +7,9 @@
       "cmd": "cargo build -p helm-cli --bin helm-cli --jobs 2"
     },
     {
-      "name": "managed-exec-session-and-report",
-      "cmd": "powershell -NoProfile -Command \"$tmp = Join-Path ([IO.Path]::GetTempPath()) ('helm-e2e-' + [guid]::NewGuid().ToString('N')); $cfg = Join-Path $tmp 'cfg'; $root = Join-Path $tmp 'root'; New-Item -ItemType Directory -Force -Path $cfg,$root | Out-Null; try { $exe = if ($env:CARGO_TARGET_DIR) { Join-Path $env:CARGO_TARGET_DIR 'debug\\helm-cli.exe' } else { 'target\\debug\\helm-cli.exe' }; & $exe managed --config-dir $cfg root add $root --mode allocate --kinds tmp | Out-Null; & $exe managed --config-dir $cfg exec --kind tmp --producer e2e --why smoke -- powershell -NoProfile -Command 'exit 0'; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $rep = & $exe managed --config-dir $cfg --json report; Write-Output $rep } finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }\"",
-      "expect": "Command exited with code 0"
+      "name": "managed-exec-and-project-rules-product-loop",
+      "cmd": "cargo test -p helm-cli --test integration managed_exec_and_project_rules:: --jobs 2 -- --test-threads=2",
+      "expect": "test result: ok\\. 2 passed; 0 failed"
     }
   ]
 }

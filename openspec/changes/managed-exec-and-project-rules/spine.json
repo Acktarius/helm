@@ -9,7 +9,7 @@
       "writes": ".helm-lease.json (ended, exitCode, supervisionLost) inside allocated managed session directory",
       "reads": "ManagedStore config (roots, profiles, session env) and OS job/process-group supervision state",
       "uiConsumer": "apps/helm-cli/src/managed.rs (managed report / managed plan) via ManagedFolderReport.reasons and ManagedPlannedFolder.checks",
-      "evidence": "crates/helm-platform/src/managed_exec.rs tests + crates/helm-core/src/managed/exec_tests.rs"
+      "evidence": "crates/helm-platform/src/managed_exec.rs tests + crates/helm-core/src/managed/exec_tests.rs + apps/helm-cli/tests/managed_exec_and_project_rules.rs"
     },
     {
       "capability": "managed-project-rules: confined protection-only .helm/managed.toml loader, retention lengthening, never_touch blocking, rule source attribution",
@@ -18,7 +18,7 @@
       "writes": "ManagedFolderReport (kind, retain_until, reasons) and ManagedPlan (verdict, checks[NeverTouch], reasons)",
       "reads": "Nearest .helm/managed.toml inside/above folders under configured roots, validated against ManagedStore user config",
       "uiConsumer": "apps/helm-cli/src/managed.rs (managed report / managed plan) and crates/helm-core/src/managed/view.rs + quarantine.rs",
-      "evidence": "crates/helm-core/src/managed/project_rules_tests.rs"
+      "evidence": "crates/helm-core/src/managed/project_rules_tests.rs + apps/helm-cli/tests/managed_exec_and_project_rules.rs"
     }
   ]
 }

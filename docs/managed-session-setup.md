@@ -48,6 +48,66 @@ Supported `--shell` values are `pwsh`, `bash`, `zsh`, and `fish`. Pass
 symlinks or non-files and never touches lines outside its
 `# >>> helm managed-folders >>>` / `# <<< helm managed-folders <<<` markers.
 
+## Supervised command runs (`helm-cli managed exec`)
+
+To run a single tool, test suite, or agent command inside its own managed
+session folder with automatic child cleanup, wrap it with `managed exec`:
+
+```powershell
+helm-cli managed exec --kind tmp --repo . --producer cargo-test --why "Unit tests" -- cargo test
+```
+
+- Helm allocates a session folder and exports the managed environment (`TMP`,
+  `TEMP`, `TMPDIR`, `HELM_SESSION_DIR`, `HELM_SESSION_ID`, plus enabled tool
+  profiles) to the child.
+- Everything after `--` runs directly as an argv vector without invoking a shell.
+- On Windows, the command runs inside a private Job Object (`KILL_ON_JOB_CLOSE`);
+  on Linux and macOS, it runs in its own process group with controlling-terminal
+  handoff and signal forwarding (`SIGINT`, `SIGTERM`, `SIGHUP`).
+- When the primary command exits, Helm stops any leftover children in that job
+  or process group without touching unrelated processes, records `ended` and
+  `exitCode` in `.helm-lease.json`, and exits with the command's exit code.
+- If a child escapes supervision (for example, breaks away from the job object
+  or detaches with `setsid`), Helm prints a warning to stderr, leaves `ended`
+  unset with a `supervisionLost` reason, and blocks cleanup in `managed plan`
+  until the session is closed explicitly.
+
+## Project rules (`.helm/managed.toml`)
+
+A repository can commit `.helm/managed.toml` to add protection-only rules for
+folders inside configured managed roots:
+
+```toml
+version = 1
+profiles = ["cargo", "node"]
+never_touch = ["fixtures/golden"]
+
+[retention]
+tmp = 7
+scratch = 14
+
+[[folder]]
+path = "tmp/artifacts"
+kind = "evidence"
+retain_days = 45
+never_touch = false
+```
+
+Project rules reuse the `project-places` discovery and confinement rules:
+
+- Helm loads only the nearest `.helm/managed.toml` walking upward (bounded size
+  64 KiB, repo-relative literal paths with no `..`, absolute paths, or links).
+- A project file can only **add protection**: label folders with a known `kind`,
+  recommend `profiles`, lengthen retention (clamped to `policy.max_retain_days`),
+  and add `never_touch` paths.
+- It can **never** enroll roots, shorten retention, authorize cleanup actions,
+  set environment variables, or name programs. Any unknown/disallowed key,
+  out-of-project path, link, or shorter retention rejects the **entire file**
+  with diagnostics and leaves user policy unchanged.
+- Rules apply only to folders inside configured managed roots, and
+  `managed report` / `managed plan` name the `.helm/managed.toml` file for every
+  rule it contributed.
+
 ## Manual shell setup
 
 If you prefer not to install a profile hook, set `sessions.root` to an allocate
@@ -127,9 +187,18 @@ or hook configuration.
 
 ### Claude Code
 
-Register a command hook for `SessionStart` that runs this Bash script.
-It writes the assignments to the environment file Claude Code loads for
-later shell commands. [Claude Code hook reference](https://code.claude.com/docs/en/hooks#persist-environment-variables)
+For one-shot commands (test runs, builds, scripts), wrap the command directly
+with `helm-cli managed exec` so temporary files and leftover background
+children stay confined to one session:
+
+```bash
+helm-cli managed exec --kind tmp --repo "${CLAUDE_PROJECT_DIR:-$PWD}" \
+  --producer claude-code --why "Run tests" -- cargo test
+```
+
+For persistent shell sessions, register a command hook for `SessionStart` that
+runs this Bash script. It writes the assignments to the environment file Claude
+Code loads for later shell commands. [Claude Code hook reference](https://code.claude.com/docs/en/hooks#persist-environment-variables)
 
 ```bash
 #!/usr/bin/env bash
@@ -200,9 +269,12 @@ npm_config_store_dir = "{caches}/pnpm"
 ```markdown
 ## Temporary folders and worktrees
 
-- Use one worktree per agent. Start a Helm managed session for that worktree.
+- Use one worktree per agent. Start a Helm managed session for that worktree,
+  or wrap individual commands with `helm-cli managed exec -- <command> <args...>`.
 - Put temporary test output under HELM_SESSION_DIR. For additional scratch
   work or evidence, use helm-cli managed new with a kind and a short reason.
 - Keep filesystem roots free of project output. Close the managed session
   when the task ends.
+- Add `.helm/managed.toml` to protect golden fixtures (`never_touch`) or
+  lengthen retention for project folders inside managed roots.
 ```

@@ -1117,6 +1117,27 @@ can write a [.helm-lease.json file](schemas/helm-lease-v1.schema.json) directly.
 When it has no path, Helm reports the note as unbound. When a recorded path
 points elsewhere, Helm reports a path mismatch.
 
+#### Supervised runs and project rules
+
+Wrap a single command in its own managed session with `managed exec` — Helm
+allocates a session folder, passes the managed environment without a shell,
+cleans up only leftover children in that job object or process group when the
+command exits, records `ended` and `exitCode` in `.helm-lease.json`, and exits
+with the command's exit code (leaving the session open with a warning if a child
+escaped supervision):
+
+```powershell
+helm-cli managed exec --kind tmp --repo . --producer cli --why 'Integration run' -- cargo test
+```
+
+Repositories inside configured managed roots can also commit a protection-only
+`.helm/managed.toml` to label folders with a `kind`, recommend `profiles`,
+lengthen retention (up to `policy.max_retain_days`), or add `never_touch`
+paths. Any unknown key, shorter retention, link, or path outside the project
+rejects the whole file with diagnostics so user policy stays unchanged. See
+[managed session setup](managed-session-setup.md) for the schema and agent hook
+examples.
+
 #### Scan and move existing folders
 
 Use `managed scan` to find existing build caches, test output, and optional

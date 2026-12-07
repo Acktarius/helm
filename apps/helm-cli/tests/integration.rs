@@ -84,6 +84,7 @@ mod ls_fixture;
 mod ls_local;
 mod managed_apply;
 mod managed_cleanup_loop;
+mod managed_exec_and_project_rules;
 mod managed_plan;
 mod managed_product_loop;
 mod managed_schedule;

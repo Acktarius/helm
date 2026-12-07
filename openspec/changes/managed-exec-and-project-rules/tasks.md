@@ -10,6 +10,6 @@
 
 ## 3. Product loop
 
-- [ ] 3.1 Through `helm-cli managed exec`, run a command that starts a long-lived child and exits; assert the child is gone, the lease records the end and exit code, and an unrelated process is untouched.
-- [ ] 3.2 Clone a fixture repository whose `.helm/managed.toml` tries to shorten retention and label a path outside the project; assert the file is rejected and the plan is unchanged.
-- [ ] 3.3 Update docs and agent hook examples.
+- [x] 3.1 Through `helm-cli managed exec`, run a command that starts a long-lived child and exits; assert the child is gone, the lease records the end and exit code, and an unrelated process is untouched.
+- [x] 3.2 Clone a fixture repository whose `.helm/managed.toml` tries to shorten retention and label a path outside the project; assert the file is rejected and the plan is unchanged.
+- [x] 3.3 Update docs and agent hook examples.
