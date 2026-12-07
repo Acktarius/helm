@@ -408,14 +408,23 @@ mod native {
                 )
             };
             if ok != 0 {
-                // SAFETY: `buffer` is properly aligned and initialized by Windows.
+                let base = buffer.as_ptr();
+                // SAFETY: `buffer` is `usize`-aligned and at least header-sized,
+                // initialized by `QueryInformationJobObject`. Copy the header by
+                // value so we never form a reference spanning beyond `[usize; 1]`.
                 let header =
-                    unsafe { &*(buffer.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>()) };
-                let count = header.NumberOfProcessIdsInList as usize;
+                    unsafe { std::ptr::read(base.cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>()) };
+                let list_offset =
+                    std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList);
+                let max_slots =
+                    (byte_len as usize).saturating_sub(list_offset) / size_of::<usize>();
+                let count = (header.NumberOfProcessIdsInList as usize).min(max_slots);
                 let mut pids = HashSet::with_capacity(count);
-                let list_ptr = std::ptr::addr_of!(header.ProcessIdList) as *const usize;
+                // SAFETY: derived from the original `buffer` allocation pointer,
+                // aligned to `usize`, with `count <= max_slots`.
+                let list_ptr = unsafe { base.cast::<u8>().add(list_offset).cast::<usize>() };
                 for i in 0..count {
-                    // SAFETY: Windows reported `count` entries fitting inside `buffer`.
+                    // SAFETY: `i < count <= max_slots`, strictly within `buffer`.
                     let pid = unsafe { *list_ptr.add(i) };
                     if let Ok(pid) = u32::try_from(pid) {
                         pids.insert(pid);
@@ -502,11 +511,10 @@ mod native {
                 if !visited.insert(pid) {
                     continue;
                 }
-                // Guard against recycled parent PIDs by checking process start time.
-                let started_after = match process_identity::start_time(pid) {
-                    Some(started) => started >= started_floor,
-                    None => true,
-                };
+                // Guard against recycled parent PIDs by requiring a confirmed
+                // process start time at or after launch.
+                let started_after = process_identity::start_time(pid)
+                    .is_some_and(|started| started >= started_floor);
                 if started_after {
                     escaped.push(pid);
                     queue.push_back(pid);
@@ -740,7 +748,7 @@ mod native {
         ok
     }
 
-    fn create_sentinel_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    fn create_cloexec_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
         let mut fds = [0 as libc::c_int; 2];
         // SAFETY: `fds` is a valid 2-element array.
         if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
@@ -754,6 +762,11 @@ mod native {
                 return Err(io::Error::last_os_error());
             }
         }
+        Ok((read_fd, write_fd))
+    }
+
+    fn create_sentinel_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+        let (read_fd, write_fd) = create_cloexec_pipe()?;
         let flags = unsafe { libc::fcntl(read_fd.as_raw_fd(), libc::F_GETFL) };
         if flags < 0 {
             return Err(io::Error::last_os_error());
@@ -763,6 +776,17 @@ mod native {
             return Err(io::Error::last_os_error());
         }
         Ok((read_fd, write_fd))
+    }
+
+    fn will_handoff_tty() -> bool {
+        // SAFETY: querying tty status and process groups has no memory hazards.
+        unsafe {
+            if libc::isatty(libc::STDIN_FILENO) != 1 {
+                return false;
+            }
+            let helm_pgrp = libc::getpgrp();
+            helm_pgrp > 0 && libc::tcgetpgrp(libc::STDIN_FILENO) == helm_pgrp
+        }
     }
 
     fn sentinel_pipe_still_open(read_fd: &OwnedFd) -> bool {
@@ -815,6 +839,14 @@ mod native {
         let signal_guard = SignalGuard::install()?;
         let (sentinel_read, sentinel_write) = create_sentinel_pipe()?;
         let sentinel_write_raw = sentinel_write.as_raw_fd();
+        let tty_handshake = if will_handoff_tty() {
+            Some(create_cloexec_pipe()?)
+        } else {
+            None
+        };
+        let (ready_read_raw, ready_write_raw) = tty_handshake
+            .as_ref()
+            .map_or((-1, -1), |(r, w)| (r.as_raw_fd(), w.as_raw_fd()));
         #[cfg(target_os = "linux")]
         let parent_pid = unsafe { libc::getpid() };
 
@@ -829,8 +861,10 @@ mod native {
             command.current_dir(cwd);
         }
         // SAFETY: only async-signal-safe syscalls (`setpgid`, `prctl`, `getppid`,
-        // `fcntl`) run inside `pre_exec`. Clearing `FD_CLOEXEC` only here keeps
-        // parallel spawns in other threads from inheriting `sentinel_write`.
+        // `read`, `close`, `fcntl`) run inside `pre_exec`. Waiting on `ready_read_raw`
+        // guarantees the parent has called `tcsetpgrp` before the child executes
+        // and can read the controlling terminal. Clearing `FD_CLOEXEC` only here
+        // keeps parallel spawns in other threads from inheriting `sentinel_write`.
         unsafe {
             command.pre_exec(move || {
                 if libc::setpgid(0, 0) != 0 {
@@ -845,6 +879,24 @@ mod native {
                         libc::_exit(128 + libc::SIGTERM);
                     }
                 }
+                if ready_read_raw >= 0 {
+                    // Close the child's copy of the write end so EOF arrives as
+                    // soon as the parent drops `tty_handshake` after `tcsetpgrp`.
+                    if ready_write_raw >= 0 {
+                        let _ = libc::close(ready_write_raw);
+                    }
+                    let mut byte = [0u8; 1];
+                    loop {
+                        let n = libc::read(ready_read_raw, byte.as_mut_ptr().cast(), 1);
+                        if n >= 0 {
+                            break;
+                        }
+                        if io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                            break;
+                        }
+                    }
+                    let _ = libc::close(ready_read_raw);
+                }
                 if libc::fcntl(sentinel_write_raw, libc::F_SETFD, 0) != 0 {
                     return Err(io::Error::last_os_error());
                 }
@@ -858,30 +910,53 @@ mod native {
         let pgid = child.id() as libc::pid_t;
         signal_guard.set_pgid(pgid);
         let tty_guard = TerminalForegroundGuard::acquire(pgid);
+        // Release the child to exec now that its process group owns the foreground tty.
+        drop(tty_handshake);
 
         // Wait for the leader without reaping so its zombie keeps `pgid` reserved
         // while we terminate any remaining members of the process group.
-        wait_leader_nowait(pgid)?;
+        if let Err(error) = wait_leader_nowait(pgid) {
+            drop(tty_guard);
+            drop(signal_guard);
+            // Leave the child unreaped and report supervision lost so the lease
+            // stays open instead of closing while the child state is unknown.
+            return Ok(ExecOutcome {
+                exit_code: 1,
+                supervision: Supervision::Lost(format!(
+                    "could not wait for command exit cleanly: {error}"
+                )),
+            });
+        }
         drop(tty_guard);
 
         let mut supervision_issues: Vec<String> = Vec::new();
-        match stop_process_group_while_zombie_held(pgid, pgid) {
-            Ok(true) => {}
+        let group_confirmed_empty = match stop_process_group_while_zombie_held(pgid, pgid) {
+            Ok(true) => true,
             Ok(false) => {
                 supervision_issues.push(
                     "one or more processes remained in the process group after termination".into(),
                 );
+                false
             }
-            Err(reason) => supervision_issues.push(reason),
-        }
+            Err(reason) => {
+                supervision_issues.push(reason);
+                false
+            }
+        };
 
         // Stop forwarding signals to `pgid` BEFORE reaping the zombie leader so
-        // no late signal can target a recycled PGID.
+        // no late signal can target a recycled PGID. Reap ONLY when the group
+        // was confirmed empty; otherwise keep the zombie unreaped so the kernel
+        // keeps `pgid` reserved while surviving members may still exist.
         drop(signal_guard);
-        let status = child.wait()?;
-        let exit_code = status
-            .code()
-            .unwrap_or_else(|| status.signal().map_or(1, |sig| 128 + sig));
+        let exit_code = if group_confirmed_empty {
+            let status = child.wait()?;
+            status
+                .code()
+                .unwrap_or_else(|| status.signal().map_or(1, |sig| 128 + sig))
+        } else {
+            1
+        };
 
         // 1. Check whether any process outside the group still holds our sentinel pipe.
         let pipe_open = sentinel_pipe_still_open(&sentinel_read);
@@ -1141,15 +1216,100 @@ mod native {
     }
 
     #[cfg(target_os = "macos")]
+    fn macos_process_has_env(pid: libc::pid_t, marker: &[u8]) -> bool {
+        use std::mem::size_of;
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+        let mut size: libc::size_t = 0;
+        // SAFETY: querying required buffer size with null output pointer.
+        if unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib.len() as libc::c_uint,
+                std::ptr::null_mut(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        } != 0
+            || size < size_of::<libc::c_int>()
+        {
+            return false;
+        }
+        let mut buf = vec![0u8; size];
+        // SAFETY: `buf` has length `size` matching the sysctl request.
+        if unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib.len() as libc::c_uint,
+                buf.as_mut_ptr().cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        } != 0
+            || size < size_of::<libc::c_int>()
+        {
+            return false;
+        }
+        let data = &buf[..size];
+        let Some(argc_bytes) = data.get(..size_of::<libc::c_int>()) else {
+            return false;
+        };
+        let Ok(argc_arr): Result<[u8; 4], _> = argc_bytes.try_into() else {
+            return false;
+        };
+        let argc = i32::from_ne_bytes(argc_arr);
+        if argc < 0 {
+            return false;
+        }
+        let mut cursor = size_of::<libc::c_int>();
+        // Skip exec_path\0 and trailing NUL padding before argv[0].
+        let Some(exec_end) = data
+            .get(cursor..)
+            .and_then(|s| s.iter().position(|&b| b == 0))
+        else {
+            return false;
+        };
+        cursor += exec_end;
+        while data.get(cursor) == Some(&0) {
+            cursor += 1;
+        }
+        // Skip `argc` NUL-terminated argv strings.
+        for _ in 0..argc {
+            let Some(arg_end) = data
+                .get(cursor..)
+                .and_then(|s| s.iter().position(|&b| b == 0))
+            else {
+                return false;
+            };
+            cursor += arg_end + 1;
+        }
+        // Scan NUL-terminated KEY=VALUE environment strings.
+        while let Some(rest) = data.get(cursor..) {
+            if rest.is_empty() || rest[0] == 0 {
+                break;
+            }
+            let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
+            if &rest[..end] == marker {
+                return true;
+            }
+            cursor += end + usize::from(end < rest.len());
+        }
+        false
+    }
+
+    #[cfg(target_os = "macos")]
     fn detect_escaped_unix_processes(
         leader_pid: u32,
-        _session_env_marker: Option<&str>,
+        session_env_marker: Option<&str>,
     ) -> Result<Vec<u32>, String> {
         use std::collections::{HashMap, HashSet, VecDeque};
         const SZOMB: u32 = 5;
 
         let self_pid = std::process::id();
+        let marker_bytes = session_env_marker.map(str::as_bytes);
         let mut children_by_parent: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut escaped = HashSet::new();
         for pid in list_all_macos_pids()? {
             let pid_u32 = pid as u32;
             if pid <= 0 || pid_u32 == self_pid || pid_u32 == leader_pid {
@@ -1161,10 +1321,14 @@ mod native {
                         .entry(info.pbi_ppid)
                         .or_default()
                         .push(pid_u32);
+                    if let Some(marker) = marker_bytes {
+                        if macos_process_has_env(pid, marker) {
+                            escaped.insert(pid_u32);
+                        }
+                    }
                 }
             }
         }
-        let mut escaped = Vec::new();
         let mut visited = HashSet::new();
         visited.insert(leader_pid);
         let mut queue = VecDeque::new();
@@ -1173,14 +1337,15 @@ mod native {
             if let Some(children) = children_by_parent.get(&parent) {
                 for &child in children {
                     if visited.insert(child) {
-                        escaped.push(child);
+                        escaped.insert(child);
                         queue.push_back(child);
                     }
                 }
             }
         }
-        escaped.sort_unstable();
-        Ok(escaped)
+        let mut list: Vec<u32> = escaped.into_iter().collect();
+        list.sort_unstable();
+        Ok(list)
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -1744,7 +1909,7 @@ mod tests {
         let args = vec![
             OsString::from("-c"),
             OsString::from(
-                "setsid sleep 60 </dev/null >/dev/null 2>&1 & printf '%s' \"$!\" > \"$HELM_ESCAPED_PID_FILE\"; exit 0",
+                "setsid /bin/sh -c 'for fd in 3 4 5 6 7 8 9 10 11 12 13 14 15; do eval \"exec ${fd}>&-\" 2>/dev/null || true; done; exec sleep 60' </dev/null >/dev/null 2>&1 & printf '%s' \"$!\" > \"$HELM_ESCAPED_PID_FILE\"; exit 0",
             ),
         ];
         let request = ExecRequest {
