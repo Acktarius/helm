@@ -595,6 +595,9 @@ impl Workspace {
                 self.mark_session_dirty();
                 Ok(())
             }
+            helm_api::PaneRoute::Trash { filter, cursor } => {
+                self.open_trash_tab(side, index, filter, cursor, mode)
+            }
             route if self.redirects_navigation(side, index, mode) => {
                 // UX-31: a locked tab's catalogue navigation opens beside it.
                 let id = self.next_tab_id();
@@ -842,6 +845,10 @@ impl Workspace {
     /// `EntryId` space, so the cursor and selection reset.
     pub fn refresh(&mut self) -> Result<()> {
         let side = self.active_side;
+        if self.column(side).active().is_trash() {
+            let id = self.column(side).active().id();
+            return self.refresh_trash_tab(side, id);
+        }
         let index = self.column(side).active_index();
         let file = self.column(side).active().file()?;
         let (tab, target) = (file.id(), file.path().clone());
@@ -934,6 +941,10 @@ impl Workspace {
     /// listing, and the underlying session's filter must survive untouched
     /// for when the overlay exits.
     pub fn quick_filter(&mut self, pattern: &str) -> Result<()> {
+        if let Some(session) = self.column(self.active_side).active().trash_session() {
+            session.set_filter(pattern.to_owned());
+            return Ok(());
+        }
         if self
             .column_mut(self.active_side)
             .active_mut()

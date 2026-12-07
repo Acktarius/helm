@@ -16,6 +16,7 @@ const PREVIEW_SIZE: usize = 15;
 pub(crate) enum Action {
     Validate(ManagedConfigEdit, bool),
     Save(ManagedConfigEdit),
+    SetSchedule(bool),
     Reload,
 }
 
@@ -42,6 +43,12 @@ enum Editor {
     Remove {
         id: String,
         path: Option<String>,
+    },
+    ConfirmAuto {
+        setting: String,
+        root_id: String,
+        label: String,
+        consequence: String,
     },
 }
 
@@ -244,6 +251,10 @@ fn suggested_days(kind: Option<&ManagedLocationKind>) -> String {
 
 pub(crate) enum Entry<'a> {
     Add,
+    Schedule(
+        &'a helm_api::ManagedScheduleState,
+        &'a ManagedSettingDescription,
+    ),
     Remove(&'a str),
     Value(&'a ManagedSettingValue, &'a ManagedSettingDescription),
     Tool(
@@ -251,6 +262,34 @@ pub(crate) enum Entry<'a> {
         Option<&'a ManagedSettingDescription>,
         Option<&'a ManagedSettingSource>,
     ),
+}
+
+fn is_automatic_cleanup_setting(value: &ManagedSettingValue) -> bool {
+    matches!(
+        value.description_id.as_str(),
+        "root.<id>.auto_quarantine" | "root.<id>.auto_purge"
+    )
+}
+
+fn automatic_setting_label(
+    snapshot: &ManagedSettingsSnapshot,
+    value: &ManagedSettingValue,
+    description: &ManagedSettingDescription,
+) -> String {
+    if value.description_id == "root.<id>.auto_purge" {
+        if let Some(root_id) = value.key.split('.').nth(1) {
+            let days_key = format!("root.{root_id}.quarantine_days");
+            if let Some(days) = snapshot
+                .values
+                .iter()
+                .find(|entry| entry.key == days_key)
+                .and_then(|entry| entry.value.as_u64())
+            {
+                return format!("Delete set-aside folders after {days} days");
+            }
+        }
+    }
+    description.label.clone()
 }
 
 impl Entry<'_> {
@@ -264,6 +303,10 @@ impl Entry<'_> {
             ]
             .iter()
             .any(|key| key.contains(query)),
+            Self::Schedule(_, description) => [&description.id, &description.label]
+                .into_iter()
+                .chain(description.synonyms.iter())
+                .any(|key| key.to_lowercase().contains(query)),
             Self::Remove(id) => format!("stop managing {id} remove location managed.stop.{id}")
                 .to_lowercase()
                 .contains(query),
@@ -286,6 +329,13 @@ impl Entry<'_> {
     pub(crate) fn label(&self, snapshot: &ManagedSettingsSnapshot) -> String {
         match self {
             Self::Add => "Add a managed location".into(),
+            Self::Schedule(schedule, description) => {
+                let state = if schedule.installed { "On" } else { "Off" };
+                match &schedule.backend {
+                    Some(backend) => format!("{} · {state} · {backend}", description.label),
+                    None => format!("{} · {state}", description.label),
+                }
+            }
             Self::Remove(id) => format!("Stop managing {id}"),
             Self::Tool(tool, _, _) => format!(
                 "{} · {} · {}",
@@ -305,9 +355,10 @@ impl Entry<'_> {
                     Some("local") => Some("This machine"),
                     _ => None,
                 };
+                let base_label = automatic_setting_label(snapshot, value, description);
                 let label = context.map_or_else(
-                    || description.label.clone(),
-                    |context| format!("{} ({context})", description.label),
+                    || base_label.clone(),
+                    |context| format!("{base_label} ({context})"),
                 );
                 format!("{label} · {}", display_value(snapshot, value))
             }
@@ -319,6 +370,28 @@ impl Entry<'_> {
             Self::Add => {
                 vec!["Choose a folder, a type, and how long to keep folders there.".into()]
             }
+            Self::Schedule(schedule, description) => {
+                let mut notes = vec![description.description.clone()];
+                notes.extend(description.risk_note.iter().cloned());
+                if let Some(reason) = &schedule.unavailable_reason {
+                    notes.push(reason.clone());
+                } else {
+                    notes.push(
+                        if schedule.installed {
+                            "Enter Turn off · 0 Reset to default"
+                        } else {
+                            "Enter Turn on"
+                        }
+                        .into(),
+                    );
+                }
+                if details {
+                    notes.push("Setting id schedule.daily".into());
+                    notes.push(description.allowed_values.clone());
+                    notes.push(format!("Default {}", description.default));
+                }
+                notes
+            }
             Self::Remove(_) => {
                 vec!["Removes a location from the report and leaves its folders in place.".into()]
             }
@@ -329,7 +402,16 @@ impl Entry<'_> {
                     notes.push("Resetting the type also resets Keep for at this location.".into());
                 }
                 if !matches!(value.source, ManagedSettingSource::Project { .. }) {
-                    if is_editable(value) {
+                    if is_automatic_cleanup_setting(value) {
+                        notes.push(
+                            if value.value.as_bool() == Some(true) {
+                                "Enter Turn off"
+                            } else {
+                                "Enter Turn on (requires Check daily and confirmation)"
+                            }
+                            .into(),
+                        );
+                    } else if is_editable(value) {
                         notes.push("Enter Edit".into());
                     }
                     if can_reset(value) {
@@ -407,6 +489,7 @@ fn display_value(snapshot: &ManagedSettingsSnapshot, value: &ManagedSettingValue
             _ => "Unset",
         }
         .into(),
+        Value::Bool(enabled) => if *enabled { "On" } else { "Off" }.into(),
         Value::Array(values) => values
             .iter()
             .map(|value| value.as_str().unwrap_or_default())
@@ -457,6 +540,7 @@ impl ManagedSettings {
             .map(|value| &value.source);
         let query = query.trim().to_lowercase();
         std::iter::once(Entry::Add)
+            .chain(describe("schedule.daily").map(|desc| Entry::Schedule(&snapshot.schedule, desc)))
             .chain(snapshot.values.iter().filter_map(|value| {
                 describe(&value.description_id).map(|desc| Entry::Value(value, desc))
             }))
@@ -494,6 +578,12 @@ impl ManagedSettings {
         let entry = self.entries(query).into_iter().nth(index)?;
         let editor = match entry {
             Entry::Add if !reset => Editor::Location(Location::new(snapshot)),
+            Entry::Schedule(schedule, _) => {
+                if schedule.unavailable_reason.is_some() {
+                    return None;
+                }
+                return Some(Action::SetSchedule(!reset && !schedule.installed));
+            }
             Entry::Remove(id) if !reset => {
                 let path_key = format!("paths.{id}");
                 let path = snapshot
@@ -522,6 +612,46 @@ impl ManagedSettings {
                 } else {
                     Action::Save(edit)
                 });
+            }
+            Entry::Value(value, description) if !reset && is_automatic_cleanup_setting(value) => {
+                if matches!(value.source, ManagedSettingSource::Project { .. }) {
+                    return None;
+                }
+                let currently_on = value.value.as_bool() == Some(true);
+                if currently_on {
+                    return Some(Action::Save(ManagedConfigEdit::Set {
+                        setting: value.key.clone(),
+                        value: "false".into(),
+                    }));
+                }
+                if !snapshot.schedule.installed {
+                    self.notice = None;
+                    self.error =
+                        Some("Turn on Check daily first before enabling automatic cleanup.".into());
+                    return None;
+                }
+                let root_id = value.key.split('.').nth(1).unwrap_or_default().to_owned();
+                let label = automatic_setting_label(snapshot, value, description);
+                let consequence = description
+                    .risk_note
+                    .clone()
+                    .unwrap_or_else(|| description.description.clone());
+                let setting = value.key.clone();
+                self.editor = Some(Editor::ConfirmAuto {
+                    setting: setting.clone(),
+                    root_id,
+                    label,
+                    consequence,
+                });
+                self.notice = None;
+                self.error = None;
+                return Some(Action::Validate(
+                    ManagedConfigEdit::Set {
+                        setting,
+                        value: "true".into(),
+                    },
+                    false,
+                ));
             }
             Entry::Value(value, _) if !reset && is_editable(value) => Editor::Value(ValueEdit {
                 setting: value.key.clone(),
@@ -585,7 +715,10 @@ impl ManagedSettings {
         if event.code == KeyCode::Enter && event.modifiers.is_empty() {
             self.validate_at = None;
             if event.kind != KeyEventKind::Press
-                && matches!(editor, Editor::Retention { .. } | Editor::Remove { .. })
+                && matches!(
+                    editor,
+                    Editor::Retention { .. } | Editor::Remove { .. } | Editor::ConfirmAuto { .. }
+                )
             {
                 return None;
             }
@@ -608,6 +741,16 @@ impl ManagedSettings {
                 Editor::Remove { id, .. } => Some(Action::Save(ManagedConfigEdit::RemoveRoot {
                     id: id.clone(),
                 })),
+                Editor::ConfirmAuto { setting, .. } => {
+                    if self.error.is_some() {
+                        None
+                    } else {
+                        Some(Action::Save(ManagedConfigEdit::Set {
+                            setting: setting.clone(),
+                            value: "true".into(),
+                        }))
+                    }
+                }
             };
         }
         let changed = match editor {
@@ -617,7 +760,7 @@ impl ManagedSettings {
                 preview.handle_key(event.code);
                 false
             }
-            Editor::Retention { .. } | Editor::Remove { .. } => false,
+            Editor::Retention { .. } | Editor::Remove { .. } | Editor::ConfirmAuto { .. } => false,
         };
         if changed {
             self.error = None;
@@ -639,7 +782,10 @@ impl ManagedSettings {
             Editor::Location(location) if !location.folder.trim().is_empty() => {
                 make_location_edit(location, snapshot, &mut self.error)
             }
-            Editor::Location(_) | Editor::Retention { .. } | Editor::Remove { .. } => None,
+            Editor::Location(_)
+            | Editor::Retention { .. }
+            | Editor::Remove { .. }
+            | Editor::ConfirmAuto { .. } => None,
             Editor::Value(value) => Some(value.edit()),
         };
         edit.map(|edit| Action::Validate(edit, false))
@@ -714,6 +860,20 @@ impl ManagedSettings {
         self.error = Some(error);
     }
 
+    pub(crate) fn schedule_saved(&mut self, enabled: bool) {
+        self.editor = None;
+        self.validate_at = None;
+        self.error = None;
+        self.notice = Some(
+            if enabled {
+                "Daily check installed"
+            } else {
+                "Daily check removed"
+            }
+            .into(),
+        );
+    }
+
     pub(crate) fn saved(&mut self, edit: &ManagedConfigEdit) {
         self.editor = None;
         self.validate_at = None;
@@ -742,6 +902,16 @@ impl ManagedSettings {
                 lines.push("Your folders and files stay where they are.".into());
                 lines
             }
+            Some(Editor::ConfirmAuto {
+                root_id,
+                label,
+                consequence,
+                ..
+            }) => vec![
+                format!("Enable {label} for {root_id}?"),
+                consequence.clone(),
+                "Press Enter to confirm and save, or Esc to cancel.".into(),
+            ],
             Some(Editor::Value(edit)) => {
                 let mut lines = vec![format!("Value  {}", edit.display())];
                 if let Some(value) = snapshot
@@ -779,6 +949,7 @@ impl ManagedSettings {
                 Step::Preview => "Esc Back",
             },
             Some(Editor::Remove { .. }) => "Enter Confirm stop managing  Esc Cancel",
+            Some(Editor::ConfirmAuto { .. }) => "Enter Confirm automatic cleanup  Esc Cancel",
             Some(Editor::Retention { preview, .. }) if preview.page.is_some() => {
                 "Enter Save setting  ↑/↓ Scroll  PgUp/PgDn Pages  Esc Back"
             }

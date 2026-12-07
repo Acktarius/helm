@@ -46,11 +46,17 @@ export class CoreCommandGateway {
   #tail: Promise<void> = Promise.resolve();
   #tokens: Record<PaneSide, number> = { left: 0, right: 0 };
   #issuedCommandCount = 0;
+  #isTrashRouteActive: () => boolean = () => false;
 
   readonly transfers: TransferRequests;
 
   constructor(private readonly send: CommandSender, private readonly read: TransferQuery = queryCore) {
     this.transfers = new TransferRequests(read => this.capture(read), read, command => this.send(command));
+  }
+
+  /** Register a synchronous check for whether the active pane shows the Trash route. */
+  setTrashRouteActiveCheck(check: () => boolean): void {
+    this.#isTrashRouteActive = check;
   }
 
   /** Read-only count of commands that reached the serialized sender. */
@@ -134,6 +140,15 @@ export class CoreCommandGateway {
   execute(id: string, args?: unknown, bindingChord?: string): Promise<QueryResult | null> {
     const record = typeof args === "object" && args !== null ? args as Record<string, unknown> : undefined;
     if ((id === "file.copy" || id === "file.move") && record?.destination == null) {
+      if (id === "file.move" && this.#isTrashRouteActive()) {
+        return trackStarting(id, this.dispatch({
+          Execute: {
+            id,
+            ...(args === undefined ? {} : { args: args as Record<string, unknown> }),
+            ...(bindingChord === undefined ? {} : { binding_chord: bindingChord }),
+          },
+        }));
+      }
       return this.transfers.open(id === "file.copy" ? "Copy" : "Move");
     }
     return trackStarting(id, this.dispatch({ Execute: {

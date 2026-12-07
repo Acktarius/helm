@@ -546,6 +546,7 @@ mod tests {
             // Fixtures for jobs that never settled in this process, or
             // whose finish time is not what the test is about.
             finish_time: None,
+            recreated_parents: Vec::new(),
             kind: None,
             source: None,
             destination: None,

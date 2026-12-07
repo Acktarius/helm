@@ -214,7 +214,17 @@ export function ConflictCard(props: ConflictCardProps) {
                 <button type="button" class="conflict-card__btn" data-name-choice disabled={busy()} onClick={() => { setApplyToAll(false); setNaming(true); }}>Use another name</button>
               </Show>
             </div>
-            <p class="conflict-card__body">S Skip · A Skip all · O Overwrite · U Overwrite older · R Rename · N Name · F Leave as error · Esc Dismiss</p>
+            <p class="conflict-card__body">
+              {[
+                available("Skip") ? "S Skip · A Skip all" : null,
+                available("Overwrite") ? "O Overwrite" : null,
+                available("OverwriteOlder") ? "U Overwrite older" : null,
+                available("Rename") ? "R Rename" : null,
+                choices?.supplied_name === "Available" && props.onResolveNamed ? "N Name" : null,
+                available("Fail") ? "F Leave as error" : null,
+                "Esc Dismiss",
+              ].filter((part): part is string => part != null).join(" · ")}
+            </p>
             </>}>
               <label class="conflict-card__name">Replacement name
                 <input class="name-prompt__input" aria-label="Replacement name" value={name()} disabled={busy()}

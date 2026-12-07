@@ -154,6 +154,7 @@ fn live_history_filters_build_no_search_text_and_see_failures_added_later() {
             error: VfsError::Io {
                 message: "late".into(),
             },
+            trash_failure: None,
         });
     assert_eq!(matching(&engine, &path_filter("added-later")), [id.get()]);
 }

@@ -107,7 +107,31 @@ mod small_file_bench;
 mod space_usage_bench;
 mod suggestions;
 mod transfer_cli;
+mod trash_bin;
+#[cfg(feature = "dev-fixtures")]
+mod trash_inventory_bench;
 pub use suggestions::SuggestionsAction;
+pub use trash_bin::{
+    run_trash_bin, run_trash_bin_with_trash, TrashBinAction, TrashConflictArg, TrashDirectionArg,
+    TrashSortArg,
+};
+
+/// Named subcommands under `helm-cli bench` (for example `bench trash-inventory`).
+#[derive(Subcommand, Debug)]
+pub enum BenchTarget {
+    /// Open, sort, filter, and page a 150,000-item deterministic FakeTrash inventory.
+    TrashInventory {
+        /// Number of FakeTrash items to seed (default 150,000).
+        #[arg(long, default_value_t = 150_000)]
+        items: usize,
+        /// Deterministic seed for the stress fixture.
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+        /// Emit JSON instead of plain text.
+        #[arg(long)]
+        json: bool,
+    },
+}
 #[cfg(test)]
 mod suggestions_cli_tests;
 
@@ -1533,6 +1557,9 @@ pub enum Commands {
             requires = "bench_measurement"
         )]
         iterations: usize,
+        /// Optional named benchmark subcommand (`bench trash-inventory`).
+        #[command(subcommand)]
+        target: Option<BenchTarget>,
     },
     /// Release-gate soak scenarios (`copy-tree`/`watch-storm`/`nav-leak`/
     /// `remote-transfer`/`all`) — `bench`'s long-running sibling. See the
@@ -1865,6 +1892,11 @@ poll query group-status or cancel with folders.cancel using that same intent."
         path: PathBuf,
         #[command(flatten)]
         queue: QueueArgs,
+    },
+    /// Browse, restore, permanently delete, or empty items in the OS trash.
+    TrashBin {
+        #[command(subcommand)]
+        action: TrashBinAction,
     },
     /// Move `from` to `to` within the same provider.
     Rename {
@@ -2614,6 +2646,22 @@ fn run_main_inner() -> Result<i32, CliError> {
         },
         Commands::Watch { path, take } => run_watch_local(&path, take),
         Commands::Bench {
+            target: Some(BenchTarget::TrashInventory { items, seed, json }),
+            ..
+        } => {
+            #[cfg(feature = "dev-fixtures")]
+            {
+                trash_inventory_bench::run(items, seed, json)
+            }
+            #[cfg(not(feature = "dev-fixtures"))]
+            {
+                let _ = (items, seed, json);
+                Err(CliError::Msg(
+                    "`bench trash-inventory` requires the `dev-fixtures` feature".into(),
+                ))
+            }
+        }
+        Commands::Bench {
             small_files: true,
             entries,
             iterations,
@@ -2936,6 +2984,13 @@ fn run_main_inner() -> Result<i32, CliError> {
         Commands::Trash { path, queue } => {
             let out = run_trash_queued(&path, queue.options())?;
             print!("{out}");
+            Ok(())
+        }
+        Commands::TrashBin { action } => {
+            let out = run_trash_bin(action)?;
+            if !out.is_empty() {
+                println!("{out}");
+            }
             Ok(())
         }
         Commands::Rename {
@@ -5863,6 +5918,22 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
                 io::stdout().flush()?;
                 printed += 1;
             }
+            Some(Event::TrashUpdated {
+                pane,
+                tab,
+                generation,
+            }) => {
+                let pane = match pane {
+                    PaneSide::Left => "left",
+                    PaneSide::Right => "right",
+                };
+                println!(
+                    "TrashUpdated pane={pane} tab={} generation={generation}",
+                    tab.get()
+                );
+                io::stdout().flush()?;
+                printed += 1;
+            }
             None => {
                 // `to_api_event` returns `None` for a `WorkspaceEvent` kind
                 // with no wire representation — currently none exist
@@ -5891,6 +5962,10 @@ enum Directive {
     WaitUsage,
     /// `wait-tree`: block until the folder tree has no pending loads.
     WaitTree,
+    /// `wait-trash <left|right>`: block until the pane's active Trash tab finishes enumerating.
+    WaitTrash {
+        pane: PaneSide,
+    },
     /// Wait for a Git marker invalidation newer than the caller's generation.
     WaitGitMarkers {
         tab: TabId,
@@ -6618,6 +6693,18 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             }
             Ok(Directive::WaitTree)
         }
+        "wait-trash" => {
+            let pane = match rest {
+                "left" | "" => PaneSide::Left,
+                "right" => PaneSide::Right,
+                other => {
+                    return Err(CliError::Msg(format!(
+                        "`wait-trash` expects `left` or `right`, got `{other}`"
+                    )));
+                }
+            };
+            Ok(Directive::WaitTrash { pane })
+        }
         "wait-usage" => {
             if !rest.is_empty() {
                 return Err(CliError::Msg(format!(
@@ -7186,6 +7273,7 @@ fn format_route(route: &helm_api::PaneRoute) -> String {
         helm_api::PaneRoute::Unavailable { path, cause, .. } => {
             format!("Unavailable ({cause:?}): {}", path.as_str())
         }
+        helm_api::PaneRoute::Trash { .. } => "Trash".into(),
     }
 }
 
@@ -7240,6 +7328,9 @@ fn format_session_route(route: &helm_api::PaneRoute) -> String {
             "Unavailable({}, remote={remote:?}, cause={cause:?}, cached={has_cached_context})",
             path.as_str()
         ),
+        helm_api::PaneRoute::Trash { filter, cursor } => {
+            format!("Trash(filter={filter:?}, cursor={cursor:?})")
+        }
     }
 }
 
@@ -8417,6 +8508,17 @@ pub fn run_workspace_with_queue(
                 }
             }
             Directive::WaitTree => wait_folder_tree(&mut ws)?,
+            Directive::WaitTrash { pane } => {
+                let tab = ws.column(pane).active().id();
+                let ready = ws
+                    .wait_trash_ready(tab, SESSION_COMPLETE_TIMEOUT)
+                    .map_err(CliError::Core)?;
+                if !ready {
+                    return Err(CliError::Msg(
+                        "timed out waiting for Trash inventory enumeration".into(),
+                    ));
+                }
+            }
             Directive::WaitGitMarkers { tab, after } => {
                 // Subscriptions replay the recent backlog, including events
                 // received between the last query and this directive.
@@ -13446,6 +13548,7 @@ mod tests {
             pending_failure_count: 0,
             awaiting_resume: false,
             finish_time: None,
+            recreated_parents: Vec::new(),
             kind: None,
             source: None,
             destination: None,

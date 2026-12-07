@@ -142,6 +142,36 @@ impl Workspace {
     /// tab).
     pub fn new_tab(&mut self, side: PaneSide) -> Result<()> {
         let route = self.column(side).active().route();
+        if matches!(route, helm_api::PaneRoute::Trash { .. }) {
+            let id = self.alloc_tab_id();
+            let (mut tab, liveness, route_gen) = Tab::new_trash_placeholder(id);
+            let trash = self.trash();
+            let drives = self
+                .drives
+                .read_cached()
+                .map(|snapshot| snapshot.entries)
+                .unwrap_or_default();
+            let event_tx = self.global_event_sender();
+            let session = crate::trash_session::TrashSession::open(
+                crate::trash_session::TrashEnumContext {
+                    side,
+                    tab: id,
+                    route_liveness: liveness,
+                    expected_route_gen: route_gen,
+                    trash,
+                    drives,
+                    event_tx,
+                },
+                String::new(),
+                None,
+            );
+            tab.install_trash_session(session);
+            self.column_mut(side).push_tab(tab);
+            self.sync_folder_tree_follow();
+            self.mark_session_dirty();
+            self.note_project_places(side);
+            return Ok(());
+        }
         if !matches!(route, helm_api::PaneRoute::File { .. }) {
             let id = self.alloc_tab_id();
             let tab = Tab::catalogue(id, route)?;

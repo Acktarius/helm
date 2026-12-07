@@ -159,11 +159,22 @@ impl Progress {
     }
 }
 
+/// Typed per-item failure classification for trash restore and purge jobs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrashItemFailureKind {
+    MissingOrSpent,
+    CrossVolume,
+    OriginalVolumeUnavailable,
+    Refused,
+}
+
 /// One item that did not succeed, and why.
 #[derive(Debug, Clone)]
 pub struct ItemFailure {
     pub path: String,
     pub error: VfsError,
+    pub trash_failure: Option<TrashItemFailureKind>,
 }
 
 struct JobFailure {
@@ -171,6 +182,7 @@ struct JobFailure {
     /// Absent for job-wide errors and legacy failures with no known item.
     target: Option<VPath>,
     error: VfsError,
+    trash_failure: Option<TrashItemFailureKind>,
 }
 
 /// The path a verification failure names; `None` for every other error.
@@ -187,6 +199,7 @@ impl From<&crate::ScanError> for JobFailure {
             source: None,
             target: Some(error.path.clone()),
             error: error.error.clone(),
+            trash_failure: None,
         }
     }
 }
@@ -230,6 +243,9 @@ pub struct PendingFailure {
     /// Preserve the live typed error through a Retry, Skip or Abort decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) verify_error: Option<ParkedVerifyFailure>,
+    /// Typed trash failure classification when a trash restore or purge item failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trash_failure: Option<TrashItemFailureKind>,
     /// All failed paths when preparation of this same plan item was incomplete.
     pub scan_coverage: Vec<(String, String)>,
     pub scan_coverage_total: u64,
@@ -268,6 +284,7 @@ impl PendingFailure {
                 kind: error.kind.clone(),
                 retry_target: None,
             }),
+            trash_failure: self.trash_failure,
             scan_coverage: self
                 .scan_coverage
                 .iter()
@@ -383,6 +400,8 @@ pub struct JobSummary {
     /// moment to report). History renders "Time unavailable" for the latter
     /// rather than a fabricated timestamp.
     pub finish_time: Option<SystemTime>,
+    /// Missing parent directories recreated during a trash-restore job (bounded).
+    pub recreated_parents: Vec<String>,
 }
 
 /// Which paged queue view a caller wants from [`Engine::queue_window`].
@@ -1081,6 +1100,11 @@ fn record_may_mutate_target(record: &JobRecord, target: MutationTarget<'_>) -> b
         | JobRequest::ChangeAttributes { targets, .. } => targets
             .iter()
             .any(|path| entry_affects_target(path, target)),
+        JobRequest::TrashRestore { destination, .. } => match destination {
+            crate::TrashRestoreDestination::OriginalPath => false,
+            crate::TrashRestoreDestination::Folder(dir) => dir_affects_target(dir, target),
+        },
+        JobRequest::TrashPurge { .. } => false,
         JobRequest::TransferPairs { op, pairs } => pairs.iter().any(|(from, to)| {
             entry_affects_target(to, target)
                 || (*op == helm_api::TransferOperation::Move && entry_affects_target(from, target))
@@ -1127,18 +1151,21 @@ fn record_may_mutate_target(record: &JobRecord, target: MutationTarget<'_>) -> b
 
     request_mutates
         || record.items.iter().any(|item| {
-            entry_affects_target(item.target(), target)
-                || (item.action() == ItemAction::MoveEntry
-                    && item
-                        .source()
-                        .is_some_and(|source| entry_affects_target(source, target)))
+            item.action() != ItemAction::TrashPurge
+                && (entry_affects_target(item.target(), target)
+                    || (item.action() == ItemAction::MoveEntry
+                        && item
+                            .source()
+                            .is_some_and(|source| entry_affects_target(source, target))))
         })
 }
 
 fn record_may_mutate_folders(record: &JobRecord, target: MutationTarget<'_>) -> bool {
     if matches!(
         record.spec.request,
-        crate::JobRequest::Undo { .. } | crate::JobRequest::Trash { .. }
+        crate::JobRequest::Undo { .. }
+            | crate::JobRequest::Trash { .. }
+            | crate::JobRequest::TrashRestore { .. }
     ) {
         // These plans identify the affected paths without their entry kind.
         return record_may_mutate_target(record, target);
@@ -1258,6 +1285,8 @@ struct JobRecord {
     /// [`nth_pending_file`] leaves them out of the pending view. Seeded from
     /// the journal by [`JobRecord::recovered`]; empty for every other job.
     finished_ahead: BTreeSet<usize>,
+    /// Recreated parent directories observed during a trash-restore job (deduplicated, bounded).
+    recreated_parents: Vec<String>,
     /// Items that were in flight when this job was recovered — started and
     /// never recorded finished before the process died, so each may already
     /// have published (F18). Its copy is told so, and recognises its own
@@ -2018,6 +2047,7 @@ fn waiting_ref(
 fn request_route<'a, P: Default>(
     request: &'a JobRequest,
     render: impl Fn(HistoryPath<'a>) -> P,
+    render_text: impl Fn(String) -> P,
 ) -> RouteSummary<P> {
     let display = |path: &'a VPath, child| {
         render(HistoryPath {
@@ -2139,6 +2169,52 @@ fn request_route<'a, P: Default>(
         JobRequest::Trash { targets } => RouteSummary::Remove {
             targets: source_summary(targets),
         },
+        JobRequest::TrashRestore { items, destination } => {
+            let representative = items
+                .first()
+                .map(|item| {
+                    render_text(
+                        item.proof
+                            .display_original_path()
+                            .unwrap_or_else(|| item.proof.display_name()),
+                    )
+                })
+                .unwrap_or_default();
+            let destination_label = match destination {
+                crate::TrashRestoreDestination::Folder(dir) => display(dir, None),
+                crate::TrashRestoreDestination::OriginalPath => render_text(
+                    items
+                        .first()
+                        .and_then(|item| item.proof.display_original_path())
+                        .unwrap_or_else(|| "Original location".to_owned()),
+                ),
+            };
+            RouteSummary::Transfer {
+                sources: SourceSummary {
+                    count: items.len() as u64,
+                    representative,
+                },
+                destination: destination_label,
+            }
+        }
+        JobRequest::TrashPurge { items } => {
+            let representative = items
+                .first()
+                .map(|item| {
+                    render_text(
+                        item.proof
+                            .display_original_path()
+                            .unwrap_or_else(|| item.proof.display_name()),
+                    )
+                })
+                .unwrap_or_default();
+            RouteSummary::Remove {
+                targets: SourceSummary {
+                    count: items.len() as u64,
+                    representative,
+                },
+            }
+        }
         JobRequest::ChangeAttributes { targets, .. } => RouteSummary::Modify {
             targets: source_summary(targets),
         },
@@ -2154,13 +2230,17 @@ fn request_route<'a, P: Default>(
 }
 
 fn route_summary(request: &JobRequest) -> RouteSummary {
-    request_route(request, |path| {
-        HistoryPath {
-            child: None,
-            ..path
-        }
-        .display()
-    })
+    request_route(
+        request,
+        |path| {
+            HistoryPath {
+                child: None,
+                ..path
+            }
+            .display()
+        },
+        |text| text,
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -2217,7 +2297,7 @@ fn history_source(
 fn history_paths(
     request: &JobRequest,
 ) -> (Option<(HistoryPath<'_>, u64)>, Option<HistoryPath<'_>>) {
-    let route = request_route(request, Some);
+    let route = request_route(request, Some, |_| None);
     match route {
         RouteSummary::Transfer {
             sources,
@@ -2283,7 +2363,18 @@ fn first_destination(request: &JobRequest) -> Option<VPath> {
         | JobRequest::MkdirAll { path, .. }
         | JobRequest::CreateFile { path } => Some(path.clone()),
         JobRequest::ChangeAttributes { targets, .. } => targets.first().cloned(),
-        JobRequest::Delete { .. } | JobRequest::Trash { .. } | JobRequest::Undo { .. } => None,
+        JobRequest::TrashRestore {
+            destination: crate::TrashRestoreDestination::Folder(dir),
+            ..
+        } => Some(dir.clone()),
+        JobRequest::Delete { .. }
+        | JobRequest::Trash { .. }
+        | JobRequest::TrashRestore {
+            destination: crate::TrashRestoreDestination::OriginalPath,
+            ..
+        }
+        | JobRequest::TrashPurge { .. }
+        | JobRequest::Undo { .. } => None,
     }
 }
 
@@ -2438,6 +2529,8 @@ fn work_unit(request: &JobRequest) -> WorkUnit {
         | JobRequest::CombineFiles { .. } => WorkUnit::Bytes,
         JobRequest::Delete { .. }
         | JobRequest::Trash { .. }
+        | JobRequest::TrashRestore { .. }
+        | JobRequest::TrashPurge { .. }
         | JobRequest::Rename { .. }
         | JobRequest::MultiRename { .. }
         | JobRequest::Mkdir { .. }
@@ -2539,7 +2632,8 @@ impl JobRecord {
             None => (items_total, bytes_total, files_total, files_settled_total),
         };
         // Typed verify failures survive in the transfer history; failed-item
-        // records keep only their reason text.
+        // records keep only their reason text. Typed trash failure kinds
+        // survive in `job.trash_failures` keyed by failure ordinal.
         let mut typed: Vec<VfsError> = job
             .transfer_history
             .failures
@@ -2553,7 +2647,8 @@ impl JobRecord {
                 Some((items, total)) => (
                     items
                         .into_iter()
-                        .map(|item| {
+                        .enumerate()
+                        .map(|(ordinal, item)| {
                             let (source, target, message) = item.into_parts();
                             let shown = target.as_ref().map(VPath::display);
                             let error = typed
@@ -2567,6 +2662,7 @@ impl JobRecord {
                                 source,
                                 target,
                                 error,
+                                trash_failure: job.trash_failures.get(&(ordinal as u64)).copied(),
                             }
                         })
                         .collect::<Vec<_>>(),
@@ -2574,24 +2670,41 @@ impl JobRecord {
                     FailureDetails::Recorded,
                 ),
                 // Journals without failed-item records (written before
-                // format 12) still list their typed verify failures.
-                None => (
-                    typed
+                // format 12) or non-terminal jobs still list their typed verify
+                // and trash failures.
+                None => {
+                    let mut list: Vec<JobFailure> = typed
                         .into_iter()
                         .map(|error| JobFailure {
                             source: None,
                             target: verify_failure_path(&error)
                                 .and_then(|path| VPath::parse(path).ok()),
                             error,
+                            trash_failure: None,
                         })
-                        .collect::<Vec<_>>(),
-                    job.failures,
-                    if job.state.is_terminal() && job.failures > 0 {
-                        FailureDetails::Unavailable
-                    } else {
-                        FailureDetails::Recorded
-                    },
-                ),
+                        .collect();
+                    if list.is_empty() && !job.trash_failures.is_empty() {
+                        for ordinal in 0..job.failures {
+                            list.push(JobFailure {
+                                source: None,
+                                target: None,
+                                error: VfsError::Other {
+                                    message: "recorded before the restart".to_owned(),
+                                },
+                                trash_failure: job.trash_failures.get(&ordinal).copied(),
+                            });
+                        }
+                    }
+                    (
+                        list,
+                        job.failures,
+                        if job.state.is_terminal() && job.failures > 0 {
+                            FailureDetails::Unavailable
+                        } else {
+                            FailureDetails::Recorded
+                        },
+                    )
+                }
             };
         let unlisted_failures = failure_count.saturating_sub(failures.len() as u64);
         // A job whose paths could not be written down faithfully is not
@@ -2650,6 +2763,7 @@ impl JobRecord {
             items: job.items,
             cursor: job.cursor,
             finished_ahead: job.finished_beyond_cursor,
+            recreated_parents: job.recreated_parents,
             recovered_in_flight: BTreeSet::new(),
             recovered_verified_copies: job.verified_copies,
             recovered_move_sources: Some(job.verified_move_sources),
@@ -2812,6 +2926,7 @@ impl JobRecord {
             pending_failure_count: self.pending_failures.len() as u64,
             awaiting_resume: self.awaiting_resume,
             finish_time: self.finish_time,
+            recreated_parents: self.recreated_parents.clone(),
         }
     }
 
@@ -2995,6 +3110,8 @@ impl<'a> RetryPlan<'a> {
             JobRequest::Pack { .. }
             | JobRequest::SplitFile { .. }
             | JobRequest::CombineFiles { .. }
+            | JobRequest::TrashRestore { .. }
+            | JobRequest::TrashPurge { .. }
             | JobRequest::Undo { .. } => return Err(RetryRefusal::Unsupported),
         };
         let plan = Self { record, kind };
@@ -3386,18 +3503,36 @@ fn remember_backup_checkpoint(
     }
 }
 
-// Runtime cursor evidence is deliberately absent from undo receipts and journals.
-fn take_entry_observations(record: &mut JobRecord, mutations: &mut Vec<ItemMutation>) {
-    mutations.retain(|mutation| {
-        if let ItemMutation::ObservedEntry { target, identity } = mutation {
+// Runtime cursor evidence and recreated parent reports are extracted before
+// undo binding so irreversible trash restores keep their fast path.
+fn take_entry_observations(
+    record: &mut JobRecord,
+    mutations: &mut Vec<ItemMutation>,
+) -> Vec<String> {
+    let mut recreated_parents = Vec::new();
+    mutations.retain(|mutation| match mutation {
+        ItemMutation::ObservedEntry { target, identity } => {
             if record.entry_observations.len() < 16 {
                 record.entry_observations.push((target.clone(), *identity));
             }
             false
-        } else {
-            true
         }
+        ItemMutation::RecreatedParents { parents } => {
+            for parent in parents {
+                if !recreated_parents.contains(parent) {
+                    recreated_parents.push(parent.clone());
+                }
+                if record.recreated_parents.len() < 128
+                    && !record.recreated_parents.contains(parent)
+                {
+                    record.recreated_parents.push(parent.clone());
+                }
+            }
+            false
+        }
+        _ => true,
     });
+    recreated_parents
 }
 
 fn bind_item_mutations<'identity>(
@@ -3425,7 +3560,10 @@ fn bind_item_mutations<'identity>(
     }
     let provider_identity = provider_identity();
     for mutation in mutations {
-        if matches!(mutation, ItemMutation::ObservedEntry { .. }) {
+        if matches!(
+            mutation,
+            ItemMutation::ObservedEntry { .. } | ItemMutation::RecreatedParents { .. }
+        ) {
             continue;
         }
         let identity = match provider_identity {
@@ -3437,7 +3575,9 @@ fn bind_item_mutations<'identity>(
                     ItemMutation::Relocated { to, .. }
                     | ItemMutation::ManagedRelocated { to, .. } => to,
                     ItemMutation::Trashed { original, .. } => original,
-                    ItemMutation::ObservedEntry { .. } => continue,
+                    ItemMutation::ObservedEntry { .. } | ItemMutation::RecreatedParents { .. } => {
+                        continue
+                    }
                     ItemMutation::Irreversible { reason } => {
                         facts.unavailable_reasons.push(reason.clone());
                         continue;
@@ -3452,7 +3592,7 @@ fn bind_item_mutations<'identity>(
             }
         };
         let effect = match mutation {
-            ItemMutation::ObservedEntry { .. } => continue,
+            ItemMutation::ObservedEntry { .. } | ItemMutation::RecreatedParents { .. } => continue,
             ItemMutation::Created { target, proof } => crate::UndoEffect::Created {
                 target: EffectPath::new(identity, target),
                 proof,
@@ -3542,6 +3682,8 @@ fn undo_origin(request: &crate::JobRequest) -> Option<UndoOrigin> {
         crate::JobRequest::Move { .. } | crate::JobRequest::MoveTo { .. } => Some(UndoOrigin::Move),
         crate::JobRequest::Delete { .. } => Some(UndoOrigin::PermanentDelete),
         crate::JobRequest::Trash { .. } => Some(UndoOrigin::Trash),
+        crate::JobRequest::TrashRestore { .. } => Some(UndoOrigin::TrashRestore),
+        crate::JobRequest::TrashPurge { .. } => Some(UndoOrigin::TrashPurge),
         crate::JobRequest::Rename { .. } => Some(UndoOrigin::Rename),
         crate::JobRequest::MultiRename { .. } => Some(UndoOrigin::MultiRename),
         crate::JobRequest::Mkdir { .. } | crate::JobRequest::MkdirAll { .. } => {
@@ -3659,12 +3801,16 @@ fn arm_terminal_job(shared: &Arc<Shared>, id: u64) {
             }
             RecoveredUndo::Ready(receipt)
         } else {
-            let reason = candidate
-                .facts
-                .unavailable_reasons
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "operation contains an irreversible change".to_owned());
+            let reason = match candidate.origin {
+                UndoOrigin::TrashRestore => crate::TRASH_RESTORE_UNDO_BARRIER_REASON.to_owned(),
+                UndoOrigin::TrashPurge => crate::TRASH_PURGE_UNDO_BARRIER_REASON.to_owned(),
+                _ => candidate
+                    .facts
+                    .unavailable_reasons
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "operation contains an irreversible change".to_owned()),
+            };
             let descriptor = UndoUnavailable::new(
                 candidate.source_job_id,
                 candidate.origin,
@@ -3711,6 +3857,7 @@ fn reverse_job_record(
         items: Vec::new(),
         cursor: 0,
         finished_ahead: BTreeSet::new(),
+        recreated_parents: Vec::new(),
         recovered_in_flight: BTreeSet::new(),
         recovered_verified_copies: BTreeMap::new(),
         recovered_move_sources: None,
@@ -5186,6 +5333,7 @@ impl Engine {
             retry_ids: BTreeSet::new(),
             cursor: 0,
             finished_ahead: BTreeSet::new(),
+            recreated_parents: Vec::new(),
             recovered_in_flight: BTreeSet::new(),
             recovered_verified_copies: BTreeMap::new(),
             recovered_move_sources: None,
@@ -5452,7 +5600,7 @@ impl Engine {
             });
         }
         let decision_guard = lock(&self.shared.decision_lock);
-        let (index, target) =
+        let (index, target, project_target) =
             {
                 let jobs = lock(&self.shared.jobs);
                 let record = jobs.get(&id.get()).ok_or_else(|| Self::unknown_job(id))?;
@@ -5477,11 +5625,20 @@ impl Engine {
                 if item.action() == crate::ItemAction::PackMember {
                     crate::plan::require_packable_extension(&target)?;
                 }
-                (index, target)
+                let project_target = if item.action() == crate::ItemAction::TrashRestore
+                    && item
+                        .trash_restore_payload()
+                        .is_some_and(|p| p.destination_dir.is_none())
+                {
+                    helm_vfs::VPath::from_segments(vec![name.into()])
+                } else {
+                    target.clone()
+                };
+                (index, target, project_target)
             };
         // Pure provider-owned geometry check: a native path prefix is not a
         // basename, while virtual providers may accept the same spelling.
-        match self.shared.provider.project_os_path(&target) {
+        match self.shared.provider.project_os_path(&project_target) {
             Ok(_) | Err(VfsError::Unsupported { .. }) => {}
             Err(error) => {
                 return Err(OpsError::InvalidRequest {
@@ -6031,6 +6188,11 @@ impl Engine {
                     .iter()
                     .any(|path| uses(path) || (*recursive && overlaps(path))),
                 JobRequest::Trash { targets } => targets.iter().any(overlaps),
+                JobRequest::TrashRestore { destination, .. } => match destination {
+                    crate::TrashRestoreDestination::OriginalPath => false,
+                    crate::TrashRestoreDestination::Folder(dir) => uses(dir),
+                },
+                JobRequest::TrashPurge { .. } => false,
                 JobRequest::Rename { from, to }
                 | JobRequest::CopyTo {
                     source: from,
@@ -6081,7 +6243,9 @@ impl Engine {
             };
             (request_uses
                 || record.items.iter().any(|item| {
-                    if item.action() == crate::ItemAction::MoveEntry {
+                    if item.action() == crate::ItemAction::TrashPurge {
+                        false
+                    } else if item.action() == crate::ItemAction::MoveEntry {
                         overlaps(item.target()) || item.source().is_some_and(overlaps)
                     } else {
                         uses(item.target()) || item.source().is_some_and(uses)
@@ -6091,12 +6255,43 @@ impl Engine {
         })
     }
 
+    /// The trash backend attached to this engine.
+    pub fn trash(&self) -> Arc<dyn Trash> {
+        Arc::clone(&self.shared.trash)
+    }
+
     /// Current monotonic terminal-settlement watermark.
     ///
     /// Callers snapshot this once when attaching to an engine, then pass it to
     /// [`Self::settled_mutated_targets`] so only newly settled jobs are tested.
     pub fn terminal_sequence_cursor(&self) -> u64 {
         self.shared.next_terminal_seq.load(Ordering::Acquire)
+    }
+
+    /// Returns `true` if any trash-mutating job (`Trash`, `TrashRestore`, or
+    /// `TrashPurge`) settled since `since`, paired with the new watermark.
+    pub fn settled_trash_mutation_since(&self, since: u64) -> (bool, u64) {
+        let current = self.shared.next_terminal_seq.load(Ordering::Acquire);
+        if current <= since {
+            return (false, since);
+        }
+        let jobs = lock(&self.shared.jobs);
+        let end = self.shared.next_terminal_seq.load(Ordering::Acquire);
+        let mutated = jobs.values().any(|record| {
+            let Some(seq) = record.terminal_sequence else {
+                return false;
+            };
+            if seq < since || seq >= end {
+                return false;
+            }
+            matches!(
+                record.spec.request,
+                JobRequest::Trash { .. }
+                    | JobRequest::TrashRestore { .. }
+                    | JobRequest::TrashPurge { .. }
+            )
+        });
+        (mutated, end)
     }
 
     /// Indices into `targets` whose listings may have been mutated by jobs that
@@ -6475,6 +6670,7 @@ impl Engine {
                     ItemFailure {
                         path: path.map_or_else(String::new, VPath::display),
                         error: failure.error.clone(),
+                        trash_failure: failure.trash_failure,
                     }
                 })
                 .collect(),
@@ -6785,6 +6981,7 @@ fn scan_pending_failures(
                 target: error.path.display(),
                 reason: error.error.to_string(),
                 verify_error: None,
+                trash_failure: None,
                 scan_coverage: Vec::new(),
                 scan_coverage_total: 0,
                 effects: Vec::new(),
@@ -6849,8 +7046,36 @@ fn conflict_availability(
             | ItemAction::SplitPart
             | ItemAction::SplitManifest
             | ItemAction::CombineFiles
+            | ItemAction::TrashRestore
     ) {
         return unavailable("this operation has no destination collision answer");
+    }
+    if item.action() == ItemAction::TrashRestore {
+        if matches!(
+            decision,
+            Some(ConflictDecision::Overwrite | ConflictDecision::OverwriteOlder)
+        ) {
+            return unavailable("Restoring from Trash never overwrites an existing entry");
+        }
+        if matches!(decision, None | Some(ConflictDecision::Rename)) {
+            let has_parent = item.trash_restore_payload().is_some_and(|payload| {
+                payload.destination_dir.is_some()
+                    || payload
+                        .item
+                        .proof
+                        .original_path()
+                        .and_then(|p| {
+                            p.parent()
+                                .filter(|parent| !parent.as_os_str().is_empty())
+                                .map(|_| ())
+                        })
+                        .is_some()
+            });
+            if !has_parent {
+                return unavailable("item has no parent folder to restore under another name");
+            }
+        }
+        return DecisionAvailability::Available;
     }
     if matches!(decision, None | Some(ConflictDecision::Rename)) {
         if item.target().segments().is_empty() {
@@ -6977,6 +7202,8 @@ pub(crate) fn retry_available(failure: &PendingFailure, items: &[PlanItem]) -> b
                 crate::ItemAction::CreateDir
                 | crate::ItemAction::EnsureDir
                 | crate::ItemAction::Trash
+                | crate::ItemAction::TrashRestore
+                | crate::ItemAction::TrashPurge
                 | crate::ItemAction::SetAttributes => {
                     end == index + 1 && failure.retry_proof == RetryProof::BeforeMutation
                 }
@@ -7005,6 +7232,7 @@ fn finalize_pending_failure(
             source: None,
             target: record.pending_scan_paths.get(ordinal).cloned(),
             error,
+            trash_failure: failure.trash_failure,
         }),
         FailureIdentity::Item { index, end } => {
             let members = record.items[index..end].to_vec();
@@ -7018,6 +7246,7 @@ fn finalize_pending_failure(
                 end - index,
                 is_file_item(&members[0]),
                 error,
+                failure.trash_failure,
                 JobUndoFacts::default(),
                 &mut Settled::default(),
                 true,
@@ -8100,6 +8329,8 @@ struct Settled {
     failed_stop: bool,
     failure: Option<PendingFailure>,
     transfer: Option<crate::journal::TransferOutcome>,
+    trash_failure: Option<TrashItemFailureKind>,
+    recreated_parents: Vec<String>,
 }
 
 impl Settled {
@@ -8253,6 +8484,7 @@ fn checkpoint_item(
             && matches!(
                 outcome,
                 Executed::Failed(_)
+                    | Executed::FailedWithKind { .. }
                     | Executed::RetryableFailed { .. }
                     | Executed::FailedWithMutations { .. }
                     | Executed::ScanFailed(_)
@@ -8283,7 +8515,7 @@ fn checkpoint_item(
                 record.source_folders_kept = record.source_folders_kept.saturating_add(1);
                 settled.transfer = Some(crate::journal::TransferOutcome::SourceFolderKept);
             }
-            take_entry_observations(record, &mut mutations);
+            settled.recreated_parents = take_entry_observations(record, &mut mutations);
             let facts = bind_item_mutations(|| validated_provider_identity(shared), mutations);
             record_undo_facts(record, index, &facts);
             settled
@@ -8429,6 +8661,7 @@ fn checkpoint_item(
                     batch_len,
                     count_as_file,
                     error.error.clone(),
+                    None,
                     JobUndoFacts::default(),
                     &mut settled,
                     true,
@@ -8454,6 +8687,7 @@ fn checkpoint_item(
                 batch_len,
                 count_as_file,
                 error,
+                None,
                 JobUndoFacts::default(),
                 &mut settled,
                 false,
@@ -8468,6 +8702,22 @@ fn checkpoint_item(
                 batch_len,
                 count_as_file,
                 error,
+                None,
+                JobUndoFacts::default(),
+                &mut settled,
+                true,
+            );
+        }
+        Executed::FailedWithKind { error, kind } => {
+            settle_failure(
+                shared,
+                record,
+                index,
+                members,
+                batch_len,
+                count_as_file,
+                error,
+                Some(kind),
                 JobUndoFacts::default(),
                 &mut settled,
                 true,
@@ -8477,7 +8727,7 @@ fn checkpoint_item(
             error,
             mut mutations,
         } => {
-            take_entry_observations(record, &mut mutations);
+            settled.recreated_parents = take_entry_observations(record, &mut mutations);
             let facts = bind_item_mutations(|| validated_provider_identity(shared), mutations);
             record_undo_facts(record, index, &facts);
             settle_failure(
@@ -8488,6 +8738,7 @@ fn checkpoint_item(
                 batch_len,
                 count_as_file,
                 error,
+                None,
                 facts,
                 &mut settled,
                 true,
@@ -8581,7 +8832,13 @@ fn checkpoint_item(
         } else if failure.unavailable_reasons.is_empty() {
             // No typed proof means effects may be unknown, even when no
             // mutation receipt could be captured. An older Undo is unsafe.
-            let reason = "failed attempt has unknown public effects".to_owned();
+            let reason = match item.action() {
+                crate::ItemAction::TrashRestore => {
+                    crate::TRASH_RESTORE_UNDO_BARRIER_REASON.to_owned()
+                }
+                crate::ItemAction::TrashPurge => crate::TRASH_PURGE_UNDO_BARRIER_REASON.to_owned(),
+                _ => "failed attempt has unknown public effects".to_owned(),
+            };
             failure.unavailable_reasons.push(reason.clone());
             record_undo_facts(
                 record,
@@ -8611,6 +8868,7 @@ fn settle_failure(
     batch_len: usize,
     count_as_file: bool,
     error: VfsError,
+    trash_failure: Option<TrashItemFailureKind>,
     facts: JobUndoFacts,
     settled: &mut Settled,
     non_conflict: bool,
@@ -8635,6 +8893,7 @@ fn settle_failure(
                 kind,
                 retry_target: None,
             }),
+            trash_failure,
             scan_coverage: Vec::new(),
             scan_coverage_total: 0,
             effects: facts.effects,
@@ -8647,6 +8906,7 @@ fn settle_failure(
         return;
     }
     settled.transfer = verify_error.map(crate::journal::TransferOutcome::VerifyFailed);
+    settled.trash_failure = trash_failure;
     settled
         .finished
         .push((index, ItemOutcome::Failed, 0, facts));
@@ -8667,6 +8927,7 @@ fn settle_failure(
             source: item.source().cloned(),
             target: Some(item.target().clone()),
             error,
+            trash_failure,
         },
     );
     if count_as_file {
@@ -8744,7 +9005,7 @@ fn journal_settled(shared: &Arc<Shared>, id: u64, index: usize, settled: &Settle
                     receipt,
                 )
             } else {
-                journal.finished(
+                journal.finished_with_trash(
                     JobId::new(id),
                     *finished,
                     *outcome,
@@ -8755,6 +9016,16 @@ fn journal_settled(shared: &Arc<Shared>, id: u64, index: usize, settled: &Settle
                         settled.transfer.as_ref()
                     } else {
                         None
+                    },
+                    if *finished == index {
+                        settled.trash_failure
+                    } else {
+                        None
+                    },
+                    if *finished == index {
+                        &settled.recreated_parents
+                    } else {
+                        &[]
                     },
                 )
             }
@@ -9322,6 +9593,7 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
                     source,
                     target: Some(target),
                     error,
+                    trash_failure: None,
                 });
                 record.spec.error_policy == helm_api::ErrorPolicy::Stop
             } else {
@@ -9385,6 +9657,7 @@ fn fail_job(shared: &Arc<Shared>, id: u64, err: &OpsError) {
                 error: VfsError::Other {
                     message: err.to_string(),
                 },
+                trash_failure: None,
             });
             // Terminal: nothing is "current" any more.
             clear_in_flight(record);
@@ -10050,6 +10323,8 @@ mod samples_capacity_tests {
             parked: None,
             in_flight: Vec::new(),
             finished_beyond_cursor: std::collections::BTreeSet::new(),
+            recreated_parents: Vec::new(),
+            trash_failures: BTreeMap::new(),
             last_successful_copy: None,
             exact: true,
             undo_effects: Vec::new(),
@@ -10142,6 +10417,7 @@ mod decision_durability_tests {
                     error: VfsError::Other {
                         message: format!("failure {i}"),
                     },
+                    trash_failure: None,
                 }));
         }
         let rows = |engine: &Engine| {

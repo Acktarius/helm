@@ -177,6 +177,8 @@ pub struct Root {
     pub auto_quarantine: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_purge: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_free_space_bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -234,6 +236,8 @@ pub struct EffectiveRoot {
     pub auto_quarantine: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_purge: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_free_space_bytes: Option<u64>,
 }
 
 impl EffectiveRoot {
@@ -681,6 +685,25 @@ impl Documents {
                     }
                 }
             }
+            if root.auto_purge == Some(true) && root.quarantine_days.is_none() {
+                return Err(invalid(
+                    &portable,
+                    &format!("root.{}.auto_purge", root.id),
+                    "automatic deletion requires a quarantine keep period",
+                    format!(
+                        "set root.{}.quarantine_days first, or turn auto_purge off",
+                        root.id
+                    ),
+                ));
+            }
+            if root.low_free_space_bytes == Some(0) {
+                return Err(invalid(
+                    &portable,
+                    &format!("root.{}.low_free_space_bytes", root.id),
+                    "low free space threshold is zero",
+                    "enter a positive size such as 10G, 500M, or bytes, or unset",
+                ));
+            }
             roots.push(EffectiveRoot {
                 id: root.id.clone(),
                 mode: root.mode,
@@ -692,6 +715,7 @@ impl Documents {
                 quarantine_days: root.quarantine_days,
                 auto_quarantine: root.auto_quarantine,
                 auto_purge: root.auto_purge,
+                low_free_space_bytes: root.low_free_space_bytes,
             });
         }
         for id in self.local.paths.keys() {
@@ -846,6 +870,7 @@ impl Documents {
                     quarantine_days: None,
                     auto_quarantine: draft.auto_quarantine,
                     auto_purge: draft.auto_purge,
+                    low_free_space_bytes: None,
                 });
                 if is_unified_all || auto_configure {
                     if self.portable.sessions.root.is_none() && accepts_tmp {
@@ -885,6 +910,7 @@ impl Documents {
                     quarantine_days: None,
                     auto_quarantine: None,
                     auto_purge: None,
+                    low_free_space_bytes: None,
                 });
             }
             ManagedConfigEdit::RemoveRoot { id } => {
@@ -934,7 +960,7 @@ impl Documents {
                 let value = match parts.as_slice() {
                     ["policy", "max_retain_days"] => DEFAULT_MAX_DAYS.to_string(),
                     ["root", _, "mode"] => "observe".into(),
-                    ["root", _, "quarantine_days"]
+                    ["root", _, "quarantine_days" | "low_free_space_bytes"]
                     | ["root", _, "kind" | "kinds" | "layout" | "retain_days" | "auto_quarantine"
                     | "auto_purge"]
                     | ["paths", _]
@@ -1040,6 +1066,19 @@ impl Documents {
                                     "enter a whole number of days including zero, or unset",
                                 )
                             })?)
+                        };
+                    }
+                    ["root", id, "low_free_space_bytes"] => {
+                        let root = self
+                            .portable
+                            .root
+                            .iter_mut()
+                            .find(|root| root.id == *id)
+                            .ok_or_else(|| missing(&portable, &setting, id))?;
+                        root.low_free_space_bytes = if value.eq_ignore_ascii_case("unset") {
+                            None
+                        } else {
+                            Some(parse_byte_threshold(&portable, &setting, &value)?)
                         };
                     }
                     ["root", id, field @ ("kind" | "retain_days")] => {
@@ -1338,9 +1377,9 @@ fn days(file: &Path, setting: &str, value: &str) -> Result<u32, ManagedError> {
 }
 
 fn optional_bool(file: &Path, setting: &str, value: &str) -> Result<Option<bool>, ManagedError> {
-    match value {
-        "true" => Ok(Some(true)),
-        "false" => Ok(Some(false)),
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "on" | "yes" => Ok(Some(true)),
+        "false" | "off" | "no" => Ok(Some(false)),
         "unset" => Ok(None),
         _ => Err(invalid(
             file,
@@ -1351,6 +1390,61 @@ fn optional_bool(file: &Path, setting: &str, value: &str) -> Result<Option<bool>
     }
 }
 
+fn parse_byte_threshold(file: &Path, setting: &str, value: &str) -> Result<u64, ManagedError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(invalid(
+            file,
+            setting,
+            "low free space threshold is empty",
+            "enter a positive size such as 10G, 500M, or bytes, or unset",
+        ));
+    }
+    let split = trimmed
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(trimmed.len());
+    let (digits, unit) = trimmed.split_at(split);
+    let count: u64 = digits.parse().map_err(|_| {
+        invalid(
+            file,
+            setting,
+            format!("{value:?} is not a valid byte size"),
+            "enter a positive whole number optionally followed by K, M, G, or T (or unset)",
+        )
+    })?;
+    let multiplier: u64 = match unit.trim().to_ascii_uppercase().as_str() {
+        "" | "B" => 1,
+        "K" | "KB" | "KIB" => 1024,
+        "M" | "MB" | "MIB" => 1024 * 1024,
+        "G" | "GB" | "GIB" => 1024 * 1024 * 1024,
+        "T" | "TB" | "TIB" => 1024 * 1024 * 1024 * 1024,
+        _ => {
+            return Err(invalid(
+                file,
+                setting,
+                format!("unknown size unit in {value:?}"),
+                "use bytes or a suffix like K, M, G, or T (for example 10G)",
+            ))
+        }
+    };
+    let bytes = count.checked_mul(multiplier).ok_or_else(|| {
+        invalid(
+            file,
+            setting,
+            format!("{value:?} is too large"),
+            "enter a smaller threshold",
+        )
+    })?;
+    if bytes == 0 {
+        return Err(invalid(
+            file,
+            setting,
+            "low free space threshold is zero",
+            "enter a positive size such as 10G, 500M, or bytes, or unset",
+        ));
+    }
+    Ok(bytes)
+}
 pub(super) fn check_id<'a>(
     file: &Path,
     setting: &str,

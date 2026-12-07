@@ -14553,6 +14553,483 @@ expression: rendered
     "bindings": []
   },
   {
+    "id": "trash.empty",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        },
+        "TrashCapture": {
+          "additionalProperties": false,
+          "description": "Bounded capture carried by `trash.restore`, `trash.restore_to`, `trash.purge`, and `trash.empty` instead of arrays of item keys.",
+          "properties": {
+            "inventory_generation": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "selection_revision": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "inventory_generation",
+            "pane",
+            "selection_revision",
+            "tab"
+          ],
+          "type": "object"
+        }
+      },
+      "description": "Arguments for `trash.empty`.",
+      "properties": {
+        "capture": {
+          "$ref": "#/definitions/TrashCapture"
+        },
+        "confirmed": {
+          "default": false,
+          "description": "Must be `true` to permanently empty; no user setting can disable confirmation.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "capture"
+      ],
+      "title": "TrashEmptyArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "trash.open",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/TrashOpenArgs"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "definitions": {
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        },
+        "TrashOpenArgs": {
+          "additionalProperties": false,
+          "description": "Arguments for `trash.open`.",
+          "properties": {
+            "pane": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/PaneSide"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Target pane; defaults to the active pane when omitted."
+            }
+          },
+          "type": "object"
+        }
+      },
+      "title": "Nullable_TrashOpenArgs"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "trash.purge",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        },
+        "TrashCapture": {
+          "additionalProperties": false,
+          "description": "Bounded capture carried by `trash.restore`, `trash.restore_to`, `trash.purge`, and `trash.empty` instead of arrays of item keys.",
+          "properties": {
+            "inventory_generation": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "selection_revision": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "inventory_generation",
+            "pane",
+            "selection_revision",
+            "tab"
+          ],
+          "type": "object"
+        }
+      },
+      "description": "Arguments for `trash.purge`.",
+      "properties": {
+        "capture": {
+          "$ref": "#/definitions/TrashCapture"
+        },
+        "confirmed": {
+          "default": false,
+          "description": "Must be `true` to permanently delete; no user setting can disable confirmation.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "capture"
+      ],
+      "title": "TrashPurgeArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "trash.restore",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "ConflictPolicy": {
+          "description": "What to do when a destination already exists.\n\nNo `Default`: `ARCHITECTURE.md` §5.4 requires that a job never silently overwrites, and a default is how that erodes.",
+          "oneOf": [
+            {
+              "description": "Park the job and wait for a decision.",
+              "enum": [
+                "Ask"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Replace the existing destination.",
+              "enum": [
+                "Overwrite"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Replace a regular file only when the destination is strictly older.",
+              "enum": [
+                "OverwriteOlder"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Leave it alone and record the item as skipped.",
+              "enum": [
+                "Skip"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Write beside it under a deterministically derived name.",
+              "enum": [
+                "Rename"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Record the item as failed and touch nothing.",
+              "enum": [
+                "Fail"
+              ],
+              "type": "string"
+            }
+          ]
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        },
+        "TrashCapture": {
+          "additionalProperties": false,
+          "description": "Bounded capture carried by `trash.restore`, `trash.restore_to`, `trash.purge`, and `trash.empty` instead of arrays of item keys.",
+          "properties": {
+            "inventory_generation": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "selection_revision": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "inventory_generation",
+            "pane",
+            "selection_revision",
+            "tab"
+          ],
+          "type": "object"
+        }
+      },
+      "description": "Arguments for `trash.restore`.",
+      "properties": {
+        "capture": {
+          "$ref": "#/definitions/TrashCapture"
+        },
+        "conflict_policy": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ConflictPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Conflict policy (`Ask`, `Skip`, `Rename`, `Fail`). `Overwrite` and `OverwriteOlder` are always refused. Defaults to `Ask`."
+        }
+      },
+      "required": [
+        "capture"
+      ],
+      "title": "TrashRestoreArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "trash.restore_to",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "ConflictPolicy": {
+          "description": "What to do when a destination already exists.\n\nNo `Default`: `ARCHITECTURE.md` §5.4 requires that a job never silently overwrites, and a default is how that erodes.",
+          "oneOf": [
+            {
+              "description": "Park the job and wait for a decision.",
+              "enum": [
+                "Ask"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Replace the existing destination.",
+              "enum": [
+                "Overwrite"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Replace a regular file only when the destination is strictly older.",
+              "enum": [
+                "OverwriteOlder"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Leave it alone and record the item as skipped.",
+              "enum": [
+                "Skip"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Write beside it under a deterministically derived name.",
+              "enum": [
+                "Rename"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Record the item as failed and touch nothing.",
+              "enum": [
+                "Fail"
+              ],
+              "type": "string"
+            }
+          ]
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        },
+        "TrashCapture": {
+          "additionalProperties": false,
+          "description": "Bounded capture carried by `trash.restore`, `trash.restore_to`, `trash.purge`, and `trash.empty` instead of arrays of item keys.",
+          "properties": {
+            "inventory_generation": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "selection_revision": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "inventory_generation",
+            "pane",
+            "selection_revision",
+            "tab"
+          ],
+          "type": "object"
+        }
+      },
+      "description": "Arguments for `trash.restore_to`.",
+      "properties": {
+        "capture": {
+          "$ref": "#/definitions/TrashCapture"
+        },
+        "conflict_policy": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ConflictPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Conflict policy (`Ask`, `Skip`, `Rename`, `Fail`). `Overwrite` and `OverwriteOlder` are always refused. Defaults to `Ask`."
+        },
+        "destination": {
+          "description": "Captured local destination folder; defaults to the opposite pane's File route.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "capture"
+      ],
+      "title": "TrashRestoreToArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
     "id": "tree.collapse",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",

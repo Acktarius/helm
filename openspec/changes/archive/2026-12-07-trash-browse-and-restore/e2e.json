@@ -1,0 +1,23 @@
+{
+  "change": "trash-browse-and-restore",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "Build helm-cli binary",
+      "cmd": "cargo build -p helm-cli --bins --jobs 2",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "Drive FakeTrash product loop through helm-cli trash-bin (trash, list --json, restore, collision skip, purge --confirm, unconfirmed empty refusal)",
+      "cmd": "cargo test -p helm-cli --jobs 2 --test integration trash_bin:: -- --test-threads=2",
+      "expect": "test result: ok\\. [1-9][0-9]* passed; 0 failed",
+      "timeoutMs": 180000
+    },
+    {
+      "name": "Drive native Windows Recycle Bin product loop through helm-cli trash-bin (uniquely named file: trash, list, restore, collision skip, purge, unconfirmed empty refusal)",
+      "cmd": "cargo test -p helm-cli --jobs 2 --test integration trash_bin::native_windows_recycle_bin_product_loop -- --ignored --exact --test-threads=2",
+      "expect": "test result: ok\\. 1 passed; 0 failed",
+      "timeoutMs": 180000
+    }
+  ]
+}

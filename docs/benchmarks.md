@@ -269,6 +269,34 @@ measured 80–92 ms on the same VM.
 passed all eight budgets: `history-filter-path` 21.812 ms (≤ 90 ms),
 `history-filter-status` 10.020 ms (≤ 90 ms).
 
+## Trash inventory
+
+Run `helm-cli bench trash-inventory` in a release build (requires the default
+`dev-fixtures` feature). The scenario seeds a deterministic 150,000-item
+in-memory `FakeTrash` inventory (`TrashFixture::stress(150_000, 42)`), opens a
+Trash tab through `Workspace`, verifies the 100,000-item retention bound
+(`retained = 100,000`, `total_seen = 150,000`, `truncated = true`), and times
+open + enumerate, sorting by name / size / deleted date, 64-row paging at the
+start / middle / tail, and substring filtering (`dir_07`, 1,536 hits). Like
+`--folder-tree` and `--space-usage`, this is a measurement rather than a
+`bench --check` wall-clock gate; structural invariants (retention cap,
+`WindowLenExceeded`, zero trash I/O on ordinary listings) are asserted in
+`helm-core` integration tests.
+
+2026-12-06, Windows development VM, release build, one sample (`items = 150,000`, `seed = 42`):
+
+| Metric (150,000 seeded, 100,000 retained, `truncated = true`) | Release result |
+| --- | --- |
+| Seed fixture (outside timed open) | 627.57 ms |
+| Open + enumerate (bounded min-heap + text cache + initial sort) | 512.22 ms |
+| Re-sort by name (ascending) | 100.00 ms |
+| Re-sort by size (descending) | 58.94 ms |
+| Re-sort by deleted date (descending) | 42.11 ms |
+| Page first 64 rows | 0.57 ms |
+| Page middle 64 rows | 0.37 ms |
+| Page tail 64 rows | 0.29 ms |
+| Filter (`dir_07`, 1,536 hits) | 23.47 ms |
+
 ## Methodology
 
 Read this before adding a number to the table above.

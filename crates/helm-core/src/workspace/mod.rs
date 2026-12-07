@@ -151,6 +151,7 @@ mod suggestions;
 mod tab;
 mod terminal;
 mod transfer;
+mod trash;
 mod view;
 
 pub mod cmdline;
@@ -649,6 +650,11 @@ pub struct Workspace {
     /// Engine terminal-sequence watermark already reflected into watchless tabs
     /// (archives, SFTP, or watch-degraded folders).
     watchless_rescan_cursor: u64,
+    /// Optional explicit Trash backend override (tests/fixtures); falls back to
+    /// `engine.trash()` when attached, or `OsTrash`.
+    trash_override: Option<Arc<dyn helm_platform::trash::Trash>>,
+    /// Engine terminal-sequence watermark already reflected into open Trash tabs.
+    trash_refresh_cursor: u64,
     /// The one previous completed-copy selection each tab remembers, keyed
     /// by [`helm_api::TabId`] — see [`reconcile::PreviousSelection`] for what
     /// is kept and [`Workspace::restore_previous_selection`] for how it is
@@ -1091,6 +1097,8 @@ impl Workspace {
             last_multi_rename_apply_job: None,
             operation_captures: Vec::new(),
             watchless_rescan_cursor: 0,
+            trash_override: None,
+            trash_refresh_cursor: 0,
             previous_selections: HashMap::new(),
             pending_cursor_continuity: HashMap::new(),
             closed_tabs: std::collections::VecDeque::new(),
@@ -1419,6 +1427,7 @@ impl Workspace {
             .settings_publications
             .attach_engine(&engine);
         self.watchless_rescan_cursor = engine.terminal_sequence_cursor();
+        self.trash_refresh_cursor = self.watchless_rescan_cursor;
         if let Some(tree) = self.folder_tree.as_mut() {
             tree.set_job_cursor(self.watchless_rescan_cursor);
         }

@@ -171,6 +171,8 @@ pub struct ManagedSettingsSnapshot {
     pub tools: Vec<ManagedProfileInfo>,
     #[serde(default)]
     pub kinds: Vec<ManagedLocationKind>,
+    #[serde(default)]
+    pub schedule: ManagedScheduleState,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -238,6 +240,8 @@ pub enum ManagedSettingSource {
 pub struct ManagedConfigChange {
     pub dry_run: bool,
     pub files: Vec<ManagedConfigFileChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consequence: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -857,6 +861,76 @@ pub struct ManagedIntakeReport {
     pub job: Option<crate::JobId>,
     pub moved_bytes: u64,
     pub items: Vec<ManagedIntakeItemOutcome>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedScheduleState {
+    pub installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedLastReport {
+    pub schema: String,
+    pub generated_at: String,
+    pub ready_to_quarantine_count: usize,
+    pub ready_to_quarantine_bytes: u64,
+    pub quarantined_count: usize,
+    pub quarantined_bytes: u64,
+    pub purged_count: usize,
+    pub purged_bytes: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_sessions_skipped: Vec<ManagedOpenSessionSkipped>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub low_free_space: Vec<ManagedLowSpaceWarning>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roots: Vec<ManagedScheduledRootSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedOpenSessionSkipped {
+    pub root: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedLowSpaceWarning {
+    pub root: String,
+    pub path: String,
+    pub free_bytes: u64,
+    pub threshold_bytes: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedScheduledRootSummary {
+    pub id: String,
+    pub ready_to_quarantine_count: usize,
+    pub ready_to_quarantine_bytes: u64,
+    pub quarantined_count: usize,
+    pub quarantined_bytes: u64,
+    pub purged_count: usize,
+    pub purged_bytes: u64,
+    pub auto_quarantine: bool,
+    pub auto_purge: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_free_space_bytes: Option<u64>,
 }
 
 #[cfg(test)]

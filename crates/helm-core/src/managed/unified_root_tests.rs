@@ -36,6 +36,7 @@ fn fake_vfs_by_kind_root_scans_buckets_skips_symlink_buckets_and_preserves_safet
         quarantine_days: None,
         auto_quarantine: None,
         auto_purge: None,
+        low_free_space_bytes: None,
     };
     let documents = Documents::default();
     let config = documents.validate(Path::new("/settings")).unwrap();

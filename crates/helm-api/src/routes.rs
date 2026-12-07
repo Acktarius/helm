@@ -119,6 +119,14 @@ pub enum PaneRoute {
         #[serde(default)]
         has_cached_context: bool,
     },
+    /// Current user's OS trash inventory view; session-scoped (never persisted
+    /// to `session.toml`). `cursor` is an opaque platform-minted `TrashItemKey`.
+    Trash {
+        #[serde(default)]
+        filter: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<String>,
+    },
 }
 
 impl PaneRoute {

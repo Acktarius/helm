@@ -20,6 +20,7 @@ mod known_folders;
 mod name_index_translation;
 mod rename_no_replace;
 mod rename_no_replace_publish;
+mod scheduler;
 mod shell_hook;
 mod smb_mount;
 mod smb_network;

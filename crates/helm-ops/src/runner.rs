@@ -19,7 +19,10 @@ use std::sync::{Arc, OnceLock};
 
 use crate::rate_limiter::{GlobalRate, TransferRate};
 
-use helm_platform::trash::{Trash, TrashError, TrashMoveOutcome, TrashReceipt};
+use helm_platform::trash::{
+    Trash, TrashError, TrashMoveOutcome, TrashPurgeError, TrashReceipt, TrashRestoreError,
+    TrashRestoreOutcome, TrashRestoreTarget,
+};
 use helm_vfs::{
     member_names_for_sources, pack_and_publish_with_proof, pack_kind_from_name, DeleteMode,
     FastCopyOptions, FastCopyProgress, FileType, GuardedBackupRestoreOutcome, MutationProof,
@@ -283,6 +286,8 @@ pub enum ItemMutation {
         original: VPath,
         receipt: TrashReceipt,
     },
+    /// Missing parent directories recreated while restoring a trash item.
+    RecreatedParents { parents: Vec<String> },
     /// Mutation completed, but no complete safe inverse was captured.
     Irreversible { reason: String },
 }
@@ -293,6 +298,11 @@ pub(crate) const UNPROVEN_RESULT_REASON: &str =
     "Undo is unavailable here: this location cannot prove the new item is unchanged";
 const UNKEPT_REPLACEMENT_REASON: &str = "Undo is unavailable: the replaced item could not be kept";
 const ATTRIBUTES_UNDO_UNAVAILABLE_REASON: &str = "Undo is unavailable for attribute changes";
+/// Undo barrier reason published after a restore-from-trash job settles.
+pub const TRASH_RESTORE_UNDO_BARRIER_REASON: &str =
+    "Restored items can be sent to Trash again with F8";
+/// Undo barrier reason published after a purge-from-trash or empty-trash job settles.
+pub const TRASH_PURGE_UNDO_BARRIER_REASON: &str = "Permanently deleted items cannot be recovered";
 
 fn created_or_unavailable(
     target: &VPath,
@@ -364,6 +374,11 @@ pub enum Executed {
     Skipped,
     /// The work could not be done.
     Failed(VfsError),
+    /// The work failed with a typed trash-operation failure classification.
+    FailedWithKind {
+        error: VfsError,
+        kind: crate::TrashItemFailureKind,
+    },
     /// The runner positively established no remaining public mutation.
     RetryableFailed {
         error: VfsError,
@@ -481,9 +496,9 @@ pub fn execute(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
 
 fn flatten_execute(outcome: Executed) -> Executed {
     match outcome {
-        Executed::ConflictFailed(error) | Executed::RetryableFailed { error, .. } => {
-            Executed::Failed(error)
-        }
+        Executed::ConflictFailed(error)
+        | Executed::RetryableFailed { error, .. }
+        | Executed::FailedWithKind { error, .. } => Executed::Failed(error),
         Executed::ScanFailed(errors) | Executed::RetryableScanFailed(errors) => {
             Executed::Failed(errors[0].error.clone())
         }
@@ -609,6 +624,8 @@ fn execute_item_inner(
             Err(err) => Executed::Failed(err),
         },
         ItemAction::Trash => execute_trash(item, ctx),
+        ItemAction::TrashRestore => execute_trash_restore(item, ctx),
+        ItemAction::TrashPurge => execute_trash_purge(item, ctx),
         ItemAction::CreateFile => execute_create_file(item, ctx),
         // A lone PackMember packs and publishes once. `run_plan` / the engine
         // batch consecutive members targeting the same archive so the dest is
@@ -1080,6 +1097,262 @@ fn trash_executed(item: &PlanItem, result: Result<TrashMoveOutcome, TrashError>)
     }
 }
 
+fn trash_restore_done(outcome: TrashRestoreOutcome) -> Executed {
+    let mut mutations = vec![ItemMutation::Irreversible {
+        reason: TRASH_RESTORE_UNDO_BARRIER_REASON.to_owned(),
+    }];
+    if !outcome.recreated_parents.is_empty() {
+        mutations.push(ItemMutation::RecreatedParents {
+            parents: outcome
+                .recreated_parents
+                .into_iter()
+                .map(|parent| parent.display().to_string())
+                .collect(),
+        });
+    }
+    Executed::Done {
+        bytes: 0,
+        mutations,
+    }
+}
+
+fn trash_restore_error_executed(err: TrashRestoreError) -> Executed {
+    use crate::TrashItemFailureKind as Kind;
+    let kind = match &err {
+        TrashRestoreError::MissingOrSpent { .. } => Some(Kind::MissingOrSpent),
+        TrashRestoreError::CrossVolume { .. } => Some(Kind::CrossVolume),
+        TrashRestoreError::OriginalVolumeUnavailable { .. } => {
+            Some(Kind::OriginalVolumeUnavailable)
+        }
+        TrashRestoreError::Refused { .. }
+        | TrashRestoreError::Unsupported { .. }
+        | TrashRestoreError::UnsupportedReceipt { .. }
+        | TrashRestoreError::Ambiguous { .. } => Some(Kind::Refused),
+        TrashRestoreError::Collision { .. } | TrashRestoreError::Io { .. } => None,
+    };
+    let vfs_error = VfsError::Other {
+        message: err.to_string(),
+    };
+    match kind {
+        Some(kind) => Executed::FailedWithKind {
+            error: vfs_error,
+            kind,
+        },
+        None => Executed::Failed(vfs_error),
+    }
+}
+
+fn split_name_stem_ext(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(at) if at > 0 => (&name[..at], &name[at..]),
+        _ => (name, ""),
+    }
+}
+
+fn is_safe_restore_basename(name: &str) -> bool {
+    !name.is_empty() && !matches!(name, "." | "..") && !name.contains(['/', '\\', '\0'])
+}
+
+fn validate_restore_candidate_name(
+    provider: &dyn VfsProvider,
+    parent_vpath: &VPath,
+    candidate: &str,
+) -> Result<(), VfsError> {
+    if !is_safe_restore_basename(candidate) {
+        return Err(VfsError::InvalidInput {
+            message: "item name cannot be used as a single destination filename".to_owned(),
+        });
+    }
+    let mut probe = parent_vpath.clone();
+    probe.push(candidate.into());
+    match provider.project_os_path(&probe) {
+        Ok(_) | Err(VfsError::Unsupported { .. }) => Ok(()),
+        Err(error) => Err(VfsError::InvalidInput {
+            message: format!(
+                "generated rename candidate is not a valid filename for this provider: {error}"
+            ),
+        }),
+    }
+}
+
+fn execute_trash_restore(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
+    if ctx.control.interrupted() {
+        return Executed::Interrupted;
+    }
+    if matches!(
+        ctx.policy,
+        ConflictPolicy::Overwrite | ConflictPolicy::OverwriteOlder
+    ) {
+        return Executed::ConflictFailed(VfsError::InvalidInput {
+            message: "Restoring from Trash never overwrites an existing entry".to_owned(),
+        });
+    }
+    let Some(payload) = item.trash_restore_payload() else {
+        return Executed::Failed(VfsError::InvalidInput {
+            message: "trash-restore item is missing its trash reference payload".to_owned(),
+        });
+    };
+
+    let (target, parent_os_dir) = match &payload.destination_dir {
+        Some(folder) => match ctx.provider.to_os_path(folder) {
+            Ok(dir) => {
+                let file_name = payload
+                    .file_name
+                    .as_ref()
+                    .map(|name| name.as_os_str().to_os_string());
+                (
+                    TrashRestoreTarget::folder(dir.clone(), file_name),
+                    Some(dir),
+                )
+            }
+            Err(error) => {
+                return Executed::RetryableFailed {
+                    error,
+                    proof: crate::RetryProof::BeforeMutation,
+                };
+            }
+        },
+        None => match &payload.file_name {
+            Some(name) => {
+                let Some(orig) = payload.item.proof.original_path() else {
+                    return trash_restore_error_executed(
+                        TrashRestoreError::OriginalVolumeUnavailable {
+                            path: payload.item.proof.display_name(),
+                            reason: "item has no recorded original path".to_owned(),
+                        },
+                    );
+                };
+                let Some(parent) = orig.parent().filter(|p| !p.as_os_str().is_empty()) else {
+                    return trash_restore_error_executed(
+                        TrashRestoreError::OriginalVolumeUnavailable {
+                            path: orig.display().to_string(),
+                            reason: "item original path has no parent folder".to_owned(),
+                        },
+                    );
+                };
+                (
+                    TrashRestoreTarget::folder(parent, Some(name.as_os_str().to_os_string())),
+                    Some(parent.into()),
+                )
+            }
+            None => (
+                TrashRestoreTarget::OriginalPath,
+                payload.item.proof.original_path().and_then(|orig| {
+                    orig.parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .map(Into::into)
+                }),
+            ),
+        },
+    };
+
+    match ctx.trash.restore_item(&payload.item, &target) {
+        Ok(outcome) => trash_restore_done(outcome),
+        Err(TrashRestoreError::Collision { path }) => match ctx.policy {
+            ConflictPolicy::Skip => Executed::Skipped,
+            ConflictPolicy::Fail => Executed::ConflictFailed(VfsError::AlreadyExists { path }),
+            ConflictPolicy::Ask => {
+                let collision = occupant(ctx.provider, item.target()).unwrap_or(Collision {
+                    existing: FileType::File,
+                    size: 0,
+                    observed: None,
+                    incoming: None,
+                });
+                Executed::Parked(collision)
+            }
+            ConflictPolicy::Rename => {
+                let Some(parent_dir) = parent_os_dir else {
+                    return Executed::ConflictFailed(VfsError::AlreadyExists { path });
+                };
+                let parent_vpath = payload
+                    .destination_dir
+                    .clone()
+                    .or_else(|| ctx.provider.native_path_to_relative(&parent_dir).ok())
+                    .or_else(|| VPath::from_os_path(&parent_dir).ok())
+                    .unwrap_or_else(|| {
+                        let segs = item.target().segments();
+                        VPath::from_segments(segs[..segs.len().saturating_sub(1)].to_vec())
+                    });
+                let base_name = payload
+                    .file_name
+                    .as_ref()
+                    .map(|name| name.display())
+                    .unwrap_or_else(|| payload.item.proof.display_name());
+                if let Err(err) =
+                    validate_restore_candidate_name(ctx.provider, &parent_vpath, &base_name)
+                {
+                    return Executed::ConflictFailed(err);
+                }
+                let (stem, extension) = split_name_stem_ext(&base_name);
+                for n in 2..=MAX_RENAME_ATTEMPTS {
+                    if ctx.control.interrupted() {
+                        return Executed::Interrupted;
+                    }
+                    let candidate = format!("{stem} ({n}){extension}");
+                    if let Err(err) =
+                        validate_restore_candidate_name(ctx.provider, &parent_vpath, &candidate)
+                    {
+                        return Executed::ConflictFailed(err);
+                    }
+                    let candidate_target =
+                        TrashRestoreTarget::folder(parent_dir.clone(), Some(candidate.into()));
+                    match ctx.trash.restore_item(&payload.item, &candidate_target) {
+                        Ok(outcome) => return trash_restore_done(outcome),
+                        Err(TrashRestoreError::Collision { .. }) => continue,
+                        Err(other) => return trash_restore_error_executed(other),
+                    }
+                }
+                Executed::ConflictFailed(VfsError::AlreadyExists { path })
+            }
+            ConflictPolicy::Overwrite | ConflictPolicy::OverwriteOlder => {
+                Executed::ConflictFailed(VfsError::InvalidInput {
+                    message: "Restoring from Trash never overwrites an existing entry".to_owned(),
+                })
+            }
+        },
+        Err(other) => trash_restore_error_executed(other),
+    }
+}
+
+fn execute_trash_purge(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
+    if ctx.control.interrupted() {
+        return Executed::Interrupted;
+    }
+    let Some(payload) = item.trash_purge_payload() else {
+        return Executed::Failed(VfsError::InvalidInput {
+            message: "trash-purge item is missing its trash reference payload".to_owned(),
+        });
+    };
+    match ctx.trash.purge_item(&payload.item) {
+        Ok(()) => Executed::Done {
+            bytes: 0,
+            mutations: vec![ItemMutation::Irreversible {
+                reason: TRASH_PURGE_UNDO_BARRIER_REASON.to_owned(),
+            }],
+        },
+        Err(err) => {
+            use crate::TrashItemFailureKind as Kind;
+            let kind = match &err {
+                TrashPurgeError::MissingOrSpent { .. } => Some(Kind::MissingOrSpent),
+                TrashPurgeError::Refused { .. } | TrashPurgeError::Unsupported { .. } => {
+                    Some(Kind::Refused)
+                }
+                TrashPurgeError::Io { .. } => None,
+            };
+            let vfs_error = VfsError::Other {
+                message: err.to_string(),
+            };
+            match kind {
+                Some(kind) => Executed::FailedWithKind {
+                    error: vfs_error,
+                    kind,
+                },
+                None => Executed::Failed(vfs_error),
+            }
+        }
+    }
+}
+
 /// What is at `path` right now, looked at again rather than remembered.
 pub(crate) fn occupant(provider: &dyn VfsProvider, path: &VPath) -> Option<Collision> {
     let meta = provider.metadata(path).ok()?;
@@ -1147,6 +1420,8 @@ fn capture_incoming(
         ItemAction::Remove
         | ItemAction::RemoveEmptySourceDir
         | ItemAction::Trash
+        | ItemAction::TrashRestore
+        | ItemAction::TrashPurge
         | ItemAction::SetAttributes => None,
     }
     .map(Box::new);
@@ -2665,6 +2940,7 @@ pub fn run_plan(items: &[PlanItem], ctx: &ItemContext<'_>) -> RunReport {
                     index = end;
                 }
                 Executed::Failed(err)
+                | Executed::FailedWithKind { error: err, .. }
                 | Executed::ConflictFailed(err)
                 | Executed::RetryableFailed { error: err, .. }
                 | Executed::RetryableVerifyBeside { error: err, .. } => {
@@ -2717,6 +2993,7 @@ pub fn run_plan(items: &[PlanItem], ctx: &ItemContext<'_>) -> RunReport {
                 index += 1;
             }
             Executed::Failed(err)
+            | Executed::FailedWithKind { error: err, .. }
             | Executed::ConflictFailed(err)
             | Executed::RetryableFailed { error: err, .. }
             | Executed::RetryableVerifyBeside { error: err, .. } => {

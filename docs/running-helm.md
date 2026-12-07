@@ -286,6 +286,52 @@ asks — the confirmation conversation above belongs to `file.trash` dispatch
 (`workspace exec`, the desktop, `helm-tui`), not to this one-shot scripted
 path.
 
+#### Browsing, restoring, and purging Trash (`trash-bin`)
+
+`helm-cli trash-bin` drives the OS trash inventory and queued restore/purge/empty
+jobs directly (P2 parity with desktop and `helm-tui`). Items are addressed by
+their opaque platform-minted key (`v1:...`) printed by `list`, never by display
+name.
+
+```bash
+# List Trash items (bounded window; --sort name|original-location|deleted-at|size, --direction asc|desc, --filter, --offset, --limit, --json)
+helm-cli trash-bin list --sort deleted-at --direction desc --limit 20 --json
+
+# Restore one or more keys to their original paths (never overwrites; --on-conflict skip|rename|fail)
+helm-cli trash-bin restore <KEY>... --on-conflict rename --wait --json
+
+# Restore into an explicit local folder
+helm-cli trash-bin restore <KEY>... --to /path/to/dir --on-conflict skip --wait --json
+
+# Permanently delete specific Trash keys (requires --confirm; no setting disables it)
+helm-cli trash-bin purge <KEY>... --confirm --wait --json
+
+# Preview or permanently empty Trash (--dry-run previews; --confirm deletes; refused when truncated >100,000 items)
+helm-cli trash-bin empty --dry-run --json
+helm-cli trash-bin empty --confirm --wait --json
+```
+
+In a `helm-cli workspace` session (and desktop/`helm-tui`), Trash browsing uses
+five registered commands:
+
+| Command | Purpose |
+| ------- | ------- |
+| `trash.open` | Open (or refresh) the session-scoped Trash route in the active or named pane (`{"pane":"left"\|"right"}`). |
+| `trash.restore` | Queue a no-overwrite restore to each chosen item's original path (`{"capture": ...}`). |
+| `trash.restore_to` | Queue a no-overwrite restore into the opposite pane's local folder or an explicit local destination (`{"capture": ..., "destination"?: ...}`). |
+| `trash.purge` | Queue permanent deletion of chosen Trash items; always refuses without `"confirmed": true`. |
+| `trash.empty` | Queue permanent deletion of all Trash items (including any hidden by a filter); always refuses without `"confirmed": true` or when truncated. |
+
+Keybindings on a Trash route are dispatched by core rather than rewritten ad-hoc
+by frontends:
+
+| Chord / command | On a File route | On a Trash route |
+| --------------- | --------------- | ---------------- |
+| `F8` / `Delete` (`file.trash`) | Sends chosen files to OS trash (honors `safety.confirm_trash`). | Refused with `AlreadyInTrash` naming `Shift+Delete`; never purges. |
+| `Shift+Delete` (`file.delete_permanent`) | Permanently deletes chosen files (honors `safety.confirm_permanent_delete`). | Dispatches to `trash.purge` with a frozen capture; always asks for confirmation. |
+| `F6` (`file.move`) | Moves chosen files to the other pane. | Dispatches to `trash.restore_to` into the other pane's local folder (no overwrite). |
+| Other file-only commands (`F5`, `F7`, `file.rename`, …) | Normal file action. | Refused with `NotFileRoute`. |
+
 **Five of these seven now go through the operation queue.** `mkdir`, `new-file`, `delete`,
 `trash` and `rename` are submitted as jobs — same conflict policy, same journal, same recovery
 as anything else — and their surface did not change, which was the test of whether the temporary

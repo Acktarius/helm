@@ -183,4 +183,6 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0177](0177-history-keeps-failed-items-and-retries-them-as-linked-jobs.md) | History keeps failed items and retries them as linked jobs, filtered in core | Accepted | 2026-12-06 |
 | [0178](0178-persist-terminal-outcomes-in-per-job-sidecars.md) | Persist terminal execution summaries in format 13 and per-file outcomes in per-job sidecars | Accepted | 2026-12-06 |
 | [0179](0179-cargo-nextest-as-optional-test-runner.md) | cargo-nextest as an optional test runner beside cargo test | Accepted | 2026-12-06 |
+| [0180](0180-schedule-managed-folder-checks-via-os-schedulers.md) | Schedule managed folder checks via user OS schedulers | Accepted | 2026-12-07 |
+| [0181](0181-trash-browsing-session-route-platform-inventory.md) | Trash browsing is a session-scoped pane route over a platform inventory port | Accepted | 2026-12-07 |
 | [0182](0182-unify-managed-roots-shell-hooks-and-undoable-intake.md) | Unify managed roots with by-kind buckets, reversible shell hooks, and undoable intake | Accepted | 2026-12-07 |

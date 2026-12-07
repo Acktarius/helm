@@ -212,6 +212,7 @@ mod transfer_commands;
 mod transfer_filter_text;
 mod transfer_settings;
 mod transfer_validation;
+mod trash_browser;
 mod typed_network_routes;
 mod unavailable_recovery;
 mod unavailable_route;

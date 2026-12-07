@@ -475,6 +475,8 @@ impl Workspace {
             last_multi_rename_apply_job: None,
             operation_captures: Vec::new(),
             watchless_rescan_cursor: 0,
+            trash_override: None,
+            trash_refresh_cursor: 0,
             previous_selections: std::collections::HashMap::new(),
             pending_cursor_continuity: std::collections::HashMap::new(),
             closed_tabs: std::collections::VecDeque::new(),
@@ -1516,10 +1518,84 @@ fn capture_pane(
 /// state a freshly opened tab has.
 fn capture_tab(tab: &Tab) -> (TabSession, Option<crate::session::ListingNameCapture>) {
     let mut names = None;
+    let route = tab.route();
+    let (persisted_route, history_back, history_forward) =
+        if matches!(route, helm_api::PaneRoute::Trash { .. }) {
+            // Trash routes are session-scoped: persist at the most recent File
+            // route in history (or the default root when none exists) and omit
+            // Trash entries from both history stacks.
+            let back = tab.history().back();
+            let forward = tab.history().forward();
+            if let Some(pos) = back
+                .iter()
+                .rposition(|r| matches!(r, helm_api::PaneRoute::File { .. }))
+            {
+                let chosen = back[pos].clone();
+                let filtered_back = back[..pos]
+                    .iter()
+                    .filter(|r| !matches!(r, helm_api::PaneRoute::Trash { .. }))
+                    .cloned()
+                    .collect();
+                let filtered_forward = forward
+                    .iter()
+                    .filter(|r| !matches!(r, helm_api::PaneRoute::Trash { .. }))
+                    .cloned()
+                    .collect();
+                (chosen, filtered_back, filtered_forward)
+            } else if let Some(pos) = forward
+                .iter()
+                .rposition(|r| matches!(r, helm_api::PaneRoute::File { .. }))
+            {
+                let chosen = forward[pos].clone();
+                let filtered_back = back
+                    .iter()
+                    .filter(|r| !matches!(r, helm_api::PaneRoute::Trash { .. }))
+                    .cloned()
+                    .collect();
+                let filtered_forward = forward[..pos]
+                    .iter()
+                    .filter(|r| !matches!(r, helm_api::PaneRoute::Trash { .. }))
+                    .cloned()
+                    .collect();
+                (chosen, filtered_back, filtered_forward)
+            } else {
+                let filtered_back = back
+                    .iter()
+                    .filter(|r| !matches!(r, helm_api::PaneRoute::Trash { .. }))
+                    .cloned()
+                    .collect();
+                let filtered_forward = forward
+                    .iter()
+                    .filter(|r| !matches!(r, helm_api::PaneRoute::Trash { .. }))
+                    .cloned()
+                    .collect();
+                (
+                    helm_api::PaneRoute::file(crate::session_store::DEFAULT_TAB_PATH),
+                    filtered_back,
+                    filtered_forward,
+                )
+            }
+        } else {
+            let filtered_back = tab
+                .history()
+                .back()
+                .iter()
+                .filter(|r| !matches!(r, helm_api::PaneRoute::Trash { .. }))
+                .cloned()
+                .collect();
+            let filtered_forward = tab
+                .history()
+                .forward()
+                .iter()
+                .filter(|r| !matches!(r, helm_api::PaneRoute::Trash { .. }))
+                .cloned()
+                .collect();
+            (route, filtered_back, filtered_forward)
+        };
     let mut snapshot = TabSession {
-        route: tab.route(),
-        history_back: tab.history().back().to_vec(),
-        history_forward: tab.history().forward().to_vec(),
+        route: persisted_route,
+        history_back,
+        history_forward,
         ..TabSession::default()
     };
     if let Ok(file) = tab.file() {

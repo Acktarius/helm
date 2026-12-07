@@ -1,9 +1,19 @@
 import { query } from "../api";
 import { dispatch } from "../coreCommandGateway";
-import type { ManagedConfigEdit, ManagedSettingValue, ManagedSettingsSnapshot } from "../generated/api";
+import type {
+  ManagedConfigEdit,
+  ManagedScheduleState,
+  ManagedSettingValue,
+  ManagedSettingsSnapshot,
+} from "../generated/api";
 import type { SettingsSearchEntry } from "./settingsSearch";
 
 export const ADD_MANAGED_LOCATION = "managed.add-location";
+export const SCHEDULE_DAILY_SETTING = "schedule.daily";
+
+export function isAutomaticCleanupSetting(key: string): boolean {
+  return /^root\.[^.]+\.(auto_quarantine|auto_purge)$/.test(key);
+}
 
 export function isRetentionSetting(key: string): boolean {
   return key === "policy.max_retain_days" || /^root\.[^.]+\.(retain_days|kind)$/.test(key)
@@ -25,6 +35,14 @@ export async function editManagedSettings(edit: ManagedConfigEdit, dryRun: boole
   if (!reply || !("ManagedSettingsChange" in reply) || reply.ManagedSettingsChange.dryRun !== dryRun) {
     throw new Error("Helm did not confirm the settings change. Reload the settings to check the saved value.");
   }
+}
+
+export async function setManagedSchedule(enabled: boolean): Promise<ManagedScheduleState> {
+  const reply = await dispatch({ SetManagedSchedule: { enabled } });
+  if (!reply || !("ManagedSchedule" in reply)) {
+    throw new Error("Helm did not confirm the daily check change. Reload the settings to check its status.");
+  }
+  return reply.ManagedSchedule;
 }
 
 export function managedSettingsError(error: unknown): string {
@@ -74,6 +92,16 @@ export function managedSettingsSearch(snapshot?: ManagedSettingsSnapshot): Setti
   }];
   if (!snapshot) return entries;
   const descriptions = new Map(snapshot.descriptions.map(item => [item.id, item]));
+  const scheduleDesc = descriptions.get(SCHEDULE_DAILY_SETTING);
+  if (scheduleDesc) {
+    entries.push({
+      id: SCHEDULE_DAILY_SETTING,
+      section: "managed",
+      label: scheduleDesc.label,
+      description: scheduleDesc.description,
+      keywords: [SCHEDULE_DAILY_SETTING, ...scheduleDesc.synonyms],
+    });
+  }
   for (const value of snapshot.values) {
     const description = descriptions.get(value.descriptionId);
     if (!description) continue;

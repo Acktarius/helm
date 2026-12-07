@@ -143,20 +143,36 @@ pub fn settings() -> Vec<SettingDescription> {
             Some("Zero lets you purge a folder as soon as it enters quarantine."),
         ),
         (
+            "schedule.daily",
+            "Check daily",
+            "Installs a user-level daily task in your operating system’s scheduler to run Helm’s managed folder check without a background daemon.",
+            "On or Off (managed via helm-cli managed schedule install|remove)",
+            "Off",
+            Some("Runs helm-cli managed run-scheduled once per day as your user; by default it writes a report and changes no files."),
+        ),
+        (
             "root.<id>.auto_quarantine",
-            "Auto-quarantine expired folders here",
-            "Lets scheduled checks move expired, unprotected folders in this location into Quarantine automatically.",
+            "Set aside expired folders automatically",
+            "Moves expired folders from closed sessions in this location into quarantine during the daily check after every safety check passes.",
             "true, false, or unset (use each type's setting)",
-            "Unset (off by default)",
-            Some("Never bypasses pins, active sessions, open files, dirty Git worktrees, or never_touch."),
+            "Off",
+            Some("During the daily check, Helm will move expired folders from closed sessions in this location into quarantine; open sessions stay untouched."),
         ),
         (
             "root.<id>.auto_purge",
-            "Auto-purge quarantined folders here",
-            "Lets scheduled checks delete quarantined folders in this location after their quarantine wait period.",
-            "true, false, or unset (use each type's setting)",
-            "Unset (off by default)",
-            Some("Requires quarantine_days and always waits for the full quarantine period first."),
+            "Delete set-aside folders after N days",
+            "Permanently deletes quarantined folders in this location during the daily check once they have stayed in quarantine for its keep period.",
+            "true, false, or unset (requires root.<id>.quarantine_days)",
+            "Off",
+            Some("During the daily check, Helm will permanently delete quarantined folders in this location once they pass the quarantine keep period; deleted folders cannot be restored."),
+        ),
+        (
+            "root.<id>.low_free_space_bytes",
+            "Low free space warning",
+            "Shows a warning in the daily report and at startup when the volume holding this location has less free space than this threshold.",
+            "Positive byte size such as 10G, 500M, or bytes, or unset",
+            "Unset (no warning)",
+            None,
         ),
         (
             "kind.id",
@@ -230,12 +246,45 @@ pub(super) fn api_settings() -> Vec<ManagedSettingDescription> {
                     &["keep", "retention", "expiry", "age"]
                 }
                 "root.<id>.quarantine_days" => &["keep", "quarantine", "retention", "undo"],
-                "root.<id>.auto_quarantine" | "kind.auto_quarantine" => {
-                    &["auto", "prune", "quarantine", "cleanup", "schedule"]
-                }
-                "root.<id>.auto_purge" | "kind.auto_purge" => {
-                    &["auto", "prune", "purge", "delete", "schedule"]
-                }
+                "schedule.daily" => &[
+                    "schedule",
+                    "daily",
+                    "timer",
+                    "cron",
+                    "task scheduler",
+                    "launchd",
+                    "systemd",
+                    "check",
+                ],
+                "root.<id>.auto_quarantine" | "kind.auto_quarantine" => &[
+                    "auto",
+                    "automatic",
+                    "prune",
+                    "quarantine",
+                    "set aside",
+                    "cleanup",
+                    "schedule",
+                    "daily",
+                ],
+                "root.<id>.auto_purge" | "kind.auto_purge" => &[
+                    "auto",
+                    "automatic",
+                    "prune",
+                    "purge",
+                    "delete",
+                    "quarantine",
+                    "schedule",
+                    "daily",
+                ],
+                "root.<id>.low_free_space_bytes" => &[
+                    "disk",
+                    "free",
+                    "space",
+                    "low",
+                    "warning",
+                    "threshold",
+                    "volume",
+                ],
                 "policy.never_touch" | "pin.path" => &["keep", "exclude", "protect"],
                 "profiles" => &["tools", "profile", "enable"],
                 "sessions.auto_env" => &["tools", "env", "terminal", "shell", "automatic"],

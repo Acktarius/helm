@@ -149,6 +149,7 @@ impl App {
         let capture = picker.capture;
         let saved_id = picker.selected().and_then(|row| row.connection_id.clone());
         let browse = key == crossterm::event::KeyCode::Char('b');
+        let open_trash = key == crossterm::event::KeyCode::Char('t');
         let result = self.shell.with_workspace_mut(|ws, reg| {
             let owner = ws.column(pane).active();
             if capture.is_some_and(|(tab, generation)| {
@@ -176,6 +177,16 @@ impl App {
                         args: serde_json::json!({"pane":pane}),
                     },
                 )?;
+            } else if open_trash {
+                handle_command(
+                    ws,
+                    reg,
+                    Command::Execute {
+                        binding_chord: None,
+                        id: "trash.open".into(),
+                        args: serde_json::json!({"pane":pane}),
+                    },
+                )?;
             }
             Ok::<_, ApiError>(entrance)
         });
@@ -192,6 +203,11 @@ impl App {
         if browse {
             return self.record_outcome(FeedOutcome::Executed {
                 id: "locations.browse_network".into(),
+            });
+        }
+        if open_trash {
+            return self.record_outcome(FeedOutcome::Executed {
+                id: "trash.open".into(),
             });
         }
         let outcome = self.execute_or_confirm("connections.manager_open", serde_json::Value::Null);

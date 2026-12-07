@@ -75,7 +75,7 @@ Latency is bounded by the chunk boundary deliberately: interrupting a write mid-
 ### Requirement: Every operation goes through the VFS
 The engine SHALL perform permanent filesystem create/read/write/delete/rename work through `VfsProvider`, and SHALL NOT call platform filesystem APIs for those operations or branch on which provider it holds.
 
-**Exception — trash:** moving a path into the OS trash SHALL go through the `helm-platform` trash port, not through `VfsProvider::delete`. The engine MAY resolve VPaths to OS paths for that call but MUST NOT permanently delete on the trash path.
+**Exception — trash:** moving a path into the OS trash, restoring an item out of it, and permanently purging an item from it SHALL go through the `helm-platform` trash port, not through `VfsProvider`. The engine MAY resolve VPaths to OS paths for those calls. It MUST NOT call `VfsProvider::delete` on the trash, restore or purge path.
 
 #### Scenario: The engine runs against an in-memory provider
 - **WHEN** the engine executes non-trash jobs against `FakeVfs`
@@ -88,6 +88,10 @@ The engine SHALL perform permanent filesystem create/read/write/delete/rename wo
 #### Scenario: Trash does not use VFS delete
 - **WHEN** a trash job item executes
 - **THEN** the platform trash port is invoked and `VfsProvider::delete` is not
+
+#### Scenario: Restore and purge use the trash port
+- **WHEN** trash-restore and trash-purge job items execute against FakeTrash and FakeVfs
+- **THEN** FakeTrash records the restore and purge calls, and FakeVfs records no delete or rename for them
 
 ### Requirement: Progress is reported per job and in aggregate
 A job SHALL report items completed against items total and bytes transferred against bytes total, and the queue SHALL report an aggregate across running jobs.
@@ -517,6 +521,23 @@ The operation engine SHALL execute `JobRequest::ChangeAttributes`, `JobRequest::
 #### Scenario: Options are queryable
 - **WHEN** a filtered, verified, limited copy is queried while running
 - **THEN** the job query returns its filter lists, `verify = true` and its current limit
+
+### Requirement: Restore and purge from trash are queued jobs
+The engine SHALL accept a trash-restore job request and a trash-purge job request. Each SHALL name a bounded list of trash item references, each made of a key and an identity proof. A restore request SHALL carry a destination: the original path, or a captured local folder. The engine SHALL plan one item per reference and SHALL execute every item through the `helm-platform` trash port.
+
+These jobs SHALL use the ordinary progress, pause/cancel between items, failure window, checkpoint, journal, crash recovery and listing invalidation. For a restore collision, the item SHALL park through the existing conflict contract and offer Skip, Rename and Fail, never Overwrite. A recovered job SHALL re-verify each remaining item's identity before it acts.
+
+#### Scenario: Restore job reports per-item outcomes
+- **WHEN** a restore job over three FakeTrash items runs, and one of the items was removed from the fake beforehand
+- **THEN** two items are restored, one is recorded as `MissingOrSpent`, and the job completes with errors
+
+#### Scenario: Collision parks without overwrite choice
+- **WHEN** a restore item's destination is occupied
+- **THEN** the job parks and its available decisions exclude Overwrite
+
+#### Scenario: Interrupted purge resumes without repeating
+- **WHEN** the process stops after some purge items checkpoint and the queue reopens and is resumed
+- **THEN** completed items are not attempted again, and the remaining items re-verify identity before deletion
 
 ### Requirement: Failed items of a finished job can be retried as a linked job
 The engine SHALL offer to retry a terminal job's recorded failed items when the job is a copy, move, delete, move to Trash, attribute change, rename or folder creation and it has at least one recorded failed item. A retry SHALL submit a new job of the same operation, with the same conflict and error policies, containing only the recorded failed items, planned afresh against the current file system, so conflicts and refusals are decided again. The new job SHALL record which job it retries, and the original job SHALL record the newest job that retried it. Retry SHALL be refused, without submitting anything, when the job is not terminal, is no longer in History, has no recorded failed items, has failure details unavailable, or is an undo, archive pack or extract, split or combine job; the refusal SHALL carry a typed reason. When more failures happened than were recorded, a retry SHALL cover the recorded items and report how many it covers out of the total. A dry run SHALL report the items a retry would submit without submitting it. Submitting a retry SHALL acknowledge the original job's failures, so it no longer needs attention, while a dry run SHALL NOT. Retrying the same job again SHALL submit another new job.

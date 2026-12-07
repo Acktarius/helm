@@ -1575,7 +1575,6 @@ fn hotlist_add_local_record_and_quarantine_open_errors() {
 #[test]
 fn run_scheduled_auto_quarantines_closed_tmp_skips_protected_and_auto_purges() {
     use helm_api::ManagedLocationDraft;
-    use helm_core::managed::{ManagedScheduledStatus, LAST_REPORT_FILE};
     use helm_ops::Engine;
     use helm_vfs::{MountTable, MountedProvider, VfsProvider};
     use std::path::PathBuf;
@@ -1691,16 +1690,17 @@ fn run_scheduled_auto_quarantines_closed_tmp_skips_protected_and_auto_purges() {
     };
     let trash = helm_platform::trash::OsTrash::new();
 
-    // 1. Default policy (auto_quarantine off): moves nothing, counts closed folders as ready.
+    // 1. Default policy (auto_quarantine off): moves nothing, counts expired folders as ready.
     let default_report = store
-        .run_scheduled(Some("main"), false, open_queue, &trash)
+        .run_scheduled(open_queue, &trash)
         .expect("default scheduled run");
-    assert!(default_report.quarantined.is_empty());
-    assert_eq!(default_report.ready_to_quarantine, 2); // closed_tmp + closed_scratch
+    assert_eq!(default_report.quarantined_count, 0);
+    assert_eq!(default_report.ready_to_quarantine_count, 3); // closed_tmp + open_tmp + closed_scratch
     assert!(closed_tmp.is_dir());
-    assert!(cfg_dir.join(LAST_REPORT_FILE).is_file());
+    assert!(cfg_dir.join("last-report.json").is_file());
 
-    // 2. Enable kind.tmp.auto_quarantine = true, test dry_run does not move or write.
+    // 2. Enable kind.tmp.auto_quarantine = true: moves closed_tmp to Quarantine,
+    // skips pinned_tmp + open_tmp + closed_scratch, and writes last-report.json.
     store
         .edit_config(
             ManagedConfigEdit::Set {
@@ -1710,40 +1710,15 @@ fn run_scheduled_auto_quarantines_closed_tmp_skips_protected_and_auto_purges() {
             false,
         )
         .expect("enable kind.tmp.auto_quarantine");
-    fs::remove_file(cfg_dir.join(LAST_REPORT_FILE)).unwrap();
 
-    let dry = store
-        .run_scheduled(Some("main"), true, open_queue, &trash)
-        .expect("dry run scheduled");
-    assert!(dry.dry_run);
-    assert_eq!(dry.quarantined.len(), 1);
-    assert_eq!(dry.quarantined[0].status, ManagedScheduledStatus::Planned);
-    assert!(closed_tmp.is_dir());
-    assert!(!cfg_dir.join(LAST_REPORT_FILE).exists());
-
-    // 3. Live run moves closed_tmp to Quarantine, skips pinned_tmp + open_tmp + closed_scratch.
     let live = store
-        .run_scheduled(Some("main"), false, open_queue, &trash)
+        .run_scheduled(open_queue, &trash)
         .expect("live scheduled run");
     assert_eq!(
-        live.quarantined.len(),
-        1,
+        live.quarantined_count, 1,
         "only closed_tmp should be quarantined: {live:?}"
     );
-    assert_eq!(
-        live.quarantined[0].status,
-        ManagedScheduledStatus::Quarantined
-    );
     assert!(!closed_tmp.exists(), "closed_tmp moved out of tmp/");
-    let quarantined_dest = PathBuf::from(live.quarantined[0].destination.as_ref().unwrap());
-    let receipt_path = PathBuf::from(live.quarantined[0].receipt.as_ref().unwrap());
-    assert!(
-        quarantined_dest.is_dir(),
-        "closed_tmp is in Quarantine, not deleted permanently"
-    );
-    assert!(receipt_path.is_file());
-
-    // Pinned and open-session folders stay untouched with protection reasons.
     assert!(
         pinned_tmp.is_dir(),
         "pinned folder must not be auto-quarantined"
@@ -1753,33 +1728,39 @@ fn run_scheduled_auto_quarantines_closed_tmp_skips_protected_and_auto_purges() {
         "open session folder must not be auto-quarantined"
     );
     assert!(closed_scratch.is_dir(), "scratch has auto_quarantine=false");
-    let open_skip = live
-        .skipped
-        .iter()
-        .find(|row| Path::new(&row.path) == open_tmp)
-        .expect("open session recorded in skipped");
+    assert_eq!(live.open_sessions_skipped.len(), 1);
+    assert_eq!(Path::new(&live.open_sessions_skipped[0].path), open_tmp);
+
+    let quarantine_base = dunce::canonicalize(&unified)
+        .unwrap()
+        .join(".helm-quarantine");
+    let mut receipts = Vec::new();
+    for day in fs::read_dir(&quarantine_base).unwrap() {
+        let day_path = day.unwrap().path();
+        if day_path.is_dir() {
+            for entry in fs::read_dir(&day_path).unwrap() {
+                let p = entry.unwrap().path();
+                if p.to_string_lossy().ends_with(".receipt.json") {
+                    receipts.push(p);
+                }
+            }
+        }
+    }
+    assert_eq!(receipts.len(), 1, "expected 1 quarantine receipt");
+    let receipt_path = receipts.remove(0);
+    let receipt_json: serde_json::Value =
+        serde_json::from_slice(&fs::read(&receipt_path).unwrap()).unwrap();
+    let quarantined_dest = PathBuf::from(receipt_json["destination"].as_str().unwrap());
     assert!(
-        open_skip.reasons.iter().any(|r| r.contains("open session")),
-        "open session protection reason missing: {:?}",
-        open_skip.reasons
-    );
-    let pinned_skip = live
-        .skipped
-        .iter()
-        .find(|row| Path::new(&row.path) == pinned_tmp)
-        .expect("pinned folder recorded in skipped");
-    assert!(
-        !pinned_skip.reasons.is_empty(),
-        "pinned protection reason missing"
+        quarantined_dest.is_dir(),
+        "closed_tmp is in Quarantine, not deleted permanently"
     );
 
     // last-report.json persisted for startup notice.
-    let saved_json: serde_json::Value =
-        serde_json::from_slice(&fs::read(cfg_dir.join(LAST_REPORT_FILE)).unwrap()).unwrap();
-    assert_eq!(saved_json["quarantined"].as_array().unwrap().len(), 1);
-    assert_eq!(saved_json["ready_to_quarantine"], 1); // closed_scratch
+    let saved = store.last_report().unwrap().expect("last-report.json");
+    assert_eq!(saved.quarantined_count, 1);
 
-    // 4. Stage 2: enable quarantine_days = 1 + kind.tmp.auto_purge = true, backdate receipt,
+    // 3. Stage 2: enable quarantine_days = 1 + kind.tmp.auto_purge = true, backdate receipt,
     // verify auto_purge deletes the aged quarantined tmp folder.
     store
         .edit_config(
@@ -1800,16 +1781,12 @@ fn run_scheduled_auto_quarantines_closed_tmp_skips_protected_and_auto_purges() {
         )
         .expect("enable kind.tmp.auto_purge");
 
-    let old_date_dir = dunce::canonicalize(&unified)
-        .unwrap()
-        .join(".helm-quarantine")
-        .join("2020-01-01");
+    let old_date_dir = quarantine_base.join("2020-01-01");
     fs::create_dir_all(&old_date_dir).unwrap();
     let old_dest = old_date_dir.join(quarantined_dest.file_name().unwrap());
     let old_receipt = old_date_dir.join(receipt_path.file_name().unwrap());
     fs::rename(&quarantined_dest, &old_dest).unwrap();
-    let mut receipt_doc: serde_json::Value =
-        serde_json::from_slice(&fs::read(&receipt_path).unwrap()).unwrap();
+    let mut receipt_doc = receipt_json;
     receipt_doc["quarantinedAt"] = serde_json::json!("2020-01-01T00:00:00Z");
     receipt_doc["destination"] = serde_json::json!(old_dest.display().to_string());
     fs::write(
@@ -1820,14 +1797,12 @@ fn run_scheduled_auto_quarantines_closed_tmp_skips_protected_and_auto_purges() {
     fs::remove_file(&receipt_path).unwrap();
 
     let purge_run = store
-        .run_scheduled(Some("main"), false, open_queue, &trash)
+        .run_scheduled(open_queue, &trash)
         .expect("auto purge run");
     assert_eq!(
-        purge_run.purged.len(),
-        1,
+        purge_run.purged_count, 1,
         "aged quarantined tmp should be auto-purged: {purge_run:?}"
     );
-    assert_eq!(purge_run.purged[0].status, ManagedScheduledStatus::Purged);
     assert!(!old_dest.exists(), "aged quarantined tmp deleted");
     assert!(
         pinned_tmp.is_dir(),

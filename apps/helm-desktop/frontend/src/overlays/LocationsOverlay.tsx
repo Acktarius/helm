@@ -44,6 +44,7 @@ import {
   type SwitcherRow,
   type SwitcherSnapshot,
 } from "./locationsSwitcher";
+import { openTrashInPane } from "../panel/trashPanel";
 import type { NetworkLocationDraft } from "./addNetworkLocation";
 
 export interface LocationsOverlayProps {
@@ -52,7 +53,7 @@ export interface LocationsOverlayProps {
   /** Changes whenever core publishes a new `LocationsChanged` generation. */
   locationsRevision: number;
   /** After a successful open/connect — parent closes + refetches workspace. */
-  onConfirm: (commandId: "locations.open" | "connections.connect" | "locations.browse_network") => void;
+  onConfirm: (commandId: "locations.open" | "connections.connect" | "locations.browse_network" | "trash.open") => void;
   /** Manual setup opens the existing typed network-location form. */
   onNetworkLocation: (draft: NetworkLocationDraft) => void;
   /** Manage saved opens the existing saved-locations editor. */
@@ -128,6 +129,7 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
 
   function runAction(id: SwitcherActionId) {
     if (id === "browse") browseNetwork();
+    else if (id === "trash") openTrash();
     else if (id === "connect") addNetworkLocation();
     else if (id === "manage") manageSaved();
     else openFavorites();
@@ -207,6 +209,22 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
       });
   }
 
+  function openTrash() {
+    if (busy()) return;
+    setBusy(true);
+    setError(null);
+    void openTrashInPane(props.pane, coreCommands)
+      .then(() => {
+        if (!alive || !dialogRef?.open) return;
+        confirmed = { kind: "command", commandId: "trash.open" };
+        requestClose();
+      })
+      .catch((err: unknown) => {
+        setError(err instanceof Error ? err.message : String(err));
+        setBusy(false);
+      });
+  }
+
   function addNetworkLocation() {
     if (busy()) return;
     confirmed = manualNetworkLocationActivation();
@@ -227,7 +245,7 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
     routeLocationActivation(outcome, {
       onCancel: props.onCancel,
       onCommand: (commandId) =>
-        props.onConfirm(commandId as "locations.open" | "connections.connect" | "locations.browse_network"),
+        props.onConfirm(commandId as "locations.open" | "connections.connect" | "locations.browse_network" | "trash.open"),
       onNetworkLocation: props.onNetworkLocation,
     });
   }
@@ -467,6 +485,21 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
           onClick={manageSaved}
         >
           Manage saved…
+        </button>
+        </Show>
+        <Show when={actions().includes("trash")}>
+        <button
+          type="button"
+          class="locations-menu__link"
+          classList={{ "locations-menu__link--active": actionActive("trash") }}
+          id={itemId(actionIndex("trash"))}
+          disabled={busy()}
+          data-testid="switcher-open-trash"
+          data-location-focus
+          data-location-active={actionActive("trash") ? "" : undefined}
+          onClick={openTrash}
+        >
+          Trash
         </button>
         </Show>
       </div>

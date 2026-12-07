@@ -180,6 +180,14 @@ impl Workspace {
     /// based, clamped to the hit count, and never absent — the
     /// absent-cursor rule does not apply there.
     fn move_cursor_relative(&mut self, delta: i64) -> Result<()> {
+        if let Some(session) = self.active_tab().trash_session() {
+            session.move_cursor_delta(isize::try_from(delta).unwrap_or(if delta < 0 {
+                isize::MIN
+            } else {
+                isize::MAX
+            }));
+            return Ok(());
+        }
         self.clear_keyboard_range_session();
         if let Some(view) = self.active_fed_view() {
             let (cursor, total) = (view.cursor(), view.total());
@@ -235,6 +243,10 @@ impl Workspace {
     /// `cursor.first`: move the cursor to the view's first row. A no-op on
     /// an empty view.
     pub fn cursor_first(&mut self) -> Result<()> {
+        if let Some(session) = self.active_tab().trash_session() {
+            session.move_cursor_edge(false);
+            return Ok(());
+        }
         self.clear_keyboard_range_session();
         if let Some(view) = self.active_fed_view() {
             if view.total() == 0 {
@@ -254,6 +266,10 @@ impl Workspace {
     /// `cursor.last`: move the cursor to the view's last row. A no-op on an
     /// empty view.
     pub fn cursor_last(&mut self) -> Result<()> {
+        if let Some(session) = self.active_tab().trash_session() {
+            session.move_cursor_edge(true);
+            return Ok(());
+        }
         self.clear_keyboard_range_session();
         if let Some(view) = self.active_fed_view() {
             let total = view.total();
@@ -297,6 +313,21 @@ impl Workspace {
         index: u64,
         expected_generation: Option<u64>,
     ) -> Result<()> {
+        if let Some(session) = self.active_tab().trash_session() {
+            let side = self.active_side;
+            let tab_id = self.active_tab().id();
+            if let Some(expected) = expected_generation {
+                let actual = session.capture(side, tab_id).inventory_generation;
+                if expected != actual {
+                    return Err(CoreError::CursorGenerationMismatch { expected, actual });
+                }
+            }
+            let idx = usize::try_from(index).map_err(|_| CoreError::InvalidArguments {
+                id: "cursor.to".into(),
+                message: format!("row index {index} is out of range"),
+            })?;
+            return session.move_cursor_to_index(idx);
+        }
         self.clear_keyboard_range_session();
         if let Some(view) = self.active_fed_view() {
             let actual = view.generation();

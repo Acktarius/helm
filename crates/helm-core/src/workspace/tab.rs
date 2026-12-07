@@ -185,6 +185,7 @@ enum TabState {
     },
     Catalogue(helm_api::PaneRoute),
     Unavailable(Box<UnavailableTab>),
+    Trash(Option<Box<crate::trash_session::TrashSession>>),
 }
 
 /// Core-only state for a [`helm_api::PaneRoute::Unavailable`] tab (Task 2.1,
@@ -280,10 +281,13 @@ impl Tab {
             let path = VPath::parse(path.as_str())?;
             return Ok(Self::unavailable(id, path, remote, cause, None, Vec::new()));
         }
-        if matches!(route, helm_api::PaneRoute::File { .. }) {
+        if matches!(
+            route,
+            helm_api::PaneRoute::File { .. } | helm_api::PaneRoute::Trash { .. }
+        ) {
             return Err(crate::CoreError::InvalidArguments {
                 id: "route".into(),
-                message: "file route requires a live listing".into(),
+                message: "route requires its dedicated session state".into(),
             });
         }
         Ok(Self {
@@ -341,6 +345,50 @@ impl Tab {
         self.locked = locked;
     }
 
+    /// Create a fresh Trash tab placeholder whose liveness/generation are
+    /// returned so the caller can spawn enumeration before installing the session.
+    pub(super) fn new_trash_placeholder(
+        id: TabId,
+    ) -> (Self, std::sync::Weak<std::sync::atomic::AtomicU64>, u64) {
+        let liveness = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let weak = std::sync::Arc::downgrade(&liveness);
+        let tab = Self {
+            id,
+            history: History::new(),
+            state: TabState::Trash(None),
+            route_generation: 0,
+            route_liveness: liveness,
+            locked: false,
+            preferred_sort: None,
+        };
+        (tab, weak, 0)
+    }
+
+    pub fn is_trash(&self) -> bool {
+        matches!(self.state, TabState::Trash(_))
+    }
+
+    pub(crate) fn trash_session(&self) -> Option<&crate::trash_session::TrashSession> {
+        match &self.state {
+            TabState::Trash(Some(session)) => Some(session),
+            _ => None,
+        }
+    }
+
+    pub(super) fn prepare_trash_transition(
+        &mut self,
+        mode: HistoryMode,
+    ) -> (std::sync::Weak<std::sync::atomic::AtomicU64>, u64) {
+        self.history.record(self.route(), mode);
+        self.state = TabState::Trash(None);
+        self.advance_route_generation();
+        (self.route_liveness(), self.route_generation)
+    }
+
+    pub(super) fn install_trash_session(&mut self, session: crate::trash_session::TrashSession) {
+        self.state = TabState::Trash(Some(Box::new(session)));
+    }
+
     /// True while the tab shows an Unavailable route: recovery re-opens the
     /// same destination, which a lock must not redirect.
     pub(super) fn is_unavailable(&self) -> bool {
@@ -350,7 +398,7 @@ impl Tab {
     pub fn file(&self) -> crate::Result<&FileTab> {
         match &self.state {
             TabState::File { file, .. } => Ok(file),
-            TabState::Catalogue(_) => Err(crate::CoreError::NotFileRoute),
+            TabState::Catalogue(_) | TabState::Trash(_) => Err(crate::CoreError::NotFileRoute),
             TabState::Unavailable(u) => Err(crate::CoreError::UnavailableRoute {
                 cause: u.cause,
                 target: u.path.display(),
@@ -361,7 +409,7 @@ impl Tab {
     pub fn file_mut(&mut self) -> crate::Result<&mut FileTab> {
         match &mut self.state {
             TabState::File { file, .. } => Ok(file),
-            TabState::Catalogue(_) => Err(crate::CoreError::NotFileRoute),
+            TabState::Catalogue(_) | TabState::Trash(_) => Err(crate::CoreError::NotFileRoute),
             TabState::Unavailable(u) => Err(crate::CoreError::UnavailableRoute {
                 cause: u.cause,
                 target: u.path.display(),
@@ -383,7 +431,8 @@ impl Tab {
             } => Some(file.path()),
             TabState::File { remote: None, .. }
             | TabState::Catalogue(_)
-            | TabState::Unavailable(_) => None,
+            | TabState::Unavailable(_)
+            | TabState::Trash(_) => None,
         }
     }
 
@@ -394,7 +443,7 @@ impl Tab {
     pub(super) fn unavailable_state(&self) -> Option<&UnavailableTab> {
         match &self.state {
             TabState::Unavailable(u) => Some(u),
-            TabState::File { .. } | TabState::Catalogue(_) => None,
+            TabState::File { .. } | TabState::Catalogue(_) | TabState::Trash(_) => None,
         }
     }
 
@@ -406,6 +455,12 @@ impl Tab {
             },
             TabState::Catalogue(route) => route.clone(),
             TabState::Unavailable(u) => u.route(),
+            TabState::Trash(session) => {
+                let (filter, cursor) = session
+                    .as_ref()
+                    .map_or_else(|| (String::new(), None), |s| s.route_state());
+                helm_api::PaneRoute::Trash { filter, cursor }
+            }
         }
     }
 
@@ -462,7 +517,7 @@ impl Tab {
                 file.apply_navigation(path, session);
                 *remote = None;
             }
-            TabState::Catalogue(_) | TabState::Unavailable(_) => {
+            TabState::Catalogue(_) | TabState::Unavailable(_) | TabState::Trash(_) => {
                 self.state = TabState::File {
                     file: Box::new(FileTab::new(self.id, path, session)),
                     remote: None,
@@ -598,7 +653,10 @@ impl Tab {
         route: helm_api::PaneRoute,
         mode: HistoryMode,
     ) -> crate::Result<()> {
-        if matches!(route, helm_api::PaneRoute::File { .. }) {
+        if matches!(
+            route,
+            helm_api::PaneRoute::File { .. } | helm_api::PaneRoute::Trash { .. }
+        ) {
             return Err(crate::CoreError::NotFileRoute);
         }
         self.history.record(self.route(), mode);

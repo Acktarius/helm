@@ -6,10 +6,20 @@
 //! pre-scan, the runner and the journal each be tested without the other two.
 
 use helm_api::{ConflictPolicy, ErrorPolicy, JobId, JobState, OpKind, TransferOperation};
+use helm_platform::trash::TrashItemRef;
 
 use crate::engine::WorkTotal;
 use helm_vfs::{FileType, VPath, VfsName};
 use serde::{Deserialize, Serialize};
+
+/// Where a [`JobRequest::TrashRestore`] restores its items.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrashRestoreDestination {
+    /// Restore each item to its recorded original location.
+    OriginalPath,
+    /// Restore each item into a captured local folder.
+    Folder(VPath),
+}
 
 /// What the user asked for, before anything looked at the filesystem.
 ///
@@ -65,6 +75,20 @@ pub enum JobRequest {
     /// through `helm-platform`'s trash port when `to_os_path` works; otherwise
     /// (archives) it falls back to [`helm_vfs::VfsProvider::delete`].
     Trash { targets: Vec<VPath> },
+    /// Restore listed items from the OS trash through `helm-platform`'s trash port.
+    ///
+    /// Thin: one plan item per item reference. Never calls `VfsProvider::delete`
+    /// or `VfsProvider::rename`, and never overwrites an occupied destination.
+    TrashRestore {
+        items: Vec<TrashItemRef>,
+        destination: TrashRestoreDestination,
+    },
+    /// Permanently purge listed items from the OS trash through `helm-platform`'s
+    /// trash port.
+    ///
+    /// Thin: one plan item per item reference. Never calls `VfsProvider::delete`
+    /// or `VfsProvider::rename`.
+    TrashPurge { items: Vec<TrashItemRef> },
     /// Rename one entry in place, to a full destination path.
     Rename { from: VPath, to: VPath },
     /// Rename many entries as one job: ordered `(from, to)` pairs.
@@ -156,7 +180,10 @@ pub fn op_kind(request: &JobRequest) -> OpKind {
             op: TransferOperation::Move,
             ..
         } => OpKind::Move,
-        JobRequest::Delete { .. } | JobRequest::Trash { .. } => OpKind::DeleteAndTrash,
+        JobRequest::Delete { .. }
+        | JobRequest::Trash { .. }
+        | JobRequest::TrashRestore { .. }
+        | JobRequest::TrashPurge { .. } => OpKind::DeleteAndTrash,
         JobRequest::Rename { .. } | JobRequest::MultiRename { .. } => OpKind::Rename,
         JobRequest::Mkdir { .. } | JobRequest::MkdirAll { .. } | JobRequest::CreateFile { .. } => {
             OpKind::NewFolder
@@ -203,6 +230,8 @@ impl JobRequest {
             Self::Move { .. } | Self::MoveTo { .. } => "move",
             Self::Delete { .. } => "delete",
             Self::Trash { .. } => "trash",
+            Self::TrashRestore { .. } => "trash-restore",
+            Self::TrashPurge { .. } => "trash-purge",
             Self::Rename { .. } => "rename",
             Self::MultiRename { .. } => "multi-rename",
             Self::Mkdir { .. } | Self::MkdirAll { .. } => "mkdir",
@@ -413,6 +442,10 @@ pub enum ItemAction {
     /// drive the strip. Distinct from [`Self::Remove`]: trash must never
     /// call [`helm_vfs::VfsProvider::delete`].
     Trash,
+    /// Restore one trash item through the platform trash port (no overwrite).
+    TrashRestore,
+    /// Permanently purge one trash item through the platform trash port.
+    TrashPurge,
     /// Create an empty regular file at the target, which must not already
     /// exist under Fail policy. Eventual execute publishes via
     /// [`helm_vfs::VfsProvider::write`] (task 1.2).
@@ -488,11 +521,25 @@ pub struct ParkedConflict {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TrashRestorePayload {
+    pub item: TrashItemRef,
+    pub destination_dir: Option<VPath>,
+    pub file_name: Option<VfsName>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TrashPurgePayload {
+    pub item: TrashItemRef,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ItemPayload {
     Attributes(helm_vfs::SetAttributesRequest),
     SplitPart(crate::split_combine::SplitPartPayload),
     SplitManifest(crate::split_combine::SplitManifestPayload),
     Combine(crate::split_combine::CombineItemPayload),
+    TrashRestore(TrashRestorePayload),
+    TrashPurge(TrashPurgePayload),
 }
 
 /// One unit of work, and the unit at which progress and checkpoints happen.
@@ -654,6 +701,83 @@ impl PlanItem {
     pub fn trash(target: VPath) -> Self {
         Self {
             action: ItemAction::Trash,
+            source: None,
+            target,
+            bytes: 0,
+            collision: None,
+            guarded: false,
+            is_dir: false,
+            named_target: false,
+            expected_source_kind: None,
+            payload: None,
+        }
+    }
+
+    /// Restore one item from the OS trash through the platform trash port.
+    pub fn trash_restore(
+        item: TrashItemRef,
+        destination_dir: Option<VPath>,
+        file_name: Option<VfsName>,
+        target: VPath,
+    ) -> Self {
+        Self {
+            action: ItemAction::TrashRestore,
+            source: None,
+            target,
+            bytes: 0,
+            collision: None,
+            guarded: false,
+            is_dir: false,
+            named_target: file_name.is_some(),
+            expected_source_kind: None,
+            payload: Some(Box::new(ItemPayload::TrashRestore(TrashRestorePayload {
+                item,
+                destination_dir,
+                file_name,
+            }))),
+        }
+    }
+
+    /// Permanently purge one item from the OS trash through the platform trash port.
+    pub fn trash_purge(item: TrashItemRef, target: VPath) -> Self {
+        Self {
+            action: ItemAction::TrashPurge,
+            source: None,
+            target,
+            bytes: 0,
+            collision: None,
+            guarded: false,
+            is_dir: false,
+            named_target: false,
+            expected_source_kind: None,
+            payload: Some(Box::new(ItemPayload::TrashPurge(TrashPurgePayload {
+                item,
+            }))),
+        }
+    }
+
+    /// Fail-closed placeholder for a malformed trash-restore item without payload.
+    /// Keeps `ItemAction::TrashRestore` so the runner refuses it instead of
+    /// ever falling back to another action.
+    pub(crate) fn invalid_trash_restore(target: VPath) -> Self {
+        Self {
+            action: ItemAction::TrashRestore,
+            source: None,
+            target,
+            bytes: 0,
+            collision: None,
+            guarded: false,
+            is_dir: false,
+            named_target: false,
+            expected_source_kind: None,
+            payload: None,
+        }
+    }
+
+    /// Fail-closed placeholder for a malformed trash-purge item without payload.
+    pub(crate) fn invalid_trash_purge(target: VPath) -> Self {
+        Self {
+            action: ItemAction::TrashPurge,
             source: None,
             target,
             bytes: 0,
@@ -832,6 +956,20 @@ impl PlanItem {
         }
     }
 
+    pub(crate) fn trash_restore_payload(&self) -> Option<&TrashRestorePayload> {
+        match self.payload.as_deref() {
+            Some(ItemPayload::TrashRestore(payload)) => Some(payload),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn trash_purge_payload(&self) -> Option<&TrashPurgePayload> {
+        match self.payload.as_deref() {
+            Some(ItemPayload::TrashPurge(payload)) => Some(payload),
+            _ => None,
+        }
+    }
+
     /// Do this only if nothing in the job has failed or been skipped yet.
     ///
     /// Exists for one case, and that case is a data-loss bug caught by the
@@ -910,7 +1048,10 @@ impl PlanItem {
     pub(crate) fn strict_target(&mut self) {
         if matches!(
             self.action,
-            ItemAction::Remove | ItemAction::RemoveEmptySourceDir | ItemAction::Trash
+            ItemAction::Remove
+                | ItemAction::RemoveEmptySourceDir
+                | ItemAction::Trash
+                | ItemAction::TrashPurge
         ) {
             return;
         }
@@ -944,7 +1085,10 @@ impl PlanItem {
     /// confident `0 B` about a file that has real content.
     pub fn known_bytes(&self) -> WorkTotal {
         match self.action {
-            ItemAction::Trash | ItemAction::SetAttributes => WorkTotal::Unknown,
+            ItemAction::Trash
+            | ItemAction::TrashRestore
+            | ItemAction::TrashPurge
+            | ItemAction::SetAttributes => WorkTotal::Unknown,
             _ => WorkTotal::Known(self.bytes),
         }
     }
@@ -973,6 +1117,9 @@ pub(crate) fn apply_named_target(items: &mut [PlanItem], index: usize, target: V
     item.target = target.clone();
     item.collision = None;
     item.named_target = true;
+    if let Some(ItemPayload::TrashRestore(payload)) = item.payload.as_deref_mut() {
+        payload.file_name = target.segments().last().cloned();
+    }
     if item.action == ItemAction::EnsureDir {
         // Ordinary copy roots may merge. An explicitly chosen name may not.
         item.action = ItemAction::CreateDir;

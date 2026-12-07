@@ -21,3 +21,7 @@ Cleanup only works if it happens without the user remembering it. Helm has no da
 - `helm-platform`: scheduler writers per OS behind a trait, faked in tests.
 - `helm-core`: unattended run policy; `helm-api` additive last-report query (snapshot update).
 - `helm-cli`, desktop and TUI startup notice; docs.
+
+## Decision record
+
+This change is recorded as ADR-0180 (`docs/adr/0180-schedule-managed-folder-checks-via-os-schedulers.md`).

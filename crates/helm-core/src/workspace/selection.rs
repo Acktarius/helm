@@ -139,6 +139,10 @@ impl Workspace {
     /// reuses it rather than re-deriving the same movement. A no-op (no
     /// toggle, no movement) when there is no cursor.
     pub fn toggle_selection(&mut self) -> Result<()> {
+        if let Some(session) = self.active_tab().trash_session() {
+            session.toggle_cursor_and_advance();
+            return Ok(());
+        }
         if self.active_tab_in_find_mode() {
             return self.toggle_fed_mark(true);
         }
@@ -857,6 +861,10 @@ impl Workspace {
     /// active filter, even one already selected from before the filter was
     /// applied, is left exactly as it was.
     pub fn select_all(&mut self) -> Result<()> {
+        if let Some(session) = self.active_tab().trash_session() {
+            session.select_all();
+            return Ok(());
+        }
         if self.active_tab_in_find_mode() {
             self.mark_all_fed(true);
             return Ok(());
@@ -876,6 +884,10 @@ impl Workspace {
     /// adoption, and it leaves the previous completed-copy snapshot alone
     /// (`select.restore_previous` stays exactly as available as before).
     pub fn clear_selection(&mut self) -> Result<()> {
+        if let Some(session) = self.active_tab().trash_session() {
+            session.clear_selection();
+            return Ok(());
+        }
         if self.active_tab_in_find_mode() {
             self.clear_fed_marks();
             return Ok(());
@@ -905,6 +917,10 @@ impl Workspace {
     /// result is unobservable to a query-only consumer is not a wired
     /// capability.
     pub fn toggle_selection_and_size(&mut self) -> Result<()> {
+        if let Some(session) = self.active_tab().trash_session() {
+            session.toggle_cursor_and_advance();
+            return Ok(());
+        }
         if self.active_tab_in_find_mode() {
             // Fed results mark without walking: a folder hit's size stays
             // unknown here (Close results and Space in its folder sizes it).
@@ -2304,7 +2320,8 @@ mod tests {
             | TaggedEvent::GitMarkersChanged { .. }
             | TaggedEvent::SpaceUsageChanged { .. }
             | TaggedEvent::FileColorsChanged { .. }
-            | TaggedEvent::FolderTreeChanged { .. } => false,
+            | TaggedEvent::FolderTreeChanged { .. }
+            | TaggedEvent::TrashUpdated { .. } => false,
         };
         match poll_for_tagged_event(events, within, POLL_TICK, matches)? {
             TaggedEvent::Listing {
@@ -2322,7 +2339,8 @@ mod tests {
             | TaggedEvent::GitMarkersChanged { .. }
             | TaggedEvent::SpaceUsageChanged { .. }
             | TaggedEvent::FileColorsChanged { .. }
-            | TaggedEvent::FolderTreeChanged { .. } => None,
+            | TaggedEvent::FolderTreeChanged { .. }
+            | TaggedEvent::TrashUpdated { .. } => None,
         }
     }
 

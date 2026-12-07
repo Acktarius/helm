@@ -32,7 +32,7 @@ use helm_vfs::{FileType, ListOptions, VPath, VfsName, VfsProvider};
 use crate::error::{OpsError, Result};
 use crate::job::{
     Collision, FilterCounts, JobRequest, JobSpec, MoveLeafKind, Plan, PlanItem, ScanError,
-    TransferFilter,
+    TransferFilter, TrashRestoreDestination,
 };
 
 pub(crate) fn validate_transfer_children(
@@ -262,6 +262,70 @@ pub fn scan_until(
                 scan_trash(provider, target, &mut items, &mut errors);
             }
         }
+        JobRequest::TrashRestore {
+            items: refs,
+            destination,
+        } => {
+            if refs.is_empty() {
+                return Err(OpsError::InvalidRequest {
+                    message: "a trash restore job needs at least one item".to_owned(),
+                });
+            }
+            if matches!(
+                spec.conflict_policy,
+                helm_api::ConflictPolicy::Overwrite | helm_api::ConflictPolicy::OverwriteOlder
+            ) {
+                return Err(OpsError::InvalidRequest {
+                    message: "Restoring from Trash never overwrites an existing entry".to_owned(),
+                });
+            }
+            let dest_dir = match destination {
+                TrashRestoreDestination::OriginalPath => None,
+                TrashRestoreDestination::Folder(dir) => {
+                    require_directory(provider, dir)?;
+                    provider.to_os_path(dir).map_err(|err| match err {
+                        helm_vfs::VfsError::Unsupported { .. } => OpsError::InvalidRequest {
+                            message: "Restore destination must be a local folder".to_owned(),
+                        },
+                        other => OpsError::Vfs(other),
+                    })?;
+                    Some(dir)
+                }
+            };
+            for item_ref in refs {
+                if stop() {
+                    break;
+                }
+                let target = match dest_dir {
+                    Some(dir) => {
+                        let mut target = dir.clone();
+                        target.push(trash_item_leaf_name(item_ref));
+                        target
+                    }
+                    None => trash_item_display_target(provider, item_ref),
+                };
+                items.push(PlanItem::trash_restore(
+                    item_ref.clone(),
+                    dest_dir.cloned(),
+                    None,
+                    target,
+                ));
+            }
+        }
+        JobRequest::TrashPurge { items: refs } => {
+            if refs.is_empty() {
+                return Err(OpsError::InvalidRequest {
+                    message: "a trash purge job needs at least one item".to_owned(),
+                });
+            }
+            for item_ref in refs {
+                if stop() {
+                    break;
+                }
+                let target = trash_item_display_target(provider, item_ref);
+                items.push(PlanItem::trash_purge(item_ref.clone(), target));
+            }
+        }
         JobRequest::Rename { from, to } => match provider.metadata(from) {
             Ok(meta) => {
                 let mut item = PlanItem::move_entry(from.clone(), to.clone(), meta.size);
@@ -446,6 +510,39 @@ fn require_sources<T>(sources: &[T]) -> Result<()> {
         });
     }
     Ok(())
+}
+
+fn trash_item_leaf_name(item: &helm_platform::trash::TrashItemRef) -> VfsName {
+    if let Some(native) = item.proof.native_name() {
+        if crate::job::valid_transfer_leaf(native.as_os_str()) {
+            return VfsName::from(native);
+        }
+    }
+    let display = item.proof.display_name();
+    if !display.is_empty() && !display.contains('/') && display != "." && display != ".." {
+        VfsName::from(display)
+    } else {
+        VfsName::from("trash-item")
+    }
+}
+
+fn trash_item_display_target(
+    provider: &dyn VfsProvider,
+    item: &helm_platform::trash::TrashItemRef,
+) -> VPath {
+    if let Some(orig) = item.proof.original_path() {
+        if let Ok(rel) = provider.native_path_to_relative(&orig) {
+            if !rel.segments().is_empty() {
+                return rel;
+            }
+        }
+        if let Ok(vpath) = VPath::from_os_path(&orig) {
+            if !vpath.segments().is_empty() {
+                return vpath;
+            }
+        }
+    }
+    VPath::from_segments(vec![trash_item_leaf_name(item)])
 }
 
 pub(crate) fn validate_exact_projections(

@@ -301,21 +301,23 @@ fn cli_run_scheduled_auto_quarantines_closed_tmp_and_skips_pinned_and_open_sessi
     let pinned = write_expired("pinned-tmp", Some("2020-01-01T02:00:00Z"), true);
     let open = write_expired("open-tmp", None, false);
 
-    let result = helm_cli_json(&cfg, &["run-scheduled", "--root", "main"]);
-    let quarantined = result["quarantined"].as_array().unwrap();
+    let result = helm_cli_json(&cfg, &["run-scheduled"]);
     assert_eq!(
-        quarantined.len(),
-        1,
+        result["quarantinedCount"], 1,
         "expected 1 quarantined folder: {result}"
     );
-    assert_eq!(quarantined[0]["status"], "quarantined");
     assert!(!closed.exists(), "closed tmp moved to Quarantine");
     assert!(
-        std::path::Path::new(quarantined[0]["destination"].as_str().unwrap()).is_dir(),
+        root_canonical.join(".helm-quarantine").is_dir(),
         "quarantined copy preserved in Quarantine"
     );
     assert!(pinned.is_dir(), "pinned folder kept");
     assert!(open.is_dir(), "open session folder kept");
+    assert_eq!(
+        result["openSessionsSkipped"].as_array().unwrap().len(),
+        1,
+        "open session recorded in openSessionsSkipped"
+    );
 
     let last_report = cfg.join("last-report.json");
     assert!(
@@ -324,5 +326,5 @@ fn cli_run_scheduled_auto_quarantines_closed_tmp_and_skips_pinned_and_open_sessi
     );
     let saved: serde_json::Value =
         serde_json::from_slice(&fs::read(&last_report).unwrap()).unwrap();
-    assert_eq!(saved["quarantined"].as_array().unwrap().len(), 1);
+    assert_eq!(saved["quarantinedCount"], 1);
 }

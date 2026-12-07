@@ -180,17 +180,25 @@ impl ManagedStore {
             add(
                 format!("root.{}.auto_quarantine", root.id),
                 "root.<id>.auto_quarantine",
-                json!(root.auto_quarantine),
-                Some(Value::Null),
+                json!(root.auto_quarantine.unwrap_or(false)),
+                Some(json!(false)),
                 user_value(root.auto_quarantine.is_some()),
                 None,
             );
             add(
                 format!("root.{}.auto_purge", root.id),
                 "root.<id>.auto_purge",
-                json!(root.auto_purge),
-                Some(Value::Null),
+                json!(root.auto_purge.unwrap_or(false)),
+                Some(json!(false)),
                 user_value(root.auto_purge.is_some()),
+                None,
+            );
+            add(
+                format!("root.{}.low_free_space_bytes", root.id),
+                "root.<id>.low_free_space_bytes",
+                json!(root.low_free_space_bytes),
+                Some(Value::Null),
+                user_value(root.low_free_space_bytes.is_some()),
                 None,
             );
             add(
@@ -267,6 +275,7 @@ impl ManagedStore {
                 })
                 .collect(),
             tools: super::profiles::profile_info(effective, local_folder),
+            schedule: self.schedule_state(),
         })
     }
 }

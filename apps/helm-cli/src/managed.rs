@@ -207,15 +207,23 @@ enum ManagedAction {
     Scan(Box<ScanArgs>),
     /// Execute a reviewed, digest-bound intake plan through Helm's undoable Operations queue.
     Intake(Box<IntakeArgs>),
-    /// Run a scheduled check: write last-report.json and apply opt-in auto-quarantine / auto-purge rules.
-    RunScheduled {
-        /// Check one managed location.
-        #[arg(long)]
-        root: Option<String>,
-        /// Preview what would happen without moving, purging, or writing last-report.json.
-        #[arg(long)]
-        dry_run: bool,
+    /// Show, install, or remove the daily user-level scheduled check.
+    Schedule {
+        #[command(subcommand)]
+        action: ScheduleAction,
     },
+    /// Run the daily managed-folders check and write last-report.json.
+    RunScheduled,
+}
+
+#[derive(Subcommand, Debug)]
+enum ScheduleAction {
+    /// Show the OS scheduler definition without installing anything.
+    Print,
+    /// Install Helm's daily user-level scheduled check.
+    Install,
+    /// Remove only Helm's scheduled check.
+    Remove,
 }
 
 #[derive(Args, Debug)]
@@ -406,6 +414,9 @@ enum ConfigAction {
         value: String,
         #[arg(long)]
         dry_run: bool,
+        /// Confirm enabling an automatic unattended cleanup option.
+        #[arg(long)]
+        yes: bool,
     },
     /// Restore a setting's built-in default.
     Reset {
@@ -481,11 +492,16 @@ struct AddLocationArgs {
 }
 
 pub fn run(args: ManagedArgs) -> Result<(), CliError> {
+    let explicit_config_dir = args.config_dir.clone();
+    let action = *args.command;
+    if let ManagedAction::Schedule { action } = action {
+        return schedule(action, explicit_config_dir, args.json);
+    }
     let store = match args.config_dir {
         Some(dir) => ManagedStore::at(dir),
         None => ManagedStore::open_default().map_err(fail)?,
     };
-    let (command, dry_run) = match *args.command {
+    let (command, dry_run) = match action {
         ManagedAction::Report { root } => {
             let report = store.report(ManagedReportQuery { root }).map_err(fail)?;
             if args.json {
@@ -758,72 +774,6 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
             }
             return Ok(());
         }
-        ManagedAction::RunScheduled { root, dry_run } => {
-            let open_queue = |queue: &Path| {
-                let session = crate::QueueSession::open(Some(queue))
-                    .map_err(|error| managed::ManagedError::Quarantine(error.to_string()))?;
-                session.ws.engine().cloned().ok_or_else(|| {
-                    managed::ManagedError::Quarantine(
-                        "The managed queue could not be opened.".into(),
-                    )
-                })
-            };
-            let report = store
-                .run_scheduled(
-                    root.as_deref(),
-                    dry_run,
-                    open_queue,
-                    &helm_platform::trash::OsTrash::new(),
-                )
-                .map_err(|error| fail(crate::escape_cli_controls(&error.to_string())))?;
-            let failed = report
-                .skipped
-                .iter()
-                .any(|folder| folder.status == managed::ManagedScheduledStatus::Failed);
-            if args.json {
-                print_json(serde_json::to_value(report))?;
-            } else {
-                let prefix = if report.dry_run { "Would " } else { "" };
-                println!(
-                    "{prefix}quarantine {} folder(s) ({} B); {prefix}purge {} folder(s) ({} B); {} folder(s) ready for manual review ({} B).",
-                    report.quarantined.len(),
-                    report.quarantined_bytes,
-                    report.purged.len(),
-                    report.purged_bytes,
-                    report.ready_to_quarantine,
-                    report.ready_to_quarantine_bytes,
-                );
-                for folder in &report.quarantined {
-                    println!(
-                        "  Quarantined {} ({} B)",
-                        crate::escape_cli_controls(&folder.path),
-                        folder.bytes.unwrap_or(0)
-                    );
-                }
-                for folder in &report.purged {
-                    println!(
-                        "  Purged {} ({} B)",
-                        crate::escape_cli_controls(&folder.path),
-                        folder.bytes.unwrap_or(0)
-                    );
-                }
-                for issue in &report.issues {
-                    println!("  Issue: {}", crate::escape_cli_controls(issue));
-                }
-                if let Some(path) = &report.report_path {
-                    println!(
-                        "Saved startup notice report: {}",
-                        crate::escape_cli_controls(path)
-                    );
-                }
-            }
-            if failed {
-                return Err(fail(
-                    "Some folders could not be processed during the scheduled check. Check the report.",
-                ));
-            }
-            return Ok(());
-        }
         ManagedAction::Describe => return print_json(serde_json::to_value(managed::settings())),
         ManagedAction::Config { action } => return config(&store, action, args.json),
         ManagedAction::Profiles { action } => return profiles(&store, action, args.json),
@@ -919,6 +869,48 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
                             .unwrap_or_default()
                     );
                 }
+            }
+            return Ok(());
+        }
+        ManagedAction::Schedule { .. } => unreachable!("handled before opening ManagedStore"),
+        ManagedAction::RunScheduled => {
+            let open_queue = |queue: &Path| {
+                let session = crate::QueueSession::open(Some(queue))
+                    .map_err(|error| managed::ManagedError::Quarantine(error.to_string()))?;
+                session.ws.engine().cloned().ok_or_else(|| {
+                    managed::ManagedError::Quarantine(
+                        "The managed queue could not be opened.".into(),
+                    )
+                })
+            };
+            let report = store
+                .run_scheduled(open_queue, &helm_platform::trash::OsTrash::new())
+                .map_err(fail)?;
+            if args.json {
+                return print_json(serde_json::to_value(report));
+            }
+            let ready_size = crate::format_binary_bytes(report.ready_to_quarantine_bytes, false);
+            println!(
+                "{} folders ready to quarantine ({ready_size}). {} quarantined, {} purged.",
+                report.ready_to_quarantine_count, report.quarantined_count, report.purged_count
+            );
+            for skipped in &report.open_sessions_skipped {
+                println!(
+                    "Open session kept: {} ({})",
+                    crate::escape_cli_controls(&skipped.path),
+                    crate::escape_cli_controls(&skipped.reason)
+                );
+            }
+            for warning in &report.low_free_space {
+                let free = crate::format_binary_bytes(warning.free_bytes, false);
+                let threshold = crate::format_binary_bytes(warning.threshold_bytes, false);
+                println!(
+                    "Low disk space in {}: {free} free (warning below {threshold}).",
+                    crate::escape_cli_controls(&warning.root)
+                );
+            }
+            for issue in &report.issues {
+                println!("Issue: {}", crate::escape_cli_controls(issue));
             }
             return Ok(());
         }
@@ -1174,7 +1166,13 @@ fn profiles(store: &ManagedStore, action: ProfileAction, json: bool) -> Result<(
 fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), CliError> {
     let (edit, dry_run) = match action {
         ConfigAction::Show => {
-            return print_json(serde_json::to_value(store.config().map_err(fail)?))
+            let view = store.config().map_err(fail)?;
+            let schedule = store.schedule_state();
+            return print_json(Ok(serde_json::json!({
+                "documents": view.documents,
+                "effective": view.effective,
+                "schedule": schedule,
+            })));
         }
         ConfigAction::Validate => {
             store.config().map_err(fail)?;
@@ -1240,7 +1238,33 @@ fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), 
             setting,
             value,
             dry_run,
-        } => (ManagedConfigEdit::Set { setting, value }, dry_run),
+            yes,
+        } => {
+            if setting == "schedule.daily" {
+                return Err(fail(
+                    "Manage the daily check with `helm-cli managed schedule install` or `helm-cli managed schedule remove` (use `print` to preview without installing).",
+                ));
+            }
+            if !dry_run && !yes {
+                // Validate first (including Check daily prerequisite, root existence,
+                // and quarantine_days) and obtain the core consequence sentence.
+                let preview = store
+                    .edit_config(
+                        ManagedConfigEdit::Set {
+                            setting: setting.clone(),
+                            value: value.clone(),
+                        },
+                        true,
+                    )
+                    .map_err(fail)?;
+                if let Some(consequence) = preview.consequence {
+                    return Err(fail(format!(
+                        "Confirmation required: {consequence} Re-run with --yes to confirm, or --dry-run to preview."
+                    )));
+                }
+            }
+            (ManagedConfigEdit::Set { setting, value }, dry_run)
+        }
         ConfigAction::Reset { setting, dry_run } => (ManagedConfigEdit::Reset { setting }, dry_run),
         ConfigAction::AddKind {
             id,
@@ -1272,6 +1296,88 @@ fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), 
     print_json(serde_json::to_value(
         store.edit_config(edit, dry_run).map_err(fail)?,
     ))
+}
+
+fn schedule(
+    action: ScheduleAction,
+    config_dir: Option<PathBuf>,
+    json: bool,
+) -> Result<(), CliError> {
+    use helm_platform::scheduler::{OsTaskScheduler, ScheduleSpec, TaskScheduler};
+
+    let scheduler = OsTaskScheduler::current().map_err(fail)?;
+    let resolve_spec = || -> Result<ScheduleSpec, CliError> {
+        let executable = helm_platform::scheduler::resolve_cli_executable().map_err(fail)?;
+        let config_dir = match config_dir {
+            Some(dir) if dir.is_absolute() => Some(dir),
+            Some(dir) => Some(std::env::current_dir().map_err(fail)?.join(dir)),
+            None => None,
+        };
+        Ok(ScheduleSpec::daily(executable, config_dir))
+    };
+
+    match action {
+        ScheduleAction::Print => {
+            let definition = scheduler.render(&resolve_spec()?).map_err(fail)?;
+            if json {
+                return print_json(serde_json::to_value(definition));
+            }
+            println!("Scheduler: {}", definition.backend.label());
+            println!(
+                "Task: {}",
+                crate::escape_cli_controls(&definition.task_name)
+            );
+            println!(
+                "Overlap protection: {}",
+                crate::escape_cli_controls(&definition.overlap_policy)
+            );
+            for path in &definition.target_paths {
+                println!(
+                    "Target: {}",
+                    crate::escape_cli_controls(&path.to_string_lossy())
+                );
+            }
+            println!();
+            print!("{}", definition.definition);
+            if !definition.definition.ends_with('\n') {
+                println!();
+            }
+            println!("Nothing was installed.");
+            Ok(())
+        }
+        ScheduleAction::Install => {
+            let outcome = scheduler.install(&resolve_spec()?).map_err(fail)?;
+            if json {
+                return print_json(serde_json::to_value(outcome));
+            }
+            println!(
+                "Installed {} using {}.",
+                crate::escape_cli_controls(&outcome.task_name),
+                outcome.backend.label()
+            );
+            Ok(())
+        }
+        ScheduleAction::Remove => {
+            let outcome = scheduler.remove().map_err(fail)?;
+            if json {
+                return print_json(serde_json::to_value(outcome));
+            }
+            if outcome.removed {
+                println!(
+                    "Removed {} from {}.",
+                    crate::escape_cli_controls(&outcome.task_name),
+                    outcome.backend.label()
+                );
+            } else {
+                println!(
+                    "{} was not installed in {}.",
+                    crate::escape_cli_controls(&outcome.task_name),
+                    outcome.backend.label()
+                );
+            }
+            Ok(())
+        }
+    }
 }
 
 fn print_json(value: Result<serde_json::Value, serde_json::Error>) -> Result<(), CliError> {
