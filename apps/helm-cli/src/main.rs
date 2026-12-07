@@ -1,6 +1,7 @@
 //! Binary entry for `helm-cli`.
 
 fn main() {
+    helm_platform::shell::prevent_stdio_inheritance();
     if let Some(code) = helm_core::run_pdf_worker_if_requested() {
         std::process::exit(code);
     }

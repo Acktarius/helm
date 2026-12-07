@@ -72,6 +72,7 @@ pub struct Scans<T = Status> {
     receive: Receiver<Completion<T>>,
     scan: fn(&Path, &AtomicBool) -> io::Result<T>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    workers: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl Default for Scans {
@@ -82,7 +83,24 @@ impl Default for Scans {
 
 impl<T> Drop for Scans<T> {
     fn drop(&mut self) {
+        let workers = self.cancel_and_take_workers();
+        let current = std::thread::current().id();
+        for handle in workers {
+            if handle.thread().id() != current {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+impl<T> Scans<T> {
+    /// Cancel any active scan, discard queued work, and return the worker
+    /// handles so a caller holding a lock that `wake` acquires can join them
+    /// after releasing that lock.
+    pub fn cancel_and_take_workers(&mut self) -> Vec<std::thread::JoinHandle<()>> {
         self.cancel.store(true, Ordering::Release);
+        self.queued.clear();
+        std::mem::take(&mut self.workers)
     }
 }
 
@@ -100,6 +118,7 @@ impl<T: PartialEq + Send + 'static> Scans<T> {
             receive,
             scan,
             wake: None,
+            workers: Vec::new(),
         }
     }
 
@@ -187,9 +206,10 @@ impl<T: PartialEq + Send + 'static> Scans<T> {
         let scan = self.scan;
         let cancel = Arc::clone(&self.cancel);
         let wake = self.wake.clone();
+        self.workers.retain(|handle| !handle.is_finished());
         self.running = Some((root.clone(), generation));
         let worker_root = root.clone();
-        if let Err(error) = std::thread::Builder::new()
+        match std::thread::Builder::new()
             .name("helm-vcs-status".into())
             .spawn(move || {
                 let result = scan(&worker_root, &cancel);
@@ -198,13 +218,17 @@ impl<T: PartialEq + Send + 'static> Scans<T> {
                         wake();
                     }
                 }
-            })
-        {
-            self.running = None;
-            entry.error = Some(error.to_string());
-            return Some(root);
+            }) {
+            Ok(handle) => {
+                self.workers.push(handle);
+                None
+            }
+            Err(error) => {
+                self.running = None;
+                entry.error = Some(error.to_string());
+                Some(root)
+            }
         }
-        None
     }
 
     fn complete(&mut self, (root, generation, result): Completion<T>) -> Option<PathBuf> {
@@ -340,6 +364,30 @@ mod tests {
             receive.recv_timeout(Duration::from_secs(5)),
             Err(mpsc::RecvTimeoutError::Disconnected)
         ));
+    }
+
+    #[test]
+    fn dropping_scans_joins_active_worker_before_returning() {
+        static WORKER_EXITED: AtomicBool = AtomicBool::new(false);
+
+        fn slow_cancel(_: &Path, cancel: &AtomicBool) -> io::Result<Status> {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !cancel.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(25));
+            WORKER_EXITED.store(true, Ordering::Release);
+            Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"))
+        }
+
+        WORKER_EXITED.store(false, Ordering::Release);
+        let mut scans = Scans::new(slow_cancel);
+        scans.request(Path::new("join-check"), false);
+        drop(scans);
+        assert!(
+            WORKER_EXITED.load(Ordering::Acquire),
+            "Scans::drop must join its worker thread before returning"
+        );
     }
 
     #[test]

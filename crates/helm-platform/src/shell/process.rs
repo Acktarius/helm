@@ -4,7 +4,11 @@ use std::process::{Child, Command};
 #[cfg(windows)]
 pub(super) use windows::spawn;
 #[cfg(windows)]
-pub use windows::{spawn_hidden, ProcessGroup};
+pub use windows::{prevent_stdio_inheritance, spawn_hidden, ProcessGroup};
+
+#[cfg(not(windows))]
+/// No-op on non-Windows platforms where `Command::spawn` sets `CLOEXEC` on pipes.
+pub fn prevent_stdio_inheritance() {}
 
 #[cfg(windows)]
 mod windows {
@@ -13,8 +17,14 @@ mod windows {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::os::windows::process::CommandExt;
     use std::ptr::{null, null_mut};
+    use std::sync::Once;
     use std::time::Duration;
-    use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::{
+        SetHandleInformation, ERROR_NO_MORE_FILES, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
     };
@@ -28,6 +38,25 @@ mod windows {
         GetProcessIdOfThread, OpenThread, ResumeThread, CREATE_NO_WINDOW, CREATE_SUSPENDED,
         THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
     };
+
+    /// Clear `HANDLE_FLAG_INHERIT` on this process's standard handles so child
+    /// processes spawned with `Stdio::piped()` or `Stdio::null()` cannot
+    /// accidentally inherit the parent's piped stdout/stderr handles and keep
+    /// them open past this process's exit. Children that explicitly request
+    /// `Stdio::inherit()` still receive an inheritable duplicate from `std`.
+    pub fn prevent_stdio_inheritance() {
+        for std_handle in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: `GetStdHandle` returns this process's standard handle or
+            // null/`INVALID_HANDLE_VALUE` when detached. Clearing the inherit
+            // flag on a valid handle is safe and idempotent.
+            unsafe {
+                let handle = GetStdHandle(std_handle);
+                if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                    let _ = SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+                }
+            }
+        }
+    }
 
     /// Private job for a process and the descendants it starts.
     pub struct ProcessGroup(OwnedHandle);
@@ -45,6 +74,9 @@ mod windows {
         command: &mut Command,
         kill_on_close: bool,
     ) -> io::Result<(Child, ProcessGroup)> {
+        static STDIO_NON_INHERITABLE: Once = Once::new();
+        STDIO_NON_INHERITABLE.call_once(prevent_stdio_inheritance);
+
         // SAFETY: null arguments create a private job with the default limits.
         let job = unsafe { CreateJobObjectW(null(), null()) };
         if job.is_null() {

@@ -112,11 +112,15 @@ impl Worktree {
 struct Discovery {
     receive: Receiver<std::io::Result<Worktree>>,
     cancel: Arc<AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Drop for Discovery {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 
@@ -245,7 +249,11 @@ impl Workspace {
                     .spawn(move || {
                         let _ = send.send(Worktree::discover(&directory, &worker_cancel));
                     }) {
-                    Ok(_) => Root::Finding(Discovery { receive, cancel }),
+                    Ok(worker) => Root::Finding(Discovery {
+                        receive,
+                        cancel,
+                        worker: Some(worker),
+                    }),
                     Err(error) => Root::Unavailable(error.to_string()),
                 }
             }

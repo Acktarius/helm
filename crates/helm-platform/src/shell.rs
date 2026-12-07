@@ -12,11 +12,17 @@ use thiserror::Error;
 
 mod process;
 
+#[cfg(not(any(unix, windows)))]
+pub use process::prevent_stdio_inheritance;
 #[cfg(unix)]
-pub use process::{spawn as spawn_background_process, ProcessGroup as BackgroundProcessGroup};
+pub use process::{
+    prevent_stdio_inheritance, spawn as spawn_background_process,
+    ProcessGroup as BackgroundProcessGroup,
+};
 #[cfg(windows)]
 pub use process::{
-    spawn_hidden as spawn_background_process, ProcessGroup as BackgroundProcessGroup,
+    prevent_stdio_inheritance, spawn_hidden as spawn_background_process,
+    ProcessGroup as BackgroundProcessGroup,
 };
 pub mod resolve;
 

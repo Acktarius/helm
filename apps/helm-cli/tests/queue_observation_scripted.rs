@@ -275,3 +275,24 @@ fn the_three_job_addressed_routes_refuse_an_unknown_job_with_the_typed_error() {
         );
     }
 }
+
+/// Regression test for the Windows orphan-pipe hang where rapid `helm-cli
+/// workspace` exits raced with background Git discovery (`git rev-parse
+/// --show-toplevel` spawned with `CREATE_SUSPENDED`), leaving a suspended child
+/// holding inherited stdout/stderr pipe handles so `wait_with_output()` hung
+/// forever.
+#[test]
+fn rapid_short_workspace_exits_do_not_hang_on_inherited_pipes() {
+    let dir = source_and_destination();
+    let queue = tempfile::tempdir().expect("queue dir");
+    for _ in 0..8 {
+        let output = run_workspace_script(
+            dir.path(),
+            queue.path(),
+            "query-api {\"FileOutcomeWindow\":{\"job\":1,\"offset\":0,\"len\":200}}\n",
+        );
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("WindowLenExceeded"), "got: {stderr}");
+    }
+}

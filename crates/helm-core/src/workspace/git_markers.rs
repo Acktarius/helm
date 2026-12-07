@@ -163,6 +163,7 @@ enum Work {
 pub(super) struct GitMarkers {
     shared: Arc<Shared>,
     worker: Option<Sender<Work>>,
+    worker_handle: Option<std::thread::JoinHandle<()>>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -192,6 +193,7 @@ impl GitMarkers {
         Self {
             shared,
             worker: None,
+            worker_handle: None,
             cancel: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -243,16 +245,27 @@ impl GitMarkers {
     pub(super) fn clear(&mut self) {
         self.cancel.store(true, Ordering::Release);
         self.worker = None;
+        let worker_handle = self.worker_handle.take();
         self.cancel = Arc::new(AtomicBool::new(false));
-        let mut cache = self.shared.lock();
-        cache.notify(&self.shared.events, |_, entry| {
-            !matches!(entry, Some(Directory::OutsideWorktree))
-        });
-        cache.tabs.clear();
-        cache.worker = None;
-        cache.scans.reset();
-        cache.directories.clear();
-        cache.checked.clear();
+        let scan_workers = {
+            let mut cache = self.shared.lock();
+            cache.notify(&self.shared.events, |_, entry| {
+                !matches!(entry, Some(Directory::OutsideWorktree))
+            });
+            cache.tabs.clear();
+            cache.worker = None;
+            let scan_workers = cache.scans.cancel_and_take_workers();
+            cache.scans.reset();
+            cache.directories.clear();
+            cache.checked.clear();
+            scan_workers
+        };
+        if let Some(handle) = worker_handle {
+            let _ = handle.join();
+        }
+        for handle in scan_workers {
+            let _ = handle.join();
+        }
     }
 
     pub(super) fn window(
@@ -365,11 +378,12 @@ impl GitMarkers {
         let (send, receive) = mpsc::channel();
         let shared = Arc::downgrade(&self.shared);
         let cancel = Arc::clone(&self.cancel);
-        std::thread::Builder::new()
+        let handle = std::thread::Builder::new()
             .name("helm-git-markers".into())
             .spawn(move || run_worker(receive, &shared, &cancel))?;
         self.shared.lock().worker = Some(send.clone());
         self.worker = Some(send.clone());
+        self.worker_handle = Some(handle);
         Ok(send)
     }
 }
@@ -377,6 +391,21 @@ impl GitMarkers {
 impl Drop for GitMarkers {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
+        self.worker = None;
+        {
+            let mut cache = self.shared.lock();
+            cache.worker = None;
+        }
+        if let Some(handle) = self.worker_handle.take() {
+            let _ = handle.join();
+        }
+        let scan_workers = {
+            let mut cache = self.shared.lock();
+            cache.scans.cancel_and_take_workers()
+        };
+        for handle in scan_workers {
+            let _ = handle.join();
+        }
     }
 }
 

@@ -180,6 +180,7 @@ fn merge_server_changes(local: &[Change], server: Vec<Change>) -> Vec<Change> {
 struct Worker<T> {
     receive: Receiver<T>,
     cancel: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl<T: Send + 'static> Worker<T> {
@@ -187,18 +188,25 @@ impl<T: Send + 'static> Worker<T> {
         let (send, receive) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
-        std::thread::Builder::new()
+        let handle = std::thread::Builder::new()
             .name(name.into())
             .spawn(move || {
                 let _ = send.send(run(&worker_cancel));
             })?;
-        Ok(Self { receive, cancel })
+        Ok(Self {
+            receive,
+            cancel,
+            handle: Some(handle),
+        })
     }
 }
 
 impl<T> Drop for Worker<T> {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
     }
 }
 

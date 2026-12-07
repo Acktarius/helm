@@ -164,6 +164,48 @@ fn queued_stop_after_pipe_eof_wins_over_an_exited_shell() {
 }
 
 #[cfg(windows)]
+#[test]
+fn prevent_stdio_inheritance_clears_inherit_flag_and_keeps_explicit_inherit_working() {
+    use windows_sys::Win32::Foundation::{
+        GetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+
+    prevent_stdio_inheritance();
+
+    for std_handle in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: `GetStdHandle` returns this process's standard handle or
+        // null/`INVALID_HANDLE_VALUE`; `GetHandleInformation` reads its flags.
+        unsafe {
+            let handle = GetStdHandle(std_handle);
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                let mut flags = 0u32;
+                if GetHandleInformation(handle, &mut flags) != 0 {
+                    assert_eq!(
+                        flags & HANDLE_FLAG_INHERIT,
+                        0,
+                        "standard handle {std_handle:#x} must not remain inheritable"
+                    );
+                }
+            }
+        }
+    }
+
+    // Explicit `Stdio::inherit()` must still work because `std` duplicates the
+    // handle with `bInheritHandle = TRUE` when inheritance is requested.
+    let status = Command::new("cmd.exe")
+        .args(["/d", "/c", "exit 0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .expect("explicit Stdio::inherit child must run");
+    assert!(status.success());
+}
+
+#[cfg(windows)]
 fn process_alive(pid: u32) -> bool {
     use windows::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
     use windows::Win32::System::Threading::{
