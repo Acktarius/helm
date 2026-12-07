@@ -536,6 +536,12 @@ impl Workspace {
             let Some(path) = root.path else {
                 continue;
             };
+            let Ok(vpath) = VPath::from_os_path(&path) else {
+                continue;
+            };
+            if !crate::managed::maps_to_local_path(&self.mounts, &vpath, &path) {
+                continue;
+            }
             let quarantine = path.join(".helm-quarantine");
             out.push((
                 Location {
