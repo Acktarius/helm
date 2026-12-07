@@ -697,27 +697,26 @@ mod native {
     }
 
     impl TerminalForegroundGuard {
-        fn acquire(child_pgid: libc::pid_t) -> Self {
-            // SAFETY: querying tty status and process groups has no memory hazards.
-            let is_tty = unsafe { libc::isatty(libc::STDIN_FILENO) == 1 };
-            if !is_tty {
-                return Self { helm_pgrp: None };
+        fn capture_if_foreground() -> Self {
+            Self {
+                helm_pgrp: foreground_tty_pgrp(),
             }
-            let helm_pgrp = unsafe { libc::getpgrp() };
-            let fg_pgrp = unsafe { libc::tcgetpgrp(libc::STDIN_FILENO) };
-            if helm_pgrp <= 0 || fg_pgrp != helm_pgrp || child_pgid == helm_pgrp {
-                return Self { helm_pgrp: None };
-            }
-            // Race-safe parent-side setpgid in case the child has not exec'd yet.
-            unsafe {
-                let _ = libc::setpgid(child_pgid, child_pgid);
-            }
-            if set_foreground_pgrp(child_pgid) {
-                Self {
-                    helm_pgrp: Some(helm_pgrp),
+        }
+
+        fn is_active(&self) -> bool {
+            self.helm_pgrp.is_some()
+        }
+
+        fn handoff_to(&self, child_pgid: libc::pid_t) {
+            if let Some(helm_pgrp) = self.helm_pgrp {
+                if child_pgid > 0 && child_pgid != helm_pgrp {
+                    // Race-safe parent-side setpgid + tcsetpgrp complementing
+                    // the child's pre_exec handoff (GNU libc job-control pattern).
+                    unsafe {
+                        let _ = libc::setpgid(child_pgid, child_pgid);
+                    }
+                    let _ = set_foreground_pgrp(child_pgid);
                 }
-            } else {
-                Self { helm_pgrp: None }
             }
         }
     }
@@ -730,9 +729,27 @@ mod native {
         }
     }
 
+    fn foreground_tty_pgrp() -> Option<libc::pid_t> {
+        // SAFETY: querying tty status and process groups has no memory hazards.
+        unsafe {
+            if libc::isatty(libc::STDIN_FILENO) != 1 {
+                return None;
+            }
+            let helm_pgrp = libc::getpgrp();
+            if helm_pgrp > 0 && libc::tcgetpgrp(libc::STDIN_FILENO) == helm_pgrp {
+                Some(helm_pgrp)
+            } else {
+                None
+            }
+        }
+    }
+
     fn set_foreground_pgrp(pgid: libc::pid_t) -> bool {
         // Temporarily ignore SIGTTOU so tcsetpgrp succeeds from a background group
-        // (such as when restoring Helm's own group after the child exits).
+        // (both in the child's pre_exec after setpgid and when restoring Helm's
+        // group after the child exits), then restore the original SIGTTOU action.
+        // Every libc call here (`sigemptyset`, `sigaction`, `tcsetpgrp`) is
+        // async-signal-safe per POSIX.
         let mut ignore: libc::sigaction = unsafe { std::mem::zeroed() };
         ignore.sa_sigaction = libc::SIG_IGN;
         ignore.sa_flags = 0;
@@ -748,7 +765,7 @@ mod native {
         ok
     }
 
-    fn create_cloexec_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    fn create_sentinel_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
         let mut fds = [0 as libc::c_int; 2];
         // SAFETY: `fds` is a valid 2-element array.
         if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
@@ -762,11 +779,6 @@ mod native {
                 return Err(io::Error::last_os_error());
             }
         }
-        Ok((read_fd, write_fd))
-    }
-
-    fn create_sentinel_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
-        let (read_fd, write_fd) = create_cloexec_pipe()?;
         let flags = unsafe { libc::fcntl(read_fd.as_raw_fd(), libc::F_GETFL) };
         if flags < 0 {
             return Err(io::Error::last_os_error());
@@ -776,17 +788,6 @@ mod native {
             return Err(io::Error::last_os_error());
         }
         Ok((read_fd, write_fd))
-    }
-
-    fn will_handoff_tty() -> bool {
-        // SAFETY: querying tty status and process groups has no memory hazards.
-        unsafe {
-            if libc::isatty(libc::STDIN_FILENO) != 1 {
-                return false;
-            }
-            let helm_pgrp = libc::getpgrp();
-            helm_pgrp > 0 && libc::tcgetpgrp(libc::STDIN_FILENO) == helm_pgrp
-        }
     }
 
     fn sentinel_pipe_still_open(read_fd: &OwnedFd) -> bool {
@@ -847,14 +848,10 @@ mod native {
         let signal_guard = SignalGuard::install()?;
         let (sentinel_read, sentinel_write) = create_sentinel_pipe()?;
         let sentinel_write_raw = sentinel_write.as_raw_fd();
-        let tty_handshake = if will_handoff_tty() {
-            Some(create_cloexec_pipe()?)
-        } else {
-            None
-        };
-        let (ready_read_raw, ready_write_raw) = tty_handshake
-            .as_ref()
-            .map_or((-1, -1), |(r, w)| (r.as_raw_fd(), w.as_raw_fd()));
+        // Capture Helm's foreground tty ownership BEFORE spawn so the guard
+        // restores it even if exec fails after the child's pre_exec handoff.
+        let tty_guard = TerminalForegroundGuard::capture_if_foreground();
+        let handoff_tty = tty_guard.is_active();
         #[cfg(target_os = "linux")]
         let parent_pid = unsafe { libc::getpid() };
 
@@ -868,15 +865,18 @@ mod native {
         if let Some(cwd) = request.cwd {
             command.current_dir(cwd);
         }
-        // SAFETY: only async-signal-safe syscalls (`setpgid`, `prctl`, `getppid`,
-        // `read`, `close`, `fcntl`) run inside `pre_exec`. Waiting on `ready_read_raw`
-        // guarantees the parent has called `tcsetpgrp` before the child executes
-        // and can read the controlling terminal. Clearing `FD_CLOEXEC` only here
-        // keeps parallel spawns in other threads from inheriting `sentinel_write`.
+        // SAFETY: only async-signal-safe syscalls (`setpgid`, `getpid`,
+        // `sigemptyset`, `sigaction`, `tcsetpgrp`, `prctl`, `getppid`, `fcntl`)
+        // run inside `pre_exec`. Calling `tcsetpgrp` in the child before `exec`
+        // guarantees the child already owns the foreground terminal before its
+        // first instruction runs without blocking `Command::spawn`.
         unsafe {
             command.pre_exec(move || {
                 if libc::setpgid(0, 0) != 0 {
                     return Err(io::Error::last_os_error());
+                }
+                if handoff_tty {
+                    let _ = set_foreground_pgrp(libc::getpid());
                 }
                 #[cfg(target_os = "linux")]
                 {
@@ -886,24 +886,6 @@ mod native {
                     if libc::getppid() != parent_pid {
                         libc::_exit(128 + libc::SIGTERM);
                     }
-                }
-                if ready_read_raw >= 0 {
-                    // Close the child's copy of the write end so EOF arrives as
-                    // soon as the parent drops `tty_handshake` after `tcsetpgrp`.
-                    if ready_write_raw >= 0 {
-                        let _ = libc::close(ready_write_raw);
-                    }
-                    let mut byte = [0u8; 1];
-                    loop {
-                        let n = libc::read(ready_read_raw, byte.as_mut_ptr().cast(), 1);
-                        if n >= 0 {
-                            break;
-                        }
-                        if io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-                            break;
-                        }
-                    }
-                    let _ = libc::close(ready_read_raw);
                 }
                 if libc::fcntl(sentinel_write_raw, libc::F_SETFD, 0) != 0 {
                     return Err(io::Error::last_os_error());
@@ -917,24 +899,7 @@ mod native {
 
         let pgid = child.id() as libc::pid_t;
         signal_guard.set_pgid(pgid);
-        let tty_guard = TerminalForegroundGuard::acquire(pgid);
-        // Write a byte to release the child to exec now that its process group
-        // owns the foreground tty (using an explicit byte avoids blocking if a
-        // concurrent fork briefly inherited a copy of the write descriptor).
-        if let Some((_ready_read, ready_write)) = tty_handshake {
-            let go = [1u8];
-            loop {
-                // SAFETY: `ready_write` is open and `go` is a 1-byte buffer.
-                let written =
-                    unsafe { libc::write(ready_write.as_raw_fd(), go.as_ptr().cast(), go.len()) };
-                if written >= 0 {
-                    break;
-                }
-                if io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-                    break;
-                }
-            }
-        }
+        tty_guard.handoff_to(pgid);
 
         // Wait for the leader without reaping so its zombie keeps `pgid` reserved
         // while we terminate any remaining members of the process group.
