@@ -79,7 +79,7 @@ folders inside configured managed roots:
 
 ```toml
 version = 1
-profiles = ["cargo", "node"]
+profiles = ["cargo", "pnpm"]
 never_touch = ["fixtures/golden"]
 
 [retention]
@@ -96,7 +96,8 @@ never_touch = false
 Project rules reuse the `project-places` discovery and confinement rules:
 
 - Helm loads only the nearest `.helm/managed.toml` walking upward (bounded size
-  64 KiB, repo-relative literal paths with no `..`, absolute paths, or links).
+  64 KiB; repo-relative literal paths only — no `..`, no absolute paths, and no
+  links).
 - A project file can only **add protection**: label folders with a known `kind`,
   recommend `profiles`, lengthen retention (clamped to `policy.max_retain_days`),
   and add `never_touch` paths.
