@@ -396,3 +396,75 @@ it("formats low free space bytes, avoids literal N-day purge label, renders comp
   expect(document.querySelector('[data-testid="managed-kind-auto-quarantine-tmp"]')).not.toBeNull();
   expect(document.querySelector('[data-testid="managed-kind-auto-quarantine-cache"]')).toBeNull();
 });
+
+it("auto-configures session folders, auto_env, and all tools in one click for an existing allocate location", async () => {
+  const state = {
+    root: null as string | null,
+    caches: null as string | null,
+    scratch: null as string | null,
+    autoEnv: false,
+    cargo: false,
+    npm: true,
+  };
+  const makeSnap = () => ({
+    kinds: [
+      { id: "tmp", label: "Temporary", example: "Temp", retainDays: 1 },
+      { id: "cache", label: "Cache", example: "Cache", retainDays: null },
+      { id: "scratch", label: "Scratch", example: "Scratch", retainDays: 7 },
+    ],
+    descriptions: [
+      { id: "root.id", label: "Name", description: "Name", allowedValues: "id", default: "None", synonyms: [] },
+      { id: "root.mode", label: "Mode", description: "Mode", allowedValues: "allocate", default: "observe", synonyms: [] },
+      { id: "root.<id>.kinds", label: "Types", description: "Types", allowedValues: "all", default: "all", synonyms: [] },
+      { id: "sessions.root", label: "Session folder", description: "Root", allowedValues: "id", default: "Unset", synonyms: [] },
+      { id: "sessions.caches", label: "Tool cache", description: "Caches", allowedValues: "id", default: "Unset", synonyms: [] },
+      { id: "sessions.scratch", label: "Tool scratch", description: "Scratch", allowedValues: "id", default: "Unset", synonyms: [] },
+      { id: "sessions.auto_env", label: "Auto-apply", description: "Auto", allowedValues: "bool", default: "false", synonyms: [] },
+    ],
+    values: [
+      { key: "root.managed-data.id", descriptionId: "root.id", value: "managed-data", source: { kind: "user", path: "/managed.toml" } },
+      { key: "root.managed-data.mode", descriptionId: "root.mode", value: "allocate", source: { kind: "user", path: "/managed.toml" } },
+      { key: "root.managed-data.kinds", descriptionId: "root.<id>.kinds", value: ["all"], source: { kind: "user", path: "/managed.toml" } },
+      { key: "sessions.root", descriptionId: "sessions.root", value: state.root, defaultValue: null, source: state.root ? { kind: "user", path: "/managed.toml" } : { kind: "default" } },
+      { key: "sessions.caches", descriptionId: "sessions.caches", value: state.caches, defaultValue: null, source: state.caches ? { kind: "user", path: "/managed.toml" } : { kind: "default" } },
+      { key: "sessions.scratch", descriptionId: "sessions.scratch", value: state.scratch, defaultValue: null, source: state.scratch ? { kind: "user", path: "/managed.toml" } : { kind: "default" } },
+      { key: "sessions.auto_env", descriptionId: "sessions.auto_env", value: state.autoEnv, defaultValue: false, source: state.autoEnv ? { kind: "user", path: "/managed.toml" } : { kind: "default" } },
+    ],
+    tools: [
+      { id: "cargo", description: "Rust", detected: true, active: state.cargo },
+      { id: "npm", description: "npm", detected: false, active: state.npm },
+    ],
+  });
+
+  query.mockImplementation(async () => ({ ManagedSettings: makeSnap() }));
+  dispatch.mockImplementation(async ({ EditManagedSettings: req }) => {
+    const edit = req.edit;
+    if (edit.action === "set") {
+      if (edit.setting === "sessions.root") state.root = edit.value;
+      if (edit.setting === "sessions.caches") state.caches = edit.value;
+      if (edit.setting === "sessions.scratch") state.scratch = edit.value;
+      if (edit.setting === "sessions.auto_env") state.autoEnv = edit.value === "true";
+    } else if (edit.action === "set-profile" && edit.id === "cargo") {
+      state.cargo = edit.active;
+    }
+    return { ManagedSettingsChange: { dryRun: req.dry_run, files: [] } };
+  });
+
+  mount();
+  await vi.waitFor(() => node("managed-tab-tools").click());
+  const btn = await vi.waitFor(() => node<HTMLButtonElement>("managed-auto-configure-btn"));
+  expect(btn.disabled).toBe(false);
+  expect(btn.textContent).toContain("Auto-configure for managed-data");
+
+  btn.click();
+  await vi.waitFor(() => expect(btn.textContent).toContain("All tools configured"));
+  expect(btn.disabled).toBe(true);
+  expect(state).toEqual({
+    root: "managed-data",
+    caches: "managed-data",
+    scratch: "managed-data",
+    autoEnv: true,
+    cargo: true,
+    npm: true,
+  });
+});

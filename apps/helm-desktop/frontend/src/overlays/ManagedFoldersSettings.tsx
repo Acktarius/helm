@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
-import { query } from "../api";
+import { pickFolder, query } from "../api";
 import { execute } from "../coreCommandGateway";
 import type {
   FavoritePathSegment,
@@ -132,6 +132,7 @@ export function ManagedFoldersSettings(props: {
   const [hookReport, setHookReport] = createSignal<ManagedShellHookReport>();
   const [hookBusy, setHookBusy] = createSignal(false);
   const [hookError, setHookError] = createSignal("");
+  const [autoConfigRoot, setAutoConfigRoot] = createSignal("");
   let section: HTMLElement | undefined;
   let handledTargetSeq = -1;
 
@@ -154,6 +155,73 @@ export function ManagedFoldersSettings(props: {
 
   const detectedToolCount = () => (props.snapshot?.tools ?? []).filter(t => t.detected).length;
   const activeToolCount = () => (props.snapshot?.tools ?? []).filter(t => t.active).length;
+
+  const allocateLocations = createMemo(() =>
+    locations().filter(id => valueByKey().get(`root.${id}.mode`)?.value === "allocate"),
+  );
+
+  const selectedAutoConfigRoot = () => {
+    const candidates = allocateLocations();
+    const chosen = autoConfigRoot();
+    if (chosen && candidates.includes(chosen)) return chosen;
+    return candidates[0] ?? "";
+  };
+
+  function rootAcceptsKind(rootId: string, kind: string): boolean {
+    const kindsVal = valueByKey().get(`root.${rootId}.kinds`)?.value;
+    if (Array.isArray(kindsVal)) {
+      return kindsVal.includes("all") || kindsVal.includes(kind);
+    }
+    const single = valueByKey().get(`root.${rootId}.kind`)?.value;
+    return single == null || single === "" || single === kind;
+  }
+
+  const autoConfigPlan = createMemo<ManagedConfigEdit[]>(() => {
+    const rootId = selectedAutoConfigRoot();
+    if (!rootId || !props.snapshot) return [];
+    const edits: ManagedConfigEdit[] = [];
+    const sessionSlots: ReadonlyArray<readonly [string, string]> = [
+      ["sessions.root", "tmp"],
+      ["sessions.caches", "cache"],
+      ["sessions.scratch", "scratch"],
+    ];
+    for (const [key, kind] of sessionSlots) {
+      if (rootAcceptsKind(rootId, kind) && valueByKey().get(key)?.value !== rootId) {
+        edits.push({ action: "set", setting: key, value: rootId });
+      }
+    }
+    if (valueByKey().get("sessions.auto_env")?.value !== true) {
+      edits.push({ action: "set", setting: "sessions.auto_env", value: "true" });
+    }
+    for (const tool of props.snapshot.tools) {
+      if (!tool.active) {
+        edits.push({ action: "set-profile", id: tool.id, active: true });
+      }
+    }
+    return edits;
+  });
+
+  async function runAutoConfigureTools() {
+    const rootId = selectedAutoConfigRoot();
+    const edits = autoConfigPlan();
+    if (saving() || !rootId || edits.length === 0) return;
+    setSaving(true);
+    setFailure("");
+    setNotice("");
+    try {
+      await props.trackWrite(async () => {
+        for (const edit of edits) {
+          await editManagedSettings(edit, false);
+        }
+      })();
+      setNotice(`Auto-configured session folders and tools for ${rootId}.`);
+    } catch (error) {
+      setFailure(managedSettingsError(error));
+    } finally {
+      await props.onReload();
+      setSaving(false);
+    }
+  }
 
   const kindRows = createMemo(() => {
     const kindMeta = new Map((props.snapshot?.kinds ?? []).map(k => [k.id, k]));
@@ -675,6 +743,54 @@ export function ManagedFoldersSettings(props: {
               aria-labelledby="managed-tab-tools"
               class="managed-tabpanel"
             >
+              <section class="managed-card managed-quick-setup" data-testid="managed-auto-configure-card">
+                <div class="managed-quick-setup__copy">
+                  <div class="managed-control__label-row">
+                    <span class="managed-control__label">Auto-configure tools</span>
+                    <Show when={selectedAutoConfigRoot() && autoConfigPlan().length === 0}>
+                      <span class="managed-pill managed-pill--detected">Configured</span>
+                    </Show>
+                  </div>
+                  <p class="managed-control__help">
+                    <Show
+                      when={allocateLocations().length > 0}
+                      fallback="Add a location with 'Create folders here' on the Locations tab to auto-configure session folders and tools."
+                    >
+                      Sets Session, Cache, and Scratch folders to this location, turns on Helm terminal auto-apply, and enables all tools.
+                    </Show>
+                  </p>
+                </div>
+                <Show when={allocateLocations().length > 0}>
+                  <div class="managed-quick-setup__actions">
+                    <Show when={allocateLocations().length > 1}>
+                      <select
+                        aria-label="Managed location for auto-configure"
+                        data-testid="managed-auto-configure-location"
+                        class="shell-overlay__filter managed-select managed-select--compact"
+                        value={selectedAutoConfigRoot()}
+                        disabled={isBusyFor("managed.auto-configure")}
+                        onChange={event => setAutoConfigRoot(event.currentTarget.value)}
+                      >
+                        <For each={allocateLocations()}>{id => (
+                          <option value={id} selected={selectedAutoConfigRoot() === id}>{id}</option>
+                        )}</For>
+                      </select>
+                    </Show>
+                    <button
+                      type="button"
+                      class="shell-overlay__btn shell-overlay__btn--primary"
+                      data-testid="managed-auto-configure-btn"
+                      disabled={isBusyFor("managed.auto-configure") || autoConfigPlan().length === 0}
+                      onClick={() => void runAutoConfigureTools()}
+                    >
+                      {autoConfigPlan().length === 0
+                        ? "All tools configured"
+                        : `Auto-configure for ${selectedAutoConfigRoot()}`}
+                    </button>
+                  </div>
+                </Show>
+              </section>
+
               <Show when={sessionValues().length > 0}>
                 <section class="managed-section">
                   <div class="managed-section__head">
@@ -1222,10 +1338,10 @@ function ManagedLocationCard(props: {
           <Show when={hasRetention()}>
             <div class="managed-subgroup">
               <div class="managed-subgroup__head">Keep times &amp; disk warning</div>
-              <div class="managed-field-grid managed-field-grid--three">
-                {renderField(retainVal(), true)}
-                {renderField(quarantineVal(), true)}
-                {renderField(lowSpaceVal(), true)}
+              <div class="managed-subgroup__rows">
+                {renderField(retainVal())}
+                {renderField(quarantineVal())}
+                {renderField(lowSpaceVal())}
               </div>
             </div>
           </Show>
@@ -1996,12 +2112,14 @@ function ManagedValueControl(props: {
   };
 
   const [input, setInput] = createSignal(text());
+  const [pickingFolder, setPickingFolder] = createSignal(false);
   const [validated, setValidated] = createSignal<string>();
   const [error, setError] = createSignal("");
   const [proposal, setProposal] = createSignal<ManagedConfigEdit>();
   const reviewRequired = () => isRetentionSetting(props.value.key);
   const dirty = () => input() !== text();
-  const wideInput = () => array() || props.description.id === "paths.<id>";
+  const isPathField = () => props.description.id === "paths.<id>";
+  const wideInput = () => array() || isPathField();
 
   let lastText = text();
   createEffect(() => {
@@ -2083,6 +2201,21 @@ function ManagedValueControl(props: {
         : "shell-overlay__filter managed-input",
   };
 
+  async function browseLocationFolder() {
+    if (pickingFolder() || props.busy || !!proposal()) return;
+    setPickingFolder(true);
+    try {
+      const picked = await pickFolder("Choose managed location folder");
+      if (picked) {
+        setInput(displayPath(picked));
+      }
+    } catch (failure) {
+      setError(managedSettingsError(failure));
+    } finally {
+      setPickingFolder(false);
+    }
+  }
+
   let control: () => JSX.Element = () => (
     <div class="managed-field-wrap">
       <input
@@ -2090,12 +2223,25 @@ function ManagedValueControl(props: {
         type="text"
         inputmode={daysField() ? "numeric" : undefined}
         placeholder={placeholderText()}
+        spellcheck={isPathField() ? false : undefined}
         autocomplete="off"
         value={input()}
         onInput={event => setInput(event.currentTarget.value)}
       />
       <Show when={daysField()}>
         <span class="managed-field-unit">days</span>
+      </Show>
+      <Show when={isPathField()}>
+        <button
+          type="button"
+          class="shell-overlay__btn managed-btn-with-icon"
+          data-testid={`managed-path-browse-${props.value.key}`}
+          disabled={props.busy || !!proposal() || pickingFolder()}
+          onClick={() => void browseLocationFolder()}
+        >
+          <Glyph name="dirOpen" class="managed-btn-icon" />
+          {pickingFolder() ? "Opening…" : "Browse…"}
+        </button>
       </Show>
     </div>
   );

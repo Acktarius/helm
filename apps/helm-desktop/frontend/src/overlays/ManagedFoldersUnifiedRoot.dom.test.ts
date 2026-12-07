@@ -9,18 +9,20 @@ import { ManagedFoldersOverlay } from "./ManagedFoldersOverlay";
 import { localFavoriteTarget, ManagedFoldersSettings } from "./ManagedFoldersSettings";
 import { ManagedLocationWizard } from "./ManagedLocationWizard";
 
-const { query, execute, dispatch } = vi.hoisted(() => ({
+const { query, pickFolder, execute, dispatch } = vi.hoisted(() => ({
   query: vi.fn(),
+  pickFolder: vi.fn(),
   execute: vi.fn(),
   dispatch: vi.fn(),
 }));
-vi.mock("../api", () => ({ query }));
+vi.mock("../api", () => ({ query, pickFolder }));
 vi.mock("../coreCommandGateway", () => ({ execute, dispatch }));
 
 let dispose: (() => void) | undefined;
 
 beforeEach(() => {
   query.mockReset();
+  pickFolder.mockReset().mockResolvedValue(null);
   execute.mockReset().mockResolvedValue(null);
   dispatch.mockReset().mockImplementation(async (cmd?: { EditManagedSettings?: { dry_run: boolean } }) => ({
     ManagedSettingsChange: { dryRun: cmd?.EditManagedSettings?.dry_run ?? true, files: [] },
@@ -473,5 +475,50 @@ describe("Group 4: quick access, unified root wizard, and Scan & Move", () => {
       expect(failureBox?.textContent).not.toContain("Completed");
       expect(document.querySelector('[data-testid="managed-intake-status"]')).toBeNull();
     });
+  });
+
+  it("picks scan folders through the native folder dialog and displays removable chips", async () => {
+    query.mockImplementation(async (request: Query) => {
+      if (request === "ManagedMutation") return { ManagedMutation: { state: "idle" } };
+      if (typeof request === "object" && "ManagedReportWindow" in request) {
+        return {
+          ManagedReportWindow: {
+            pending: false,
+            offset: 0,
+            total: 0,
+            counts: {},
+            issues: [],
+            rows: [],
+          },
+        };
+      }
+      throw new Error(`Unexpected query: ${JSON.stringify(request)}`);
+    });
+    pickFolder.mockResolvedValueOnce("/work/projects");
+
+    dispose = render(
+      () =>
+        createComponent(ManagedFoldersOverlay, {
+          initialSection: "scan",
+          activeFolderPath: "/work/active",
+          inactiveFolderPath: "/work/other",
+          onClose: vi.fn(),
+          onOpenFolder: vi.fn(),
+          onOperations: vi.fn(),
+        }),
+      document.body,
+    );
+
+    const browseBtn = document.querySelector<HTMLButtonElement>('[data-testid="managed-scan-browse"]')!;
+    expect(browseBtn).not.toBeNull();
+    browseBtn.click();
+
+    await vi.waitFor(() => expect(pickFolder).toHaveBeenCalledWith("Choose folder to scan"));
+    const input = document.querySelector<HTMLInputElement>('[data-testid="managed-scan-roots"]')!;
+    expect(input.value).toBe("/work/active, /work/projects");
+
+    // Removing a chip removes it cleanly from the input.
+    document.querySelector<HTMLButtonElement>('button[aria-label="Remove /work/active"]')!.click();
+    expect(input.value).toBe("/work/projects");
   });
 });

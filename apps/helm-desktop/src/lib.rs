@@ -246,6 +246,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             file_type_icons::resolve_file_type_icons,
             editor_picker::pick_editor_executable,
             editor_picker::pick_terminal_executable,
+            editor_picker::pick_folder,
             smb_signin::smb_server_sign_in,
             bridge::run_query,
             bridge::queue_status,

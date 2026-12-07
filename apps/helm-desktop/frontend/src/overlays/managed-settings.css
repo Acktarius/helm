@@ -602,11 +602,41 @@
 
 .managed-field-grid > .managed-settings__control {
   border-top: 0;
+  height: 100%;
+  box-sizing: border-box;
 }
 
 .managed-field-grid > .managed-settings__control + .managed-settings__control {
   border-top: 0;
   border-left: 1px solid var(--border-subtle);
+}
+
+/* ---- Quick auto-configure banner card (Tools & Shells tab) ---- */
+.managed-quick-setup {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-left: 3px solid var(--action);
+  background: color-mix(in oklab, var(--action) 5%, var(--surface-base));
+}
+
+.managed-quick-setup__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 20rem;
+}
+
+.managed-quick-setup__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  flex: none;
 }
 
 /* ---- Schedule gate inside location auto-cleanup ---- */
@@ -1094,6 +1124,8 @@
 .managed-control__main--stacked {
   flex-direction: column;
   align-items: stretch;
+  justify-content: space-between;
+  flex: 1 1 auto;
   gap: var(--space-2);
 }
 
@@ -1167,6 +1199,20 @@
   width: 100%;
 }
 
+.managed-control__wide-widget .managed-field-wrap,
+.managed-path-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+}
+
+.managed-control__wide-widget .managed-input,
+.managed-path-row .managed-input {
+  flex: 1 1 auto;
+  font-family: var(--font-mono);
+}
+
 .managed-field-wrap {
   display: inline-flex;
   align-items: center;
@@ -1206,7 +1252,7 @@
 }
 
 .managed-input--size {
-  width: 7.5rem;
+  width: 9.5rem;
   font-family: var(--font-mono);
 }
 

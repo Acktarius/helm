@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
-import { query } from "../api";
+import { pickFolder, query } from "../api";
 import type { ManagedConfigEdit, ManagedLocationDraft, ManagedReportWindow, ManagedSettingsSnapshot } from "../generated/api";
 import { displayPath, displayPathText } from "../nativePath";
 import { formatBytes } from "../panel/format";
@@ -38,6 +38,7 @@ export function ManagedLocationWizard(props: {
   const [autoTools, setAutoTools] = createSignal(true);
   const [pinFavorite, setPinFavorite] = createSignal(false);
   const [days, setDays] = createSignal("");
+  const [pickingFolder, setPickingFolder] = createSignal(false);
   const [validated, setValidated] = createSignal<string>();
   const [validationError, setValidationError] = createSignal("");
   const [previewError, setPreviewError] = createSignal("");
@@ -170,6 +171,21 @@ export function ManagedLocationWizard(props: {
     else if (step() === "preview") navigate("keep");
   }
 
+  async function browseFolder() {
+    if (pickingFolder() || props.busy) return;
+    setPickingFolder(true);
+    try {
+      const picked = await pickFolder("Choose managed location folder");
+      if (picked) {
+        setPath(displayPath(picked));
+      }
+    } catch (error) {
+      setValidationError(managedSettingsError(error));
+    } finally {
+      setPickingFolder(false);
+    }
+  }
+
   onMount(() => folderField?.focus());
 
   return (
@@ -221,20 +237,33 @@ export function ManagedLocationWizard(props: {
               <label for="managed-location-path" class="managed-control__label">
                 {pathDescription()?.label ?? "Folder on this machine"}
               </label>
-              <input
-                ref={folderField}
-                id="managed-location-path"
-                data-testid="managed-location-path"
-                class="shell-overlay__filter managed-input"
-                placeholder="e.g. C:\Scratch or /tmp/scratch"
-                value={path()}
-                onInput={event => setPath(event.currentTarget.value)}
-                autocomplete="off"
-                aria-describedby="managed-location-field-help"
-                aria-invalid={!!validationError()}
-              />
+              <div class="managed-path-row">
+                <input
+                  ref={folderField}
+                  id="managed-location-path"
+                  data-testid="managed-location-path"
+                  class="shell-overlay__filter managed-input"
+                  placeholder="e.g. C:\Scratch or /tmp/scratch"
+                  spellcheck={false}
+                  value={path()}
+                  onInput={event => setPath(event.currentTarget.value)}
+                  autocomplete="off"
+                  aria-describedby="managed-location-field-help"
+                  aria-invalid={!!validationError()}
+                />
+                <button
+                  type="button"
+                  class="shell-overlay__btn managed-btn-with-icon"
+                  data-testid="managed-location-browse"
+                  disabled={props.busy || pickingFolder()}
+                  onClick={() => void browseFolder()}
+                >
+                  <Glyph name="dirOpen" class="managed-btn-icon" />
+                  {pickingFolder() ? "Opening…" : "Browse…"}
+                </button>
+              </div>
               <p id="managed-location-field-help" class="managed-control__help">
-                {pathDescription()?.allowedValues ?? "Enter the full path to an existing folder."}
+                {pathDescription()?.allowedValues ?? "Enter or browse for the full path to an existing folder."}
               </p>
             </div>
             <div class="managed-wizard__field">

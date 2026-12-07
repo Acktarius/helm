@@ -84,3 +84,8 @@ export async function pickEditorExecutable(): Promise<string | null> {
 export async function pickTerminalExecutable(): Promise<string | null> {
   return invoke<string | null>("pick_terminal_executable");
 }
+
+/** Open the OS native folder picker and return the chosen local directory path. */
+export async function pickFolder(title?: string): Promise<string | null> {
+  return invoke<string | null>("pick_folder", title ? { title } : {});
+}

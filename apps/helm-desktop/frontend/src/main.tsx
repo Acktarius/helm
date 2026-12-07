@@ -6793,6 +6793,11 @@ function App(props: AppProps) {
             if (!ws) return undefined;
             return activePanePath(ws, ws.active_side === "right" ? "right" : "left") ?? undefined;
           })()}
+          inactiveFolderPath={(() => {
+            const ws = workspace();
+            if (!ws) return undefined;
+            return activePanePath(ws, ws.active_side === "right" ? "left" : "right") ?? undefined;
+          })()}
           onReclaimableCount={setManagedReclaimableCount}
           onClose={() => setManagedFoldersOpen(false)}
           onOpenFolder={() => {

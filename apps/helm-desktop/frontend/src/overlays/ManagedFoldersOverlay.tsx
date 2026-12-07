@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
-import { query } from "../api";
+import { pickFolder, query } from "../api";
 import { CoreError } from "../coreError";
 import { execute } from "../coreCommandGateway";
 import type {
@@ -9,6 +9,8 @@ import type {
 } from "../generated/api";
 import { displayPath, displayPathText } from "../nativePath";
 import { formatBytes } from "../panel/format";
+import { Glyph } from "./Glyph";
+import { toolLabel } from "./managedSettings";
 import "./managed-folders.css";
 
 const PAGE_SIZE = 25;
@@ -79,6 +81,7 @@ function mutationStatus(result: ManagedMutation): string | undefined {
 export function ManagedFoldersOverlay(props: {
   initialSection?: Section;
   activeFolderPath?: string;
+  inactiveFolderPath?: string;
   onReclaimableCount?: (count: number) => void;
   onClose: () => void;
   onOpenFolder: () => void;
@@ -93,8 +96,11 @@ export function ManagedFoldersOverlay(props: {
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal("");
   const [acting, setActing] = createSignal(false);
+  const [pickingScanFolder, setPickingScanFolder] = createSignal(false);
   const [mutation, setMutation] = createSignal<ManagedMutation>({ state: "idle" });
-  const [scanRootsText, setScanRootsText] = createSignal(props.activeFolderPath ?? "");
+  const [scanRootsText, setScanRootsText] = createSignal(
+    props.activeFolderPath ? displayPath(props.activeFolderPath) : "",
+  );
   const [scanIncludeScratch, setScanIncludeScratch] = createSignal(false);
   const [scanReport, setScanReport] = createSignal<ManagedScanReport>();
   const [scanActions, setScanActions] = createSignal<Record<string, ManagedIntakeAction>>({});
@@ -376,13 +382,100 @@ export function ManagedFoldersOverlay(props: {
     setIntakeReport(undefined);
   }
 
-  async function runScan() {
-    const roots = scanRootsText()
+  const parsedScanRoots = createMemo(() => {
+    const items = scanRootsText()
       .split(/[\r\n,]+/)
       .map(item => item.trim())
       .filter(Boolean);
+    const seen = new Set<string>();
+    const unique: string[] = [];
+    for (const item of items) {
+      const key = item.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        unique.push(item);
+      }
+    }
+    return unique;
+  });
+
+  function addScanRoot(rawPath: string) {
+    const formatted = displayPath(rawPath).trim();
+    if (!formatted) return;
+    const current = parsedScanRoots();
+    if (current.some(item => item.toLowerCase() === formatted.toLowerCase())) return;
+    setScanRootsText([...current, formatted].join(", "));
+  }
+
+  function removeScanRoot(target: string) {
+    const next = parsedScanRoots().filter(item => item !== target);
+    setScanRootsText(next.join(", "));
+  }
+
+  async function browseScanFolder() {
+    if (pickingScanFolder() || busy()) return;
+    setPickingScanFolder(true);
+    setError("");
+    try {
+      const picked = await pickFolder("Choose folder to scan");
+      if (picked) {
+        addScanRoot(picked);
+      }
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setPickingScanFolder(false);
+    }
+  }
+
+  const paneSuggestions = createMemo(() => {
+    const existing = new Set(parsedScanRoots().map(item => item.toLowerCase()));
+    const suggestions: Array<{ label: string; path: string }> = [];
+    if (props.activeFolderPath) {
+      const formatted = displayPath(props.activeFolderPath);
+      if (!existing.has(formatted.toLowerCase())) {
+        suggestions.push({ label: "Active pane", path: formatted });
+      }
+    }
+    if (props.inactiveFolderPath) {
+      const formatted = displayPath(props.inactiveFolderPath);
+      if (
+        !existing.has(formatted.toLowerCase())
+        && !suggestions.some(s => s.path.toLowerCase() === formatted.toLowerCase())
+      ) {
+        suggestions.push({ label: "Other pane", path: formatted });
+      }
+    }
+    return suggestions;
+  });
+
+  const selectedScanCandidates = createMemo(() => {
+    const report = scanReport();
+    if (!report) return [];
+    return report.candidates.filter(
+      cand => scanChecked()[cand.path] && (scanActions()[cand.path] ?? cand.recommendedAction) !== "skip",
+    );
+  });
+
+  const selectedScanBytes = createMemo(() =>
+    selectedScanCandidates().reduce((sum, cand) => sum + (cand.bytes ?? 0), 0),
+  );
+
+  function setAllScanChecked(checked: boolean) {
+    const report = scanReport();
+    if (!report) return;
+    const next: Record<string, boolean> = {};
+    for (const cand of report.candidates) {
+      const action = scanActions()[cand.path] ?? cand.recommendedAction;
+      next[cand.path] = checked && action !== "skip";
+    }
+    setScanChecked(next);
+  }
+
+  async function runScan() {
+    const roots = parsedScanRoots();
     if (roots.length === 0) {
-      setError("Enter at least one local folder path to scan.");
+      setError("Choose or enter at least one local folder path to scan.");
       return;
     }
     setActing(true);
@@ -488,7 +581,14 @@ export function ManagedFoldersOverlay(props: {
           }</Show>
         </Show>
         <Show when={section() === "quarantine"}><h3>Quarantine</h3></Show>
-        <Show when={section() === "scan"}><h3>Scan &amp; Move</h3></Show>
+        <Show when={section() === "scan"}>
+          <div class="managed-scan-header">
+            <h3>Scan &amp; Move</h3>
+            <p class="managed-scan-header__copy">
+              Find existing build caches, test outputs, and scratch folders and move them into your managed location with one undoable step.
+            </p>
+          </div>
+        </Show>
       </header>
 
       <div class="managed-folders__body">
@@ -521,84 +621,234 @@ export function ManagedFoldersOverlay(props: {
           </>
         }>
           <div class="managed-folders__scan">
-            <label for="managed-scan-roots" class="managed-folders__meta">Folders to scan (comma-separated)</label>
-            <div class="managed-folders__groups">
-              <input
-                id="managed-scan-roots"
-                data-testid="managed-scan-roots"
-                class="shell-overlay__filter"
-                value={scanRootsText()}
-                placeholder="e.g. S:\Projects or /home/me/projects"
-                onInput={event => setScanRootsText(event.currentTarget.value)}
-                disabled={busy()}
-              />
-              <button
-                type="button"
-                class="shell-overlay__btn shell-overlay__btn--primary"
-                data-testid="managed-scan-run"
-                disabled={busy()}
-                onClick={() => void runScan()}
-              >Scan</button>
+            <div class="managed-scan-box">
+              <div class="managed-scan-box__head">
+                <label for="managed-scan-roots" class="managed-scan-box__label">Folders to scan</label>
+                <span class="managed-scan-box__hint">
+                  Separate multiple folders with commas, or pick them with Browse.
+                </span>
+              </div>
+              <form
+                class="managed-scan-toolbar"
+                onSubmit={event => {
+                  event.preventDefault();
+                  void runScan();
+                }}
+              >
+                <input
+                  id="managed-scan-roots"
+                  data-testid="managed-scan-roots"
+                  class="shell-overlay__filter managed-scan-toolbar__input"
+                  spellcheck={false}
+                  autocomplete="off"
+                  value={scanRootsText()}
+                  placeholder="e.g. S:\Projects or /home/me/projects"
+                  onInput={event => setScanRootsText(event.currentTarget.value)}
+                  disabled={busy()}
+                />
+                <button
+                  type="button"
+                  class="shell-overlay__btn managed-scan-btn-icon"
+                  data-testid="managed-scan-browse"
+                  disabled={busy() || pickingScanFolder()}
+                  onClick={() => void browseScanFolder()}
+                >
+                  <Glyph name="dirOpen" class="managed-scan-glyph" />
+                  {pickingScanFolder() ? "Opening…" : "Browse…"}
+                </button>
+                <button
+                  type="submit"
+                  class="shell-overlay__btn shell-overlay__btn--primary"
+                  data-testid="managed-scan-run"
+                  disabled={busy() || parsedScanRoots().length === 0}
+                >
+                  {acting() && !scanReport() ? "Scanning…" : "Scan"}
+                </button>
+              </form>
+
+              <Show when={parsedScanRoots().length > 0}>
+                <div class="managed-scan-chips" aria-label="Selected folders to scan">
+                  <For each={parsedScanRoots()}>{root => (
+                    <span class="managed-scan-chip">
+                      <Glyph name="dir" class="managed-scan-chip__icon" />
+                      <span class="managed-scan-chip__path" title={root}>{root}</span>
+                      <button
+                        type="button"
+                        class="managed-scan-chip__remove"
+                        aria-label={`Remove ${root}`}
+                        disabled={busy()}
+                        onClick={() => removeScanRoot(root)}
+                      >
+                        <Glyph name="close" class="managed-scan-chip__close" />
+                      </button>
+                    </span>
+                  )}</For>
+                </div>
+              </Show>
+
+              <div class="managed-scan-options">
+                <label class="managed-scan-checkbox">
+                  <input
+                    type="checkbox"
+                    data-testid="managed-scan-scratch"
+                    checked={scanIncludeScratch()}
+                    onChange={event => setScanIncludeScratch(event.currentTarget.checked)}
+                    disabled={busy()}
+                  />
+                  <span>Also include standalone <code>tmp</code> / <code>scratch</code> folders</span>
+                </label>
+
+                <Show when={paneSuggestions().length > 0}>
+                  <div class="managed-scan-suggestions">
+                    <For each={paneSuggestions()}>{item => (
+                      <button
+                        type="button"
+                        class="shell-overlay__btn managed-scan-suggest-btn"
+                        disabled={busy()}
+                        title={item.path}
+                        onClick={() => addScanRoot(item.path)}
+                      >
+                        + {item.label}
+                      </button>
+                    )}</For>
+                  </div>
+                </Show>
+              </div>
             </div>
-            <label class="managed-folders__meta">
-              <input
-                type="checkbox"
-                data-testid="managed-scan-scratch"
-                checked={scanIncludeScratch()}
-                onChange={event => setScanIncludeScratch(event.currentTarget.checked)}
-                disabled={busy()}
-              />
-              {" "}Also include standalone tmp / scratch folders
-            </label>
+
+            <Show when={acting() && !scanReport()}>
+              <div class="managed-scan-empty" role="status">
+                <span class="action-spinner" aria-hidden="true" />
+                <p class="managed-scan-empty__title">Scanning folders and measuring sizes…</p>
+              </div>
+            </Show>
+
+            <Show when={!acting() && !scanReport()}>
+              <div class="managed-scan-guide">
+                <p class="managed-scan-guide__title">How Scan &amp; Move works</p>
+                <ul class="managed-scan-guide__list">
+                  <li>
+                    <strong>Finds heavy generated folders</strong> — Cargo <code>target</code>, npm/pnpm/Gradle/Go/uv caches, Playwright reports, and optional scratch folders. Skips <code>.git</code>, links, and already-managed roots.
+                  </li>
+                  <li>
+                    <strong>Recommends the safest action</strong> — <em>Move + link</em> keeps builds working transparently via directory links, <em>Move</em> relocates standalone outputs, or <em>Watch in place</em> leaves folders where they are.
+                  </li>
+                  <li>
+                    <strong>Review before moving</strong> — nothing changes until you confirm, and <strong>Ctrl+Z</strong> undoes moved folders.
+                  </li>
+                </ul>
+              </div>
+            </Show>
 
             <Show when={scanReport()}>{report => (
-              <>
-                <p class="shell-overlay__hint">
-                  Found {report().candidates.length} {report().candidates.length === 1 ? "folder" : "folders"} ({formatBytes(report().totalBytes)}).
-                  {report().incomplete && report().incompleteReason ? ` ${report().incompleteReason}` : ""}
-                </p>
-                <ul class="shell-overlay__list managed-folders__list" aria-label="Discovered folders">
-                  <For each={report().candidates}>{cand => (
-                    <li class="shell-overlay__row managed-folders__row" data-testid="managed-scan-row">
-                      <div class="managed-folders__groups">
-                        <input
-                          type="checkbox"
-                          data-testid="managed-scan-check"
-                          checked={!!scanChecked()[cand.path]}
-                          onChange={event => setScanChecked(prev => ({ ...prev, [cand.path]: event.currentTarget.checked }))}
-                          disabled={busy()}
-                        />
-                        <span class="managed-folders__path">{displayPath(cand.path)}</span>
-                        <select
-                          class="shell-overlay__filter"
-                          aria-label={`Action for ${cand.path}`}
-                          value={scanActions()[cand.path] ?? cand.recommendedAction}
-                          onChange={event => {
-                            const next = event.currentTarget.value as ManagedIntakeAction;
-                            setScanActions(prev => ({ ...prev, [cand.path]: next }));
-                            setScanChecked(prev => ({ ...prev, [cand.path]: next !== "skip" }));
-                          }}
-                          disabled={busy()}
+              <div class="managed-scan-results">
+                <div class="managed-scan-summary">
+                  <div class="managed-scan-summary__stats">
+                    <strong>
+                      Found {report().candidates.length} {report().candidates.length === 1 ? "folder" : "folders"}
+                    </strong>
+                    <span class="managed-folders__meta managed-folders__numbers">
+                      {formatBytes(report().totalBytes)} total
+                      <Show when={selectedScanCandidates().length > 0}>
+                        {" · "}{selectedScanCandidates().length} selected ({formatBytes(selectedScanBytes())})
+                      </Show>
+                    </span>
+                    <Show when={report().incomplete && report().incompleteReason}>
+                      <span class="managed-scan-badge managed-scan-badge--warn">{report().incompleteReason}</span>
+                    </Show>
+                  </div>
+                  <Show when={report().candidates.length > 0}>
+                    <div class="managed-scan-summary__actions">
+                      <button
+                        type="button"
+                        class="shell-overlay__btn managed-scan-suggest-btn"
+                        disabled={busy()}
+                        onClick={() => setAllScanChecked(true)}
+                      >Select all</button>
+                      <button
+                        type="button"
+                        class="shell-overlay__btn managed-scan-suggest-btn"
+                        disabled={busy()}
+                        onClick={() => setAllScanChecked(false)}
+                      >Clear</button>
+                    </div>
+                  </Show>
+                </div>
+
+                <Show
+                  when={report().candidates.length > 0}
+                  fallback={
+                    <div class="managed-scan-empty">
+                      <p class="managed-scan-empty__title">No movable folders found</p>
+                      <p class="managed-scan-empty__copy">
+                        Scanned {report().visitedEntries} entries
+                        {report().skippedManagedRoots > 0 ? ` · skipped ${report().skippedManagedRoots} already-managed` : ""}
+                        {report().skippedProtected > 0 ? ` · skipped ${report().skippedProtected} protected` : ""}.
+                        Try choosing a parent project directory (such as your Projects folder).
+                      </p>
+                    </div>
+                  }
+                >
+                  <ul class="shell-overlay__list managed-folders__list managed-scan-list" aria-label="Discovered folders">
+                    <For each={report().candidates}>{cand => {
+                      const currentAction = () => scanActions()[cand.path] ?? cand.recommendedAction;
+                      const isChecked = () => !!scanChecked()[cand.path];
+                      return (
+                        <li
+                          class="managed-scan-item"
+                          classList={{ "managed-scan-item--selected": isChecked() }}
+                          data-testid="managed-scan-row"
                         >
-                          <option value="move">Move</option>
-                          <option value="move_and_link">Move + link</option>
-                          <option value="watch_in_place">Watch in place</option>
-                          <option value="skip">Skip</option>
-                        </select>
-                      </div>
-                      <span class="managed-folders__meta">
-                        {[
-                          cand.kind,
-                          cand.tool,
-                          cand.bytes != null ? formatBytes(cand.bytes) : "Size unknown",
-                          cand.crossVolumeWarning ? "Different drive" : undefined,
-                        ].filter(Boolean).join(" · ")}
-                      </span>
-                      <span class="managed-folders__reason">{displayPathText(cand.reason)}</span>
-                    </li>
-                  )}</For>
-                </ul>
-              </>
+                          <div class="managed-scan-item__main">
+                            <input
+                              type="checkbox"
+                              class="managed-scan-item__check"
+                              data-testid="managed-scan-check"
+                              checked={isChecked()}
+                              onChange={event => setScanChecked(prev => ({ ...prev, [cand.path]: event.currentTarget.checked }))}
+                              disabled={busy()}
+                            />
+                            <div class="managed-scan-item__info">
+                              <span class="managed-scan-item__path" title={displayPath(cand.path)}>
+                                {displayPath(cand.path)}
+                              </span>
+                              <div class="managed-scan-item__badges">
+                                <span class="managed-scan-badge">{cand.kind}</span>
+                                <Show when={cand.tool}>{tool => (
+                                  <span class="managed-scan-badge">{toolLabel(tool())}</span>
+                                )}</Show>
+                                <span class="managed-scan-badge managed-folders__numbers">
+                                  {cand.bytes != null ? formatBytes(cand.bytes) : "Size unknown"}
+                                </span>
+                                <Show when={cand.crossVolumeWarning}>
+                                  <span class="managed-scan-badge managed-scan-badge--warn">Different drive</span>
+                                </Show>
+                              </div>
+                              <span class="managed-scan-item__reason">{displayPathText(cand.reason)}</span>
+                            </div>
+                          </div>
+                          <select
+                            class="shell-overlay__filter managed-scan-item__action"
+                            aria-label={`Action for ${cand.path}`}
+                            value={currentAction()}
+                            onChange={event => {
+                              const next = event.currentTarget.value as ManagedIntakeAction;
+                              setScanActions(prev => ({ ...prev, [cand.path]: next }));
+                              setScanChecked(prev => ({ ...prev, [cand.path]: next !== "skip" }));
+                            }}
+                            disabled={busy()}
+                          >
+                            <option value="move">Move</option>
+                            <option value="move_and_link">Move + link</option>
+                            <option value="watch_in_place">Watch in place</option>
+                            <option value="skip">Skip</option>
+                          </select>
+                        </li>
+                      );
+                    }}</For>
+                  </ul>
+                </Show>
+              </div>
             )}</Show>
 
             <Show when={intakeReport()}>{result => {
@@ -689,8 +939,12 @@ export function ManagedFoldersOverlay(props: {
               onClick={() => showSection("folders")}>Back to Folders</button>
             <button type="button" class="shell-overlay__btn shell-overlay__btn--primary"
               data-testid="managed-intake-confirm"
-              disabled={busy() || !(scanReport()?.candidates.length)}
-              onClick={() => void confirmIntake()}>Confirm &amp; Move</button>
+              disabled={busy() || selectedScanCandidates().length === 0}
+              onClick={() => void confirmIntake()}>
+              {selectedScanCandidates().length > 0
+                ? `Confirm & Move (${selectedScanCandidates().length})`
+                : "Confirm & Move"}
+            </button>
           </Match>
           <Match when={section() === "plan"}>
             <button type="button" class="shell-overlay__btn" disabled={busy()}
@@ -706,8 +960,10 @@ export function ManagedFoldersOverlay(props: {
               disabled={!selectedReceipt() || busy()} data-testid="managed-folders-restore" onClick={restoreFolder}>Restore</button>
           </Match>
         </Switch>
-        <button type="button" class="shell-overlay__btn" disabled={busy() || section() === "plan" || section() === "scan" || loading()}
-          onClick={() => { showPage(section(), offset(), true); focusList(); }}>Refresh</button>
+        <Show when={section() !== "scan"}>
+          <button type="button" class="shell-overlay__btn" disabled={busy() || section() === "plan" || loading()}
+            onClick={() => { showPage(section(), offset(), true); focusList(); }}>Refresh</button>
+        </Show>
         <button type="button" class="shell-overlay__btn" data-testid="managed-folders-operations"
           onClick={() => { const result = mutation(); props.onOperations(result.state === "restored" ? result.job ?? undefined : undefined); }}>
           Operations
