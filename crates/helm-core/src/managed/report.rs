@@ -164,6 +164,7 @@ pub(super) struct NoteFacts {
     pub lease_process: Option<LeaseProcess>,
     pub pin_error: Option<String>,
     pub retention: Option<NoteRetention>,
+    pub supervision_lost: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -396,6 +397,17 @@ impl Inspection<'_> {
         folder.ended = lease
             .ended
             .map(|ended| ended.to_rfc3339_opts(SecondsFormat::AutoSi, true));
+        if let Some(reason) = lease.supervision_lost {
+            folder
+                .reasons
+                .push(format!("Supervision was lost: {reason}"));
+            facts.supervision_lost = Some(reason);
+        }
+        if let (Some(code), Some(_)) = (lease.exit_code, folder.ended.as_ref()) {
+            folder
+                .reasons
+                .push(format!("Command exited with code {code}."));
+        }
         folder.reason = lease.reason;
         folder.created = Some(lease.created.to_rfc3339());
         folder.age_seconds = Some(self.age_seconds(lease.created));

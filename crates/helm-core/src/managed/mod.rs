@@ -1,6 +1,9 @@
 mod actions;
 mod config;
 mod describe;
+mod exec;
+#[cfg(test)]
+mod exec_tests;
 mod intake;
 mod lease;
 pub mod plan;
@@ -53,6 +56,7 @@ pub use config::{
     EffectiveKindPolicy, EffectiveSessions,
 };
 pub use describe::{settings, SettingDescription};
+pub use exec::{ExecOptions, ExecResult};
 pub use helm_api::{ManagedConfigChange as ConfigChange, ManagedConfigFileChange as FileChange};
 pub use helm_api::{ManagedPlan as CleanupPlan, ManagedPlannedFolder as PlannedFolder};
 pub use quarantine::ManagedApplyCheckpoint;

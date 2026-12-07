@@ -160,6 +160,7 @@ pub mod known_folders;
 pub mod launcher;
 pub mod legacy_text;
 pub mod local_time;
+pub mod managed_exec;
 pub mod name_index;
 #[cfg(windows)]
 pub mod namespace_lock;

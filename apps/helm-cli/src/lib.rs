@@ -2482,7 +2482,7 @@ fn run_main_inner() -> Result<i32, CliError> {
         Commands::Colors(args) => colors::run(args),
         Commands::Suggestions { action } => suggestions::run(action),
         Commands::ProjectPlaces { action } => project_places::run(action),
-        Commands::Managed(args) => managed::run(args),
+        Commands::Managed(args) => return managed::run(args),
         Commands::Ls {
             path,
             provider,

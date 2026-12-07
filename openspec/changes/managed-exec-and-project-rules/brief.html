@@ -1,0 +1,94 @@
+<!-- forge-brief-specs-hash:e8ea607a7c04beda -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Operator Brief — Managed Exec and Project Rules</title>
+  <style>
+    :root { color-scheme: light; }
+    body {
+      max-width: 48rem;
+      margin: 2rem auto;
+      padding: 0 1.25rem;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      line-height: 1.55;
+      color: #1a1f24;
+      background: #ffffff;
+    }
+    h1 { font-size: 1.65rem; margin-bottom: 0.25rem; }
+    h2 { font-size: 1.15rem; margin-top: 1.6rem; border-bottom: 1px solid #e2e8f0; padding-bottom: 0.2rem; }
+    ul { padding-left: 1.3rem; }
+    li { margin: 0.35rem 0; }
+    code { background: #f1f5f9; padding: 0.1rem 0.3rem; border-radius: 3px; font-size: 0.92em; }
+    .meta { color: #52606d; font-size: 0.92rem; margin-bottom: 1.2rem; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <h1>Managed Exec and Project Rules</h1>
+  <p class="meta">Managed Folders — Increment 7 (final increment)</p>
+
+  <h2>TL;DR</h2>
+  <p>
+    This change closes the last two gaps in Managed Folders. First, <code>helm-cli managed exec -- &lt;command&gt;</code> runs any tool or test suite inside its own managed session folder and stops any leftover child processes when it finishes. Second, repositories can ship a read-only <code>.helm/managed.toml</code> file to label build/test folders and add protection rules without ever being able to shorten retention or authorize deletion.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Run commands via <code>helm-cli managed exec [--kind ...] [--repo ...] -- &lt;argv&gt;</code> without going through a shell, automatically receiving a fresh session folder and profile environment variables.</li>
+    <li>Automatic cleanup of stray background child processes left behind by the command when it exits or receives Ctrl+C / SIGTERM, while leaving unrelated processes untouched.</li>
+    <li>Honest supervision reporting: if a child process breaks out of supervision (for example, breaking away from a Windows Job Object), the lease stays open and records why supervision was lost so cleanup never deletes an active folder.</li>
+    <li>Protection-only project rules in <code>.helm/managed.toml</code> that can label folders with a kind, recommend profiles, lengthen retention up to the user's policy cap, or mark paths as <code>never_touch</code>.</li>
+    <li>Strict rejection of any unsafe project file (shorter retention, unknown keys, <code>..</code>, absolute paths, symlinks/junctions, oversized files), with clear diagnostics and zero effect on plans.</li>
+    <li>Managed reports and plans identify the exact project file that contributed each rule.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    <code>managed exec</code> reuses the existing managed session allocator and profile environment builder, then launches the command directly as an argv vector inside an OS supervision boundary (a Windows Job Object with <code>KILL_ON_JOB_CLOSE</code>, or a dedicated POSIX process group). Signals are forwarded to the child group. When the primary command exits, Helm checks whether supervision remained intact, terminates only remaining processes in that group, records the end timestamp and exit code in <code>.helm-lease.json</code> (or leaves the lease open with a supervision-lost note on breakaway), and exits with the command's exit code.
+  </p>
+  <p>
+    Project rules reuse the discovery and confinement rules from Project Places: Helm looks for the nearest <code>.helm/managed.toml</code> (bounded size, no symlinks/junctions, literal repo-relative paths only). Rules apply only to folders inside configured managed roots and can only add protection (lengthen retention or block cleanup with <code>never_touch</code>). Any violation rejects the whole project file.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  A["managed exec -- argv"] --> B["Allocate session + lease"]
+  B --> C["Spawn in Job Object / PGID"]
+  C --> D["Wait + forward signals"]
+  D --> E{"Supervision intact?"}
+  E -- Yes --> F["Terminate group children &amp; close lease with exit code"]
+  E -- No --> G["Keep lease open &amp; record supervision-lost reason"]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>New CLI command: <code>helm-cli managed exec [--kind &lt;kind&gt;] [--repo &lt;path&gt;] [--why &lt;reason&gt;] -- &lt;program&gt; [args...]</code>.</li>
+    <li>Optional <code>.helm/managed.toml</code> file in repositories for labeling and protecting project folders inside configured roots.</li>
+    <li>Managed reports and cleanup plans show the source project file when a project rule lengthened retention or blocked a folder with <code>never_touch</code>.</li>
+    <li>Agent hook documentation and examples are updated to recommend <code>helm-cli managed exec</code>.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li><strong>Breakaway detection limits:</strong> On Windows, a child with <code>CREATE_BREAKAWAY_FROM_JOB</code> can only break away if the job allows it; Helm disables breakaway on its job object by default and also detects supervision loss if job queries/assignment report an escaped child or failed containment, keeping the lease open rather than assuming cleanup succeeded.</li>
+    <li><strong>Untrusted repositories:</strong> A cloned repo must never shorten retention, enroll a root, run commands, or escape the project tree. Strict unknown-key rejection and path confinement guard against this.</li>
+    <li><strong>Platform coverage:</strong> Native execution is verified on Windows here; POSIX process-group paths are compiled/structured cleanly and unit-tested where portable, with Linux live runs noted honestly if not executed on this host.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Running shell command strings (arguments are always passed as an argv vector, never through a shell).</li>
+    <li>Allowing project files to enroll roots, shorten retention, authorize quarantine/purge, set environment variables, or name programs.</li>
+    <li>Managing folders outside configured managed roots.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li><strong>Group 1 — Exec (2 tasks):</strong> OS supervised runner (Windows Job Object / POSIX process group), exit-code propagation, signal forwarding, leftover child cleanup, and breakaway handling.</li>
+    <li><strong>Group 2 — Project rules (2 tasks):</strong> Confined <code>.helm/managed.toml</code> loader and validation, retention lengthening / <code>never_touch</code> integration into managed report and cleanup plan with rule-source attribution.</li>
+    <li><strong>Group 3 — Product loop (3 tasks):</strong> End-to-end CLI product loops for <code>managed exec</code> child cleanup and hostile <code>.helm/managed.toml</code> rejection, plus documentation and agent hook updates.</li>
+  </ul>
+</body>
+</html>

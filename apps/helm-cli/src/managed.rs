@@ -193,6 +193,24 @@ enum ManagedAction {
     },
     /// Record the end of a session by id or folder path.
     Close { session: String },
+    /// Run a command in its own managed session and stop leftover children on exit.
+    Exec {
+        /// Folder type for the session (default: tmp).
+        #[arg(long)]
+        kind: Option<String>,
+        /// Worktree to use for tool paths.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Name to record in the session's folder note.
+        #[arg(long)]
+        producer: Option<String>,
+        /// Short reason to record in the session's folder note.
+        #[arg(long)]
+        why: Option<String>,
+        /// Command and arguments to run without a shell (pass after `--`).
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        argv: Vec<std::ffi::OsString>,
+    },
     /// Show which tools are available or change which tools get managed paths.
     Profiles {
         #[command(subcommand)]
@@ -491,16 +509,48 @@ struct AddLocationArgs {
     dry_run: bool,
 }
 
-pub fn run(args: ManagedArgs) -> Result<(), CliError> {
+pub fn run(args: ManagedArgs) -> Result<i32, CliError> {
     let explicit_config_dir = args.config_dir.clone();
     let action = *args.command;
     if let ManagedAction::Schedule { action } = action {
-        return schedule(action, explicit_config_dir, args.json);
+        schedule(action, explicit_config_dir, args.json)?;
+        return Ok(0);
     }
     let store = match args.config_dir {
         Some(dir) => ManagedStore::at(dir),
         None => ManagedStore::open_default().map_err(fail)?,
     };
+    if let ManagedAction::Exec {
+        kind,
+        repo,
+        producer,
+        why,
+        argv,
+    } = action
+    {
+        let result = store
+            .exec(
+                managed::ExecOptions {
+                    kind: kind.as_deref(),
+                    repo: repo.as_deref(),
+                    producer: producer.as_deref(),
+                    why: why.as_deref(),
+                    cwd: None,
+                },
+                &argv,
+            )
+            .map_err(fail)?;
+        return Ok(result.exit_code);
+    }
+    run_non_exec(store, action, args.json).map(|()| 0)
+}
+
+struct NonExecArgs {
+    json: bool,
+}
+
+fn run_non_exec(store: ManagedStore, action: ManagedAction, json: bool) -> Result<(), CliError> {
+    let args = NonExecArgs { json };
     let (command, dry_run) = match action {
         ManagedAction::Report { root } => {
             let report = store.report(ManagedReportQuery { root }).map_err(fail)?;
@@ -873,6 +923,7 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
             return Ok(());
         }
         ManagedAction::Schedule { .. } => unreachable!("handled before opening ManagedStore"),
+        ManagedAction::Exec { .. } => return Ok(()),
         ManagedAction::RunScheduled => {
             let open_queue = |queue: &Path| {
                 let session = crate::QueueSession::open(Some(queue))

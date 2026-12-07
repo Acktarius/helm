@@ -1,0 +1,15 @@
+{
+  "change": "managed-exec-and-project-rules",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "managed-exec: supervised session execution, child cleanup, exit code, breakaway detection",
+      "library": "crates/helm-platform/src/managed_exec.rs + crates/helm-core/src/managed/exec.rs",
+      "runtimeOwner": "apps/helm-cli/src/managed.rs (ManagedAction::Exec -> ManagedStore::exec)",
+      "writes": ".helm-lease.json (ended, exitCode, supervisionLost) inside allocated managed session directory",
+      "reads": "ManagedStore config (roots, profiles, session env) and OS job/process-group supervision state",
+      "uiConsumer": "apps/helm-cli/src/managed.rs (managed report / managed plan) via ManagedFolderReport.reasons and ManagedPlannedFolder.checks",
+      "evidence": "crates/helm-platform/src/managed_exec.rs tests + crates/helm-core/src/managed/exec_tests.rs"
+    }
+  ]
+}

@@ -62,8 +62,10 @@ impl ManagedStore {
             &file,
             NewSession {
                 shell: ManagedSessionShell::Json,
+                kind: None,
                 repo,
                 producer: Some(producer),
+                reason: None,
                 pid: Some(std::process::id()),
             },
             false,
@@ -76,8 +78,10 @@ impl ManagedStore {
 
 pub(super) struct NewSession<'a> {
     pub(super) shell: ManagedSessionShell,
+    pub(super) kind: Option<&'a str>,
     pub(super) repo: Option<&'a str>,
     pub(super) producer: Option<&'a str>,
+    pub(super) reason: Option<&'a str>,
     pub(super) pid: Option<u32>,
 }
 
@@ -87,21 +91,34 @@ pub(super) fn start(
     request: NewSession<'_>,
     dry_run: bool,
 ) -> Result<ActionResult, ManagedError> {
-    let root = profiles::session_root_config(
-        config,
-        file,
-        "sessions.root",
-        config.sessions.root.as_deref(),
-    )?;
-    let target_dir = root.allocation_dir("tmp").ok_or_else(|| {
+    let kind = request.kind.unwrap_or("tmp");
+    if !config.kinds.contains_key(kind) {
+        return Err(invalid(
+            file,
+            "kind",
+            format!("unknown type {kind:?}"),
+            "choose a type from helm-cli managed config show",
+        ));
+    }
+    let root = if kind == "tmp" {
+        profiles::session_root_config(
+            config,
+            file,
+            "sessions.root",
+            config.sessions.root.as_deref(),
+        )?
+    } else {
+        select_root_for_kind(config, file, kind)?
+    };
+    let target_dir = root.allocation_dir(kind).ok_or_else(|| {
         invalid(
             file,
             "sessions.root",
             format!(
-                "location {:?} does not accept temporary session folders",
+                "location {:?} does not accept {kind:?} session folders",
                 root.id
             ),
-            "choose a location configured for tmp or all types",
+            format!("choose a location configured for {kind:?} or all types"),
         )
     })?;
     if !dry_run && root.layout == helm_api::ManagedRootLayout::ByKind {
@@ -157,8 +174,16 @@ pub(super) fn start(
         }
         .apply(&mut output)?;
         let script = shell_script(file, request.shell, &output.env)?;
-        let lease = Lease::for_session(path_text.into(), session, producer, created, identity)
-            .map_err(|error| lease_error(&path.join(lease::FILE_NAME), error))?;
+        let lease = Lease::for_session(
+            path_text.into(),
+            kind.into(),
+            request.reason.map(str::to_owned),
+            session,
+            producer,
+            created,
+            identity,
+        )
+        .map_err(|error| lease_error(&path.join(lease::FILE_NAME), error))?;
         if dry_run {
             lease
                 .encode()
@@ -175,6 +200,45 @@ pub(super) fn start(
         "could not choose an unused session folder",
         "try again",
     ))
+}
+
+fn select_root_for_kind<'a>(
+    config: &'a Config,
+    file: &Path,
+    kind: &str,
+) -> Result<&'a super::config::EffectiveRoot, ManagedError> {
+    let preferred = match kind {
+        "scratch" => config.sessions.scratch.as_deref(),
+        "cache" => config.sessions.caches.as_deref(),
+        _ => None,
+    }
+    .or(config.sessions.root.as_deref());
+    if let Some(id) = preferred {
+        if let Some(root) = config.roots.iter().find(|root| {
+            root.id == id
+                && root.mode == helm_api::ManagedRootMode::Allocate
+                && root.path.is_some()
+                && root.accepts_kind(kind)
+        }) {
+            return Ok(root);
+        }
+    }
+    config
+        .roots
+        .iter()
+        .find(|root| {
+            root.mode == helm_api::ManagedRootMode::Allocate
+                && root.path.is_some()
+                && root.accepts_kind(kind)
+        })
+        .ok_or_else(|| {
+            invalid(
+                file,
+                "sessions.root",
+                format!("no active allocation location accepts folder type {kind:?}"),
+                format!("configure an active allocate location for {kind:?} in managed.toml"),
+            )
+        })
 }
 
 pub(super) fn target(

@@ -132,11 +132,36 @@ pub(super) fn allows_quarantine(config: &Config, kind: Option<&str>) -> bool {
     kind.is_some_and(|kind| config.kinds.get(kind).is_some_and(Option::is_some))
 }
 
+#[derive(Default)]
+pub(super) struct ExtraBlocks<'a> {
+    pub supervision_lost: Option<&'a str>,
+    pub project_never_touch: Vec<String>,
+}
+
+#[cfg(test)]
 pub(super) fn decide(
     facts: FolderFacts<'_>,
     platform: Platform,
     now: DateTime<Utc>,
     never_touch: &[String],
+    probe: impl FnOnce() -> ProbeFacts,
+) -> Decision {
+    decide_with_blocks(
+        facts,
+        platform,
+        now,
+        never_touch,
+        ExtraBlocks::default(),
+        probe,
+    )
+}
+
+pub(super) fn decide_with_blocks(
+    facts: FolderFacts<'_>,
+    platform: Platform,
+    now: DateTime<Utc>,
+    never_touch: &[String],
+    extra: ExtraBlocks<'_>,
     probe: impl FnOnce() -> ProbeFacts,
 ) -> Decision {
     use CheckStatus::{AtApply, BestEffort, CouldNotRun, Failed, Passed};
@@ -175,11 +200,12 @@ pub(super) fn decide(
         .to_lowercase()
         .chars()
         .collect();
-    let pattern_reasons: Vec<_> = never_touch
+    let mut pattern_reasons: Vec<_> = never_touch
         .iter()
         .filter(|pattern| glob_match(&pattern.to_lowercase().chars().collect::<Vec<_>>(), &name))
         .map(|pattern| format!("Protected by the always-keep pattern {pattern:?}."))
         .collect();
+    pattern_reasons.extend(extra.project_never_touch);
     decision.record(
         CheckName::NeverTouch,
         if pattern_reasons.is_empty() {
@@ -189,6 +215,14 @@ pub(super) fn decide(
         },
         pattern_reasons,
     );
+
+    if extra.supervision_lost.is_some() && report.ended.is_none() {
+        decision.record(
+            CheckName::InUse,
+            Failed,
+            ["Supervision was lost; session stays open until closed explicitly.".into()],
+        );
+    }
 
     if !bound {
         decision.verdict = Verdict::ReportOnly;
@@ -200,6 +234,9 @@ pub(super) fn decide(
         return decision;
     }
     if pinned {
+        return decision;
+    }
+    if decision.checks.get(&CheckName::InUse) == Some(&Failed) {
         return decision;
     }
     if report.kind.as_deref() == Some("cache") {

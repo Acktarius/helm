@@ -82,8 +82,10 @@ impl ManagedStore {
                         &action.file,
                         NewSession {
                             shell,
+                            kind: None,
                             repo: repo.as_deref(),
                             producer: producer.as_deref(),
+                            reason: None,
                             pid,
                         },
                         dry_run,
@@ -342,7 +344,7 @@ pub(super) fn publish_folder(
     }
 }
 
-fn new_lease_file(folder: &Path, lease: &Lease) -> Result<(), ManagedError> {
+pub(super) fn new_lease_file(folder: &Path, lease: &Lease) -> Result<(), ManagedError> {
     let path = folder.join(lease::FILE_NAME);
     let bytes = lease.encode().map_err(|error| lease_error(&path, error))?;
     crate::atomic_file::write(&path, &bytes)

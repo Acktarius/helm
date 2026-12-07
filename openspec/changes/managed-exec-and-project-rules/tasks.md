@@ -1,7 +1,7 @@
 ## 1. Exec
 
-- [ ] 1.1 Test and implement exec on Windows (job object) and POSIX (process group): exit code, signal forwarding, cleanup of leftover children only, argv without shell.
-- [ ] 1.2 Test breakaway: the session stays open with a reason.
+- [x] 1.1 Test and implement exec on Windows (job object) and POSIX (process group): exit code, signal forwarding, cleanup of leftover children only, argv without shell.
+- [x] 1.2 Test breakaway: the session stays open with a reason.
 
 ## 2. Project rules
 

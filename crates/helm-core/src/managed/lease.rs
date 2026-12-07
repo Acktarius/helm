@@ -68,6 +68,8 @@ pub struct Lease {
     pub pid_started: Option<DateTime<Utc>>,
     pub session: Option<String>,
     pub ended: Option<DateTime<Utc>>,
+    pub exit_code: Option<i32>,
+    pub supervision_lost: Option<String>,
     pub pin: bool,
 }
 
@@ -115,6 +117,8 @@ impl Lease {
             pid_started: parse_date("pidStarted")?,
             session: field(&fields, "session", "expected a string")?,
             ended,
+            exit_code: field(&fields, "exitCode", "expected an integer exit code")?,
+            supervision_lost: field(&fields, "supervisionLost", "expected a string")?,
             pin: field(&fields, "pin", "expected a boolean")?.unwrap_or_default(),
             fields,
         })
@@ -153,12 +157,14 @@ impl Lease {
 
     pub(super) fn for_session(
         path: String,
+        kind: String,
+        reason: Option<String>,
         session: String,
         producer: &str,
         at: DateTime<Utc>,
         identity: Option<(u32, SystemTime)>,
     ) -> Result<Self, LeaseError> {
-        let mut fields = Self::for_folder(None, "tmp".into(), None, path, at)?.fields;
+        let mut fields = Self::for_folder(None, kind, reason, path, at)?.fields;
         fields.insert("session".into(), to_raw_value(&session)?);
         fields.insert("producer".into(), to_raw_value(producer)?);
         if let Some((pid, start)) = identity {
@@ -174,6 +180,33 @@ impl Lease {
             let value = time.to_rfc3339_opts(SecondsFormat::AutoSi, true);
             self.fields.insert("ended".into(), to_raw_value(&value)?);
             self.ended = Some(time);
+        }
+        Ok(())
+    }
+
+    pub(super) fn end_with_exit_code(
+        &mut self,
+        time: DateTime<Utc>,
+        exit_code: i32,
+    ) -> Result<(), LeaseError> {
+        self.end(time)?;
+        self.fields
+            .insert("exitCode".into(), to_raw_value(&exit_code)?);
+        self.exit_code = Some(exit_code);
+        Ok(())
+    }
+
+    pub(super) fn record_supervision_lost(
+        &mut self,
+        reason: String,
+        exit_code: Option<i32>,
+    ) -> Result<(), LeaseError> {
+        self.fields
+            .insert("supervisionLost".into(), to_raw_value(&reason)?);
+        self.supervision_lost = Some(reason);
+        if let Some(code) = exit_code {
+            self.fields.insert("exitCode".into(), to_raw_value(&code)?);
+            self.exit_code = Some(code);
         }
         Ok(())
     }

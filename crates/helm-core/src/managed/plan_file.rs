@@ -18,8 +18,8 @@ pub(super) use std::fs::canonicalize;
 
 use super::config::{invalid, Config, PORTABLE};
 use super::plan::{
-    allows_quarantine, contains_path, decide, Decision, FolderFacts, GitIssue, Platform,
-    ProbeFacts, WalkFacts,
+    allows_quarantine, contains_path, decide_with_blocks, Decision, ExtraBlocks, FolderFacts,
+    GitIssue, Platform, ProbeFacts, WalkFacts,
 };
 use super::report::{self, Inspection, NoteFacts};
 use super::{capture_folder_identity, now, ManagedError, ManagedStore};
@@ -280,7 +280,7 @@ pub(super) fn decide_from_report(
     identity_available: bool,
     probe: impl FnOnce() -> ProbeFacts,
 ) -> Decision {
-    decide(
+    decide_with_blocks(
         FolderFacts {
             path,
             report,
@@ -292,6 +292,10 @@ pub(super) fn decide_from_report(
         current_platform(),
         inspection.now,
         &inspection.config.never_touch,
+        ExtraBlocks {
+            supervision_lost: notes.supervision_lost.as_deref(),
+            project_never_touch: Vec::new(),
+        },
         probe,
     )
 }
