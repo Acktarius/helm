@@ -45,3 +45,7 @@ Today, Managed Folders requires wiring multiple settings by hand (creating roots
 - `apps/helm-cli`: `managed scan`, `managed intake`, `managed shell-hook print|install|remove`, and updated `managed config add-root --all-kinds`.
 - `apps/helm-desktop` and `apps/helm-tui`: Updated Add Location wizard, Scan & Move dialog, Managed group in Locations menu, Tools menu entry + reclaimable indicator, and Settings controls following `docs/settings-ux.md`.
 - `docs/`: `user-guide.md`, `running-helm.md`, `agent-settings-guide.md`, `managed-session-setup.md`.
+
+## Decision record
+
+This change is recorded as ADR-0182 (docs/adr/0182-unify-managed-roots-shell-hooks-and-undoable-intake.md).
