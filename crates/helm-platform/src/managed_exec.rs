@@ -811,7 +811,7 @@ mod native {
         }
     }
 
-    fn wait_leader_nowait(pid: libc::pid_t) -> io::Result<()> {
+    fn wait_leader_nowait(pid: libc::pid_t) -> io::Result<i32> {
         loop {
             let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
             // SAFETY: `P_PID` with `WEXITED | WNOWAIT` waits for `pid` to exit
@@ -825,7 +825,15 @@ mod native {
                 )
             };
             if rc == 0 {
-                return Ok(());
+                // SAFETY: `waitid(P_PID, ..., WEXITED | WNOWAIT)` populates the
+                // SIGCHLD fields (`si_code` and `si_status`) on success.
+                let status = unsafe { info.si_status() };
+                let exit_code = match info.si_code {
+                    libc::CLD_EXITED => status,
+                    libc::CLD_KILLED | libc::CLD_DUMPED => 128 + status,
+                    _ => 1,
+                };
+                return Ok(exit_code);
             }
             let err = io::Error::last_os_error();
             if err.raw_os_error() == Some(libc::EINTR) {
@@ -910,23 +918,41 @@ mod native {
         let pgid = child.id() as libc::pid_t;
         signal_guard.set_pgid(pgid);
         let tty_guard = TerminalForegroundGuard::acquire(pgid);
-        // Release the child to exec now that its process group owns the foreground tty.
-        drop(tty_handshake);
+        // Write a byte to release the child to exec now that its process group
+        // owns the foreground tty (using an explicit byte avoids blocking if a
+        // concurrent fork briefly inherited a copy of the write descriptor).
+        if let Some((_ready_read, ready_write)) = tty_handshake {
+            let go = [1u8];
+            loop {
+                // SAFETY: `ready_write` is open and `go` is a 1-byte buffer.
+                let written =
+                    unsafe { libc::write(ready_write.as_raw_fd(), go.as_ptr().cast(), go.len()) };
+                if written >= 0 {
+                    break;
+                }
+                if io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                    break;
+                }
+            }
+        }
 
         // Wait for the leader without reaping so its zombie keeps `pgid` reserved
         // while we terminate any remaining members of the process group.
-        if let Err(error) = wait_leader_nowait(pgid) {
-            drop(tty_guard);
-            drop(signal_guard);
-            // Leave the child unreaped and report supervision lost so the lease
-            // stays open instead of closing while the child state is unknown.
-            return Ok(ExecOutcome {
-                exit_code: 1,
-                supervision: Supervision::Lost(format!(
-                    "could not wait for command exit cleanly: {error}"
-                )),
-            });
-        }
+        let leader_exit_code = match wait_leader_nowait(pgid) {
+            Ok(code) => code,
+            Err(error) => {
+                drop(tty_guard);
+                drop(signal_guard);
+                // Leave the child unreaped and report supervision lost so the lease
+                // stays open instead of closing while the child state is unknown.
+                return Ok(ExecOutcome {
+                    exit_code: 1,
+                    supervision: Supervision::Lost(format!(
+                        "could not wait for command exit cleanly: {error}"
+                    )),
+                });
+            }
+        };
         drop(tty_guard);
 
         let mut supervision_issues: Vec<String> = Vec::new();
@@ -947,15 +973,16 @@ mod native {
         // Stop forwarding signals to `pgid` BEFORE reaping the zombie leader so
         // no late signal can target a recycled PGID. Reap ONLY when the group
         // was confirmed empty; otherwise keep the zombie unreaped so the kernel
-        // keeps `pgid` reserved while surviving members may still exist.
+        // keeps `pgid` reserved while surviving members may still exist, and
+        // preserve the leader's real exit code from `waitid`.
         drop(signal_guard);
         let exit_code = if group_confirmed_empty {
             let status = child.wait()?;
             status
                 .code()
-                .unwrap_or_else(|| status.signal().map_or(1, |sig| 128 + sig))
+                .unwrap_or_else(|| status.signal().map_or(leader_exit_code, |sig| 128 + sig))
         } else {
-            1
+            leader_exit_code
         };
 
         // 1. Check whether any process outside the group still holds our sentinel pipe.
@@ -1235,23 +1262,24 @@ mod native {
         {
             return false;
         }
-        let mut buf = vec![0u8; size];
-        // SAFETY: `buf` has length `size` matching the sysctl request.
+        let mut alloc_size = size.saturating_add(64);
+        let mut buf = vec![0u8; alloc_size];
+        // SAFETY: `buf` has length `alloc_size` matching the sysctl request.
         if unsafe {
             libc::sysctl(
                 mib.as_mut_ptr(),
                 mib.len() as libc::c_uint,
                 buf.as_mut_ptr().cast(),
-                &mut size,
+                &mut alloc_size,
                 std::ptr::null_mut(),
                 0,
             )
         } != 0
-            || size < size_of::<libc::c_int>()
+            || alloc_size < size_of::<libc::c_int>()
         {
             return false;
         }
-        let data = &buf[..size];
+        let data = &buf[..alloc_size.min(buf.len())];
         let Some(argc_bytes) = data.get(..size_of::<libc::c_int>()) else {
             return false;
         };
