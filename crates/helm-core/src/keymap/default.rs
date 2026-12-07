@@ -1,6 +1,8 @@
 //! The shipped Total Commander default keymap (Task 4.5) and its
 //! default-binding snapshot guard (Task 4.6).
 
+use std::sync::LazyLock;
+
 use super::loader::load;
 use super::resolve::Keymap;
 use crate::command::phase2a_catalog;
@@ -19,7 +21,16 @@ const DEFAULT_KEYMAP_TOML: &str = include_str!("default.toml");
 /// Only if `default.toml` itself regresses — an unparseable chord, or a
 /// binding to a since-renamed/removed command id. That would be a bug in
 /// this crate, not something a caller can trigger.
+static DEFAULT_KEYMAP: LazyLock<Option<Keymap>> = LazyLock::new(|| {
+    load(DEFAULT_KEYMAP_TOML, phase2a_catalog())
+        .map(Keymap::with_shipped_bindings)
+        .ok()
+});
+
 pub fn default_keymap() -> Result<Keymap> {
+    if let Some(keymap) = DEFAULT_KEYMAP.as_ref() {
+        return Ok(keymap.clone());
+    }
     load(DEFAULT_KEYMAP_TOML, phase2a_catalog()).map(Keymap::with_shipped_bindings)
 }
 
