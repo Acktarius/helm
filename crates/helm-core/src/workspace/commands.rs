@@ -420,8 +420,12 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<TrashArgs, _>(
         CommandId::new("file.trash"),
         |ws, args: TrashArgs| {
-            if ws.active_trash_capture().is_some() {
-                return Err(CoreError::AlreadyInTrash);
+            if let Some(capture) = ws.active_trash_capture() {
+                ws.trash_purge_job(helm_api::TrashPurgeArgs {
+                    capture,
+                    confirmed: args.confirmed,
+                })?;
+                return Ok(());
             }
             let targets = ws.chosen_paths_captured(args.capture.as_ref())?;
             let provider = ws.vfs_provider();

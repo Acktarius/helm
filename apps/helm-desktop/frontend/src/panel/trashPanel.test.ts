@@ -13,6 +13,7 @@ import {
   ConfirmDeleteGate,
   confirmDeleteReasonText,
   confirmDeleteWording,
+  offersPermanentDelete,
 } from "../keys/confirmDelete";
 import { isTrashRoute, paneRouteLabel } from "../paneRoutes";
 import {
@@ -215,12 +216,12 @@ describe("Function-key bar and confirmation prompts on the Trash route", () => {
     { id: "palette.open", title: "Commands", bindings: ["Ctrl+P"], category: "Navigation", args_schema: {} },
   ];
 
-  it("shows F6 as Restore to other, Shift+Delete as trash.purge, and disables F8", () => {
+  it("shows F6 as Restore to other and F8 as trash.purge (Delete permanently)", () => {
     const buttons = shortcutRosterButtonsForRoute(registry, "trash");
     expect(buttons.find((b) => b.id === "file.move")?.fullTitle).toBe("Restore to other pane");
-    expect(buttons.find((b) => b.id === "trash.purge")?.keyCap).toBe("Shift+Delete");
-    expect(TRASH_UNAVAILABLE_COMMAND_IDS).toContain("file.trash");
-    expect(trashRouteUnavailableReason("file.trash")).toContain("Shift+Delete");
+    expect(buttons.find((b) => b.id === "trash.purge")?.keyCap).toBe("F8");
+    expect(TRASH_UNAVAILABLE_COMMAND_IDS).not.toContain("file.trash");
+    expect(trashRouteUnavailableReason("file.copy")).toBe("Not available in Trash");
   });
 
   it("passes core confirmation text and TrashCapture through ConfirmDeleteGate", async () => {
@@ -229,15 +230,18 @@ describe("Function-key bar and confirmation prompts on the Trash route", () => {
     const emptyWording = confirmDeleteWording("trash.empty");
     expect(emptyWording.danger).toBe(true);
     expect(emptyWording.warning).toContain("hidden by any active filter");
-    const shiftDelTrashWording = confirmDeleteWording(
-      "file.delete_permanent",
-      "Permanently delete `report.txt` from Trash? This cannot be undone.",
-    );
-    expect(shiftDelTrashWording.title).toBe("Delete permanently from Trash?");
-    expect(shiftDelTrashWording.badge).not.toContain("Skips Trash");
+    const trashPurgeReason = "permanently delete `report.txt` from Trash? This cannot be undone.";
+    for (const cmd of ["file.trash", "file.delete_permanent"] as const) {
+      const wording = confirmDeleteWording(cmd, trashPurgeReason);
+      expect(wording.title).toBe("Delete permanently from Trash?");
+      expect(wording.badge).toBe("Permanent · Cannot be undone");
+      expect(wording.danger).toBe(true);
+      expect(offersPermanentDelete(cmd, trashPurgeReason)).toBe(false);
+    }
+    expect(offersPermanentDelete("file.trash", "delete to trash of `/a` requires confirmation")).toBe(true);
     expect(
-      confirmDeleteReasonText("trash.purge", "Permanently delete `report.txt` from Trash?"),
-    ).toBe("Permanently delete `report.txt` from Trash?");
+      confirmDeleteReasonText("trash.purge", trashPurgeReason),
+    ).toBe(trashPurgeReason);
 
     const execute = vi.fn(async () => null);
     const onPromptChange = vi.fn();

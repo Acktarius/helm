@@ -327,8 +327,8 @@ by frontends:
 
 | Chord / command | On a File route | On a Trash route |
 | --------------- | --------------- | ---------------- |
-| `F8` / `Delete` (`file.trash`) | Sends chosen files to OS trash (honors `safety.confirm_trash`). | Refused with `AlreadyInTrash` naming `Shift+Delete`; never purges. |
-| `Shift+Delete` (`file.delete_permanent`) | Permanently deletes chosen files (honors `safety.confirm_permanent_delete`). | Dispatches to `trash.purge` with a frozen capture; always asks for confirmation. |
+| `F8` / `Delete` (`file.trash`) | Sends chosen files to OS trash (honors `safety.confirm_trash`). | Dispatches to `trash.purge` (same as `Shift+Delete` / `Shift+F8`); always asks for confirmation. |
+| `Shift+Delete` / `Shift+F8` (`file.delete_permanent`) | Permanently deletes chosen files (honors `safety.confirm_permanent_delete`). | Dispatches to `trash.purge` with a frozen capture; always asks for confirmation. |
 | `F6` (`file.move`) | Moves chosen files to the other pane. | Dispatches to `trash.restore_to` into the other pane's local folder (no overwrite). |
 | Other file-only commands (`F5`, `F7`, `file.rename`, …) | Normal file action. | Refused with `NotFileRoute`. |
 

@@ -4,7 +4,7 @@
 // Proves on native Windows Recycle Bin against a single uniquely named temporary file:
 // 1. Open Trash via the Locations switcher (`switcher-open-trash`).
 // 2. Find the uniquely named file in the Trash panel and check fn-bar labels (F6, Shift+Delete, F8 disabled).
-// 3. Press F8 on the Trash row -> shows `AlreadyInTrash` hint naming Shift+Delete, item stays in Trash.
+// 3. Press F8 on the Trash row -> opens Delete permanently from Trash confirmation, Escape keeps item.
 // 4. Press Shift+Delete -> destructive guard asserts Trash route + core prompt text naming the unique file + "permanently", then cancels with Escape.
 // 5. Restore the file via the Trash panel Restore button -> byte-identical file returns to its original path and disappears from Trash.
 import assert from "node:assert/strict";
@@ -175,31 +175,30 @@ async function main(argv) {
       await clickBox(page, '[data-testid="trash-row"]');
       const fnbar = await page.evaluate(() => ({
         f6Title: document.querySelector('[data-testid="fnbar-file-move"]')?.getAttribute("aria-label") ?? "",
-        f8Disabled: document.querySelector('[data-testid="fnbar-file-trash"]')?.getAttribute("aria-disabled") ?? "",
-        shiftDelTitle: document.querySelector('[data-testid="fnbar-trash-purge"]')?.getAttribute("aria-label") ?? "",
+        f8Title: document.querySelector('[data-testid="fnbar-trash-purge"]')?.getAttribute("aria-label") ?? "",
       }));
       assert(fnbar.f6Title.includes("Restore to other pane"), `Unexpected F6 label: ${fnbar.f6Title}`);
-      assert.equal(fnbar.f8Disabled, "true", "F8 must be disabled on Trash route");
-      assert(fnbar.shiftDelTitle.includes("Delete permanently"), `Unexpected Shift+Delete label: ${fnbar.shiftDelTitle}`);
+      assert(fnbar.f8Title.includes("Delete permanently"), `Unexpected F8 label: ${fnbar.f8Title}`);
       return fnbar;
     });
 
-    await step("Press F8 on Trash row -> AlreadyInTrash hint, item survives", async () => {
+    await step("Press F8 on Trash row -> opens Delete permanently confirmation, Escape keeps item", async () => {
       await page.keyboard.press("F8");
-      const statusText = await eventually(async () => {
-        const text = await page.evaluate(() => document.querySelector(".statusbar")?.textContent ?? "");
+      const promptText = await eventually(async () => {
+        const text = await page.evaluate(() => document.querySelector("dialog[open]")?.textContent ?? "");
         assert(
-          text.includes("Shift+Delete") || text.toLowerCase().includes("already in trash"),
-          `Expected AlreadyInTrash hint naming Shift+Delete in statusbar, got: ${text}`,
+          text.includes("Delete permanently from Trash"),
+          `Expected Delete permanently from Trash confirmation on F8, got: ${text}`,
         );
         return text;
       });
+      await page.keyboard.press("Escape");
       const stillListed = await page.evaluate(
         (name) => (document.querySelector('[data-testid="trash-row"]')?.textContent ?? "").includes(name),
         uniqueName,
       );
-      assert.equal(stillListed, true, "Item must remain in Trash after F8");
-      return { statusText };
+      assert.equal(stillListed, true, "Item must remain in Trash after cancelling F8 prompt");
+      return { promptText };
     });
 
     await step("Shift+Delete destructive guard (assert route + prompt text, then Escape)", async () => {

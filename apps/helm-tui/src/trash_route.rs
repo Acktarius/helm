@@ -512,7 +512,7 @@ impl App {
                         format!("{}/{}", window.filtered_total, window.total)
                     };
                     let full = if width < 70 {
-                        format!("{count} | F6 To | Sh+Del | F8 N/A")
+                        format!("{count} | F6 To | F8 Purge")
                     } else {
                         let tail = if window.truncated {
                             format!("Empty off | {}", sort_label(window.sort))
@@ -520,7 +520,7 @@ impl App {
                             format!("e Empty | {}", sort_label(window.sort))
                         };
                         format!(
-                            "{count} ({} sel) | r Restore | F6 To | Sh+Del Purge | F8 N/A | {tail}",
+                            "{count} ({} sel) | r Restore | F6 To | F8 Purge | {tail}",
                             window.selected_count
                         )
                     };
@@ -898,11 +898,7 @@ impl App {
                 serde_json::json!({ "capture": state.capture() }),
             )),
 
-            (KeyCode::F(8) | KeyCode::Delete, KeyModifiers::NONE) => {
-                Some(self.execute_or_confirm("file.trash", serde_json::json!({})))
-            }
-
-            (KeyCode::Delete | KeyCode::F(8), KeyModifiers::SHIFT) => {
+            (KeyCode::Delete | KeyCode::F(8), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
                 Some(self.execute_or_confirm(
                     "trash.purge",
                     serde_json::json!({ "capture": state.capture(), "confirmed": false }),

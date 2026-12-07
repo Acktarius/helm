@@ -433,8 +433,12 @@ fn workspace_cli_exec_trash_open_and_f8_refusal() {
         "workspace session failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
-        stdout.contains("AlreadyInTrash") || stdout.contains("already_in_trash"),
-        "expected AlreadyInTrash refusal in output:\n{stdout}"
+        (stdout.contains("NothingChosen")
+            || stdout.contains("ConfirmationRequired")
+            || stdout.contains("confirmation_required"))
+            && !stdout.contains("AlreadyInTrash")
+            && !stdout.contains("NotFileRoute"),
+        "expected file.trash on Trash to route through trash.purge target/confirmation check:\n{stdout}"
     );
 }
 

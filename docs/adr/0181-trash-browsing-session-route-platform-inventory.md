@@ -66,11 +66,11 @@ macOS provides no supported programmatic restore API for Finder Trash.
    against the mounted destination), or `Fail`. `trash.purge` and `trash.empty`
    always require `confirmed: true` with no setting to bypass confirmation, and
    `trash.empty` refuses when inventory is truncated past 100,000 items.
-6. **`F8` / `Delete` never purges inside Trash.**
-   Route dispatch in `helm-core` refuses `file.trash` on `PaneRoute::Trash` with
-   `ApiErrorKind::AlreadyInTrash` naming `Shift+Delete`, routes `Shift+Delete`
-   (`file.delete_permanent`) to `trash.purge` with a frozen `TrashCapture`, and
-   routes `F6` (`file.move`) to `trash.restore_to` into the opposite pane.
+6. **Delete chords inside Trash always confirm permanent purge.**
+   Route dispatch in `helm-core` routes both `file.trash` (`F8` / `Delete`) and
+   `file.delete_permanent` (`Shift+Delete` / `Shift+F8`) on `PaneRoute::Trash`
+   to `trash.purge` under mandatory confirmation (never bypassing confirmation),
+   and routes `F6` (`file.move`) to `trash.restore_to` into the opposite pane.
 
 ## Alternatives considered
 

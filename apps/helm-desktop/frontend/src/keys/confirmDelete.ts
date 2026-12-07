@@ -283,17 +283,16 @@ export interface ConfirmDeleteWording {
  * `reason`'s to state ({@link confirmDeleteReasonText}) — this heading
  * describes the command, not any one target's outcome.
  */
+function isTrashPurgeConfirmation(commandId: string, reason?: string): boolean {
+  return (
+    commandId === "trash.purge" ||
+    ((commandId === "file.delete_permanent" || commandId === "file.trash") &&
+      typeof reason === "string" &&
+      reason.includes("Trash"))
+  );
+}
+
 export function confirmDeleteWording(commandId: string, reason?: string): ConfirmDeleteWording {
-  if (commandId === "file.trash") {
-    return {
-      title: "Delete to Trash?",
-      badge: "Recoverable · Trash",
-      warning: "Press Enter to move the selected items to Trash. You can restore them from Trash later.",
-      hint: "Enter moves to Trash · Left/Right chooses · Esc cancels",
-      acceptLabel: "Move to Trash",
-      danger: false,
-    };
-  }
   if (commandId === "trash.empty") {
     return {
       title: "Empty Trash permanently?",
@@ -305,10 +304,7 @@ export function confirmDeleteWording(commandId: string, reason?: string): Confir
       danger: true,
     };
   }
-  if (
-    commandId === "trash.purge" ||
-    (commandId === "file.delete_permanent" && typeof reason === "string" && reason.includes("Trash"))
-  ) {
+  if (isTrashPurgeConfirmation(commandId, reason)) {
     return {
       title: "Delete permanently from Trash?",
       badge: "Permanent · Cannot be undone",
@@ -316,6 +312,16 @@ export function confirmDeleteWording(commandId: string, reason?: string): Confir
       hint: "Enter deletes permanently · Left/Right chooses · Esc cancels",
       acceptLabel: "Delete permanently",
       danger: true,
+    };
+  }
+  if (commandId === "file.trash") {
+    return {
+      title: "Delete to Trash?",
+      badge: "Recoverable · Trash",
+      warning: "Press Enter to move the selected items to Trash. You can restore them from Trash later.",
+      hint: "Enter moves to Trash · Left/Right chooses · Esc cancels",
+      acceptLabel: "Move to Trash",
+      danger: false,
     };
   }
   return {
@@ -330,12 +336,11 @@ export function confirmDeleteWording(commandId: string, reason?: string): Confir
 
 /**
  * Whether the prompt offers "Delete permanently" beside its own accept — on
- * every `file.trash` prompt. Core forces that prompt for a large selection
- * (its reason says so), because the OS trash takes items one at a time and a
- * permanent delete of the same set is far faster.
+ * every recoverable `file.trash` prompt (not when `file.trash` inside Trash
+ * is already confirming a permanent purge).
  */
-export function offersPermanentDelete(commandId: string): boolean {
-  return commandId === "file.trash";
+export function offersPermanentDelete(commandId: string, reason?: string): boolean {
+  return commandId === "file.trash" && !isTrashPurgeConfirmation(commandId, reason);
 }
 
 /** The part of `HTMLDialogElement` the prompt drives — structural, so this

@@ -3225,7 +3225,7 @@ impl App {
                 message: "Use the controls on the comparison screen.".into(),
             });
         }
-        let (id, args) = if id == "file.delete_permanent"
+        let (id, args) = if matches!(id, "file.delete_permanent" | "file.trash")
             && self
                 .shell
                 .with_workspace(|ws, _, _| trash_route::is_active_trash_route(ws))
@@ -12638,8 +12638,7 @@ impl App {
                 &[
                     "r Restore",
                     "F6 Restore to other",
-                    "Shift+Del Purge",
-                    "F8 N/A",
+                    "F8 Purge",
                     "/ Filter",
                     "s Sort",
                     "Tab Switch",
@@ -12649,8 +12648,7 @@ impl App {
                 &[
                     "r Restore",
                     "F6 Restore to other",
-                    "Shift+Del Purge",
-                    "F8 N/A",
+                    "F8 Purge",
                     "e Empty",
                     "/ Filter",
                     "s Sort",

@@ -129,8 +129,7 @@ Inside the Trash view, familiar TC keys keep safe, predictable meanings:
 | Chord | Meaning in Trash view |
 | ----- | --------------------- |
 | **F6** | Restore the chosen Trash item(s) into the opposite pane's local folder (never overwrites existing files). |
-| **F8** / **Delete** | Refused (`AlreadyInTrash`) with a reminder to use **Shift+Delete** — pressing Delete in Trash never permanently removes items by accident. |
-| **Shift+Delete** | Permanently delete the chosen Trash item(s) after explicit confirmation (cannot be turned off by settings). |
+| **F8** / **Delete** / **Shift+Delete** / **Shift+F8** | Permanently delete the chosen Trash item(s) after explicit confirmation (cannot be turned off by settings). |
 
 See [Browsing and restoring Trash](user-guide.md#browsing-and-restoring-trash)
 for columns, conflict choices, Empty Trash, and platform limits.

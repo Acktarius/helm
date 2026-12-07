@@ -226,7 +226,7 @@ export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
           otherwise use — Esc — is a native `<dialog>` cancel, i.e. a default
           action no synthetic event can trigger (see that spec's header). */}
       <div class="shell-overlay__actions">
-        <Show when={offersPermanentDelete(props.request.commandId)}>
+        <Show when={offersPermanentDelete(props.request.commandId, props.request.reason)}>
           <button
             type="button"
             class="shell-overlay__btn shell-overlay__btn--danger confirm-delete__permanent"

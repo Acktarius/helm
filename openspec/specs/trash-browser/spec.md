@@ -99,18 +99,17 @@ Each Trash row SHALL carry the following: an opaque key minted by the platform; 
 - **WHEN** `trash.empty` is dispatched while the inventory reports `truncated`
 - **THEN** it returns `InventoryTruncated` and queues nothing
 
-### Requirement: Delete chords in the Trash view never make F8 permanent
+### Requirement: Delete chords in the Trash view route to confirmed permanent delete
 On a Trash route, core SHALL dispatch these chords as follows:
-- `file.trash` (`F8`, `Delete`) SHALL refuse with a typed `AlreadyInTrash` error whose hint names `Shift+Delete` for permanent deletion.
-- `file.delete_permanent` (`Shift+Delete`) SHALL dispatch `trash.purge` for the chosen rows, under that command's confirmation rule.
+- `file.trash` (`F8`, `Delete`) and `file.delete_permanent` (`Shift+Delete`, `Shift+F8`) SHALL dispatch `trash.purge` for the chosen rows, always under that command's mandatory confirmation rule (never deleting unconfirmed regardless of `[safety]` settings).
 - `file.move` (`F6`) SHALL dispatch `trash.restore_to` for the opposite pane.
 - Other file-only commands SHALL refuse with `NotFileRoute`.
 
 Behaviour on File routes SHALL be unchanged, and the default keymap data SHALL be unchanged.
 
-#### Scenario: F8 in Trash does not purge
-- **WHEN** `F8` is resolved and dispatched while a Trash row is current
-- **THEN** `AlreadyInTrash` is returned, no job is queued and the item remains
+#### Scenario: F8 in Trash asks to delete permanently
+- **WHEN** `F8` is resolved and dispatched unconfirmed while a Trash row is current
+- **THEN** a confirmation-required refusal for `trash.purge` is returned naming the item, no job is queued, and the item remains until confirmed
 
 #### Scenario: Shift+Delete asks to delete permanently
 - **WHEN** `Shift+Delete` is dispatched unconfirmed on a Trash row

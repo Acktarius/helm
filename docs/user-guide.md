@@ -1818,14 +1818,11 @@ items are not removed blindly.
   the destination. When a name collides, the conflict dialog offers **Skip**,
   **Rename** (choosing a unique name beside the existing file), or **Fail** —
   **Overwrite** is never offered.
-- **Delete permanently** (**Shift+Delete**) removes the selected Trash items
-  for good, and **Empty Trash** (**e** in the terminal, **Empty Trash** button
-  on desktop) permanently removes every item in Trash — including items hidden
-  by an active quick filter. Both always require explicit confirmation; no
-  setting turns these prompts off.
-- **`F8` / `Delete` in Trash:** Pressing `F8` or unmodified `Delete` inside the
-  Trash view never deletes anything; Helm refuses with a reminder to use
-  **Shift+Delete** to delete permanently.
+- **Delete permanently** (**F8** / **Delete** / **Shift+Delete** / **Shift+F8**)
+  removes the selected Trash items for good, and **Empty Trash** (**e** in the
+  terminal, **Empty Trash** button on desktop) permanently removes every item in
+  Trash — including items hidden by an active quick filter. Both always require
+  explicit confirmation; no setting turns these prompts off.
 
 **Platform limits:**
 

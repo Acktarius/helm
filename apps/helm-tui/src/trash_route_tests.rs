@@ -128,12 +128,12 @@ fn open_trash_from_locations_and_palette_renders_columns_and_source_status() {
         "80x24 dual-pane terminal must still render all 4 columns: {narrow}"
     );
     assert!(
-        narrow.contains("F8 N/A"),
-        "80x24 Trash screen must show F8 N/A: {narrow}"
+        narrow.contains("F8 Purge"),
+        "80x24 Trash screen must show F8 Purge: {narrow}"
     );
     assert!(
-        narrow.matches("F8 N/A").count() >= 2,
-        "80x24 must show F8 N/A in both pane footer and bottom shortcut bar: {narrow}"
+        narrow.matches("F8 Purge").count() >= 2,
+        "80x24 must show F8 Purge in both pane footer and bottom shortcut bar: {narrow}"
     );
     assert!(
         narrow.contains("11B"),
@@ -156,8 +156,8 @@ fn open_trash_from_locations_and_palette_renders_columns_and_source_status() {
     );
     assert!(screen.contains("Size"), "Size column missing: {screen}");
     assert!(
-        screen.matches("F8 N/A").count() >= 2,
-        "160x28 must show F8 N/A in both pane footer and bottom shortcut bar: {screen}"
+        screen.matches("F8 Purge").count() >= 2,
+        "160x28 must show F8 Purge in both pane footer and bottom shortcut bar: {screen}"
     );
     assert!(
         screen.contains("report.txt"),
@@ -326,15 +326,25 @@ fn f8_refuses_already_in_trash_and_shift_delete_and_empty_confirm_then_purge() {
     wait_trash_ready(&app, PaneSide::Left);
     render(&mut app, 120, 28);
 
-    // F8 and unmodified Delete both refuse with AlreadyInTrash and never purge.
+    // F8 parks behind ConfirmDelete for trash.purge (same as Shift+Delete); 'n' cancels.
     let f8 = app.handle_key(KeyEvent::from(KeyCode::F(8)));
-    match f8 {
-        FeedOutcome::Failed { message } => assert!(
-            message.contains("Shift+Delete") || message.contains("Trash"),
-            "F8 should explain Shift+Delete: {message}"
-        ),
-        other => panic!("expected F8 refusal, got {other:?}"),
-    }
+    assert_eq!(
+        f8,
+        FeedOutcome::NeedsConfirmation {
+            id: "trash.purge".into()
+        }
+    );
+    let f8_dialog = render(&mut app, 120, 28);
+    assert!(
+        f8_dialog.contains("Delete permanently from Trash"),
+        "F8 Trash purge title missing: {f8_dialog}"
+    );
+    assert_eq!(
+        app.handle_key(KeyEvent::from(KeyCode::Char('n'))),
+        FeedOutcome::ConfirmationCancelled {
+            id: "trash.purge".into()
+        }
+    );
     assert_eq!(trash.purge_call_count(), 0);
 
     // Shift+Delete parks behind ConfirmDelete with Trash-specific text; 'n' cancels.
@@ -711,14 +721,19 @@ fn palette_trash_commands_and_ctrl_f_filter_work_on_trash_route() {
     app.handle_key(KeyEvent::from(KeyCode::Esc));
     render(&mut app, 120, 28);
 
-    // Palette file.trash refuses with AlreadyInTrash.
-    match app.route_resolved_command("file.trash".into(), serde_json::Value::Null) {
-        FeedOutcome::Failed { message } => assert!(
-            message.contains("Shift+Delete") || message.contains("Trash"),
-            "palette file.trash should refuse: {message}"
-        ),
-        other => panic!("expected AlreadyInTrash, got {other:?}"),
-    }
+    // Palette file.trash routes to trash.purge confirmation on Trash; 'n' cancels.
+    assert_eq!(
+        app.route_resolved_command("file.trash".into(), serde_json::Value::Null),
+        FeedOutcome::NeedsConfirmation {
+            id: "trash.purge".into()
+        }
+    );
+    assert_eq!(
+        app.handle_key(KeyEvent::from(KeyCode::Char('n'))),
+        FeedOutcome::ConfirmationCancelled {
+            id: "trash.purge".into()
+        }
+    );
 
     // Palette file.move restores doc1.txt to opposite pane (dest_dir) without TransferDialog.
     assert_eq!(

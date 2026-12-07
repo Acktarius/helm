@@ -969,7 +969,7 @@ fn delete_chords_and_route_dispatch_never_make_f8_permanent() {
     )
     .expect("cursor");
 
-    // F8 -> file.trash returns AlreadyInTrash naming Shift+Delete and queues nothing.
+    // F8 -> file.trash dispatches trash.purge under confirmation rule (same as Shift+Delete / Shift+F8).
     let f8_err = handle_command(
         &mut ws,
         &registry,
@@ -979,16 +979,10 @@ fn delete_chords_and_route_dispatch_never_make_f8_permanent() {
             binding_chord: Some("F8".into()),
         },
     )
-    .expect_err("F8 in Trash must refuse");
-    assert_eq!(f8_err.kind, ApiErrorKind::AlreadyInTrash);
-    assert!(
-        f8_err.reason.contains("Shift+Delete")
-            || f8_err
-                .action
-                .as_deref()
-                .unwrap_or("")
-                .contains("Shift+Delete")
-    );
+    .expect_err("unconfirmed F8 in Trash must ask before purging");
+    assert_eq!(f8_err.kind, ApiErrorKind::ConfirmationRequired);
+    assert!(f8_err.reason.contains("doc.txt"));
+    assert!(f8_err.reason.to_lowercase().contains("permanently"));
     assert!(engine.jobs().is_empty());
 
     // Shift+Delete -> file.delete_permanent dispatches trash.purge under confirmation rule.

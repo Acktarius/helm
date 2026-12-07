@@ -115,29 +115,25 @@ export function catalogueRouteUnavailableReason(routeKind: "network" | "server")
     : "Not available on a network location list";
 }
 
-/** The roster ids core refuses on a Trash route (F8 refuses with AlreadyInTrash). */
+/** The roster ids core refuses on a Trash route. */
 export const TRASH_UNAVAILABLE_COMMAND_IDS: readonly ShortcutRosterCommandId[] = [
   "view.open",
   "file.edit",
   "file.copy",
   "file.mkdir",
-  "file.trash",
   "shell.open_terminal",
 ];
 
 /** Route-specific reason for disabled buttons on a Trash route. */
-export function trashRouteUnavailableReason(id: string): string {
-  if (id === "file.trash") {
-    return "Items are already in Trash — press Shift+Delete to delete permanently";
-  }
+export function trashRouteUnavailableReason(_id: string): string {
   return "Not available in Trash";
 }
 
 /**
  * Project the shortcut bar for a route. On a File/Network/Server route this is
- * the exact eight-id roster; on a Trash route, F6 shows "Restore to other",
- * F8 stays visibly disabled (`AlreadyInTrash` hint), and Shift+Delete appears
- * beside it as "Delete permanently".
+ * the exact eight-id roster; on a Trash route, F6 shows "Restore to other" and
+ * F8 becomes "Delete perm." (`trash.purge`, same permanent delete as Shift+F8 /
+ * Shift+Delete, always asking for confirmation).
  */
 export function shortcutRosterButtonsForRoute(
   commands: readonly CommandInfo[],
@@ -145,8 +141,6 @@ export function shortcutRosterButtonsForRoute(
 ): ShortcutButton[] {
   const base = shortcutRosterButtons(commands);
   if (routeKind !== "trash") return base;
-  const permInfo = commands.find((c) => c.id === "file.delete_permanent");
-  const permCap = permInfo?.bindings[0] ?? "Shift+Delete";
   const out: ShortcutButton[] = [];
   for (const button of base) {
     if (button.id === "file.move") {
@@ -157,15 +151,10 @@ export function shortcutRosterButtonsForRoute(
       });
     } else if (button.id === "file.trash") {
       out.push({
-        ...button,
-        compactTitle: "Trash (N/A)",
-        fullTitle: "Already in Trash — use Shift+Delete to delete permanently",
-      });
-      out.push({
         id: "trash.purge",
         compactTitle: "Delete perm.",
-        fullTitle: "Delete permanently from Trash",
-        keyCap: permCap,
+        fullTitle: "Delete permanently from Trash (F8 / Shift+Delete)",
+        keyCap: button.keyCap,
       });
     } else {
       out.push(button);
