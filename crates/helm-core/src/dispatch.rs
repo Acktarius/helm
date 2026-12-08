@@ -1953,6 +1953,10 @@ fn handle_query_core(
             .ok_or(CoreError::NoWorkspace)?
             .managed_intake(items, dry_run)
             .map(QueryResult::ManagedIntake),
+        Query::ManagedWiring { request } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .managed_wiring(&request)
+            .map(QueryResult::ManagedWiring),
         Query::ManagedShellHook {
             shell,
             action,

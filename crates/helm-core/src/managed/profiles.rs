@@ -357,6 +357,36 @@ impl RepoVariables {
     }
 }
 
+/// Expanded profile variables that do not depend on a session or worktree (only
+/// `{caches}` / `{scratch}`): what the persistent user environment can carry.
+pub(super) fn stable_env(
+    config: &super::config::Config,
+    file: &Path,
+) -> Result<std::collections::BTreeMap<String, String>, ManagedError> {
+    let expansion = Expansion {
+        config,
+        file,
+        tmp: Path::new(""),
+        repo: None,
+        shell: ManagedSessionShell::Json,
+    };
+    let mut out = std::collections::BTreeMap::new();
+    for id in &config.profiles {
+        let Some(profile) = config.profile_catalog.get(id) else {
+            continue;
+        };
+        for (name, value) in &profile.data.env {
+            if value.contains("{tmp}") || REPO_TOKENS.iter().any(|token| value.contains(token)) {
+                continue;
+            }
+            let expanded = expansion.expand(profile, name, value)?;
+            out.retain(|key: &String, _| !same_env_name(key, name));
+            out.insert(name.clone(), expanded);
+        }
+    }
+    Ok(out)
+}
+
 pub(super) struct Expansion<'a> {
     pub(super) config: &'a super::config::Config,
     pub(super) file: &'a Path,

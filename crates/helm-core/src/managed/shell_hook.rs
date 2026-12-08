@@ -2,8 +2,8 @@ use std::path::Path;
 
 use helm_api::{ManagedShellHookAction, ManagedShellHookReport, ManagedShellHookShell};
 use helm_platform::shell_hook::{
-    has_block, install_block, remove_block, render_block, OsShellProfileStore, ShellHookError,
-    ShellHookKind, ShellProfileStore,
+    has_block, install_block, remove_block, render_block_with_cli, OsShellProfileStore,
+    ShellHookError, ShellHookKind, ShellProfileStore,
 };
 
 use super::config::{invalid, PORTABLE};
@@ -13,6 +13,7 @@ use super::{ManagedError, ManagedStore};
 fn to_platform_shell(shell: ManagedShellHookShell) -> ShellHookKind {
     match shell {
         ManagedShellHookShell::Pwsh => ShellHookKind::Pwsh,
+        ManagedShellHookShell::Powershell => ShellHookKind::WindowsPowerShell,
         ManagedShellHookShell::Bash => ShellHookKind::Bash,
         ManagedShellHookShell::Zsh => ShellHookKind::Zsh,
         ManagedShellHookShell::Fish => ShellHookKind::Fish,
@@ -58,7 +59,8 @@ impl ManagedStore {
         let config = self.config()?.effective;
         let advisory_only_tools = profiles::advisory_only_tools(&config);
         let kind = to_platform_shell(shell);
-        let snippet = render_block(kind);
+        let cli = helm_platform::scheduler::resolve_cli_executable().ok();
+        let snippet = render_block_with_cli(kind, cli.as_deref());
         let profile_path = match profile_override {
             Some(path) => path.to_path_buf(),
             None => store

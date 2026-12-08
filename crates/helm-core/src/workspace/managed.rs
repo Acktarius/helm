@@ -538,6 +538,16 @@ impl Workspace {
         Ok(report)
     }
 
+    pub(crate) fn managed_wiring(
+        &self,
+        request: &helm_api::ManagedWiringRequest,
+    ) -> Result<helm_api::ManagedWiringReport> {
+        let store = self.managed_store()?;
+        store
+            .wiring(request, &crate::managed::WiringStores::from_env())
+            .map_err(CoreError::from)
+    }
+
     pub(crate) fn managed_shell_hook(
         &self,
         shell: helm_api::ManagedShellHookShell,

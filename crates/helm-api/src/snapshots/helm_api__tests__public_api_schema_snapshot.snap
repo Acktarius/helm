@@ -22086,12 +22086,23 @@ expression: rendered
       }
     },
     "ManagedShellHookShell": {
-      "type": "string",
-      "enum": [
-        "pwsh",
-        "bash",
-        "zsh",
-        "fish"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "pwsh",
+            "bash",
+            "zsh",
+            "fish"
+          ]
+        },
+        {
+          "description": "Windows PowerShell 5.1 (`powershell.exe`).",
+          "type": "string",
+          "enum": [
+            "powershell"
+          ]
+        }
       ]
     },
     "ManagedSize": {
@@ -22139,6 +22150,182 @@ expression: rendered
         "quarantine",
         "report-only"
       ]
+    },
+    "ManagedWiringAction": {
+      "description": "What `managed wiring` does.",
+      "type": "string",
+      "enum": [
+        "status",
+        "repair",
+        "remove"
+      ]
+    },
+    "ManagedWiringItem": {
+      "type": "object",
+      "required": [
+        "detail",
+        "id",
+        "label",
+        "state"
+      ],
+      "properties": {
+        "changed": {
+          "description": "Repair or remove changed this item (or would, on a dry run).",
+          "default": false,
+          "type": "boolean"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "fix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/definitions/ManagedWiringState"
+        },
+        "target": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vars": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ManagedWiringVar"
+          }
+        }
+      }
+    },
+    "ManagedWiringReport": {
+      "type": "object",
+      "required": [
+        "action",
+        "dryRun",
+        "items",
+        "probe",
+        "restartNeeded",
+        "systemTemp"
+      ],
+      "properties": {
+        "action": {
+          "$ref": "#/definitions/ManagedWiringAction"
+        },
+        "cliPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dryRun": {
+          "type": "boolean"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ManagedWiringItem"
+          }
+        },
+        "probe": {
+          "description": "How the fresh-environment check ran, or why it could not.",
+          "type": "string"
+        },
+        "restartNeeded": {
+          "description": "Programs started before the user environment changed must be restarted.",
+          "type": "boolean"
+        },
+        "systemTemp": {
+          "type": "boolean"
+        }
+      }
+    },
+    "ManagedWiringRequest": {
+      "description": "A `managed wiring` request. `only` limits repair/remove to item ids (`user-env`, `system-temp`, `shell-hook` or `shell-hook:<shell>`, `claude-hook`, `folders`).",
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "$ref": "#/definitions/ManagedWiringAction"
+        },
+        "dryRun": {
+          "default": false,
+          "type": "boolean"
+        },
+        "only": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "systemTemp": {
+          "description": "Turn the system-wide temp folder on or off; `None` keeps the current choice.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "ManagedWiringState": {
+      "type": "string",
+      "enum": [
+        "ok",
+        "missing",
+        "stale",
+        "conflict",
+        "unsupported",
+        "off"
+      ]
+    },
+    "ManagedWiringVar": {
+      "description": "One user-environment variable as Helm wants it and as programs see it.",
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "current": {
+          "description": "Seen by the process that produced this report.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expected": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fresh": {
+          "description": "Seen by a freshly started shell, when the check could run.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "persisted": {
+          "description": "Stored in the user environment (what newly started programs inherit).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
     },
     "MarkdownAlignment": {
       "type": "string",
@@ -24907,6 +25094,27 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Check, repair, or remove the automatic tool wiring (user environment, shell hooks, Claude Code hook).",
+          "type": "object",
+          "required": [
+            "ManagedWiring"
+          ],
+          "properties": {
+            "ManagedWiring": {
+              "type": "object",
+              "required": [
+                "request"
+              ],
+              "properties": {
+                "request": {
+                  "$ref": "#/definitions/ManagedWiringRequest"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Preview, install, or remove the reversible external shell-profile hook.",
           "type": "object",
           "required": [
@@ -27435,6 +27643,18 @@ expression: rendered
           "properties": {
             "ManagedShellHook": {
               "$ref": "#/definitions/ManagedShellHookReport"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "ManagedWiring"
+          ],
+          "properties": {
+            "ManagedWiring": {
+              "$ref": "#/definitions/ManagedWiringReport"
             }
           },
           "additionalProperties": false

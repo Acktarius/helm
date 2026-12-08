@@ -35,6 +35,7 @@ mod unified_root_tests;
 mod view;
 #[cfg(all(test, windows))]
 mod view_queue_tests;
+mod wiring;
 
 use std::fs;
 use std::io;
@@ -65,6 +66,9 @@ pub use helm_api::{ManagedPlan as CleanupPlan, ManagedPlannedFolder as PlannedFo
 pub use quarantine::ManagedApplyCheckpoint;
 pub(crate) use quarantine_actions::maps_to_local_path;
 pub(crate) use view::{ManagedInventory, QuarantineInventory};
+pub use wiring::{
+    CurrentEnv, WiringStores, SANDBOX_ENV as WIRING_SANDBOX_ENV, STATE_FILE as WIRING_STATE_FILE,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ManagedError {

@@ -1941,6 +1941,11 @@ pub enum Query {
         #[serde(default)]
         dry_run: bool,
     },
+    /// Check, repair, or remove the automatic tool wiring (user environment,
+    /// shell hooks, Claude Code hook).
+    ManagedWiring {
+        request: ManagedWiringRequest,
+    },
     /// Preview, install, or remove the reversible external shell-profile hook.
     ManagedShellHook {
         shell: ManagedShellHookShell,
@@ -2856,6 +2861,7 @@ pub enum QueryResult {
     ManagedScan(ManagedScanReport),
     ManagedIntake(ManagedIntakeReport),
     ManagedShellHook(ManagedShellHookReport),
+    ManagedWiring(ManagedWiringReport),
     ManagedLastReport(Option<ManagedLastReport>),
     ManagedSchedule(ManagedScheduleState),
     FolderTree(FolderTreeResult),

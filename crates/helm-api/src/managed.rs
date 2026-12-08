@@ -507,6 +507,91 @@ pub enum ManagedFolderCommand {
     },
 }
 
+/// What `managed wiring` does.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ManagedWiringAction {
+    #[default]
+    Status,
+    Repair,
+    Remove,
+}
+
+/// A `managed wiring` request. `only` limits repair/remove to item ids
+/// (`user-env`, `system-temp`, `shell-hook` or `shell-hook:<shell>`,
+/// `claude-hook`, `folders`).
+#[derive(Clone, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedWiringRequest {
+    pub action: ManagedWiringAction,
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Turn the system-wide temp folder on or off; `None` keeps the current choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_temp: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ManagedWiringState {
+    Ok,
+    Missing,
+    Stale,
+    Conflict,
+    Unsupported,
+    Off,
+}
+
+/// One user-environment variable as Helm wants it and as programs see it.
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedWiringVar {
+    pub name: String,
+    pub expected: Option<String>,
+    /// Stored in the user environment (what newly started programs inherit).
+    pub persisted: Option<String>,
+    /// Seen by the process that produced this report.
+    pub current: Option<String>,
+    /// Seen by a freshly started shell, when the check could run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedWiringItem {
+    pub id: String,
+    pub label: String,
+    pub state: ManagedWiringState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
+    /// Repair or remove changed this item (or would, on a dry run).
+    #[serde(default)]
+    pub changed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vars: Vec<ManagedWiringVar>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedWiringReport {
+    pub action: ManagedWiringAction,
+    pub dry_run: bool,
+    pub items: Vec<ManagedWiringItem>,
+    pub system_temp: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_path: Option<String>,
+    /// How the fresh-environment check ran, or why it could not.
+    pub probe: String,
+    /// Programs started before the user environment changed must be restarted.
+    pub restart_needed: bool,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ManagedSessionShell {
@@ -536,6 +621,8 @@ pub struct SkippedManagedProfile {
 #[serde(rename_all = "lowercase")]
 pub enum ManagedShellHookShell {
     Pwsh,
+    /// Windows PowerShell 5.1 (`powershell.exe`).
+    Powershell,
     Bash,
     Zsh,
     Fish,

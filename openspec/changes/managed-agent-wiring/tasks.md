@@ -7,10 +7,10 @@
 
 ## 2. Core wiring
 
-- [ ] 2.1 `helm-api`: `ManagedWiringAction` (`Status`, `Repair { system_temp, only }`, `Remove { only }`), `ManagedWiringReport` / item types, `ManagedFolderCommand::Wiring`, dispatch reply; snapshot updated deliberately.
-- [ ] 2.2 `helm-core::managed::wiring` desired state + status over injected `WiringStores`: stable-variable selection from enabled profiles, system temp, hooks per detected shell, Claude hook, folders, `helm-cli` path; persisted vs current vs fresh-probe values; restart hint. Tests with fake stores for every state (`ok`, `missing`, `stale`, `conflict`, `unsupported`, `off`) and that status writes nothing.
-- [ ] 2.3 Repair / remove with `wiring.local.json` (backups, written values, touched files, system-temp choice): idempotence, owned-value removal when config stops producing it, conflict on user-edited values, exact restore with type, pinned `user-temp` lease excluded from plan, `--only`, `--dry-run`. Tests with fake stores, counting store writes.
-- [ ] 2.4 Session reuse in `managed env`: `NewSession` carries inherited id + dir; reuse when lease exists, id matches and not ended; re-expand for repo; otherwise new session. Tests: reuse, closed session → new, mismatched id → new, no folder created on reuse.
+- [x] 2.1 `helm-api`: `ManagedWiringRequest` (`action`: `status` / `repair` / `remove`, `dryRun`, `systemTemp`, `only`), `ManagedWiringReport` / item / var types, `Query::ManagedWiring` with `QueryResult::ManagedWiring` (a query, so the guarded `ManagedFolderCommand` shape stays as is), `ManagedShellHookShell::Powershell`; snapshot updated deliberately.
+- [x] 2.2 `helm-core::managed::wiring` desired state + status over injected `WiringStores`: stable-variable selection from enabled profiles, system temp, hooks per detected shell, Claude hook, folders, `helm-cli` path; persisted vs current vs fresh-probe values; restart hint. Tests with fake stores for every state (`ok`, `missing`, `stale`, `conflict`, `unsupported`, `off`) and that status writes nothing.
+- [x] 2.3 Repair / remove with `wiring.local.json` (backups, written values, touched files, system-temp choice): idempotence, owned-value removal when config stops producing it, conflict on user-edited values, exact restore with type, pinned `user-temp` lease excluded from plan, `--only`, `--dry-run`. Tests with fake stores, counting store writes.
+- [x] 2.4 Session reuse in `managed env`: `ManagedStore::reuse_session(shell, repo, id, dir)` (the CLI calls it first with the inherited id + dir); reuse when lease exists, id matches and not ended; re-expand for repo; otherwise new session. Tests: reuse, closed session → new, mismatched id → new, no folder created on reuse.
 
 ## 3. Frontends
 

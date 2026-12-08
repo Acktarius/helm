@@ -65,7 +65,7 @@ The entry is identified by `statusMessage == "Helm managed folders"`. Install re
 
 ### 6. Session reuse
 
-The CLI passes `HELM_SESSION_ID` and `HELM_SESSION_DIR` from its environment into `NewSession`. Core reuses the session when the folder's lease exists, its `session` equals the id, and `ended` is unset; it re-expands profile variables for the requested repo and creates nothing. Otherwise it creates a session as before.
+When its environment has `HELM_SESSION_ID` and `HELM_SESSION_DIR`, the CLI first calls `ManagedStore::reuse_session` with them (a separate entry point, so the `ManagedFolderCommand::Env` shape that existing tests build stays unchanged). The status, repair and remove operations are one read-style `Query::ManagedWiring` for the same reason. Core reuses the session when the folder's lease exists, its `session` equals the id, and `ended` is unset; it re-expands profile variables for the requested repo and creates nothing. Otherwise it creates a session as before.
 
 ### 7. Status and the fresh-environment probe
 

@@ -76,6 +76,64 @@ impl ManagedStore {
     }
 }
 
+impl ManagedStore {
+    /// Reuse the session named by a caller's `HELM_SESSION_ID` / `HELM_SESSION_DIR`
+    /// when its folder is inside a managed location and its lease is open with the
+    /// same id. Returns `None` when a new session should be started instead.
+    pub fn reuse_session(
+        &self,
+        shell: ManagedSessionShell,
+        repo: Option<&str>,
+        session: &str,
+        path: &Path,
+    ) -> Result<Option<ActionResult>, ManagedError> {
+        let config = self.config()?.effective;
+        let file = self.dir.join(PORTABLE);
+        let Ok(path) = child_folder(path, &config, &file) else {
+            return Ok(None);
+        };
+        let lease_file = path.join(lease::FILE_NAME);
+        let Ok(Some(lease)) = lease::read_disk(&lease_file) else {
+            return Ok(None);
+        };
+        if lease.ended.is_some() || lease.session.as_deref() != Some(session) {
+            return Ok(None);
+        }
+        let Some(path_text) = path.to_str() else {
+            return Ok(None);
+        };
+        let repo = repo
+            .map(|repo| RepoVariables::read(&file, repo))
+            .transpose()?;
+        let mut output = ManagedSessionEnv {
+            path: path_text.into(),
+            session: session.into(),
+            env: session_variables(path_text, session),
+            skipped: Vec::new(),
+        };
+        Expansion {
+            config: &config,
+            file: &file,
+            tmp: &path,
+            repo: repo.as_ref(),
+            shell,
+        }
+        .apply(&mut output)?;
+        let script = shell_script(&file, shell, &output.env)?;
+        Ok(Some(ActionResult::Session { output, script }))
+    }
+}
+
+fn session_variables(path: &str, session: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("TMP".into(), path.into()),
+        ("TEMP".into(), path.into()),
+        ("TMPDIR".into(), path.into()),
+        ("HELM_SESSION_DIR".into(), path.into()),
+        ("HELM_SESSION_ID".into(), session.into()),
+    ])
+}
+
 pub(super) struct NewSession<'a> {
     pub(super) shell: ManagedSessionShell,
     pub(super) kind: Option<&'a str>,
@@ -156,13 +214,7 @@ pub(super) fn start(
         let mut output = ManagedSessionEnv {
             path: path_text.into(),
             session: session.clone(),
-            env: BTreeMap::from([
-                ("TMP".into(), path_text.into()),
-                ("TEMP".into(), path_text.into()),
-                ("TMPDIR".into(), path_text.into()),
-                ("HELM_SESSION_DIR".into(), path_text.into()),
-                ("HELM_SESSION_ID".into(), session.clone()),
-            ]),
+            env: session_variables(path_text, &session),
             skipped: Vec::new(),
         };
         Expansion {

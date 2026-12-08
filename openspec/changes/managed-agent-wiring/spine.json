@@ -5,20 +5,20 @@
     {
       "capability": "managed-tool-wiring: user environment, system temp, Claude Code hook, shell hooks — status / repair / remove",
       "library": "crates/helm-platform/src/{user_env,claude_hook,shell_hook,fresh_env}.rs + crates/helm-core/src/managed/wiring.rs",
-      "runtimeOwner": "apps/helm-cli/src/managed.rs (ManagedAction::Wiring, config add-location --auto-configure-tools) -> ManagedStore::wiring via dispatch ManagedFolderCommand::Wiring",
+      "runtimeOwner": "apps/helm-cli/src/managed.rs (ManagedAction::Wiring, config add-location --auto-configure-tools) -> dispatch Query::ManagedWiring -> Workspace::managed_wiring -> ManagedStore::wiring",
       "writes": "HKCU Environment key /environment.d file, shell profile marker blocks, ~/.claude/settings.json SessionStart entry, wiring.local.json, user-temp pinned lease",
       "reads": "managed.toml + managed.local.toml (roots, sessions, profiles), wiring.local.json, current process env, fresh-env probe",
       "uiConsumer": "apps/helm-desktop/frontend/src/overlays/ManagedFoldersSettings.tsx (Tool wiring card), ManagedLocationWizard.tsx, apps/helm-tui/src/managed_settings.rs",
-      "evidence": "crates/helm-core/src/managed/wiring_tests.rs + apps/helm-cli/tests/managed_agent_wiring.rs (sandbox product loop)"
+      "evidence": "crates/helm-platform/tests/{user_env,claude_hook,shell_hook_cli,fresh_env}.rs + crates/helm-core/tests/managed_agent_wiring.rs + apps/helm-cli/tests/managed_agent_wiring.rs (sandbox product loop)"
     },
     {
       "capability": "managed-sessions: inherited session reuse in managed env",
-      "library": "crates/helm-core/src/managed/sessions.rs (start)",
+      "library": "crates/helm-core/src/managed/sessions.rs (ManagedStore::reuse_session, start)",
       "runtimeOwner": "apps/helm-cli/src/managed.rs (ManagedAction::Env reads HELM_SESSION_ID/HELM_SESSION_DIR) and shell/Claude hooks invoking it",
       "writes": "no new session folder on reuse; printed env assignments",
       "reads": ".helm-lease.json of the inherited session",
       "uiConsumer": "shell profile hooks, Claude Code CLAUDE_ENV_FILE",
-      "evidence": "crates/helm-core/src/managed/tests.rs + apps/helm-cli/tests/managed_agent_wiring.rs"
+      "evidence": "crates/helm-core/tests/managed_agent_wiring.rs (inherited_open_session_is_reused_without_a_new_folder) + apps/helm-cli/tests/managed_agent_wiring.rs"
     }
   ]
 }
