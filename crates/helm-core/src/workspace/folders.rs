@@ -331,6 +331,7 @@ impl Workspace {
             // favorite keeps the name its owner gave it.
             if candidate.row.favorite_id.is_none() {
                 candidate.row.name = connection.nickname.clone();
+                candidate.exact.push(connection.nickname.to_lowercase());
             }
             candidate.row.connection = Some(helm_api::FolderConnectionObservation {
                 kind: match connection.kind {
@@ -1894,6 +1895,7 @@ mod destination_tests {
         let local = Arc::new(
             FakeVfs::builder()
                 .dir("/active")
+                .dir("/team")
                 .build()
                 .with_kind(helm_vfs::ProviderKind::Local),
         );
@@ -2006,6 +2008,35 @@ mod destination_tests {
         assert_eq!(row.target, root);
         assert!(row.recent);
         assert_eq!(row.name, saved.nickname);
+    }
+
+    /// Review recheck 02-1: the nickname a recent root takes over is also its
+    /// exact name, so it ties a folder of that name instead of ranking below.
+    #[test]
+    fn an_exact_nickname_ranks_a_recent_server_root_as_exact() {
+        let (workspace, saved, _) = smb_workspace();
+        let root = FavoriteTarget::SavedConnection {
+            connection_id: saved.id.clone(),
+            relative_path: String::new(),
+        };
+        let folder = crate::favorite_local_target(&VPath::parse("/team").expect("path"));
+        {
+            let mut visits = workspace.folder_state.visits();
+            visits.recent.push_front(folder.clone());
+            visits.recent.push_front(root.clone());
+        }
+        let rows = workspace
+            .folder_search(FolderSearchArgs {
+                text: "team".into(),
+                ..Default::default()
+            })
+            .expect("search")
+            .rows;
+        let at = |target: &FavoriteTarget| rows.iter().position(|row| &row.target == target);
+        assert!(
+            at(&root).expect("server") < at(&folder).expect("folder"),
+            "{rows:?}"
+        );
     }
 
     /// Review finding 02-3: replaying the query resolves a server row's id to
