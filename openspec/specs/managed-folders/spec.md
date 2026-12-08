@@ -34,6 +34,11 @@ Helm SHALL manage only folders under roots the user has configured. Built-in def
 - **WHEN** `managed.toml` names a root that `managed.local.toml` does not map on this machine
 - **THEN** the report shows the root as dormant and the configuration is otherwise used
 
+#### Scenario: Mapped folder deleted later
+
+- **WHEN** `managed.local.toml` maps a root to a folder that no longer exists
+- **THEN** the root is dormant, the configuration is otherwise used, and the root can still be removed
+
 ### Requirement: Kinds define lifetimes
 
 Helm SHALL provide the kinds `tmp`, `scratch`, `worktree`, `evidence` and `cache` with default retention, and SHALL accept user-defined kinds. The `cache` kind SHALL have no age-based expiry.

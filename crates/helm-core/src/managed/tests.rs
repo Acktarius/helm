@@ -126,6 +126,35 @@ fn config_defaults_dormant_and_builtin_lifetimes() {
     assert!(report.roots[0].folders.is_empty());
 }
 
+// Regression: a watched temp folder deleted after enrollment made every
+// managed action, including removing that location, fail with
+// "cannot inspect ... (os error 2)".
+#[test]
+fn deleted_mapped_folder_is_dormant_and_removable() {
+    let dir = tempfile::tempdir().unwrap();
+    let watched = dir.path().join("watched");
+    fs::create_dir(&watched).unwrap();
+    let store = ManagedStore::at(dir.path());
+    store
+        .edit_config(
+            ManagedConfigEdit::AddRoot {
+                id: "gone".into(),
+                mode: ManagedRootMode::Observe,
+                path: Some(watched.display().to_string()),
+            },
+            false,
+        )
+        .unwrap();
+    fs::remove_dir(&watched).unwrap();
+
+    let report = store.report(ManagedReportQuery { root: None }).unwrap();
+    assert!(report.roots[0].dormant);
+    store
+        .edit_config(ManagedConfigEdit::RemoveRoot { id: "gone".into() }, false)
+        .unwrap();
+    assert!(store.config().unwrap().effective.roots.is_empty());
+}
+
 #[test]
 fn config_fails_closed_with_fix_and_file_name() {
     let dir = tempfile::tempdir().unwrap();
