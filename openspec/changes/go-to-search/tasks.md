@@ -11,9 +11,9 @@
 
 ## 3. Frontends and CLI
 
-- [ ] 3.1 helm-cli: print the clear-recent outcome, flush recents on exit, and add product-loop integration tests: visit three local folders in one process, restart, folder query returns them newest-first; clear reports deletion and a new process sees none; saved connection found by nickname with zero connection attempts; verify `cargo test -p helm-cli --test integration recent_folders::`.
-- [ ] 3.2 Desktop: connection label in the Favorites & folders picker, recent-folders switch description and clear/off outcome text, recent-folders store in Config diagnostics, settings-search keywords; regenerate API types; verify Vitest for picker, settings search and diagnostics, the contrast gate and `vite build`.
-- [ ] 3.3 TUI: connection label in the Favorites & folders picker; verify `cargo test -p helm-tui` with a rendering test for a connection row.
+- [x] 3.1 helm-cli: print the clear-recent outcome, flush recents on exit, and add product-loop integration tests: visit three local folders in one process, restart, folder query returns them newest-first; clear reports deletion and a new process sees none; saved connection found by nickname with zero connection attempts; verify `cargo test -p helm-cli --test integration recent_folders::`.
+- [x] 3.2 Desktop: connection label in the Favorites & folders picker, recent-folders switch description and clear/off outcome text, recent-folders store in Config diagnostics, settings-search keywords; regenerate API types; verify Vitest for picker, settings search and diagnostics, the contrast gate and `vite build`.
+- [x] 3.3 TUI: connection label in the Favorites & folders picker; verify `cargo test -p helm-tui` with a rendering test for a connection row.
 
 ## 4. Docs and product loop
 
