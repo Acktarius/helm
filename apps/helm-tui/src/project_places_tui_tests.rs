@@ -79,6 +79,7 @@ fn project_row() -> FolderSearchRow {
         existing_tabs: Vec::new(),
         switch_tab: None,
         view: None,
+        connection: None,
     }
 }
 

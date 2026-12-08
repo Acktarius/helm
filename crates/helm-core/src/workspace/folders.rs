@@ -276,6 +276,7 @@ impl Candidate {
                 existing_tabs: Vec::new(),
                 switch_tab: None,
                 view: None,
+                connection: None,
             },
         }
     }
@@ -289,6 +290,58 @@ struct PairCandidate {
 }
 
 impl Workspace {
+    /// One row per cached saved connection at its saved root, matched by
+    /// nickname, host and share. A favorite or recent of the same root keeps
+    /// its row and gains the observation. Never connects or lists.
+    fn push_connection_candidates(
+        &self,
+        candidates: &mut Vec<Candidate>,
+        identities: &mut HashMap<FavoriteTarget, usize>,
+    ) {
+        let saved = self
+            .folder_work
+            .connections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if saved.is_empty() {
+            return;
+        }
+        let locations: Vec<_> = self
+            .cached_locations_with_access()
+            .into_iter()
+            .map(|(location, _)| location)
+            .collect();
+        for connection in saved {
+            let target = FavoriteTarget::SavedConnection {
+                connection_id: connection.id.clone(),
+                relative_path: String::new(),
+            };
+            let index = *identities.entry(target.clone()).or_insert_with(|| {
+                candidates.push(Candidate::new(
+                    target_id("connection", &target),
+                    connection.nickname.clone(),
+                    target,
+                    usize::MAX,
+                ));
+                candidates.len() - 1
+            });
+            let candidate = &mut candidates[index];
+            candidate.row.connection = Some(helm_api::FolderConnectionObservation {
+                kind: match connection.kind {
+                    crate::ConnectionKind::Sftp => helm_api::ConnectionKind::Sftp,
+                    crate::ConnectionKind::Smb => helm_api::ConnectionKind::Smb,
+                },
+                connected: crate::locations::saved_connection_connected(&connection, &locations),
+            });
+            candidate.fields.push(connection.nickname.to_lowercase());
+            candidate.fields.push(connection.host.to_lowercase());
+            if let Some(share) = &connection.share {
+                candidate.fields.push(share.to_lowercase());
+            }
+        }
+    }
+
     /// Lowercase search words of one target from the cache: its display path
     /// and, for a saved connection, its nickname.
     fn cached_target_search_fields(&self, target: &FavoriteTarget) -> Vec<String> {
@@ -964,6 +1017,10 @@ impl Workspace {
                 candidates[index].row.existing_tabs.push(existing);
             }
         }
+        if !destination && query.source == FolderSearchSource::All && !query.text.trim().is_empty()
+        {
+            self.push_connection_candidates(&mut candidates, &mut identities);
+        }
         let store_revision = self.hotlist.revision();
         for candidate in &mut candidates {
             let display = self.folder_target_display(&candidate.row.target);
@@ -1411,6 +1468,9 @@ fn rank_folder_candidates(
                 1
             } else if candidate.row.recent || candidate.suggestion_rank.is_some() {
                 2
+            } else if candidate.row.existing_tabs.is_empty() && candidate.row.connection.is_some() {
+                // A saved connection that is nothing else ranks after open tabs.
+                4
             } else {
                 3
             };

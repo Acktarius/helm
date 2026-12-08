@@ -6,8 +6,8 @@
 
 ## 2. Matching and saved-connection source (helm-core, helm-api)
 
-- [ ] 2.1 Replace the subsequence fallback with always-on loose classes 3 (word-start) and 4 (other) below direct classes; keep destination mode direct-only; verify with ranking tests for the spec scenarios (`hlm-reports` vs `Projects/helm`, `Projects/helm` vs `docs/schelm`, destination `prjhlm`) and the unchanged folder-suggestions gate reproduction test `cargo test -p helm-core` and `cargo test -p helm-cli --test integration suggestions`.
-- [ ] 2.2 Add saved-connection candidates for non-empty All navigation queries (nickname/host/share fields, saved-root target, source rank after open tabs, dedup with favorites/recents, excluded from filters, destination mode and quick menu) and the additive `FolderSearchRow.connection: Option<FolderConnectionObservation>`; update schema and API snapshots; verify with core tests asserting no provider calls or connection attempts and `cargo test -p helm-api` snapshot review.
+- [x] 2.1 Replace the subsequence fallback with always-on loose classes 3 (word-start) and 4 (other) below direct classes; keep destination mode direct-only; verify with ranking tests for the spec scenarios (`hlm-reports` vs `Projects/helm`, `Projects/helm` vs `docs/schelm`, destination `prjhlm`) and the unchanged folder-suggestions gate reproduction test `cargo test -p helm-core` and `cargo test -p helm-cli --test integration suggestions`.
+- [x] 2.2 Add saved-connection candidates for non-empty All navigation queries (nickname/host/share fields, saved-root target, source rank after open tabs, dedup with favorites/recents, excluded from filters, destination mode and quick menu) and the additive `FolderSearchRow.connection: Option<FolderConnectionObservation>`; update schema and API snapshots; verify with core tests asserting no provider calls or connection attempts and `cargo test -p helm-api` snapshot review.
 
 ## 3. Frontends and CLI
 
