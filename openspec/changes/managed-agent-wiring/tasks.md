@@ -14,10 +14,10 @@
 
 ## 3. Frontends
 
-- [ ] 3.1 `helm-cli managed wiring status|repair|remove` (`--dry-run`, `--json`, `--system-temp on|off`, `--only`), `HELM_WIRING_SANDBOX` store selection, inherited-session env passed to `managed env`, `shell-hook --shell powershell`, `config add-location --auto-configure-tools` runs repair (`--no-wiring` skips). CLI integration tests run in a sandbox.
-- [ ] 3.2 Desktop Settings → Managed Folders *Tool wiring* card replacing *External shell hook* (status table, *Repair wiring* with dry-run preview, *Remove all wiring* with confirmation, *Check again*). DOM tests.
-- [ ] 3.3 Desktop wizard: with *Auto-configure tools* on, review step lists dry-run wiring items with checkboxes (system temp unchecked, with its warning) and applies checked items after saving. DOM tests.
-- [ ] 3.4 TUI managed settings *Tool wiring* row: status list, repair / remove with confirmation. TUI tests.
+- [x] 3.1 `helm-cli managed wiring status|repair|remove` (`--dry-run`, `--json`, `--system-temp on|off`, `--only`), `HELM_WIRING_SANDBOX` store selection, inherited-session env passed to `managed env`, `shell-hook --shell powershell`, `config add-location --auto-configure-tools` runs repair (`--no-wiring` skips). CLI integration tests run in a sandbox.
+- [x] 3.2 Desktop Settings → Managed Folders *Tool wiring* card replacing *External shell hook* (status table, *Repair wiring* with dry-run preview, *Remove all wiring* with confirmation, *Check again*). DOM tests.
+- [x] 3.3 Desktop wizard: with *Auto-configure tools* on, review step lists dry-run wiring items with checkboxes (system temp unchecked, with its warning) and applies checked items after saving. DOM tests.
+- [x] 3.4 TUI managed settings *Tool wiring* row: status list, repair / remove with confirmation. TUI tests.
 
 ## 4. Docs and product loop
 

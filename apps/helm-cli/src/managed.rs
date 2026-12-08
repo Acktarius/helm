@@ -6,7 +6,8 @@ use helm_api::{
     ManagedLocationDraft, ManagedPlan, ManagedPlanQuery, ManagedPurgeCommand, ManagedPurgeMode,
     ManagedPurgeStatus, ManagedRecoveryEntry, ManagedRecoveryStatus, ManagedReportQuery,
     ManagedRestoreCommand, ManagedRootLayout, ManagedRootMode, ManagedSessionShell,
-    ManagedShellHookAction, ManagedShellHookShell, ManagedVerdict,
+    ManagedShellHookAction, ManagedShellHookShell, ManagedVerdict, ManagedWiringAction,
+    ManagedWiringReport, ManagedWiringRequest, ManagedWiringState,
 };
 use helm_core::managed::{self, ManagedStore, NeverTouchEdit};
 
@@ -221,6 +222,12 @@ enum ManagedAction {
         #[command(subcommand)]
         action: ShellHookAction,
     },
+    /// Check, repair or remove what makes agents and other programs use the managed
+    /// folders: the user environment, shell hooks and the Claude Code hook.
+    Wiring {
+        #[command(subcommand)]
+        action: WiringAction,
+    },
     /// Scan local folders for build outputs, caches, and test artifacts to move into a managed root.
     Scan(Box<ScanArgs>),
     /// Execute a reviewed, digest-bound intake plan through Helm's undoable Operations queue.
@@ -275,8 +282,47 @@ struct IntakeArgs {
     dry_run: bool,
 }
 
+#[derive(Subcommand, Debug)]
+enum WiringAction {
+    /// Show what newly started programs and agents get, without changing anything.
+    Status,
+    /// Write or update the wiring for the current managed folder settings.
+    Repair {
+        /// Also point TEMP and TMP of every program at the managed temp folder (on),
+        /// or stop doing so (off). Programs cannot write temp files when that drive
+        /// is missing at sign-in.
+        #[arg(long, value_enum)]
+        system_temp: Option<OnOff>,
+        /// Only these items (repeat or comma-separate): user-env, system-temp,
+        /// shell-hook, shell-hook:<shell>, claude-hook, folders.
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+        /// Show what would change without writing anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove the wiring and give back the values Helm replaced.
+    Remove {
+        /// Only these items (repeat or comma-separate).
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+        /// Show what would change without writing anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum OnOff {
+    On,
+    Off,
+}
+
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum HookShell {
+    /// Windows PowerShell 5.1 (the PowerShell that agents start on Windows).
+    Powershell,
+    /// PowerShell 7 or later.
     Pwsh,
     Bash,
     Zsh,
@@ -286,6 +332,7 @@ enum HookShell {
 impl From<HookShell> for ManagedShellHookShell {
     fn from(shell: HookShell) -> Self {
         match shell {
+            HookShell::Powershell => Self::Powershell,
             HookShell::Pwsh => Self::Pwsh,
             HookShell::Bash => Self::Bash,
             HookShell::Zsh => Self::Zsh,
@@ -502,9 +549,14 @@ struct AddLocationArgs {
     /// Enable opt-in auto-purge for quarantined folders at this location.
     #[arg(long)]
     auto_purge: Option<bool>,
-    /// Automatically wire bundled tool profiles and session defaults to this root.
+    /// Automatically wire bundled tool profiles and session defaults to this root,
+    /// then set up the user environment and hooks (see `managed wiring`).
     #[arg(long)]
     auto_configure_tools: bool,
+    /// With --auto-configure-tools, only save the settings; leave the user
+    /// environment and hooks alone.
+    #[arg(long, requires = "auto_configure_tools")]
+    no_wiring: bool,
     #[arg(long)]
     dry_run: bool,
 }
@@ -834,6 +886,7 @@ fn run_non_exec(store: ManagedStore, action: ManagedAction, json: bool) -> Resul
         ManagedAction::Config { action } => return config(&store, action, args.json),
         ManagedAction::Profiles { action } => return profiles(&store, action, args.json),
         ManagedAction::ShellHook { action } => return shell_hook(&store, action, args.json),
+        ManagedAction::Wiring { action } => return wiring(&store, action, args.json),
         ManagedAction::Scan(scan) => {
             let ScanArgs {
                 roots,
@@ -977,19 +1030,27 @@ fn run_non_exec(store: ManagedStore, action: ManagedAction, json: bool) -> Resul
             producer,
             pid,
             dry_run,
-        } => (
-            ManagedFolderCommand::Env {
-                shell: if args.json {
-                    ManagedSessionShell::Json
-                } else {
-                    shell.into()
+        } => {
+            let shell = if args.json {
+                ManagedSessionShell::Json
+            } else {
+                shell.into()
+            };
+            if !dry_run {
+                if let Some(reused) = reuse_inherited_session(&store, shell, repo.as_deref())? {
+                    return print_action(reused, args.json, false);
+                }
+            }
+            (
+                ManagedFolderCommand::Env {
+                    shell,
+                    repo,
+                    producer,
+                    pid,
                 },
-                repo,
-                producer,
-                pid,
-            },
-            dry_run,
-        ),
+                dry_run,
+            )
+        }
         ManagedAction::Close { session } => (ManagedFolderCommand::Close { session }, false),
         ManagedAction::New {
             kind,
@@ -1025,6 +1086,30 @@ fn run_non_exec(store: ManagedStore, action: ManagedAction, json: bool) -> Resul
         ),
     };
     let action = store.command(command, dry_run).map_err(fail)?;
+    print_action(action, args.json, dry_run)
+}
+
+/// A shell started inside a managed session (it has `HELM_SESSION_ID` and
+/// `HELM_SESSION_DIR`) keeps that session instead of opening another one.
+fn reuse_inherited_session(
+    store: &ManagedStore,
+    shell: ManagedSessionShell,
+    repo: Option<&str>,
+) -> Result<Option<managed::ActionResult>, CliError> {
+    let (Some(id), Some(dir)) = (
+        std::env::var("HELM_SESSION_ID")
+            .ok()
+            .filter(|v| !v.is_empty()),
+        std::env::var_os("HELM_SESSION_DIR").filter(|v| !v.is_empty()),
+    ) else {
+        return Ok(None);
+    };
+    store
+        .reuse_session(shell, repo, &id, Path::new(&dir))
+        .map_err(fail)
+}
+
+fn print_action(action: managed::ActionResult, json: bool, dry_run: bool) -> Result<(), CliError> {
     if let managed::ActionResult::Session {
         output,
         script: Some(script),
@@ -1040,7 +1125,7 @@ fn run_non_exec(store: ManagedStore, action: ManagedAction, json: bool) -> Resul
         print!("{script}");
         return Ok(());
     }
-    if !args.json && !dry_run {
+    if !json && !dry_run {
         if let managed::ActionResult::Folder(folder) = &action {
             println!("{}", folder.path);
             return Ok(());
@@ -1177,6 +1262,108 @@ fn shell_hook(store: &ManagedStore, action: ShellHookAction, json: bool) -> Resu
     Ok(())
 }
 
+fn wiring(store: &ManagedStore, action: WiringAction, json: bool) -> Result<(), CliError> {
+    let request = match action {
+        WiringAction::Status => ManagedWiringRequest::default(),
+        WiringAction::Repair {
+            system_temp,
+            only,
+            dry_run,
+        } => ManagedWiringRequest {
+            action: ManagedWiringAction::Repair,
+            dry_run,
+            system_temp: system_temp.map(|choice| matches!(choice, OnOff::On)),
+            only,
+        },
+        WiringAction::Remove { only, dry_run } => ManagedWiringRequest {
+            action: ManagedWiringAction::Remove,
+            dry_run,
+            system_temp: None,
+            only,
+        },
+    };
+    let report = store
+        .wiring(&request, &managed::WiringStores::from_env())
+        .map_err(fail)?;
+    if json {
+        return print_json(serde_json::to_value(report));
+    }
+    print_wiring(&report);
+    Ok(())
+}
+
+fn print_wiring(report: &ManagedWiringReport) {
+    let text = |value: &str| crate::escape_cli_controls(value);
+    let name = |state: ManagedWiringState| match state {
+        ManagedWiringState::Ok => "ok",
+        ManagedWiringState::Missing => "missing",
+        ManagedWiringState::Stale => "stale",
+        ManagedWiringState::Conflict => "conflict",
+        ManagedWiringState::Unsupported => "unsupported",
+        ManagedWiringState::Off => "off",
+    };
+    for item in &report.items {
+        let state = name(item.state);
+        let was = item
+            .previous
+            .filter(|previous| *previous != item.state)
+            .map(|previous| format!(", was {}", name(previous)))
+            .unwrap_or_default();
+        let changed = match (item.changed, report.dry_run) {
+            (true, true) => format!(" (would change{was})"),
+            (true, false) => format!(" (changed{was})"),
+            (false, _) => String::new(),
+        };
+        println!("{state:<11} {}{changed}", text(&item.label));
+        println!("            {}", text(&item.detail));
+        if let Some(target) = &item.target {
+            println!("            {}", text(target));
+        }
+        for var in &item.vars {
+            println!(
+                "            {} = {}",
+                text(&var.name),
+                text(var.expected.as_deref().unwrap_or("(not set by Helm)"))
+            );
+        }
+        if let Some(fix) = &item.fix {
+            println!("            Fix: {}", text(fix));
+        }
+    }
+    println!("Checked what new programs see: {}.", text(&report.probe));
+    if report.restart_needed {
+        println!(
+            "Restart programs that are already open (for example T3 Code or your terminal) so they use the new values."
+        );
+    }
+}
+
+/// Save the location; with tool auto-configuration, also wire the tools.
+fn add_location(
+    store: &ManagedStore,
+    edit: ManagedConfigEdit,
+    dry_run: bool,
+    wire: bool,
+) -> Result<(), CliError> {
+    let change = store.edit_config(edit, dry_run).map_err(fail)?;
+    let mut value = serde_json::to_value(change).map_err(fail)?;
+    if wire {
+        let request = ManagedWiringRequest {
+            action: ManagedWiringAction::Repair,
+            ..ManagedWiringRequest::default()
+        };
+        let report = store
+            .wiring(&request, &managed::WiringStores::from_env())
+            .map_err(|error| {
+                fail(format!(
+                    "The location was added, but setting up tool wiring failed: {error} Fix the problem, then run helm-cli managed wiring repair."
+                ))
+            })?;
+        value["wiring"] = serde_json::to_value(report).map_err(fail)?;
+    }
+    print_json(Ok(value))
+}
+
 fn profiles(store: &ManagedStore, action: ProfileAction, json: bool) -> Result<(), CliError> {
     let (id, active, dry_run) = match action {
         ProfileAction::List { repo } => {
@@ -1266,29 +1453,29 @@ fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), 
                 auto_quarantine,
                 auto_purge,
                 auto_configure_tools,
+                no_wiring,
                 dry_run,
             } = *add;
-            (
-                ManagedConfigEdit::AddLocation {
-                    draft: ManagedLocationDraft {
-                        id,
-                        path,
-                        mode: mode.into(),
-                        kind,
-                        kinds: if all_kinds {
-                            Some(vec!["all".into()])
-                        } else {
-                            kinds
-                        },
-                        layout: layout.map(Into::into),
-                        retain_days,
-                        auto_quarantine,
-                        auto_purge,
-                        auto_configure_tools,
+            let wire = auto_configure_tools && !no_wiring && !dry_run;
+            let edit = ManagedConfigEdit::AddLocation {
+                draft: ManagedLocationDraft {
+                    id,
+                    path,
+                    mode: mode.into(),
+                    kind,
+                    kinds: if all_kinds {
+                        Some(vec!["all".into()])
+                    } else {
+                        kinds
                     },
+                    layout: layout.map(Into::into),
+                    retain_days,
+                    auto_quarantine,
+                    auto_purge,
+                    auto_configure_tools,
                 },
-                dry_run,
-            )
+            };
+            return add_location(store, edit, dry_run, wire);
         }
         ConfigAction::RemoveRoot { id, dry_run } => (ManagedConfigEdit::RemoveRoot { id }, dry_run),
         ConfigAction::Set {

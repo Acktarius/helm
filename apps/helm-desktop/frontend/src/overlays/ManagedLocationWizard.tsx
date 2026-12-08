@@ -1,10 +1,17 @@
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import { pickFolder, query } from "../api";
-import type { ManagedConfigEdit, ManagedLocationDraft, ManagedReportWindow, ManagedSettingsSnapshot } from "../generated/api";
+import type {
+  ManagedConfigEdit,
+  ManagedLocationDraft,
+  ManagedReportWindow,
+  ManagedSettingsSnapshot,
+  ManagedWiringItem,
+} from "../generated/api";
 import { displayPath, displayPathText } from "../nativePath";
 import { formatBytes } from "../panel/format";
 import { Glyph } from "./Glyph";
 import { editManagedSettings, locationName, managedSettingsError } from "./managedSettings";
+import { runWiring, SYSTEM_TEMP_WARNING, wiringStateLabel } from "./ManagedToolWiring";
 
 const PREVIEW_ROWS = 15;
 type Step = "folder" | "type" | "keep" | "preview";
@@ -18,7 +25,13 @@ const STEPS: readonly { id: Step; label: string }[] = [
 
 export interface ManagedWizardSaveOptions {
   pinToFavorites: boolean;
+  /** Tool wiring to apply after saving (absent: none). */
+  wiring?: { only: string[]; systemTemp?: boolean };
 }
+
+/** Wiring the wizard offers as a choice; the session folders always come along. */
+const wiringChoice = (item: ManagedWiringItem) =>
+  ["user-env", "system-temp", "claude-hook"].includes(item.id) || item.id.startsWith("shell-hook:");
 
 export function ManagedLocationWizard(props: {
   settings: ManagedSettingsSnapshot;
@@ -44,6 +57,9 @@ export function ManagedLocationWizard(props: {
   const [previewError, setPreviewError] = createSignal("");
   const [preview, setPreview] = createSignal<ManagedReportWindow>();
   const [offset, setOffset] = createSignal(0);
+  const [wiring, setWiring] = createSignal<ManagedWiringItem[]>();
+  const [wiringError, setWiringError] = createSignal("");
+  const [wiringChecked, setWiringChecked] = createSignal<string[]>([]);
   let folderField: HTMLInputElement | undefined;
   let kindField: HTMLSelectElement | undefined;
   let scopeAllField: HTMLInputElement | undefined;
@@ -132,6 +148,34 @@ export function ManagedLocationWizard(props: {
     onCleanup(() => { active = false; clearTimeout(timer); });
   });
 
+  createEffect(() => {
+    if (step() !== "preview" || !isUnified() || !autoTools() || wiring()) return;
+    let active = true;
+    setWiringError("");
+    runWiring({ action: "status" })
+      .then(report => {
+        if (!active) return;
+        const items = report.items.filter(wiringChoice);
+        setWiring(items);
+        setWiringChecked(items.filter(item => item.id !== "system-temp" && item.state !== "unsupported").map(item => item.id));
+      })
+      .catch(error => {
+        if (active) setWiringError(managedSettingsError(error));
+      });
+    onCleanup(() => { active = false; });
+  });
+
+  const toggleWiring = (id: string) =>
+    setWiringChecked(list => (list.includes(id) ? list.filter(item => item !== id) : [...list, id]));
+
+  /** In the order Helm listed the items. */
+  const wiringOption = (): ManagedWizardSaveOptions["wiring"] => {
+    const checked = wiringChecked();
+    const only = (wiring() ?? []).map(item => item.id).filter(id => checked.includes(id));
+    if (!isUnified() || !autoTools() || only.length === 0) return undefined;
+    return only.includes("system-temp") ? { only: [...only, "folders"], systemTemp: true } : { only: [...only, "folders"] };
+  };
+
   function selectKind(kindId: string) {
     setType(kindId);
     const nextKind = props.settings.kinds?.find(kind => kind.id === kindId);
@@ -198,7 +242,7 @@ export function ManagedLocationWizard(props: {
           if (preview() && ready() && !props.busy) {
             void props.onSave(
               { action: "add-location", draft: draft() },
-              { pinToFavorites: pinFavorite() },
+              { pinToFavorites: pinFavorite(), ...(wiringOption() ? { wiring: wiringOption() } : {}) },
             );
           }
         } else next();
@@ -482,6 +526,40 @@ export function ManagedLocationWizard(props: {
                 <span class="managed-control__help">Adds a shortcut to the Favorites menu for quick access.</span>
               </span>
             </label>
+            <Show when={isUnified() && autoTools()}>
+              <fieldset class="managed-check-card managed-wizard__wiring" data-testid="managed-location-wiring">
+                <legend class="managed-control__label">Set up tool wiring after saving</legend>
+                <Show when={wiringError()}>
+                  <p class="managed-control__error" role="alert">
+                    <Glyph name="warning" class="managed-control__error-icon" />
+                    <span>
+                      Tool wiring could not be checked: {wiringError()}. You can set it up later under Tool wiring.
+                    </span>
+                  </p>
+                </Show>
+                <Show when={!wiring() && !wiringError()}>
+                  <span class="managed-control__help">Checking tool wiring…</span>
+                </Show>
+                <For each={wiring()}>
+                  {item => (
+                    <label class="managed-wiring__option">
+                      <input
+                        type="checkbox"
+                        data-testid={`managed-location-wiring-${item.id}`}
+                        checked={wiringChecked().includes(item.id)}
+                        disabled={item.state === "unsupported"}
+                        onChange={() => toggleWiring(item.id)}
+                      />
+                      <span>{item.label}</span>
+                      <span class="managed-pill">{wiringStateLabel(item.state)}</span>
+                    </label>
+                  )}
+                </For>
+                <Show when={wiringChecked().includes("system-temp")}>
+                  <span class="managed-control__help managed-wiring__warning">{SYSTEM_TEMP_WARNING}</span>
+                </Show>
+              </fieldset>
+            </Show>
             <p class="managed-note">
               <Glyph name="info" class="managed-note__icon" />
               <span>Saving sets up this location without moving or deleting any existing folders. You can run Scan &amp; Move afterward.</span>

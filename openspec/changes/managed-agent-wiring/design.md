@@ -80,7 +80,7 @@ Core takes a `WiringStores` bundle of trait objects (`UserEnvStore`, `ShellProfi
 ### 9. Setup integration and frontends
 
 - Core `ManagedConfigEdit::AddLocation` stays config-only. The CLI `config add-location --auto-configure-tools` then runs `wiring repair` (honouring `--dry-run` and printing the wiring plan). `--no-wiring` skips it.
-- Desktop wizard: when *Auto-configure tools* is on, the review step shows the `repair --dry-run` items with a checkbox each (system temp unchecked) and applies the checked ones after the location is saved.
+- Desktop wizard: when *Auto-configure tools* is on, the review step lists the wiring items from `wiring status` with a checkbox each (system temp unchecked; `helm-cli` and the session folders are not choices) and, after the location is saved, runs `repair` with `only` set to the checked items plus the session folders. If status cannot be read, the wizard says so and saves the location without wiring.
 - Desktop Settings → Managed Folders: *Tool wiring* card replaces *External shell hook*.
 - TUI managed settings: a *Tool wiring* row with status and repair / remove (confirmation prompt).
 

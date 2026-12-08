@@ -160,6 +160,9 @@ mod managed_folders_tests;
 #[cfg(test)]
 #[path = "managed_schedule_tests.rs"]
 mod managed_schedule_tests;
+#[cfg(test)]
+#[path = "managed_wiring_tests.rs"]
+mod managed_wiring_tests;
 #[path = "multi_rename.rs"]
 mod multi_rename;
 #[cfg(test)]

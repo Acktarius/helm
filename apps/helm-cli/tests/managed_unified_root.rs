@@ -12,6 +12,11 @@ fn helm_cli(config: &Path, args: &[&str]) -> std::process::Output {
         .arg("--config-dir")
         .arg(config)
         .args(args)
+        // add-location --auto-configure-tools wires tools: keep it off the real machine.
+        .env(
+            "HELM_WIRING_SANDBOX",
+            config.with_file_name("wiring-sandbox"),
+        )
         .output()
         .expect("run helm-cli")
 }

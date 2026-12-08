@@ -250,6 +250,17 @@ impl App {
                     Err(error) => self.managed_settings_error(error),
                 }
             }
+            Action::Wiring(request) => match self.query_managed(Query::ManagedWiring { request }) {
+                Ok(QueryResult::ManagedWiring(report)) => {
+                    if let Some(screen) = &mut self.settings {
+                        screen.managed_mut().wiring_report(report);
+                    }
+                }
+                Ok(_) => self.managed_settings_error(api_internal(
+                    "Helm did not return tool wiring status.".into(),
+                )),
+                Err(error) => self.managed_settings_error(error),
+            },
             Action::Reload => self.reload_managed_settings(),
         }
     }

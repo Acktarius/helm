@@ -82,6 +82,7 @@ mod keymap_resolve;
 mod layering;
 mod ls_fixture;
 mod ls_local;
+mod managed_agent_wiring;
 mod managed_apply;
 mod managed_cleanup_loop;
 mod managed_exec_and_project_rules;

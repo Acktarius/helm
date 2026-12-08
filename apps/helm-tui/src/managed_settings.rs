@@ -6,7 +6,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use helm_api::{
     ManagedConfigEdit, ManagedLocationDraft, ManagedLocationKind, ManagedProfileInfo,
     ManagedReportWindow, ManagedRootMode, ManagedSettingDescription, ManagedSettingSource,
-    ManagedSettingValue, ManagedSettingsSnapshot, Query,
+    ManagedSettingValue, ManagedSettingsSnapshot, ManagedWiringAction, ManagedWiringItem,
+    ManagedWiringReport, ManagedWiringRequest, ManagedWiringState, Query,
 };
 use serde_json::Value;
 
@@ -17,6 +18,8 @@ pub(crate) enum Action {
     Validate(ManagedConfigEdit, bool),
     Save(ManagedConfigEdit),
     SetSchedule(bool),
+    /// Check, preview or apply the tool wiring.
+    Wiring(ManagedWiringRequest),
     Reload,
 }
 
@@ -29,6 +32,8 @@ pub(crate) struct ManagedSettings {
     error: Option<String>,
     details: bool,
     validate_at: Option<Instant>,
+    /// The last tool wiring status (or applied result).
+    wiring: Option<ManagedWiringReport>,
 }
 
 #[derive(Debug, Clone)]
@@ -50,6 +55,58 @@ enum Editor {
         label: String,
         consequence: String,
     },
+    /// Tool wiring: status, and a dry-run preview waiting for Enter.
+    Wiring {
+        system_temp: bool,
+        preview: Option<ManagedWiringReport>,
+    },
+}
+
+const SYSTEM_TEMP_WARNING: &str = "Every program then writes its temp files to the managed folder. If that drive is missing when you sign in, programs cannot write temp files.";
+
+fn wiring_state_label(state: ManagedWiringState) -> &'static str {
+    match state {
+        ManagedWiringState::Ok => "OK",
+        ManagedWiringState::Missing => "Missing",
+        ManagedWiringState::Stale => "Out of date",
+        ManagedWiringState::Conflict => "Needs attention",
+        ManagedWiringState::Unsupported => "Not available",
+        ManagedWiringState::Off => "Off",
+    }
+}
+
+fn wiring_request(action: ManagedWiringAction, dry_run: bool, system_temp: bool) -> Action {
+    Action::Wiring(ManagedWiringRequest {
+        action,
+        dry_run,
+        system_temp: (action == ManagedWiringAction::Repair).then_some(system_temp),
+        ..ManagedWiringRequest::default()
+    })
+}
+
+/// Keys on the Tool wiring screen while no preview waits for Enter.
+fn wiring_key(system_temp: &mut bool, event: KeyEvent) -> Option<Action> {
+    if !event.modifiers.is_empty() && event.modifiers != KeyModifiers::SHIFT {
+        return None;
+    }
+    let (action, dry_run) = match event.code {
+        KeyCode::Char('r') => (ManagedWiringAction::Repair, true),
+        KeyCode::Char('x') => (ManagedWiringAction::Remove, true),
+        KeyCode::Char('c') => (ManagedWiringAction::Status, false),
+        KeyCode::Char('t') => {
+            *system_temp = !*system_temp;
+            return None;
+        }
+        _ => return None,
+    };
+    Some(wiring_request(action, dry_run, *system_temp))
+}
+
+fn needs_repair(item: &ManagedWiringItem) -> bool {
+    matches!(
+        item.state,
+        ManagedWiringState::Missing | ManagedWiringState::Stale | ManagedWiringState::Conflict
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -262,6 +319,8 @@ pub(crate) enum Entry<'a> {
         Option<&'a ManagedSettingDescription>,
         Option<&'a ManagedSettingSource>,
     ),
+    /// Tool wiring, with the last status when it was checked.
+    Wiring(Option<&'a ManagedWiringReport>),
 }
 
 fn is_automatic_cleanup_setting(value: &ManagedSettingValue) -> bool {
@@ -323,6 +382,15 @@ impl Entry<'_> {
             ]
             .iter()
             .any(|key| key.to_lowercase().contains(query)),
+            Self::Wiring(_) => [
+                "tool wiring",
+                "agents",
+                "hooks claude shell",
+                "environment temp",
+                "repair",
+            ]
+            .iter()
+            .any(|key| key.contains(query)),
         }
     }
 
@@ -347,6 +415,13 @@ impl Entry<'_> {
                     "Not detected"
                 }
             ),
+            Self::Wiring(report) => match report {
+                None => "Tool wiring · Not checked".into(),
+                Some(report) => match report.items.iter().filter(|i| needs_repair(i)).count() {
+                    0 => "Tool wiring · OK".into(),
+                    count => format!("Tool wiring · {count} to repair"),
+                },
+            },
             Self::Value(value, description) => {
                 let context = value.key.split('.').nth(1);
                 let context = match value.key.split('.').next() {
@@ -442,6 +517,10 @@ impl Entry<'_> {
                 }
                 notes
             }
+            Self::Wiring(_) => vec![
+                "Points tool caches, terminals and coding agents (Claude Code, T3 Code and others) at the managed folders.".into(),
+                "Enter Open".into(),
+            ],
         }
     }
 }
@@ -559,6 +638,7 @@ impl ManagedSettings {
                     .iter()
                     .map(|tool| Entry::Tool(tool, describe("profiles"), profiles_source)),
             )
+            .chain(std::iter::once(Entry::Wiring(self.wiring.as_ref())))
             .filter(|entry| query.is_empty() || entry.matches(&query))
             .collect()
     }
@@ -596,6 +676,20 @@ impl ManagedSettings {
                     id: id.into(),
                     path,
                 }
+            }
+            Entry::Wiring(report) if !reset => {
+                let system_temp = report.is_some_and(|report| report.system_temp);
+                self.editor = Some(Editor::Wiring {
+                    system_temp,
+                    preview: None,
+                });
+                self.notice = None;
+                self.error = None;
+                return Some(wiring_request(
+                    ManagedWiringAction::Status,
+                    false,
+                    system_temp,
+                ));
             }
             Entry::Tool(tool, _, _) => {
                 return Some(Action::Save(ManagedConfigEdit::SetProfile {
@@ -703,6 +797,12 @@ impl ManagedSettings {
                 } else {
                     self.editor = None;
                 }
+            } else if let Editor::Wiring {
+                preview: preview @ Some(_),
+                ..
+            } = editor
+            {
+                *preview = None;
             } else if let Editor::Retention { previous, .. } = editor {
                 self.editor = previous.take().map(Editor::Value);
             } else {
@@ -717,7 +817,10 @@ impl ManagedSettings {
             if event.kind != KeyEventKind::Press
                 && matches!(
                     editor,
-                    Editor::Retention { .. } | Editor::Remove { .. } | Editor::ConfirmAuto { .. }
+                    Editor::Retention { .. }
+                        | Editor::Remove { .. }
+                        | Editor::ConfirmAuto { .. }
+                        | Editor::Wiring { .. }
                 )
             {
                 return None;
@@ -751,7 +854,19 @@ impl ManagedSettings {
                         }))
                     }
                 }
+                Editor::Wiring {
+                    preview: Some(preview),
+                    ..
+                } => Some(wiring_request(preview.action, false, preview.system_temp)),
+                Editor::Wiring { .. } => None,
             };
+        }
+        if let Editor::Wiring {
+            system_temp,
+            preview: None,
+        } = editor
+        {
+            return wiring_key(system_temp, event);
         }
         let changed = match editor {
             Editor::Value(value) => value.handle_key(event),
@@ -760,7 +875,10 @@ impl ManagedSettings {
                 preview.handle_key(event.code);
                 false
             }
-            Editor::Retention { .. } | Editor::Remove { .. } | Editor::ConfirmAuto { .. } => false,
+            Editor::Retention { .. }
+            | Editor::Remove { .. }
+            | Editor::ConfirmAuto { .. }
+            | Editor::Wiring { .. } => false,
         };
         if changed {
             self.error = None;
@@ -785,7 +903,8 @@ impl ManagedSettings {
             Editor::Location(_)
             | Editor::Retention { .. }
             | Editor::Remove { .. }
-            | Editor::ConfirmAuto { .. } => None,
+            | Editor::ConfirmAuto { .. }
+            | Editor::Wiring { .. } => None,
             Editor::Value(value) => Some(value.edit()),
         };
         edit.map(|edit| Action::Validate(edit, false))
@@ -855,6 +974,93 @@ impl ManagedSettings {
         }
     }
 
+    /// A wiring report from Helm: a dry run waits for Enter; anything else is
+    /// the new status.
+    pub(crate) fn wiring_report(&mut self, report: ManagedWiringReport) {
+        self.error = None;
+        if report.dry_run {
+            if let Some(Editor::Wiring { preview, .. }) = &mut self.editor {
+                *preview = Some(report);
+            }
+            return;
+        }
+        self.notice = match report.action {
+            ManagedWiringAction::Repair => Some("Tool wiring repaired".into()),
+            ManagedWiringAction::Remove => Some("Tool wiring removed".into()),
+            ManagedWiringAction::Status => None,
+        };
+        if let Some(Editor::Wiring {
+            system_temp,
+            preview,
+        }) = &mut self.editor
+        {
+            *system_temp = report.system_temp;
+            *preview = None;
+        }
+        self.wiring = Some(report);
+    }
+
+    fn wiring_lines(
+        &self,
+        system_temp: bool,
+        preview: Option<&ManagedWiringReport>,
+    ) -> Vec<String> {
+        if let Some(preview) = preview {
+            let mut lines = vec![match preview.action {
+                ManagedWiringAction::Remove => "Remove all wiring? This gives back the values that were there before Helm; values you changed yourself stay.".to_owned(),
+                _ => "Repair will make these changes:".to_owned(),
+            }];
+            let changes: Vec<String> = preview
+                .items
+                .iter()
+                .filter(|item| item.changed)
+                .map(|item| {
+                    let after = wiring_state_label(item.state);
+                    match item.previous.filter(|previous| *previous != item.state) {
+                        Some(before) => {
+                            format!("  {} → {after}  {}", wiring_state_label(before), item.label)
+                        }
+                        None => format!("  {after}  {}", item.label),
+                    }
+                })
+                .collect();
+            if changes.is_empty() {
+                lines.push("  Nothing to change.".into());
+            }
+            lines.extend(changes);
+            lines.push("Press Enter to apply, or Esc to cancel.".into());
+            return lines;
+        }
+        let mut lines = vec!["Tool wiring".to_owned()];
+        match &self.wiring {
+            None => lines.push("Checking…".into()),
+            Some(report) => {
+                for item in &report.items {
+                    lines.push(format!(
+                        "{:<16}{}",
+                        wiring_state_label(item.state),
+                        item.label
+                    ));
+                    lines.push(format!("                {}", item.detail));
+                    if let Some(fix) = &item.fix {
+                        lines.push(format!("                Fix: {fix}"));
+                    }
+                }
+                if report.restart_needed {
+                    lines.push("Restart programs that are already open (for example T3 Code or your terminal) so they use the managed folders.".into());
+                }
+            }
+        }
+        lines.push(format!(
+            "[{}] Also use the managed temp folder for every program (TEMP and TMP)",
+            if system_temp { "x" } else { " " }
+        ));
+        if system_temp {
+            lines.push(SYSTEM_TEMP_WARNING.into());
+        }
+        lines
+    }
+
     pub(crate) fn failed(&mut self, error: String) {
         self.notice = None;
         self.error = Some(error);
@@ -912,6 +1118,10 @@ impl ManagedSettings {
                 consequence.clone(),
                 "Press Enter to confirm and save, or Esc to cancel.".into(),
             ],
+            Some(Editor::Wiring {
+                system_temp,
+                preview,
+            }) => self.wiring_lines(*system_temp, preview.as_ref()),
             Some(Editor::Value(edit)) => {
                 let mut lines = vec![format!("Value  {}", edit.display())];
                 if let Some(value) = snapshot
@@ -949,6 +1159,12 @@ impl ManagedSettings {
                 Step::Preview => "Esc Back",
             },
             Some(Editor::Remove { .. }) => "Enter Confirm stop managing  Esc Cancel",
+            Some(Editor::Wiring {
+                preview: Some(_), ..
+            }) => "Enter Apply  Esc Cancel",
+            Some(Editor::Wiring { .. }) => {
+                "r Repair  x Remove all  t System temp  c Check again  Esc Back"
+            }
             Some(Editor::ConfirmAuto { .. }) => "Enter Confirm automatic cleanup  Esc Cancel",
             Some(Editor::Retention { preview, .. }) if preview.page.is_some() => {
                 "Enter Save setting  ↑/↓ Scroll  PgUp/PgDn Pages  Esc Back"
