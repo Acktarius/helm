@@ -22902,7 +22902,14 @@ theme = \"dark\"
         for index in 0..64 {
             std::fs::write(folder.join(format!("file-{index:02}.txt")), b"x").expect("file");
         }
-        let mut app = open_app(&folder);
+        // Recents off keeps the drive cache cold, so capacity stays unknown.
+        let mut app = crate::test_support::open_isolated_app_with_settings(
+            &folder,
+            "version = 1
+[navigation]
+record_recent_folders = false
+",
+        );
         for _ in 0..7 {
             app.execute_command("tab.new", serde_json::Value::Null)
                 .expect("new tab");

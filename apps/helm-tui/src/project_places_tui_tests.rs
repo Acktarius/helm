@@ -917,3 +917,32 @@ fn project_places_tui_8_1_show_pending_is_not_arrival_and_escape_retires_only_ow
         "a retired receipt must not close another opening"
     );
 }
+
+/// go-to-search task 3.3: a saved server row is labelled as a connection.
+#[test]
+fn go_to_search_connection_rows_are_labelled_by_kind() {
+    let dir = tempfile::tempdir().expect("root");
+    let mut app = crate::test_support::open_isolated_app(dir.path());
+    let server = |id: &str, name: &str, kind| FolderSearchRow {
+        project: None,
+        group: None,
+        id: id.into(),
+        name: name.into(),
+        connection: Some(helm_api::FolderConnectionObservation {
+            kind,
+            connected: false,
+        }),
+        ..project_row()
+    };
+    app.favorites = Some(picker(window(
+        ProjectPlacesStatus::Active,
+        vec![
+            server("c1", "nas-backup", helm_api::ConnectionKind::Sftp),
+            server("c2", "office-files", helm_api::ConnectionKind::Smb),
+        ],
+    )));
+    app.mode = UiMode::Favorites;
+    let screen = text(&render(&mut app, 80));
+    assert!(screen.contains("nas-backup  SFTP connection"), "{screen}");
+    assert!(screen.contains("office-files  SMB connection"), "{screen}");
+}
