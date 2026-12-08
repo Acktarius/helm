@@ -171,9 +171,17 @@ pub(crate) fn saved_connection_connected(
                 .iter()
                 .any(|location| location.kind == LocationKind::Remote && location.id == id)
         }
-        crate::ConnectionKind::Smb => {
-            matching_smb_network_location(&saved.host, saved.share.as_deref(), locations).is_some()
-        }
+        // An OS mount is Network; a share Helm mounted itself with no drive
+        // letter is a Remote `smb_unc` location.
+        crate::ConnectionKind::Smb => saved.share.as_deref().is_some_and(|share| {
+            locations.iter().any(|location| {
+                matches!(location.kind, LocationKind::Network | LocationKind::Remote)
+                    && location
+                        .smb_identity
+                        .as_ref()
+                        .is_some_and(|identity| identity.matches_endpoint(&saved.host, share))
+            })
+        }),
     }
 }
 

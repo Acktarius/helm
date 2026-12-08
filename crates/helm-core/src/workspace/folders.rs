@@ -327,6 +327,11 @@ impl Workspace {
                 candidates.len() - 1
             });
             let candidate = &mut candidates[index];
+            // A recent or open tab at the root carries an internal label; a
+            // favorite keeps the name its owner gave it.
+            if candidate.row.favorite_id.is_none() {
+                candidate.row.name = connection.nickname.clone();
+            }
             candidate.row.connection = Some(helm_api::FolderConnectionObservation {
                 kind: match connection.kind {
                     crate::ConnectionKind::Sftp => helm_api::ConnectionKind::Sftp,
@@ -1818,6 +1823,24 @@ fn subsequence(needle: &str, haystack: &str) -> bool {
 }
 
 #[cfg(test)]
+mod loose_rank_tests {
+    use super::*;
+
+    /// Review nit 02-4: one word off a word start drops the row to class 4;
+    /// a multi-byte first character slices on a character boundary.
+    #[test]
+    fn every_word_must_start_a_word_for_class_3() {
+        let fields = ["/work/project-notes".to_owned()];
+        assert_eq!(loose_rank(&fields, &["pn", "wk"]), Some(3));
+        assert_eq!(loose_rank(&fields, &["pn", "ork"]), Some(4));
+        assert_eq!(loose_rank(&fields, &["pn", "zz"]), None);
+        let fields = ["/données/éte-ü".to_owned()];
+        assert_eq!(loose_rank(&fields, &["éü"]), Some(3));
+        assert_eq!(loose_rank(&fields, &["on"]), Some(4));
+    }
+}
+
+#[cfg(test)]
 mod recent_rebuild_tests {
     use super::super::recent_store::{path_of, RecentOp};
     use super::*;
@@ -1924,6 +1947,87 @@ mod destination_tests {
             ));
         }
         (workspace, saved, local)
+    }
+
+    fn connection_row(workspace: &Workspace, text: &str) -> FolderSearchRow {
+        let rows = workspace
+            .folder_search(FolderSearchArgs {
+                text: text.into(),
+                ..Default::default()
+            })
+            .expect("search")
+            .rows;
+        rows.iter()
+            .find(|row| row.connection.is_some())
+            .cloned()
+            .unwrap_or_else(|| panic!("no connection row: {rows:?}"))
+    }
+
+    /// Review finding 02-1: a share Helm mounted itself (no drive letter) is a
+    /// Remote location, and the row must still read connected.
+    #[test]
+    fn a_connection_row_reports_an_in_app_smb_mount_as_connected() {
+        let (mut workspace, _, local) = smb_workspace();
+        assert!(
+            !connection_row(&workspace, "nas.example")
+                .connection
+                .expect("row")
+                .connected
+        );
+        let mount = crate::Location::smb_unc("nas.example", "Team").expect("unc");
+        workspace.remote_locations.insert(mount.id.clone(), mount);
+        let before = local.call_count(helm_testkit::OpKind::List)
+            + local.call_count(helm_testkit::OpKind::Metadata);
+        let row = connection_row(&workspace, "nas.example");
+        assert!(row.connection.expect("row").connected);
+        assert_eq!(
+            local.call_count(helm_testkit::OpKind::List)
+                + local.call_count(helm_testkit::OpKind::Metadata),
+            before,
+            "no provider call"
+        );
+    }
+
+    /// Review finding 02-2: a recent or open tab at a server's root is named
+    /// with the server's nickname, not its internal label.
+    #[test]
+    fn a_recent_server_root_is_named_with_the_nickname() {
+        let (workspace, saved, _) = smb_workspace();
+        let root = FavoriteTarget::SavedConnection {
+            connection_id: saved.id.clone(),
+            relative_path: String::new(),
+        };
+        workspace
+            .folder_state
+            .visits()
+            .recent
+            .push_front(root.clone());
+        let row = connection_row(&workspace, "nas.example");
+        assert_eq!(row.target, root);
+        assert!(row.recent);
+        assert_eq!(row.name, saved.nickname);
+    }
+
+    /// Review finding 02-3: replaying the query resolves a server row's id to
+    /// its saved root, the target the shared open path receives.
+    #[test]
+    fn a_server_row_id_resolves_to_its_saved_root() {
+        let (workspace, saved, _) = smb_workspace();
+        let row = connection_row(&workspace, "nas.example");
+        let query = FolderSearchArgs {
+            text: "nas.example".into(),
+            ..Default::default()
+        };
+        let (_, resolved) = workspace
+            .cached_folder_search_result(query, Some(&row.id))
+            .expect("resolve");
+        assert_eq!(
+            resolved.expect("row").target,
+            FavoriteTarget::SavedConnection {
+                connection_id: saved.id,
+                relative_path: String::new(),
+            }
+        );
     }
 
     fn seed_destination(workspace: &mut Workspace, target: FavoriteTarget) {
