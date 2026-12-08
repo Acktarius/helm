@@ -17,4 +17,4 @@
 
 ## 4. Docs and product loop
 
-- [ ] 4.1 Update `docs/user-guide.md` (recents kept across restarts, loose matching, servers in Go to), `docs/agent-settings-guide.md` and the settings example text for `navigation.record_recent_folders`, and `docs/roadmap.md` (R2 delivered, gaps closed); author `e2e.json` steps that drive the helm-cli loop and verify `forge e2e run` is green.
+- [x] 4.1 Update `docs/user-guide.md` (recents kept across restarts, loose matching, servers in Go to), `docs/agent-settings-guide.md` and the settings example text for `navigation.record_recent_folders`, and `docs/roadmap.md` (R2 delivered, gaps closed); author `e2e.json` steps that drive the helm-cli loop and verify `forge e2e run` is green.

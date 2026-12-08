@@ -9,7 +9,7 @@
       "writes": "<data_dir>/recent-folders.toml",
       "reads": "<data_dir>/recent-folders.toml at workspace open",
       "uiConsumer": "Query::FolderSearch (Ctrl+D picker in desktop and TUI, helm-cli folders query)",
-      "evidence": "apps/helm-cli/tests/recent_folders.rs (restart, clear, multi-process) via forge e2e run"
+      "evidence": "apps/helm-cli/tests/recent_folders.rs (restart order, clear, settings off) via forge e2e run; two processes sharing one list: crates/helm-core/tests/recent_folders_store.rs"
     },
     {
       "capability": "folder-navigation: Ranking (loose match classes 3-4)",
