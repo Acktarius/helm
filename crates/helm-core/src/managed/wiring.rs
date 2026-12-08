@@ -225,9 +225,12 @@ struct Desired {
     vars: BTreeMap<String, String>,
     /// Why the user environment has nothing to write, when that is the case.
     vars_reason: Option<String>,
-    /// Why the wanted values could not be worked out. Repair then leaves the
+    /// Why the cache values could not be worked out. Repair then leaves the
     /// values Helm wrote as they are instead of taking them back.
     vars_error: Option<String>,
+    /// Why the system-wide temp folder could not be worked out (only when it
+    /// is wanted on); repair then leaves TEMP and TMP as they are.
+    temp_error: Option<String>,
     user_temp: Option<PathBuf>,
     folders: Vec<PathBuf>,
 }
@@ -245,7 +248,7 @@ fn session_folder(
 }
 
 fn desired(config: &Config, file: &Path, system_temp: bool) -> Desired {
-    let (mut vars, vars_reason, mut vars_error) = match profiles::stable_env(config, file) {
+    let (mut vars, vars_reason, vars_error) = match profiles::stable_env(config, file) {
         Ok(vars) if vars.is_empty() => (
             vars,
             Some("no enabled tool profile has a fixed cache folder".to_owned()),
@@ -264,13 +267,14 @@ fn desired(config: &Config, file: &Path, system_temp: bool) -> Desired {
     let user_temp = system_temp
         .then(|| tmp.as_ref().map(|t| t.join(USER_TEMP)))
         .flatten();
+    let mut temp_error = None;
     match user_temp.as_ref().and_then(|p| p.to_str()) {
         Some(path) => {
             vars.insert("TEMP".into(), path.into());
             vars.insert("TMP".into(), path.into());
         }
         None if system_temp => {
-            vars_error.get_or_insert_with(|| "the managed temp folder has no path here".into());
+            temp_error = Some("the managed temp folder has no path on this machine".to_owned());
         }
         None => {}
     }
@@ -303,6 +307,7 @@ fn desired(config: &Config, file: &Path, system_temp: bool) -> Desired {
         vars,
         vars_reason,
         vars_error,
+        temp_error,
         user_temp,
         folders,
     }
@@ -375,10 +380,12 @@ impl ManagedStore {
         };
         let before = if mode.apply {
             let mut items = vec![
+                cli_item(stores),
                 user_env_item(stores, &state, &now_want, false),
                 user_env_item(stores, &state, &now_want, true),
             ];
             items.extend(hook_items(stores, &status));
+            items.push(folders_entry(&now_want.folders, &file, &status)?);
             items
         } else {
             Vec::new()
@@ -416,7 +423,9 @@ impl ManagedStore {
         for entry in &mut items {
             entry.previous = before.iter().find(|b| b.id == entry.id).map(|b| b.state);
             if request.dry_run && entry.changed {
-                predict(entry, mode.remove_all);
+                // Turning system temp off gives TEMP and TMP back: that is `off`.
+                let off = mode.remove_all || (entry.id == "system-temp" && !system_temp);
+                predict(entry, off);
             }
         }
         let probe = probe_fresh(stores, &mut items, request.dry_run);
@@ -499,11 +508,11 @@ fn user_env_item(
         temp && state.system_temp && want.user_temp.as_ref().is_some_and(|p| !p.is_dir());
     let mut entry = if let Some(error) = first_error {
         item(id, label, ManagedWiringState::Stale, error)
-    } else if let Some(error) = want
-        .vars_error
-        .as_ref()
-        .filter(|_| !temp || state.system_temp)
-    {
+    } else if let Some(error) = if temp {
+        want.temp_error.as_ref()
+    } else {
+        want.vars_error.as_ref()
+    } {
         let mut entry = item(
                 id,
                 label,
@@ -653,17 +662,15 @@ fn sync_environment(
     system_temp: bool,
 ) -> Result<EnvOutcome, ManagedError> {
     let mut outcome = EnvOutcome::default();
-    if want.vars_error.is_some() && !mode.remove_all {
-        // Without the wanted values, "no longer produced" cannot be told apart
-        // from "could not be worked out": change nothing.
-        return Ok(outcome);
-    }
-    if mode.applies_to("user-env") {
+    // Without the wanted values, "no longer produced" cannot be told apart from
+    // "could not be worked out": leave those values as they are.
+    let keep = |error: &Option<String>| error.is_some() && !mode.remove_all;
+    if mode.applies_to("user-env") && !keep(&want.vars_error) {
         let (did, left) = sync_user_env(stores, state, &want.vars, mode, &|n| !is_temp(n))?;
         outcome.changed.insert("user-env".into(), did);
         outcome.conflicts.insert("user-env".into(), left);
     }
-    if mode.applies_to("system-temp") {
+    if mode.applies_to("system-temp") && !keep(&want.temp_error) {
         let (did, left) = sync_user_env(stores, state, &want.vars, mode, &is_temp)?;
         outcome.conflicts.insert("system-temp".into(), left);
         let was_on = state.system_temp;
@@ -764,14 +771,14 @@ fn mark_outcome(items: &mut [ManagedWiringItem], outcome: &EnvOutcome) {
 }
 
 /// On a dry run, the state an item would have after the change.
-fn predict(entry: &mut ManagedWiringItem, remove: bool) {
+fn predict(entry: &mut ManagedWiringItem, off: bool) {
     if matches!(
         entry.state,
         ManagedWiringState::Conflict | ManagedWiringState::Unsupported
     ) {
         return;
     }
-    let (state, detail) = if remove {
+    let (state, detail) = if off {
         (ManagedWiringState::Off, "Would be removed.")
     } else {
         (ManagedWiringState::Ok, "Would be written.")

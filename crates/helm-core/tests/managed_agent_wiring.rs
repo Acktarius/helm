@@ -690,3 +690,52 @@ fn inherited_open_session_is_reused_without_a_new_folder() {
         .unwrap()
         .is_none());
 }
+
+/// Review 02 round 2: a dry run that turns system temp off predicts `off`, and
+/// every item, folders and helm-cli included, carries its state before.
+#[test]
+fn repair_dry_run_turning_system_temp_off_predicts_off() {
+    let f = Fixture::new();
+    f.run(ManagedWiringAction::Repair, Some(true));
+    let before = f.snapshot();
+    let dry = f.run_with(
+        &f.stores(),
+        ManagedWiringAction::Repair,
+        Some(false),
+        true,
+        &[],
+    );
+    assert_eq!(f.snapshot(), before, "dry run writes nothing");
+    let temp = item(&dry, "system-temp");
+    assert_eq!(temp.previous, Some(ManagedWiringState::Ok), "{temp:?}");
+    assert_eq!(temp.state, ManagedWiringState::Off, "{temp:?}");
+    assert!(temp.changed);
+    for id in ["folders", "helm-cli"] {
+        assert!(
+            item(&dry, id).previous.is_some(),
+            "{id}: {:?}",
+            item(&dry, id)
+        );
+    }
+}
+
+/// Review 02 round 2: system temp can be turned off even when the cache folders
+/// cannot be worked out; the cache values Helm wrote stay as they are.
+#[test]
+fn repair_turns_system_temp_off_when_the_cache_folders_cannot_be_worked_out() {
+    let f = Fixture::new();
+    f.run(ManagedWiringAction::Repair, Some(true));
+    let sccache = f.user_env().get("SCCACHE_DIR").unwrap().unwrap();
+    assert!(f.user_env().get("TEMP").unwrap().is_some());
+    let edit: ManagedConfigEdit =
+        serde_json::from_value(json!({"action": "reset", "setting": "paths.main"})).unwrap();
+    f.store.edit_config(edit, false).unwrap();
+
+    let report = f.run(ManagedWiringAction::Repair, Some(false));
+    assert_eq!(f.user_env().get("TEMP").unwrap(), None, "TEMP given back");
+    assert_eq!(f.user_env().get("TMP").unwrap(), None, "TMP given back");
+    assert_eq!(f.user_env().get("SCCACHE_DIR").unwrap(), Some(sccache));
+    assert_eq!(item(&report, "system-temp").state, ManagedWiringState::Off);
+    assert_eq!(item(&report, "user-env").state, ManagedWiringState::Stale);
+    assert!(!report.system_temp);
+}
