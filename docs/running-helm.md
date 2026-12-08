@@ -990,7 +990,9 @@ is a real directory, refusing links and non-folders.
 Search Settings for `keep`, `auto`, or `hook` to find retention, per-kind
 auto-prune switches (`kind.<id>.auto_quarantine`, `kind.<id>.auto_purge`, and
 per-root overrides), automatic Helm terminal environment (`sessions.auto_env`),
-and the **External shell hook** card. Preview any keep-time change before
+and the **Tool wiring** card (status of the user environment, shell hooks and
+the Claude Code hook, with **Repair wiring**, **Remove all wiring** and
+**Check again**). Preview any keep-time change before
 saving it. Settings displays the file supplying the value and offers **Reset to
 default** for a location’s override. Use **Stop managing** to remove a location
 from the report while leaving its folders and files in place. The **Managed
@@ -1174,8 +1176,27 @@ detection for `jest` and `vitest`). With `sessions.auto_env = true`, terminals
 launched from Helm (`F9`) and Command Dock child processes automatically receive
 the managed environment; Command Dock closes its session note on exit.
 
-To also apply the managed environment in external shells (PowerShell, Bash,
-Zsh, or Fish), preview and install the reversible shell hook:
+`--auto-configure-tools` then runs tool wiring (`--no-wiring` skips it): the
+stable cache variables go to the user environment (`HKCU\Environment` on
+Windows, `~/.config/environment.d/50-helm-managed.conf` on Linux), each
+installed shell gets the hook, and Claude Code gets a `SessionStart` hook. Check
+and fix it at any time:
+
+```powershell
+helm-cli managed wiring status --json
+helm-cli managed wiring repair --dry-run --json   # state now (previous) and after (state)
+helm-cli managed wiring repair --system-temp on   # opt-in TEMP/TMP
+helm-cli managed wiring remove                    # gives back previous values
+```
+
+Tests and scripts set `HELM_WIRING_SANDBOX=<dir>` so wiring reads and writes
+files under that folder (`user-env.json`, `home/...`) instead of the real user
+environment, profiles and Claude settings. `managed env` run inside a Helm
+session (with `HELM_SESSION_ID` and `HELM_SESSION_DIR` set) returns that
+session instead of creating a new folder.
+
+To install one shell hook on its own (`powershell` is Windows PowerShell 5.1,
+`pwsh` is PowerShell 7):
 
 ```powershell
 helm-cli managed shell-hook print --shell pwsh --json

@@ -209,8 +209,21 @@ outside managed locations. Review the recommended actions (`move`,
 after the person approves. Relocated folders run through the operation queue
 and can be reversed with `helm-cli undo --queue QUEUE_PATH`.
 
-Use `helm-cli managed shell-hook print --shell pwsh|bash|zsh|fish --json` to
-inspect the optional external shell hook, `shell-hook install --dry-run --json`
+Run `helm-cli managed wiring status --json` without asking: it is read-only and
+shows, per item (`user-env`, `system-temp`, `shell-hook:<shell>`,
+`claude-hook`, `folders`), what Helm wants, what the user environment holds and
+what the current process sees. `restartNeeded: true` means programs started
+before the change (the agent itself included) must be restarted. Preview a fix
+with `wiring repair --dry-run --json` (each item has `previous` and the
+predicted `state`) and apply only after the person approves; `wiring remove`
+gives back the previous values. **System-wide temp folder**
+(`--system-temp on|off`, default off) sets `TEMP` and `TMP` for every program to
+a pinned managed folder; warn that programs cannot write temp files when that
+drive is missing at sign-in, and never turn it on without the person's
+agreement. Limit a repair to items with `--only ID[,ID]`.
+
+Use `helm-cli managed shell-hook print --shell powershell|pwsh|bash|zsh|fish --json` to
+inspect one shell hook, `shell-hook install --dry-run --json`
 to preview edits to the person's shell profile, and `shell-hook remove --json`
 to undo it cleanly (restoring the original profile byte-for-byte).
 

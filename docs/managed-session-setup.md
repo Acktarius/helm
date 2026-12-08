@@ -24,12 +24,71 @@ With `sessions.auto_env = true`:
 - Commands run from Helm's **Command Dock** receive the managed environment and
   record their session close when the command exits.
 
-## External shell hook (optional, reversible)
+Auto-configure tools also sets up **tool wiring**, so programs started outside
+Helm (coding agents such as Claude Code, T3 Code, Codex or Cursor, and your own
+terminals) write into the managed folders too. In the desktop wizard the review
+step lists each wiring item with a checkbox; the CLI applies all of them (pass
+`--no-wiring` to skip).
 
-If you also want terminals opened **outside** Helm to pick up your managed
-paths automatically, preview and install Helm's marker-block hook. You can use
-**Settings → Managed Folders → External shell hook** in desktop or run
-`helm-cli managed shell-hook`:
+## Tool wiring (agents and outside terminals)
+
+Agent harnesses start their shells without your profile, so the only setting
+they all inherit is the **user environment** they were started with. Tool wiring
+puts the managed folders there and adds the hooks agents do run:
+
+| Item | What Helm writes | Who it reaches |
+| ---- | ---------------- | -------------- |
+| Tool cache folders for all programs | Stable cache variables of enabled tool profiles (for example `SCCACHE_DIR`, `npm_config_cache`, `UV_CACHE_DIR`) in `HKCU\Environment` on Windows, or `~/.config/environment.d/50-helm-managed.conf` on Linux. Per-session and per-worktree values such as `CARGO_TARGET_DIR` stay out. | Every program started after the change, agents included |
+| System-wide temp folder (off by default) | `TEMP` and `TMP` pointing to `<temp area>/user-temp`, a folder Helm pins so cleanup never touches it. | Every program started after the change |
+| Shell hooks | The marker block in the profile of each installed shell (Windows PowerShell, PowerShell 7, Bash, Zsh, Fish). It calls `helm-cli` by its full path and falls back to `helm-cli` on PATH. | Terminals that load their profile |
+| Claude Code session hook | One `SessionStart` entry in `~/.claude/settings.json`, marked `Helm managed folders`, that appends `helm-cli managed env --shell bash` output to `CLAUDE_ENV_FILE`. | Claude Code's Bash tool: a per-session temp folder and a per-worktree build folder |
+| Session folders | The temp, cache and scratch folders of the session location. | Everything above |
+
+Check, repair or remove it in **Settings → Managed Folders → Tools & Shells →
+Tool wiring** (desktop and TUI) or from the CLI:
+
+```powershell
+helm-cli managed wiring status            # what a newly started program sees
+helm-cli managed wiring repair --dry-run  # each item's state now and after
+helm-cli managed wiring repair            # write or fix everything
+helm-cli managed wiring repair --system-temp on    # also TEMP and TMP (opt-in)
+helm-cli managed wiring repair --only claude-hook  # one item (ids: user-env, system-temp, shell-hook:<shell>, claude-hook, folders)
+helm-cli managed wiring remove            # undo everything
+```
+
+All three accept `--json`; repair and remove accept `--dry-run` and `--only`.
+
+- **Restart programs that were already open.** A running program keeps the
+  environment it started with. Status compares three values per variable: what
+  Helm wants, what the user environment holds, and what the program running
+  `status` sees (plus, on Windows, what a newly started program would get). Run
+  `helm-cli managed wiring status` inside an agent to see what that agent sees.
+- **Repair is safe to repeat.** Items that are already correct are left alone.
+  When a profile is turned off or a location removed, repair gives back the
+  value that was there before Helm wrote it.
+- **Remove gives back what was there.** Before its first write of a variable
+  Helm records the previous value (and on Windows its registry type) in
+  `wiring.local.json` beside `managed.local.toml`. Remove restores it, but only
+  when the value is still the one Helm wrote; a value you changed yourself is
+  reported as `conflict` and left alone. Other Claude Code hooks and settings
+  keep their values.
+- **System temp needs the drive at sign-in.** With system temp on, every program
+  writes its temp files to the managed folder; if that drive is missing when you
+  sign in, programs cannot write temp files. It stays off unless you turn it on.
+- **Claude Code's PowerShell tool** on Windows ignores values containing `/` or
+  `\` from `CLAUDE_ENV_FILE`, so it gets the cache folders from the user
+  environment but no per-session temp folder. Codex and Cursor hooks cannot set
+  variables for tool commands either; they also get the cache folders from the
+  user environment.
+- **macOS** has no persistent user environment Helm writes; the user-environment
+  item reports `unsupported` and points to the shell hook.
+
+Existing locations created before tool wiring existed: press **Repair wiring**
+(or run `helm-cli managed wiring repair`) once.
+
+### Shell hook on its own
+
+To install or preview only a shell hook, use `helm-cli managed shell-hook`:
 
 ```powershell
 # Preview the exact snippet and target profile without writing:
@@ -43,7 +102,8 @@ helm-cli managed shell-hook install --shell pwsh --json
 helm-cli managed shell-hook remove --shell pwsh --json
 ```
 
-Supported `--shell` values are `pwsh`, `bash`, `zsh`, and `fish`. Pass
+Supported `--shell` values are `powershell` (Windows PowerShell 5.1), `pwsh`
+(PowerShell 7), `bash`, `zsh`, and `fish`. Pass
 `--profile PATH` to target a specific profile file. Helm refuses to edit
 symlinks or non-files and never touches lines outside its
 `# >>> helm managed-folders >>>` / `# <<< helm managed-folders <<<` markers.
@@ -197,7 +257,13 @@ helm-cli managed exec --kind tmp --repo "${CLAUDE_PROJECT_DIR:-$PWD}" \
   --producer claude-code --why "Run tests" -- cargo test
 ```
 
-For persistent shell sessions, register a command hook for `SessionStart` that
+Tool wiring installs the `SessionStart` hook below for you (see
+[Tool wiring](#tool-wiring-agents-and-outside-terminals)). Agents that start a
+nested shell inside a Helm session reuse it: `managed env` sees the inherited
+`HELM_SESSION_ID` and `HELM_SESSION_DIR` and returns that session instead of
+creating another folder.
+
+To set it up by hand instead, register a command hook for `SessionStart` that
 runs this Bash script. It writes the assignments to the environment file Claude
 Code loads for later shell commands. [Claude Code hook reference](https://code.claude.com/docs/en/hooks#persist-environment-variables)
 

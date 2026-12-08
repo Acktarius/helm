@@ -2568,11 +2568,19 @@ Command Dock. You can also choose **Pin to Favorites** in the wizard, or open
 any active managed location and its **Quarantine** folder directly from the
 **Managed** group in the Locations menu (`Alt+F1` / `Alt+F2`).
 
-For shells opened outside Helm (PowerShell, Bash, Zsh, or Fish), you can
-optionally preview, install, or remove a reversible shell hook in **Settings →
-Managed Folders → External shell hook** or with `helm-cli managed shell-hook`.
-Helm only edits between its own marker lines, and removing the hook restores
-the original profile file byte for byte.
+Auto-configure tools also sets up **tool wiring**, so coding agents (Claude
+Code, T3 Code, Codex, Cursor) and terminals opened outside Helm write into the
+managed folders as well. Helm writes the tool cache folders to your user
+environment, adds its hook to the profile of each installed shell and a
+session hook to Claude Code, and can optionally point `TEMP`/`TMP` at a pinned
+managed temp folder (off by default, because programs cannot write temp files
+if that drive is missing when you sign in). The wizard lists each item with a
+checkbox before saving. **Settings → Managed Folders → Tools & Shells → Tool
+wiring** shows what a newly started program sees, and offers **Repair wiring**
+(for locations created earlier, or after something changed), **Remove all
+wiring** (gives back the values that were there before), and **Check again**.
+Restart programs that were already open so they pick up the change. See
+[Managed sessions in shells and agents](managed-session-setup.md#tool-wiring-agents-and-outside-terminals).
 
 To bring existing build caches, test reports, or scratch folders under
 management without hunting for them by hand, open **Managed Folders → Scan &
@@ -2608,7 +2616,8 @@ report on. The preview leaves all managed folders untouched. Save it with
 | --- | --- |
 | Scan existing project folders for caches and reports | `helm-cli managed scan PATH --out PLAN.json --json` lists candidates with sizes and recommended actions without changing disk. |
 | Move or watch reviewed scan candidates | `helm-cli managed intake PLAN.json --json` relocates confirmed folders (with a junction/symlink for `move_and_link`) through the operation queue so Undo can reverse them. |
-| Install or remove an external shell hook | `helm-cli managed shell-hook install --shell pwsh --dry-run --json` previews the marker block; drop `--dry-run` to install, or use `remove` to restore the original profile file. |
+| Check, repair or remove tool wiring for agents and outside terminals | `helm-cli managed wiring status` shows each item and what a newly started program sees; `wiring repair --dry-run` shows each item's state now and after; drop `--dry-run` to apply (`--system-temp on` also sets `TEMP`/`TMP`); `wiring remove` gives back the previous values. |
+| Install or remove one shell hook | `helm-cli managed shell-hook install --shell powershell --dry-run --json` previews the marker block (`powershell`, `pwsh`, `bash`, `zsh`, `fish`); drop `--dry-run` to install, or use `remove` to restore the original profile file. |
 | Set aside folders in a reviewed plan | `helm-cli managed apply FILE --json` rechecks each folder, explains skips, and moves eligible folders into the same location's quarantine. The report includes the receipt and queue paths. |
 | Get a specific folder back | `helm-cli managed restore RECEIPT_PATH` returns the folder to its original path. If that path is occupied, the folder stays in quarantine. |
 | Undo the latest eligible completed queue operation | `helm-cli undo --queue QUEUE_PATH` uses the queue path from the apply or intake report. |

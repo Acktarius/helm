@@ -233,6 +233,7 @@ use `managed new`, one agent per worktree, tests use the session temp folder.
 | 6 | `schedule` and the startup report notice (automatic opt-in quarantine & purge per root/type) | S | [managed-folders-schedule](../openspec/changes/managed-folders-schedule/proposal.md) |
 | 7 | `exec` supervised runs and project `.helm/managed.toml` | M | Shipped 2026-12-07 ([archive](../openspec/changes/archive/2026-12-07-managed-exec-and-project-rules/proposal.md), [ADR-0183](adr/0183-supervise-managed-exec-and-confine-project-rules.md)) |
 | 8 | Unified single-root setup, automatic tool wiring, initial scan & move/link adoption, and quick access | L | [managed-folders-unified-root](../openspec/changes/managed-folders-unified-root/proposal.md) |
+| 9 | Agent wiring: user-environment cache variables, Claude Code and shell hooks, opt-in system temp, `managed wiring status/repair/remove`, Tool wiring card and TUI row | M | [managed-agent-wiring](../openspec/changes/managed-agent-wiring/proposal.md), [ADR-0184](adr/0184-wire-agents-through-the-user-environment.md). Follow-up: ship `helm-cli` in the MSI |
 
 Every increment: `FakeVfs` tests that count work, not time, and a `helm-cli` product
 loop.
