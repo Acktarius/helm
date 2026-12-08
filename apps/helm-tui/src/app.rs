@@ -13559,11 +13559,22 @@ impl App {
         } else {
             None
         };
-        self.shell.dispatch_command(Command::Execute {
+        let answer = self.shell.dispatch_command(Command::Execute {
             binding_chord,
             id: id.to_string(),
             args,
         })?;
+        if let Some(QueryResult::RecentFoldersCleared(transition)) = answer {
+            self.place_notice = Some(match transition {
+                helm_api::SuggestionSettingsTransition::Deleted {} => {
+                    "Saved recent folders were deleted.".into()
+                }
+                helm_api::SuggestionSettingsTransition::Remaining { paths } => format!(
+                    "These recent-folder files could not be deleted: {}. Close other Helm windows and try again.",
+                    paths.join(", ")
+                ),
+            });
+        }
         if let Some(side) = temporary_target {
             self.shell
                 .with_workspace_mut(|ws, _| ws.set_active_side(side));

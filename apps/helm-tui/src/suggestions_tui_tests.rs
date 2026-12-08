@@ -832,3 +832,17 @@ fn suggestions_tui_never_suggest_reports_pending_purge() {
     assert!(!text.contains("learned  Suggested"));
     drop(lock);
 }
+
+/// go-to-search docs review: Clear Recent Folders says what core deleted.
+#[test]
+fn clear_recent_folders_reports_the_deleted_list() {
+    let mut f = fixture(false, false, false, false);
+    f.app
+        .execute_command("folders.recent_clear", serde_json::Value::Null)
+        .unwrap();
+    let text = render(&mut f.app);
+    assert!(
+        text.contains("Saved recent folders were deleted."),
+        "{text}"
+    );
+}

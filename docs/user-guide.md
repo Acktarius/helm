@@ -183,9 +183,12 @@ press closes without clicking through. Menu keys do not run workspace commands.
 In the full picker, type a name, alias, group or part of a path. Letters typed
 in order with gaps also match: `prjhlm` finds `Projects\helm`. Such loose
 matches always appear after exact, prefix and substring matches, and those
-whose letters start words come first. Typing also finds saved SFTP and SMB
-servers by nickname, host or share; they are labelled **SFTP connection** or
-**SMB connection** and connect only when you open them. **All**, **Favorites**, **Recent**
+whose letters start words come first. Typing in the **All** list also finds
+saved SFTP and SMB servers by nickname, host or share; they are labelled
+**SFTP connection** or **SMB connection** (on the desktop, with **· connected**
+when the server is already connected) and connect only when you open them.
+Servers do not appear in the other sources, the quick menu or destination
+search. **All**, **Favorites**, **Recent**
 and **Open tabs** select the source; **Suggested** also appears when enabled and
 there are learned folders, and **Project** appears for an active or invalid
 project. Arrow keys choose a result; its full path
@@ -535,11 +538,15 @@ files. Only local folders on fixed drives are kept, following the same rules as
 suggested folders: network and removable drives only when their **Include**
 switches are on, and never folders matching **Excluded folders**. Remote and
 archive folders stay in the list until Helm closes. Several Helm windows share
-one list. **Clear recent folders**, or disabling recording in
-**Settings → General**, clears them and deletes the file without changing
-favorites, suggestions or tab history, and reports any file it could not
-delete. A damaged file is set aside and listed in Config diagnostics; browsing
-continues with an empty list. An unreadable favorite store
+one list. **Clear recent folders** deletes the saved list and leaves favorites,
+learned folders and tab history. Turning **Keep recent folders** off in
+**Settings → General** (desktop) or with `helm-cli settings set` deletes the
+saved list and, when folder suggestions are on, the learned-folders file too;
+favorites and tab history stay. Both name any file they could not delete. A
+damaged file is moved aside to `recent-folders.corrupt.toml` and browsing
+continues with an empty list; a file written by a newer Helm is left alone and
+not saved over. The desktop lists both under **Recent folders** in Config
+diagnostics. An unreadable favorite store
 keeps the last valid cache and disables writes until **Reload favorites** succeeds.
 See [Favorites storage](favorites-store.md) for migration, limits and rollback.
 
