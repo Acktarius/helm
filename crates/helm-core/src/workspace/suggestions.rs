@@ -124,6 +124,8 @@ pub(crate) struct SuggestionsState {
     timer_alive: Mutex<Option<Arc<AtomicBool>>>,
     /// The recent-folders writer, opened beside this store at attach.
     pub(super) recent: Mutex<Option<crate::recent_folders::RecentWriter>>,
+    /// The recent-folders file attach chose, kept when the writer could not open.
+    pub(super) recent_path: Mutex<Option<PathBuf>>,
 }
 
 pub(crate) fn empty_suggestions_state() -> Arc<SuggestionsState> {
@@ -139,6 +141,7 @@ pub(crate) fn empty_suggestions_state() -> Arc<SuggestionsState> {
         skipped_polls: AtomicU64::new(0),
         timer_alive: Mutex::new(None),
         recent: Mutex::new(None),
+        recent_path: Mutex::new(None),
     })
 }
 
@@ -321,7 +324,7 @@ impl Workspace {
             return Ok(());
         }
         self.record_successful_folder_visits();
-        super::recent_store::save(&self.suggestions, &self.folder_state, true, true);
+        super::recent_store::save(&self.suggestions, &self.folder_state, true);
         let mut guard = lock_and_drain(&self.suggestions);
         let Some(inner) = guard.as_mut() else {
             return Ok(());
@@ -341,7 +344,7 @@ impl Workspace {
             return;
         }
         self.record_successful_folder_visits();
-        super::recent_store::save(&self.suggestions, &self.folder_state, true, true);
+        super::recent_store::save(&self.suggestions, &self.folder_state, true);
         let mut guard = lock_and_drain(&self.suggestions);
         if let Some(inner) = guard.as_mut() {
             inner.generation = inner.generation.wrapping_add(1);
@@ -359,7 +362,6 @@ impl Workspace {
     /// mutex: when the timer holds it (possibly waiting on the cross-process
     /// file lock), the poll is skipped and the timer does the work.
     pub(super) fn poll_suggestions(&mut self) {
-        super::recent_store::save(&self.suggestions, &self.folder_state, false, false);
         let due = match try_lock_and_drain(&self.suggestions) {
             Some(guard) => guard.as_ref().is_some_and(|inner| inner.writer.write_due()),
             None => {
@@ -910,7 +912,7 @@ fn suggestions_timer_loop(
             return;
         };
         folders.promote_successful_visits(&state);
-        super::recent_store::save(&state, &folders, false, true);
+        super::recent_store::save(&state, &folders, false);
         let Some(sleep_for) = timer_tick(&state, generation, tick) else {
             return;
         };

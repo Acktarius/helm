@@ -8,7 +8,7 @@
 //! merged file holds. Lock order: writer mutex, then folder visits.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use helm_api::{FavoriteTarget, SuggestionSettingsTransition};
 
@@ -49,12 +49,11 @@ pub(super) fn attach(
 ) {
     let mut slot = lock(&state.recent);
     *slot = None;
-    let Ok((writer, restored)) = RecentWriter::open(
-        path_beside(suggestions),
-        clock,
-        Arc::new(std::thread::sleep),
-        timings,
-    ) else {
+    let path = path_beside(suggestions);
+    *lock(&state.recent_path) = Some(path.clone());
+    let Ok((writer, restored)) =
+        RecentWriter::open(path, clock, Arc::new(std::thread::sleep), timings)
+    else {
         return;
     };
     folders.seed_recents(restored.into_iter().map(target_of).collect());
@@ -63,6 +62,7 @@ pub(super) fn attach(
 
 pub(super) fn detach(state: &SuggestionsState) {
     *lock(&state.recent) = None;
+    *lock(&state.recent_path) = None;
 }
 
 pub(super) fn status(state: &SuggestionsState) -> Option<RecentStatus> {
@@ -72,17 +72,10 @@ pub(super) fn status(state: &SuggestionsState) -> Option<RecentStatus> {
 }
 
 /// Hand queued changes to the writer and save when due (`force`: now).
-/// `wait: false` skips the turn while another caller holds the writer.
-pub(super) fn save(state: &SuggestionsState, folders: &FolderState, force: bool, wait: bool) {
-    let mut guard = if wait {
-        lock(&state.recent)
-    } else {
-        match state.recent.try_lock() {
-            Ok(guard) => guard,
-            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(TryLockError::WouldBlock) => return,
-        }
-    };
+/// Runs only on the `helm-suggestions` thread and in flushes: a save can wait
+/// on the file lock, so the UI poll never calls it.
+pub(super) fn save(state: &SuggestionsState, folders: &FolderState, force: bool) {
+    let mut guard = lock(&state.recent);
     let Some(writer) = guard.as_mut() else {
         return;
     };
@@ -98,8 +91,14 @@ pub(super) fn save(state: &SuggestionsState, folders: &FolderState, force: bool,
     } else {
         writer.poll(enabled)
     };
-    if let Ok(RecentSave::Merged { stored } | RecentSave::Reset { stored }) = saved {
-        folders.rebuild_recents(stored.into_iter().map(target_of).collect());
+    match saved {
+        Ok(RecentSave::Merged { stored }) => {
+            folders.rebuild_recents(stored.into_iter().map(target_of).collect(), false);
+        }
+        Ok(RecentSave::Reset { stored }) => {
+            folders.rebuild_recents(stored.into_iter().map(target_of).collect(), true);
+        }
+        _ => {}
     }
 }
 
@@ -110,12 +109,7 @@ pub(super) fn clear(
 ) -> SuggestionSettingsTransition {
     let mut guard = lock(&state.recent);
     folders.clear_recents();
-    let remaining = guard.as_mut().map(RecentWriter::clear).unwrap_or_default();
-    if remaining.is_empty() {
-        SuggestionSettingsTransition::Deleted {}
-    } else {
-        SuggestionSettingsTransition::Remaining { paths: remaining }
-    }
+    clear_file(state, &mut guard).unwrap_or(SuggestionSettingsTransition::Deleted {})
 }
 
 /// `record_recent_folders` turned off: delete the file. In-memory recents are
@@ -128,7 +122,26 @@ pub(super) fn apply_settings(
     if !old.record_recent_folders || new.record_recent_folders {
         return None;
     }
-    let remaining = lock(&state.recent).as_mut()?.clear();
+    clear_file(state, &mut lock(&state.recent))
+}
+
+/// Delete through the writer. Without one (it could not open), the file is
+/// left alone and reported when it exists. `None`: no store was attached.
+fn clear_file(
+    state: &SuggestionsState,
+    writer: &mut Option<RecentWriter>,
+) -> Option<SuggestionSettingsTransition> {
+    let remaining = match writer.as_mut() {
+        Some(writer) => writer.clear(),
+        None => {
+            let path = lock(&state.recent_path).clone()?;
+            if path.exists() {
+                vec![path.display().to_string()]
+            } else {
+                Vec::new()
+            }
+        }
+    };
     Some(if remaining.is_empty() {
         SuggestionSettingsTransition::Deleted {}
     } else {

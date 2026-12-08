@@ -105,11 +105,17 @@ impl FolderState {
     /// file after a save. Session-only entries and changes still waiting for
     /// the writer stay as they are.
     // ponytail: O(n²) over at most 200 entries per save.
-    pub(super) fn rebuild_recents(&self, stored: Vec<FavoriteTarget>) {
+    /// `reset`: another process deleted or replaced the file. Visits queued
+    /// while the save ran are discarded too, so a cleared folder cannot be
+    /// written back by the next save.
+    pub(super) fn rebuild_recents(&self, stored: Vec<FavoriteTarget>, reset: bool) {
         use super::recent_store::{target_of, RecentOp};
         let mut visits = self.visits();
         if !visits.enabled {
             return;
+        }
+        if reset {
+            visits.unsaved.clear();
         }
         let mut waiting = HashSet::new();
         let mut forgotten = HashSet::new();
@@ -1737,6 +1743,36 @@ fn subsequence(needle: &str, haystack: &str) -> bool {
     needle
         .chars()
         .all(|wanted| chars.by_ref().any(|found| found == wanted))
+}
+
+#[cfg(test)]
+mod recent_rebuild_tests {
+    use super::super::recent_store::{path_of, RecentOp};
+    use super::*;
+
+    fn local(path: &str) -> FavoriteTarget {
+        crate::favorite_local_target(&helm_vfs::VPath::parse(path).expect("path"))
+    }
+
+    /// Review finding 01-2: a visit promoted while a save waited on the file
+    /// lock must not survive another process's clear.
+    #[test]
+    fn a_reset_discards_visits_queued_while_the_save_ran() {
+        let state = FolderState::new(true);
+        state.seed_recents(vec![local("/old")]);
+        {
+            let mut visits = state.visits();
+            visits.recent.push_front(local("/new"));
+            visits.durable.insert(local("/new"));
+            let path = path_of(&local("/new")).expect("local");
+            visits.unsaved.push(RecentOp::Record(path));
+        }
+        state.rebuild_recents(Vec::new(), true);
+        let visits = state.visits();
+        assert!(visits.recent.is_empty(), "{:?}", visits.recent);
+        assert!(visits.unsaved.is_empty());
+        assert!(visits.durable.is_empty());
+    }
 }
 
 #[cfg(test)]

@@ -54,11 +54,19 @@ fn volume_root(virtual_path: &str) -> PathBuf {
 /// A workspace at `/home` with the suggestions store (and so the recents
 /// store beside it) attached in `dir`. `/scratch` is the temp folder.
 fn open(dir: &Path) -> Workspace {
+    open_with(
+        dir,
+        helm_vfs::ProviderKind::Local,
+        SuggestionTimings::default(),
+    )
+}
+
+fn open_with(dir: &Path, kind: helm_vfs::ProviderKind, timings: SuggestionTimings) -> Workspace {
     let mut builder = FakeVfs::builder();
     for folder in FOLDERS {
         builder = builder.dir(folder);
     }
-    let vfs = Arc::new(builder.build().with_kind(helm_vfs::ProviderKind::Local));
+    let vfs = Arc::new(builder.build().with_kind(kind));
     let mut mounts = MountTable::new();
     mounts.mount(VPath::root(), vfs);
     let mut ws = Workspace::new_with_drives(
@@ -84,12 +92,50 @@ fn open(dir: &Path) -> Workspace {
                 home: volume_root("/no-home"),
             },
             background_tick: None,
-            timings: SuggestionTimings::default(),
+            timings,
         },
     )
     .expect("attach suggestions");
     settle(&ws);
     ws
+}
+
+/// One favorite, so clear and off can be checked to leave favorites alone.
+fn attach_favorite(ws: &mut Workspace, dir: &Path) {
+    #[derive(serde::Serialize)]
+    struct Document {
+        version: u32,
+        revision: u64,
+        favorite: Vec<helm_api::FavoriteRecord>,
+        group: Vec<helm_api::FavoriteGroup>,
+    }
+    let store = helm_core::FavoriteStore::at(dir.join("hotlist.toml"));
+    let favorite = helm_api::FavoriteRecord::folder(
+        "fav-a",
+        "Alpha",
+        helm_core::favorite_local_target(&VPath::parse("/a").expect("path")),
+    );
+    std::fs::write(
+        store.path(),
+        toml::to_string(&Document {
+            version: 2,
+            revision: 1,
+            favorite: vec![favorite],
+            group: Vec::new(),
+        })
+        .expect("favorites document"),
+    )
+    .expect("seed favorites");
+    ws.attach_hotlist_store(store).expect("attach favorites");
+    assert_eq!(ws.hotlist().entries().len(), 1, "favorite saved");
+}
+
+fn instant() -> SuggestionTimings {
+    SuggestionTimings {
+        debounce: Duration::ZERO,
+        force_after: Duration::ZERO,
+        recheck: Duration::from_secs(3600),
+    }
 }
 
 fn settle(ws: &Workspace) {
@@ -155,7 +201,61 @@ fn ineligible_visits_stay_in_memory() {
     assert_eq!(recents(&ws), ["/a", "/scratch"]);
     drop(ws);
 
+    // A folder on a non-local provider (SFTP) never reaches the file.
+    let mut remote = open_with(
+        dir.path(),
+        helm_vfs::ProviderKind::Sftp,
+        SuggestionTimings::default(),
+    );
+    visit(&mut remote, "/b");
+    remote.flush_suggestions().expect("remote flush");
+    drop(remote);
+
     assert_eq!(recents(&open(dir.path())), ["/a"]);
+}
+
+#[test]
+fn the_ui_poll_never_saves_recents() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut ws = open_with(dir.path(), helm_vfs::ProviderKind::Local, instant());
+    visit(&mut ws, "/a");
+    ws.folder_search(FolderSearchArgs::default())
+        .expect("promote");
+    ws.poll_folder_work();
+    assert!(
+        !dir.path().join(FILE_NAME).exists(),
+        "a due save waits for the background thread or a flush"
+    );
+    ws.flush_suggestions().expect("flush");
+    assert!(dir.path().join(FILE_NAME).exists());
+}
+
+#[test]
+fn clear_without_a_writer_reports_the_file_it_kept() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut seed = open(dir.path());
+    visit(&mut seed, "/a");
+    seed.flush_suggestions().expect("seed");
+    drop(seed);
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.path().join(helm_core::recent_folders::LOCK_FILE_NAME))
+        .expect("lock file");
+    lock.try_lock().expect("lock is free");
+    // The writer cannot open while another process holds the lock.
+    let ws = open(dir.path());
+    drop(lock);
+    assert_eq!(ws.recent_folders_status(), None);
+    assert_eq!(
+        ws.clear_recent_folders(),
+        SuggestionSettingsTransition::Remaining {
+            paths: vec![dir.path().join(FILE_NAME).display().to_string()]
+        }
+    );
+    assert!(dir.path().join(FILE_NAME).exists());
 }
 
 #[test]
@@ -208,12 +308,14 @@ fn clear_in_one_process_is_not_undone_by_another() {
 fn clear_command_reports_its_outcome() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut ws = open(dir.path());
+    attach_favorite(&mut ws, dir.path());
     visit(&mut ws, "/a");
     ws.flush_suggestions().expect("flush");
     let result = execute(
         &mut ws,
         json!({"Execute": {"id": "folders.recent_clear", "args": null}}),
     );
+    assert_eq!(ws.hotlist().entries().len(), 1, "favorites remain");
     assert_eq!(
         result,
         Some(QueryResult::RecentFoldersCleared(
@@ -227,12 +329,14 @@ fn clear_command_reports_its_outcome() {
 fn turning_recents_off_deletes_the_store_and_reports_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut ws = open(dir.path());
+    attach_favorite(&mut ws, dir.path());
     visit(&mut ws, "/a");
     ws.flush_suggestions().expect("flush");
     let result = execute(
         &mut ws,
         json!({"UpdateSettings": {"record_recent_folders": false}}),
     );
+    assert_eq!(ws.hotlist().entries().len(), 1, "favorites remain");
     let Some(QueryResult::SuggestionSettingsUpdated { recent_folders, .. }) = result else {
         panic!("settings outcome expected: {result:?}");
     };
