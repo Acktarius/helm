@@ -1319,11 +1319,22 @@ fn print_wiring(report: &ManagedWiringReport) {
         if let Some(target) = &item.target {
             println!("            {}", text(target));
         }
+        let shown = |value: &Option<String>| value.as_deref().map_or("not set".into(), text);
         for var in &item.vars {
             println!(
                 "            {} = {}",
                 text(&var.name),
                 text(var.expected.as_deref().unwrap_or("(not set by Helm)"))
+            );
+            let fresh = var
+                .fresh
+                .as_ref()
+                .map(|value| format!(" · new programs: {}", text(value)))
+                .unwrap_or_default();
+            println!(
+                "              user environment: {} · this program: {}{fresh}",
+                shown(&var.persisted),
+                shown(&var.current)
             );
         }
         if let Some(fix) = &item.fix {

@@ -165,6 +165,9 @@ export function ManagedLocationWizard(props: {
     onCleanup(() => { active = false; });
   });
 
+  /** Saving waits for the wiring check, so a checked item is never skipped. */
+  const wiringPending = () => isUnified() && autoTools() && !wiring() && !wiringError();
+
   const toggleWiring = (id: string) =>
     setWiringChecked(list => (list.includes(id) ? list.filter(item => item !== id) : [...list, id]));
 
@@ -239,7 +242,7 @@ export function ManagedLocationWizard(props: {
       onSubmit={event => {
         event.preventDefault();
         if (step() === "preview") {
-          if (preview() && ready() && !props.busy) {
+          if (preview() && ready() && !props.busy && !wiringPending()) {
             void props.onSave(
               { action: "add-location", draft: draft() },
               { pinToFavorites: pinFavorite(), ...(wiringOption() ? { wiring: wiringOption() } : {}) },
@@ -670,7 +673,7 @@ export function ManagedLocationWizard(props: {
               type="submit"
               class="shell-overlay__btn shell-overlay__btn--primary"
               data-testid="managed-location-save"
-              disabled={props.busy || !ready() || !preview()}
+              disabled={props.busy || !ready() || !preview() || wiringPending()}
             >Save location</button>
           </Show>
         </div>

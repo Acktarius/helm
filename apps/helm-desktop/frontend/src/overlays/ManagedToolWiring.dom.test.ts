@@ -139,6 +139,25 @@ describe("Tool wiring card", () => {
     await vi.waitFor(() => expect(requests().at(-1)).toEqual({ action: "repair", dryRun: true, systemTemp: true }));
   });
 
+  it("keeps the saved system-temp choice when repairing after a failed check", async () => {
+    query.mockImplementation(async (q: Query) => {
+      const request = (q as { ManagedWiring: { request: ManagedWiringRequest } }).ManagedWiring.request;
+      if (request.action === "status") throw new Error("no access to the user environment");
+      return {
+        ManagedWiring: report(request, [
+          wiringItem("user-env", "Tool cache folders for all programs", "ok", { previous: "missing", changed: true }),
+        ], { systemTemp: true }),
+      };
+    });
+    await mount();
+    byTestId<HTMLButtonElement>("managed-wiring-repair")!.click();
+    await vi.waitFor(() => expect(byTestId("managed-wiring-preview")).not.toBeNull());
+    expect(requests()[1]).toEqual({ action: "repair", dryRun: true });
+    byTestId<HTMLButtonElement>("managed-wiring-apply")!.click();
+    await vi.waitFor(() => expect(requests()).toHaveLength(3));
+    expect(requests()[2]).toEqual({ action: "repair", dryRun: false });
+  });
+
   it("shows why the wiring could not be checked", async () => {
     query.mockRejectedValue(new Error("no access to the user environment"));
     await mount();

@@ -128,6 +128,45 @@ describe("Add-location wizard tool wiring", () => {
     expect(document.body.textContent).toContain("Restart programs that are already open");
   });
 
+  it("keeps Save location disabled until the wiring check answers", async () => {
+    answer();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const answered = query.getMockImplementation()!;
+    query.mockImplementation(async (q: Query) => {
+      if (typeof q === "object" && "ManagedWiring" in q) await gate;
+      return answered(q);
+    });
+    dispose = render(
+      () =>
+        createComponent(ManagedFoldersSettings, {
+          snapshot: {
+            kinds: [{ id: "tmp", label: "Temporary", example: "Build temp", retainDays: 1 }],
+            descriptions: [],
+            values: [],
+            tools: [],
+          },
+          busy: false,
+          onReload: vi.fn().mockResolvedValue(undefined),
+          trackWrite: (fn) => fn,
+        }),
+      document.body,
+    );
+    byTestId<HTMLButtonElement>("managed-settings-add")!.click();
+    const pathInput = byTestId<HTMLInputElement>("managed-location-path")!;
+    pathInput.value = "S:\\work";
+    pathInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.waitFor(() => expect(byTestId<HTMLButtonElement>("managed-location-next")!.disabled).toBe(false));
+    for (let i = 0; i < 3; i++) byTestId<HTMLButtonElement>("managed-location-next")!.click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Checking tool wiring"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(byTestId<HTMLButtonElement>("managed-location-save")!.disabled).toBe(true);
+
+    release();
+    await vi.waitFor(() => expect(byTestId<HTMLButtonElement>("managed-location-save")!.disabled).toBe(false));
+    expect(byTestId("managed-location-wiring-user-env")).not.toBeNull();
+  });
+
   it("still saves the location when the wiring cannot be checked, and wires nothing", async () => {
     answer(true);
     await openPreview();

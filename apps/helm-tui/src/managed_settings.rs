@@ -57,7 +57,9 @@ enum Editor {
     },
     /// Tool wiring: status, and a dry-run preview waiting for Enter.
     Wiring {
-        system_temp: bool,
+        /// The system-temp choice to send; `None` until a status report says
+        /// what it is, so a repair keeps the saved choice.
+        system_temp: Option<bool>,
         preview: Option<ManagedWiringReport>,
     },
 }
@@ -75,17 +77,17 @@ fn wiring_state_label(state: ManagedWiringState) -> &'static str {
     }
 }
 
-fn wiring_request(action: ManagedWiringAction, dry_run: bool, system_temp: bool) -> Action {
+fn wiring_request(action: ManagedWiringAction, dry_run: bool, system_temp: Option<bool>) -> Action {
     Action::Wiring(ManagedWiringRequest {
         action,
         dry_run,
-        system_temp: (action == ManagedWiringAction::Repair).then_some(system_temp),
+        system_temp: system_temp.filter(|_| action == ManagedWiringAction::Repair),
         ..ManagedWiringRequest::default()
     })
 }
 
 /// Keys on the Tool wiring screen while no preview waits for Enter.
-fn wiring_key(system_temp: &mut bool, event: KeyEvent) -> Option<Action> {
+fn wiring_key(system_temp: &mut Option<bool>, event: KeyEvent) -> Option<Action> {
     if !event.modifiers.is_empty() && event.modifiers != KeyModifiers::SHIFT {
         return None;
     }
@@ -94,7 +96,7 @@ fn wiring_key(system_temp: &mut bool, event: KeyEvent) -> Option<Action> {
         KeyCode::Char('x') => (ManagedWiringAction::Remove, true),
         KeyCode::Char('c') => (ManagedWiringAction::Status, false),
         KeyCode::Char('t') => {
-            *system_temp = !*system_temp;
+            *system_temp = Some(!system_temp.unwrap_or(false));
             return None;
         }
         _ => return None,
@@ -678,7 +680,7 @@ impl ManagedSettings {
                 }
             }
             Entry::Wiring(report) if !reset => {
-                let system_temp = report.is_some_and(|report| report.system_temp);
+                let system_temp = report.map(|report| report.system_temp);
                 self.editor = Some(Editor::Wiring {
                     system_temp,
                     preview: None,
@@ -854,10 +856,11 @@ impl ManagedSettings {
                         }))
                     }
                 }
+                // The same request as the previewed dry run.
                 Editor::Wiring {
                     preview: Some(preview),
-                    ..
-                } => Some(wiring_request(preview.action, false, preview.system_temp)),
+                    system_temp,
+                } => Some(wiring_request(preview.action, false, *system_temp)),
                 Editor::Wiring { .. } => None,
             };
         }
@@ -994,7 +997,7 @@ impl ManagedSettings {
             preview,
         }) = &mut self.editor
         {
-            *system_temp = report.system_temp;
+            *system_temp = Some(report.system_temp);
             *preview = None;
         }
         self.wiring = Some(report);
@@ -1121,7 +1124,7 @@ impl ManagedSettings {
             Some(Editor::Wiring {
                 system_temp,
                 preview,
-            }) => self.wiring_lines(*system_temp, preview.as_ref()),
+            }) => self.wiring_lines(system_temp.unwrap_or(false), preview.as_ref()),
             Some(Editor::Value(edit)) => {
                 let mut lines = vec![format!("Value  {}", edit.display())];
                 if let Some(value) = snapshot

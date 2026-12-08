@@ -56,7 +56,9 @@ function WiringRow(props: { item: ManagedWiringItem; change?: boolean }) {
 export function ManagedToolWiring() {
   const [report, setReport] = createSignal<ManagedWiringReport>();
   const [preview, setPreview] = createSignal<ManagedWiringReport>();
-  const [systemTemp, setSystemTemp] = createSignal(false);
+  // Unknown until a status report arrives; a repair then keeps the saved choice.
+  const [systemTemp, setSystemTemp] = createSignal<boolean>();
+  const [planned, setPlanned] = createSignal<ManagedWiringRequest>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const [notice, setNotice] = createSignal("");
@@ -81,20 +83,19 @@ export function ManagedToolWiring() {
       setSystemTemp(result.systemTemp);
     });
 
-  const ask = (action: "repair" | "remove") =>
-    run(
-      action === "repair" ? { action, dryRun: true, systemTemp: systemTemp() } : { action, dryRun: true },
-      setPreview,
-    );
+  const ask = (action: "repair" | "remove") => {
+    const temp = systemTemp();
+    const request: ManagedWiringRequest =
+      action === "repair" && temp !== undefined ? { action, systemTemp: temp } : { action };
+    setPlanned(request);
+    return run({ ...request, dryRun: true }, setPreview);
+  };
 
   const apply = () => {
-    const planned = preview();
-    if (!planned) return;
-    const request: ManagedWiringRequest =
-      planned.action === "repair"
-        ? { action: "repair", dryRun: false, systemTemp: planned.systemTemp }
-        : { action: "remove", dryRun: false };
-    void run(request, result => {
+    // The same request as the previewed dry run.
+    const request = planned();
+    if (!preview() || !request) return;
+    void run({ ...request, dryRun: false }, result => {
       setReport(result);
       setSystemTemp(result.systemTemp);
       setPreview(undefined);
@@ -119,7 +120,7 @@ export function ManagedToolWiring() {
             <input
               type="checkbox"
               data-testid="managed-wiring-system-temp"
-              checked={systemTemp()}
+              checked={systemTemp() ?? false}
               disabled={busy() || !!preview()}
               onChange={event => setSystemTemp(event.currentTarget.checked)}
             />
@@ -151,12 +152,12 @@ export function ManagedToolWiring() {
           </Show>
 
           <Show when={preview()}>
-            {planned => {
-              const changes = () => planned().items.filter(item => item.changed);
+            {shown => {
+              const changes = () => shown().items.filter(item => item.changed);
               return (
                 <div class="managed-wiring__preview" data-testid="managed-wiring-preview">
                   <p class="managed-control__help">
-                    {planned().action === "remove"
+                    {shown().action === "remove"
                       ? "Removing gives back the values that were there before Helm. Values you changed yourself stay."
                       : "Repair will make these changes:"}
                   </p>
@@ -176,7 +177,7 @@ export function ManagedToolWiring() {
                       disabled={busy() || changes().length === 0}
                       onClick={apply}
                     >
-                      {planned().action === "remove" ? "Remove wiring" : "Apply repair"}
+                      {shown().action === "remove" ? "Remove wiring" : "Apply repair"}
                     </button>
                   </div>
                 </div>

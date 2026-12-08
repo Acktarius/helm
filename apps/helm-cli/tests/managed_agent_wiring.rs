@@ -154,10 +154,22 @@ fn cli_wiring_status_repair_and_remove_round_trip() {
         "{again}"
     );
 
-    // Plain-text status names every item and its state.
-    let text = cli.run(&["wiring", "status"]);
+    // Plain-text status names every item and its state, and for each variable
+    // what the user environment holds and what this program sees.
+    let text = cli
+        .command(&["wiring", "status"])
+        .env_remove("SCCACHE_DIR")
+        .output()
+        .unwrap();
     assert!(text.status.success());
     let text = String::from_utf8_lossy(&text.stdout);
+    let line = text
+        .lines()
+        .skip_while(|l| !l.trim_start().starts_with("SCCACHE_DIR = "))
+        .nth(1)
+        .unwrap_or_default();
+    assert!(line.contains("user environment:"), "{text}");
+    assert!(line.contains("this program: not set"), "{text}");
     assert!(text.contains("Tool cache folders"), "{text}");
     assert!(text.contains("Claude Code session hook"), "{text}");
 

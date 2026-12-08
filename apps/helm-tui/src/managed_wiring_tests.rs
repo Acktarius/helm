@@ -186,6 +186,24 @@ fn system_temp_is_a_separate_choice_with_its_warning() {
     assert_eq!(dry.system_temp, Some(true));
 }
 
+/// Review 03: before a status report has arrived (or after it failed), repair
+/// keeps the saved system-temp choice instead of turning it off.
+#[test]
+fn repair_after_a_failed_check_keeps_the_system_temp_choice() {
+    let mut settings = ManagedSettings::default();
+    settings.install(Ok(snapshot()));
+    let index = wiring_index(&settings);
+    request(settings.activate(index, "", false));
+    settings.failed("no access to the user environment".into());
+
+    let dry = request(settings.handle_key(key(KeyCode::Char('r'))));
+    assert_eq!(dry.system_temp, None);
+    settings.wiring_report(report(&dry, Vec::new()));
+    let apply = request(settings.handle_key(key(KeyCode::Enter)));
+    assert!(!apply.dry_run);
+    assert_eq!(apply.system_temp, None);
+}
+
 #[test]
 fn check_again_and_a_failed_check_are_reported() {
     let mut settings = opened();
