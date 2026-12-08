@@ -209,6 +209,7 @@ fn item(
         id: id.into(),
         label: label.into(),
         state,
+        previous: None,
         target: None,
         detail: detail.into(),
         fix: None,
@@ -218,12 +219,15 @@ fn item(
 }
 
 /// What the configuration asks for.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Desired {
     /// Stable variables (and TEMP/TMP when system temp is on).
     vars: BTreeMap<String, String>,
     /// Why the user environment has nothing to write, when that is the case.
     vars_reason: Option<String>,
+    /// Why the wanted values could not be worked out. Repair then leaves the
+    /// values Helm wrote as they are instead of taking them back.
+    vars_error: Option<String>,
     user_temp: Option<PathBuf>,
     folders: Vec<PathBuf>,
 }
@@ -241,13 +245,14 @@ fn session_folder(
 }
 
 fn desired(config: &Config, file: &Path, system_temp: bool) -> Desired {
-    let (mut vars, vars_reason) = match profiles::stable_env(config, file) {
+    let (mut vars, vars_reason, mut vars_error) = match profiles::stable_env(config, file) {
         Ok(vars) if vars.is_empty() => (
             vars,
             Some("no enabled tool profile has a fixed cache folder".to_owned()),
+            None,
         ),
-        Ok(vars) => (vars, None),
-        Err(error) => (BTreeMap::new(), Some(error.to_string())),
+        Ok(vars) => (vars, None, None),
+        Err(error) => (BTreeMap::new(), None, Some(error.to_string())),
     };
     let tmp = session_folder(
         config,
@@ -259,9 +264,15 @@ fn desired(config: &Config, file: &Path, system_temp: bool) -> Desired {
     let user_temp = system_temp
         .then(|| tmp.as_ref().map(|t| t.join(USER_TEMP)))
         .flatten();
-    if let Some(path) = user_temp.as_ref().and_then(|p| p.to_str()) {
-        vars.insert("TEMP".into(), path.into());
-        vars.insert("TMP".into(), path.into());
+    match user_temp.as_ref().and_then(|p| p.to_str()) {
+        Some(path) => {
+            vars.insert("TEMP".into(), path.into());
+            vars.insert("TMP".into(), path.into());
+        }
+        None if system_temp => {
+            vars_error.get_or_insert_with(|| "the managed temp folder has no path here".into());
+        }
+        None => {}
     }
     let folders = [
         tmp,
@@ -291,6 +302,7 @@ fn desired(config: &Config, file: &Path, system_temp: bool) -> Desired {
     Desired {
         vars,
         vars_reason,
+        vars_error,
         user_temp,
         folders,
     }
@@ -319,6 +331,8 @@ struct EnvOutcome {
     conflicts: BTreeMap<String, Vec<String>>,
     /// Set when the system-temp choice was applied: whether it was on before.
     temp_was_on: Option<bool>,
+    /// Why running programs could not be told about the change.
+    broadcast_error: Option<String>,
 }
 
 /// A variable newly started programs get, but this process does not have yet.
@@ -352,29 +366,59 @@ impl ManagedStore {
             ManagedWiringAction::Remove => false,
             ManagedWiringAction::Status => state.system_temp,
         };
+        let now_want = desired(&config, &file, state.system_temp);
+        let status = Mode {
+            apply: false,
+            write: false,
+            remove_all: false,
+            only: &[],
+        };
+        let before = if mode.apply {
+            let mut items = vec![
+                user_env_item(stores, &state, &now_want, false),
+                user_env_item(stores, &state, &now_want, true),
+            ];
+            items.extend(hook_items(stores, &status));
+            items
+        } else {
+            Vec::new()
+        };
         let want = if mode.remove_all {
             Desired::default()
+        } else if system_temp == state.system_temp {
+            now_want.clone()
         } else {
             desired(&config, &file, system_temp)
         };
         let outcome = sync_environment(stores, &mut state, &want, &mode, system_temp)?;
+        if let Some(was_on) = outcome.temp_was_on {
+            sync_user_temp(&config, &file, want.user_temp.as_deref(), was_on)?;
+        }
         if mode.write {
             state.save(&self.dir)?;
         }
         drop(guard);
-        // Pinning edits the configuration, which takes the writer lock itself.
-        if let Some(was_on) = outcome.temp_was_on {
-            self.sync_user_temp(&config, &file, want.user_temp.as_deref(), was_on)?;
-        }
 
+        // A dry run changed nothing: show the values as they are, then predict.
+        let shown = if mode.remove_all && !mode.write {
+            &now_want
+        } else {
+            &want
+        };
         let mut items = vec![
             cli_item(stores),
-            self.user_env_item(stores, &state, &want, false),
-            self.user_env_item(stores, &state, &want, true),
+            user_env_item(stores, &state, shown, false),
+            user_env_item(stores, &state, shown, true),
         ];
         items.extend(hook_items(stores, &mode));
         items.push(folders_entry(&want.folders, &file, &mode)?);
         mark_outcome(&mut items, &outcome);
+        for entry in &mut items {
+            entry.previous = before.iter().find(|b| b.id == entry.id).map(|b| b.state);
+            if request.dry_run && entry.changed {
+                predict(entry, mode.remove_all);
+            }
+        }
         let probe = probe_fresh(stores, &mut items, request.dry_run);
         let restart_needed = items.iter().flat_map(|i| &i.vars).any(needs_restart);
         for entry in &mut items {
@@ -399,197 +443,206 @@ impl ManagedStore {
             restart_needed,
         })
     }
+}
 
-    fn user_env_item(
-        &self,
-        stores: &WiringStores,
-        state: &WiringState,
-        want: &Desired,
-        temp: bool,
-    ) -> ManagedWiringItem {
-        let (id, label) = if temp {
-            ("system-temp", "System-wide temp folder")
-        } else {
-            ("user-env", "Tool cache folders for all programs")
-        };
-        let target = match stores.user_env.target() {
-            Ok(target) => target,
-            Err(error) => {
-                let mut entry = item(
-                    id,
-                    label,
-                    ManagedWiringState::Unsupported,
-                    error.to_string(),
-                );
-                entry.fix = Some("install the shell hook for your terminals instead".into());
-                return entry;
-            }
-        };
-        let mut names: Vec<&String> = want
-            .vars
-            .keys()
-            .chain(state.user_env.keys())
-            .filter(|name| is_temp(name) == temp)
-            .collect();
-        names.sort();
-        names.dedup();
-        let mut vars = Vec::new();
-        let mut first_error = None;
-        for name in names {
-            let persisted = match stores.user_env.get(name) {
-                Ok(value) => value.map(|v| v.value),
-                Err(error) => {
-                    first_error.get_or_insert(error.to_string());
-                    None
-                }
-            };
-            vars.push(ManagedWiringVar {
-                name: name.clone(),
-                expected: want.vars.get(name).cloned(),
-                persisted,
-                current: (stores.current_env)(name),
-                fresh: None,
-            });
+fn user_env_item(
+    stores: &WiringStores,
+    state: &WiringState,
+    want: &Desired,
+    temp: bool,
+) -> ManagedWiringItem {
+    let (id, label) = if temp {
+        ("system-temp", "System-wide temp folder")
+    } else {
+        ("user-env", "Tool cache folders for all programs")
+    };
+    let target = match stores.user_env.target() {
+        Ok(target) => target,
+        Err(error) => {
+            let mut entry = item(
+                id,
+                label,
+                ManagedWiringState::Unsupported,
+                error.to_string(),
+            );
+            entry.fix = Some("install the shell hook for your terminals instead".into());
+            return entry;
         }
-        let mut entry = if let Some(error) = first_error {
-            item(id, label, ManagedWiringState::Stale, error)
-        } else if temp && !state.system_temp && vars.iter().all(|v| v.expected.is_none()) {
-            if vars.is_empty() {
-                item(
-                    id,
-                    label,
-                    ManagedWiringState::Off,
-                    "Off. Programs keep their usual temp folder.",
-                )
-            } else {
-                item(
-                    id,
-                    label,
-                    ManagedWiringState::Stale,
-                    "Off, but TEMP/TMP still point to the managed folder.",
-                )
+    };
+    let mut names: Vec<&String> = want
+        .vars
+        .keys()
+        .chain(state.user_env.keys())
+        .filter(|name| is_temp(name) == temp)
+        .collect();
+    names.sort();
+    names.dedup();
+    let mut vars = Vec::new();
+    let mut first_error = None;
+    for name in names {
+        let persisted = match stores.user_env.get(name) {
+            Ok(value) => value.map(|v| v.value),
+            Err(error) => {
+                first_error.get_or_insert(error.to_string());
+                None
             }
-        } else if vars.is_empty() {
-            let reason = want
-                .vars_reason
-                .clone()
-                .unwrap_or_else(|| "nothing to write".into());
+        };
+        vars.push(ManagedWiringVar {
+            name: name.clone(),
+            expected: want.vars.get(name).cloned(),
+            persisted,
+            current: (stores.current_env)(name),
+            fresh: None,
+        });
+    }
+    let user_temp_gone =
+        temp && state.system_temp && want.user_temp.as_ref().is_some_and(|p| !p.is_dir());
+    let mut entry = if let Some(error) = first_error {
+        item(id, label, ManagedWiringState::Stale, error)
+    } else if let Some(error) = want
+        .vars_error
+        .as_ref()
+        .filter(|_| !temp || state.system_temp)
+    {
+        let mut entry = item(
+                id,
+                label,
+                ManagedWiringState::Stale,
+                format!("The folders cannot be worked out ({error}), so the values Helm wrote are left as they are."),
+            );
+        entry.fix =
+            Some("check that the location has a path on this machine, then run repair".into());
+        entry
+    } else if user_temp_gone {
+        item(
+            id,
+            label,
+            ManagedWiringState::Missing,
+            "TEMP and TMP point to the managed temp folder, but the folder is gone.",
+        )
+    } else if temp && !state.system_temp && vars.iter().all(|v| v.expected.is_none()) {
+        if vars.is_empty() {
             item(
                 id,
                 label,
                 ManagedWiringState::Off,
-                format!("Nothing to write: {reason}."),
+                "Off. Programs keep their usual temp folder.",
             )
-        } else if vars
-            .iter()
-            .all(|v| same_value(v.persisted.as_deref(), v.expected.as_deref()))
-        {
-            item(
-                id,
-                label,
-                ManagedWiringState::Ok,
-                if temp {
-                    "TEMP and TMP point to the managed temp folder for newly started programs."
-                } else {
-                    "Newly started programs, agents included, use the managed cache folders."
-                },
-            )
-        } else if vars.iter().all(|v| v.persisted.is_none()) {
-            item(id, label, ManagedWiringState::Missing, "Not written yet.")
         } else {
             item(
                 id,
                 label,
                 ManagedWiringState::Stale,
-                "Some values differ from the managed configuration.",
+                "Off, but TEMP/TMP still point to the managed folder.",
             )
-        };
-        if entry.state != ManagedWiringState::Ok && entry.state != ManagedWiringState::Off {
-            entry.fix = Some(if temp {
-                "run helm-cli managed wiring repair --system-temp on (or off)".into()
+        }
+    } else if vars.is_empty() {
+        let reason = want
+            .vars_reason
+            .clone()
+            .unwrap_or_else(|| "nothing to write".into());
+        item(
+            id,
+            label,
+            ManagedWiringState::Off,
+            format!("Nothing to write: {reason}."),
+        )
+    } else if vars
+        .iter()
+        .all(|v| same_value(v.persisted.as_deref(), v.expected.as_deref()))
+    {
+        item(
+            id,
+            label,
+            ManagedWiringState::Ok,
+            if temp {
+                "TEMP and TMP point to the managed temp folder for newly started programs."
             } else {
-                "run helm-cli managed wiring repair".into()
-            });
-        }
-        if temp && state.system_temp {
-            entry.detail.push_str(
-                " If this drive is missing when you sign in, programs cannot write temp files.",
-            );
-        }
-        entry.target = Some(target);
-        entry.vars = vars;
-        entry
+                "Newly started programs, agents included, use the managed cache folders."
+            },
+        )
+    } else if vars.iter().all(|v| v.persisted.is_none()) {
+        item(id, label, ManagedWiringState::Missing, "Not written yet.")
+    } else {
+        item(
+            id,
+            label,
+            ManagedWiringState::Stale,
+            "Some values differ from the managed configuration.",
+        )
+    };
+    if entry.state != ManagedWiringState::Ok
+        && entry.state != ManagedWiringState::Off
+        && entry.fix.is_none()
+    {
+        entry.fix = Some(if temp {
+            "run helm-cli managed wiring repair --system-temp on (or off)".into()
+        } else {
+            "run helm-cli managed wiring repair".into()
+        });
     }
+    if temp && state.system_temp {
+        entry.detail.push_str(
+            " If this drive is missing when you sign in, programs cannot write temp files.",
+        );
+    }
+    entry.target = Some(target);
+    entry.vars = vars;
+    entry
+}
 
-    /// Create (and pin) or release the `user-temp` folder.
-    fn sync_user_temp(
-        &self,
-        config: &Config,
-        file: &Path,
-        want: Option<&Path>,
-        was_on: bool,
-    ) -> Result<(), ManagedError> {
-        if let Some(path) = want {
-            if let Some(bucket) = path.parent() {
-                ensure_bucket_dir(bucket, file)?;
-            }
-            if !path.is_dir() {
-                fs::create_dir_all(path)
-                    .map_err(|e| ManagedError::io(path, "create temp folder", e))?;
-            }
-            if lease::read_disk(&path.join(lease::FILE_NAME))
-                .ok()
-                .flatten()
-                .is_none()
-            {
-                let lease = Lease::for_folder(
-                    None,
-                    "tmp".into(),
-                    Some("System-wide temp folder (Helm tool wiring)".into()),
-                    path.display().to_string(),
-                    now(),
-                )
-                .map_err(|e| super::actions::lease_error(path, e))?;
-                new_lease_file(path, &lease)?;
-            }
-            let canonical = super::config::canonical_folder(path, file, "pin")?;
-            let pinned = self
-                .config()?
-                .documents
-                .portable
-                .pin
-                .iter()
-                .any(|p| p.path == canonical);
-            if !pinned {
-                self.command(
-                    helm_api::ManagedFolderCommand::Pin {
-                        path: path.display().to_string(),
-                    },
-                    false,
-                )?;
-            }
-        } else if was_on {
-            let old = session_folder(
+/// Create the `user-temp` folder with a pinned `helm-wiring` lease, so cleanup
+/// never plans it; when system temp is turned off, unpin the old one.
+fn sync_user_temp(
+    config: &Config,
+    file: &Path,
+    want: Option<&Path>,
+    was_on: bool,
+) -> Result<(), ManagedError> {
+    let (path, pin) = match want {
+        Some(path) => (path.to_path_buf(), true),
+        None if was_on => {
+            match session_folder(
                 config,
                 file,
                 "sessions.root",
                 config.sessions.root.as_deref(),
                 "tmp",
-            )
-            .map(|t| t.join(USER_TEMP));
-            if let Some(old) = old.filter(|p| p.is_dir()) {
-                self.command(
-                    helm_api::ManagedFolderCommand::Unpin {
-                        path: old.display().to_string(),
-                    },
-                    false,
-                )
-                .ok();
+            ) {
+                Some(tmp) if tmp.join(USER_TEMP).is_dir() => (tmp.join(USER_TEMP), false),
+                _ => return Ok(()),
             }
         }
-        Ok(())
+        None => return Ok(()),
+    };
+    if pin {
+        if let Some(bucket) = path.parent() {
+            ensure_bucket_dir(bucket, file)?;
+        }
+        fs::create_dir_all(&path).map_err(|e| ManagedError::io(&path, "create temp folder", e))?;
     }
+    let lease_path = path.join(lease::FILE_NAME);
+    let previous = lease::read_disk(&lease_path).ok().flatten();
+    if previous
+        .as_ref()
+        .is_some_and(|l| l.pin == pin && l.producer == WIRING_PRODUCER)
+    {
+        return Ok(());
+    }
+    let lease = Lease::for_folder(
+        previous,
+        "tmp".into(),
+        Some("System-wide temp folder (Helm tool wiring)".into()),
+        path.display().to_string(),
+        now(),
+    )
+    .and_then(|l| l.pinned(pin, WIRING_PRODUCER))
+    .map_err(|e| super::actions::lease_error(&lease_path, e))?;
+    new_lease_file(&path, &lease)
 }
+
+/// Who wrote the `user-temp` lease.
+const WIRING_PRODUCER: &str = "helm-wiring";
 
 /// Sync the cache variables and the system-temp choice; broadcast once.
 fn sync_environment(
@@ -600,6 +653,11 @@ fn sync_environment(
     system_temp: bool,
 ) -> Result<EnvOutcome, ManagedError> {
     let mut outcome = EnvOutcome::default();
+    if want.vars_error.is_some() && !mode.remove_all {
+        // Without the wanted values, "no longer produced" cannot be told apart
+        // from "could not be worked out": change nothing.
+        return Ok(outcome);
+    }
     if mode.applies_to("user-env") {
         let (did, left) = sync_user_env(stores, state, &want.vars, mode, &|n| !is_temp(n))?;
         outcome.changed.insert("user-env".into(), did);
@@ -613,12 +671,14 @@ fn sync_environment(
             state.system_temp = system_temp;
             outcome.temp_was_on = Some(was_on);
         }
-        outcome
-            .changed
-            .insert("system-temp".into(), did || was_on != system_temp);
+        let folder_gone = want.user_temp.as_ref().is_some_and(|p| !p.is_dir());
+        outcome.changed.insert(
+            "system-temp".into(),
+            did || was_on != system_temp || folder_gone,
+        );
     }
     if mode.write && outcome.changed.values().any(|did| *did) {
-        stores.user_env.broadcast().ok();
+        outcome.broadcast_error = stores.user_env.broadcast().err().map(|e| e.to_string());
     }
     Ok(outcome)
 }
@@ -683,6 +743,11 @@ fn mark_outcome(items: &mut [ManagedWiringItem], outcome: &EnvOutcome) {
     for entry in items {
         if let Some(did) = outcome.changed.get(&entry.id) {
             entry.changed = *did;
+            if let Some(error) = outcome.broadcast_error.as_ref().filter(|_| *did) {
+                entry.detail.push_str(&format!(
+                    " Running programs were not told about the change ({error}); restart them to pick it up."
+                ));
+            }
         }
         if let Some(names) = outcome.conflicts.get(&entry.id).filter(|n| !n.is_empty()) {
             entry.state = ManagedWiringState::Conflict;
@@ -696,6 +761,24 @@ fn mark_outcome(items: &mut [ManagedWiringItem], outcome: &EnvOutcome) {
             );
         }
     }
+}
+
+/// On a dry run, the state an item would have after the change.
+fn predict(entry: &mut ManagedWiringItem, remove: bool) {
+    if matches!(
+        entry.state,
+        ManagedWiringState::Conflict | ManagedWiringState::Unsupported
+    ) {
+        return;
+    }
+    let (state, detail) = if remove {
+        (ManagedWiringState::Off, "Would be removed.")
+    } else {
+        (ManagedWiringState::Ok, "Would be written.")
+    };
+    entry.state = state;
+    entry.detail = detail.into();
+    entry.fix = None;
 }
 
 /// Fill in what a newly started program sees; returns how that was checked.

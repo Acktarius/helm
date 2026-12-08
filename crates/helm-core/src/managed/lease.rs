@@ -175,6 +175,14 @@ impl Lease {
         Self::from_fields(fields)
     }
 
+    /// This lease with `pin` set and `producer` recorded.
+    pub(super) fn pinned(mut self, pin: bool, producer: &str) -> Result<Self, LeaseError> {
+        self.fields.insert("pin".into(), to_raw_value(&pin)?);
+        self.fields
+            .insert("producer".into(), to_raw_value(producer)?);
+        Self::from_fields(self.fields)
+    }
+
     pub(super) fn end(&mut self, time: DateTime<Utc>) -> Result<(), LeaseError> {
         if self.ended.is_none() {
             let value = time.to_rfc3339_opts(SecondsFormat::AutoSi, true);

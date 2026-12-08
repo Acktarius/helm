@@ -22189,8 +22189,24 @@ expression: rendered
         "label": {
           "type": "string"
         },
+        "previous": {
+          "description": "The state before a repair or remove (absent for status).",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ManagedWiringState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "state": {
-          "$ref": "#/definitions/ManagedWiringState"
+          "description": "The state after this action; on a dry run, the state it would have.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ManagedWiringState"
+            }
+          ]
         },
         "target": {
           "type": [

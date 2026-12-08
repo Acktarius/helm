@@ -564,7 +564,11 @@ pub struct ManagedWiringVar {
 pub struct ManagedWiringItem {
     pub id: String,
     pub label: String,
+    /// The state after this action; on a dry run, the state it would have.
     pub state: ManagedWiringState,
+    /// The state before a repair or remove (absent for status).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<ManagedWiringState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
     pub detail: String,

@@ -377,13 +377,20 @@ fn repair_turns_system_temp_on_pinned_and_off_restoring_previous_values() {
     assert_eq!(env.get("TMP").unwrap().unwrap().value, path);
     assert!(Path::new(&path).ends_with("user-temp"));
     assert!(Path::new(&path).is_dir());
-    assert!(Path::new(&path).join(".helm-lease.json").is_file());
-    let pins = f.store.config().unwrap().documents.portable.pin;
-    assert!(
-        pins.iter()
-            .any(|p| dunce_like(&p.path.display().to_string()) == dunce_like(&path)),
-        "user-temp is pinned: {pins:?}"
-    );
+    // Review 02: a pinned lease from helm-wiring, so cleanup never plans it.
+    let lease: serde_json::Value =
+        serde_json::from_slice(&fs::read(Path::new(&path).join(".helm-lease.json")).unwrap())
+            .unwrap();
+    assert_eq!(lease["pin"], true, "{lease}");
+    assert_eq!(lease["producer"], "helm-wiring", "{lease}");
+    let plan = f.store.plan(None, None).unwrap();
+    for folder in plan
+        .folders
+        .iter()
+        .filter(|p| dunce_like(&p.path).contains("user-temp"))
+    {
+        assert_eq!(folder.verdict, helm_api::ManagedVerdict::Keep, "{folder:?}");
+    }
     // Repeating with the choice kept changes nothing.
     let again = f.run(ManagedWiringAction::Repair, None);
     assert!(!item(&again, "system-temp").changed);
@@ -395,8 +402,128 @@ fn repair_turns_system_temp_on_pinned_and_off_restoring_previous_values() {
     assert_eq!(item(&off, "system-temp").state, ManagedWiringState::Off);
     assert!(
         f.store.config().unwrap().documents.portable.pin.is_empty(),
-        "unpinned"
+        "nothing pinned in the configuration"
     );
+}
+
+/// The file store, except that telling running programs about a change fails.
+struct NoBroadcast(FileUserEnvStore);
+
+impl UserEnvStore for NoBroadcast {
+    fn target(&self) -> Result<String, helm_platform::user_env::UserEnvError> {
+        self.0.target()
+    }
+    fn get(
+        &self,
+        name: &str,
+    ) -> Result<Option<UserEnvValue>, helm_platform::user_env::UserEnvError> {
+        self.0.get(name)
+    }
+    fn set(
+        &self,
+        name: &str,
+        value: &UserEnvValue,
+    ) -> Result<(), helm_platform::user_env::UserEnvError> {
+        self.0.set(name, value)
+    }
+    fn delete(&self, name: &str) -> Result<(), helm_platform::user_env::UserEnvError> {
+        self.0.delete(name)
+    }
+    fn broadcast(&self) -> Result<(), helm_platform::user_env::UserEnvError> {
+        Err(helm_platform::user_env::UserEnvError::Unsupported {
+            reason: "no message window".into(),
+        })
+    }
+}
+
+/// Review 02 (minor): a failed change notice is reported, not dropped.
+#[test]
+fn repair_reports_a_failed_change_notice() {
+    let f = Fixture::new();
+    let mut stores = f.stores();
+    stores.user_env = Box::new(NoBroadcast(f.user_env()));
+    let report = f.run_with(&stores, ManagedWiringAction::Repair, None, false, &[]);
+    let env = item(&report, "user-env");
+    assert!(env.detail.contains("no message window"), "{env:?}");
+    assert!(
+        f.user_env().get("SCCACHE_DIR").unwrap().is_some(),
+        "the values are still written"
+    );
+}
+
+/// Review 02: a deleted user-temp folder is reported, and repair recreates it.
+#[test]
+fn status_reports_a_deleted_user_temp_folder_as_missing() {
+    let f = Fixture::new();
+    f.run(ManagedWiringAction::Repair, Some(true));
+    let path = f.user_env().get("TEMP").unwrap().unwrap().value;
+    fs::remove_dir_all(&path).unwrap();
+    let status = f.run(ManagedWiringAction::Status, None);
+    assert_eq!(
+        item(&status, "system-temp").state,
+        ManagedWiringState::Missing
+    );
+    let repaired = f.run(ManagedWiringAction::Repair, None);
+    let temp = item(&repaired, "system-temp");
+    assert_eq!(temp.state, ManagedWiringState::Ok);
+    assert!(temp.changed);
+    assert!(Path::new(&path).is_dir());
+}
+
+/// Review 02: a dry run shows each item's state before and the state it would have.
+#[test]
+fn remove_dry_run_reports_before_and_after_and_writes_nothing() {
+    let f = Fixture::new();
+    f.run(ManagedWiringAction::Repair, None);
+    let before = f.snapshot();
+    let dry = f.run_with(&f.stores(), ManagedWiringAction::Remove, None, true, &[]);
+    assert_eq!(f.snapshot(), before, "dry run writes nothing");
+    for id in ["user-env", "claude-hook", "shell-hook:bash"] {
+        let entry = item(&dry, id);
+        assert_eq!(entry.previous, Some(ManagedWiringState::Ok), "{entry:?}");
+        assert_eq!(entry.state, ManagedWiringState::Off, "{entry:?}");
+        assert!(entry.changed, "{entry:?}");
+    }
+
+    let dry = f.run_with(
+        &f.stores(),
+        ManagedWiringAction::Repair,
+        Some(true),
+        true,
+        &[],
+    );
+    let temp = item(&dry, "system-temp");
+    assert_eq!(temp.previous, Some(ManagedWiringState::Off), "{temp:?}");
+    assert_eq!(temp.state, ManagedWiringState::Ok, "{temp:?}");
+
+    let real = f.run(ManagedWiringAction::Remove, None);
+    let env = item(&real, "user-env");
+    assert_eq!(env.previous, Some(ManagedWiringState::Ok));
+    assert_eq!(env.state, ManagedWiringState::Off);
+}
+
+/// Review 02: when the cache folders cannot be worked out, repair must not take
+/// back the values Helm wrote.
+#[test]
+fn repair_keeps_owned_values_when_the_cache_folders_cannot_be_worked_out() {
+    let f = Fixture::new();
+    f.run(ManagedWiringAction::Repair, None);
+    let sccache = f.user_env().get("SCCACHE_DIR").unwrap().unwrap();
+    let record = fs::read(f.cfg.join(WIRING_STATE_FILE)).unwrap();
+
+    // The location stays selected but has no path on this machine (an unmounted
+    // drive, say), so its folders cannot be worked out.
+    let edit: ManagedConfigEdit =
+        serde_json::from_value(json!({"action": "reset", "setting": "paths.main"})).unwrap();
+    f.store.edit_config(edit, false).unwrap();
+
+    let report = f.run(ManagedWiringAction::Repair, None);
+    assert_eq!(f.user_env().get("SCCACHE_DIR").unwrap(), Some(sccache));
+    assert_eq!(fs::read(f.cfg.join(WIRING_STATE_FILE)).unwrap(), record);
+    let env = item(&report, "user-env");
+    assert_eq!(env.state, ManagedWiringState::Stale, "{env:?}");
+    assert!(!env.changed);
+    assert!(env.fix.is_some());
 }
 
 #[test]
