@@ -180,9 +180,9 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   {
     id: "general.record-recent-folders",
     section: "general",
-    label: "Keep recent folders for this session",
-    description: "Turning this off clears recent folders. Favorites and tab history stay available.",
-    keywords: ["navigation", "recent", "privacy", "favorites", "history"],
+    label: "Keep recent folders",
+    description: "Helm keeps the last 200 folders you opened, also after a restart. Turning this off deletes that list. Favorites and tab history stay available.",
+    keywords: ["navigation", "recent", "privacy", "favorites", "history", "go to", "restart", "saved", "remember", "clear"],
   },
   {
     id: "general.project-places",

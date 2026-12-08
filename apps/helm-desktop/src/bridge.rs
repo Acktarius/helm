@@ -107,6 +107,8 @@ pub struct ConfigDiagnostics {
     pub hotlist_error: Option<String>,
     /// Suggestions recovery, inactive-store, or attachment diagnostic.
     pub suggestions_error: Option<String>,
+    /// Recent-folders file recovered or inactive at startup.
+    pub recent_folders_error: Option<String>,
     /// Actionable reason the saved find searches path could not be resolved.
     /// The Find dialog's Saved page shows it; saved-search commands fail
     /// closed with a typed error meanwhile.
@@ -133,6 +135,7 @@ impl ConfigDiagnostics {
             keymap_error: state.keymap_error().map(str::to_owned),
             hotlist_error: state.hotlist_error().map(str::to_owned),
             suggestions_error: state.suggestions_error().map(str::to_owned),
+            recent_folders_error: state.recent_folders_error().map(str::to_owned),
             saved_searches_error: state.saved_searches_error().map(str::to_owned),
             discovery_error: state.discovery_error().map(str::to_owned),
         }
@@ -1211,6 +1214,7 @@ mod tests {
             keymap_error: None,
             hotlist_error: Some("hotlist file is malformed".to_owned()),
             suggestions_error: None,
+            recent_folders_error: None,
             saved_searches_error: Some("no data directory".to_owned()),
             discovery_error: None,
         };

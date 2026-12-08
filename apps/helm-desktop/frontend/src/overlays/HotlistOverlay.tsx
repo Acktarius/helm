@@ -12,7 +12,7 @@ import { FavoritesManagerOverlay } from "./FavoritesManagerOverlay";
 import type { FavoriteDraft } from "./favoritesManager";
 import { closeShellDialog, restoreDialogFocus } from "./dialog";
 import { trapTabFocus } from "./focusTrap";
-import { FolderPickerController, folderSources, folderDisplayPath, folderRowAction, folderRowSources, isSuggestion, suggestedHeadId, suggestionsVisible, type FolderPickerState } from "./folderPicker";
+import { FolderPickerController, connectionLabel, folderSources, folderDisplayPath, folderRowAction, folderRowSources, isSuggestion, suggestedHeadId, suggestionsVisible, type FolderPickerState } from "./folderPicker";
 import { aliasErrorText } from "./aliasPath";
 import { captureFolderContext, showProjectPlacesFile } from "./hotlist";
 import type { FavoriteRelocationHandoff } from "./favoriteRelocation";
@@ -773,6 +773,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
               <Glyph path={row.favorite_id ? phosphorPaths.star : isSuggestion(row) ? phosphorPaths.compass : phosphorPaths.dir} />
               <span class="favorites-picker__identity"><span class="favorites-picker__name">{row.name}</span><span class="favorites-picker__path"><Show when={row.dynamic} fallback={row.project?.relative_target ?? folderDisplayPath(row.path)}>{dynamic => <DynamicTemplate template={dynamic().template} />}</Show></span>
                 <Show when={presetSummary(row.view)}>{summary => <span class="favorites-picker__preset">{summary()}</span>}</Show>
+                <Show when={connectionLabel(row)}>{label => <span class="favorites-picker__preset" data-testid="connection-label">{label()}</span>}</Show>
                 <Show when={recordedHealthLabel(row.health)}>{label => <span class="favorites-picker__preset">{label()}</span>}</Show>
                 <Show when={rowError()?.id === row.id ? rowError() : null}>{failure => <span class="favorites-picker__row-error" role="alert" data-testid={row.project ? "project-row-error" : "suggestion-row-error"}>{failure().message}</span>}</Show>
                 <Show when={row.project && state().failedRowId === row.id && state().error}>{message => <span class="favorites-picker__row-error" role="alert" data-testid="project-row-error">{message()}</span>}</Show></span>

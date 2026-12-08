@@ -11,6 +11,7 @@ import { waitForFolderOpen } from "./hotlist";
 import type { FavoriteMutationResult, FavoriteRelocationChoice, HotlistRelocateArgs } from "../generated/api";
 import { relocationMessage, relocationConfirmationMessage, type RelocationPromptState } from "./favoriteRelocation";
 import { aliasError, aliasErrorText, aliasExpectation } from "./aliasPath";
+import { recentFoldersMessage } from "./suggestionSettings";
 import { errorKind, GROUP_TAB_LIMIT, groupExceedsLimit, openGroup, openPair, pairFailureText, type PairOptions } from "./places";
 import { DynamicTargetPreview, detailDestination, dynamicError, resolvedDestination, type DynamicDetail } from "./dynamicTarget";
 
@@ -64,8 +65,16 @@ export function folderDisplayPath(path: string): string {
   return "…" + separator + shown.split(/[/\\]/).filter(Boolean).slice(-3).join(separator);
 }
 
+/** A saved server row: "SFTP connection", or "SMB connection · connected". */
+export function connectionLabel(row: FolderSearchRow): string | null {
+  const connection = row.connection;
+  if (!connection) return null;
+  return (connection.kind === "sftp" ? "SFTP" : "SMB") + " connection" + (connection.connected ? " · connected" : "");
+}
+
 export function folderRowSources(row: FolderSearchRow): string {
   return [row.favorite_id ? "Favorite" : null, row.project ? "Project" : null, row.dynamic ? "Dynamic" : null, isSuggestion(row) ? "Suggested" : null, row.recent ? "Recent" : null,
+    connectionLabel(row),
     ...row.existing_tabs.map(tab => `Open in ${tab.pane} tab`),
     row.availability.kind === "connection_required" ? "Connect on Open" : null,
     row.availability.kind === "repair" ? "Needs repair" : null,
@@ -628,7 +637,12 @@ export class FolderPickerController {
     return result.ForgetSuggestion;
   }
   async clearRecent(): Promise<void> {
-    try { await execute("folders.recent_clear"); await this.refresh(); }
+    try {
+      const result = await execute("folders.recent_clear");
+      await this.refresh();
+      const transition = result && typeof result === "object" && "RecentFoldersCleared" in result ? result.RecentFoldersCleared : null;
+      if (transition?.kind === "remaining") this.#change({ error: recentFoldersMessage(transition) });
+    }
     catch (error) { this.#change({ error: error instanceof Error ? error.message : String(error) }); }
   }
 }

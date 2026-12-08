@@ -246,3 +246,13 @@ it("Never suggest announces a saved exclusion with pending disk removal", async 
     .toBe("Matching suggestions are hidden and will be removed at the next save. Choose another result to continue.");
   expect(options().map(item => item.getAttribute("aria-label")!.split(",")[0])).not.toContain("helm");
 });
+
+it("labels a saved server row as a connection, visibly and in its accessible name (go-to-search 3.2)", async () => {
+  rows = [...rows, row("connection:nas", "nas-backup", "/remote/sftp/nas", { connection: { kind: "sftp", connected: false } }),
+    row("connection:office", "office-files", "/remote/smb/office", { connection: { kind: "smb", connected: true } })];
+  await picker();
+  expect(option("nas-backup").getAttribute("aria-label")).toContain("SFTP connection");
+  expect(option("nas-backup").querySelector('[data-testid="connection-label"]')?.textContent).toBe("SFTP connection");
+  expect(option("office-files").querySelector('[data-testid="connection-label"]')?.textContent).toBe("SMB connection · connected");
+  expect(option("Docs").querySelector('[data-testid="connection-label"]')).toBeNull();
+});

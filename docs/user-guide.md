@@ -184,8 +184,8 @@ In the full picker, type a name, alias, group or part of a path. Letters typed
 in order with gaps also match: `prjhlm` finds `Projects\helm`. Such loose
 matches always appear after exact, prefix and substring matches, and those
 whose letters start words come first. Typing also finds saved SFTP and SMB
-servers by nickname, host or share; they are labelled **Connection** and
-connect only when you open them. **All**, **Favorites**, **Recent**
+servers by nickname, host or share; they are labelled **SFTP connection** or
+**SMB connection** and connect only when you open them. **All**, **Favorites**, **Recent**
 and **Open tabs** select the source; **Suggested** also appears when enabled and
 there are learned folders, and **Project** appears for an active or invalid
 project. Arrow keys choose a result; its full path

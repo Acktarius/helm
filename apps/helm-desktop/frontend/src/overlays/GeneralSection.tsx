@@ -289,8 +289,8 @@ export function GeneralSection(props: { onHistorySettingsSaved?: () => void }) {
         </div>
         <div class="appearance-choice settings-row">
           <div class="appearance-choice__copy">
-            <label class="appearance-choice__label" for="general-record-recent-folders">Keep recent folders for this session</label>
-            <p class="appearance-choice__help" id="general-record-recent-folders-help">Turning this off clears recent folders. Favorites and tab history stay available.</p>
+            <label class="appearance-choice__label" for="general-record-recent-folders">Keep recent folders</label>
+            <p class="appearance-choice__help" id="general-record-recent-folders-help">Helm keeps the last 200 folders you opened, also after a restart. Turning this off deletes that list. Favorites and tab history stay available.</p>
           </div>
           <input id="general-record-recent-folders" class="settings-switch" type="checkbox"
             checked={recordRecentFolders()} data-testid="general-record-recent-folders"

@@ -59,6 +59,8 @@ pub struct ShellState {
     hotlist_error: Option<String>,
     /// Non-fatal suggestions path, attachment, or recovery diagnostic.
     suggestions_error: Option<String>,
+    /// Recent-folders file recovered or inactive at startup.
+    recent_folders_error: Option<String>,
     /// Actionable reason the saved-searches store could not be resolved.
     ///
     /// Non-fatal: browsing and searching still work. The store stays
@@ -519,6 +521,13 @@ impl ShellState {
         if let Some(reason) = &suggestions_error {
             eprintln!("helm-desktop: folder suggestions: {reason}");
         }
+        let recent_folders_error = workspace
+            .recent_folders_status()
+            .as_ref()
+            .and_then(crate::suggestions_file::recent_folders_status_reason);
+        if let Some(reason) = &recent_folders_error {
+            eprintln!("helm-desktop: recent folders: {reason}");
+        }
 
         Ok(Self {
             favorites_notifier: Arc::new(Mutex::new(None)),
@@ -534,6 +543,7 @@ impl ShellState {
             queue_error,
             hotlist_error,
             suggestions_error,
+            recent_folders_error,
             saved_searches_error,
             settings_error,
             session_error,
@@ -572,6 +582,11 @@ impl ShellState {
     /// Non-fatal suggestions startup diagnostic, retained for Config.
     pub fn suggestions_error(&self) -> Option<&str> {
         self.suggestions_error.as_deref()
+    }
+
+    /// Recent-folders startup diagnostic, retained for Config.
+    pub fn recent_folders_error(&self) -> Option<&str> {
+        self.recent_folders_error.as_deref()
     }
 
     /// Non-fatal saved-searches resolution failure from startup, if any.
