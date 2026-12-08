@@ -340,6 +340,7 @@ impl SettingsChange {
             purge: report.purge,
             fresh: report.fresh,
             history: None,
+            recent_folders: None,
         }))
     }
 }

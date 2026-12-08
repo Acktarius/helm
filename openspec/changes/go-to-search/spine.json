@@ -1,0 +1,42 @@
+{
+  "change": "go-to-search",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "folder-navigation: Recent folders persist across restarts",
+      "library": "crates/helm-core/src/recent_folders/{store,writer}.rs",
+      "runtimeOwner": "Workspace open (attach + seed) and FolderState::promote_successful_visits → background save; folders.recent_clear; navigation.record_recent_folders transition",
+      "writes": "<data_dir>/recent-folders.toml",
+      "reads": "<data_dir>/recent-folders.toml at workspace open",
+      "uiConsumer": "Query::FolderSearch (Ctrl+D picker in desktop and TUI, helm-cli folders query)",
+      "evidence": "apps/helm-cli/tests/recent_folders.rs (restart, clear, multi-process) via forge e2e run"
+    },
+    {
+      "capability": "folder-navigation: Ranking (loose match classes 3-4)",
+      "library": "crates/helm-core/src/workspace/folders.rs rank_folder_candidates",
+      "runtimeOwner": "Workspace::folder_search (Query::FolderSearch)",
+      "writes": "FolderSearchWindow row order",
+      "reads": "favorites, recents, suggestions, open tabs, project places",
+      "uiConsumer": "Ctrl+D picker in desktop and TUI, helm-cli folders query",
+      "evidence": "apps/helm-cli/tests/recent_folders.rs loose-match assertion via forge e2e run"
+    },
+    {
+      "capability": "folder-navigation: Saved connections are a folder-query source",
+      "library": "crates/helm-core/src/workspace/folders.rs connection candidates; helm-api FolderConnectionObservation",
+      "runtimeOwner": "Workspace::folder_search (Query::FolderSearch); activation via folders.open",
+      "writes": "FolderSearchRow.connection",
+      "reads": "cached saved connections (folder_work.connections)",
+      "uiConsumer": "Ctrl+D picker connection label in desktop and TUI; helm-cli JSON",
+      "evidence": "apps/helm-cli/tests/recent_folders.rs connection-row assertion (zero connection attempts) via forge e2e run"
+    },
+    {
+      "capability": "desktop-config-ui: Recent folders setting states persistence",
+      "library": "apps/helm-desktop/frontend settings and diagnostics overlays",
+      "runtimeOwner": "Config UI navigation section and diagnostics overlay",
+      "writes": "navigation.record_recent_folders via typed settings path; folders.recent_clear",
+      "reads": "store diagnostics query",
+      "uiConsumer": "Config UI",
+      "evidence": "Vitest for settings description, settings search and diagnostics (task 3.2)"
+    }
+  ]
+}

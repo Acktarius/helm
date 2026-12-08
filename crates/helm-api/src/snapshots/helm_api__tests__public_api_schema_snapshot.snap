@@ -28081,8 +28081,32 @@ expression: rendered
                       "type": "null"
                     }
                   ]
+                },
+                "recent_folders": {
+                  "description": "Deletion of the recent-folders file when the command turned `record_recent_folders` off.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/SuggestionSettingsTransition"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers `folders.recent_clear`: the recent-folders file was deleted, or the paths that could not be.",
+          "type": "object",
+          "required": [
+            "RecentFoldersCleared"
+          ],
+          "properties": {
+            "RecentFoldersCleared": {
+              "$ref": "#/definitions/SuggestionSettingsTransition"
             }
           },
           "additionalProperties": false

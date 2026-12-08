@@ -37,6 +37,11 @@ struct FolderVisits {
     revision: u64,
     recent: VecDeque<FavoriteTarget>,
     pending: Vec<PendingVisit>,
+    /// Entries of `recent` that belong in the recent-folders file: restored
+    /// from it, or eligible visits queued for it. The rest are session-only.
+    durable: HashSet<FavoriteTarget>,
+    /// Changes the recent-folders writer has not taken yet.
+    unsaved: Vec<super::recent_store::RecentOp>,
 }
 
 struct PendingVisit {
@@ -63,11 +68,93 @@ impl FolderState {
                 revision: 0,
                 recent: VecDeque::new(),
                 pending: Vec::new(),
+                durable: HashSet::new(),
+                unsaved: Vec::new(),
             }),
         }
     }
     fn visits(&self) -> MutexGuard<'_, FolderVisits> {
         self.visits.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn recording_enabled(&self) -> bool {
+        self.visits().enabled
+    }
+
+    /// Stored recents, newest first, go after this session's own visits.
+    pub(super) fn seed_recents(&self, restored: Vec<FavoriteTarget>) {
+        let mut visits = self.visits();
+        if !visits.enabled || restored.is_empty() {
+            return;
+        }
+        for target in restored {
+            if !visits.recent.contains(&target) {
+                visits.recent.push_back(target.clone());
+            }
+            visits.durable.insert(target);
+        }
+        visits.recent.truncate(MAX_RECENT_FOLDERS);
+        visits.revision = visits.revision.wrapping_add(1);
+    }
+
+    pub(super) fn take_recent_ops(&self) -> Vec<super::recent_store::RecentOp> {
+        std::mem::take(&mut self.visits().unsaved)
+    }
+
+    /// Make the durable part of the list match `stored` (newest first), the
+    /// file after a save. Session-only entries and changes still waiting for
+    /// the writer stay as they are.
+    // ponytail: O(n²) over at most 200 entries per save.
+    pub(super) fn rebuild_recents(&self, stored: Vec<FavoriteTarget>) {
+        use super::recent_store::{target_of, RecentOp};
+        let mut visits = self.visits();
+        if !visits.enabled {
+            return;
+        }
+        let mut waiting = HashSet::new();
+        let mut forgotten = HashSet::new();
+        for op in &visits.unsaved {
+            match op {
+                RecentOp::Record(path) => waiting.insert(target_of(path.clone())),
+                RecentOp::Forget(path) => forgotten.insert(target_of(path.clone())),
+            };
+        }
+        let stored: Vec<FavoriteTarget> = stored
+            .into_iter()
+            .filter(|target| !forgotten.contains(target))
+            .collect();
+        let durable = std::mem::take(&mut visits.durable);
+        visits.recent.retain(|target| {
+            !durable.contains(target) || waiting.contains(target) || stored.contains(target)
+        });
+        let mut anchor: Option<usize> = None;
+        for target in &stored {
+            let at = match visits.recent.iter().position(|saved| saved == target) {
+                Some(found) => found,
+                None => {
+                    let at = anchor.map_or(0, |previous| previous + 1);
+                    visits.recent.insert(at, target.clone());
+                    at
+                }
+            };
+            anchor = Some(at);
+        }
+        visits.recent.truncate(MAX_RECENT_FOLDERS);
+        let kept: HashSet<FavoriteTarget> = visits.recent.iter().cloned().collect();
+        visits.durable = stored
+            .into_iter()
+            .chain(waiting)
+            .filter(|target| kept.contains(target))
+            .collect();
+        visits.revision = visits.revision.wrapping_add(1);
+    }
+
+    pub(super) fn clear_recents(&self) {
+        let mut visits = self.visits();
+        visits.recent.clear();
+        visits.durable.clear();
+        visits.unsaved.clear();
+        visits.revision = visits.revision.wrapping_add(1);
     }
 }
 
@@ -97,8 +184,9 @@ impl FolderState {
                 }
             }
         }
+        let mut eligible = Vec::new();
         for pending in learned {
-            super::suggestions::learn_successful_folder_visit(
+            if let Some(path) = super::suggestions::learn_successful_folder_visit(
                 suggestions,
                 pending.admission,
                 &pending.target,
@@ -106,7 +194,22 @@ impl FolderState {
                 pending.tab.get(),
                 pending.kind,
                 pending.favorite,
-            );
+            ) {
+                eligible.push((pending.target, path));
+            }
+        }
+        if eligible.is_empty() {
+            return;
+        }
+        let mut visits = self.visits();
+        for (target, path) in eligible {
+            // A clear or forget since promotion wins over the visit.
+            if visits.enabled && visits.recent.contains(&target) {
+                visits.durable.insert(target);
+                visits
+                    .unsaved
+                    .push(super::recent_store::RecentOp::Record(path));
+            }
         }
     }
 }
@@ -526,16 +629,30 @@ impl Workspace {
         let before = visits.recent.len();
         visits.recent.retain(|saved| saved != target);
         visits.pending.retain(|pending| pending.target != *target);
+        visits.durable.remove(target);
+        if let Some(path) = super::recent_store::path_of(target) {
+            visits.unsaved.retain(|op| {
+                !matches!(op, super::recent_store::RecentOp::Record(queued) if *queued == path)
+            });
+            visits
+                .unsaved
+                .push(super::recent_store::RecentOp::Forget(path));
+        }
         if visits.recent.len() != before {
             visits.revision = visits.revision.wrapping_add(1);
         }
     }
 
-    pub fn clear_recent_folders(&self) {
+    /// Empty recents in memory and delete the recent-folders file.
+    pub fn clear_recent_folders(&self) -> helm_api::SuggestionSettingsTransition {
         self.record_successful_folder_visits();
-        let mut visits = self.folder_state.visits();
-        visits.recent.clear();
-        visits.revision = visits.revision.wrapping_add(1);
+        super::recent_store::clear(&self.suggestions, &self.folder_state)
+    }
+
+    /// The recent-folders file as this process last saw it; `None` while no
+    /// store is attached.
+    pub fn recent_folders_status(&self) -> Option<crate::recent_folders::RecentStatus> {
+        super::recent_store::status(&self.suggestions)
     }
 
     pub(super) fn set_record_recent_folders(&self, enabled: bool) {
@@ -548,6 +665,8 @@ impl Workspace {
         if !enabled {
             visits.recent.clear();
             visits.pending.clear();
+            visits.durable.clear();
+            visits.unsaved.clear();
         }
         visits.revision = visits.revision.wrapping_add(1);
     }

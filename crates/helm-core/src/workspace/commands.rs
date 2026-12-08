@@ -803,7 +803,7 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NoArgs, _>(
         CommandId::new("folders.recent_clear"),
         |ws, NoArgs| {
-            ws.clear_recent_folders();
+            let _ = ws.clear_recent_folders();
             Ok(())
         },
     )?;

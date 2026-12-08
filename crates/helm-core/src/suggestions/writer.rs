@@ -68,9 +68,19 @@ pub trait SuggestionSettingsProbe: Send + Sync {
     fn settings_load_count(&self) -> u64 {
         0
     }
+
+    /// `navigation.record_recent_folders`, read on the recent-folders write
+    /// path so another process turning it off stops this one's saves.
+    fn record_recent_folders(&self) -> bool {
+        true
+    }
 }
 
 impl SuggestionSettingsProbe for Box<dyn SuggestionSettingsProbe> {
+    fn record_recent_folders(&self) -> bool {
+        (**self).record_recent_folders()
+    }
+
     fn suggestions_effective(&self) -> Result<bool, SuggestionStoreError> {
         (**self).suggestions_effective()
     }

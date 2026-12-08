@@ -173,6 +173,13 @@ impl SuggestionSettingsProbe for SettingsSuggestionsProbe {
     fn settings_load_count(&self) -> u64 {
         self.loads.load(Ordering::SeqCst)
     }
+
+    fn record_recent_folders(&self) -> bool {
+        // ponytail: an unreadable settings file keeps the in-process switch in charge.
+        SettingsStore::at(self.path.as_path())
+            .load()
+            .map_or(true, |settings| settings.navigation.record_recent_folders)
+    }
 }
 
 /// Settings transition with no workspace. Task 8.1's `settings set` calls this

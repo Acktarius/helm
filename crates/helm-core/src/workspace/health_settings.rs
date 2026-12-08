@@ -460,15 +460,28 @@ impl PreparedFavoriteHealthSettings {
                     self.permission.store(true, Ordering::Release);
                 }
             }
+            let recent_folders = super::recent_store::apply_settings(
+                &self.suggestions,
+                &previous.navigation,
+                &settings.navigation,
+            );
             let history = history?;
-            Ok(match report {
-                Some(report) => Some(QueryResult::SuggestionSettingsUpdated {
+            Ok(match (report, recent_folders) {
+                (Some(report), recent_folders) => Some(QueryResult::SuggestionSettingsUpdated {
                     disabled: report.disabled,
                     purge: report.purge,
                     fresh: report.fresh,
                     history,
+                    recent_folders,
                 }),
-                None => history.map(QueryResult::HistorySettingsUpdated),
+                (None, Some(recent_folders)) => Some(QueryResult::SuggestionSettingsUpdated {
+                    disabled: None,
+                    purge: None,
+                    fresh: false,
+                    history,
+                    recent_folders: Some(recent_folders),
+                }),
+                (None, None) => history.map(QueryResult::HistorySettingsUpdated),
             })
         })();
         outcome

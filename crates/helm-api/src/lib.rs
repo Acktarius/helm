@@ -2932,7 +2932,14 @@ pub enum QueryResult {
         /// History outcome when the same command also changed retention.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         history: Option<HistorySettingsUpdate>,
+        /// Deletion of the recent-folders file when the command turned
+        /// `record_recent_folders` off.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recent_folders: Option<SuggestionSettingsTransition>,
     },
+    /// Answers `folders.recent_clear`: the recent-folders file was deleted, or
+    /// the paths that could not be.
+    RecentFoldersCleared(SuggestionSettingsTransition),
     /// A saved or previewed History retention change.
     HistorySettingsUpdated(HistorySettingsUpdate),
     FolderQuickMenu(FolderQuickMenu),

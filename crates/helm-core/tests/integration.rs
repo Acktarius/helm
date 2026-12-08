@@ -180,6 +180,7 @@ mod properties_route;
 mod provider_identity;
 mod provider_strict_errors;
 mod queue_reveal;
+mod recent_folders_store;
 mod recent_search_store;
 mod recent_searches;
 mod recorded_drag_export;
