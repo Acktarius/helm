@@ -273,3 +273,13 @@ describe("SettingsSearchController", () => {
     expect(controller.escape()).toBe("pass-through");
   });
 });
+
+it("says which recent folders are kept and what turning them off deletes (go-to-search review)", () => {
+  const entry = SETTINGS_SEARCH_INDEX.find(item => item.id === "general.record-recent-folders")!;
+  expect(entry.description).toContain("recent local folders on this device, also after a restart");
+  expect(entry.description).toContain("Network and removable folders are kept only when their Include switch is on");
+  expect(entry.description).toContain("excluded folders never are");
+  expect(entry.description).toContain("Turning this off or Clear recent folders deletes what was kept");
+  const section = readFileSync(new URL("./GeneralSection.tsx", import.meta.url), "utf8");
+  expect(section).toContain(entry.description);
+});

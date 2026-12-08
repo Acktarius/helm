@@ -98,6 +98,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   // The core suggestions observation decides whether any Suggested UI exists at all.
   const [suggestions, setSuggestions] = createSignal(false);
   const [suggestionNotice, setSuggestionNotice] = createSignal<string | null>(null);
+  const [recentNotice, setRecentNotice] = createSignal<string | null>(null);
   const [rowError, setRowError] = createSignal<{ id: string; message: string } | null>(null);
   const completionIntent = "favorite-complete-" + crypto.randomUUID();
   let completionIssued = false, pathRead = 0, confirmed = false, alive = true, composing = false;
@@ -767,7 +768,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
             <li id={optionId(row.id)} role="option" tabIndex={-1} aria-selected={row.id === state().selectedId} class="favorites-picker__row"
               classList={{ "favorites-picker__row--selected": row.id === state().selectedId, "favorites-picker__row--suggested": isSuggestion(row) }} title={displayPath(row.path)}
               data-suggested={isSuggestion(row) ? "true" : undefined}
-              aria-label={[row.name, row.project?.relative_target, displayPath(row.path), folderRowSources(row), folderRowAction(row, context()?.source.pane), presetSummary(row.view), recordedHealthLabel(row.health)].filter(Boolean).join(", ")}
+              aria-label={[row.name, row.project?.relative_target, displayPath(row.path), folderRowSources(row), connectionLabel(row), folderRowAction(row, context()?.source.pane), presetSummary(row.view), recordedHealthLabel(row.health)].filter(Boolean).join(", ")}
               onPointerDown={event => event.preventDefault()} onClick={() => { controller?.select(row.id); if (!row.dynamic) void activate(); }}
               onContextMenu={event => { event.preventDefault(); controller?.select(row.id); openRowMenu(); }}>
               <Glyph path={row.favorite_id ? phosphorPaths.star : isSuggestion(row) ? phosphorPaths.compass : phosphorPaths.dir} />
@@ -837,6 +838,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
         <Show when={!explicit() && !state().loading && (state().page?.rows.length ?? 0) + (state().page?.pairs?.length ?? 0) === 0}><p class="favorites-picker__empty">
           {text() ? "No matching folders. Try another search or enter a full path." : state().source === "recent" ? "No recent folders this session." : state().source === "suggested" ? "No suggested folders." : state().source === "open_tabs" ? "No folder tabs are open." : "No favorites yet. Add this folder, or enter a path above."}</p></Show>
         <Show when={suggestionNotice()}>{notice => <p class="favorites-picker__status" role="status" data-testid="suggestion-notice">{notice()} Choose another result to continue.</p>}</Show>
+        <Show when={recentNotice()}>{notice => <p class="favorites-picker__status" role="status" data-testid="recent-notice">{notice()}</p>}</Show>
         <Show when={state().selectionMissing && !suggestionNotice()}><p class="favorites-picker__status" role="status">The selected folder is no longer available. Choose another result.</p></Show>
         <Show when={completion()?.incomplete}><p class="favorites-picker__status" role="status">More folders may match. Type more of the name to narrow completion.</p></Show>
         <Show when={aliasCompletions()?.more}><p class="favorites-picker__status" role="status">More aliases match. Type more of the name to narrow completion.</p></Show>
@@ -928,7 +930,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
             <button type="button" disabled={busy()} onClick={() => void manage(favorite().id, true)}>Rename… <kbd>F2</kbd></button>
             <button type="button" disabled={busy() || !store()?.mutations_available} onClick={askRemove}>Remove favorite… <kbd>Del</kbd></button>
           </div>}</Show>
-          <button type="button" onClick={() => void controller?.clearRecent()}>Clear recent folders</button>
+          <button type="button" onClick={() => { setRecentNotice(null); void controller?.clearRecent().then(setRecentNotice); }}>Clear recent folders</button>
           <button type="button" onClick={() => { close(); props.onLocations?.(context()!.source.pane); }}>Locations…</button>
           <button type="button" onClick={() => { void execute("hotlist.refresh").then(async () => { await controller?.refresh(); await refreshCurrent(); }).catch(error => setActionError(String(error))); }}>Reload favorites</button>
         </div></Show>

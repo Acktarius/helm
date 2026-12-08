@@ -191,13 +191,7 @@ impl RecentWriter {
         self.seen = None;
         let _lock = match self.acquire_lock() {
             Ok(lock) => lock,
-            Err(_) => {
-                return artifact_paths(&self.path)
-                    .into_iter()
-                    .filter(|path| path.exists())
-                    .map(|path| path.display().to_string())
-                    .collect()
-            }
+            Err(_) => return leftover_artifacts(&self.path),
         };
         if let Loaded::Inactive = self.read_newer_only() {
             return vec![self.path.display().to_string()];
@@ -365,6 +359,16 @@ fn merge(
 }
 
 /// The file, its damaged-file copy and any atomic-write temp siblings.
+/// The recent-folders file and its siblings (corrupt copy, temp files) that
+/// exist now; what a delete that could not take the lock leaves behind.
+pub fn leftover_artifacts(path: &Path) -> Vec<String> {
+    artifact_paths(path)
+        .into_iter()
+        .filter(|path| path.exists())
+        .map(|path| path.display().to_string())
+        .collect()
+}
+
 fn artifact_paths(path: &Path) -> Vec<PathBuf> {
     let mut paths = vec![path.to_path_buf(), sibling(path, CORRUPT_FILE_NAME)];
     let Some(prefix) = path

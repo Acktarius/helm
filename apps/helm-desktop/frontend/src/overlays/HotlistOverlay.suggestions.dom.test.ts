@@ -76,6 +76,7 @@ beforeEach(() => {
       if (id === "folders.forget_suggestion") return forgetReply(args!);
       if (id === "folders.open") return openReply();
       if (id === "folders.cancel") return null;
+      if (id === "folders.recent_clear") return { RecentFoldersCleared: { kind: "deleted" } };
       if (id === "hotlist.add") {
         rows = rows.map(item => item.id === suggestedA.id ? { ...item, suggested: false, favorite_id: "fav-new" } : item);
         return { FavoriteMutation: { changed: true, record_id: "fav-new", revision: "store-2", undo_token: "undo-1" } };
@@ -255,4 +256,18 @@ it("labels a saved server row as a connection, visibly and in its accessible nam
   expect(option("nas-backup").querySelector('[data-testid="connection-label"]')?.textContent).toBe("SFTP connection");
   expect(option("office-files").querySelector('[data-testid="connection-label"]')?.textContent).toBe("SMB connection · connected");
   expect(option("Docs").querySelector('[data-testid="connection-label"]')).toBeNull();
+  // Shown once: the visible label, not repeated in the source line (group 3 review).
+  expect(option("nas-backup").textContent!.split("SFTP connection").length - 1).toBe(1);
+});
+
+it("says the saved list was deleted after Clear recent folders (go-to-search review)", async () => {
+  await picker();
+  option("Docs").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  await settle();
+  const clear = [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Clear recent folders");
+  expect(clear, "Clear recent folders").toBeDefined();
+  clear!.click();
+  await settle();
+  expect(executed("folders.recent_clear")).toHaveLength(1);
+  expect(document.querySelector('[data-testid="recent-notice"]')?.textContent).toBe("Saved recent folders were deleted.");
 });

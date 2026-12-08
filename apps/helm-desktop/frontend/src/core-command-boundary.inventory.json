@@ -1331,84 +1331,84 @@
       "file": "overlays/folderPicker.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 223,
+      "line": 222,
       "column": 27
     },
     {
       "file": "overlays/folderPicker.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 373,
+      "line": 372,
       "column": 29
     },
     {
       "file": "overlays/folderPicker.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 403,
+      "line": 402,
       "column": 63
     },
     {
       "file": "overlays/folderPicker.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 408,
+      "line": 407,
       "column": 27
     },
     {
       "file": "overlays/folderPicker.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 422,
+      "line": 421,
       "column": 73
     },
     {
       "file": "overlays/folderPicker.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 459,
+      "line": 458,
       "column": 22
     },
     {
       "file": "overlays/folderPicker.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 469,
+      "line": 468,
       "column": 25
     },
     {
       "file": "overlays/folderPicker.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 471,
+      "line": 470,
       "column": 51
     },
     {
       "file": "overlays/folderPicker.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 482,
+      "line": 481,
       "column": 49
     },
     {
       "file": "overlays/folderPicker.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 483,
+      "line": 482,
       "column": 13
     },
     {
       "file": "overlays/folderPicker.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 634,
+      "line": 633,
       "column": 26
     },
     {
       "file": "overlays/folderPicker.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 641,
+      "line": 642,
       "column": 28
     },
     {
@@ -1499,91 +1499,91 @@
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 293,
+      "line": 294,
       "column": 32
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 346,
+      "line": 347,
       "column": 28
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 360,
+      "line": 361,
       "column": 28
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 398,
+      "line": 399,
       "column": 60
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 423,
+      "line": 424,
       "column": 32
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 433,
+      "line": 434,
       "column": 30
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 501,
+      "line": 502,
       "column": 28
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 523,
+      "line": 524,
       "column": 28
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 566,
+      "line": 567,
       "column": 28
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 590,
+      "line": 591,
       "column": 28
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 616,
+      "line": 617,
       "column": 28
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 624,
+      "line": 625,
       "column": 17
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 933,
+      "line": 935,
       "column": 55
     },
     {
@@ -2362,7 +2362,7 @@
       "file": "overlays/folderPicker.ts",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 272,
+      "line": 271,
       "column": 27
     },
     {
@@ -2397,28 +2397,28 @@
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 204,
+      "line": 205,
       "column": 10
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 227,
+      "line": 228,
       "column": 28
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 236,
+      "line": 237,
       "column": 46
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 292,
+      "line": 293,
       "column": 38
     },
     {

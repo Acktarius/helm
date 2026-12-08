@@ -74,7 +74,6 @@ export function connectionLabel(row: FolderSearchRow): string | null {
 
 export function folderRowSources(row: FolderSearchRow): string {
   return [row.favorite_id ? "Favorite" : null, row.project ? "Project" : null, row.dynamic ? "Dynamic" : null, isSuggestion(row) ? "Suggested" : null, row.recent ? "Recent" : null,
-    connectionLabel(row),
     ...row.existing_tabs.map(tab => `Open in ${tab.pane} tab`),
     row.availability.kind === "connection_required" ? "Connect on Open" : null,
     row.availability.kind === "repair" ? "Needs repair" : null,
@@ -636,13 +635,16 @@ export class FolderPickerController {
     await this.refresh();
     return result.ForgetSuggestion;
   }
-  async clearRecent(): Promise<void> {
+  /** Answers the status to show when core deleted the saved list; files it
+   *  kept are reported as an error. */
+  async clearRecent(): Promise<string | null> {
     try {
       const result = await execute("folders.recent_clear");
       await this.refresh();
       const transition = result && typeof result === "object" && "RecentFoldersCleared" in result ? result.RecentFoldersCleared : null;
-      if (transition?.kind === "remaining") this.#change({ error: recentFoldersMessage(transition) });
+      if (transition?.kind === "remaining") { this.#change({ error: recentFoldersMessage(transition) }); return null; }
+      return recentFoldersMessage(transition);
     }
-    catch (error) { this.#change({ error: error instanceof Error ? error.message : String(error) }); }
+    catch (error) { this.#change({ error: error instanceof Error ? error.message : String(error) }); return null; }
   }
 }

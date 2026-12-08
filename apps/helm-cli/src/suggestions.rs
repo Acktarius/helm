@@ -375,8 +375,7 @@ fn clear_recent_folders(path: &Path) -> helm_api::SuggestionSettingsTransition {
     );
     let remaining = match opened {
         Ok((mut writer, _)) => writer.clear(),
-        Err(_) if path.exists() => vec![path.display().to_string()],
-        Err(_) => Vec::new(),
+        Err(_) => helm_core::recent_folders::leftover_artifacts(path),
     };
     if remaining.is_empty() {
         T::Deleted {}

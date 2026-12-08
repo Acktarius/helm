@@ -237,6 +237,13 @@ fn clear_without_a_writer_reports_the_file_it_kept() {
     visit(&mut seed, "/a");
     seed.flush_suggestions().expect("seed");
     drop(seed);
+    // Group 3 review nit: every leftover sibling is reported, not only the file.
+    let corrupt = dir
+        .path()
+        .join(helm_core::recent_folders::CORRUPT_FILE_NAME);
+    let temp = dir.path().join(format!("{FILE_NAME}.123-1.tmp"));
+    std::fs::write(&corrupt, "old").expect("corrupt copy");
+    std::fs::write(&temp, "partial").expect("temp file");
     let lock = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -252,7 +259,10 @@ fn clear_without_a_writer_reports_the_file_it_kept() {
     assert_eq!(
         ws.clear_recent_folders(),
         SuggestionSettingsTransition::Remaining {
-            paths: vec![dir.path().join(FILE_NAME).display().to_string()]
+            paths: [dir.path().join(FILE_NAME), corrupt, temp]
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect()
         }
     );
     assert!(dir.path().join(FILE_NAME).exists());

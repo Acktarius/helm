@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 pub use store::{
     read_recent, write_recent, ReadRecent, RecentCorrupt, RecentRecord, RecentSnapshot,
 };
-pub use writer::{RecentSave, RecentStatus, RecentStoreError, RecentWriter};
+pub use writer::{leftover_artifacts, RecentSave, RecentStatus, RecentStoreError, RecentWriter};
 
 /// Schema version this build writes.
 pub const SCHEMA_VERSION: u32 = 1;

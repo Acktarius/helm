@@ -16,7 +16,9 @@ use helm_api::{FavoriteTarget, SuggestionSettingsTransition};
 use super::folders::FolderState;
 use super::suggestions::SuggestionsState;
 use crate::clock::Clock;
-use crate::recent_folders::{path_beside, RecentSave, RecentStatus, RecentWriter};
+use crate::recent_folders::{
+    leftover_artifacts, path_beside, RecentSave, RecentStatus, RecentWriter,
+};
 use crate::suggestions::{SuggestionPath, SuggestionTimings};
 
 /// A change waiting for the writer.
@@ -134,14 +136,7 @@ fn clear_file(
 ) -> Option<SuggestionSettingsTransition> {
     let remaining = match writer.as_mut() {
         Some(writer) => writer.clear(),
-        None => {
-            let path = lock(&state.recent_path).clone()?;
-            if path.exists() {
-                vec![path.display().to_string()]
-            } else {
-                Vec::new()
-            }
-        }
+        None => leftover_artifacts(&lock(&state.recent_path).clone()?),
     };
     Some(if remaining.is_empty() {
         SuggestionSettingsTransition::Deleted {}
