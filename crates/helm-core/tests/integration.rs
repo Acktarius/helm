@@ -99,6 +99,7 @@ mod find_results_view;
 mod folder_activation;
 mod folder_destination_resolution;
 mod folder_destination_search;
+mod folder_loose_match;
 mod folder_search;
 mod folder_suggestions_api;
 mod folder_suggestions_contract;

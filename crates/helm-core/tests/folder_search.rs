@@ -106,7 +106,7 @@ fn search_finds_the_thousandth_record_without_provider_or_store_reads() {
 }
 
 #[test]
-fn direct_match_anywhere_suppresses_fuzzy_and_exact_alias_beats_prefix() {
+fn fuzzy_ranks_after_direct_matches_and_exact_alias_beats_prefix() {
     let mut exact = record(0, "Different", "/exact");
     exact.alias = Some("Src".into());
     let prefix = record(1, "src-extra", "/prefix");
@@ -123,7 +123,7 @@ fn direct_match_anywhere_suppresses_fuzzy_and_exact_alias_beats_prefix() {
             .iter()
             .map(|row| row.id.as_str())
             .collect::<Vec<_>>(),
-        ["f0", "f1"]
+        ["f0", "f1", "f2"]
     );
     let page = workspace
         .folder_search(FolderSearchArgs {

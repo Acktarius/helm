@@ -1344,27 +1344,15 @@ fn rank_folder_candidates(
     }
     let text = query.text.trim().to_lowercase();
     let words: Vec<_> = text.split_whitespace().collect();
-    let direct_exists = destination
-        || words.is_empty()
-        || indices.iter().any(|index| {
-            let candidate = &candidates[*index];
-            direct_rank(&candidate.fields, &candidate.exact, &text, &words).is_some()
-        })
-        || pairs
-            .iter()
-            .any(|pair| direct_rank(&pair.fields, &pair.exact, &text, &words).is_some());
     let rank = |fields: &[String], exact: &[String]| {
         if destination && (words.is_empty() || path_input) {
             None
         } else if words.is_empty() {
             Some(0)
-        } else if direct_exists {
+        } else if destination {
             direct_rank(fields, exact, &text, &words)
         } else {
-            words
-                .iter()
-                .all(|word| fields.iter().any(|field| subsequence(word, field)))
-                .then_some(3)
+            direct_rank(fields, exact, &text, &words).or_else(|| loose_rank(fields, &words))
         }
     };
     let mut ranked_pairs: Vec<_> = pairs
@@ -1710,6 +1698,38 @@ fn direct_rank(fields: &[String], exact: &[String], text: &str, words: &[&str]) 
     } else {
         Some(2)
     }
+}
+
+/// 3 when every word is a subsequence of some field starting at a word
+/// start, 4 when every word is only a subsequence somewhere.
+fn loose_rank(fields: &[String], words: &[&str]) -> Option<u8> {
+    let mut class = 3;
+    for word in words {
+        if fields
+            .iter()
+            .any(|field| word_start_subsequence(word, field))
+        {
+            continue;
+        }
+        if !fields.iter().any(|field| subsequence(word, field)) {
+            return None;
+        }
+        class = 4;
+    }
+    Some(class)
+}
+
+fn word_start_subsequence(needle: &str, haystack: &str) -> bool {
+    let Some(first) = needle.chars().next() else {
+        return true;
+    };
+    let rest = &needle[first.len_utf8()..];
+    let mut previous: Option<char> = None;
+    haystack.char_indices().any(|(at, found)| {
+        let starts = previous.is_none_or(|before| matches!(before, '/' | '\\' | ' ' | '-' | '_'));
+        previous = Some(found);
+        starts && found == first && subsequence(rest, &haystack[at + found.len_utf8()..])
+    })
 }
 
 fn subsequence(needle: &str, haystack: &str) -> bool {
