@@ -4,6 +4,7 @@
 //! (`autotests = false`), so a new test file must be added as `mod <name>;` below.
 //! Run one file's tests: `cargo test -p <crate> --test integration <name>::`.
 
+mod claude_hook;
 mod clipboard;
 mod dir_enum_probe;
 mod dir_link;
@@ -16,16 +17,20 @@ mod folder_identity_existing_path;
 mod folder_identity_linux;
 mod folder_identity_macos;
 mod folder_identity_windows;
+mod fresh_env;
 mod known_folders;
 mod name_index_translation;
 mod rename_no_replace;
 mod rename_no_replace_publish;
 mod scheduler;
 mod shell_hook;
+mod shell_hook_cli;
 mod smb_mount;
 mod smb_network;
+mod support_shell;
 mod trash_exports;
 mod trash_undo_contract;
+mod user_env;
 
 /// With `autotests = false`, Cargo ignores new `tests/*.rs` files unless a test-crate root
 /// declares them. This fails if a file was added without a `mod` line, so no test is

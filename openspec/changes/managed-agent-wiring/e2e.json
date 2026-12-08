@@ -1,0 +1,15 @@
+{
+  "change": "managed-agent-wiring",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-helm-cli",
+      "cmd": "cargo build -p helm-cli --bin helm-cli --jobs 2"
+    },
+    {
+      "name": "managed-agent-wiring-product-loop",
+      "cmd": "cargo test -p helm-cli --test integration managed_agent_wiring:: --jobs 2 -- --test-threads=2",
+      "expect": "test result: ok\\. [1-9][0-9]* passed; 0 failed"
+    }
+  ]
+}

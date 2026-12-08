@@ -20,7 +20,10 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShellHookKind {
+    /// PowerShell 7+ (`pwsh`).
     Pwsh,
+    /// Windows PowerShell 5.1 (`powershell.exe`), which agents on Windows use.
+    WindowsPowerShell,
     Bash,
     Zsh,
     Fish,
@@ -49,46 +52,74 @@ pub enum ShellHookError {
     },
 }
 
-/// Render the self-contained, marker-delimited hook snippet for `shell`.
+/// Render the self-contained, marker-delimited hook snippet for `shell`, finding
+/// `helm-cli` on PATH.
 pub fn render_block(shell: ShellHookKind) -> String {
+    render_block_with_cli(shell, None)
+}
+
+fn pwsh_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
+fn sh_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+fn fish_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// Render the hook snippet calling `cli` by its absolute path when it exists,
+/// and `helm-cli` on PATH otherwise (or when `cli` is `None`).
+pub fn render_block_with_cli(shell: ShellHookKind, cli: Option<&Path>) -> String {
+    let cli = cli
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
     match shell {
-        ShellHookKind::Pwsh => format!(
+        ShellHookKind::Pwsh | ShellHookKind::WindowsPowerShell => format!(
             "{MARKER_START}\n\
-if (Get-Command helm-cli -ErrorAction SilentlyContinue) {{\n\
-    $__helm_env = & helm-cli managed env --shell pwsh --repo (Get-Location).Path 2>$null\n\
+$__helm_cli = {cli}\n\
+if (-not ($__helm_cli -and (Test-Path -LiteralPath $__helm_cli))) {{ $__helm_cli = (Get-Command helm-cli -ErrorAction SilentlyContinue).Source }}\n\
+if ($__helm_cli) {{\n\
+    $__helm_env = & $__helm_cli managed env --shell pwsh --repo (Get-Location).Path 2>$null\n\
     if ($LASTEXITCODE -eq 0 -and $__helm_env) {{\n\
         Invoke-Expression (@($__helm_env) -join \"`n\")\n\
     }}\n\
-    Remove-Variable __helm_env -ErrorAction SilentlyContinue\n\
 }}\n\
-{MARKER_END}"
+Remove-Variable __helm_env, __helm_cli -ErrorAction SilentlyContinue\n\
+{MARKER_END}",
+            cli = pwsh_quote(&cli)
         ),
-        ShellHookKind::Bash => format!(
-            "{MARKER_START}\n\
-if command -v helm-cli >/dev/null 2>&1; then\n\
-    __helm_env=\"$(helm-cli managed env --shell bash --repo \"$PWD\" 2>/dev/null)\" && [ -n \"$__helm_env\" ] && eval \"$__helm_env\"\n\
-    unset __helm_env\n\
+        ShellHookKind::Bash | ShellHookKind::Zsh => {
+            let name = if shell == ShellHookKind::Bash { "bash" } else { "zsh" };
+            format!(
+                "{MARKER_START}\n\
+__helm_cli={cli}\n\
+[ -n \"$__helm_cli\" ] && [ -x \"$__helm_cli\" ] || __helm_cli=\"$(command -v helm-cli 2>/dev/null)\"\n\
+if [ -n \"$__helm_cli\" ]; then\n\
+    __helm_env=\"$(\"$__helm_cli\" managed env --shell {name} --repo \"$PWD\" 2>/dev/null)\" && [ -n \"$__helm_env\" ] && eval \"$__helm_env\"\n\
 fi\n\
-{MARKER_END}"
-        ),
-        ShellHookKind::Zsh => format!(
-            "{MARKER_START}\n\
-if command -v helm-cli >/dev/null 2>&1; then\n\
-    __helm_env=\"$(helm-cli managed env --shell zsh --repo \"$PWD\" 2>/dev/null)\" && [ -n \"$__helm_env\" ] && eval \"$__helm_env\"\n\
-    unset __helm_env\n\
-fi\n\
-{MARKER_END}"
-        ),
+unset __helm_env __helm_cli\n\
+{MARKER_END}",
+                cli = sh_quote(&cli.replace('\\', "/"))
+            )
+        }
         ShellHookKind::Fish => format!(
             "{MARKER_START}\n\
-if command -q helm-cli\n\
-    set -l __helm_env (helm-cli managed env --shell fish --repo \"$PWD\" 2>/dev/null | string collect)\n\
+set -l __helm_cli {cli}\n\
+if test -z \"$__helm_cli\"; or not test -x \"$__helm_cli\"\n\
+    set __helm_cli (command -s helm-cli)\n\
+end\n\
+if test -n \"$__helm_cli\"\n\
+    set -l __helm_env (\"$__helm_cli\" managed env --shell fish --repo \"$PWD\" 2>/dev/null | string collect)\n\
     set -l __helm_status $pipestatus[1]\n\
     if test $__helm_status -eq 0 -a -n \"$__helm_env\"\n\
         eval $__helm_env\n\
     end\n\
 end\n\
-{MARKER_END}"
+{MARKER_END}",
+            cli = fish_quote(&cli)
         ),
     }
 }
@@ -294,23 +325,108 @@ fn user_home_dir(shell: ShellHookKind) -> Result<PathBuf, ShellHookError> {
         })
 }
 
+/// `<Documents>\PowerShell` (7+) or `<Documents>\WindowsPowerShell` (5.1) on
+/// Windows, with Documents from the known-folder API so OneDrive redirection is
+/// honoured; `~/.config/powershell` elsewhere.
+fn powershell_profile_path(shell: ShellHookKind, home: &Path) -> Result<PathBuf, ShellHookError> {
+    #[cfg(windows)]
+    {
+        use crate::known_folders::{KnownFolder, KnownFolders, OsKnownFolders};
+        let documents = OsKnownFolders
+            .resolve(KnownFolder::Documents)
+            .unwrap_or_else(|_| home.join("Documents"));
+        let folder = if shell == ShellHookKind::WindowsPowerShell {
+            "WindowsPowerShell"
+        } else {
+            "PowerShell"
+        };
+        Ok(documents
+            .join(folder)
+            .join("Microsoft.PowerShell_profile.ps1"))
+    }
+    #[cfg(not(windows))]
+    {
+        if shell == ShellHookKind::WindowsPowerShell {
+            return Err(ShellHookError::InvalidProfilePath {
+                path: home.display().to_string(),
+                reason: "Windows PowerShell exists only on Windows; use --shell pwsh".into(),
+            });
+        }
+        Ok(home
+            .join(".config")
+            .join("powershell")
+            .join("Microsoft.PowerShell_profile.ps1"))
+    }
+}
+
+/// Which shells are installed, for setup and repair.
+pub trait ShellDetector: Send + Sync {
+    fn installed(&self) -> Vec<ShellHookKind>;
+}
+
+/// A fixed answer (tests, sandbox).
+#[derive(Debug, Clone, Default)]
+pub struct FixedShellDetector(pub Vec<ShellHookKind>);
+
+impl ShellDetector for FixedShellDetector {
+    fn installed(&self) -> Vec<ShellHookKind> {
+        self.0.clone()
+    }
+}
+
+/// Detects shells from `PATH` and existing profiles. Windows PowerShell always
+/// counts on Windows.
+#[derive(Debug, Clone, Default)]
+pub struct OsShellDetector;
+
+/// Find `program` (with `.exe` on Windows) in the directories of `path`.
+pub fn find_on_path(program: &str, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let exe = if cfg!(windows) {
+        format!("{program}.exe")
+    } else {
+        program.to_owned()
+    };
+    std::env::split_paths(path?)
+        .map(|dir| dir.join(&exe))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Shells reported installed for the given `PATH` and home folder.
+pub fn detect_shells(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Vec<ShellHookKind> {
+    let on_path = |name: &str| find_on_path(name, path).is_some();
+    let rc = |name: &str| home.is_some_and(|h| h.join(name).is_file());
+    let mut found = Vec::new();
+    if cfg!(windows) {
+        found.push(ShellHookKind::WindowsPowerShell);
+    }
+    if on_path("pwsh") {
+        found.push(ShellHookKind::Pwsh);
+    }
+    if on_path("bash") || rc(".bashrc") {
+        found.push(ShellHookKind::Bash);
+    }
+    if on_path("zsh") || rc(".zshrc") {
+        found.push(ShellHookKind::Zsh);
+    }
+    if on_path("fish") {
+        found.push(ShellHookKind::Fish);
+    }
+    found
+}
+
+impl ShellDetector for OsShellDetector {
+    fn installed(&self) -> Vec<ShellHookKind> {
+        let home = user_home_dir(ShellHookKind::Bash).ok();
+        detect_shells(std::env::var_os("PATH").as_deref(), home.as_deref())
+    }
+}
+
 impl ShellProfileStore for OsShellProfileStore {
     fn default_profile_path(&self, shell: ShellHookKind) -> Result<PathBuf, ShellHookError> {
         let home = user_home_dir(shell)?;
         Ok(match shell {
-            ShellHookKind::Pwsh => {
-                #[cfg(windows)]
-                {
-                    home.join("Documents")
-                        .join("PowerShell")
-                        .join("Microsoft.PowerShell_profile.ps1")
-                }
-                #[cfg(not(windows))]
-                {
-                    home.join(".config")
-                        .join("powershell")
-                        .join("Microsoft.PowerShell_profile.ps1")
-                }
+            ShellHookKind::Pwsh | ShellHookKind::WindowsPowerShell => {
+                powershell_profile_path(shell, &home)?
             }
             ShellHookKind::Bash => home.join(".bashrc"),
             ShellHookKind::Zsh => std::env::var_os("ZDOTDIR")
@@ -385,6 +501,35 @@ impl ShellProfileStore for OsShellProfileStore {
     }
 }
 
+/// Real files under a fixed folder (`HELM_WIRING_SANDBOX`): profiles live at
+/// `<root>/Documents/...`, `<root>/.bashrc`, and so on.
+#[derive(Debug, Clone)]
+pub struct RootedShellProfileStore {
+    root: PathBuf,
+}
+
+impl RootedShellProfileStore {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+}
+
+impl ShellProfileStore for RootedShellProfileStore {
+    fn default_profile_path(&self, shell: ShellHookKind) -> Result<PathBuf, ShellHookError> {
+        let relative = FakeShellProfileStore::new().default_profile_path(shell)?;
+        let relative = relative.strip_prefix("/fake").unwrap_or(&relative);
+        Ok(self.root.join(relative))
+    }
+
+    fn read_profile(&self, path: &Path) -> Result<Option<Vec<u8>>, ShellHookError> {
+        OsShellProfileStore.read_profile(path)
+    }
+
+    fn write_profile_atomic(&self, path: &Path, bytes: &[u8]) -> Result<(), ShellHookError> {
+        OsShellProfileStore.write_profile_atomic(path, bytes)
+    }
+}
+
 /// In-memory shell profile store for unit and integration tests.
 #[derive(Debug, Default)]
 pub struct FakeShellProfileStore {
@@ -402,6 +547,9 @@ impl ShellProfileStore for FakeShellProfileStore {
         Ok(match shell {
             ShellHookKind::Pwsh => {
                 PathBuf::from("/fake/Documents/PowerShell/Microsoft.PowerShell_profile.ps1")
+            }
+            ShellHookKind::WindowsPowerShell => {
+                PathBuf::from("/fake/Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1")
             }
             ShellHookKind::Bash => PathBuf::from("/fake/.bashrc"),
             ShellHookKind::Zsh => PathBuf::from("/fake/.zshrc"),

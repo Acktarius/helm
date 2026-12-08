@@ -140,6 +140,7 @@
 
 use thiserror::Error;
 
+pub mod claude_hook;
 pub mod cleanup_walk;
 pub mod clipboard;
 pub mod credentials;
@@ -155,6 +156,7 @@ pub mod file_properties;
 pub mod file_tools;
 pub mod file_type_icons;
 pub mod folder_identity;
+pub mod fresh_env;
 pub mod fs_no_follow;
 pub mod known_folders;
 pub mod launcher;
@@ -182,6 +184,7 @@ pub mod smb_mount;
 pub mod smb_network;
 pub mod terminal;
 pub mod trash;
+pub mod user_env;
 
 #[cfg(windows)]
 pub use rename_no_replace::rename_checked_directory;

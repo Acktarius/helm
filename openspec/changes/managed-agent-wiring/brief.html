@@ -1,0 +1,99 @@
+<!-- forge-brief-specs-hash:9a7def49cc3542fb -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brief — Automatic agent wiring for managed folders</title>
+<style>
+  :root { color-scheme: light dark; --fg:#1d1f23; --muted:#5b616b; --bg:#fbfbf9; --line:#dfe1e4; --accent:#2f5d8a; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#e6e7e9; --muted:#a1a6ae; --bg:#17191c; --line:#30343a; --accent:#8db4dc; } }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width:46rem; margin:0 auto; padding:3rem 1.5rem 4rem; }
+  h1 { font-size:2.1rem; line-height:1.2; margin:0 0 .5rem; letter-spacing:-.01em; }
+  h2 { font-size:1.35rem; margin:2.5rem 0 .6rem; color:var(--accent); }
+  p.lede { font-size:1.15rem; color:var(--muted); margin:0 0 1.5rem; }
+  ul { padding-left:1.2rem; } li { margin:.3rem 0; }
+  code { font:.9em ui-monospace, "Cascadia Mono", Consolas, monospace; background:color-mix(in srgb, var(--line) 55%, transparent); padding:.05rem .3rem; border-radius:4px; }
+  table { border-collapse:collapse; width:100%; font-size:.95rem; }
+  td, th { border-bottom:1px solid var(--line); padding:.45rem .5rem; text-align:left; vertical-align:top; }
+  th { color:var(--muted); font-weight:600; }
+  .mermaid { margin:1rem 0; }
+</style>
+</head>
+<body>
+<main>
+<h1>Automatic agent wiring for managed folders</h1>
+<p class="lede">After this change, setting up a managed location makes T3 Code, Claude Code, Codex and Cursor put their caches in your managed folder automatically, and one button repairs the wiring for setups you already have.</p>
+
+<h2>TL;DR</h2>
+<p>Today no agent writes to the managed folder: agents start shells without profiles, so Helm's shell hook never runs, and <code>helm-cli</code> is not on PATH anyway. Agents only inherit the environment of the program that started them. On Windows that comes from your user environment, so Helm will write the cache folder settings there, reversibly, and add a Claude Code hook that gives Claude's Bash tool its own temp folder per session.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>Cache folders for sccache, npm, pnpm, pip, uv, Go, Gradle and Playwright point into the managed location for every program you start afterwards, agents included.</li>
+  <li>Claude Code's Bash tool gets its own session temp folder and a per-worktree Cargo build folder.</li>
+  <li>An optional switch (off by default) moves the whole system temp folder (<code>TEMP</code>/<code>TMP</code>) into the managed location.</li>
+  <li>A <strong>Tool wiring</strong> card in Settings → Managed Folders: green/red status per piece, <strong>Repair wiring</strong>, <strong>Remove all wiring</strong>, <strong>Check again</strong>. The TUI gets the same.</li>
+  <li><code>helm-cli managed wiring status | repair | remove</code>, all with <code>--dry-run</code> and <code>--json</code>.</li>
+  <li>Status tells you what a newly started agent will actually see, and whether a running program (like T3 Code) needs a restart.</li>
+  <li>Shells that already have a session no longer create a new folder each time the hook runs.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>Setup (or Repair) reads your managed configuration, works out which settings belong where, previews them, and writes each one in a way it can undo exactly.</p>
+<div class="mermaid">
+flowchart LR
+  cfg[Managed configuration] --> plan[Wiring plan]
+  plan --> env[User environment<br/>cache folders]
+  plan --> claude[Claude Code<br/>SessionStart hook]
+  plan --> sh[Shell profile hooks<br/>PowerShell 5.1 / 7 / bash]
+  plan --> rec[wiring.local.json<br/>backups for undo]
+  env --> t3[T3 Code / Codex / Cursor<br/>and their shells]
+  claude --> bash[Claude Bash tool:<br/>own session temp folder]
+</div>
+<table>
+  <tr><th>Agent / shell</th><th>Cache folders</th><th>Own temp folder per session</th></tr>
+  <tr><td>Claude Code — Bash tool</td><td>Yes</td><td>Yes</td></tr>
+  <tr><td>Claude Code — PowerShell tool</td><td>Yes</td><td>No (Claude Code drops path values there)</td></tr>
+  <tr><td>Codex, Cursor, T3 Code itself</td><td>Yes</td><td>No (their hooks can't set variables); system temp switch if wanted</td></tr>
+  <tr><td>Your own terminals</td><td>Yes</td><td>Yes, through the shell hook</td></tr>
+</table>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>Adding a location with <em>Auto-configure tools</em> now shows a list of changes with a checkbox each, then applies them.</li>
+  <li>For your existing location: press <strong>Repair wiring</strong> once, then restart T3 Code so it picks up the new environment.</li>
+  <li>The old <em>External shell hook</em> card is replaced by the Tool wiring card; the <code>shell-hook</code> commands still work.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>Helm now writes to your user environment and to <code>~/.claude/settings.json</code>. Every write is previewed, recorded and undoable; a value you changed yourself is never overwritten on removal.</li>
+  <li>Programs started before a repair keep their old environment until restarted.</li>
+  <li>System temp on a drive that is missing at sign-in breaks programs, which is why it is opt-in with a warning.</li>
+  <li>Hooks use the full path of <code>helm-cli</code> next to Helm; if that build folder is cleaned, status shows red and Repair fixes it.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Per-session temp folders for Codex, Cursor and Claude Code's PowerShell tool.</li>
+  <li>Shipping <code>helm-cli</code> inside the installer, and changing PATH.</li>
+  <li>A persistent user environment on macOS (the shell hook covers it).</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>What</th><th>Tasks</th></tr>
+  <tr><td>1. Platform</td><td>User environment, Claude settings, shell hook fixes, fresh-environment check</td><td>4</td></tr>
+  <tr><td>2. Core</td><td>API types, status, repair/remove with backups, session reuse</td><td>4</td></tr>
+  <tr><td>3. Frontends</td><td>CLI, desktop card, desktop wizard, TUI</td><td>4</td></tr>
+  <tr><td>4. Docs and proof</td><td>Docs + ADR, sandboxed product loop, real-machine check with you</td><td>3</td></tr>
+</table>
+</main>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: true, theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "default" });
+</script>
+</body>
+</html>
