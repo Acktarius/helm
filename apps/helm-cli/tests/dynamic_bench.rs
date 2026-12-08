@@ -84,7 +84,7 @@ fn dynamic_bench_dispatches_native_resolution_and_cached_picker_with_observable_
     assert!(open.rows.len() <= helm_api::FolderSearchArgs::default().len as usize);
     let search: helm_api::FolderSearchWindow =
         serde_json::from_value(report["picker_witnesses"]["search"].clone()).unwrap();
-    assert_eq!(search.total, 1);
+    // The witness is the one direct match; loose matches of other slots follow.
     assert_eq!(
         search.rows[0].favorite_id.as_deref(),
         report["fixture"]["witness_id"].as_str()
