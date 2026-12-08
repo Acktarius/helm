@@ -42,6 +42,9 @@ struct FolderVisits {
     durable: HashSet<FavoriteTarget>,
     /// Changes the recent-folders writer has not taken yet.
     unsaved: Vec<super::recent_store::RecentOp>,
+    /// Bumped by clear, off, forget and a reset, so a promotion that
+    /// started before one of them adds nothing.
+    epoch: u64,
 }
 
 struct PendingVisit {
@@ -70,6 +73,7 @@ impl FolderState {
                 pending: Vec::new(),
                 durable: HashSet::new(),
                 unsaved: Vec::new(),
+                epoch: 0,
             }),
         }
     }
@@ -116,6 +120,7 @@ impl FolderState {
         }
         if reset {
             visits.unsaved.clear();
+            visits.epoch = visits.epoch.wrapping_add(1);
         }
         let mut waiting = HashSet::new();
         let mut forgotten = HashSet::new();
@@ -160,6 +165,7 @@ impl FolderState {
         visits.recent.clear();
         visits.durable.clear();
         visits.unsaved.clear();
+        visits.epoch = visits.epoch.wrapping_add(1);
         visits.revision = visits.revision.wrapping_add(1);
     }
 }
@@ -172,27 +178,25 @@ impl FolderState {
         suggestions: &super::suggestions::SuggestionsState,
     ) {
         let mut learned = Vec::new();
-        {
+        let epoch = {
             let mut visits = self.visits();
             for pending in std::mem::take(&mut visits.pending) {
                 match pending.completion.phase() {
-                    crate::EnumerationPhase::Complete if visits.enabled => {
-                        visits.recent.retain(|saved| saved != &pending.target);
-                        visits.recent.push_front(pending.target.clone());
-                        visits.recent.truncate(MAX_RECENT_FOLDERS);
-                        visits.revision = visits.revision.wrapping_add(1);
-                        learned.push(pending);
-                    }
+                    crate::EnumerationPhase::Complete if visits.enabled => learned.push(pending),
                     crate::EnumerationPhase::Streaming
                     | crate::EnumerationPhase::Slow
                     | crate::EnumerationPhase::Stalled => visits.pending.push(pending),
                     _ => {}
                 }
             }
+            visits.epoch
+        };
+        if learned.is_empty() {
+            return;
         }
-        let mut eligible = Vec::new();
+        let mut promoted = Vec::with_capacity(learned.len());
         for pending in learned {
-            if let Some(path) = super::suggestions::learn_successful_folder_visit(
+            let path = super::suggestions::learn_successful_folder_visit(
                 suggestions,
                 pending.admission,
                 &pending.target,
@@ -200,23 +204,29 @@ impl FolderState {
                 pending.tab.get(),
                 pending.kind,
                 pending.favorite,
-            ) {
-                eligible.push((pending.target, path));
-            }
+            );
+            promoted.push((pending.target, path));
         }
-        if eligible.is_empty() {
+        // The list entry and its queued save land in one hold, after
+        // learning: a clear, off, forget or reset since the visits were
+        // taken drops them, so a cleared folder cannot be written back.
+        // ponytail: an unrelated forget in that gap drops these visits too.
+        let mut visits = self.visits();
+        if !visits.enabled || visits.epoch != epoch {
             return;
         }
-        let mut visits = self.visits();
-        for (target, path) in eligible {
-            // A clear or forget since promotion wins over the visit.
-            if visits.enabled && visits.recent.contains(&target) {
+        for (target, path) in promoted {
+            visits.recent.retain(|saved| saved != &target);
+            visits.recent.push_front(target.clone());
+            if let Some(path) = path {
                 visits.durable.insert(target);
                 visits
                     .unsaved
                     .push(super::recent_store::RecentOp::Record(path));
             }
         }
+        visits.recent.truncate(MAX_RECENT_FOLDERS);
+        visits.revision = visits.revision.wrapping_add(1);
     }
 }
 
@@ -636,6 +646,7 @@ impl Workspace {
         visits.recent.retain(|saved| saved != target);
         visits.pending.retain(|pending| pending.target != *target);
         visits.durable.remove(target);
+        visits.epoch = visits.epoch.wrapping_add(1);
         if let Some(path) = super::recent_store::path_of(target) {
             visits.unsaved.retain(|op| {
                 !matches!(op, super::recent_store::RecentOp::Record(queued) if *queued == path)
@@ -673,6 +684,7 @@ impl Workspace {
             visits.pending.clear();
             visits.durable.clear();
             visits.unsaved.clear();
+            visits.epoch = visits.epoch.wrapping_add(1);
         }
         visits.revision = visits.revision.wrapping_add(1);
     }

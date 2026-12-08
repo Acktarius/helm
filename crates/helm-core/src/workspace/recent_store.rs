@@ -3,9 +3,10 @@
 //! The writer for `recent-folders.toml` opens beside the suggestions file when
 //! that store attaches, so every frontend gets it without its own wiring.
 //! Navigation only queues [`RecentOp`]s on the folder state; the writer takes
-//! them under its own mutex on the `helm-suggestions` thread, the UI poll
-//! (never waiting) or a flush, then replaces the in-memory list with what the
-//! merged file holds. Lock order: writer mutex, then folder visits.
+//! them under its own mutex on the `helm-suggestions` thread or in a flush,
+//! never on the UI poll (a save can wait on the file lock), then replaces the
+//! in-memory list with what the merged file holds. Lock order: writer mutex,
+//! then folder visits.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
