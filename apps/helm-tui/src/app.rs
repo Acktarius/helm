@@ -2981,7 +2981,7 @@ impl App {
         };
         match self.shell.dispatch_command(command) {
             Ok(answer) => match self.query_settings() {
-                Ok(snapshot) if suggestion_actions::learning_turned_on(answer.as_ref()) => {
+                Ok(snapshot) if snapshot.navigation.record_recent_folders => {
                     let cache = self
                         .shell
                         .with_workspace(|workspace, _, _| workspace.drives().clone());

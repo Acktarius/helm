@@ -5,10 +5,9 @@ use std::sync::Arc;
 use helm_api::FolderSuggestionsStatus;
 use helm_core::suggestions::{
     production_suggestions_probe, trace_path_from_env, SuggestionRoots, SuggestionStoreError,
-    SuggestionsAttachOptions, SystemUtcDaySource, TraceSink, DEFAULT_FOLDER_SUGGESTIONS,
-    SUGGESTIONS_BACKGROUND_TICK,
+    SuggestionsAttachOptions, SystemUtcDaySource, TraceSink, SUGGESTIONS_BACKGROUND_TICK,
 };
-use helm_core::{resolve_folder_suggestions, SettingsStore, Workspace};
+use helm_core::{SettingsStore, Workspace};
 
 /// Kept typed on the shell even when browsing can continue.
 #[derive(Debug, thiserror::Error)]
@@ -73,9 +72,7 @@ pub(crate) fn attach_suggestions_store(
             reason: diagnostic.reason,
         });
     }
-    if navigation.record_recent_folders
-        && resolve_folder_suggestions(navigation.folder_suggestions, DEFAULT_FOLDER_SUGGESTIONS)
-    {
+    if navigation.record_recent_folders {
         hydrate_drive_cache(workspace.drives());
     }
     workspace
@@ -98,8 +95,9 @@ pub(crate) fn attach_suggestions_store(
 ///
 /// Visits only read the cache, and a visit with no snapshot is skipped as an
 /// unknown volume, so the terminal hydrates it like the CLI does: at startup
-/// when learning is on, and when Settings turns learning on. While learning
-/// is off the cache stays cold. Probing stays off the UI thread so a slow
+/// when recent folders are kept (saved recents and learning both need it),
+/// and after a Settings save that leaves them on. While recents are off the
+/// cache stays cold. Probing stays off the UI thread so a slow
 /// mount never delays startup or the Settings screen.
 pub(crate) fn hydrate_drive_cache(cache: &helm_platform::drives::DriveCache) {
     if cache.read_cached().is_some() {
