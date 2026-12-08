@@ -163,15 +163,20 @@ pub fn render_hook_command(cli: &Path) -> String {
     )
 }
 
-fn hook_group(command: &str) -> Value {
+/// Helm's hook entry. `shell: bash` makes Claude Code run it in bash even where
+/// it would otherwise pick PowerShell (Windows without Git Bash on its default).
+fn hook_entry(command: &str) -> Value {
     json!({
-        "hooks": [{
-            "type": "command",
-            "command": command,
-            "timeout": 15,
-            "statusMessage": CLAUDE_HOOK_MARKER,
-        }]
+        "type": "command",
+        "shell": "bash",
+        "command": command,
+        "timeout": 15,
+        "statusMessage": CLAUDE_HOOK_MARKER,
     })
+}
+
+fn hook_group(command: &str) -> Value {
+    json!({ "hooks": [hook_entry(command)] })
 }
 
 fn parse(path: &str, bytes: Option<&[u8]>) -> Result<Map<String, Value>, ClaudeHookError> {
@@ -192,8 +197,8 @@ fn is_helm_hook(hook: &Value) -> bool {
     hook.get("statusMessage").and_then(Value::as_str) == Some(CLAUDE_HOOK_MARKER)
 }
 
-/// Commands of Helm's hooks under `SessionStart`.
-fn helm_commands(root: &Map<String, Value>) -> Vec<String> {
+/// Helm's hook entries under `SessionStart`.
+fn helm_hooks(root: &Map<String, Value>) -> Vec<&Value> {
     root.get("hooks")
         .and_then(|h| h.get(EVENT))
         .and_then(Value::as_array)
@@ -202,12 +207,6 @@ fn helm_commands(root: &Map<String, Value>) -> Vec<String> {
         .filter_map(|group| group.get("hooks").and_then(Value::as_array))
         .flatten()
         .filter(|hook| is_helm_hook(hook))
-        .map(|hook| {
-            hook.get("command")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned()
-        })
         .collect()
 }
 
@@ -264,11 +263,11 @@ pub fn inspect(
     cli: &Path,
 ) -> Result<ClaudeHookState, ClaudeHookError> {
     let root = parse(path, existing)?;
-    let commands = helm_commands(&root);
-    let desired = render_hook_command(cli);
-    Ok(match commands.as_slice() {
+    let hooks = helm_hooks(&root);
+    let desired = hook_entry(&render_hook_command(cli));
+    Ok(match hooks.as_slice() {
         [] => ClaudeHookState::Missing,
-        [only] if *only == desired => ClaudeHookState::Current,
+        [only] if **only == desired => ClaudeHookState::Current,
         _ => ClaudeHookState::Stale,
     })
 }
@@ -309,7 +308,7 @@ pub fn install(
 /// Settings without Helm's hook. `None` = nothing to remove.
 pub fn remove(path: &str, existing: Option<&[u8]>) -> Result<Option<Vec<u8>>, ClaudeHookError> {
     let mut root = parse(path, existing)?;
-    if helm_commands(&root).is_empty() {
+    if helm_hooks(&root).is_empty() {
         return Ok(None);
     }
     strip_helm(&mut root, path)?;

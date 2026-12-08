@@ -441,11 +441,17 @@ mod windows_store {
             Ok(Key(key))
         }
 
-        /// Delete the whole subkey (test cleanup only; never `Environment`).
+        /// Delete the whole subkey: test cleanup only, so only a key named
+        /// `Software\Helm\test-<something>`.
         pub fn delete_scratch_key(&self) -> Result<(), UserEnvError> {
-            if self.subkey.eq_ignore_ascii_case("Environment") {
+            const PREFIX: &str = "software\\helm\\test-";
+            let lower = self.subkey.to_ascii_lowercase();
+            if !lower.starts_with(PREFIX) || lower.len() == PREFIX.len() || lower.contains("..") {
                 return Err(UserEnvError::Unsupported {
-                    reason: "refusing to delete the user Environment key".into(),
+                    reason: format!(
+                        "refusing to delete HKCU\\{}: only Software\\Helm\\test-* scratch keys",
+                        self.subkey
+                    ),
                 });
             }
             let subkey = wide(&self.subkey);

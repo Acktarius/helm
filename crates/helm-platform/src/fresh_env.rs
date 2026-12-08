@@ -84,7 +84,8 @@ impl FreshEnvProbe for OsFreshEnvProbe {
     }
 }
 
-/// PowerShell that prints the named variables as one JSON object.
+/// PowerShell that prints the named variables as one JSON object, written as the
+/// hex of its UTF-8 bytes so the console code page cannot change any character.
 pub fn probe_script(names: &[String]) -> String {
     let list = names
         .iter()
@@ -92,8 +93,25 @@ pub fn probe_script(names: &[String]) -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        "$o=[ordered]@{{}}; foreach($n in @({list})){{ $o[$n]=[Environment]::GetEnvironmentVariable($n) }}; [Console]::Out.Write(($o | ConvertTo-Json -Compress))"
+        "$o=[ordered]@{{}}; foreach($n in @({list})){{ $o[$n]=[Environment]::GetEnvironmentVariable($n) }}; $b=[Text.Encoding]::UTF8.GetBytes(($o | ConvertTo-Json -Compress)); [Console]::Out.Write([BitConverter]::ToString($b).Replace('-',''))"
     )
+}
+
+/// Decode the probe's hex output into the JSON text it encodes.
+pub fn decode_probe_output(stdout: &str) -> Result<String, FreshEnvError> {
+    let failed = |reason: &str| FreshEnvError::Failed {
+        reason: format!("unexpected PowerShell output: {reason}"),
+    };
+    let hex = stdout.trim().as_bytes();
+    if !hex.len().is_multiple_of(2) {
+        return Err(failed("odd number of hex digits"));
+    }
+    let digit = |c: u8| (c as char).to_digit(16).ok_or_else(|| failed("not hex"));
+    let bytes = hex
+        .chunks(2)
+        .map(|pair| Ok((digit(pair[0])? * 16 + digit(pair[1])?) as u8))
+        .collect::<Result<Vec<u8>, FreshEnvError>>()?;
+    String::from_utf8(bytes).map_err(|_| failed("not UTF-8"))
 }
 
 /// Parse the probe's JSON output (`null` = unset).
@@ -122,9 +140,21 @@ pub fn parse_probe_output(
         .collect())
 }
 
+/// Run the probe shell with exactly `env` (no fresh-environment step), for tests
+/// of the shell round trip.
+#[cfg(windows)]
+pub fn probe_with_env(
+    env: &[(String, String)],
+    names: &[String],
+) -> Result<FreshEnvReport, FreshEnvError> {
+    windows_probe::probe_with_env(env, names)
+}
+
 #[cfg(windows)]
 mod windows_probe {
-    use super::{parse_probe_output, probe_script, FreshEnvError, FreshEnvReport};
+    use super::{
+        decode_probe_output, parse_probe_output, probe_script, FreshEnvError, FreshEnvReport,
+    };
     use std::ffi::c_void;
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Security::TOKEN_QUERY;
@@ -177,7 +207,13 @@ mod windows_probe {
     }
 
     pub(super) fn probe(names: &[String]) -> Result<FreshEnvReport, FreshEnvError> {
-        let env = fresh_block()?;
+        probe_with_env(&fresh_block()?, names)
+    }
+
+    pub(super) fn probe_with_env(
+        env: &[(String, String)],
+        names: &[String],
+    ) -> Result<FreshEnvReport, FreshEnvError> {
         let system_root = env
             .iter()
             .find(|(n, _)| n.eq_ignore_ascii_case("SystemRoot"))
@@ -196,7 +232,7 @@ mod windows_probe {
                 &probe_script(names),
             ])
             .env_clear()
-            .envs(env)
+            .envs(env.iter().map(|(n, v)| (n, v)))
             .output()
             .map_err(|e| failed(format!("cannot start {}: {e}", exe.display())))?;
         if !output.status.success() {
@@ -208,7 +244,10 @@ mod windows_probe {
         }
         Ok(FreshEnvReport {
             method: "fresh user environment in powershell -NoProfile -NonInteractive".into(),
-            values: parse_probe_output(names, &String::from_utf8_lossy(&output.stdout))?,
+            values: parse_probe_output(
+                names,
+                &decode_probe_output(&String::from_utf8_lossy(&output.stdout))?,
+            )?,
         })
     }
 }

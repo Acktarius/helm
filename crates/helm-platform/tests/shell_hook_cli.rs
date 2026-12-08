@@ -52,10 +52,7 @@ fn every_snippet_embeds_the_cli_path_and_keeps_markers() {
 /// Runs where Claude Code and agents run it: Git Bash on Windows, `sh` elsewhere.
 #[test]
 fn bash_snippet_uses_the_absolute_cli_and_falls_back_to_path() {
-    let Some(shell) = crate::support_shell::posix_shell() else {
-        eprintln!("no POSIX shell found; skipping");
-        return;
-    };
+    let shell = crate::support_shell::posix_shell();
     let dir = tempfile::tempdir().unwrap();
     let cli = crate::support_shell::fake_cli(dir.path(), "echo \"export HELM_HOOK_SEEN='abs'\"");
     // A PATH with no `helm-cli`, so the fallback finds nothing.
@@ -84,6 +81,24 @@ fn bash_snippet_uses_the_absolute_cli_and_falls_back_to_path() {
         ),
         "[]"
     );
+}
+
+/// Review 01: a profile running under `set -e` must go on past the hook when
+/// neither the absolute path nor `helm-cli` on PATH exists.
+#[test]
+fn bash_snippet_does_not_stop_a_set_e_profile() {
+    let shell = crate::support_shell::posix_shell();
+    let dir = tempfile::tempdir().unwrap();
+    let empty = dir.path().join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let block = render_block_with_cli(ShellHookKind::Bash, Some(&dir.path().join("gone")));
+    let out = std::process::Command::new(&shell)
+        .arg("-c")
+        .arg(format!("set -e\n{block}\necho after"))
+        .env("PATH", &empty)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "after");
 }
 
 #[test]

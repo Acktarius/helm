@@ -4,16 +4,21 @@
 
 use std::path::{Path, PathBuf};
 
-pub fn posix_shell() -> Option<PathBuf> {
+/// Required, not optional: these runs are the proof the snippets work.
+pub fn posix_shell() -> PathBuf {
     if cfg!(windows) {
         let candidates = [
             std::env::var_os("ProgramFiles")
                 .map(|p| PathBuf::from(p).join("Git").join("bin").join("bash.exe")),
             Some(PathBuf::from(r"C:\Program Files\Git\bin\bash.exe")),
         ];
-        candidates.into_iter().flatten().find(|p| p.is_file())
+        candidates
+            .into_iter()
+            .flatten()
+            .find(|p| p.is_file())
+            .expect("Git Bash is required for these tests: install Git for Windows")
     } else {
-        Some(PathBuf::from("/bin/sh"))
+        PathBuf::from("/bin/sh")
     }
 }
 

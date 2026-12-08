@@ -96,7 +96,7 @@ Remove-Variable __helm_env, __helm_cli -ErrorAction SilentlyContinue\n\
             format!(
                 "{MARKER_START}\n\
 __helm_cli={cli}\n\
-[ -n \"$__helm_cli\" ] && [ -x \"$__helm_cli\" ] || __helm_cli=\"$(command -v helm-cli 2>/dev/null)\"\n\
+if [ -z \"$__helm_cli\" ] || [ ! -x \"$__helm_cli\" ]; then __helm_cli=\"$(command -v helm-cli 2>/dev/null || true)\"; fi\n\
 if [ -n \"$__helm_cli\" ]; then\n\
     __helm_env=\"$(\"$__helm_cli\" managed env --shell {name} --repo \"$PWD\" 2>/dev/null)\" && [ -n \"$__helm_env\" ] && eval \"$__helm_env\"\n\
 fi\n\
@@ -334,15 +334,9 @@ fn powershell_profile_path(shell: ShellHookKind, home: &Path) -> Result<PathBuf,
         use crate::known_folders::{KnownFolder, KnownFolders, OsKnownFolders};
         let documents = OsKnownFolders
             .resolve(KnownFolder::Documents)
-            .unwrap_or_else(|_| home.join("Documents"));
-        let folder = if shell == ShellHookKind::WindowsPowerShell {
-            "WindowsPowerShell"
-        } else {
-            "PowerShell"
-        };
-        Ok(documents
-            .join(folder)
-            .join("Microsoft.PowerShell_profile.ps1"))
+            .map_err(|e| e.to_string());
+        let _ = home;
+        windows_profile_under(shell, documents)
     }
     #[cfg(not(windows))]
     {
@@ -357,6 +351,28 @@ fn powershell_profile_path(shell: ShellHookKind, home: &Path) -> Result<PathBuf,
             .join("powershell")
             .join("Microsoft.PowerShell_profile.ps1"))
     }
+}
+
+/// The Windows profile under the known Documents folder.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_profile_under(
+    shell: ShellHookKind,
+    documents: Result<PathBuf, String>,
+) -> Result<PathBuf, ShellHookError> {
+    let documents = documents.map_err(|e| ShellHookError::HomeDirUnavailable {
+        shell,
+        reason: format!(
+            "cannot find your Documents folder ({e}); pass --profile with an absolute file path"
+        ),
+    })?;
+    let folder = if shell == ShellHookKind::WindowsPowerShell {
+        "WindowsPowerShell"
+    } else {
+        "PowerShell"
+    };
+    Ok(documents
+        .join(folder)
+        .join("Microsoft.PowerShell_profile.ps1"))
 }
 
 /// Which shells are installed, for setup and repair.
@@ -572,5 +588,31 @@ impl ShellProfileStore for FakeShellProfileStore {
             .unwrap_or_else(|e| e.into_inner())
             .insert(path.to_path_buf(), bytes.to_vec());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Review 01: when the Documents known folder cannot be read, refuse with a
+    /// fix instead of guessing `%USERPROFILE%\Documents` (wrong when redirected).
+    #[test]
+    fn unreadable_documents_folder_is_an_error_not_a_guess() {
+        let err = windows_profile_under(
+            ShellHookKind::WindowsPowerShell,
+            Err("access denied".into()),
+        );
+        assert!(
+            matches!(err, Err(ShellHookError::HomeDirUnavailable { .. })),
+            "{err:?}"
+        );
+        let ok = windows_profile_under(ShellHookKind::Pwsh, Ok(PathBuf::from("D:/Docs")));
+        assert_eq!(
+            ok.ok(),
+            Some(PathBuf::from(
+                "D:/Docs/PowerShell/Microsoft.PowerShell_profile.ps1"
+            ))
+        );
     }
 }

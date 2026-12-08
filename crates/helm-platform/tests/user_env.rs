@@ -107,5 +107,12 @@ fn windows_registry_store_round_trips_on_a_scratch_key() {
     assert!(WindowsUserEnvStore::environment()
         .delete_scratch_key()
         .is_err());
+    // Review 01: only `Software\Helm\test-*` keys may be deleted. (A key that does
+    // not exist, so a missing guard fails the test without deleting anything.)
+    assert!(
+        WindowsUserEnvStore::with_subkey("Software\\Helm\\not-a-scratch-key-0")
+            .delete_scratch_key()
+            .is_err()
+    );
     result.unwrap();
 }

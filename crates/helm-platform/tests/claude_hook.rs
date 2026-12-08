@@ -89,6 +89,27 @@ fn install_is_idempotent_and_replaces_a_stale_entry() {
     );
 }
 
+/// Review 01: the hook must ask for bash, or Claude Code without Git Bash runs
+/// it in PowerShell; an entry without `"shell": "bash"` is stale.
+#[test]
+fn hook_asks_for_bash_and_an_entry_without_it_is_stale() {
+    let installed = install(P, None, cli()).unwrap().unwrap();
+    let mut value = parsed(&installed);
+    let hook = &mut value["hooks"]["SessionStart"][0]["hooks"][0];
+    assert_eq!(hook["shell"], "bash");
+    hook.as_object_mut().unwrap().remove("shell");
+    let old = bytes(&value);
+    assert_eq!(
+        inspect(P, Some(&old), cli()).unwrap(),
+        ClaudeHookState::Stale
+    );
+    let fixed = parsed(&install(P, Some(&old), cli()).unwrap().expect("changed"));
+    assert_eq!(
+        fixed["hooks"]["SessionStart"][0]["hooks"][0]["shell"],
+        "bash"
+    );
+}
+
 #[test]
 fn removing_the_only_hook_drops_empty_containers() {
     let installed = install(P, Some(b"{\"theme\":\"light\"}"), cli())
@@ -122,10 +143,7 @@ fn hook_command_quotes_path_and_guards_env_file() {
 /// Claude Code runs hook commands in Git Bash on Windows and `sh` elsewhere.
 #[test]
 fn hook_command_runs_in_a_posix_shell_and_appends_to_env_file() {
-    let Some(shell) = crate::support_shell::posix_shell() else {
-        eprintln!("no POSIX shell found; skipping");
-        return;
-    };
+    let shell = crate::support_shell::posix_shell();
     let dir = tempfile::tempdir().unwrap();
     let fake = crate::support_shell::fake_cli(dir.path(), "echo \"export ARGS='$*'\"");
     let env_file = dir.path().join("env");
