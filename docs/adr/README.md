@@ -187,3 +187,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0181](0181-trash-browsing-session-route-platform-inventory.md) | Trash browsing is a session-scoped pane route over a platform inventory port | Accepted | 2026-12-07 |
 | [0182](0182-unify-managed-roots-shell-hooks-and-undoable-intake.md) | Unify managed roots with by-kind buckets, reversible shell hooks, and undoable intake | Accepted | 2026-12-07 |
 | [0183](0183-supervise-managed-exec-and-confine-project-rules.md) | Supervise `managed exec` runs and confine protection-only `.helm/managed.toml` rules | Accepted | 2026-12-07 |
+| [0184](0184-recent-folders-persist-in-a-separate-merged-store.md) | Recent folders persist in a separate, cross-process merged store; loose matches always rank below direct ones | Accepted | 2026-12-08 |

@@ -28,3 +28,7 @@ None.
 - `apps/helm-desktop` (picker badge, Config UI description and diagnostics) and `apps/helm-tui` (picker badge).
 - Docs: `docs/user-guide.md`, `docs/agent-settings-guide.md`, `docs/roadmap.md`, new ADR in `docs/adr/`.
 - No new dependencies. The folder-suggestions gate record must reproduce unchanged.
+
+## Decision record
+
+[ADR-0184](../../../../docs/adr/0184-recent-folders-persist-in-a-separate-merged-store.md): recent folders persist in a separate, cross-process merged store, and loose matches always rank below direct ones.
