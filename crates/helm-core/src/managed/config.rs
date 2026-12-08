@@ -656,6 +656,14 @@ impl Documents {
                 .local
                 .paths
                 .get(&root.id)
+                // A mapped folder deleted since (a watched temp folder, an
+                // unplugged drive) is dormant like an unmapped id; failing here
+                // would block every action, including removing the location.
+                .filter(|p| {
+                    !(p.is_absolute()
+                        && matches!(std::fs::symlink_metadata(p),
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound))
+                })
                 .map(|p| canonical_folder(p, &local, &setting))
                 .transpose()?;
             if let Some(path) = &path {
