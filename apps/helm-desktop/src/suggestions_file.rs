@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use helm_api::FolderSuggestionsStatus;
+use helm_core::recent_folders::RecentStatus;
 use helm_core::suggestions::{
     production_suggestions_probe, trace_path_from_env, SuggestionRoots, SuggestionsAttachOptions,
     SystemUtcDaySource, TraceSink, SUGGESTIONS_BACKGROUND_TICK,
@@ -86,6 +87,23 @@ pub(crate) fn suggestions_status_reason(status: &FolderSuggestionsStatus) -> Opt
         FolderSuggestionsStatus::Enabled {}
         | FolderSuggestionsStatus::DisabledBySetting {}
         | FolderSuggestionsStatus::NotAttached {} => None,
+    }
+}
+
+/// Config reason for the recent-folders file beside the suggestions store.
+pub(crate) fn recent_folders_status_reason(status: &RecentStatus) -> Option<String> {
+    match status {
+        RecentStatus::RecoveredFromCorruption { backup, .. } => Some(format!(
+            "Recovered corrupt recent folders; backup: {}",
+            backup.display()
+        )),
+        RecentStatus::InactiveNewerVersion { .. } => {
+            Some("Recent folders are not saved: a newer version wrote this file".into())
+        }
+        RecentStatus::InactiveBackupFailed { .. } => {
+            Some("Recent folders are not saved: corrupt file backup failed".into())
+        }
+        RecentStatus::Ready => None,
     }
 }
 
@@ -201,6 +219,29 @@ mod tests {
             .expect("suggestions reason");
         assert!(reason.contains(&backup), "{reason}");
         assert!(reason.contains("corrupt"), "{reason}");
+    }
+
+    /// go-to-search 3.2: a damaged recent-folders file beside the store is
+    /// moved aside and named in Config.
+    #[test]
+    fn startup_recovers_corrupt_recent_folders_and_names_the_backup() {
+        let _guard = helm_testkit::env::env_lock();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("custom-suggestions.toml");
+        let recents = helm_core::recent_folders::path_beside(&path);
+        std::fs::write(&recents, "this is corrupt TOML [").expect("corrupt fixture");
+        let state = open_fixture(dir.path(), &path);
+        let diagnostic = serde_json::to_value(crate::bridge::ConfigDiagnostics::from_shell(&state))
+            .expect("bridge serialization");
+        let reason = diagnostic["recentFoldersError"]
+            .as_str()
+            .expect("recent folders reason");
+        let backup = dir
+            .path()
+            .join(helm_core::recent_folders::CORRUPT_FILE_NAME);
+        assert!(backup.exists(), "{reason}");
+        assert!(reason.contains(&backup.display().to_string()), "{reason}");
+        assert!(diagnostic["suggestionsError"].is_null(), "{diagnostic}");
     }
 
     #[test]

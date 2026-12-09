@@ -1168,6 +1168,7 @@ fn atomic_assert_pending_exclusion(
             purge: Some(helm_api::ExclusionPurgeOutcome::Pending),
             fresh: false,
             history: None,
+            recent_folders: None,
         })
     );
     assert!(settings

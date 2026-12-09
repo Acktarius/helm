@@ -4,7 +4,9 @@ version = 1
 # Off clears recorded health; native folder identity remains available.
 record_health = true
 
-# Recent folders live only in this process; disabling also clears them.
+# The last 200 recent local folders are kept across restarts in
+# recent-folders.toml beside the folder-suggestions file; disabling clears them
+# and deletes that file.
 # Suggestions are effective only when record_recent_folders and
 # folder_suggestions are both true. Leave folder_suggestions unset to follow
 # the compiled default: false, because the recorded measurement gate failed

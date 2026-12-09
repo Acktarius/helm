@@ -250,6 +250,9 @@ pub(crate) struct SettingsChange {
         helm_core::NavigationSettings,
     )>,
     before_save: Option<helm_core::suggestions::TransitionReport>,
+    /// `record_recent_folders` turns off: the recent-folders file to delete
+    /// once settings are saved.
+    recents_off: Option<PathBuf>,
 }
 
 impl SettingsChange {
@@ -266,6 +269,7 @@ impl SettingsChange {
         let mut result = Self {
             change: None,
             before_save: None,
+            recents_off: None,
         };
         if recents.is_none()
             && enabled.is_none()
@@ -298,14 +302,22 @@ impl SettingsChange {
             new.suggestion_exclusions = value.to_vec();
         }
         let default = helm_core::suggestions::DEFAULT_FOLDER_SUGGESTIONS;
-        if old.suggestions_effective(default) == new.suggestions_effective(default)
-            && old.suggestion_exclusions == new.suggestion_exclusions
-            && old.suggest_network_folders == new.suggest_network_folders
-            && old.suggest_removable_folders == new.suggest_removable_folders
-        {
+        let recents_off = old.record_recent_folders && !new.record_recent_folders;
+        let suggestions_changed = old.suggestions_effective(default)
+            != new.suggestions_effective(default)
+            || old.suggestion_exclusions != new.suggestion_exclusions
+            || old.suggest_network_folders != new.suggest_network_folders
+            || old.suggest_removable_folders != new.suggest_removable_folders;
+        if !recents_off && !suggestions_changed {
             return Ok(result);
         }
         let path = store_path(path)?;
+        if recents_off {
+            result.recents_off = Some(helm_core::recent_folders::path_beside(&path));
+        }
+        if !suggestions_changed {
+            return Ok(result);
+        }
         if !old.suggestions_effective(default) && new.suggestions_effective(default) {
             result.before_save = Some(
                 helm_core::suggestions::apply_suggestion_settings_transition(&path, &old, &new)
@@ -320,27 +332,55 @@ impl SettingsChange {
         self,
         saved: Result<Option<helm_api::QueryResult>, CliError>,
     ) -> Result<Option<helm_api::QueryResult>, CliError> {
-        let Some((path, old, new)) = self.change else {
+        if self.change.is_none() && self.recents_off.is_none() {
             return saved;
-        };
+        }
         if let Err(error) = saved {
-            if self.before_save.is_some() {
+            if let (Some((path, old, new)), Some(_)) = (&self.change, &self.before_save) {
                 let _ =
-                    helm_core::suggestions::apply_suggestion_settings_transition(&path, &new, &old);
+                    helm_core::suggestions::apply_suggestion_settings_transition(path, new, old);
             }
             return Err(error);
         }
-        let report = match self.before_save {
-            Some(report) => report,
-            None => helm_core::suggestions::apply_suggestion_settings_transition(&path, &old, &new)
-                .map_err(store_error)?,
+        let report = match (self.before_save, &self.change) {
+            (Some(report), _) => Some(report),
+            (None, Some((path, old, new))) => Some(
+                helm_core::suggestions::apply_suggestion_settings_transition(path, old, new)
+                    .map_err(store_error)?,
+            ),
+            (None, None) => None,
         };
+        let (disabled, purge, fresh) =
+            report.map_or((None, None, false), |r| (r.disabled, r.purge, r.fresh));
+        let recent_folders = self.recents_off.as_deref().map(clear_recent_folders);
         Ok(Some(helm_api::QueryResult::SuggestionSettingsUpdated {
-            disabled: report.disabled,
-            purge: report.purge,
-            fresh: report.fresh,
+            disabled,
+            purge,
+            fresh,
             history: None,
+            recent_folders,
         }))
+    }
+}
+
+/// Delete the recent-folders file and its siblings under the store lock. When
+/// the lock cannot be taken, the file stays and is reported.
+fn clear_recent_folders(path: &Path) -> helm_api::SuggestionSettingsTransition {
+    use helm_api::SuggestionSettingsTransition as T;
+    let opened = helm_core::recent_folders::RecentWriter::open(
+        path.to_path_buf(),
+        std::sync::Arc::new(helm_core::SystemClock),
+        std::sync::Arc::new(std::thread::sleep),
+        Default::default(),
+    );
+    let remaining = match opened {
+        Ok((mut writer, _)) => writer.clear(),
+        Err(_) => helm_core::recent_folders::leftover_artifacts(path),
+    };
+    if remaining.is_empty() {
+        T::Deleted {}
+    } else {
+        T::Remaining { paths: remaining }
     }
 }
 

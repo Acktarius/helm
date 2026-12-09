@@ -1,4 +1,4 @@
-# 0184. Wire agents and outside terminals through the user environment, reversibly
+# 0185. Wire agents and outside terminals through the user environment, reversibly
 
 - **Status**: Accepted
 - **Date**: 2026-12-08

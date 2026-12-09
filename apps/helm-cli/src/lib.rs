@@ -7529,6 +7529,7 @@ fn format_exec_result(result: &QueryResult) -> Result<String, CliError> {
             json_record("missing-folder-creation", result)
         }
         QueryResult::FolderCompletion(result) => json_record("folder-completion", result),
+        QueryResult::RecentFoldersCleared(result) => json_record("recent-folders-cleared", result),
         QueryResult::FolderQuickMenu(result) => json_record("folder-quick-menu", result),
         // Place answers carry per-side and per-entry outcomes (a pending remote
         // side is `pending_connection`, never `opened`), tab IDs, the
@@ -8133,6 +8134,11 @@ pub fn run_workspace_with_queue(
     // An unresolvable default path is an initial load failure: browsing
     // continues without suggestions (folder-suggestions spec). The standalone
     // suggestions and settings commands still fail on it.
+    // Recents use the learned-folder eligibility rules, which read the drive
+    // cache: hydrate it whenever recents are kept, not only when learning.
+    let recents = settings_store
+        .load()
+        .map_or(true, |settings| settings.navigation.record_recent_folders);
     let learning = match suggestions::store_path(fixtures.suggestions_store.clone()) {
         Ok(path) => suggestions::attach(&mut ws, path, settings_store, today, true)?,
         Err(error) => {
@@ -8143,9 +8149,9 @@ pub fn run_workspace_with_queue(
             false
         }
     };
-    if learning {
-        // Hydrate once at open when learning is enabled. Visits only read the
-        // cache; disabled suggestions keep the existing cold-cache behavior.
+    if learning || recents {
+        // Hydrate once at open when visits are kept. Visits only read the
+        // cache; with recents off the cache stays cold.
         let _ = ws.drives().read();
     }
     let engine = open_engine(queue_dir, &ws, None)?;

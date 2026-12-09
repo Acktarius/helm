@@ -47,7 +47,7 @@ describe("configProblems", () => {
     // Every diagnostic is broken with a *distinct* reason, so a mapping
     // that dropped a store, or crossed two of them, fails with a wrong value
     // rather than passing on a shared string.
-    const diagnostics: ConfigDiagnostics & { suggestionsError: string } = {
+    const diagnostics: ConfigDiagnostics & { suggestionsError: string; recentFoldersError: string } = {
       queueError: "cannot create /tmp/helm-queue: permission denied",
       settingsError: "settings file `/cfg/settings.toml` could not be parsed: expected `=`",
       sessionError: "session file `/cfg/session.toml` declares unsupported version 99",
@@ -55,6 +55,7 @@ describe("configProblems", () => {
       keymapError: "keymap file `/cfg/keymap.toml` could not be parsed: unknown chord",
       hotlistError: "hotlist file `/cfg/hotlist.toml` could not be parsed: expected `]`",
       suggestionsError: "folder suggestions cleanup still pending: /cfg/folder-suggestions.toml",
+      recentFoldersError: "Recovered corrupt recent folders; backup: /cfg/recent-folders.corrupt.toml",
       discoveryError: "cannot spawn discovery worker: resource unavailable",
     };
 
@@ -69,6 +70,7 @@ describe("configProblems", () => {
       diagnostics.keymapError,
       diagnostics.hotlistError,
       diagnostics.suggestionsError,
+      diagnostics.recentFoldersError,
       diagnostics.discoveryError,
     ]);
     for (const problem of problems) {

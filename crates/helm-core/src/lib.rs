@@ -48,6 +48,7 @@ mod name_filter;
 pub mod project_discovery;
 pub mod project_places;
 mod provider_identity;
+pub mod recent_folders;
 mod saved_search_store;
 mod selection;
 mod session;

@@ -22,7 +22,7 @@ We needed a one-root setup that works out of the box without weakening Helm's no
 ## Alternatives considered
 
 - **Separate roots per folder kind** — rejected because it forces every user to create five folders and wire three session dropdowns before tools work.
-- **Unconditional Windows `HKCU\Environment` mutation or silently editing third-party tool configs (`~/.cargo/config.toml`, `jest.config.*`)** — rejected (the `HKCU\Environment` part is superseded by [ADR-0184](0184-wire-agents-through-the-user-environment.md): recorded, reversible writes of stable variables only) because it breaks per-worktree isolation, leaves stale state if Helm is removed, and mutates external files without user consent.
+- **Unconditional Windows `HKCU\Environment` mutation or silently editing third-party tool configs (`~/.cargo/config.toml`, `jest.config.*`)** — rejected (the `HKCU\Environment` part is superseded by [ADR-0185](0185-wire-agents-through-the-user-environment.md): recorded, reversible writes of stable variables only) because it breaks per-worktree isolation, leaves stale state if Helm is removed, and mutates external files without user consent.
 - **Cross-volume copy-then-delete during intake** — rejected because partial delete/rollback failures risk destroying the only complete copy or disabling global Undo; cross-volume folders default to `watch_in_place` instead.
 - **In-process GUI auto-prune timer** — rejected because Helm has no background daemon; pruning runs only via explicit or OS-scheduled checks.
 

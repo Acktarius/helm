@@ -70,7 +70,7 @@ const CONTRACT_CONTROLS: readonly {
   { id: "transfer.verify", section: "general", label: "Verify copies" },
   { id: "transfer.speed_limit", section: "general", label: "Speed limit for all transfers" },
   { id: "general.show-hidden", section: "general", label: "Show hidden entries in the panel" },
-  { id: "general.record-recent-folders", section: "general", label: "Keep recent folders for this session" },
+  { id: "general.record-recent-folders", section: "general", label: "Keep recent folders" },
   { id: "general.project-places", section: "general", label: "Project places" },
   { id: "general.folder-suggestions", section: "general", label: "Suggest frequently used folders" },
   { id: "general.suggest-network-folders", section: "general", label: "Include network folders" },
@@ -272,4 +272,14 @@ describe("SettingsSearchController", () => {
     expect(controller.results()).toEqual([]);
     expect(controller.escape()).toBe("pass-through");
   });
+});
+
+it("says which recent folders are kept and what turning them off deletes (go-to-search review)", () => {
+  const entry = SETTINGS_SEARCH_INDEX.find(item => item.id === "general.record-recent-folders")!;
+  expect(entry.description).toContain("recent local folders on this device, also after a restart");
+  expect(entry.description).toContain("Network and removable folders are kept only when their Include switch is on");
+  expect(entry.description).toContain("excluded folders never are");
+  expect(entry.description).toContain("Turning this off or Clear recent folders deletes what was kept");
+  const section = readFileSync(new URL("./GeneralSection.tsx", import.meta.url), "utf8");
+  expect(section).toContain(entry.description);
 });

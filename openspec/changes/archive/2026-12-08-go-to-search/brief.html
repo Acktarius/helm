@@ -1,0 +1,81 @@
+<!-- forge-brief-specs-hash:e759f919be2534f5 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Go to search: remember recent folders — brief</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 48rem; margin: 2.5rem auto; padding: 0 1.25rem; line-height: 1.6; color: #1d1f23; background: #fcfcfa; font-size: 1rem; }
+  h1 { font-size: 2.1rem; line-height: 1.2; margin-bottom: 0.4rem; }
+  h2 { font-size: 1.45rem; margin-top: 2.2rem; border-bottom: 1px solid #ddd; padding-bottom: 0.2rem; }
+  .lede { font-size: 1.15rem; color: #3b3f46; }
+  code { background: #eef0f2; padding: 0 0.25rem; border-radius: 3px; font-size: 0.92em; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { border-bottom: 1px solid #e3e3e3; padding: 0.4rem 0.5rem; text-align: left; vertical-align: top; }
+  .mermaid { background: #fff; border: 1px solid #e3e3e3; padding: 0.75rem; }
+</style>
+</head>
+<body>
+<h1>Go to search: remember recent folders</h1>
+<p class="lede">Roadmap item R2, closing its real gaps.</p>
+
+<h2>TL;DR</h2>
+<p>Ctrl+D already lets you type part of a name and jump to a favorite, a recent folder or an open tab. Today it forgets every recent folder when Helm closes, hides loosely typed matches as soon as anything matches directly, and cannot find a saved server unless you made it a favorite. This change fixes those three things. Helm's own earlier measurement showed that remembering recents alone cuts typing for a jump by about 3.5×.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>After restarting Helm, Ctrl+D still lists the local folders you used recently, newest first (up to 200).</li>
+  <li>Typing letters in order with gaps, like <code>prjhlm</code>, finds <code>Projects\helm</code> even when other entries match some of the text directly. Direct matches still come first.</li>
+  <li>Typing a saved server's nickname, such as <code>nas</code>, lists that SFTP/SMB connection, labelled as a connection. Helm connects only when you open it, never while you type.</li>
+  <li>Clear recent folders and turning recents off really delete the saved list and tell you so.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>Helm keeps a small file, <code>recent-folders.toml</code>, in its data folder. Each record holds a folder path and its order, nothing else. Only local folders on fixed drives are saved, using the same rules (and the same network, removable and exclusion settings) as learned folders. Remote and archive visits stay in memory for the session. Saving happens in the background a few seconds after you navigate, under a lock, merging with what other open Helm windows saved, so the desktop app, the terminal app and <code>helm-cli</code> share one list.</p>
+<pre class="mermaid">
+flowchart LR
+  V[You open a folder] --> M[Recents in memory]
+  M -->|local, fixed drive, not excluded| Q[Waiting to save]
+  Q -->|after a few seconds, locked merge| F[(recent-folders.toml)]
+  F -->|next start| M
+  M --> S[Ctrl+D search]
+  C[Saved connections, cached] --> S
+  X[Clear or switch off] -->|delete file| F
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>Recent folders now survive restarts. This is on by default and controlled by the existing recent-folders switch in Config, whose description now says so.</li>
+  <li>The Ctrl+D results list shows more matches: loose matches appear below the direct ones, and servers appear when you type.</li>
+  <li>Config diagnostics show the recent-folders file if it was damaged and set aside.</li>
+  <li>Choosing a copy or move destination is unchanged: exact matching only.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li><strong>Privacy:</strong> folder paths are now written to disk by default. This is limited to local folders, with your exclusions honoured and real deletion on Clear or off. A new ADR records the decision.</li>
+  <li><strong>Several windows open:</strong> clearing in one window can drop another window's last few unsaved visits. Cleared folders never come back.</li>
+  <li><strong>A folder you deleted outside Helm</strong> stays in the list until opening it fails, as stale recents do today.</li>
+  <li><strong>Ranking:</strong> the learned-folders measurement must still reproduce exactly. If it moves, work stops for your decision.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Saving remote or archive recents. Drives as a search source (typing <code>D:</code> already works).</li>
+  <li>Frequency or time-based ranking (learned folders stay opt-in).</li>
+  <li>A new key binding or a separate "remember across restarts" switch.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>What</th><th>Size</th></tr>
+  <tr><td>1</td><td>The saved recent-folders file, safe merging between windows, and wiring into Helm's core</td><td>3 tasks</td></tr>
+  <tr><td>2</td><td>Loose matching and saved servers in search</td><td>2 tasks</td></tr>
+  <tr><td>3</td><td>helm-cli proof across restarts, desktop labels and settings text, TUI label</td><td>3 tasks</td></tr>
+  <tr><td>4</td><td>User guide, settings guide, roadmap, end-to-end run</td><td>1 task</td></tr>
+</table>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

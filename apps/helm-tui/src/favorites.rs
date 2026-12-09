@@ -1321,6 +1321,11 @@ impl FavoritesPicker {
                             row.name,
                             if row.project.is_some() {
                                 "  Project"
+                            } else if let Some(connection) = &row.connection {
+                                match connection.kind {
+                                    helm_api::ConnectionKind::Sftp => "  SFTP connection",
+                                    helm_api::ConnectionKind::Smb => "  SMB connection",
+                                }
                             } else if is_suggestion(row) {
                                 "  Suggested"
                             } else {

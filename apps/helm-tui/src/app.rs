@@ -2984,7 +2984,7 @@ impl App {
         };
         match self.shell.dispatch_command(command) {
             Ok(answer) => match self.query_settings() {
-                Ok(snapshot) if suggestion_actions::learning_turned_on(answer.as_ref()) => {
+                Ok(snapshot) if snapshot.navigation.record_recent_folders => {
                     let cache = self
                         .shell
                         .with_workspace(|workspace, _, _| workspace.drives().clone());
@@ -13562,11 +13562,22 @@ impl App {
         } else {
             None
         };
-        self.shell.dispatch_command(Command::Execute {
+        let answer = self.shell.dispatch_command(Command::Execute {
             binding_chord,
             id: id.to_string(),
             args,
         })?;
+        if let Some(QueryResult::RecentFoldersCleared(transition)) = answer {
+            self.place_notice = Some(match transition {
+                helm_api::SuggestionSettingsTransition::Deleted {} => {
+                    "Saved recent folders were deleted.".into()
+                }
+                helm_api::SuggestionSettingsTransition::Remaining { paths } => format!(
+                    "These recent-folder files could not be deleted: {}. Close other Helm windows and try again.",
+                    paths.join(", ")
+                ),
+            });
+        }
         if let Some(side) = temporary_target {
             self.shell
                 .with_workspace_mut(|ws, _| ws.set_active_side(side));
@@ -22905,7 +22916,14 @@ theme = \"dark\"
         for index in 0..64 {
             std::fs::write(folder.join(format!("file-{index:02}.txt")), b"x").expect("file");
         }
-        let mut app = open_app(&folder);
+        // Recents off keeps the drive cache cold, so capacity stays unknown.
+        let mut app = crate::test_support::open_isolated_app_with_settings(
+            &folder,
+            "version = 1
+[navigation]
+record_recent_folders = false
+",
+        );
         for _ in 0..7 {
             app.execute_command("tab.new", serde_json::Value::Null)
                 .expect("new tab");

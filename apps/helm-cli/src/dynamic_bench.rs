@@ -501,14 +501,16 @@ pub(super) fn run(entries: usize, favorites: usize, iterations: usize) -> Result
             !open.rows.is_empty() && open.rows.len() <= FolderSearchArgs::default().len as usize,
             "picker open did not return a bounded real page",
         )?;
+        // Loose matches of the other slots follow; the witness is the one
+        // direct match, so it ranks first.
         check(
-            search.total == 1
-                && search.rows.len() == 1
-                && search.rows[0].favorite_id.as_deref() == Some(&witness.id)
-                && search.rows[0]
-                    .dynamic
-                    .as_ref()
-                    .is_some_and(|d| d.template == witness_template),
+            search.rows.first().is_some_and(|row| {
+                row.favorite_id.as_deref() == Some(&witness.id)
+                    && row
+                        .dynamic
+                        .as_ref()
+                        .is_some_and(|d| d.template == witness_template)
+            }),
             "picker search lost its typed template/GUID witness",
         )?;
         for field in ["list", "metadata", "entries", "env", "known", "calendar"] {

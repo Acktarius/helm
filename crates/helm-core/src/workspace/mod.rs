@@ -115,6 +115,7 @@ pub use folder_navigation::{project_folder_open_args, ProjectPlaceActivation, Pr
 pub use tree_commands::FolderTreeLayout;
 mod folder_remotes;
 mod folders;
+mod recent_store;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use folders::with_reversed_folder_order_for_test;

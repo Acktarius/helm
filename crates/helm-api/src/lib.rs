@@ -651,15 +651,16 @@ pub use favorites::{
     FavoriteMutationResult, FavoritePathSegment, FavoriteQuickKey, FavoriteRecord,
     FavoriteRelocationChoice, FavoriteRelocationObservation, FavoriteStoreState, FavoriteTarget,
     FindAliasExpectation, FolderAvailability, FolderCancelArgs, FolderCompletionArgs,
-    FolderCompletionRow, FolderCompletionWindow, FolderDestinationArgs,
-    FolderDestinationAvailability, FolderDestinationInput, FolderDestinationResolution,
-    FolderEntryObservation, FolderExistingTab, FolderFavoriteDraft, FolderOpenArgs,
-    FolderOpenContext, FolderOpenMode, FolderOpenResult, FolderPickerBindings, FolderQuickMenu,
-    FolderQuickMenuRow, FolderQuickMenuSection, FolderRemoteDraft, FolderResolveArgs,
-    FolderSearchArgs, FolderSearchMode, FolderSearchRow, FolderSearchSource, FolderSearchWindow,
-    FolderTransferDestination, FolderWorkStatus, HotlistAddArgs, HotlistAddFields, HotlistGoArgs,
-    HotlistGoCommandArgs, HotlistRelocateArgs, HotlistRelocateResult, HotlistWindow,
-    RelocationStaleReason, ResolvedAliasPath, ResolvedFolderDestination,
+    FolderCompletionRow, FolderCompletionWindow, FolderConnectionObservation,
+    FolderDestinationArgs, FolderDestinationAvailability, FolderDestinationInput,
+    FolderDestinationResolution, FolderEntryObservation, FolderExistingTab, FolderFavoriteDraft,
+    FolderOpenArgs, FolderOpenContext, FolderOpenMode, FolderOpenResult, FolderPickerBindings,
+    FolderQuickMenu, FolderQuickMenuRow, FolderQuickMenuSection, FolderRemoteDraft,
+    FolderResolveArgs, FolderSearchArgs, FolderSearchMode, FolderSearchRow, FolderSearchSource,
+    FolderSearchWindow, FolderTransferDestination, FolderWorkStatus, HotlistAddArgs,
+    HotlistAddFields, HotlistGoArgs, HotlistGoCommandArgs, HotlistRelocateArgs,
+    HotlistRelocateResult, HotlistWindow, RelocationStaleReason, ResolvedAliasPath,
+    ResolvedFolderDestination,
 };
 pub use favorites::{
     FavoriteGroupSummary, FavoriteHiddenEntries, FavoriteLanding, FavoritePairKind,
@@ -2938,7 +2939,14 @@ pub enum QueryResult {
         /// History outcome when the same command also changed retention.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         history: Option<HistorySettingsUpdate>,
+        /// Deletion of the recent-folders file when the command turned
+        /// `record_recent_folders` off.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recent_folders: Option<SuggestionSettingsTransition>,
     },
+    /// Answers `folders.recent_clear`: the recent-folders file was deleted, or
+    /// the paths that could not be.
+    RecentFoldersCleared(SuggestionSettingsTransition),
     /// A saved or previewed History retention change.
     HistorySettingsUpdated(HistorySettingsUpdate),
     FolderQuickMenu(FolderQuickMenu),
@@ -10804,6 +10812,7 @@ mod tests {
                     }],
                     switch_tab: None,
                     view: None,
+                    connection: None,
                 }],
                 diagnostic: None,
                 more: false,

@@ -11,6 +11,7 @@ import { waitForFolderOpen } from "./hotlist";
 import type { FavoriteMutationResult, FavoriteRelocationChoice, HotlistRelocateArgs } from "../generated/api";
 import { relocationMessage, relocationConfirmationMessage, type RelocationPromptState } from "./favoriteRelocation";
 import { aliasError, aliasErrorText, aliasExpectation } from "./aliasPath";
+import { recentFoldersMessage } from "./suggestionSettings";
 import { errorKind, GROUP_TAB_LIMIT, groupExceedsLimit, openGroup, openPair, pairFailureText, type PairOptions } from "./places";
 import { DynamicTargetPreview, detailDestination, dynamicError, resolvedDestination, type DynamicDetail } from "./dynamicTarget";
 
@@ -62,6 +63,13 @@ export function folderDisplayPath(path: string): string {
   if (shown.length <= 64) return shown;
   const separator = shown.includes("\\") && !shown.includes("/") ? "\\" : "/";
   return "…" + separator + shown.split(/[/\\]/).filter(Boolean).slice(-3).join(separator);
+}
+
+/** A saved server row: "SFTP connection", or "SMB connection · connected". */
+export function connectionLabel(row: FolderSearchRow): string | null {
+  const connection = row.connection;
+  if (!connection) return null;
+  return (connection.kind === "sftp" ? "SFTP" : "SMB") + " connection" + (connection.connected ? " · connected" : "");
 }
 
 export function folderRowSources(row: FolderSearchRow): string {
@@ -627,8 +635,16 @@ export class FolderPickerController {
     await this.refresh();
     return result.ForgetSuggestion;
   }
-  async clearRecent(): Promise<void> {
-    try { await execute("folders.recent_clear"); await this.refresh(); }
-    catch (error) { this.#change({ error: error instanceof Error ? error.message : String(error) }); }
+  /** Answers the status to show when core deleted the saved list; files it
+   *  kept are reported as an error. */
+  async clearRecent(): Promise<string | null> {
+    try {
+      const result = await execute("folders.recent_clear");
+      await this.refresh();
+      const transition = result && typeof result === "object" && "RecentFoldersCleared" in result ? result.RecentFoldersCleared : null;
+      if (transition?.kind === "remaining") { this.#change({ error: recentFoldersMessage(transition) }); return null; }
+      return recentFoldersMessage(transition);
+    }
+    catch (error) { this.#change({ error: error instanceof Error ? error.message : String(error) }); return null; }
   }
 }

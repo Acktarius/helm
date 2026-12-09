@@ -34,7 +34,7 @@
 import { configDiagnostics, type ConfigDiagnostics as ShellConfigDiagnostics } from "../api";
 
 /** Optional for callers holding diagnostics from an older desktop shell. */
-type ConfigDiagnostics = ShellConfigDiagnostics & { suggestionsError?: string | null };
+type ConfigDiagnostics = ShellConfigDiagnostics & { suggestionsError?: string | null; recentFoldersError?: string | null };
 
 /** Shell-owned startup diagnostics, in the order they are reported. */
 export const CONFIG_STORE_IDS = [
@@ -45,6 +45,7 @@ export const CONFIG_STORE_IDS = [
   "keymap",
   "hotlist",
   "suggestions",
+  "recentFolders",
   "discovery",
 ] as const;
 
@@ -69,6 +70,7 @@ const LABELS: Record<ConfigStoreId, string> = {
   keymap: "Keymap",
   hotlist: "Favorites",
   suggestions: "Folder suggestions",
+  recentFolders: "Recent folders",
   discovery: "Discovery",
 };
 
@@ -82,6 +84,7 @@ const READERS: Record<ConfigStoreId, (d: ConfigDiagnostics) => string | null> = 
   keymap: (d) => d.keymapError,
   hotlist: (d) => d.hotlistError,
   suggestions: (d) => d.suggestionsError ?? null,
+  recentFolders: (d) => d.recentFoldersError ?? null,
   discovery: (d) => d.discoveryError,
 };
 

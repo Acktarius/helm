@@ -180,9 +180,9 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   {
     id: "general.record-recent-folders",
     section: "general",
-    label: "Keep recent folders for this session",
-    description: "Turning this off clears recent folders. Favorites and tab history stay available.",
-    keywords: ["navigation", "recent", "privacy", "favorites", "history"],
+    label: "Keep recent folders",
+    description: "Helm keeps recent local folders on this device, also after a restart. Network and removable folders are kept only when their Include switch is on, and excluded folders never are. Turning this off or Clear recent folders deletes what was kept. Favorites and tab history stay available.",
+    keywords: ["navigation", "recent", "privacy", "favorites", "history", "go to", "restart", "saved", "remember", "clear"],
   },
   {
     id: "general.project-places",

@@ -154,6 +154,37 @@ pub fn location_id(root: &Path) -> String {
     }
 }
 
+/// A listed Location is a mount of `saved`. Reads `locations` only.
+pub(crate) fn saved_connection_connected(
+    saved: &crate::SavedConnection,
+    locations: &[Location],
+) -> bool {
+    match saved.kind {
+        crate::ConnectionKind::Sftp => {
+            let id = sftp_location_id(
+                &saved.username,
+                &saved.host,
+                saved.port,
+                saved.remote_root.as_deref().unwrap_or("/"),
+            );
+            locations
+                .iter()
+                .any(|location| location.kind == LocationKind::Remote && location.id == id)
+        }
+        // An OS mount is Network; a share Helm mounted itself with no drive
+        // letter is a Remote `smb_unc` location.
+        crate::ConnectionKind::Smb => saved.share.as_deref().is_some_and(|share| {
+            locations.iter().any(|location| {
+                matches!(location.kind, LocationKind::Network | LocationKind::Remote)
+                    && location
+                        .smb_identity
+                        .as_ref()
+                        .is_some_and(|identity| identity.matches_endpoint(&saved.host, share))
+            })
+        }),
+    }
+}
+
 /// Deterministic Location id for an SFTP connection identity.
 pub fn sftp_location_id(username: &str, host: &str, port: u16, remote_root: &str) -> String {
     let remote_root = normalize_remote_root(remote_root);

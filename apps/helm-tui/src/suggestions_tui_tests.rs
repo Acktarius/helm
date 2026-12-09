@@ -658,11 +658,11 @@ fn suggestions_tui_pending_deletion_outcome_names_retained_path() {
 }
 
 /// PTY loop finding: the terminal never filled the drive cache, so every visit
-/// was skipped as "unknown volume" and nothing was ever learned. Like the CLI,
-/// the terminal fills it once when learning is on: at startup, or when the
-/// user turns suggestions on in Settings. Probing stays off the UI thread.
-/// With learning off the cache stays cold, so the footer keeps "Free Unknown"
-/// (`workspace_chrome_shows_core_selection_tabs_path_and_unknown_capacity_without_extra_rows`).
+/// was skipped as "unknown volume" and nothing was ever learned. Saved recent
+/// folders use the same eligibility (go-to-search), so the terminal fills it
+/// once whenever recents are kept: at startup, or after a Settings save that
+/// leaves them on. Probing stays off the UI thread. With recents off the cache
+/// stays cold (the terminal shows that switch read-only).
 #[test]
 fn suggestions_tui_startup_hydrates_the_drive_cache_off_the_ui_thread() {
     fn hydrated(cache: &helm_platform::drives::DriveCache) -> bool {
@@ -673,27 +673,31 @@ fn suggestions_tui_startup_hydrates_the_drive_cache_off_the_ui_thread() {
         }
         cache.read_cached().is_some()
     }
-    let f = fixture(true, false, false, false);
-    let cache = f.app.shell.with_workspace(|ws, _, _| ws.drives().clone());
-    assert!(
-        hydrated(&cache),
-        "enabled startup must hydrate the drive cache"
-    );
+    for learning in [true, false] {
+        let f = fixture(learning, false, false, false);
+        let cache = f.app.shell.with_workspace(|ws, _, _| ws.drives().clone());
+        assert!(
+            hydrated(&cache),
+            "recents on (learning {learning}): startup must hydrate the drive cache"
+        );
+    }
 
-    let mut f = fixture(false, false, false, false);
-    let cache = f.app.shell.with_workspace(|ws, _, _| ws.drives().clone());
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let settings = helm_core::SettingsStore::at(dir.path().join("settings.toml"));
+    let mut document = settings.load().unwrap();
+    document.navigation.record_recent_folders = false;
+    settings.save(&document).unwrap();
+    let app = crate::test_support::open_isolated_app_with_suggestions_at(
+        &root,
+        dir.path(),
+        &dir.path().join("custom-suggestions.toml"),
+    );
+    let cache = app.shell.with_workspace(|ws, _, _| ws.drives().clone());
     assert!(
         cache.read_cached().is_none(),
-        "learning off: no probe at startup"
-    );
-    general(&mut f.app);
-    field(&mut f.app, "Suggest frequently used folders");
-    key(&mut f.app, KeyCode::Enter);
-    assert!(render(&mut f.app)
-        .contains("Suggestions are on. Helm starts learning from your next visits."));
-    assert!(
-        hydrated(&cache),
-        "turning learning on must hydrate the drive cache"
+        "recents off: no probe at startup"
     );
 }
 
@@ -827,4 +831,18 @@ fn suggestions_tui_never_suggest_reports_pending_purge() {
     );
     assert!(!text.contains("learned  Suggested"));
     drop(lock);
+}
+
+/// go-to-search docs review: Clear Recent Folders says what core deleted.
+#[test]
+fn clear_recent_folders_reports_the_deleted_list() {
+    let mut f = fixture(false, false, false, false);
+    f.app
+        .execute_command("folders.recent_clear", serde_json::Value::Null)
+        .unwrap();
+    let text = render(&mut f.app);
+    assert!(
+        text.contains("Saved recent folders were deleted."),
+        "{text}"
+    );
 }

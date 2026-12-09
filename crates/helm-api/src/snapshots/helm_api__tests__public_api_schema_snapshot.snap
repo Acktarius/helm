@@ -15749,6 +15749,23 @@ expression: rendered
         }
       }
     },
+    "FolderConnectionObservation": {
+      "description": "A saved connection behind a folder-search row, from the connection cache.",
+      "type": "object",
+      "required": [
+        "connected",
+        "kind"
+      ],
+      "properties": {
+        "connected": {
+          "description": "A mount of this connection is listed now. Searching never connects.",
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/definitions/ConnectionKind"
+        }
+      }
+    },
     "FolderDestinationArgs": {
       "type": "object",
       "required": [
@@ -17014,6 +17031,17 @@ expression: rendered
           "items": {
             "type": "string"
           }
+        },
+        "connection": {
+          "description": "Present when a saved SFTP or SMB connection matched the search: the row's target is that connection's saved root. Read from the cache.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FolderConnectionObservation"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "destination": {
           "default": null,
@@ -28317,8 +28345,32 @@ expression: rendered
                       "type": "null"
                     }
                   ]
+                },
+                "recent_folders": {
+                  "description": "Deletion of the recent-folders file when the command turned `record_recent_folders` off.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/SuggestionSettingsTransition"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers `folders.recent_clear`: the recent-folders file was deleted, or the paths that could not be.",
+          "type": "object",
+          "required": [
+            "RecentFoldersCleared"
+          ],
+          "properties": {
+            "RecentFoldersCleared": {
+              "$ref": "#/definitions/SuggestionSettingsTransition"
             }
           },
           "additionalProperties": false

@@ -195,14 +195,6 @@ impl App {
     }
 }
 
-/// True when a settings write turned learning on (effective off to on).
-pub(super) fn learning_turned_on(answer: Option<&QueryResult>) -> bool {
-    matches!(
-        answer,
-        Some(QueryResult::SuggestionSettingsUpdated { fresh: true, .. })
-    )
-}
-
 pub(super) fn settings_outcome_message(answer: Option<&QueryResult>) -> Option<String> {
     let QueryResult::SuggestionSettingsUpdated {
         disabled,

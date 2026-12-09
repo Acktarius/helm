@@ -62,6 +62,10 @@ impl SuggestionSettingsProbe for SharedProbe {
     fn settings_load_count(&self) -> u64 {
         self.probe.settings_load_count()
     }
+
+    fn record_recent_folders(&self) -> bool {
+        self.probe.record_recent_folders()
+    }
 }
 
 /// Roots, exclusions, and the settings probe. Learn reads these without the
@@ -118,6 +122,10 @@ pub(crate) struct SuggestionsState {
     queued_learns: AtomicU64,
     skipped_polls: AtomicU64,
     timer_alive: Mutex<Option<Arc<AtomicBool>>>,
+    /// The recent-folders writer, opened beside this store at attach.
+    pub(super) recent: Mutex<Option<crate::recent_folders::RecentWriter>>,
+    /// The recent-folders file attach chose, kept when the writer could not open.
+    pub(super) recent_path: Mutex<Option<PathBuf>>,
 }
 
 pub(crate) fn empty_suggestions_state() -> Arc<SuggestionsState> {
@@ -132,10 +140,17 @@ pub(crate) fn empty_suggestions_state() -> Arc<SuggestionsState> {
         queued_learns: AtomicU64::new(0),
         skipped_polls: AtomicU64::new(0),
         timer_alive: Mutex::new(None),
+        recent: Mutex::new(None),
+        recent_path: Mutex::new(None),
     })
 }
 
 impl SuggestionsState {
+    /// The saved `record_recent_folders`, through the attach probe.
+    pub(super) fn record_recent_setting(&self) -> bool {
+        class_inputs(self).is_none_or(|class| class.probe.record_recent_folders())
+    }
+
     pub(super) fn begin_visit(&self, target: &FavoriteTarget) -> Arc<VisitAdmission> {
         let admission = Arc::new(VisitAdmission {
             target: target.clone(),
@@ -231,6 +246,7 @@ impl Workspace {
             return None;
         };
         self.suggestions.attached.store(false, Ordering::SeqCst);
+        super::recent_store::detach(&self.suggestions);
         let mut held = hold_writer(&self.suggestions);
         *held.guard = None;
         *self
@@ -308,6 +324,7 @@ impl Workspace {
             return Ok(());
         }
         self.record_successful_folder_visits();
+        super::recent_store::save(&self.suggestions, &self.folder_state, true);
         let mut guard = lock_and_drain(&self.suggestions);
         let Some(inner) = guard.as_mut() else {
             return Ok(());
@@ -327,6 +344,7 @@ impl Workspace {
             return;
         }
         self.record_successful_folder_visits();
+        super::recent_store::save(&self.suggestions, &self.folder_state, true);
         let mut guard = lock_and_drain(&self.suggestions);
         if let Some(inner) = guard.as_mut() {
             inner.generation = inner.generation.wrapping_add(1);
@@ -753,23 +771,20 @@ pub(super) fn learn_successful_folder_visit(
     tab: u64,
     kind: ProviderKind,
     favorite: bool,
-) {
+) -> Option<SuggestionPath> {
     if !state.attached.load(Ordering::SeqCst) {
-        return;
+        return None;
     }
-    let Some(class) = class_inputs(state) else {
-        return;
-    };
+    let class = class_inputs(state)?;
     let snapshot = class.drives.read_cached();
-    let Some(classified) = classify_visit(target, kind, &class.roots, snapshot.as_ref()) else {
-        return;
-    };
+    let classified = classify_visit(target, kind, &class.roots, snapshot.as_ref())?;
     if (classified.network && !class.probe.include_network())
         || (classified.removable && !class.probe.include_removable())
         || lock_mutex(&class.exclusions).matches_suggestion(&classified.path)
     {
-        return;
+        return None;
     }
+    let eligible = classified.path.clone();
     accept_learned_visit(
         state,
         QueuedVisit {
@@ -782,6 +797,7 @@ pub(super) fn learn_successful_folder_visit(
             display: crate::favorite_target_display(target),
         },
     );
+    Some(eligible)
 }
 
 fn install_store<P>(
@@ -804,6 +820,8 @@ where
     // Hide the store while the new writer replaces the old one so a visit
     // cannot land on a half-swapped pair. A failed open puts the flag back.
     let was_attached = ws.suggestions.attached.swap(false, Ordering::SeqCst);
+    let recent_clock = Arc::clone(&clock);
+    let recent_path = path.clone();
     let shared: Arc<dyn SuggestionSettingsProbe> = Arc::new(probe);
     let class = Arc::new(ClassInputs {
         roots: CompiledRoots::compile(&roots),
@@ -847,6 +865,14 @@ where
         generation,
     });
     drain_queue(&ws.suggestions.queue, &mut held);
+    drop(held);
+    super::recent_store::attach(
+        &ws.suggestions,
+        &ws.folder_state,
+        &recent_path,
+        recent_clock,
+        timings,
+    );
     Ok((generation, background_tick))
 }
 
@@ -886,6 +912,7 @@ fn suggestions_timer_loop(
             return;
         };
         folders.promote_successful_visits(&state);
+        super::recent_store::save(&state, &folders, false);
         let Some(sleep_for) = timer_tick(&state, generation, tick) else {
             return;
         };

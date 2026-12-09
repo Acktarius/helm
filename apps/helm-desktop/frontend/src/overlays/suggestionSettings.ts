@@ -75,6 +75,14 @@ export function deletionMessage(transition: SuggestionSettingsTransition | null 
     + ". Helm retries the next time it starts.";
 }
 
+/** What turning recent folders off, or Clear recent folders, did to the saved list. */
+export function recentFoldersMessage(transition: SuggestionSettingsTransition | null | undefined): string | null {
+  if (!transition) return null;
+  if (transition.kind === "deleted") return "Saved recent folders were deleted.";
+  return "These recent-folder files could not be deleted: " + transition.paths.join(", ")
+    + ". Close other Helm windows and try again.";
+}
+
 export function purgeMessage(purge: ExclusionPurgeOutcome | null | undefined): string | null {
   if (purge === "completed") return "Matching suggestions were removed.";
   if (purge === "pending") return "Matching suggestions are hidden and will be removed at the next save.";
@@ -84,8 +92,9 @@ export function purgeMessage(purge: ExclusionPurgeOutcome | null | undefined): s
 /** One status line for a write: what core says it did. */
 export function outcomeMessage(outcome: Updated | null): string | null {
   if (!outcome) return null;
-  return deletionMessage(outcome.disabled) ?? purgeMessage(outcome.purge)
+  const suggestions = deletionMessage(outcome.disabled) ?? purgeMessage(outcome.purge)
     ?? (outcome.fresh ? "Suggestions are on. Helm starts learning from your next visits." : null);
+  return [recentFoldersMessage(outcome.recent_folders), suggestions].filter(Boolean).join(" ") || null;
 }
 
 /** How many folders are stored now; Clear asks with this count. */

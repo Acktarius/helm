@@ -80,8 +80,8 @@ the cursor in the other pane. **Alt+F1** / **Alt+F2** open the locations / drive
 menu for the left / right pane. Each tab keeps the sort order you choose as you navigate between
 folders. **Ctrl+R** refreshes the active pane and keeps its current sort order.
 **Ctrl+D** opens Favorites & folders (Total Commander's directory hotlist).
-Search saved places, recent folders and open
-tabs, or enter a folder path. On a saved favorite, **F2** renames it and
+Search saved places, recent folders, open
+tabs and saved servers, or enter a folder path. On a saved favorite, **F2** renames it and
 **Delete** (with the search caret at the end) removes it after asking; the
 row's **More folder actions** menu has Edit, Rename and Remove too. **Manage
 favorites** replaces the picker while it is open and brings it back on Close;
@@ -180,7 +180,15 @@ The picker's New tab / Other pane actions also work here. **Escape** returns
 focus to the entrance; **Tab** closes and continues the focus order. An outside
 press closes without clicking through. Menu keys do not run workspace commands.
 
-In the full picker, type a name, alias, group or part of a path. **All**, **Favorites**, **Recent**
+In the full picker, type a name, alias, group or part of a path. Letters typed
+in order with gaps also match: `prjhlm` finds `Projects\helm`. Such loose
+matches always appear after exact, prefix and substring matches, and those
+whose letters start words come first. Typing in the **All** list also finds
+saved SFTP and SMB servers by nickname, host or share; they are labelled
+**SFTP connection** or **SMB connection** (on the desktop, with **· connected**
+when the server is already connected) and connect only when you open them.
+Servers do not appear in the other sources, the quick menu or destination
+search. **All**, **Favorites**, **Recent**
 and **Open tabs** select the source; **Suggested** also appears when enabled and
 there are learned folders, and **Project** appears for an active or invalid
 project. Arrow keys choose a result; its full path
@@ -524,9 +532,21 @@ Sign-in and host-key decisions use the existing connection dialog. Forgotten
 connections and older unresolved routes stay visible for **Repair favorite…**.
 An accepted connection can still have a later listing error in the pane.
 
-Recent folders are bounded to 200 successful visits in this session. **Clear
-recent folders**, or disabling recording in **Settings → General**, clears
-them without changing favorites or tab history. An unreadable favorite store
+Recent folders are bounded to 200 successful visits and are kept on this
+device across restarts in `recent-folders.toml`, next to Helm's other data
+files. Only local folders on fixed drives are kept, following the same rules as
+suggested folders: network and removable drives only when their **Include**
+switches are on, and never folders matching **Excluded folders**. Remote and
+archive folders stay in the list until Helm closes. Several Helm windows share
+one list. **Clear recent folders** deletes the saved list and leaves favorites,
+learned folders and tab history. Turning **Keep recent folders** off in
+**Settings → General** (desktop) or with `helm-cli settings set` deletes the
+saved list and, when folder suggestions are on, the learned-folders file too;
+favorites and tab history stay. Both name any file they could not delete. A
+damaged file is moved aside to `recent-folders.corrupt.toml` and browsing
+continues with an empty list; a file written by a newer Helm is left alone and
+not saved over. The desktop lists both under **Recent folders** in Config
+diagnostics. An unreadable favorite store
 keeps the last valid cache and disables writes until **Reload favorites** succeeds.
 See [Favorites storage](favorites-store.md) for migration, limits and rollback.
 

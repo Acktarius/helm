@@ -632,6 +632,12 @@ fn handle_command_core(
             // terminal outcome if core names the job. `None` is the one
             // submission that queues nothing — an unchanged name, which the
             // spec closes without a job.
+            if id == "folders.recent_clear" {
+                registry.validate_args(&id, &args)?;
+                return Ok(Some(QueryResult::RecentFoldersCleared(
+                    workspace.clear_recent_folders(),
+                )));
+            }
             if id == "folders.forget_suggestion" || id == "folders.clear_suggestions" {
                 registry.validate_args(&id, &args)?;
                 let parse_error = |error: serde_json::Error| CoreError::InvalidArguments {

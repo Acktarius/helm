@@ -37,6 +37,14 @@ struct FolderVisits {
     revision: u64,
     recent: VecDeque<FavoriteTarget>,
     pending: Vec<PendingVisit>,
+    /// Entries of `recent` that belong in the recent-folders file: restored
+    /// from it, or eligible visits queued for it. The rest are session-only.
+    durable: HashSet<FavoriteTarget>,
+    /// Changes the recent-folders writer has not taken yet.
+    unsaved: Vec<super::recent_store::RecentOp>,
+    /// Bumped by clear, off, forget and a reset, so a promotion that
+    /// started before one of them adds nothing.
+    epoch: u64,
 }
 
 struct PendingVisit {
@@ -63,11 +71,102 @@ impl FolderState {
                 revision: 0,
                 recent: VecDeque::new(),
                 pending: Vec::new(),
+                durable: HashSet::new(),
+                unsaved: Vec::new(),
+                epoch: 0,
             }),
         }
     }
     fn visits(&self) -> MutexGuard<'_, FolderVisits> {
         self.visits.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn recording_enabled(&self) -> bool {
+        self.visits().enabled
+    }
+
+    /// Stored recents, newest first, go after this session's own visits.
+    pub(super) fn seed_recents(&self, restored: Vec<FavoriteTarget>) {
+        let mut visits = self.visits();
+        if !visits.enabled || restored.is_empty() {
+            return;
+        }
+        for target in restored {
+            if !visits.recent.contains(&target) {
+                visits.recent.push_back(target.clone());
+            }
+            visits.durable.insert(target);
+        }
+        visits.recent.truncate(MAX_RECENT_FOLDERS);
+        visits.revision = visits.revision.wrapping_add(1);
+    }
+
+    pub(super) fn take_recent_ops(&self) -> Vec<super::recent_store::RecentOp> {
+        std::mem::take(&mut self.visits().unsaved)
+    }
+
+    /// Make the durable part of the list match `stored` (newest first), the
+    /// file after a save. Session-only entries and changes still waiting for
+    /// the writer stay as they are.
+    // ponytail: O(n²) over at most 200 entries per save.
+    /// `reset`: another process deleted or replaced the file. Visits queued
+    /// while the save ran are discarded too, so a cleared folder cannot be
+    /// written back by the next save.
+    pub(super) fn rebuild_recents(&self, stored: Vec<FavoriteTarget>, reset: bool) {
+        use super::recent_store::{target_of, RecentOp};
+        let mut visits = self.visits();
+        if !visits.enabled {
+            return;
+        }
+        if reset {
+            visits.unsaved.clear();
+            visits.epoch = visits.epoch.wrapping_add(1);
+        }
+        let mut waiting = HashSet::new();
+        let mut forgotten = HashSet::new();
+        for op in &visits.unsaved {
+            match op {
+                RecentOp::Record(path) => waiting.insert(target_of(path.clone())),
+                RecentOp::Forget(path) => forgotten.insert(target_of(path.clone())),
+            };
+        }
+        let stored: Vec<FavoriteTarget> = stored
+            .into_iter()
+            .filter(|target| !forgotten.contains(target))
+            .collect();
+        let durable = std::mem::take(&mut visits.durable);
+        visits.recent.retain(|target| {
+            !durable.contains(target) || waiting.contains(target) || stored.contains(target)
+        });
+        let mut anchor: Option<usize> = None;
+        for target in &stored {
+            let at = match visits.recent.iter().position(|saved| saved == target) {
+                Some(found) => found,
+                None => {
+                    let at = anchor.map_or(0, |previous| previous + 1);
+                    visits.recent.insert(at, target.clone());
+                    at
+                }
+            };
+            anchor = Some(at);
+        }
+        visits.recent.truncate(MAX_RECENT_FOLDERS);
+        let kept: HashSet<FavoriteTarget> = visits.recent.iter().cloned().collect();
+        visits.durable = stored
+            .into_iter()
+            .chain(waiting)
+            .filter(|target| kept.contains(target))
+            .collect();
+        visits.revision = visits.revision.wrapping_add(1);
+    }
+
+    pub(super) fn clear_recents(&self) {
+        let mut visits = self.visits();
+        visits.recent.clear();
+        visits.durable.clear();
+        visits.unsaved.clear();
+        visits.epoch = visits.epoch.wrapping_add(1);
+        visits.revision = visits.revision.wrapping_add(1);
     }
 }
 
@@ -79,26 +178,25 @@ impl FolderState {
         suggestions: &super::suggestions::SuggestionsState,
     ) {
         let mut learned = Vec::new();
-        {
+        let epoch = {
             let mut visits = self.visits();
             for pending in std::mem::take(&mut visits.pending) {
                 match pending.completion.phase() {
-                    crate::EnumerationPhase::Complete if visits.enabled => {
-                        visits.recent.retain(|saved| saved != &pending.target);
-                        visits.recent.push_front(pending.target.clone());
-                        visits.recent.truncate(MAX_RECENT_FOLDERS);
-                        visits.revision = visits.revision.wrapping_add(1);
-                        learned.push(pending);
-                    }
+                    crate::EnumerationPhase::Complete if visits.enabled => learned.push(pending),
                     crate::EnumerationPhase::Streaming
                     | crate::EnumerationPhase::Slow
                     | crate::EnumerationPhase::Stalled => visits.pending.push(pending),
                     _ => {}
                 }
             }
+            visits.epoch
+        };
+        if learned.is_empty() {
+            return;
         }
+        let mut promoted = Vec::with_capacity(learned.len());
         for pending in learned {
-            super::suggestions::learn_successful_folder_visit(
+            let path = super::suggestions::learn_successful_folder_visit(
                 suggestions,
                 pending.admission,
                 &pending.target,
@@ -107,7 +205,28 @@ impl FolderState {
                 pending.kind,
                 pending.favorite,
             );
+            promoted.push((pending.target, path));
         }
+        // The list entry and its queued save land in one hold, after
+        // learning: a clear, off, forget or reset since the visits were
+        // taken drops them, so a cleared folder cannot be written back.
+        // ponytail: an unrelated forget in that gap drops these visits too.
+        let mut visits = self.visits();
+        if !visits.enabled || visits.epoch != epoch {
+            return;
+        }
+        for (target, path) in promoted {
+            visits.recent.retain(|saved| saved != &target);
+            visits.recent.push_front(target.clone());
+            if let Some(path) = path {
+                visits.durable.insert(target);
+                visits
+                    .unsaved
+                    .push(super::recent_store::RecentOp::Record(path));
+            }
+        }
+        visits.recent.truncate(MAX_RECENT_FOLDERS);
+        visits.revision = visits.revision.wrapping_add(1);
     }
 }
 
@@ -157,6 +276,7 @@ impl Candidate {
                 existing_tabs: Vec::new(),
                 switch_tab: None,
                 view: None,
+                connection: None,
             },
         }
     }
@@ -170,6 +290,64 @@ struct PairCandidate {
 }
 
 impl Workspace {
+    /// One row per cached saved connection at its saved root, matched by
+    /// nickname, host and share. A favorite or recent of the same root keeps
+    /// its row and gains the observation. Never connects or lists.
+    fn push_connection_candidates(
+        &self,
+        candidates: &mut Vec<Candidate>,
+        identities: &mut HashMap<FavoriteTarget, usize>,
+    ) {
+        let saved = self
+            .folder_work
+            .connections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if saved.is_empty() {
+            return;
+        }
+        let locations: Vec<_> = self
+            .cached_locations_with_access()
+            .into_iter()
+            .map(|(location, _)| location)
+            .collect();
+        for connection in saved {
+            let target = FavoriteTarget::SavedConnection {
+                connection_id: connection.id.clone(),
+                relative_path: String::new(),
+            };
+            let index = *identities.entry(target.clone()).or_insert_with(|| {
+                candidates.push(Candidate::new(
+                    target_id("connection", &target),
+                    connection.nickname.clone(),
+                    target,
+                    usize::MAX,
+                ));
+                candidates.len() - 1
+            });
+            let candidate = &mut candidates[index];
+            // A recent or open tab at the root carries an internal label; a
+            // favorite keeps the name its owner gave it.
+            if candidate.row.favorite_id.is_none() {
+                candidate.row.name = connection.nickname.clone();
+                candidate.exact.push(connection.nickname.to_lowercase());
+            }
+            candidate.row.connection = Some(helm_api::FolderConnectionObservation {
+                kind: match connection.kind {
+                    crate::ConnectionKind::Sftp => helm_api::ConnectionKind::Sftp,
+                    crate::ConnectionKind::Smb => helm_api::ConnectionKind::Smb,
+                },
+                connected: crate::locations::saved_connection_connected(&connection, &locations),
+            });
+            candidate.fields.push(connection.nickname.to_lowercase());
+            candidate.fields.push(connection.host.to_lowercase());
+            if let Some(share) = &connection.share {
+                candidate.fields.push(share.to_lowercase());
+            }
+        }
+    }
+
     /// Lowercase search words of one target from the cache: its display path
     /// and, for a saved connection, its nickname.
     fn cached_target_search_fields(&self, target: &FavoriteTarget) -> Vec<String> {
@@ -526,16 +704,31 @@ impl Workspace {
         let before = visits.recent.len();
         visits.recent.retain(|saved| saved != target);
         visits.pending.retain(|pending| pending.target != *target);
+        visits.durable.remove(target);
+        visits.epoch = visits.epoch.wrapping_add(1);
+        if let Some(path) = super::recent_store::path_of(target) {
+            visits.unsaved.retain(|op| {
+                !matches!(op, super::recent_store::RecentOp::Record(queued) if *queued == path)
+            });
+            visits
+                .unsaved
+                .push(super::recent_store::RecentOp::Forget(path));
+        }
         if visits.recent.len() != before {
             visits.revision = visits.revision.wrapping_add(1);
         }
     }
 
-    pub fn clear_recent_folders(&self) {
+    /// Empty recents in memory and delete the recent-folders file.
+    pub fn clear_recent_folders(&self) -> helm_api::SuggestionSettingsTransition {
         self.record_successful_folder_visits();
-        let mut visits = self.folder_state.visits();
-        visits.recent.clear();
-        visits.revision = visits.revision.wrapping_add(1);
+        super::recent_store::clear(&self.suggestions, &self.folder_state)
+    }
+
+    /// The recent-folders file as this process last saw it; `None` while no
+    /// store is attached.
+    pub fn recent_folders_status(&self) -> Option<crate::recent_folders::RecentStatus> {
+        super::recent_store::status(&self.suggestions)
     }
 
     pub(super) fn set_record_recent_folders(&self, enabled: bool) {
@@ -548,6 +741,9 @@ impl Workspace {
         if !enabled {
             visits.recent.clear();
             visits.pending.clear();
+            visits.durable.clear();
+            visits.unsaved.clear();
+            visits.epoch = visits.epoch.wrapping_add(1);
         }
         visits.revision = visits.revision.wrapping_add(1);
     }
@@ -826,6 +1022,10 @@ impl Workspace {
                 });
                 candidates[index].row.existing_tabs.push(existing);
             }
+        }
+        if !destination && query.source == FolderSearchSource::All && !query.text.trim().is_empty()
+        {
+            self.push_connection_candidates(&mut candidates, &mut identities);
         }
         let store_revision = self.hotlist.revision();
         for candidate in &mut candidates {
@@ -1225,27 +1425,15 @@ fn rank_folder_candidates(
     }
     let text = query.text.trim().to_lowercase();
     let words: Vec<_> = text.split_whitespace().collect();
-    let direct_exists = destination
-        || words.is_empty()
-        || indices.iter().any(|index| {
-            let candidate = &candidates[*index];
-            direct_rank(&candidate.fields, &candidate.exact, &text, &words).is_some()
-        })
-        || pairs
-            .iter()
-            .any(|pair| direct_rank(&pair.fields, &pair.exact, &text, &words).is_some());
     let rank = |fields: &[String], exact: &[String]| {
         if destination && (words.is_empty() || path_input) {
             None
         } else if words.is_empty() {
             Some(0)
-        } else if direct_exists {
+        } else if destination {
             direct_rank(fields, exact, &text, &words)
         } else {
-            words
-                .iter()
-                .all(|word| fields.iter().any(|field| subsequence(word, field)))
-                .then_some(3)
+            direct_rank(fields, exact, &text, &words).or_else(|| loose_rank(fields, &words))
         }
     };
     let mut ranked_pairs: Vec<_> = pairs
@@ -1286,6 +1474,9 @@ fn rank_folder_candidates(
                 1
             } else if candidate.row.recent || candidate.suggestion_rank.is_some() {
                 2
+            } else if candidate.row.existing_tabs.is_empty() && candidate.row.connection.is_some() {
+                // A saved connection that is nothing else ranks after open tabs.
+                4
             } else {
                 3
             };
@@ -1593,11 +1784,91 @@ fn direct_rank(fields: &[String], exact: &[String], text: &str, words: &[&str]) 
     }
 }
 
+/// 3 when every word is a subsequence of some field starting at a word
+/// start, 4 when every word is only a subsequence somewhere.
+fn loose_rank(fields: &[String], words: &[&str]) -> Option<u8> {
+    let mut class = 3;
+    for word in words {
+        if fields
+            .iter()
+            .any(|field| word_start_subsequence(word, field))
+        {
+            continue;
+        }
+        if !fields.iter().any(|field| subsequence(word, field)) {
+            return None;
+        }
+        class = 4;
+    }
+    Some(class)
+}
+
+fn word_start_subsequence(needle: &str, haystack: &str) -> bool {
+    let Some(first) = needle.chars().next() else {
+        return true;
+    };
+    let rest = &needle[first.len_utf8()..];
+    let mut previous: Option<char> = None;
+    haystack.char_indices().any(|(at, found)| {
+        let starts = previous.is_none_or(|before| matches!(before, '/' | '\\' | ' ' | '-' | '_'));
+        previous = Some(found);
+        starts && found == first && subsequence(rest, &haystack[at + found.len_utf8()..])
+    })
+}
+
 fn subsequence(needle: &str, haystack: &str) -> bool {
     let mut chars = haystack.chars();
     needle
         .chars()
         .all(|wanted| chars.by_ref().any(|found| found == wanted))
+}
+
+#[cfg(test)]
+mod loose_rank_tests {
+    use super::*;
+
+    /// Review nit 02-4: one word off a word start drops the row to class 4;
+    /// a multi-byte first character slices on a character boundary.
+    #[test]
+    fn every_word_must_start_a_word_for_class_3() {
+        let fields = ["/work/project-notes".to_owned()];
+        assert_eq!(loose_rank(&fields, &["pn", "wk"]), Some(3));
+        assert_eq!(loose_rank(&fields, &["pn", "ork"]), Some(4));
+        assert_eq!(loose_rank(&fields, &["pn", "zz"]), None);
+        let fields = ["/données/éte-ü".to_owned()];
+        assert_eq!(loose_rank(&fields, &["éü"]), Some(3));
+        assert_eq!(loose_rank(&fields, &["on"]), Some(4));
+    }
+}
+
+#[cfg(test)]
+mod recent_rebuild_tests {
+    use super::super::recent_store::{path_of, RecentOp};
+    use super::*;
+
+    fn local(path: &str) -> FavoriteTarget {
+        crate::favorite_local_target(&helm_vfs::VPath::parse(path).expect("path"))
+    }
+
+    /// Review finding 01-2: a visit promoted while a save waited on the file
+    /// lock must not survive another process's clear.
+    #[test]
+    fn a_reset_discards_visits_queued_while_the_save_ran() {
+        let state = FolderState::new(true);
+        state.seed_recents(vec![local("/old")]);
+        {
+            let mut visits = state.visits();
+            visits.recent.push_front(local("/new"));
+            visits.durable.insert(local("/new"));
+            let path = path_of(&local("/new")).expect("local");
+            visits.unsaved.push(RecentOp::Record(path));
+        }
+        state.rebuild_recents(Vec::new(), true);
+        let visits = state.visits();
+        assert!(visits.recent.is_empty(), "{:?}", visits.recent);
+        assert!(visits.unsaved.is_empty());
+        assert!(visits.durable.is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -1624,6 +1895,7 @@ mod destination_tests {
         let local = Arc::new(
             FakeVfs::builder()
                 .dir("/active")
+                .dir("/team")
                 .build()
                 .with_kind(helm_vfs::ProviderKind::Local),
         );
@@ -1677,6 +1949,116 @@ mod destination_tests {
             ));
         }
         (workspace, saved, local)
+    }
+
+    fn connection_row(workspace: &Workspace, text: &str) -> FolderSearchRow {
+        let rows = workspace
+            .folder_search(FolderSearchArgs {
+                text: text.into(),
+                ..Default::default()
+            })
+            .expect("search")
+            .rows;
+        rows.iter()
+            .find(|row| row.connection.is_some())
+            .cloned()
+            .unwrap_or_else(|| panic!("no connection row: {rows:?}"))
+    }
+
+    /// Review finding 02-1: a share Helm mounted itself (no drive letter) is a
+    /// Remote location, and the row must still read connected.
+    #[test]
+    fn a_connection_row_reports_an_in_app_smb_mount_as_connected() {
+        let (mut workspace, _, local) = smb_workspace();
+        assert!(
+            !connection_row(&workspace, "nas.example")
+                .connection
+                .expect("row")
+                .connected
+        );
+        let mount = crate::Location::smb_unc("nas.example", "Team").expect("unc");
+        workspace.remote_locations.insert(mount.id.clone(), mount);
+        let before = local.call_count(helm_testkit::OpKind::List)
+            + local.call_count(helm_testkit::OpKind::Metadata);
+        let row = connection_row(&workspace, "nas.example");
+        assert!(row.connection.expect("row").connected);
+        assert_eq!(
+            local.call_count(helm_testkit::OpKind::List)
+                + local.call_count(helm_testkit::OpKind::Metadata),
+            before,
+            "no provider call"
+        );
+    }
+
+    /// Review finding 02-2: a recent or open tab at a server's root is named
+    /// with the server's nickname, not its internal label.
+    #[test]
+    fn a_recent_server_root_is_named_with_the_nickname() {
+        let (workspace, saved, _) = smb_workspace();
+        let root = FavoriteTarget::SavedConnection {
+            connection_id: saved.id.clone(),
+            relative_path: String::new(),
+        };
+        workspace
+            .folder_state
+            .visits()
+            .recent
+            .push_front(root.clone());
+        let row = connection_row(&workspace, "nas.example");
+        assert_eq!(row.target, root);
+        assert!(row.recent);
+        assert_eq!(row.name, saved.nickname);
+    }
+
+    /// Review recheck 02-1: the nickname a recent root takes over is also its
+    /// exact name, so it ties a folder of that name instead of ranking below.
+    #[test]
+    fn an_exact_nickname_ranks_a_recent_server_root_as_exact() {
+        let (workspace, saved, _) = smb_workspace();
+        let root = FavoriteTarget::SavedConnection {
+            connection_id: saved.id.clone(),
+            relative_path: String::new(),
+        };
+        let folder = crate::favorite_local_target(&VPath::parse("/team").expect("path"));
+        {
+            let mut visits = workspace.folder_state.visits();
+            visits.recent.push_front(folder.clone());
+            visits.recent.push_front(root.clone());
+        }
+        let rows = workspace
+            .folder_search(FolderSearchArgs {
+                text: "team".into(),
+                ..Default::default()
+            })
+            .expect("search")
+            .rows;
+        let at = |target: &FavoriteTarget| rows.iter().position(|row| &row.target == target);
+        assert!(
+            at(&root).expect("server") < at(&folder).expect("folder"),
+            "{rows:?}"
+        );
+    }
+
+    /// Review finding 02-3: replaying the query resolves a server row's id to
+    /// its saved root, the target the shared open path receives.
+    #[test]
+    fn a_server_row_id_resolves_to_its_saved_root() {
+        let (workspace, saved, _) = smb_workspace();
+        let row = connection_row(&workspace, "nas.example");
+        let query = FolderSearchArgs {
+            text: "nas.example".into(),
+            ..Default::default()
+        };
+        let (_, resolved) = workspace
+            .cached_folder_search_result(query, Some(&row.id))
+            .expect("resolve");
+        assert_eq!(
+            resolved.expect("row").target,
+            FavoriteTarget::SavedConnection {
+                connection_id: saved.id,
+                relative_path: String::new(),
+            }
+        );
     }
 
     fn seed_destination(workspace: &mut Workspace, target: FavoriteTarget) {

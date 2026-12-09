@@ -895,6 +895,18 @@ pub struct FolderSearchRow {
     /// open-tab rows that are not favorites never carry it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<FavoriteViewPreset>,
+    /// Present when a saved SFTP or SMB connection matched the search: the
+    /// row's target is that connection's saved root. Read from the cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<FolderConnectionObservation>,
+}
+
+/// A saved connection behind a folder-search row, from the connection cache.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FolderConnectionObservation {
+    pub kind: crate::ConnectionKind,
+    /// A mount of this connection is listed now. Searching never connects.
+    pub connected: bool,
 }
 
 /// One side of a stored pair as observed: which side it is, its display path,
