@@ -5,10 +5,24 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+use clap::Args;
 use helm_api::{Command, JobId, Query, QueryResult, UndoInfo, UndoStackEntry, UndoState};
 use serde::Serialize;
 
-use crate::{escape_cli_controls, CliError, QueueSession};
+use crate::{escape_cli_controls, CliError, QueueLocation, QueueSession};
+
+/// `helm-cli undo` arguments.
+#[derive(Debug, Clone, Args)]
+pub struct UndoArgs {
+    /// List the undo and redo steps, newest first, instead of undoing.
+    #[arg(long)]
+    pub list: bool,
+    /// With `--list`, print the steps as JSON.
+    #[arg(long, requires = "list")]
+    pub json: bool,
+    #[command(flatten)]
+    pub at: QueueLocation,
+}
 
 /// Which of the two global stacks a step comes from.
 #[derive(Debug, Clone, Copy)]
@@ -126,11 +140,11 @@ pub fn run_redo(queue: &Path) -> Result<String, CliError> {
 }
 
 /// `helm-cli undo [--list [--json]]`: print the step's report or the list.
-pub(crate) fn print_undo(queue: &Path, list: bool, json: bool) -> Result<(), CliError> {
-    let out = if list {
-        run_undo_list(queue, json)?
+pub(crate) fn print_undo(args: &UndoArgs) -> Result<(), CliError> {
+    let out = if args.list {
+        run_undo_list(&args.at.queue, args.json)?
     } else {
-        run_undo(queue)?
+        run_undo(&args.at.queue)?
     };
     print!("{out}");
     Ok(())

@@ -116,7 +116,7 @@ pub use trash_bin::{
     run_trash_bin, run_trash_bin_with_trash, TrashBinAction, TrashConflictArg, TrashDirectionArg,
     TrashSortArg,
 };
-pub use undo_cli::{run_redo, run_undo, run_undo_list};
+pub use undo_cli::{run_redo, run_undo, run_undo_list, UndoArgs};
 
 /// Named subcommands under `helm-cli bench` (for example `bench trash-inventory`).
 #[derive(Subcommand, Debug)]
@@ -1228,21 +1228,12 @@ pub enum Commands {
         action: transfer_cli::JobsAction,
     },
     /// Undo the latest reversible file job in a durable queue and wait.
-    Undo {
-        /// List the undo and redo steps, newest first, instead of undoing.
-        #[arg(long)]
-        list: bool,
-        /// With `--list`, print the steps as JSON.
-        #[arg(long, requires = "list")]
-        json: bool,
-        #[command(flatten)]
-        at: QueueLocation,
-    },
+    // Newtype variants: clap builds and reads their arguments in the args
+    // type's own functions, not in this enum's large parse frame, which the
+    // CLI's tests run on a 2 MB test-thread stack.
+    Undo(undo_cli::UndoArgs),
     /// Redo the latest undone file job in a durable queue and wait.
-    Redo {
-        #[command(flatten)]
-        at: QueueLocation,
-    },
+    Redo(QueueLocation),
     /// Run one shell line or navigate the headless pane.
     Run {
         /// Starting folder (defaults to the current directory).
@@ -3055,8 +3046,8 @@ fn run_main_inner() -> Result<i32, CliError> {
             }
             Err(error) => Err(error),
         },
-        Commands::Undo { list, json, at } => undo_cli::print_undo(&at.queue, list, json),
-        Commands::Redo { at } => undo_cli::print_redo(&at.queue),
+        Commands::Undo(args) => undo_cli::print_undo(&args),
+        Commands::Redo(at) => undo_cli::print_redo(&at.queue),
         Commands::Attributes(args) => {
             let out = run_attributes(args)?;
             print!("{out}");
