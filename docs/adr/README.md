@@ -87,7 +87,7 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0081 | Static musl packaging and a real-SSH acceptance loop gate TUI releases | Accepted | 2026-08-24 |
 | 0082 | Viewer focus is frontend state; document kinds are answer fields, not modes | Accepted | 2026-08-25 |
 | 0083 | F4 editor resolution uses platform fallbacks | Accepted | 2026-08-25 |
-| 0084 | Global undo is one durable operation slot | Accepted | 2026-08-30 |
+| 0084 | Global undo is one durable operation slot | Accepted; amended by ADR-0186 | 2026-08-30 |
 | 0085 | Network state is command-written and query-read | Accepted | 2026-08-30 |
 | 0086 | Continuous network discovery is workspace-owned | Accepted | 2026-08-31 |
 | 0087 | Held movement keys coalesce instead of shedding | Accepted | 2026-08-31 |
@@ -189,3 +189,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0183](0183-supervise-managed-exec-and-confine-project-rules.md) | Supervise `managed exec` runs and confine protection-only `.helm/managed.toml` rules | Accepted | 2026-12-07 |
 | [0184](0184-recent-folders-persist-in-a-separate-merged-store.md) | Recent folders persist in a separate, cross-process merged store; loose matches always rank below direct ones | Accepted | 2026-12-08 |
 | [0185](0185-wire-agents-through-the-user-environment.md) | Wire agents and outside terminals through the user environment, reversibly | Accepted | 2026-12-08 |
+| [0186](0186-undo-is-a-bounded-lifo-stack-with-provable-redo.md) | Undo is a bounded LIFO stack with provable redo | Accepted | 2026-12-09 |

@@ -422,3 +422,10 @@ While a folder tree has keyboard focus, core SHALL resolve chords in a tree scop
 #### Scenario: Pane chords still work from the tree
 - **WHEN** a tree has focus and `Ctrl+Shift+F8` is pressed
 - **THEN** it resolves through pane scope to `tree.panel_cycle`
+
+### Requirement: Ctrl+Y and Ctrl+Shift+Z bind global file redo
+The default keymap SHALL bind `Ctrl+Y` and `Ctrl+Shift+Z` to `file.redo`, covered by the default keymap snapshot.
+
+#### Scenario: Redo chords resolve in default keymap
+- **WHEN** `Ctrl+Y` and `Ctrl+Shift+Z` are resolved against the default keymap
+- **THEN** both resolve to `file.redo`

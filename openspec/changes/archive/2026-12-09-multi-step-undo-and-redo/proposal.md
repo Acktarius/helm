@@ -29,3 +29,7 @@ None.
 - `crates/helm-core` & `crates/helm-api`: `file.redo`, settings fields, `default.toml` bindings, registry & API snapshots.
 - `apps/helm-cli`, `apps/helm-desktop`, `apps/helm-tui`: `helm-cli redo`, `helm-cli undo --list`, Desktop Redo button & Undo/Redo stack popover, TUI Redo command.
 - Docs: update `docs/user-guide.md`, `docs/tc-migration.md`, `docs/roadmap.md` (R1); new ADR superseding/amending ADR-0084 on archive.
+
+## Decision record
+
+This change is recorded as ADR-0186 (docs/adr/0186-undo-is-a-bounded-lifo-stack-with-provable-redo.md), which amends ADR-0084.

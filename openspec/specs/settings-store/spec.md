@@ -434,3 +434,10 @@ The settings store SHALL carry an optional `[history]` section with `keep_days` 
 #### Scenario: Dry run before lowering
 - **WHEN** `history.keep_days` is set to 7 as a dry run while 30 finished jobs are older than 7 days
 - **THEN** the reply says 30 entries would be removed and nothing is saved or removed
+
+### Requirement: Undo stack step and backup byte caps live in Ops settings
+`settings.toml` SHALL support optional `ops.undo_max_steps` (bounded positive integer, default `20`, minimum `1`) and `ops.undo_backup_max_mb` (positive integer, default `512`). Out-of-range values MUST fail validation loudly.
+
+#### Scenario: Undo stack settings default and persist
+- **WHEN** `ops.undo_max_steps` and `ops.undo_backup_max_mb` are omitted from `settings.toml`
+- **THEN** core loads `20` and `512`, and updates via `UpdateSettings` persist across reload

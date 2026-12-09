@@ -1,6 +1,6 @@
 # 0084. Global undo is one durable operation slot
 
-- **Status**: Accepted
+- **Status**: Accepted; amended by ADR-0186 (bounded multi-step stack and redo)
 - **Date**: 2026-08-30
 - **Area**: helm-ops / helm-core / helm-vfs / helm-platform / frontends
 - **Related**: openspec/changes/archive/2026-08-30-global-file-operation-undo/,
