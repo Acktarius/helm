@@ -32,3 +32,7 @@ Coding agents never write to the managed folder. A live check on 2026-12-08 insi
 - `apps/helm-cli`, `apps/helm-desktop` (Settings card, wizard), `apps/helm-tui` (managed settings).
 - Docs: `managed-session-setup.md`, `user-guide.md`, `running-helm.md`, `agent-settings-guide.md`, `.env.example`, new ADR superseding the unified-root HKCU rejection.
 - Writes outside Helm's own files (registry, shell profiles, `~/.claude/settings.json`): every write is previewed, marker- or backup-tracked and reversible.
+
+## Decision record
+
+[ADR-0185](../../../../docs/adr/0185-wire-agents-through-the-user-environment.md): agents and outside terminals are wired through the user environment (stable cache variables), one marked Claude Code SessionStart hook and shell-profile blocks, with every outside write recorded and reversible; the system-wide temp folder stays opt-in. Supersedes the `HKCU\Environment` rejection in ADR-0182.
