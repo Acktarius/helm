@@ -272,7 +272,8 @@ Code loads for later shell commands. [Claude Code hook reference](https://code.c
 set -eu
 : "${CLAUDE_ENV_FILE:?Run from a Claude Code SessionStart hook}"
 helm_assignments=$(helm-cli managed env --shell bash \
-  --repo "${CLAUDE_PROJECT_DIR:-$PWD}" --producer claude-code)
+  --repo "${CLAUDE_PROJECT_DIR:-$PWD}" --producer claude-code \
+  --pid "${CLAUDE_PID:-$PPID}")
 printf '%s\n' "$helm_assignments" >> "$CLAUDE_ENV_FILE"
 ```
 
