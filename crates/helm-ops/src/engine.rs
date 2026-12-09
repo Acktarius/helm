@@ -1257,6 +1257,10 @@ fn require_independent_relocations(items: &[PlanItem]) -> Result<()> {
 
 struct JobRecord {
     reviewed: Option<ReviewedItem>,
+    /// This finished job already fed a stack (or never will again): arming
+    /// happens once per job, so an evicted or spent entry cannot come back.
+    /// Lives and is pruned with the job record; see [`arm_terminal_job`].
+    undo_armed: bool,
     pending_failures: BTreeMap<FailureIdentity, PendingFailure>,
     pending_scan_paths: Vec<VPath>,
     needs_scan: bool,
@@ -2741,6 +2745,9 @@ impl JobRecord {
         };
         Self {
             reviewed: None,
+            // A job already finished in the journal was armed before the
+            // restart, or never will be: only open's reviewed rename re-arms.
+            undo_armed: job.state.is_terminal(),
             pending_failures: job.pending_failures.clone(),
             pending_scan_paths: job.pending_scan_paths,
             needs_scan: job.deferred_scan,
@@ -3736,11 +3743,34 @@ fn arm_terminal_job(shared: &Arc<Shared>, id: u64) {
         .get_mut(&id)
         .and_then(|record| record.reviewed.take());
     drop(review);
+    if !claim_arming(shared, id) {
+        return;
+    }
     engine_redo::arm_reverse_job(shared, id);
     let Some(candidate) = terminal_candidate(shared, id) else {
         return;
     };
     engine_undo::arm(shared, candidate);
+}
+
+/// Take a finished job's one chance to feed a stack. Exact per job rather
+/// than a sequence watermark, so an older job that finishes late is still
+/// armed beneath newer entries; bounded because it lives on the job record.
+fn claim_arming(shared: &Shared, id: u64) -> bool {
+    lock(&shared.jobs).get_mut(&id).is_some_and(|record| {
+        record.state.is_terminal() && !std::mem::replace(&mut record.undo_armed, true)
+    })
+}
+
+/// Open arms the newest reviewed rename unless the stack already accounts
+/// for it (on it, or at or below what it retired: that job is finished).
+fn rearm_reviewed(shared: &Arc<Shared>, job: u64) {
+    if !lock(&shared.undo_stack).knows(job) {
+        if let Some(record) = lock(&shared.jobs).get_mut(&job) {
+            record.undo_armed = false;
+        }
+    }
+    arm_terminal_job(shared, job);
 }
 
 fn reverse_job_record(
@@ -3750,6 +3780,7 @@ fn reverse_job_record(
 ) -> JobRecord {
     JobRecord {
         reviewed: None,
+        undo_armed: false,
         needs_scan: false,
         spec: Arc::new(
             JobSpec::new(
@@ -4478,7 +4509,7 @@ impl Engine {
         };
         engine.recover_consuming_undo()?;
         if let Some(job) = reviewed_undo {
-            arm_terminal_job(&engine.shared, job);
+            rearm_reviewed(&engine.shared, job);
         }
         engine.retry_pending_backup_cleanups_once();
         engine.retire_checkpointed_replacement_backups();
@@ -5113,6 +5144,7 @@ impl Engine {
             scan_pending_failures(&plan, spec.error_policy);
         let record = JobRecord {
             reviewed,
+            undo_armed: false,
             pending_failures,
             pending_scan_paths,
             needs_scan,

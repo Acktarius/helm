@@ -91,9 +91,10 @@ impl UndoReplay {
         }
     }
 
-    /// Apply one undo record. An eviction also makes its entry's remaining
-    /// overwrite backups pending cleanup: the eviction record is the cleanup
-    /// obligation, so a crash before the cleanup record loses nothing.
+    /// Apply one undo record. An eviction, and the size-limit barrier, also
+    /// make the job's remaining overwrite backups pending cleanup: the record
+    /// is the cleanup obligation, so a crash before the cleanup record loses
+    /// nothing.
     pub(super) fn apply(
         &mut self,
         record: Record,
@@ -111,8 +112,15 @@ impl UndoReplay {
         if let Record::UndoSpendPrepared { reverse_job, .. } = &record {
             self.max_job = self.max_job.max(*reverse_job);
         }
+        let releases = matches!(
+            record,
+            Record::UndoUnavailable {
+                releases_backups: true,
+                ..
+            }
+        );
         if self.stack_format {
-            if self.apply_stack(record, source, sequence).is_some() {
+            if self.apply_stack(record, source, sequence).is_some() || releases {
                 release_backups(source, backups, cleanups);
             }
         } else {
@@ -286,6 +294,7 @@ impl ReplayedUndo {
                 RecoveredUndo::Unavailable(descriptor) => out.push(Record::UndoUnavailable {
                     version: UNDO_RECORD_VERSION,
                     descriptor: descriptor.clone(),
+                    releases_backups: false,
                 }),
                 _ => {}
             }
@@ -353,7 +362,11 @@ impl DurableUndo {
         };
         match record {
             Record::UndoSpent { .. } | Record::UndoSpendPrepared { .. } => self.live.len() > 1,
-            Record::UndoEvicted { .. } => true,
+            Record::UndoEvicted { .. }
+            | Record::UndoUnavailable {
+                releases_backups: true,
+                ..
+            } => true,
             _ => !self.live.is_empty() || self.frontier.is_some_and(|frontier| sequence < frontier),
         }
     }

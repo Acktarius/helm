@@ -601,3 +601,124 @@ fn a_crash_after_the_eviction_record_is_cleaned_up_on_reopen() {
     );
     assert!(reopened.pending_backup_cleanups().is_empty());
 }
+
+/// An overwrite of `/out/source.txt` parked on its collision question.
+fn park_overwrite(engine: &Engine) -> JobId {
+    let job = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![path("/source.txt")],
+                destination: path("/out"),
+            },
+            ConflictPolicy::Ask,
+        ))
+        .expect("submit parked overwrite");
+    assert_eq!(engine.wait(job), Some(JobState::AwaitingDecision));
+    job
+}
+
+fn finish_overwrite(engine: &Engine, job: JobId) {
+    let generation = engine.job(job).expect("parked job").generation;
+    engine
+        .resolve_conflict_observed(job, ConflictDecision::Overwrite, false, Some(generation))
+        .expect("answer the collision");
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+}
+
+fn parked_fixture() -> Arc<FakeVfs> {
+    Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/source.txt", b"new".to_vec())
+            .dir("/out")
+            .file_with_content("/out/source.txt", b"old".to_vec())
+            .build(),
+    )
+}
+
+#[test]
+fn an_older_parked_job_finishing_after_a_single_slot_journal_opens_sits_beneath() {
+    let dir = tempfile::tempdir().expect("journal directory");
+    let journal = dir.path().join("queue.jsonl");
+    let vfs = parked_fixture();
+    let engine = open(&vfs, &journal);
+    let older = park_overwrite(&engine);
+    let newer = mkdir(&engine, "/A");
+    drop(engine);
+    let text = std::fs::read_to_string(&journal).expect("journal text");
+    assert!(
+        !text.contains("{\"Version\":15}"),
+        "one ready slot is still the previous format"
+    );
+
+    let engine = open(&vfs, &journal);
+    finish_overwrite(&engine, older);
+    assert_eq!(stack(&engine), vec![(newer, true), (older, true)]);
+    drop(engine);
+
+    let engine = open(&vfs, &journal);
+    assert_eq!(stack(&engine), vec![(newer, true), (older, true)]);
+    undo(&engine);
+    undo(&engine);
+    assert_eq!(read(&vfs, "/out/source.txt"), b"old");
+    assert!(engine.undo_stack_summary().is_empty());
+}
+
+#[test]
+fn an_older_job_finishing_beyond_the_cap_is_evicted_at_once_with_its_backup() {
+    let dir = tempfile::tempdir().expect("journal directory");
+    let journal = dir.path().join("queue.jsonl");
+    let vfs = parked_fixture();
+    let engine = open(&vfs, &journal).with_undo_limits(limits(2, u64::MAX));
+    let older = park_overwrite(&engine);
+    mkdir(&engine, "/A");
+    let b = mkdir(&engine, "/B");
+    let c = mkdir(&engine, "/C");
+    assert_eq!(stack(&engine), vec![(c, true), (b, true)]);
+
+    finish_overwrite(&engine, older);
+    let tag = backup_tag(&engine, older);
+    assert_eq!(read(&vfs, "/out/source.txt"), b"new");
+    assert_eq!(stack(&engine), vec![(c, true), (b, true)]);
+    assert_eq!(
+        vfs.undo_backup_exists(&path("/out/source.txt"), &tag).ok(),
+        Some(false)
+    );
+    assert!(engine.pending_backup_cleanups().is_empty());
+    drop(engine);
+
+    let engine = open(&vfs, &journal);
+    assert_eq!(stack(&engine), vec![(c, true), (b, true)]);
+    assert!(engine.pending_backup_cleanups().is_empty());
+}
+
+#[test]
+fn a_crash_after_the_size_limit_barrier_still_discards_its_backup_on_reopen() {
+    let dir = tempfile::tempdir().expect("journal directory");
+    let journal = dir.path().join("queue.jsonl");
+    let (vfs, old) = overwrite_fixture();
+    let cap = old[0].len() as u64 - 1;
+    let engine = open(&vfs, &journal).with_undo_limits(limits(20, cap));
+    let job = overwrite(&engine, "/in/f1", "/out");
+    let tag = backup_tag(&engine, job);
+    drop(engine);
+    // The process stopped right after the barrier became durable, before
+    // the backup was discarded: the journal ends there, the backup is back.
+    vfs.stash_undo_backup(&path("/out/f1"), &tag)
+        .expect("exact backup present again");
+    let text = std::fs::read_to_string(&journal).expect("journal text");
+    let barrier = text.find("\"UndoUnavailable\"").expect("barrier record");
+    let end = barrier + text[barrier..].find('\n').expect("barrier line end") + 1;
+    std::fs::write(&journal, &text[..end]).expect("truncate after the barrier");
+    assert_eq!(
+        vfs.undo_backup_exists(&path("/out/f1"), &tag).ok(),
+        Some(true)
+    );
+
+    let engine = open(&vfs, &journal).with_undo_limits(limits(20, cap));
+    assert_eq!(stack(&engine), vec![(job, false)]);
+    assert_eq!(
+        vfs.undo_backup_exists(&path("/out/f1"), &tag).ok(),
+        Some(false)
+    );
+    assert!(engine.pending_backup_cleanups().is_empty());
+}

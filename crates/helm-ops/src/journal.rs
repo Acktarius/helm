@@ -1440,6 +1440,10 @@ enum Record {
     UndoUnavailable {
         version: u16,
         descriptor: UndoUnavailable,
+        /// The size-limit barrier (format 15): its job's overwrite backups
+        /// become pending cleanup on replay, like an eviction's.
+        #[serde(default, skip_serializing_if = "is_false")]
+        releases_backups: bool,
     },
     /// Durable consumption of one exact ready slot.
     UndoSpent {
@@ -1766,6 +1770,10 @@ impl Record {
         matches!(
             self,
             Self::UndoEvicted { .. }
+                | Self::UndoUnavailable {
+                    releases_backups: true,
+                    ..
+                }
                 | Self::Redo { .. }
                 | Self::Submitted {
                     request: RequestRecord::Redo { .. },
@@ -4059,6 +4067,20 @@ impl Journal {
         self.append_undo(&Record::UndoUnavailable {
             version: UNDO_RECORD_VERSION,
             descriptor: descriptor.clone(),
+            releases_backups: false,
+        })
+    }
+
+    /// Durably push a barrier whose job's overwrite backups are discarded:
+    /// replay makes them pending cleanup, so a crash cannot keep them.
+    pub(crate) fn record_undo_releasing_barrier(
+        &mut self,
+        descriptor: &UndoUnavailable,
+    ) -> Result<()> {
+        self.append_undo(&Record::UndoUnavailable {
+            version: UNDO_RECORD_VERSION,
+            descriptor: descriptor.clone(),
+            releases_backups: true,
         })
     }
 

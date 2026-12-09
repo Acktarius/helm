@@ -8,6 +8,11 @@
 //! size-limit barrier releases them at once, since keeping them defeats the cap.
 //! Barrier backups count 0 toward the byte budget: `UndoUnavailable` records
 //! no size, so a reopened stack could not count them either.
+//!
+//! Each finished job is armed once (`claim_arming` in the engine), so an
+//! older job that finishes late is inserted beneath newer entries and then
+//! limited like any other: if it is the oldest beyond the cap it is evicted at
+//! once, its backups with it.
 
 use std::sync::Arc;
 
@@ -15,8 +20,8 @@ use helm_api::JobId;
 use helm_vfs::VPath;
 
 use super::{
-    journal_write, lock, schedule_backup_cleanup_shared, EngineUndoDescriptor, EngineUndoEntry,
-    Shared, UndoCandidate,
+    attempt_pending_backup_cleanup, journal_write, lock, retire_replacement_backup,
+    EngineUndoDescriptor, EngineUndoEntry, Shared, UndoCandidate,
 };
 use crate::error::Result;
 use crate::journal::{Journal, RecoveredUndo};
@@ -31,22 +36,28 @@ const UNDURABLE_REASON: &str = "the undo slot could not be made durable";
 /// Push a finished job's entry beneath any later submission, then evict
 /// from the bottom until the stack fits its limits.
 pub(super) fn arm(shared: &Arc<Shared>, candidate: UndoCandidate) {
-    let released = {
+    let (released, durable) = {
         let mut stack = lock(&shared.undo_stack);
-        if stack.knows(candidate.submission_sequence) {
-            return;
-        }
         let limits = *lock(&shared.undo_limits);
         let (entry, mut released) = candidate_entry(shared, candidate, limits);
-        if journal_write(shared, |journal| record_entry(journal, &entry)).is_err() {
+        let releasing = !released.is_empty();
+        if journal_write(shared, |journal| record_entry(journal, &entry, releasing)).is_err() {
             stack.insert(undurable(&entry));
-            return;
+            (released, false)
+        } else {
+            stack.insert(entry);
+            let _ = evict_over_limits(shared, &mut stack, limits, &mut released);
+            (released, true)
         }
-        stack.insert(entry);
-        let _ = evict_over_limits(shared, &mut stack, limits, &mut released);
-        released
     };
-    release(shared, released);
+    if durable {
+        release(shared, released);
+    } else {
+        // No durable barrier names them: schedule each on its own record.
+        released
+            .into_iter()
+            .for_each(|ownership| retire_replacement_backup(shared, ownership));
+    }
 }
 
 /// Replace the limits and evict whatever no longer fits on either stack, now.
@@ -183,10 +194,13 @@ fn receipt_bytes(shared: &Shared, receipt: &UndoReceipt) -> u64 {
     bytes
 }
 
-fn record_entry(journal: &mut Journal, entry: &StackEntry) -> Result<()> {
+fn record_entry(journal: &mut Journal, entry: &StackEntry, releasing: bool) -> Result<()> {
     match entry.state() {
         RecoveredUndo::Ready(receipt) => {
             journal.record_undo_ready_sized(receipt, entry.backup_bytes())
+        }
+        RecoveredUndo::Unavailable(descriptor) if releasing => {
+            journal.record_undo_releasing_barrier(descriptor)
         }
         RecoveredUndo::Unavailable(descriptor) => journal.record_undo_unavailable(descriptor),
         _ => Ok(()),
@@ -229,8 +243,17 @@ fn job_backups(shared: &Shared, job: JobId) -> Vec<BackupOwnership> {
         .collect()
 }
 
+/// Discard backups the journal already owes cleanup (an eviction or the
+/// size-limit barrier says so on replay). A refused discard stays pending and
+/// is reported by `attempt_pending_backup_cleanup` itself.
 fn release(shared: &Arc<Shared>, released: Vec<BackupOwnership>) {
     for ownership in released {
-        let _ = schedule_backup_cleanup_shared(shared, ownership);
+        {
+            let mut pending = lock(&shared.pending_backup_cleanups);
+            if !pending.contains(&ownership) {
+                pending.push(ownership.clone());
+            }
+        }
+        let _ = attempt_pending_backup_cleanup(shared, &ownership);
     }
 }

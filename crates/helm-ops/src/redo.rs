@@ -25,6 +25,10 @@ const COPIED_REASON: &str = "Undo removed the copied files; Redo cannot recreate
 const CREATED_FILE_REASON: &str = "Undo removed the new file; Redo cannot recreate it";
 const PACKED_REASON: &str = "Undo removed the archive; Redo cannot rebuild it";
 const CREATED_REASON: &str = "Undo removed the created files; Redo cannot recreate them";
+// Attribute changes have no undo, so this is reached only defensively.
+const ATTRIBUTES_REASON: &str = "Redo cannot repeat attribute changes";
+const SPLIT_REASON: &str = "Undo removed the split parts; Redo cannot recreate them";
+const COMBINED_REASON: &str = "Undo removed the combined file; Redo cannot recreate it";
 
 /// Why the completely undone `receipt` cannot be redone, or `None` when every
 /// effect has a provable forward action.
@@ -50,6 +54,9 @@ pub(crate) fn redo_unavailable_reason(receipt: &UndoReceipt) -> Option<&'static 
         UndoOrigin::Copy => COPIED_REASON,
         UndoOrigin::CreateFile => CREATED_FILE_REASON,
         UndoOrigin::Pack => PACKED_REASON,
+        UndoOrigin::ChangeAttributes => ATTRIBUTES_REASON,
+        UndoOrigin::SplitFile => SPLIT_REASON,
+        UndoOrigin::CombineFiles => COMBINED_REASON,
         _ => CREATED_REASON,
     })
 }
@@ -153,5 +160,35 @@ pub(crate) fn create_directory(
         }
         Err(VfsError::NotFound { .. }) => ReverseItemOutcome::Refused(ReverseRefusal::Missing),
         Err(error) => ReverseItemOutcome::Failed(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use helm_api::JobId;
+    use helm_vfs::{MutationProof, VPath};
+
+    use super::redo_unavailable_reason;
+    use crate::{EffectPath, ProviderIdentity, UndoEffect, UndoOrigin, UndoReceipt};
+
+    #[test]
+    fn an_undone_split_names_its_parts_rather_than_created_files() {
+        let part = |name: &str| UndoEffect::Created {
+            target: EffectPath::new(
+                ProviderIdentity::new("fake:redo"),
+                VPath::parse(name).expect("valid path"),
+            ),
+            proof: MutationProof::new(1, [7; MutationProof::TOKEN_LEN]),
+        };
+        let receipt = UndoReceipt::new(
+            JobId::new(3),
+            UndoOrigin::SplitFile,
+            3,
+            vec![part("/big.001"), part("/big.002")],
+        );
+        assert_eq!(
+            redo_unavailable_reason(&receipt),
+            Some("Undo removed the split parts; Redo cannot recreate them")
+        );
     }
 }
