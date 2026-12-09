@@ -185,6 +185,8 @@ does not add a separate native copy/view capability.
 | `helm-cli edit <PATH>` | Open a local file in the external editor (`VISUAL`, `EDITOR`, then the supported platform default; does not wait for exit). **Does not** honour `[tools] editor` — see the note below the table |
 | `helm-cli multi-rename <PATH>…` | Apply multi-rename rules to paths sharing a parent (`file.multi_rename.apply`; see § Multi-rename) |
 | `helm-cli undo --queue DIR` | Query and execute the durable queue's latest safe global undo, wait for its reverse job, and exit non-zero on empty, busy, unsupported, stale, or failed reversal |
+| `helm-cli undo --list [--json] --queue DIR` | List the undo and redo steps, newest first, with each step's job number and whether it is ready or why not; changes nothing |
+| `helm-cli redo --queue DIR` | Apply the most recently undone step again, wait for its job, and exit non-zero on empty, busy, unsupported, stale, or failed redo |
 | `helm-cli keymap resolve '<CHORD>' [--settings-store PATH] [--keymap-store PATH]` | Print the command a key chord is bound to, against the full composed map (shipped default → selected preset → `keymap.toml` overrides) |
 | `helm-cli keymap list [--query <q>] [--terminal] [--settings-store PATH] [--keymap-store PATH] [--hotlist-store PATH]` | List every registered command with its live chords, arguments and resolved favorite targets |
 | `helm-cli keymap set <CHORD> <COMMAND> [--args JSON] [--terminal] [--settings-store PATH] [--keymap-store PATH] [--hotlist-store PATH]` | Validate and persist a binding; report displaced commands with their arguments and targets |
@@ -389,7 +391,7 @@ binary. It simulates a process that gave up partway, **not** an I/O error from t
 | `helm-cli queue recover [--resume] --queue DIR` | Report what a killed run left; `--resume` restarts it |
 | `helm-cli jobs speed-limit <JOB> <RATE\|off> --queue DIR [--json]` | Change the limit saved on an unfinished transfer before resuming the named queue |
 | `helm-cli jobs errors <JOB> --queue DIR [--json]` | Read a page of recorded failures, including verification failure kinds |
-| `helm-cli undo --queue DIR` | Query the queue-global undo slot, submit one reverse job when ready, wait, and report its domain result |
+| `helm-cli undo --queue DIR` | Query the queue-global undo list, submit one reverse job for its newest step when ready, wait, and report its domain result |
 
 For `copy` and `move`, pass `--filter '*.txt | *.bak node_modules/'` to select
 text files, skip backups and prune `node_modules`. Quote patterns with spaces
@@ -630,11 +632,16 @@ folder and receipt in a fresh CLI process.
 
 ### Global undo
 
-`file.undo` is one durable, workspace-global step. The latest completed
-mutating job by submission order owns it; pane focus, cursor, tab, and frontend
-do not select the action. A newer file job replaces the older descriptor, and
-a successful invocation spends it. While any file job is queued, running,
-parked, paused, or recovered, undo reports Busy instead of racing that work.
+`file.undo` works on a durable, workspace-global undo list, newest first by
+submission order; pane focus, cursor, tab, and frontend do not select the
+action. Each invocation pops the newest step and submits one reverse job, so
+repeated invocations walk back through older steps. The list is bounded by
+`ops.undo_max_steps` (default 20) and `ops.undo_backup_max_mb` (default 512);
+the oldest steps are dropped first. `file.redo` (`Ctrl+Y`, `Ctrl+Shift+Z`)
+applies the most recently undone step again when it was a move, rename,
+multi-rename or mkdir; any new file job clears the redo list. While any file job
+is queued, running, parked, paused, or recovered, undo and redo report Busy
+instead of racing that work.
 
 Supported effects are copy, move, rename, multi-rename, create-file, mkdir,
 pack, and trash when the backend returns an exact restorable receipt. An
@@ -661,7 +668,14 @@ helm-cli copy --queue /tmp/helm-undo-queue --wait \
   /tmp/helm-undo-demo/src/example.txt /tmp/helm-undo-demo/dst
 helm-cli undo --queue /tmp/helm-undo-queue
 # /tmp/helm-undo-demo/dst/example.txt is gone; the source is unchanged.
+helm-cli undo --list --queue /tmp/helm-undo-queue
+# Lists the undo and redo steps, newest first, each with its job number and
+# "ready" or the reason it cannot run. Add --json for the same list as JSON.
 ```
+
+`helm-cli redo --queue DIR` applies the most recently undone step again and
+waits, like `undo`; it exits non-zero with `RedoEmpty`, `RedoBusy`,
+`RedoUnsupported` or `RedoStaleState` and the reason when it refuses.
 
 Desktop and TUI reach the same registered command through **Ctrl+Z**. Desktop
 also puts a quiet counter-clockwise arrow at the right edge of the global
@@ -3447,9 +3461,9 @@ the cursor entry when nothing is selected): literal search/replace on each
 basename, optional `[C]` counter in the replace template, optional case
 transform, and a live preview before apply. Apply validates the preview
 (no collision or invalid rows), submits **one** `MultiRename` op-queue job,
-and can arm the workspace's **global single-step** undo once the apply job
-finishes. It remains undoable only while that apply job still owns the global
-slot; a newer file action replaces it.
+and adds one step to the workspace's **global undo list** once the apply job
+finishes. A newer file action goes above it, so undo that first; the step is
+dropped only when the list's size limits are reached.
 
 Default keymap: **`Ctrl+M` → `file.multi_rename.preview`**. Command ids
 `file.multi_rename.preview` / `file.multi_rename.apply` /

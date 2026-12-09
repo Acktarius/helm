@@ -24,6 +24,7 @@ import { GeneralSection } from "./GeneralSection";
 import { KeymapSection } from "./KeymapSection";
 import { ManagedFoldersSettings } from "./ManagedFoldersSettings";
 import { loadManagedSettings, managedSettingsSearch } from "./managedSettings";
+import { UNDO_SETTINGS_SEARCH } from "./undoSettings";
 import { ToolsSection } from "./ToolsSection";
 import { VcsSection, type VcsSectionProps } from "./VcsSection";
 import {
@@ -66,6 +67,8 @@ export interface SettingsOverlayProps {
   onSvnSettingChange?: (enabled: boolean) => Promise<void>;
   /** A History retention limit was saved — the parent reloads History. */
   onHistorySettingsSaved?: () => void;
+  /** An undo limit was saved — lowering one drops old steps, so the parent re-reads undo status. */
+  onUndoSettingsSaved?: () => void;
   /** Dialog closed (Esc or the Done button) — parent clears its open signal. */
   onDismissed: () => void;
   /** A keymap edit changed live command labels or bindings. */
@@ -120,7 +123,7 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
   const [managedSettings, { refetch: refreshManagedSettings }] = createResource(loadManagedSettings);
   createEffect(() => {
     const snapshot = managedSettings()?.snapshot;
-    search.replaceIndex([...SETTINGS_SEARCH_INDEX, ...managedSettingsSearch(snapshot)]);
+    search.replaceIndex([...SETTINGS_SEARCH_INDEX, ...UNDO_SETTINGS_SEARCH, ...managedSettingsSearch(snapshot)]);
   });
 
   onMount(() => {
@@ -460,7 +463,7 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
               />
             </Match>
             <Match when={activeSection() === "general"}>
-              <GeneralSection onHistorySettingsSaved={props.onHistorySettingsSaved} />
+              <GeneralSection onHistorySettingsSaved={props.onHistorySettingsSaved} onUndoSettingsSaved={props.onUndoSettingsSaved} />
             </Match>
             <Match when={activeSection() === "managed"}>
               <ManagedFoldersSettings

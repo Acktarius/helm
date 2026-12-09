@@ -1,6 +1,11 @@
 //! Map crossterm [`KeyEvent`]s into helm-core [`Chord`]s.
 //!
 //! Transcription only — resolution lives in core's keymap.
+//!
+//! Terminal limit: Ctrl+Shift+Z (redo) arrives with Shift from the Windows
+//! console and from terminals that report enhanced keys, but a legacy Unix
+//! terminal sends the same byte as Ctrl+Z, so there it reaches undo. Ctrl+Y,
+//! the other redo chord, is delivered by every terminal.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventState, KeyModifiers};
 use helm_core::{Chord, Key, Modifiers};

@@ -187,6 +187,9 @@ mod trash_route;
 #[cfg(test)]
 #[path = "trash_route_tests.rs"]
 mod trash_route_tests;
+#[cfg(test)]
+#[path = "undo_redo_tui_tests.rs"]
+mod undo_redo_tui_tests;
 
 #[cfg(test)]
 #[path = "git_markers_tui_tests.rs"]
@@ -203,7 +206,7 @@ use crate::palette::{project_palette, PaletteLayout, PaletteState};
 use crate::presentation::{self, Columns};
 use crate::queue::{
     activity_queue, activity_rows, can_cancel_job, conflict_job_command, primary_job_command,
-    with_undo_status, QueueKind, QueueSummary,
+    with_redo_status, with_undo_status, QueueKind, QueueSummary,
 };
 use crate::search::{
     can_retry_as_folders, folder_retry_criteria, index_availability_label, index_refusal_label,
@@ -3378,8 +3381,8 @@ impl App {
                 self.record_outcome(FeedOutcome::NeedsConfirmation { id: id.to_string() })
             }
             Err(err) => self.record_outcome(FeedOutcome::Failed {
-                message: if id == "file.undo" {
-                    format_undo_error(&err)
+                message: if matches!(id, "file.undo" | "file.redo") {
+                    format_undo_redo_error(&err)
                 } else if id.starts_with("view.") {
                     format_typed_api_error(&err)
                 } else if id == "file.activate" {
@@ -7117,7 +7120,7 @@ impl App {
                         .unwrap_or_else(|| "Undo unavailable".into()),
                 }),
                 Err(error) => self.record_outcome(FeedOutcome::Failed {
-                    message: format_undo_error(&error),
+                    message: format_undo_redo_error(&error),
                 }),
             };
         }
@@ -8343,7 +8346,7 @@ impl App {
                     frame,
                     Rect::new(area.x, area.bottom() - 1, area.width, 1),
                     &theme,
-                    &self.with_undo_query(queue),
+                    &self.with_undo_query(queue, area.width),
                 );
             }
             self.draw_conflict_dialog(frame, area, &theme);
@@ -13038,7 +13041,7 @@ impl App {
         }
         let mut bands = self.activity_bands(usize::from(area.height));
         if let Some(last) = bands.last_mut() {
-            *last = self.with_undo_query(last.clone());
+            *last = self.with_undo_query(last.clone(), area.width);
         }
         for (index, band) in bands.iter().enumerate() {
             self.draw_queue_strip(
@@ -13374,18 +13377,15 @@ impl App {
         })
     }
 
-    fn with_undo_query(&self, summary: QueueSummary) -> QueueSummary {
+    fn with_undo_query(&self, summary: QueueSummary, width: u16) -> QueueSummary {
         match self.query_undo() {
             Ok(info) => {
                 let commands = self
                     .query_commands(&Query::Commands { query: None })
                     .unwrap_or_default();
-                let binding = commands
-                    .iter()
-                    .find(|command| command.id == "file.undo")
-                    .and_then(|command| command.bindings.first())
-                    .map(String::as_str);
-                with_undo_status(summary, &info, binding)
+                let undo = with_undo_status(summary, &info, hint_binding(&commands, "file.undo"));
+                let redo = hint_binding(&commands, "file.redo");
+                with_redo_status(undo, &info, redo, usize::from(width))
             }
             Err(err) => {
                 let mut summary = summary;
@@ -13822,18 +13822,37 @@ fn format_actionable_api_error(err: &ApiError) -> String {
     }
 }
 
-fn format_undo_error(err: &ApiError) -> String {
-    use helm_api::ApiErrorKind;
+/// The key a status hint names for `id`: its shortest live binding, so the
+/// hint stays short. For redo that is Ctrl+Y, which every terminal delivers;
+/// legacy terminals send Ctrl+Shift+Z as plain Ctrl+Z.
+fn hint_binding<'a>(commands: &'a [helm_api::CommandInfo], id: &str) -> Option<&'a str> {
+    commands
+        .iter()
+        .find(|command| command.id == id)?
+        .bindings
+        .iter()
+        .min_by_key(|binding| binding.len())
+        .map(String::as_str)
+}
 
-    match err.kind {
-        ApiErrorKind::UndoEmpty => format!("Undo unavailable: {}", err.reason),
-        ApiErrorKind::UndoBusy => format!("Undo waiting: {}", err.reason),
-        ApiErrorKind::UndoUnsupported => format!("Undo unavailable: {}", err.reason),
-        ApiErrorKind::UndoStaleState => err.target.as_deref().map_or_else(
-            || format!("Undo refused: {}", err.reason),
-            |target| format!("Undo refused for {target}: {}", err.reason),
-        ),
-        _ => format_typed_api_error(err),
+/// Plain text for a refused `file.undo` or `file.redo`, from its typed kind.
+fn format_undo_redo_error(err: &ApiError) -> String {
+    use helm_api::ApiErrorKind as Kind;
+
+    let (action, outcome) = match err.kind {
+        Kind::UndoEmpty | Kind::UndoUnsupported => ("Undo", "unavailable"),
+        Kind::RedoEmpty | Kind::RedoUnsupported => ("Redo", "unavailable"),
+        Kind::UndoBusy => ("Undo", "waiting"),
+        Kind::RedoBusy => ("Redo", "waiting"),
+        Kind::UndoStaleState => ("Undo", "refused"),
+        Kind::RedoStaleState => ("Redo", "refused"),
+        _ => return format_typed_api_error(err),
+    };
+    match err.target.as_deref() {
+        Some(target) if outcome == "refused" => {
+            format!("{action} refused for {target}: {}", err.reason)
+        }
+        _ => format!("{action} {outcome}: {}", err.reason),
     }
 }
 

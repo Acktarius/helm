@@ -315,7 +315,8 @@ rebind or the vanilla-TC preset where noted.
 | **Ctrl+F** | FTP connect | Focus the active pane's live quick filter | Modern “find in view” expectation; **Ctrl+S** and **Right Alt / Ctrl+Alt + typing** also open and incrementally narrow the pane like Total Commander's quick filter. Esc clears and returns to the rows. Connections live in the palette / connection manager / hotlist |
 | **Ctrl+L** | Calculate occupied space | **Edit path** inline in the active pane's breadcrumb bar | Browser/Explorer address-bar habit; Enter opens a typed `C:\…` path, Esc returns to the rows. Space already sizes the folder under the cursor. Kept by the vanilla-TC preset (no separate occupied-space command) |
 | **Ctrl+P** | Copy path to command line | **Commands** by default. With `vanilla-tc`, insert the active pane folder in the Command Dock. | The terminal **Commands** screen has a **Search:** field. **Copy Path to Clipboard** (`file.copy_path`) copies exact paths via the desktop palette or context menu. |
-| **Ctrl+Z** | Edit file comment | **Undo latest safe file job** | Helm does not implement TC's `descript.ion` comment editor. The familiar OS undo chord instead runs one workspace-global, pane-independent undo step; it refuses changed paths, collisions, active work, and unsupported recovery rather than guessing |
+| **Ctrl+Z** | Edit file comment | **Undo latest safe file job** | Helm does not implement TC's `descript.ion` comment editor. The familiar OS undo chord instead undoes the newest file job on a workspace-global, pane-independent list; press it again for older steps. It refuses changed paths, collisions, active work, and unsupported recovery rather than guessing |
+| **Ctrl+Y**, **Ctrl+Shift+Z** | No file redo (TC has no file undo) | **Redo the step you last undid** | The usual OS redo chords. Any new file job clears what can be redone |
 | **Alt+Enter** | Properties (the OS shell dialog) | **Unbound** | `file.properties` reaches the same place from the right-click menu or the palette: it asks the operating system for its own Properties window, exactly as TC's `Alt+Enter` does on Windows. Where there is no OS window to open — an archive member, a remote entry, more than 32 items, or a seat with no Properties route — Helm opens its own bounded dialog and prints the reason instead. Bind `Alt+Enter` to it if you want TC's chord back |
 | **Alt+F4** | Exit (Windows) | Left to the OS | Window close is a platform convention |
 | **Esc** in the desktop Find dialog | Closes the search dialog (and ends the search) | **Hides** the dialog; the search, its criteria and results stay, and the status bar offers Reopen / Stop | Leaving the dialog must not throw away a running search or its results. Close, the header **×** and a repeated **Alt+F7** behave the same. **Discard search…** in the dialog ends a search for good, after asking. The terminal UI keeps Esc = cancel |
@@ -331,10 +332,15 @@ indexed search directly. For requirements on each platform, see the
 
 **Search archives** in **Alt+F7** mirrors Total Commander's archive-search option: it is off by default and lives on the Find dialog's **Advanced** page (and in `helm-tui`'s Advanced criteria or `helm-cli find --search-archives`). Jumping to, viewing (**F3**), or copying a matched archive member mounts the archive chain on demand; encrypted, corrupt, or limit-truncated archives are reported in the coverage notice instead of skipped silently.
 
-The same undo is available from the counter-clockwise arrow at the right edge
-of the desktop's global activity row, above the function-key bar and outside
-both panes. It covers copy, move, rename, multi-rename, create, mkdir, pack, and
-exactly restorable trash; permanent delete remains permanent.
+Total Commander has no undo for file operations. Helm keeps your last 20 file
+jobs by default (`ops.undo_max_steps`), so **Ctrl+Z** can step back through
+several of them, newest first, and **Ctrl+Y** or **Ctrl+Shift+Z** redoes a
+move, rename, multi-rename or new folder you just undid. The same undo is available from the
+counter-clockwise arrow at the right edge of the desktop's global activity row,
+above the function-key bar and outside both panes. It covers copy, move,
+rename, multi-rename, create, mkdir, pack, and exactly restorable trash;
+permanent delete remains permanent and stops Undo from reaching older steps.
+See [Global undo](user-guide.md#global-undo).
 
 Everything else in the daily set above matches TC closely enough that your hands
 should land correctly. In the default preset, open **Commands** with **Ctrl+P**

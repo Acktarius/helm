@@ -9,7 +9,7 @@
 
 ## 3. CLI, Desktop, TUI, and docs
 
-- [ ] 3.1 Add `helm-cli redo` and `helm-cli undo --list` with headless product-loop tests covering multi-step undo, redo, new-mutation redo clear, and permanent-delete barrier in `cargo test -p helm-cli`.
-- [ ] 3.2 Regenerate desktop API types and add Redo button, Undo/Redo stack summary tooltip/popover, and Settings → Operations retention controls in `apps/helm-desktop`; verify Vitest tests, contrast gate, and `vite build`.
-- [ ] 3.3 Wire `file.redo` and stack count indicator in `apps/helm-tui`; verify `cargo test -p helm-tui`.
-- [ ] 3.4 Update `docs/user-guide.md`, `docs/tc-migration.md`, and `docs/roadmap.md` (R1), draft ADR amending ADR-0084 on archive, and verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.
+- [x] 3.1 Add `helm-cli redo` and `helm-cli undo --list` with headless product-loop tests covering multi-step undo, redo, new-mutation redo clear, and permanent-delete barrier in `cargo test -p helm-cli`.
+- [x] 3.2 Regenerate desktop API types and add Redo button, Undo/Redo stack summary tooltip/popover, and Settings → Operations retention controls in `apps/helm-desktop`; verify Vitest tests, contrast gate, and `vite build`.
+- [x] 3.3 Wire `file.redo` and stack count indicator in `apps/helm-tui`; verify `cargo test -p helm-tui`.
+- [x] 3.4 Update `docs/user-guide.md`, `docs/tc-migration.md`, and `docs/roadmap.md` (R1), draft ADR amending ADR-0084 on archive, and verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.

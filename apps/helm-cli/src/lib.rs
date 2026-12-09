@@ -110,11 +110,13 @@ mod transfer_cli;
 mod trash_bin;
 #[cfg(feature = "dev-fixtures")]
 mod trash_inventory_bench;
+mod undo_cli;
 pub use suggestions::SuggestionsAction;
 pub use trash_bin::{
     run_trash_bin, run_trash_bin_with_trash, TrashBinAction, TrashConflictArg, TrashDirectionArg,
     TrashSortArg,
 };
+pub use undo_cli::{run_redo, run_undo, run_undo_list};
 
 /// Named subcommands under `helm-cli bench` (for example `bench trash-inventory`).
 #[derive(Subcommand, Debug)]
@@ -1227,6 +1229,17 @@ pub enum Commands {
     },
     /// Undo the latest reversible file job in a durable queue and wait.
     Undo {
+        /// List the undo and redo steps, newest first, instead of undoing.
+        #[arg(long)]
+        list: bool,
+        /// With `--list`, print the steps as JSON.
+        #[arg(long, requires = "list")]
+        json: bool,
+        #[command(flatten)]
+        at: QueueLocation,
+    },
+    /// Redo the latest undone file job in a durable queue and wait.
+    Redo {
         #[command(flatten)]
         at: QueueLocation,
     },
@@ -2107,8 +2120,8 @@ pub enum QueueAction {
     },
     /// Remove every finished job from Operations History.
     ///
-    /// Active, paused, queued, and parked jobs stay untouched, as does the
-    /// global Undo slot.
+    /// Active, paused, queued, and parked jobs stay untouched, as do the
+    /// global undo and redo lists.
     ClearHistory {
         #[command(flatten)]
         at: QueueLocation,
@@ -3042,11 +3055,8 @@ fn run_main_inner() -> Result<i32, CliError> {
             }
             Err(error) => Err(error),
         },
-        Commands::Undo { at } => {
-            let out = run_undo(&at.queue)?;
-            print!("{out}");
-            Ok(())
-        }
+        Commands::Undo { list, json, at } => undo_cli::print_undo(&at.queue, list, json),
+        Commands::Redo { at } => undo_cli::print_redo(&at.queue),
         Commands::Attributes(args) => {
             let out = run_attributes(args)?;
             print!("{out}");
@@ -11746,39 +11756,6 @@ impl QueueSession {
         }
     }
 
-    /// Dispatch the registered `file.undo` command and return its ordinary
-    /// reverse-job id. Optionally wait for that job's domain outcome.
-    pub fn submit_undo(&mut self, wait: bool) -> Result<JobId, CliError> {
-        let events = wait.then(|| self.ws.subscribe());
-        let before: std::collections::BTreeSet<u64> = match self.ask(Query::Jobs)? {
-            QueryResult::Jobs(jobs) => jobs.into_iter().map(|job| job.id.get()).collect(),
-            other => {
-                unreachable!("Query::Jobs always answers with QueryResult::Jobs, got {other:?}")
-            }
-        };
-        self.send(Command::Execute {
-            binding_chord: None,
-            id: "file.undo".into(),
-            args: serde_json::Value::Null,
-        })?;
-        let id = match self.ask(Query::Jobs)? {
-            QueryResult::Jobs(jobs) => jobs
-                .into_iter()
-                .find(|job| job.verb == "undo" && !before.contains(&job.id.get()))
-                .map(|job| job.id)
-                .ok_or_else(|| {
-                    CliError::Msg("file.undo succeeded without exposing its reverse job".to_owned())
-                })?,
-            other => {
-                unreachable!("Query::Jobs always answers with QueryResult::Jobs, got {other:?}")
-            }
-        };
-        if let Some(events) = events {
-            self.settle_with_events(id, events, true)?;
-        }
-        Ok(id)
-    }
-
     /// Queue `submission` under `conflict`, and answer with the id the wire
     /// reported.
     fn submit(
@@ -12698,7 +12675,7 @@ impl QueueSession {
     }
 
     /// Remove every terminal job from Operations History without touching
-    /// active/paused/parked jobs or the global Undo slot.
+    /// active/paused/parked jobs or the global undo and redo lists.
     pub fn clear_history(&mut self) -> Result<String, CliError> {
         let before = self.queue_summary()?.history_total;
         self.send(Command::ClearHistory)?;
@@ -13114,38 +13091,6 @@ pub fn run_rename_queued(
     let wait = queue.waits();
     let id = session.submit_rename(from, to, overwrite, wait)?;
     Ok(queued_line(id, wait))
-}
-
-/// Undo the latest reversible operation in a durable named queue.
-///
-/// Undo always waits: the queue has no daemon, so returning after submission
-/// would stop the only worker capable of finishing the reverse job.
-pub fn run_undo(queue: &Path) -> Result<String, CliError> {
-    let mut session = QueueSession::open(Some(queue))?;
-    let status = session.undo_status()?;
-    let report = match status.state {
-        UndoState::Ready => format!(
-            "undo operation={} source_job={}\n",
-            status
-                .operation_label
-                .as_deref()
-                .unwrap_or("file operation"),
-            status
-                .source_job_id
-                .map(|id| id.get().to_string())
-                .unwrap_or_else(|| "unknown".to_owned())
-        ),
-        _ => format!(
-            "undo state={:?} reason={}\n",
-            status.state,
-            status
-                .disabled_reason
-                .as_deref()
-                .unwrap_or("undo is not available")
-        ),
-    };
-    session.submit_undo(true)?;
-    Ok(report)
 }
 
 fn history_local_time(finish_time: u64) -> Option<String> {
@@ -17285,3 +17230,5 @@ mod tests {
 mod find_ignore_cli_tests;
 #[cfg(test)]
 mod find_index_cli_tests;
+#[cfg(test)]
+mod undo_cli_tests;

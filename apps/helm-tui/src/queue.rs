@@ -228,25 +228,16 @@ pub(crate) fn with_undo_status(
     binding: Option<&str>,
 ) -> QueueSummary {
     let text = match undo.state {
-        UndoState::Ready => {
-            let label = undo.operation_label.as_deref().unwrap_or("file operation");
-            binding.map_or_else(
-                || format!("Undo {label} (Commands)"),
-                |binding| format!("Undo {label} ({binding})"),
-            )
-        }
+        UndoState::Ready => ready_text("Undo", undo.operation_label.as_deref(), binding),
         UndoState::Unavailable => {
             if summary.kind == QueueKind::Idle {
                 summary.kind = QueueKind::Waiting;
             }
-            match (
+            unavailable_text(
+                "Undo",
                 undo.operation_label.as_deref(),
                 undo.disabled_reason.as_deref(),
-            ) {
-                (Some(label), Some(reason)) => format!("Undo unavailable for {label}: {reason}"),
-                (_, Some(reason)) => format!("Undo unavailable: {reason}"),
-                _ => "Undo unavailable".to_string(),
-            }
+            )
         }
         UndoState::Busy | UndoState::Empty => undo.disabled_reason.as_deref().map_or_else(
             || "Undo unavailable".to_string(),
@@ -256,6 +247,61 @@ pub(crate) fn with_undo_status(
     summary.text.push_str(" — ");
     summary.text.push_str(&text);
     summary
+}
+
+/// Add the undo step count and the next redo action to a strip that
+/// [`with_undo_status`] already extended: "· 3 steps · Redo mkdir (Ctrl+Y)".
+///
+/// A redo that cannot run shows its reason only when there is nothing to
+/// undo, so it never crowds out a ready or blocked undo. When the line is
+/// wider than `width` cells, the step count is left out first so both
+/// actions stay whole.
+pub(crate) fn with_redo_status(
+    mut summary: QueueSummary,
+    undo: &UndoInfo,
+    redo_binding: Option<&str>,
+    width: usize,
+) -> QueueSummary {
+    let label = undo.redo_operation_label.as_deref();
+    let redo = match undo.redo_state {
+        UndoState::Ready => Some(ready_text("Redo", label, redo_binding)),
+        UndoState::Unavailable if undo.state == UndoState::Empty => Some(unavailable_text(
+            "Redo",
+            label,
+            undo.redo_disabled_reason.as_deref(),
+        )),
+        _ => None,
+    }
+    .map_or_else(String::new, |text| format!(" · {text}"));
+    let count = match undo.undo_depth {
+        0 => String::new(),
+        1 => " · 1 step".to_string(),
+        steps => format!(" · {steps} steps"),
+    };
+    let full = [summary.text.as_str(), &count, &redo]
+        .iter()
+        .map(|part| crate::presentation::width(part))
+        .sum::<usize>();
+    if full <= width {
+        summary.text.push_str(&count);
+    }
+    summary.text.push_str(&redo);
+    summary
+}
+
+/// "Undo copy (Ctrl+Z)": a step that can run, with the key that runs it, or
+/// Commands when no key is bound.
+fn ready_text(action: &str, label: Option<&str>, binding: Option<&str>) -> String {
+    let label = label.unwrap_or("file operation");
+    format!("{action} {label} ({})", binding.unwrap_or("Commands"))
+}
+
+fn unavailable_text(action: &str, label: Option<&str>, reason: Option<&str>) -> String {
+    match (label, reason) {
+        (Some(label), Some(reason)) => format!("{action} unavailable for {label}: {reason}"),
+        (_, Some(reason)) => format!("{action} unavailable: {reason}"),
+        _ => format!("{action} unavailable"),
+    }
 }
 
 fn summary(kind: QueueKind, text: String) -> QueueSummary {

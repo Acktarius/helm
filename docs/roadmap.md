@@ -57,7 +57,7 @@ See the [user guide](user-guide.md) for behavior and limits.
 | Pane file details | Name/Ext/Size/Modified columns, existing core extension sorting, exact full-name labels, and deferred bundled file-type icons over visible rows | Native application-specific icons and thumbnails remain outside this feature; no filesystem probes are added to listing |
 | Navigation and interface | Dual panes, tabs, TC-style selection, hotlist/history, quick filter, fuzzy command palette, configurable keys, themes, mouse controls, internal drag-and-drop, and OS drag-out / external drops | Remote and archive recents are not kept across restarts; OS drag is verified by real gestures on Linux only — Windows and macOS compile and are unit-tested, with no runtime verification |
 | File operations | Copy, move, rename, create, trash/permanent delete, in-Helm Trash browsing and no-overwrite restore/purge/empty (Windows fixed volumes, Linux freedesktop local volumes, macOS Finder handoff), queue progress, conflicts, pause/resume/cancel, and durable recovery machinery | Current real-machine and failure-path acceptance remains a release responsibility (Trash native loop verified on Windows CLI and WebView2 desktop; Linux and macOS native runs remain host-dependent) |
-| Undo | One durable workspace-global step through `file.undo`, including supported overwrite restoration | No multi-step history or redo; provider proofs and exact trash receipts govern availability |
+| Undo | A durable workspace-global undo list through `file.undo` (last 20 steps by default, bounded by `ops.undo_max_steps` and `ops.undo_backup_max_mb`), redo through `file.redo` (Ctrl+Y / Ctrl+Shift+Z) for moves, renames and new folders, permanent delete as an explicit barrier, and supported overwrite restoration | Redo cannot recreate what undo removed (copies, new files, archives, overwrites, trash); provider proofs and exact trash receipts govern availability |
 | Archives | ZIP/TAR/TAR.GZ browsing and writing, 7z reading, optional RAR reading | No 7z/RAR creation; RAR is off by default behind the `unrar` feature |
 | Search and preview | Name/content find, regex name matching, results in a pane, F3/Ctrl+Q text, hex, image, Markdown, and CSV/TSV previews, desktop PDF pages, and single-line literal or regex search | Office files use a document summary. PDF text search is deferred |
 | Batch rename | Live preview, literal replacement, counters, case conversion, and supported global undo | Regex replacement, name/extension templates, reusable presets, and editor-driven bulk rename remain candidates |
@@ -68,8 +68,9 @@ See the [user guide](user-guide.md) for behavior and limits.
 
 Corrections to the previous roadmap:
 
-- **Undo already exists.** R1 now means extending history. Trash reversal is
-  conditional, not trivial; see [ADR-0084](adr/0084-global-undo-is-one-durable-operation-slot.md).
+- **Undo already exists.** R1 extended it to a multi-step list with redo.
+  Trash reversal is conditional, not trivial; see
+  [ADR-0084](adr/0084-global-undo-is-one-durable-operation-slot.md).
 - **R3 adds document presentation.** Markdown and delimited tables use
   bounded core answers. Desktop PDFs scroll through a three-page window
   backed by one-page render requests.
@@ -179,7 +180,7 @@ Choose these against observed needs; do not automatically bundle them into a rel
 
 | ID | Candidate | Value and constraints |
 |---|---|---|
-| R1 | Multi-step undo and possible redo | Extend the existing step with a design for backup retention/storage limits, intervening edits, provider proofs, and recovery. Lower priority than completing everyday workflows |
+| R1 | Multi-step undo and redo — delivered by [multi-step-undo-and-redo](../openspec/changes/multi-step-undo-and-redo/proposal.md) | A bounded undo list (step and backup-space limits), redo for moves, renames and new folders, permanent delete as a barrier, and `helm-cli undo --list` / `helm-cli redo`. See [Global undo](user-guide.md#global-undo). Redo of copies, new files, archives, overwrites and trash would need saved copies of removed files and was left out |
 | R4 | Git-aware listings | Optional status/branch information. Background metadata must preserve navigation and listing budgets |
 | R7 | User commands and optional configurable toolbar | Actions over folders/selections through palette, menus, or keys. Define structured arguments and safe substitution before shell flexibility; a toolbar is optional |
 | R8 | Checksums and duplicate finding | Verification and cleanup; may share bounded work with R6. Finding duplicates does not authorize deletion |

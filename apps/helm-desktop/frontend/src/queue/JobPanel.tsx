@@ -55,6 +55,7 @@ import { routeDestination } from "./routeDestination";
 import { jobActionBusy, type PendingAction } from "./store";
 import { trackLabelText } from "./trackLabel";
 import { upNextJobId } from "./upNext";
+import { RedoControl, StepTooltip } from "./UndoStackControls";
 
 /** `window.innerHeight` when available; a stable fallback keeps this module import-safe outside a browser (tests, SSR-shaped tooling). */
 function getClientHeight(): number {
@@ -103,13 +104,16 @@ export interface JobPanelProps {
   /** Ask core about a job outside the loaded window (`store.refreshJob`). */
   onNeedJob?: (jobId: number) => void;
   /**
-   * Task 8.3 — the footer's Undo addresses the same single global undo
+   * Task 8.3 — the footer's Undo addresses the same one global undo
    * action the band's Undo does (`ActivityRow.tsx`'s `undo`/`onUndo`), not a
    * second undo concept: one action, two surfaces, same availability rules
-   * (`activityRow.ts`'s `undoPresentation`/`canActivateUndo`).
+   * (`activityRow.ts`'s `undoPresentation`/`canActivateUndo`). The action
+   * keeps several steps; Redo (`onRedo`) reapplies the last undone one.
    */
   undo: UndoInfo | undefined;
   onUndo: () => void;
+  /** Global redo, beside Undo; the footer shows Redo only when it is given. */
+  onRedo?: () => void;
 }
 
 /**
@@ -734,23 +738,32 @@ function JobPanelOpen(props: JobPanelProps) {
         <span class="job-panel__footer-counts">
           {props.queueSummary ? stateCountsSummary(props.queueSummary.counts) : ""}
         </span>
-        <button
-          type="button"
-          class="job-panel__footer-undo"
-          classList={{ "job-panel__footer-undo--ready": undo().enabled }}
-          data-testid="drawer-undo"
-          aria-disabled={!undo().enabled}
-          aria-label={undo().explanation}
-          title={undo().explanation}
-          onClick={() => {
-            if (canActivateUndo(props.undo)) props.onUndo();
-          }}
-        >
-          <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-            <path d={phosphorPaths.arrowCounterClockwise} />
-          </svg>
-          <span>Undo</span>
-        </button>
+        <span class="job-panel__footer-steps">
+          <span class="activity-row__undo-control">
+            <button
+              type="button"
+              class="job-panel__footer-undo"
+              classList={{ "job-panel__footer-undo--ready": undo().enabled }}
+              data-testid="drawer-undo"
+              aria-disabled={!undo().enabled}
+              aria-label={undo().explanation}
+              aria-describedby="drawer-undo-explanation"
+              title={undo().explanation}
+              onClick={() => {
+                if (canActivateUndo(props.undo)) props.onUndo();
+              }}
+            >
+              <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                <path d={phosphorPaths.arrowCounterClockwise} />
+              </svg>
+              <span>Undo</span>
+            </button>
+            <StepTooltip id="drawer-undo-explanation" explanation={undo().explanation} undo={props.undo} side="undo" />
+          </span>
+          <Show when={props.onRedo}>
+            {(onRedo) => <RedoControl surface="drawer" undo={props.undo} onRedo={onRedo()} />}
+          </Show>
+        </span>
       </div>
     </aside>
   );

@@ -27,6 +27,7 @@ import type {
   UndoInfo,
 } from "../generated/api";
 import { isActiveJob } from "./aggregate";
+import { canActivateRedo, canActivateUndo } from "./activityRow";
 import { ACTIVE_PAGE_SIZE, HISTORY_PAGE_SIZE, MAX_QUEUE_WINDOW_LEN } from "./drawerPaging";
 import { createConflictFocus, remainingParkedCount, resolveConflictCommand } from "./conflict";
 import { commandForAction, type JobAction } from "./controls";
@@ -162,6 +163,8 @@ export interface QueueStore {
   syncAfterHistoryCleared: () => Promise<void>;
   /** Dispatch the shared command only for an authoritative Ready state. */
   runUndo: () => Promise<boolean>;
+  /** `file.redo`, under the same rule: only when core reports redo Ready. */
+  runRedo: () => Promise<boolean>;
   /** Invalidate from `JobUpdated`: Jobs + Job + Undo; JobErrors only if already visible. */
   onJobUpdated: (jobId: number) => Promise<void>;
   pauseJob: (id: number) => Promise<void>;
@@ -699,12 +702,16 @@ export function createQueueStore(deps: {
     }
   }
 
-  async function runUndo(): Promise<boolean> {
-    if (undo()?.state !== "Ready") return false;
-    await send({ Execute: { id: "file.undo" } });
+  /** One step of the global undo action, then the status it changed. */
+  async function runUndoStep(id: "file.undo" | "file.redo", ready: boolean): Promise<boolean> {
+    if (!ready) return false;
+    await send({ Execute: { id } });
     await Promise.all([refreshJobs(), refreshUndo()]);
     return true;
   }
+
+  const runUndo = () => runUndoStep("file.undo", canActivateUndo(undo()));
+  const runRedo = () => runUndoStep("file.redo", canActivateRedo(undo()));
 
   async function resolveConflict(
     jobId: number,
@@ -785,6 +792,7 @@ export function createQueueStore(deps: {
     revealJobPath,
     syncAfterHistoryCleared,
     runUndo,
+    runRedo,
     onJobUpdated,
     pauseJob: (id) => send({ PauseJob: { job: id } }),
     resumeJob: (id) => send({ ResumeJob: { job: id } }),

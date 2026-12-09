@@ -32,6 +32,8 @@ import { TransferSettingsGroup } from "./TransferSettingsGroup";
 import { FindIndexSettingRow } from "./FindIndexSettingRow";
 import { HistorySettingsGroup } from "./HistorySettingsGroup";
 import { historyLimitsFrom, type HistoryLimits } from "./historySettings";
+import { UndoSettingsGroup } from "./UndoSettingsGroup";
+import { undoLimitsFrom, type UndoLimits } from "./undoSettings";
 import { SuggestionSettingsGroup } from "./SuggestionSettingsGroup";
 
 import type { FindIndexSetting, SortDirection, SortKey, TransferSettingsSnapshot } from "../generated/api";
@@ -79,7 +81,7 @@ function segmentedKeyDownFor<T extends string>(
   };
 }
 
-export function GeneralSection(props: { onHistorySettingsSaved?: () => void }) {
+export function GeneralSection(props: { onHistorySettingsSaved?: () => void; onUndoSettingsSaved?: () => void }) {
   const [showHidden, setShowHidden] = createSignal(false);
   const [confirmDelete, setConfirmDelete] = createSignal(true);
   const [confirmTrash, setConfirmTrash] = createSignal(true);
@@ -95,6 +97,7 @@ export function GeneralSection(props: { onHistorySettingsSaved?: () => void }) {
   const [loaded, setLoaded] = createSignal(false);
   const [indexDefault, setIndexDefault] = createSignal<FindIndexSetting>("off");
   const [historyLimits, setHistoryLimits] = createSignal<HistoryLimits | null>(null);
+  const [undoLimits, setUndoLimits] = createSignal<UndoLimits | null>(null);
 
   const hidden = createShowHiddenController({ onValueChange: setShowHidden, onError: setError });
   const confirm = createConfirmDeleteController({
@@ -138,6 +141,7 @@ export function GeneralSection(props: { onHistorySettingsSaved?: () => void }) {
         sortDirection.initialize(settings.sortDirection);
         setIndexDefault(snapshot.find?.use_system_index ?? "off");
         setHistoryLimits(historyLimitsFrom(snapshot));
+        setUndoLimits(undoLimitsFrom(snapshot));
         setTransfer(snapshot.transfer);
         setLoaded(true);
       })
@@ -351,6 +355,9 @@ export function GeneralSection(props: { onHistorySettingsSaved?: () => void }) {
         </div>
         <Show when={historyLimits()}>
           {(limits) => <HistorySettingsGroup initial={limits()} onSaved={props.onHistorySettingsSaved} />}
+        </Show>
+        <Show when={undoLimits()}>
+          {(limits) => <UndoSettingsGroup initial={limits()} onSaved={props.onUndoSettingsSaved} />}
         </Show>
 
         <hr class="settings-overlay__divider" />

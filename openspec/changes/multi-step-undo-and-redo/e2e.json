@@ -1,0 +1,12 @@
+{
+  "change": "multi-step-undo-and-redo",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "cli-multi-step-undo-redo-product-loop",
+      "cmd": "cargo test -p helm-cli --jobs 2 --test integration undo_redo_product_loop:: -- --test-threads=2",
+      "expect": "test result: ok\\. [1-9][0-9]* passed; 0 failed",
+      "timeoutMs": 1800000
+    }
+  ]
+}

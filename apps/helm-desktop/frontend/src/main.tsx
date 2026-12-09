@@ -1798,7 +1798,7 @@ function App(props: AppProps) {
       ),
     );
     return async (id: string) => {
-      if (id === "file.undo") setMessage(null);
+      if (id === "file.undo" || id === "file.redo") setMessage(null);
       if (await suppressUnavailableUndo(id, query, text => setMessage(text))) return true;
       return next(id);
     };
@@ -4987,8 +4987,8 @@ function App(props: AppProps) {
     pane?: ExecutedPane,
     options: { refresh?: boolean; comparisonArgs?: Record<string, unknown> } = {},
   ) {
-    // Undo owns its status feedback; its job events refresh affected panes.
-    if (isClipboardCommand(id) || id === "file.undo") return;
+    // Undo and Redo own their status feedback; their job events refresh affected panes.
+    if (isClipboardCommand(id) || id === "file.undo" || id === "file.redo") return;
     setMessage(null);
     // Any executed command may have moved the cursor or the selection, and so
     // what a permanent delete would resolve to. The chord path witnesses this
@@ -6849,6 +6849,7 @@ function App(props: AppProps) {
             await refetchSvnSettings();
           }}
           onHistorySettingsSaved={() => void queue.syncAfterHistoryCleared().catch(() => {})}
+          onUndoSettingsSaved={() => void queue.refreshUndo().catch(() => {})}
           initialSection={settingsEntrySection()}
           initialSettingId={settingsTargetId()}
           keymapTargetCommandId={keymapTargetCommandId()}
@@ -7068,6 +7069,11 @@ function App(props: AppProps) {
             setMessage(err instanceof Error ? err.message : String(err));
           });
         }}
+        onRedo={() => {
+          void queue.runRedo().catch((err) => {
+            setMessage(err instanceof Error ? err.message : String(err));
+          });
+        }}
       />
       <Show when={queue.detailsJobId()}>
         {(detailsId) => {
@@ -7135,6 +7141,11 @@ function App(props: AppProps) {
         }}
         onUndo={() => {
           void queue.runUndo().catch((err) => {
+            setMessage(err instanceof Error ? err.message : String(err));
+          });
+        }}
+        onRedo={() => {
+          void queue.runRedo().catch((err) => {
             setMessage(err instanceof Error ? err.message : String(err));
           });
         }}

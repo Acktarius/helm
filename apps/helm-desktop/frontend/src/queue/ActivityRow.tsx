@@ -74,6 +74,7 @@ import { operationTitle } from "./operationTitle";
 import { startingOperation } from "./starting";
 import { jobActionBusy, type PendingAction } from "./store";
 import { upNextJobId } from "./upNext";
+import { RedoControl, StackSummary } from "./UndoStackControls";
 
 export interface ActivityRowProps {
   queueSummary: QueueSummary | undefined;
@@ -88,6 +89,8 @@ export interface ActivityRowProps {
   undo: UndoInfo | undefined;
   onTogglePanel: () => void;
   onUndo: () => void;
+  /** Global redo, beside Undo; the band shows Redo only when it is given. */
+  onRedo?: () => void;
   /** Run a control against the addressed job — the job panel's dispatch route. */
   onJobAction: (jobId: number, action: JobAction) => void;
   /** Open the addressed job's detail surface (today: focuses the drawer on it). */
@@ -357,6 +360,7 @@ interface BandTrailingProps {
   undo: UndoInfo | undefined;
   onTogglePanel: () => void;
   onUndo: () => void;
+  onRedo?: () => void;
 }
 
 /**
@@ -411,8 +415,12 @@ function BandTrailing(props: BandTrailingProps) {
         </button>
         <span id="global-undo-explanation" class="activity-row__undo-tooltip" role="tooltip">
           {undo().explanation}
+          <StackSummary undo={props.undo} side="undo" />
         </span>
       </span>
+      <Show when={props.onRedo}>
+        {(onRedo) => <RedoControl surface="band" undo={props.undo} onRedo={onRedo()} />}
+      </Show>
     </div>
   );
 }
@@ -778,6 +786,9 @@ export function ActivityRow(props: ActivityRowProps) {
     },
     onTogglePanel: () => props.onTogglePanel(),
     onUndo: () => props.onUndo(),
+    get onRedo() {
+      return props.onRedo;
+    },
   };
 
   // Task 8.5: while the drawer is open the band is not rendered at all —

@@ -1294,7 +1294,8 @@ recall this session's recent patterns.
 | **Shift+F4** | Create a new empty file, with an optional **Open in editor** toggle (default controlled by Settings → Tools → **Open created file in editor**, off by default; launches the F4 editor only after a local file is created) |
 | **F4** | Open in your external editor (Settings → Tools, `VISUAL`, `EDITOR`, then Windows `notepad.exe`, macOS `open -e`, or Linux `xdg-open`) |
 | **Alt+F5** | Pack selection into a zip/tar/tar.gz in the other pane (desktop asks for the archive name and format) |
-| **Ctrl+Z** | Undo the latest safely reversible file job, regardless of pane focus |
+| **Ctrl+Z** | Undo the latest safely reversible file job, regardless of pane focus; press again to undo older steps |
+| **Ctrl+Y** / **Ctrl+Shift+Z** | Redo the step you last undid |
 | **Alt+Shift+Enter** | Scan folder space usage recursively for the active local directory (or rescan the current subfolder in place) |
 
 ### Copy and move options: filter, verify, speed limit
@@ -1759,7 +1760,7 @@ Open **Change Attributes** from **Commands** (`Ctrl+P` → `file.change_attribut
   - Local POSIX supports timestamps (`set_mtime`) and octal POSIX mode bits (`0000`–`7777`).
   - SFTP supports `mtime` and POSIX mode bits (no Windows attributes).
   - Read-only archives and other providers without attribute mutation report all capabilities as unsupported and refuse with `Unsupported`.
-- **Undo barrier.** Changing attributes is not automatically reversible by `Ctrl+Z`, and submitting an attribute-change job acts as an undo barrier so a prior file job's undo slot cannot replay across mutated metadata.
+- **Undo barrier.** Changing attributes is not automatically reversible by `Ctrl+Z`, and submitting an attribute-change job acts as an undo barrier so older undo steps cannot replay across mutated metadata.
 
 ### Split file
 
@@ -1785,11 +1786,21 @@ pending action, the shortcut, or the reason undo is unavailable.
 An unavailable desktop shortcut shows that same explanation without submitting
 an Undo command. Text fields retain their ordinary editing Undo.
 
-Undo is workspace-global, not pane-owned. It targets the latest completed
-file job by submission order even if you switch panes, tabs, or frontends after
-starting that job. Helm keeps one step: a newer mutating job replaces the older
-slot, and submitting its reverse job spends it. Undo waits while any file job is active
-and runs its reversal as an ordinary queue job with progress and errors.
+Undo is workspace-global, not pane-owned. Helm keeps a list of your recent
+file jobs, newest first, in the order you started them, even if you switch
+panes, tabs, or frontends in between. Each **Ctrl+Z** undoes the newest step
+still on the list, so pressing it three times undoes your last three file jobs,
+newest first. Undo waits while any file job is active and runs each reversal as
+an ordinary queue job with progress and errors.
+
+The list keeps the last 20 steps by default. Two settings under `[ops]` set its
+size: `ops.undo_max_steps` (1 to 1000, default 20) is how many steps Helm keeps,
+and `ops.undo_backup_max_mb` (default 512 MiB) is how much disk space Helm may
+use for copies of files that an operation replaced. When either limit is
+reached, Helm drops the oldest steps; they can no longer be undone. An
+operation whose replaced files alone are larger than the space limit still
+completes, but it cannot be undone. See [Undo history size](agent-settings-guide.md#undo-history-size)
+for changing them.
 
 Helm can undo successful **copy, move, rename, multi-rename, create-empty-file,
 make-directory (`mkdir`), pack, split, and combine** effects when the provider can prove the inverse is
@@ -1800,20 +1811,40 @@ journal-owned backup.
 Helm refuses instead of guessing. The control reports **Empty** when nothing
 remains, **Busy** while file work is active, and **Unavailable** for an
 unsupported provider/trash inverse or an irreversible action. Other common
-reasons are: a newer action replaced the slot; an undo was already spent; a
-copied or packed output changed; a move's original path is occupied; the
-provider cannot prove the result; or Trash cannot restore the exact item.
+reasons are: a copied or packed output changed; a move's original path is
+occupied; the provider cannot prove the result; or Trash cannot restore the exact item.
 Permanent delete and trash that fell back to provider delete are never
-recoverable in Helm. A refusal preserves the current files and does not offer a
-force-overwrite path.
+recoverable in Helm. They stay on the undo list as a **barrier**: Undo stops
+there and says why, and never skips past it to undo an older step. A refusal
+preserves the current files and does not offer a force-overwrite path.
+
+From a script, `helm-cli undo --queue DIR` undoes one step and
+`helm-cli redo --queue DIR` redoes one; both wait for the job and exit non-zero
+with the reason when they refuse. `helm-cli undo --list --queue DIR` shows both
+lists, newest first: each step's operation, its job number, and either
+`ready` or why it cannot run. Add `--json` for the same list as JSON.
 
 On local Windows NTFS volumes, Copy, Move, Rename, Multi-rename, New folder and
 New file can be undone: Helm recognises the exact file by its volume and file ID
 (ADR-0150). Undo stays unavailable on volumes without file IDs (FAT/exFAT,
 network shares) and for moves between volumes. Native Windows recycle actions
-are not undone through the single-step Undo slot, but fixed-volume Recycle Bin
+are not undone through Undo, but fixed-volume Recycle Bin
 items can be browsed and restored from Helm's **Trash** view below. The disabled Undo control explains these limits; successful rename or
 trash remains successful, and Helm does not substitute weaker safety checks.
+
+### Redo
+
+**Ctrl+Y** and **Ctrl+Shift+Z** run `file.redo` (**Redo File Operation** in
+**Commands**). Redo does again the step you last undid, with the same safety
+checks as Undo, and that step goes back on the undo list. You can undo and redo
+the same step as often as you like. Starting any new file job clears the redo
+list: after you undo a rename and then create a folder, Redo has nothing to do.
+
+Helm can redo only what it can do again without a saved copy of removed files:
+**move, rename, multi-rename, and make-directory**. Undoing a copy, new file,
+pack, split, or combine deletes what that job created, and undoing an overwrite
+or a trash puts the old files back; Helm keeps no copy to redo those, so Redo
+says why it is unavailable instead. Run the original command again in that case.
 
 ### Browsing and restoring Trash
 
