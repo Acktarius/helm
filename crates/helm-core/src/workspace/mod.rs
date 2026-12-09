@@ -81,6 +81,8 @@ mod favorite_health;
 mod favorite_observation_tests;
 mod file_diff;
 mod health_settings;
+#[cfg(test)]
+mod multi_rename_undo_tests;
 mod quick_search;
 pub use health_settings::{FavoriteHealthSettingsOutcome, PreparedFavoriteHealthSettings};
 mod favorite_relocation;

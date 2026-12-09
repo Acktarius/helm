@@ -1779,18 +1779,23 @@ Open **Combine Files** from **Commands** (`Ctrl+P` → `file.combine`) on deskto
 
 ### Global undo
 
-**Ctrl+Z** and the counter-clockwise arrow at the right edge of the desktop's
-global activity row run the same `file.undo` command. The row sits above the
-function-key bar and outside both panes. Hover or focus the arrow to see the
-pending action, the shortcut, or the reason undo is unavailable.
-An unavailable desktop shortcut shows that same explanation without submitting
-an Undo command. Text fields retain their ordinary editing Undo.
+**Ctrl+Z** and the counter-clockwise **Undo** arrow at the right edge of the
+desktop's global activity row run the same `file.undo` command. The clockwise
+**Redo** arrow sits beside it and runs `file.redo`. The row sits above the
+function-key bar and outside both panes; the operations drawer's footer has the
+same two controls. Hover over or focus either control to see the next action,
+its shortcut, or why it is unavailable, followed by how many steps there are
+(for example "3 steps to undo") and the next steps, up to 5, then "and N more".
+A step that cannot run is listed with its reason. An unavailable desktop
+shortcut shows that same explanation without submitting a command. Text fields
+retain their ordinary editing Undo.
 
 Undo is workspace-global, not pane-owned. Helm keeps a list of your recent
 file jobs, newest first, in the order you started them, even if you switch
 panes, tabs, or frontends in between. Each **Ctrl+Z** undoes the newest step
 still on the list, so pressing it three times undoes your last three file jobs,
-newest first. Undo waits while any file job is active and runs each reversal as
+newest first, unless a step that cannot be undone stops it sooner (see
+barriers below). Undo waits while any file job is active and runs each reversal as
 an ordinary queue job with progress and errors.
 
 The list keeps the last 20 steps by default. Two settings under `[ops]` set its
@@ -1799,8 +1804,10 @@ and `ops.undo_backup_max_mb` (default 512 MiB) is how much disk space Helm may
 use for copies of files that an operation replaced. When either limit is
 reached, Helm drops the oldest steps; they can no longer be undone. An
 operation whose replaced files alone are larger than the space limit still
-completes, but it cannot be undone. See [Undo history size](agent-settings-guide.md#undo-history-size)
-for changing them.
+completes, but it cannot be undone. On the desktop, change both under
+**Settings → General → History** (**Undo steps to keep** and **Disk space for
+undo backups**); see [Undo history size](agent-settings-guide.md#undo-history-size)
+for `helm-cli`.
 
 Helm can undo successful **copy, move, rename, multi-rename, create-empty-file,
 make-directory (`mkdir`), pack, split, and combine** effects when the provider can prove the inverse is
@@ -1815,8 +1822,12 @@ reasons are: a copied or packed output changed; a move's original path is
 occupied; the provider cannot prove the result; or Trash cannot restore the exact item.
 Permanent delete and trash that fell back to provider delete are never
 recoverable in Helm. They stay on the undo list as a **barrier**: Undo stops
-there and says why, and never skips past it to undo an older step. A refusal
-preserves the current files and does not offer a force-overwrite path.
+there and says why, and never skips past it to undo an older step. A managed
+folder cleanup step (applying or restoring it from **Managed Folders**) can be
+undone only while it is the latest step. Once a newer file job lands above it,
+it becomes a barrier too; apply or restore it again from Managed Folders
+instead. A refusal preserves the current files and does not offer a
+force-overwrite path.
 
 From a script, `helm-cli undo --queue DIR` undoes one step and
 `helm-cli redo --queue DIR` redoes one; both wait for the job and exit non-zero
@@ -1839,6 +1850,8 @@ trash remains successful, and Helm does not substitute weaker safety checks.
 checks as Undo, and that step goes back on the undo list. You can undo and redo
 the same step as often as you like. Starting any new file job clears the redo
 list: after you undo a rename and then create a folder, Redo has nothing to do.
+Inside a text field, **Ctrl+Y** and **Ctrl+Shift+Z** stay the field's own redo,
+just as **Ctrl+Z** stays its own undo.
 
 Helm can redo only what it can do again without a saved copy of removed files:
 **move, rename, multi-rename, and make-directory**. Undoing a copy, new file,

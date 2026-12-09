@@ -592,7 +592,7 @@ impl Workspace {
             }
             EngineUndoStatus::Ready(_) | EngineUndoStatus::Unavailable(_) => {
                 Err(CoreError::UndoUnsupported(
-                    "the global undo slot belongs to a newer operation".into(),
+                    "a newer operation is now the latest step in undo history".into(),
                 ))
             }
         }

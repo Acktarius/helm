@@ -336,8 +336,11 @@ Total Commander has no undo for file operations. Helm keeps your last 20 file
 jobs by default (`ops.undo_max_steps`), so **Ctrl+Z** can step back through
 several of them, newest first, and **Ctrl+Y** or **Ctrl+Shift+Z** redoes a
 move, rename, multi-rename or new folder you just undid. The same undo is available from the
-counter-clockwise arrow at the right edge of the desktop's global activity row,
-above the function-key bar and outside both panes. It covers copy, move,
+counter-clockwise Undo arrow at the right edge of the desktop's global activity
+row, above the function-key bar and outside both panes, with a Redo arrow beside
+it. Hover over or focus either one to see the next steps (up to 5, then "and N
+more"), how many there are, and why a step is blocked. Set how many steps to
+keep under Settings → General → History. Undo covers copy, move,
 rename, multi-rename, create, mkdir, pack, and exactly restorable trash;
 permanent delete remains permanent and stops Undo from reaching older steps.
 See [Global undo](user-guide.md#global-undo).

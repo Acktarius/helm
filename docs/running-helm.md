@@ -650,8 +650,8 @@ backup. A partial or cancelled original job is ready only when every successful
 mutation has a complete safe inverse; skipped, refused, and never-started items
 add no reverse work.
 
-The command fails closed. It returns a typed, actionable error for an empty or
-spent slot, active work, an unsupported provider/trash inverse, a changed
+The command fails closed. It returns a typed, actionable error for an empty
+undo list, active work, a barrier on top of the list, an unsupported provider/trash inverse, a changed
 created output, an occupied move/restore source, a stale receipt, or reverse-job
 failure. Permanent delete and trash that fell back to provider delete are
 explicit unavailable barriers; `file.undo` never skips them to alter an older
@@ -677,12 +677,16 @@ helm-cli undo --list --queue /tmp/helm-undo-queue
 waits, like `undo`; it exits non-zero with `RedoEmpty`, `RedoBusy`,
 `RedoUnsupported` or `RedoStaleState` and the reason when it refuses.
 
-Desktop and TUI reach the same registered command through **Ctrl+Z**. Desktop
-also puts a quiet counter-clockwise arrow at the right edge of the global
-activity row, above the function-key bar and outside both panes. Its accessible
-label and hover/focus explanation name the ready action or the Empty, Busy, or
-Unavailable reason. The TUI reports the same query/error-derived state through
-its queue and message surfaces. Neither frontend owns an undo slot.
+Desktop and TUI reach the same registered commands through **Ctrl+Z** and
+**Ctrl+Y** / **Ctrl+Shift+Z**. Desktop also puts a quiet counter-clockwise Undo
+arrow and a clockwise Redo arrow at the right edge of the global activity row,
+above the function-key bar and outside both panes, and the same pair in the
+operations drawer footer. Each control's accessible label and hover/focus
+explanation name the ready action or the Empty, Busy, or Unavailable reason,
+then the step count and the next steps (up to 5, then "and N more"), each
+blocked step with its reason. The undo limits are under Settings → General →
+History. The TUI reports the same query/error-derived state through its queue
+and message surfaces. Neither frontend owns an undo history.
 
 ### Examples
 
@@ -3899,10 +3903,10 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `file.create` | `Shift+F4` | `{"name":"…","open_in_editor":bool?}`; empty file in the active pane, optionally launching the F4 editor after clean local publish (defaults to `tools.open_created_file_in_editor`, `false`) |
 | `file.edit` | `F4` | `{"path":"…"}?`; open a local OS path using attached `tools.editor`, `VISUAL`, `EDITOR`, then Windows `notepad.exe`, macOS `open -e`, or Linux `xdg-open` (cursor file if path omitted); remotes/archives refused |
 | `file.multi_rename.preview` | `Ctrl+M` | `{"search":"…","replace":"…","counter_start":N,"counter_step":N,"counter_width":N,"case":"none\|upper\|lower\|title"}` — live preview on chosen paths; no writes |
-| `file.multi_rename.apply` | — | Same rules as preview; one MultiRename job; may arm the workspace-global undo slot |
+| `file.multi_rename.apply` | — | Same rules as preview; one MultiRename job; adds one step to the workspace-global undo list |
 | `file.redo` | `Ctrl+Y`, `Ctrl+Shift+Z` | Apply the most recently undone file operation again, as one ordinary queue job with the same safety checks as undo. Any new file operation clears what can be redone. Refuses with typed `RedoEmpty`, `RedoBusy`, `RedoUnsupported` or `RedoStaleState` |
 | `file.undo` | `Ctrl+Z` | Undo the latest completed safe file job globally, independent of pane focus. Supports copy, move, rename/multi-rename, create, mkdir, pack, and exactly restorable trash; runs one ordinary reverse job. Refuses empty/spent, busy, unsupported, stale/changed, and colliding state without force-overwrite |
-| `file.multi_rename.undo` | — | Compatibility alias: delegates to global undo only while the current slot belongs to a multi-rename job; refuses a missing, replaced, busy, or spent slot and never undoes an unrelated action |
+| `file.multi_rename.undo` | — | Compatibility alias: delegates to global undo only while the newest undo step is that multi-rename job; refuses when there is no such step, a newer step is on top, or work is busy, and never undoes an unrelated action |
 | `file.trash` | `F8` / `Delete` | Move chosen paths to the OS trash (recoverable); refuses an unconfirmed call with a typed error naming the target(s) while `[safety] confirm_trash` is on (the default, governed independently of `confirm_permanent_delete`) — see the settings row above and §2's "`trash` asks too" note. A target that cannot resolve an OS path (archive members, most remotes) always asks and, once confirmed, is permanently deleted via the provider instead (ADR-0029) |
 | `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so; refuses an unconfirmed call with a typed error naming the target(s) while `[safety] confirm_permanent_delete` is on (the default) — see the settings row above and ADR-0058 |
 | `file.open_system` | — (document card button) | `{"path":"…"?}` — hand a local file to the OS default handler, detached (cursor file if `path` omitted); refuses without spawning for a non-OS-mapped path (remote/archive) or a missing target |
