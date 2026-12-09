@@ -1026,7 +1026,8 @@ fn apply_shell(
     let bytes = existing.as_deref().unwrap_or_default();
     let (next, changed) = if remove {
         remove_block(bytes).map_err(hook_error)?
-    } else if detected {
+    } else if detected || has_block(bytes).map_err(hook_error)? {
+        // An existing block is kept current even when its shell is no longer found.
         install_block(bytes, &render_block_with_cli(kind, stores.cli.as_deref()))
             .map_err(hook_error)?
     } else {

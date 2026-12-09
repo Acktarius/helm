@@ -566,6 +566,30 @@ fn repair_fixes_hooks_left_stale_by_a_moved_cli() {
     assert_eq!(item(&repaired, "claude-hook").state, ManagedWiringState::Ok);
 }
 
+/// Real-machine acceptance (4.3): a PowerShell 7 profile kept an old hook after
+/// PowerShell 7 was uninstalled; status said "stale, run repair" but repair
+/// skipped undetected shells, so it never became ok.
+#[test]
+fn repair_updates_a_stale_hook_of_a_shell_no_longer_installed() {
+    let f = Fixture::new();
+    f.run(ManagedWiringAction::Repair, None);
+    let moved = f.sandbox.join("elsewhere").join("helm-cli.exe");
+    fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    fs::write(&moved, b"").unwrap();
+    let mut stores = f.stores_with_cli(&moved);
+    stores.shells = Box::new(FixedShellDetector(vec![ShellHookKind::WindowsPowerShell]));
+    let status = f.run_with(&stores, ManagedWiringAction::Status, None, false, &[]);
+    assert_eq!(
+        item(&status, "shell-hook:bash").state,
+        ManagedWiringState::Stale
+    );
+    let repaired = f.run_with(&stores, ManagedWiringAction::Repair, None, false, &[]);
+    assert_eq!(
+        item(&repaired, "shell-hook:bash").state,
+        ManagedWiringState::Ok
+    );
+}
+
 #[test]
 fn repair_dry_run_and_only_limit_what_changes() {
     let f = Fixture::new();
