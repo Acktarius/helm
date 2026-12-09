@@ -746,6 +746,11 @@ mod managed_receipt_proofs {
             })
         }
 
+        /// Whether `job` holds the managed proof for the move `from` → `to`.
+        pub(crate) fn proves_job(&self, job: JobId, from: &VPath, to: &VPath) -> bool {
+            self.get(from, to).is_some_and(|proof| proof.job == job)
+        }
+
         pub(crate) fn returned(
             &self,
             from: &VPath,

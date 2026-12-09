@@ -190,6 +190,7 @@ mod recorded_drag_export;
 mod recorded_transfer;
 mod recorded_transfer_confirmation;
 mod recovery_wire;
+mod redo_command;
 mod remote_pane_identity;
 mod remote_recovery_held;
 mod rename_captured_target;
@@ -223,6 +224,7 @@ mod unavailable_route;
 mod unavailable_route_session_schema;
 mod undo_command;
 mod undo_query;
+mod undo_settings;
 mod viewer_search_contract;
 
 /// With `autotests = false`, Cargo ignores new `tests/*.rs` files unless a test-crate root

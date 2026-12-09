@@ -1964,6 +1964,34 @@ expression: rendered
           ]
         },
         {
+          "description": "The redo stack is empty: nothing was undone, or a new operation cleared it.",
+          "type": "string",
+          "enum": [
+            "RedoEmpty"
+          ]
+        },
+        {
+          "description": "Another mutating job prevents global redo from running now.",
+          "type": "string",
+          "enum": [
+            "RedoBusy"
+          ]
+        },
+        {
+          "description": "The last undone operation has no safe forward replay.",
+          "type": "string",
+          "enum": [
+            "RedoUnsupported"
+          ]
+        },
+        {
+          "description": "Filesystem state changed or collided with a recorded redo precondition.",
+          "type": "string",
+          "enum": [
+            "RedoStaleState"
+          ]
+        },
+        {
           "description": "Listing enumeration hit a first-batch or hard deadline.",
           "type": "string",
           "enum": [
@@ -5599,6 +5627,17 @@ expression: rendered
                   "type": [
                     "boolean",
                     "null"
+                  ]
+                },
+                "ops": {
+                  "description": "`[ops]` undo stack limits. Lowering one drops the oldest undo steps at once.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/OpsSettingsUpdate"
+                    },
+                    {
+                      "type": "null"
+                    }
                   ]
                 },
                 "pane_split_percent": {
@@ -23474,6 +23513,48 @@ expression: rendered
         }
       }
     },
+    "OpsSettingsSnapshot": {
+      "description": "The `[ops]` settings section: how much file-operation undo Helm keeps.",
+      "type": "object",
+      "properties": {
+        "undo_backup_max_mb": {
+          "description": "Most MiB of replaced-file backups undo keeps, 1 through 1,048,576.",
+          "default": 512,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "undo_max_steps": {
+          "description": "Most undo steps kept, 1 through 1,000. Older steps are dropped first.",
+          "default": 20,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "OpsSettingsUpdate": {
+      "description": "A partial update to the `[ops]` undo stack limits.",
+      "type": "object",
+      "properties": {
+        "undo_backup_max_mb": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "undo_max_steps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
     "PairOpenMode": {
       "description": "How a pair activation reaches its two panes.",
       "oneOf": [
@@ -30747,6 +30828,29 @@ expression: rendered
             }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "`Redo`: applies the undone step of `source_job` again.",
+          "type": "object",
+          "required": [
+            "Redo"
+          ],
+          "properties": {
+            "Redo": {
+              "type": "object",
+              "required": [
+                "source_job"
+              ],
+              "properties": {
+                "source_job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -31394,6 +31498,18 @@ expression: rendered
           "allOf": [
             {
               "$ref": "#/definitions/NavigationSettingsSnapshot"
+            }
+          ]
+        },
+        "ops": {
+          "description": "Undo stack limits. Older snapshots deserialize with the shipped defaults.",
+          "default": {
+            "undo_backup_max_mb": 512,
+            "undo_max_steps": 20
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/OpsSettingsSnapshot"
             }
           ]
         },
@@ -33892,7 +34008,7 @@ expression: rendered
       ]
     },
     "UndoInfo": {
-      "description": "Bounded, frontend-neutral status for the workspace-global undo action.",
+      "description": "Bounded, frontend-neutral status for the workspace-global undo and redo actions. The first four fields describe the top of the undo stack; the `redo_*` fields describe the top of the redo stack the same way. Every field after `disabled_reason` is additive: older payloads omit them.",
       "type": "object",
       "required": [
         "state"
@@ -33912,6 +34028,51 @@ expression: rendered
             "null"
           ]
         },
+        "redo_depth": {
+          "description": "Entries on the redo stack.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "redo_disabled_reason": {
+          "description": "Short explanation shown when [`Self::redo_state`] is not [`UndoState::Ready`].",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "redo_operation_label": {
+          "description": "Short label of the undone operation, such as `\"rename\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "redo_source_job_id": {
+          "description": "Job whose undone step `file.redo` would apply again.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "redo_stack": {
+          "description": "Up to [`MAX_UNDO_STACK_SUMMARY`] redo entries, newest (next to redo) first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UndoStackEntry"
+          }
+        },
+        "redo_state": {
+          "description": "Whether `file.redo` can run now.",
+          "default": "Empty",
+          "allOf": [
+            {
+              "$ref": "#/definitions/UndoState"
+            }
+          ]
+        },
         "source_job_id": {
           "description": "Job that owns the current undo descriptor, when there is one.",
           "type": [
@@ -33923,6 +34084,19 @@ expression: rendered
         },
         "state": {
           "$ref": "#/definitions/UndoState"
+        },
+        "undo_depth": {
+          "description": "Entries on the undo stack, including unavailable barriers.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "undo_stack": {
+          "description": "Up to [`MAX_UNDO_STACK_SUMMARY`] undo entries, newest (next to undo) first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UndoStackEntry"
+          }
         }
       }
     },
@@ -34017,32 +34191,64 @@ expression: rendered
         }
       ]
     },
+    "UndoStackEntry": {
+      "description": "One undo or redo stack entry, as [`UndoInfo`] lists it.",
+      "type": "object",
+      "required": [
+        "available",
+        "operation_label",
+        "source_job_id"
+      ],
+      "properties": {
+        "available": {
+          "description": "Whether the entry can run once it reaches the top. An unavailable undo entry is a barrier: undo stops there.",
+          "type": "boolean"
+        },
+        "operation_label": {
+          "description": "Short source-operation label, such as `\"copy\"`.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why an unavailable entry cannot run.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_job_id": {
+          "description": "Job the entry reverses (undo) or applies again (redo).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
     "UndoState": {
-      "description": "Whether the workspace-global, single-step undo action can run.",
+      "description": "Whether the top step of the workspace-global undo stack, or of the redo stack beside it, can run now.",
       "oneOf": [
         {
-          "description": "No operation is available to undo, including a slot already spent.",
+          "description": "The stack holds no step, including one already spent.",
           "type": "string",
           "enum": [
             "Empty"
           ]
         },
         {
-          "description": "Another mutating job prevents undo from running now.",
+          "description": "Another mutating job prevents the step from running now.",
           "type": "string",
           "enum": [
             "Busy"
           ]
         },
         {
-          "description": "The latest operation has a safe inverse and can be undone now.",
+          "description": "The top step has a safe inverse (or forward replay) and can run now.",
           "type": "string",
           "enum": [
             "Ready"
           ]
         },
         {
-          "description": "The latest operation cannot be safely undone in Helm.",
+          "description": "The top step cannot be safely undone (or redone) in Helm.",
           "type": "string",
           "enum": [
             "Unavailable"

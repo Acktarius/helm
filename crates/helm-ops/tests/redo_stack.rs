@@ -667,3 +667,32 @@ fn a_redo_record_before_the_stack_format_is_refused() {
     };
     assert!(message.contains("redo"), "{message}");
 }
+
+#[test]
+fn redo_status_names_redo_when_the_storage_identity_is_missing() {
+    let dir = tempfile::tempdir().expect("journal directory");
+    let journal = dir.path().join("queue.jsonl");
+    let vfs = file_fixture(&[("/a.txt", b"renamed")]);
+    let engine = open(&vfs, &journal);
+    let renamed = rename(&engine, "/a.txt", "/b.txt");
+    undo(&engine);
+    drop(engine);
+
+    let without_identity = Engine::open(
+        Arc::clone(&vfs) as Arc<_>,
+        Journal::open(&journal).expect("reopen journal"),
+        |_| {},
+    )
+    .expect("reopen engine without a provider identity");
+
+    match without_identity.redo_status() {
+        EngineUndoStatus::Unavailable(descriptor) => {
+            assert_eq!(descriptor.source_job_id(), renamed);
+            assert_eq!(
+                descriptor.reason(),
+                "Redo requires a stable storage identity"
+            );
+        }
+        other => panic!("expected an unavailable redo entry, got {other:?}"),
+    }
+}

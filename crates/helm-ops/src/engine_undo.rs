@@ -32,6 +32,8 @@ use crate::undo_stack::{
 use crate::{BackupOwnership, UndoEffect, UndoOrigin, UndoReceipt, UndoUnavailable};
 
 const UNDURABLE_REASON: &str = "the undo slot could not be made durable";
+const MANAGED_BURIED_REASON: &str =
+    "Managed folder cleanup can be undone only as the latest step; apply or restore it again from Managed Folders";
 
 /// Push a finished job's entry beneath any later submission, then evict
 /// from the bottom until the stack fits its limits.
@@ -45,7 +47,13 @@ pub(super) fn arm(shared: &Arc<Shared>, candidate: UndoCandidate) {
             stack.insert(undurable(&entry));
             (released, false)
         } else {
+            // Only the old top and the new entry can be newly buried.
+            let below = stack.entries().last().map(StackEntry::key);
+            let pushed = entry.key();
             stack.insert(entry);
+            for key in below.into_iter().chain([pushed]) {
+                bury_managed(shared, &mut stack, key);
+            }
             let _ = evict_over_limits(shared, &mut stack, limits, &mut released);
             (released, true)
         }
@@ -93,6 +101,48 @@ pub(super) fn summary(stack: &UndoStack) -> Vec<EngineUndoEntry> {
             RecoveredUndo::Empty | RecoveredUndo::Spent(_) => None,
         })
         .collect()
+}
+
+/// A managed step is undoable only as the newest entry: once newer work is
+/// armed above it, the ready entry `key` becomes a barrier in place. The
+/// journal records it as a barrier for an already live sequence, which only
+/// the stack format (15) replays in place; its backups stay until eviction.
+/// A refused write leaves it ready, which keeps its managed receipt.
+fn bury_managed(shared: &Arc<Shared>, stack: &mut UndoStack, key: (u64, u64)) {
+    let entries = stack.entries();
+    if entries.last().map(StackEntry::key) == Some(key) {
+        return;
+    }
+    let Some(receipt) = entries
+        .iter()
+        .find(|entry| entry.key() == key && matches!(entry.state(), RecoveredUndo::Ready(_)))
+        .and_then(StackEntry::receipt)
+    else {
+        return;
+    };
+    if !is_managed(shared, receipt) {
+        return;
+    }
+    let entry = barrier(receipt, MANAGED_BURIED_REASON);
+    if journal_write(shared, |journal| record_entry(journal, &entry, false)).is_ok() {
+        stack.insert(entry);
+    }
+}
+
+/// Whether `receipt`'s job holds the managed proof of its relocation.
+// ponytail: checks the first relocation only, since a managed job relocates
+// nothing but managed folders; this keeps a large rename to one lookup.
+pub(super) fn is_managed(shared: &Shared, receipt: &UndoReceipt) -> bool {
+    let Some((from, to)) = receipt.effects().iter().find_map(|effect| match effect {
+        UndoEffect::Relocated { from, to, .. } => Some((from, to)),
+        _ => None,
+    }) else {
+        return false;
+    };
+    lock(&shared.journal)
+        .as_ref()
+        .and_then(Journal::managed_proofs)
+        .is_some_and(|proofs| proofs.proves_job(receipt.source_job_id(), from.path(), to.path()))
 }
 
 /// Whether any entry still needs the relocation `from` ↔ `to`, or an undo

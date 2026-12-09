@@ -233,6 +233,7 @@ pub(crate) fn overview(job: &JobInfo, observation: &Observation) -> Vec<String> 
             crate::presentation::escape(path.as_str())
         )),
         RouteSummary::Undo { source_job } => lines.push(format!("Undo source job: {source_job}")),
+        RouteSummary::Redo { source_job } => lines.push(format!("Redo source job: {source_job}")),
     }
     lines.extend(transfer_facts(job, observation));
     let files = observation.file_outcomes;

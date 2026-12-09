@@ -566,8 +566,7 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             Ok(())
         },
     )?;
-    registry
-        .attach_handler::<NoArgs, _>(CommandId::new("file.undo"), |ws, NoArgs| ws.submit_undo())?;
+    attach_global_undo_handlers(registry)?;
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("file.multi_rename.undo"), |ws, NoArgs| {
             ws.undo_multi_rename()
@@ -593,6 +592,13 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         |ws, args| ws.trash_empty_job(args).map(|_| ()),
     )?;
     Ok(())
+}
+
+/// `file.undo` and `file.redo`: one step of the engine-owned global stacks.
+fn attach_global_undo_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("file.undo"), |ws, NoArgs| ws.submit_undo())?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("file.redo"), |ws, NoArgs| ws.submit_redo())
 }
 
 fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
@@ -2335,6 +2341,15 @@ impl Workspace {
         let engine = self.engine().ok_or(CoreError::NoEngine)?;
         engine
             .submit_undo()
+            .map(|_| ())
+            .map_err(crate::dispatch::from_ops)
+    }
+
+    /// Pop the engine-owned global redo stack and queue its forward job.
+    pub(crate) fn submit_redo(&mut self) -> Result<()> {
+        let engine = self.engine().ok_or(CoreError::NoEngine)?;
+        engine
+            .submit_redo()
             .map(|_| ())
             .map_err(crate::dispatch::from_ops)
     }

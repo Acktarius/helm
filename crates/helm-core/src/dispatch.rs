@@ -77,8 +77,8 @@ use helm_api::{
     QueueSummary as ApiQueueSummary, QueueView as ApiQueueView, QueueWindow as ApiQueueWindow,
     RouteSummary as ApiRouteSummary, SmbMountAssistance, SortDirection as ApiSortDirection,
     SortKey as ApiSortKey, SourceSummary as ApiSourceSummary, TabHistory, TabSnapshot,
-    Timing as ApiTiming, UndoInfo, UndoState, VPathRepr, WorkTotal as ApiWorkTotal,
-    WorkUnit as ApiWorkUnit, WorkspaceSnapshot, MAX_ROW_WINDOW_LEN,
+    Timing as ApiTiming, VPathRepr, WorkTotal as ApiWorkTotal, WorkUnit as ApiWorkUnit,
+    WorkspaceSnapshot, MAX_ROW_WINDOW_LEN,
 };
 use helm_vfs::{FileType, VPath};
 
@@ -1144,7 +1144,8 @@ fn engine(workspace: &Workspace) -> Result<&std::sync::Arc<helm_ops::Engine>> {
 /// crate's error policy forbids ("map them faithfully, do not collapse
 /// everything into one stringly variant" — see [`crate::error`]'s `classify`).
 ///
-/// Undo submission errors keep their empty/busy/unsupported/stale class; the
+/// Undo and redo submission errors keep their empty/busy/unsupported/stale
+/// class ([`crate::undo_wire`]); the
 /// remaining variants — [`helm_ops::OpsError::InvalidRequest`] and
 /// [`helm_ops::OpsError::Journal`] — are about the queue rather than a path,
 /// and become [`CoreError::Ops`] with the engine's own message.
@@ -1187,7 +1188,8 @@ pub(crate) fn from_ops(err: helm_ops::OpsError) -> CoreError {
         _ => {
             return match err {
                 OpsError::Vfs(inner) => CoreError::Vfs(inner),
-                OpsError::Undo(inner) => from_undo_submit(inner),
+                OpsError::Undo(inner) => crate::undo_wire::from_undo_submit(inner),
+                OpsError::Redo(inner) => crate::undo_wire::from_redo_submit(inner),
                 other => CoreError::Ops(other.to_string()),
             }
         }
@@ -1196,76 +1198,6 @@ pub(crate) fn from_ops(err: helm_ops::OpsError) -> CoreError {
         kind: Box::new(kind),
         target,
         reason: err.to_string(),
-    }
-}
-
-fn from_undo_submit(err: helm_ops::UndoSubmitError) -> CoreError {
-    match err {
-        helm_ops::UndoSubmitError::Empty | helm_ops::UndoSubmitError::Spent => CoreError::UndoEmpty,
-        helm_ops::UndoSubmitError::Busy | helm_ops::UndoSubmitError::Consuming => {
-            CoreError::UndoBusy
-        }
-        helm_ops::UndoSubmitError::Unavailable { reason } => CoreError::UndoUnsupported(reason),
-        helm_ops::UndoSubmitError::PersistenceUnavailable
-        | helm_ops::UndoSubmitError::ProviderIdentityUnavailable => {
-            CoreError::UndoUnsupported(err.to_string())
-        }
-        helm_ops::UndoSubmitError::Plan(inner) => CoreError::UndoUnsupported(inner.to_string()),
-        helm_ops::UndoSubmitError::Preflight { target, source } => {
-            from_reverse_preflight(target, source)
-        }
-    }
-}
-
-fn from_reverse_preflight(
-    target: Option<VPath>,
-    err: helm_ops::ReversePreflightError,
-) -> CoreError {
-    match err {
-        helm_ops::ReversePreflightError::Refused { reason, .. }
-            if matches!(
-                reason,
-                helm_ops::ReverseRefusal::ProviderIdentityMismatch
-                    | helm_ops::ReverseRefusal::Unsupported
-            ) =>
-        {
-            CoreError::UndoUnsupported(format!("reverse preflight refused: {reason:?}"))
-        }
-        helm_ops::ReversePreflightError::Refused { reason, .. } => CoreError::UndoStaleState {
-            target: target.map(|path| path.to_string()),
-            reason: format!("reverse preflight refused: {reason:?}"),
-        },
-        helm_ops::ReversePreflightError::Failed { error, .. } => {
-            if matches!(error, helm_vfs::VfsError::Unsupported { .. }) {
-                CoreError::UndoUnsupported(error.to_string())
-            } else {
-                CoreError::UndoStaleState {
-                    target: crate::error::vfs_target(&error)
-                        .or_else(|| target.map(|path| path.to_string())),
-                    reason: error.to_string(),
-                }
-            }
-        }
-        helm_ops::ReversePreflightError::TrashFailed { error, .. } => match error {
-            helm_platform::trash::TrashRestoreError::UnsupportedReceipt { .. }
-            | helm_platform::trash::TrashRestoreError::Unsupported { .. } => {
-                CoreError::UndoUnsupported(error.to_string())
-            }
-            helm_platform::trash::TrashRestoreError::Collision { ref path }
-            | helm_platform::trash::TrashRestoreError::MissingOrSpent { ref path }
-            | helm_platform::trash::TrashRestoreError::Ambiguous { ref path }
-            | helm_platform::trash::TrashRestoreError::CrossVolume { ref path, .. }
-            | helm_platform::trash::TrashRestoreError::OriginalVolumeUnavailable {
-                ref path, ..
-            }
-            | helm_platform::trash::TrashRestoreError::Refused { ref path, .. }
-            | helm_platform::trash::TrashRestoreError::Io { ref path, .. } => {
-                CoreError::UndoStaleState {
-                    target: Some(path.clone()),
-                    reason: error.to_string(),
-                }
-            }
-        },
     }
 }
 
@@ -1605,7 +1537,7 @@ fn handle_query_core(
         }
         Query::Undo => {
             let engine = engine(workspace.ok_or(CoreError::NoWorkspace)?)?;
-            Ok(QueryResult::Undo(to_api_undo_info(engine.undo_status())))
+            Ok(QueryResult::Undo(crate::undo_wire::undo_info(engine)))
         }
         Query::Job { job } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
@@ -2644,6 +2576,10 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
         history: helm_api::HistorySettingsSnapshot {
             keep_days: settings.history.keep_days,
             keep_jobs: settings.history.keep_jobs,
+        },
+        ops: helm_api::OpsSettingsSnapshot {
+            undo_max_steps: settings.ops.undo_max_steps,
+            undo_backup_max_mb: settings.ops.undo_backup_max_mb,
         },
         transfer: Some(helm_api::TransferSettingsSnapshot {
             verify: settings.transfer.verify,
@@ -4182,36 +4118,6 @@ fn to_api_finish_time(finish_time: Option<std::time::SystemTime>) -> Option<u64>
         .map(|d| d.as_millis() as u64)
 }
 
-/// Project the engine-owned global undo slot onto its bounded wire shape.
-fn to_api_undo_info(status: helm_ops::EngineUndoStatus) -> UndoInfo {
-    match status {
-        helm_ops::EngineUndoStatus::Empty => UndoInfo {
-            state: UndoState::Empty,
-            source_job_id: None,
-            operation_label: None,
-            disabled_reason: Some("Nothing to undo".to_owned()),
-        },
-        helm_ops::EngineUndoStatus::Busy => UndoInfo {
-            state: UndoState::Busy,
-            source_job_id: None,
-            operation_label: None,
-            disabled_reason: Some("Wait for active file operations".to_owned()),
-        },
-        helm_ops::EngineUndoStatus::Ready(descriptor) => UndoInfo {
-            state: UndoState::Ready,
-            source_job_id: Some(descriptor.source_job_id()),
-            operation_label: Some(descriptor.origin().operation_label().to_owned()),
-            disabled_reason: None,
-        },
-        helm_ops::EngineUndoStatus::Unavailable(descriptor) => UndoInfo {
-            state: UndoState::Unavailable,
-            source_job_id: Some(descriptor.source_job_id()),
-            operation_label: Some(descriptor.origin().operation_label().to_owned()),
-            disabled_reason: Some(descriptor.reason().to_owned()),
-        },
-    }
-}
-
 /// The same four counters, on the wire's own struct.
 fn to_api_job_progress(progress: helm_ops::Progress) -> JobProgress {
     JobProgress {
@@ -4376,9 +4282,7 @@ fn to_api_route_summary(route: &helm_ops::RouteSummary) -> ApiRouteSummary {
         helm_ops::RouteSummary::Undo { source_job } => ApiRouteSummary::Undo {
             source_job: *source_job,
         },
-        // Core submits no redo job until `file.redo` is wired, which also
-        // gives the wire its own redo route; until then none reaches here.
-        helm_ops::RouteSummary::Redo { source_job } => ApiRouteSummary::Undo {
+        helm_ops::RouteSummary::Redo { source_job } => ApiRouteSummary::Redo {
             source_job: *source_job,
         },
     }
@@ -8300,6 +8204,61 @@ mod dispatch_tests {
     }
 
     #[test]
+    fn redo_submission_variants_map_to_redo_kinds_without_parsing_display_text() {
+        let redo = |error: helm_ops::RedoSubmitError| {
+            ApiError::from(from_ops(helm_ops::OpsError::Redo(error)))
+        };
+        let cases = [
+            (helm_ops::RedoSubmitError::Empty, ApiErrorKind::RedoEmpty),
+            (helm_ops::RedoSubmitError::Busy, ApiErrorKind::RedoBusy),
+            (helm_ops::RedoSubmitError::Consuming, ApiErrorKind::RedoBusy),
+            (
+                helm_ops::RedoSubmitError::Unavailable {
+                    reason: "Split cannot be redone".to_owned(),
+                },
+                ApiErrorKind::RedoUnsupported,
+            ),
+            (
+                helm_ops::RedoSubmitError::PersistenceUnavailable,
+                ApiErrorKind::RedoUnsupported,
+            ),
+            (
+                helm_ops::RedoSubmitError::ProviderIdentityUnavailable,
+                ApiErrorKind::RedoUnsupported,
+            ),
+            (
+                helm_ops::RedoSubmitError::Plan(helm_ops::ReversePlanError::UnsupportedEffect {
+                    effect_index: 1,
+                }),
+                ApiErrorKind::RedoUnsupported,
+            ),
+        ];
+        for (error, kind) in cases {
+            let wire = redo(error);
+            assert_eq!(wire.kind, kind, "{wire:?}");
+            assert!(wire.reason.contains("redo"), "{wire:?}");
+        }
+
+        let changed = redo(helm_ops::RedoSubmitError::Preflight {
+            target: Some(vp("/changed.txt")),
+            source: helm_ops::ReversePreflightError::Refused {
+                item_index: 0,
+                reason: helm_ops::ReverseRefusal::Stale,
+            },
+        });
+        assert_eq!(changed.kind, ApiErrorKind::RedoStaleState);
+        assert_eq!(changed.target.as_deref(), Some("/changed.txt"));
+        let guarded = redo(helm_ops::RedoSubmitError::Preflight {
+            target: Some(vp("/remote.txt")),
+            source: helm_ops::ReversePreflightError::Refused {
+                item_index: 0,
+                reason: helm_ops::ReverseRefusal::Unsupported,
+            },
+        });
+        assert_eq!(guarded.kind, ApiErrorKind::RedoUnsupported);
+    }
+
+    #[test]
     fn to_api_event_tags_a_listing_update_with_its_pane_and_tab() {
         use crate::session::ListingUpdated;
         use crate::workspace::WorkspaceEvent;
@@ -8569,6 +8528,7 @@ mod dispatch_tests {
     ) -> helm_api::SettingsSnapshot {
         helm_api::SettingsSnapshot {
             history: Default::default(),
+            ops: Default::default(),
             transfer: Some(helm_api::TransferSettingsSnapshot::default()),
             favorites: helm_api::FavoritesSettingsSnapshot::default(),
             ui: helm_api::UiSettingsSnapshot {

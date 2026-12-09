@@ -377,6 +377,16 @@ command = "select.all"
 chord = "Ctrl+Z"
 command = "file.undo"
 
+# Workspace-global redo: applies the most recently undone step again. Both
+# common OS redo chords; a new file operation clears what can be redone.
+[[binding]]
+chord = "Ctrl+Y"
+command = "file.redo"
+
+[[binding]]
+chord = "Ctrl+Shift+Z"
+command = "file.redo"
+
 [[binding]]
 chord = "F3"
 command = "view.open"

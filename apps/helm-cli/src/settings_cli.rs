@@ -6,8 +6,8 @@ use helm_core::{handle_command, CoreError, SavedSearchStore, Settings};
 use serde_json::{json, Value};
 
 use crate::{
-    json_record, open_settings_workspace, run_settings_show, settings_store_from_flag,
-    settings_update_command, suggestions, CliError, SettingsAction,
+    json_record, open_settings_workspace, run_settings_show, settings_command,
+    settings_store_from_flag, suggestions, CliError, SettingsAction,
 };
 
 #[derive(Debug, Default, Args)]
@@ -67,7 +67,7 @@ pub(super) fn set(
     suggestions_store: Option<PathBuf>,
     output: SettingsOutput,
 ) -> Result<String, CliError> {
-    let command = settings_update_command(field, value).map_err(|error| {
+    let command = settings_command(field, value).map_err(|error| {
         output.refusal(match error {
             CliError::Core(error) => error.into(),
             other => invalid_field(field, other.to_string()),

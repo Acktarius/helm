@@ -67,6 +67,7 @@ Store commands accept a path override such as `--store PATH` or
 | "Stop asking before deleting" | Explain the risk first. Only on an explicit yes: `settings set safety.confirm_permanent_delete false` |
 | "Check my copies" | Preview with `helm-cli settings set transfer.verify true --dry-run --json`. New copy and move requests start with verification enabled. Helm reads the copied data back before publishing it, which takes about twice as long. Reset with `transfer.verify false`. In the app, the palette command **Toggle Verify Copies** (`transfer.verify_toggle`) flips it. |
 | "Limit transfer bandwidth" | Preview with `helm-cli settings set transfer.speed_limit 20M --dry-run --json`. The limit caps the combined speed of all copies and moves, including running transfers. Use `off` or 64 KiB/s through 100 GiB/s. Numbers are bytes per second. `K`, `M`, and `G` use powers of 1024. Reset with `transfer.speed_limit off`. |
+| "Let me undo more steps" / "Undo uses too much space" | Preview with `helm-cli settings set ops.undo_max_steps 50 --dry-run --json` (or `ops.undo_backup_max_mb`). See [Undo history size](#undo-history-size). |
 | "Keep fewer operations in History" | Read `history.keep_days` and `history.keep_jobs` with `helm-cli settings get <field> --json`. Preview a lower limit before saving. See [Operations History retention](#operations-history-retention). |
 | "Don't remember my searches" | `helm-cli settings set find.record_recent_searches false` (clears the history) |
 | "Don't remember the folders I visit" / "Forget my recent folders" | Recent local folders are kept across restarts in `recent-folders.toml` (on by default). Preview with `helm-cli settings set navigation.record_recent_folders false --dry-run --json`; saving it clears the list, deletes the file and reports any file it could not delete. When folder suggestions are on, saving `false` also turns them off and deletes `folder-suggestions.toml`: say so before saving. To only empty the list, run the **Clear Recent Folders** command (`folders.recent_clear`). Turn remembering back on with `navigation.record_recent_folders true`. In the app: **Settings → General → Navigation** |
@@ -105,6 +106,23 @@ In desktop, use **Settings → General → History**: **Keep history for** (days
 or **Forever** for 0) and **Keep at most** (entries). A lower value is
 previewed first; when it would remove entries, Helm asks before saving.
 **Reset to default** restores 90 days or 1,000 entries.
+
+## Undo history size
+
+`ops.undo_max_steps` is how many file operations Undo keeps: 1 to 1000, default 20.
+`ops.undo_backup_max_mb` is how much space, in MiB, Undo may keep for files that an
+operation replaced: 1 to 1048576, default 512. Tell the person that lowering either
+value permanently drops the oldest undo steps; raising them keeps more history and
+uses more disk.
+
+Preview with `helm-cli settings set ops.undo_max_steps 50 --dry-run --json`, which
+prints the before and after values and writes nothing. Drop `--dry-run` to save. A
+change made inside the desktop or terminal app applies at once. A change saved with
+`helm-cli` applies the next time a queue opens, so an app that is already running
+picks it up after a restart. Read the values back with
+`helm-cli settings get ops.undo_max_steps --json`. Restore the defaults with
+`ops.undo_max_steps 20` and `ops.undo_backup_max_mb 512`. A value outside the range
+is refused with `SettingsInvalidChoice`, and the reason names the accepted range.
 
 ## Reading and previewing settings
 

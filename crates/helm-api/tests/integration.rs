@@ -30,6 +30,7 @@ mod parent_entry_wire;
 mod phase5_contract;
 mod provider_kind;
 mod quick_access_contract;
+mod redo_contract;
 mod selection_summary;
 mod smb_connection_info_contract;
 mod smb_mount_assistance_contract;

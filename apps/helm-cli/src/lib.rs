@@ -2342,7 +2342,10 @@ pub enum SettingsAction {
         /// `panel.sort_direction`, `safety.confirm_permanent_delete`,
         /// `find.record_recent_searches` (turning it off clears the
         /// recent-searches history), `find.use_system_index` (off or auto),
-        /// `history.keep_days` (0 through 3650), or `history.keep_jobs` (10 through 100000).
+        /// `history.keep_days` (0 through 3650), `history.keep_jobs` (10 through 100000),
+        /// `ops.undo_max_steps` (undo steps kept, 1 through 1000), or
+        /// `ops.undo_backup_max_mb` (MiB of replaced-file backups undo keeps,
+        /// 1 through 1048576).
         field: String,
         /// New value: for the enumerated fields (`ui.theme`,
         /// `keymap.preset`, `viewer.default_mode`, `panel.sort_key`,
@@ -9361,7 +9364,8 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
          find.record_recent_searches={} find.use_system_index={} favorites.record_health={} navigation.record_recent_folders={} \
          navigation.folder_suggestions={} navigation.suggest_network_folders={} \
          navigation.suggest_removable_folders={} navigation.suggestion_exclusions={:?} \
-         navigation.project_places={} history.keep_days={} history.keep_jobs={} vcs.git={} vcs.git_dim_ignored={} vcs.badge_position={} vcs.svn={}\n",
+         navigation.project_places={} history.keep_days={} history.keep_jobs={} \
+         ops.undo_max_steps={} ops.undo_backup_max_mb={} vcs.git={} vcs.git_dim_ignored={} vcs.badge_position={} vcs.svn={}\n",
         theme_choice_str(snapshot.ui.theme),
         snapshot.ui.first_run_seen,
         snapshot.ui.pane_split_percent,
@@ -9411,6 +9415,8 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.navigation.project_places,
         snapshot.history.keep_days,
         snapshot.history.keep_jobs,
+        snapshot.ops.undo_max_steps,
+        snapshot.ops.undo_backup_max_mb,
         git_enabled,
         git_dim_ignored,
         vcs_badge_position.as_str(),
@@ -9457,7 +9463,7 @@ const SETTINGS_FIELD_NAMES: &str =
      find.record_recent_searches, find.use_system_index, favorites.record_health, navigation.record_recent_folders, \
      navigation.folder_suggestions, navigation.suggest_network_folders, \
      navigation.suggest_removable_folders, navigation.suggestion_exclusions, \
-     navigation.project_places, transfer.verify, transfer.speed_limit, history.keep_days, history.keep_jobs, vcs.git, vcs.git_dim_ignored, vcs.badge_position, vcs.svn";
+     navigation.project_places, transfer.verify, transfer.speed_limit, history.keep_days, history.keep_jobs, ops.undo_max_steps, ops.undo_backup_max_mb, vcs.git, vcs.git_dim_ignored, vcs.badge_position, vcs.svn";
 
 /// Parse a settings boolean value strictly (`true`/`false`), naming `field`
 /// on refusal. Shared by every boolean settings field rather than repeating
@@ -9576,6 +9582,28 @@ fn parse_history_limit(field: &str, value: &str, expected: &str) -> Result<u32, 
         }
         .into()
     })
+}
+
+/// The command that saves one `settings set` field.
+fn settings_command(field: &str, value: &str) -> Result<Command, CliError> {
+    match ops_settings_command(field, value)? {
+        Some(command) => Ok(command),
+        None => settings_update_command(field, value),
+    }
+}
+
+/// `ops.*` undo stack limits, as an `UpdateSettings` carrying only that
+/// field. Core checks the range; a non-number is refused here.
+fn ops_settings_command(field: &str, value: &str) -> Result<Option<Command>, CliError> {
+    let (key, max) = match field {
+        "ops.undo_max_steps" => ("undo_max_steps", helm_core::UNDO_MAX_STEPS_LIMIT),
+        "ops.undo_backup_max_mb" => ("undo_backup_max_mb", helm_core::UNDO_BACKUP_MAX_MB_LIMIT),
+        _ => return Ok(None),
+    };
+    let limit = parse_history_limit(field, value, &format!("1..={max}"))?;
+    serde_json::from_value(serde_json::json!({"UpdateSettings": {"ops": {key: limit}}}))
+        .map(Some)
+        .map_err(|error| CliError::Msg(error.to_string()))
 }
 
 fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError> {
@@ -9787,6 +9815,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         fn_bar_hidden,
         dock: Box::new(helm_api::SettingsUpdateExtras {
             transfer: (transfer != helm_api::TransferSettingsUpdate::default()).then_some(transfer),
+            ops: None,
             cmdline: helm_api::CmdlineSettingsUpdate {
                 command_dock,
                 shell,
@@ -11377,6 +11406,11 @@ fn open_engine(
             .and_then(|store| store.load_history_retention()),
     }
     .unwrap_or(helm_ops::RetentionPolicy::DEFAULT);
+    let undo_limits = match workspace.settings_store() {
+        Some(store) => store.load_undo_limits(),
+        None => helm_core::SettingsStore::open_default().and_then(|store| store.load_undo_limits()),
+    }
+    .unwrap_or_default();
     let journal = helm_ops::Journal::open_with(dir.join("queue.jsonl"), policy)
         .map_err(|err| CliError::Msg(err.to_string()))?;
     let provider = workspace.vfs_provider();
@@ -11393,7 +11427,8 @@ fn open_engine(
         ),
         None => helm_ops::Engine::open(provider, journal, sink),
     }
-    .map_err(|err| CliError::Msg(err.to_string()))?;
+    .map_err(|err| CliError::Msg(err.to_string()))?
+    .with_undo_limits(undo_limits);
     Ok(match trash {
         Some(trash) => engine.with_trash(trash),
         None => engine,

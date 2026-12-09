@@ -46,6 +46,9 @@
 //! [find]
 //! record_recent_searches = false  # opt-in recent find criteria history
 //! use_system_index = "off"       # off | auto
+//! [ops]
+//! undo_max_steps = 20            # undo steps kept, 1..=1000
+//! undo_backup_max_mb = 512       # MiB of replaced-file backups, 1..=1048576
 //! ```
 //!
 //! Default path: [`default_path`] (`data_dir()/settings.toml` — the same
@@ -822,6 +825,71 @@ pub struct Settings {
     pub find: FindSettings,
     /// Limits for finished operations in History.
     pub history: HistorySettings,
+    /// `[ops]` section: undo stack limits.
+    pub ops: OpsSettings,
+}
+
+/// Most undo steps `ops.undo_max_steps` accepts. Every step stays in the
+/// queue journal and in the stack summary frontends read, so the stack stays
+/// a short list of recent work rather than a second History.
+pub const UNDO_MAX_STEPS_LIMIT: u32 = 1_000;
+/// Most MiB `ops.undo_backup_max_mb` accepts: 1 TiB. Any accepted value
+/// times 1 MiB fits in the engine's `u64` byte budget.
+pub const UNDO_BACKUP_MAX_MB_LIMIT: u32 = 1_048_576;
+const MIB: u64 = 1024 * 1024;
+
+/// Undo stack limits. Lowering either drops the oldest undo steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct OpsSettings {
+    /// Most undo steps kept, `1..=UNDO_MAX_STEPS_LIMIT`.
+    pub undo_max_steps: u32,
+    /// Most MiB of journal-owned overwrite backups undo keeps,
+    /// `1..=UNDO_BACKUP_MAX_MB_LIMIT`.
+    pub undo_backup_max_mb: u32,
+}
+
+impl Default for OpsSettings {
+    fn default() -> Self {
+        let defaults = helm_api::OpsSettingsSnapshot::default();
+        Self {
+            undo_max_steps: defaults.undo_max_steps,
+            undo_backup_max_mb: defaults.undo_backup_max_mb,
+        }
+    }
+}
+
+impl OpsSettings {
+    /// Check both limits and convert them to the engine's limits.
+    pub fn undo_limits(self) -> Result<helm_ops::UndoLimits, SettingsError> {
+        let steps = ops_limit(
+            "ops.undo_max_steps",
+            self.undo_max_steps.into(),
+            UNDO_MAX_STEPS_LIMIT,
+        )?;
+        let megabytes = ops_limit(
+            "ops.undo_backup_max_mb",
+            self.undo_backup_max_mb.into(),
+            UNDO_BACKUP_MAX_MB_LIMIT,
+        )?;
+        let steps = usize::try_from(steps)
+            .ok()
+            .and_then(std::num::NonZeroUsize::new)
+            .unwrap_or(std::num::NonZeroUsize::MIN);
+        Ok(helm_ops::UndoLimits::new(steps, u64::from(megabytes) * MIB))
+    }
+}
+
+/// Accept `value` for the `[ops]` key when it lies in `1..=max`.
+fn ops_limit(key: &str, value: i64, max: u32) -> Result<u32, SettingsError> {
+    u32::try_from(value)
+        .ok()
+        .filter(|value| (1..=max).contains(value))
+        .ok_or_else(|| SettingsError::InvalidRange {
+            key: key.to_owned(),
+            value,
+            min: 1,
+            max: max.into(),
+        })
 }
 
 /// History retention preferences. A zero day limit keeps jobs of any age.
@@ -960,6 +1028,11 @@ impl SettingsStore {
         self.load()?.history.retention_policy()
     }
 
+    /// Load the saved undo stack limits for a host opening its engine.
+    pub fn load_undo_limits(&self) -> Result<helm_ops::UndoLimits, SettingsError> {
+        self.load()?.ops.undo_limits()
+    }
+
     /// Load settings. A missing file yields [`Settings::default`]; a
     /// malformed or wrong-version file fails fast.
     pub fn load(&self) -> Result<Settings, SettingsError> {
@@ -983,6 +1056,7 @@ impl SettingsStore {
     /// or the new one, never a partial.
     pub fn save(&self, settings: &Settings) -> Result<(), SettingsError> {
         settings.history.retention_policy()?;
+        settings.ops.undo_limits()?;
         validate_transfer_speed_limit(settings.transfer.speed_limit)?;
         validate_editor_line_args(settings.tools.editor_line_args.as_deref())?;
         validate_suggestion_exclusions(&settings.navigation.suggestion_exclusions)?;
@@ -1007,6 +1081,7 @@ impl SettingsStore {
 
         let doc = RawSettingsDocOut {
             history: settings.history,
+            ops: settings.ops,
             transfer: settings.transfer,
             vcs: &settings.vcs,
             favorites: settings.favorites.clone(),
@@ -1128,6 +1203,35 @@ struct RawSettingsDoc {
     navigation: RawNavigationSettings,
     #[serde(default)]
     history: RawHistorySettings,
+    #[serde(default)]
+    ops: RawOpsSettings,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawOpsSettings {
+    undo_max_steps: Option<i64>,
+    undo_backup_max_mb: Option<i64>,
+}
+
+impl TryFrom<RawOpsSettings> for OpsSettings {
+    type Error = SettingsError;
+
+    fn try_from(raw: RawOpsSettings) -> Result<Self, Self::Error> {
+        let defaults = Self::default();
+        Ok(Self {
+            undo_max_steps: ops_limit(
+                "ops.undo_max_steps",
+                raw.undo_max_steps.unwrap_or(defaults.undo_max_steps.into()),
+                UNDO_MAX_STEPS_LIMIT,
+            )?,
+            undo_backup_max_mb: ops_limit(
+                "ops.undo_backup_max_mb",
+                raw.undo_backup_max_mb
+                    .unwrap_or(defaults.undo_backup_max_mb.into()),
+                UNDO_BACKUP_MAX_MB_LIMIT,
+            )?,
+        })
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1300,6 +1404,7 @@ struct RawSettingsDocOut<'a> {
     find: RawFindSettingsOut,
     navigation: RawNavigationSettingsOut<'a>,
     history: HistorySettings,
+    ops: OpsSettings,
 }
 
 fn transfer_settings_are_default(settings: &TransferSettings) -> bool {
@@ -1546,6 +1651,7 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
     validate_transfer_speed_limit(speed_limit)?;
     let settings = Settings {
         history: doc.history.try_into()?,
+        ops: doc.ops.try_into()?,
         transfer: TransferSettings {
             verify: doc.transfer.verify,
             speed_limit,
@@ -1801,6 +1907,16 @@ mod tests {
                 .retention_policy()
                 .expect("default policy"),
             helm_ops::RetentionPolicy::DEFAULT
+        );
+    }
+
+    #[test]
+    fn ops_defaults_match_engine_undo_limits() {
+        assert_eq!(
+            OpsSettings::default()
+                .undo_limits()
+                .expect("default limits"),
+            helm_ops::UndoLimits::DEFAULT
         );
     }
 

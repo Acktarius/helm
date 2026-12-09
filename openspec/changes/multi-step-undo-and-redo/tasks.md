@@ -5,7 +5,7 @@
 
 ## 2. Core, settings, keymap, and API
 
-- [ ] 2.1 Add `ops.undo_max_steps` and `ops.undo_backup_max_mb` to `helm-core` settings, register `file.redo`, bind `Ctrl+Y` and `Ctrl+Shift+Z` in `default.toml`, extend `UndoStatusSnapshot`, and update registry/keymap/API snapshots; verify `cargo test -p helm-api` and `cargo test -p helm-core`.
+- [x] 2.1 Add `ops.undo_max_steps` and `ops.undo_backup_max_mb` to `helm-core` settings, register `file.redo`, bind `Ctrl+Y` and `Ctrl+Shift+Z` in `default.toml`, extend `UndoStatusSnapshot`, and update registry/keymap/API snapshots; verify `cargo test -p helm-api` and `cargo test -p helm-core`.
 
 ## 3. CLI, Desktop, TUI, and docs
 

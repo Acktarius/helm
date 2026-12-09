@@ -26,6 +26,8 @@ file.mkdir -> F7
 file.move -> F6
 file.multi_rename.preview -> Ctrl+M
 file.pack -> Alt+F5
+file.redo -> Ctrl+Shift+Z
+file.redo -> Ctrl+Y
 file.rename -> F2
 file.rename -> Shift+F6
 file.trash -> Delete

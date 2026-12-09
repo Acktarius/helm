@@ -9,7 +9,7 @@
 //! The writer declares format 15 only before the first record whose meaning
 //! differs between the two rules, like every other lazy format transition.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use helm_api::JobId;
 
@@ -334,6 +334,8 @@ fn ready_records(receipt: UndoReceipt, backup_bytes: u64) -> [Record; 2] {
 pub(crate) struct DurableUndo {
     /// Live entry sequences, `true` while being consumed.
     live: BTreeMap<u64, bool>,
+    /// Live entries that are barriers: their undo can never be invoked.
+    barriers: BTreeSet<u64>,
     retired: Option<u64>,
     frontier: Option<u64>,
 }
@@ -349,6 +351,13 @@ impl DurableUndo {
                     let consuming = matches!(entry.state(), RecoveredUndo::Consuming { .. });
                     (entry.key().1, consuming)
                 })
+                .collect(),
+            barriers: replayed
+                .stack
+                .entries()
+                .iter()
+                .filter(|entry| matches!(entry.state(), RecoveredUndo::Unavailable(_)))
+                .map(|entry| entry.key().1)
                 .collect(),
             retired: replayed.stack.retired(),
             frontier: replayed.frontier,
@@ -378,8 +387,13 @@ impl DurableUndo {
         };
         self.frontier = Some(self.frontier.map_or(sequence, |f| f.max(sequence)));
         match record {
-            Record::UndoReady { .. } | Record::UndoUnavailable { .. } => {
+            Record::UndoReady { .. } => {
                 self.live.insert(sequence, false);
+                self.barriers.remove(&sequence);
+            }
+            Record::UndoUnavailable { .. } => {
+                self.live.insert(sequence, false);
+                self.barriers.insert(sequence);
             }
             Record::UndoSpendPrepared { .. } => {
                 if let Some(consuming) = self.live.get_mut(&sequence) {
@@ -388,6 +402,7 @@ impl DurableUndo {
             }
             Record::UndoSpent { .. } | Record::UndoEvicted { .. } => {
                 self.live.remove(&sequence);
+                self.barriers.remove(&sequence);
                 self.retired = Some(self.retired.map_or(sequence, |r| r.max(sequence)));
             }
             _ => {}
@@ -395,10 +410,17 @@ impl DurableUndo {
     }
 
     /// Whether the journal proves that `job`'s undo can no longer be invoked:
-    /// it is not on the stack, and it was consumed, evicted or superseded.
+    /// it is a barrier, or it is not on the stack and was consumed, evicted or
+    /// superseded.
     pub(crate) fn proves_obsolete(&self, job: JobId) -> bool {
         let job = job.get();
-        if self.live.values().any(|consuming| *consuming) || self.live.contains_key(&job) {
+        if self.live.values().any(|consuming| *consuming) {
+            return false;
+        }
+        if self.barriers.contains(&job) {
+            return true;
+        }
+        if self.live.contains_key(&job) {
             return false;
         }
         self.retired.is_some_and(|retired| job <= retired)

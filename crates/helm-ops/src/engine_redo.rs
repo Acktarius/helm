@@ -32,6 +32,11 @@ use crate::{
     UndoSubmitError, UndoUnavailable,
 };
 
+/// Why an undone managed folder cleanup has no Redo: redoing it would put the
+/// folder back without its managed receipt.
+const MANAGED_REDO_REASON: &str =
+    "Redo is not available for managed folder cleanup; apply it again from Managed Folders";
+
 /// Effects and unavailable reasons one redo item realized.
 pub(super) type Realized = (Vec<UndoEffect>, Vec<String>);
 
@@ -226,6 +231,16 @@ fn ready_plan(
     Ok((receipt, plan))
 }
 
+/// Why the storage identity blocks `direction`, naming that direction.
+fn identity_reason(direction: Direction, issue: ProviderIdentityIssue) -> String {
+    match issue {
+        ProviderIdentityIssue::Unconfigured => {
+            format!("{} requires a stable storage identity", direction.label())
+        }
+        ProviderIdentityIssue::Changed => issue.reason().to_owned(),
+    }
+}
+
 fn foreign_provider(direction: Direction) -> String {
     format!(
         "{} record belongs to a different storage provider",
@@ -255,7 +270,7 @@ fn ready_status(shared: &Shared, direction: Direction, receipt: &UndoReceipt) ->
     }
     let provider_identity = match validated_provider_identity(shared) {
         Ok(identity) => identity,
-        Err(issue) => return unavailable_status(receipt, issue.reason()),
+        Err(issue) => return unavailable_status(receipt, identity_reason(direction, issue)),
     };
     let plan = match direction.plan(receipt) {
         Ok(plan) => plan,
@@ -353,7 +368,12 @@ fn arm_redo(shared: &Arc<Shared>, undo_job: u64, items: &[ReversePlanItem]) {
         return;
     };
     let (source, origin) = (undone.source_job_id(), undone.origin());
-    let entry = match redo_unavailable_reason(&undone) {
+    let reason = if engine_undo::is_managed(shared, &undone) {
+        Some(MANAGED_REDO_REASON)
+    } else {
+        redo_unavailable_reason(&undone)
+    };
+    let entry = match reason {
         None => StackEntry::ready(
             UndoReceipt::new(source, origin, undo_job, undone.effects().to_vec()),
             0,

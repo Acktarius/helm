@@ -884,6 +884,10 @@ fn attach_queue_engine(workspace: &mut Workspace, dir: &Path) -> Result<(), Stri
         .settings_store()
         .and_then(|store| store.load_history_retention().ok())
         .unwrap_or(helm_ops::RetentionPolicy::DEFAULT);
+    let undo_limits = workspace
+        .settings_store()
+        .and_then(|store| store.load_undo_limits().ok())
+        .unwrap_or_default();
     let journal = helm_ops::Journal::open_with(dir.join("queue.jsonl"), policy)
         .map_err(|err| err.to_string())?;
     let provider = workspace.vfs_provider();
@@ -898,7 +902,8 @@ fn attach_queue_engine(workspace: &mut Workspace, dir: &Path) -> Result<(), Stri
         ),
         None => helm_ops::Engine::open(provider, journal, sink),
     }
-    .map_err(|err| err.to_string())?;
+    .map_err(|err| err.to_string())?
+    .with_undo_limits(undo_limits);
     workspace.attach_engine(Arc::new(engine));
     Ok(())
 }

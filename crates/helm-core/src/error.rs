@@ -524,6 +524,24 @@ pub enum CoreError {
         /// Typed preflight refusal rendered for a person.
         reason: String,
     },
+    /// The redo stack is empty: nothing was undone, or a new operation
+    /// cleared it.
+    #[error("there is no undone operation to redo")]
+    RedoEmpty,
+    /// Another mutating job prevents global redo from running now.
+    #[error("file work is still active; wait for it to finish before redo")]
+    RedoBusy,
+    /// The last undone operation has no safe forward replay.
+    #[error("redo is unavailable: {0}")]
+    RedoUnsupported(String),
+    /// Filesystem state changed or collided with a recorded redo precondition.
+    #[error("redo refused because filesystem state changed: {reason}")]
+    RedoStaleState {
+        /// Affected path when the provider or trash port supplied one.
+        target: Option<String>,
+        /// Typed preflight refusal rendered for a person.
+        reason: String,
+    },
     /// A recursive `find` walk stopped making progress for longer than its
     /// [`crate::ListingDeadlinePolicy::hard_deadline`]. Directory listing
     /// itself never raises this: elapsed time alone never fails a listing
@@ -1418,6 +1436,35 @@ pub(crate) fn suggestion_failure(err: crate::suggestions::SuggestionStoreError) 
     }
 }
 
+/// The wire kind, target and fix for a refused `file.redo`.
+fn classify_redo(
+    err: &CoreError,
+) -> (helm_api::ApiErrorKind, Option<String>, Option<&'static str>) {
+    use helm_api::ApiErrorKind as Kind;
+    match err {
+        CoreError::RedoEmpty => (
+            Kind::RedoEmpty,
+            None,
+            Some("undo a file operation first; a new file operation clears redo"),
+        ),
+        CoreError::RedoBusy => (
+            Kind::RedoBusy,
+            None,
+            Some("wait for active file operations to finish"),
+        ),
+        CoreError::RedoStaleState { target, .. } => (
+            Kind::RedoStaleState,
+            target.clone(),
+            Some("resolve the changed or occupied path, then retry if it is still safe"),
+        ),
+        _ => (
+            Kind::RedoUnsupported,
+            None,
+            Some("repeat the operation by hand if you still want it"),
+        ),
+    }
+}
+
 fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<&'static str>) {
     use crate::file_colors::FileColorError;
     use helm_api::ApiErrorKind as Kind;
@@ -1857,6 +1904,10 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             target.clone(),
             Some("resolve the changed or occupied path, then retry if it is still safe"),
         ),
+        CoreError::RedoEmpty
+        | CoreError::RedoBusy
+        | CoreError::RedoUnsupported(_)
+        | CoreError::RedoStaleState { .. } => classify_redo(err),
         CoreError::NoEngine => (
             Kind::NoEngine,
             None,

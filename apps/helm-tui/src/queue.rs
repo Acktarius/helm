@@ -519,6 +519,7 @@ mod tests {
             source_job_id: Some(job.id),
             operation_label: Some("copy".into()),
             disabled_reason: None,
+            ..UndoInfo::default()
         };
         assert!(super::with_undo_status(zero.clone(), &ready, Some("Alt+U"))
             .text
@@ -627,6 +628,7 @@ mod tests {
             source_job_id: None,
             operation_label: label.map(str::to_owned),
             disabled_reason: reason.map(str::to_owned),
+            ..UndoInfo::default()
         };
 
         let ready = with_undo_status(base(), &info(UndoState::Ready, Some("copy"), None));

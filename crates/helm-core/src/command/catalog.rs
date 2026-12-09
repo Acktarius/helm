@@ -858,6 +858,12 @@ fn build_phase2a_commands() -> Vec<CommandMeta> {
             Some("Ctrl+Z"),
         ),
         CommandMeta::new::<NoArgs>(
+            CommandId::new("file.redo"),
+            "Redo File Operation",
+            Category::File,
+            Some("Ctrl+Y"),
+        ),
+        CommandMeta::new::<NoArgs>(
             CommandId::new("managed.view"), "Managed Folders", Category::Ui, None,
         ).with_description("Report managed folders, review cleanup and return folders from quarantine."),
         CommandMeta::new::<NoArgs>(
@@ -1623,6 +1629,7 @@ mod tests {
             "file.delete_permanent",
             "file.trash",
             "file.undo",
+            "file.redo",
             "file.activate",
             "file.multi_rename.preview",
             "file.multi_rename.apply",
@@ -1647,6 +1654,24 @@ mod tests {
         assert_eq!(meta.title, "Undo File Operation");
         assert_eq!(meta.category, Category::File);
         assert_eq!(meta.default_binding, Some("Ctrl+Z"));
+        assert_eq!(
+            meta.args_schema,
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<NoArgs>()
+        );
+    }
+
+    #[test]
+    fn global_file_redo_is_discoverable_with_ctrl_y_and_no_args() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|meta| meta.id.as_str() == "file.redo")
+            .expect("file.redo must be registered");
+
+        assert_eq!(meta.title, "Redo File Operation");
+        assert_eq!(meta.category, Category::File);
+        assert_eq!(meta.default_binding, Some("Ctrl+Y"));
         assert_eq!(
             meta.args_schema,
             schemars::gen::SchemaGenerator::default().into_root_schema_for::<NoArgs>()

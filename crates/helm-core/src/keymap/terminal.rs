@@ -89,6 +89,14 @@ mod tests {
             );
         }
 
+        #[test]
+        fn terminal_variant_preserves_global_redo_chords() {
+            let keymap = default_keymap_with_terminal().expect("load");
+            for chord in ["Ctrl+Y", "Ctrl+Shift+Z"] {
+                assert_eq!(command_id(&resolve_one(&keymap, chord)), "file.redo");
+            }
+        }
+
         /// keymap spec: variant adds an alternate without removing the base chord.
         #[test]
         fn terminal_variant_adds_alternate_without_removing_base_chord() {

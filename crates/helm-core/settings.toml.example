@@ -111,6 +111,14 @@ keep_days = 90
 # Most finished jobs History keeps, newest first (10 to 100000).
 keep_jobs = 1000
 
+[ops]
+# Most file operations Undo keeps (1 to 1000). Lowering it drops the
+# oldest undo steps.
+undo_max_steps = 20
+# MiB Undo may keep for files an operation replaced (1 to 1048576).
+# Oldest undo steps are dropped to stay under it.
+undo_backup_max_mb = 512
+
 [vcs]
 # Enable the Git Changes view when Git is installed.
 git = false

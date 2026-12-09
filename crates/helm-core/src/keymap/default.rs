@@ -71,6 +71,20 @@ mod tests {
         );
     }
 
+    /// keymap spec, "Redo chords resolve in default keymap": both redo
+    /// chords reach the one global redo command and Ctrl+Z stays on undo.
+    #[test]
+    fn ctrl_y_and_ctrl_shift_z_resolve_to_global_file_redo() {
+        let keymap = default_keymap().expect("load");
+        let redo = Resolution::Command {
+            id: "file.redo".into(),
+            args: serde_json::Value::Null,
+        };
+        assert_eq!(resolve_one(&keymap, "Ctrl+Y"), redo);
+        assert_eq!(resolve_one(&keymap, "Ctrl+Shift+Z"), redo);
+        assert_eq!(command_id(&resolve_one(&keymap, "Ctrl+Z")), "file.undo");
+    }
+
     /// keymap spec, "TC navigation bindings resolve" scenario.
     #[test]
     fn tc_navigation_bindings_resolve() {

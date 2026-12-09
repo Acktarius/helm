@@ -32,24 +32,28 @@ fn undo_info_round_trips_as_bounded_frontend_neutral_metadata() {
             source_job_id: None,
             operation_label: None,
             disabled_reason: Some("Nothing to undo".into()),
+            ..UndoInfo::default()
         },
         UndoInfo {
             state: UndoState::Busy,
             source_job_id: None,
             operation_label: None,
             disabled_reason: Some("Wait for active file operations".into()),
+            ..UndoInfo::default()
         },
         UndoInfo {
             state: UndoState::Ready,
             source_job_id: Some(JobId::new(41)),
             operation_label: Some("copy".into()),
             disabled_reason: None,
+            ..UndoInfo::default()
         },
         UndoInfo {
             state: UndoState::Unavailable,
             source_job_id: Some(JobId::new(42)),
             operation_label: Some("permanent delete".into()),
             disabled_reason: Some("Permanent delete cannot be undone".into()),
+            ..UndoInfo::default()
         },
     ];
 
@@ -91,6 +95,7 @@ fn undo_query_and_result_round_trip_through_the_socket_shape() {
         source_job_id: Some(JobId::new(7)),
         operation_label: Some("copy".into()),
         disabled_reason: None,
+        ..UndoInfo::default()
     });
     let encoded_result = serde_json::to_value(&result).expect("undo result serializes");
     assert!(encoded_result.pointer("/Undo/receipt").is_none());

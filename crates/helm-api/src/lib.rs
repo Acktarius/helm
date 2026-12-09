@@ -6576,21 +6576,32 @@ pub struct TabHistory {
 // would have to take a serde dependency to be queried, and `helm-ops` already
 // has one for its journal.
 
-/// Whether the workspace-global, single-step undo action can run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// Whether the top step of the workspace-global undo stack, or of the redo
+/// stack beside it, can run now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum UndoState {
-    /// No operation is available to undo, including a slot already spent.
+    /// The stack holds no step, including one already spent.
+    #[default]
     Empty,
-    /// Another mutating job prevents undo from running now.
+    /// Another mutating job prevents the step from running now.
     Busy,
-    /// The latest operation has a safe inverse and can be undone now.
+    /// The top step has a safe inverse (or forward replay) and can run now.
     Ready,
-    /// The latest operation cannot be safely undone in Helm.
+    /// The top step cannot be safely undone (or redone) in Helm.
     Unavailable,
 }
 
-/// Bounded, frontend-neutral status for the workspace-global undo action.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// The most entries [`UndoInfo::undo_stack`] and [`UndoInfo::redo_stack`]
+/// list, newest first. The full sizes are [`UndoInfo::undo_depth`] and
+/// [`UndoInfo::redo_depth`]; the undo stack itself holds at most
+/// `ops.undo_max_steps` (up to 1,000) entries.
+pub const MAX_UNDO_STACK_SUMMARY: usize = 20;
+
+/// Bounded, frontend-neutral status for the workspace-global undo and redo
+/// actions. The first four fields describe the top of the undo stack; the
+/// `redo_*` fields describe the top of the redo stack the same way. Every
+/// field after `disabled_reason` is additive: older payloads omit them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct UndoInfo {
     pub state: UndoState,
     /// Job that owns the current undo descriptor, when there is one.
@@ -6602,6 +6613,49 @@ pub struct UndoInfo {
     /// Short explanation shown when [`Self::state`] is not [`UndoState::Ready`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled_reason: Option<String>,
+    /// Whether `file.redo` can run now.
+    #[serde(default)]
+    pub redo_state: UndoState,
+    /// Job whose undone step `file.redo` would apply again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redo_source_job_id: Option<JobId>,
+    /// Short label of the undone operation, such as `"rename"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redo_operation_label: Option<String>,
+    /// Short explanation shown when [`Self::redo_state`] is not [`UndoState::Ready`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redo_disabled_reason: Option<String>,
+    /// Entries on the undo stack, including unavailable barriers.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub undo_depth: u32,
+    /// Entries on the redo stack.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub redo_depth: u32,
+    /// Up to [`MAX_UNDO_STACK_SUMMARY`] undo entries, newest (next to undo) first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undo_stack: Vec<UndoStackEntry>,
+    /// Up to [`MAX_UNDO_STACK_SUMMARY`] redo entries, newest (next to redo) first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redo_stack: Vec<UndoStackEntry>,
+}
+
+/// One undo or redo stack entry, as [`UndoInfo`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UndoStackEntry {
+    /// Job the entry reverses (undo) or applies again (redo).
+    pub source_job_id: JobId,
+    /// Short source-operation label, such as `"copy"`.
+    pub operation_label: String,
+    /// Whether the entry can run once it reaches the top. An unavailable
+    /// undo entry is a barrier: undo stops there.
+    pub available: bool,
+    /// Why an unavailable entry cannot run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// What to do when a destination already exists.
@@ -7379,6 +7433,8 @@ pub enum RouteSummary {
     Create { path: VPathRepr },
     /// `Undo`.
     Undo { source_job: JobId },
+    /// `Redo`: applies the undone step of `source_job` again.
+    Redo { source_job: JobId },
 }
 
 /// Execution's sub-phases — wire mirror of `helm_ops::Phase`.
@@ -7949,6 +8005,10 @@ pub struct EditorRuleSnapshot {
 pub struct SettingsUpdateExtras {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transfer: Option<TransferSettingsUpdate>,
+    /// `[ops]` undo stack limits. Lowering one drops the oldest undo steps
+    /// at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ops: Option<OpsSettingsUpdate>,
     #[serde(flatten)]
     pub cmdline: CmdlineSettingsUpdate,
     /// Omit to keep the current template, send null to clear it.
@@ -8163,6 +8223,37 @@ pub struct SettingsSnapshot {
     /// History retention. Older snapshots deserialize with the shipped defaults.
     #[serde(default)]
     pub history: HistorySettingsSnapshot,
+    /// Undo stack limits. Older snapshots deserialize with the shipped defaults.
+    #[serde(default)]
+    pub ops: OpsSettingsSnapshot,
+}
+
+/// The `[ops]` settings section: how much file-operation undo Helm keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct OpsSettingsSnapshot {
+    /// Most undo steps kept, 1 through 1,000. Older steps are dropped first.
+    pub undo_max_steps: u32,
+    /// Most MiB of replaced-file backups undo keeps, 1 through 1,048,576.
+    pub undo_backup_max_mb: u32,
+}
+
+impl Default for OpsSettingsSnapshot {
+    fn default() -> Self {
+        Self {
+            undo_max_steps: 20,
+            undo_backup_max_mb: 512,
+        }
+    }
+}
+
+/// A partial update to the `[ops]` undo stack limits.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OpsSettingsUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_max_steps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_backup_max_mb: Option<u32>,
 }
 
 /// The settings that bound finished jobs in History.
@@ -8629,6 +8720,15 @@ pub enum ApiErrorKind {
     UndoUnsupported,
     /// Filesystem state changed or collided with a recorded undo precondition.
     UndoStaleState,
+    /// The redo stack is empty: nothing was undone, or a new operation
+    /// cleared it.
+    RedoEmpty,
+    /// Another mutating job prevents global redo from running now.
+    RedoBusy,
+    /// The last undone operation has no safe forward replay.
+    RedoUnsupported,
+    /// Filesystem state changed or collided with a recorded redo precondition.
+    RedoStaleState,
     /// Listing enumeration hit a first-batch or hard deadline.
     ListingTimeout,
     /// Connections TOML could not be parsed for the saved-connection schema.
@@ -11312,6 +11412,7 @@ quick_search: None,
             query_result_job_queued: QueryResult::JobQueued(JobId::new(5)),
             query_result_settings: QueryResult::Settings(SettingsSnapshot {
                 history: Default::default(),
+                ops: Default::default(),
                 transfer: None,
                 favorites: FavoritesSettingsSnapshot::default(),
                 navigation: NavigationSettingsSnapshot::default(),
@@ -12661,6 +12762,7 @@ quick_search: None,
     fn settings_query_result_round_trips_theme_and_first_run() {
         let result = QueryResult::Settings(SettingsSnapshot {
             history: Default::default(),
+            ops: Default::default(),
             transfer: None,
             favorites: FavoritesSettingsSnapshot::default(),
             navigation: NavigationSettingsSnapshot::default(),
@@ -12751,6 +12853,7 @@ quick_search: None,
     fn settings_snapshot_new_sections_round_trip() {
         let snapshot = SettingsSnapshot {
             history: Default::default(),
+            ops: Default::default(),
             transfer: None,
             favorites: FavoritesSettingsSnapshot::default(),
             navigation: NavigationSettingsSnapshot::default(),

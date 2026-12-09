@@ -1610,6 +1610,7 @@ fn no_file_operation_command_lacks_an_implementation() {
         "file.delete_permanent",
         "file.trash",
         "file.undo",
+        "file.redo",
     ] {
         assert!(
             ids.iter().any(|id| id == expected),
@@ -1658,12 +1659,17 @@ fn no_file_operation_command_lacks_an_implementation() {
         } else {
             dispatch_with_registered_args(&mut panel, id, &name)
         };
-        if id == "file.undo" {
-            let error = outcome.expect_err("the non-durable fixture cannot submit undo");
-            assert_eq!(error.kind, ApiErrorKind::UndoUnsupported);
+        if id == "file.undo" || id == "file.redo" {
+            let error = outcome.expect_err("the non-durable fixture cannot submit undo or redo");
+            let expected = if id == "file.undo" {
+                ApiErrorKind::UndoUnsupported
+            } else {
+                ApiErrorKind::RedoUnsupported
+            };
+            assert_eq!(error.kind, expected);
             assert!(
                 panel.settle().is_empty(),
-                "a refused undo must not queue work"
+                "a refused undo or redo must not queue work"
             );
             continue;
         }

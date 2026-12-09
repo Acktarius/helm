@@ -121,6 +121,7 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
             settings.transfer.verify = verify;
         }
     }
+    apply_ops(&mut settings.ops, dock.ops);
     if let Some(visible) = dock.cmdline.command_dock {
         settings.ui.command_dock = visible;
     }
@@ -238,8 +239,27 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     if let Some(jobs) = history_keep_jobs {
         settings.history.keep_jobs = jobs;
     }
-    settings.history.retention_policy()?;
+    validate_limits(settings)?;
     Ok(())
+}
+
+/// The History and undo limits are each checked as one pair of values.
+fn validate_limits(settings: &Settings) -> Result<()> {
+    settings.history.retention_policy()?;
+    settings.ops.undo_limits()?;
+    Ok(())
+}
+
+fn apply_ops(ops: &mut crate::OpsSettings, update: Option<helm_api::OpsSettingsUpdate>) {
+    let Some(update) = update else {
+        return;
+    };
+    if let Some(steps) = update.undo_max_steps {
+        ops.undo_max_steps = steps;
+    }
+    if let Some(megabytes) = update.undo_backup_max_mb {
+        ops.undo_backup_max_mb = megabytes;
+    }
 }
 
 #[derive(Clone)]
@@ -298,7 +318,7 @@ impl SettingsPublications {
 pub struct PreparedFavoriteHealthSettings {
     command: Command,
     store: crate::SettingsStore,
-    history_engine: Option<Arc<Engine>>,
+    engine: Option<Arc<Engine>>,
     searches: Option<crate::SavedSearchStore>,
     suggestions: Arc<super::suggestions::SuggestionsState>,
     writer: Option<crate::favorite_health_recorder::FavoriteHealthFlushHandle>,
@@ -348,11 +368,13 @@ impl PreparedFavoriteHealthSettings {
                 history_keep_days,
                 history_keep_jobs,
                 dry_run,
+                dock,
                 ..
             } = self.command
             else {
                 return Ok(None);
             };
+            let ops_update = dock.ops.is_some();
             let history_policy = (history_keep_days.is_some() || history_keep_jobs.is_some())
                 .then(|| settings.history.retention_policy())
                 .transpose()?;
@@ -361,7 +383,7 @@ impl PreparedFavoriteHealthSettings {
                     id: "settings.set".to_owned(),
                     message: "a History dry run requires a History retention setting".to_owned(),
                 })?;
-                let outcome = update_history(self.history_engine.as_deref(), policy, true)?;
+                let outcome = update_history(self.engine.as_deref(), policy, true)?;
                 return Ok(Some(QueryResult::HistorySettingsUpdated(outcome)));
             }
             if record_recent_searches == Some(false) {
@@ -410,9 +432,11 @@ impl PreparedFavoriteHealthSettings {
                 return Err(error.into());
             }
             outcome.publication = self.publications.publish(settings.clone());
-            let history = history_policy
-                .map(|policy| update_history(self.history_engine.as_deref(), policy, false))
-                .transpose();
+            let history = apply_to_engine(
+                self.engine.as_deref(),
+                history_policy,
+                ops_update.then_some(settings.ops),
+            );
             let report = if let Some(report) = before_save {
                 Some(report)
             } else if changed {
@@ -487,6 +511,36 @@ impl PreparedFavoriteHealthSettings {
         outcome
     }
 }
+/// Apply a saved History retention change and undo limits to the running
+/// engine.
+fn apply_to_engine(
+    engine: Option<&Engine>,
+    history: Option<RetentionPolicy>,
+    ops: Option<crate::OpsSettings>,
+) -> Result<Option<HistorySettingsUpdate>> {
+    let history = history
+        .map(|policy| update_history(engine, policy, false))
+        .transpose()?;
+    if let Some(ops) = ops {
+        apply_undo_limits(engine, ops)?;
+    }
+    Ok(history)
+}
+
+/// Give a running engine the saved undo limits; lowering one drops the
+/// oldest undo steps at once. Without an engine the host applies them when
+/// it opens its queue.
+fn apply_undo_limits(engine: Option<&Engine>, ops: crate::OpsSettings) -> Result<()> {
+    let Some(engine) = engine else {
+        return Ok(());
+    };
+    engine.set_undo_limits(ops.undo_limits()?).map_err(|error| {
+        CoreError::Ops(format!(
+            "Undo settings were saved, but older undo steps could not be dropped: {error}"
+        ))
+    })
+}
+
 fn update_history(
     engine: Option<&Engine>,
     policy: RetentionPolicy,
@@ -553,7 +607,7 @@ impl Workspace {
         Ok(Some(PreparedFavoriteHealthSettings {
             command: command.clone(),
             store,
-            history_engine: self.engine().cloned(),
+            engine: self.engine().cloned(),
             searches: self.saved_search_store.clone(),
             suggestions: self.suggestions.clone(),
             writer: self.favorite_health_flush_handle(),

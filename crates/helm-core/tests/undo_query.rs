@@ -5,7 +5,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use helm_api::{ConflictPolicy, Event, JobState, Query, QueryResult, UndoInfo, UndoState};
+use helm_api::{
+    ConflictPolicy, Event, JobState, Query, QueryResult, UndoInfo, UndoStackEntry, UndoState,
+};
 use helm_core::{build_registry, default_keymap, handle_query, to_api_event, Workspace};
 use helm_ops::{Engine, JobRequest, JobSpec, ProviderIdentity};
 use helm_testkit::{FakeVfs, FaultRule, OpKind};
@@ -62,10 +64,28 @@ fn empty_undo_query_is_bounded_and_actionable() {
             source_job_id: None,
             operation_label: None,
             disabled_reason: Some("Nothing to undo".to_owned()),
+            redo_state: UndoState::Empty,
+            redo_disabled_reason: Some("Nothing to redo".to_owned()),
+            ..UndoInfo::default()
         }
     );
     let encoded = serde_json::to_value(info).expect("serialize bounded undo info");
-    assert_eq!(encoded.as_object().expect("object").len(), 2);
+    let mut keys: Vec<&str> = encoded
+        .as_object()
+        .expect("object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "disabled_reason",
+            "redo_disabled_reason",
+            "redo_state",
+            "state"
+        ]
+    );
     assert!(encoded.get("effects").is_none());
     assert!(encoded.get("receipt").is_none());
     assert!(encoded.get("pane").is_none());
@@ -99,6 +119,16 @@ fn completed_copy_projects_ready_with_source_and_operation() {
             source_job_id: Some(job),
             operation_label: Some("copy".to_owned()),
             disabled_reason: None,
+            redo_state: UndoState::Empty,
+            redo_disabled_reason: Some("Nothing to redo".to_owned()),
+            undo_depth: 1,
+            undo_stack: vec![UndoStackEntry {
+                source_job_id: job,
+                operation_label: "copy".to_owned(),
+                available: true,
+                reason: None,
+            }],
+            ..UndoInfo::default()
         }
     );
 }
@@ -189,6 +219,16 @@ fn active_mutation_projects_busy_without_leaking_an_older_receipt() {
             source_job_id: None,
             operation_label: None,
             disabled_reason: Some("Wait for active file operations".to_owned()),
+            redo_state: UndoState::Busy,
+            redo_disabled_reason: Some("Wait for active file operations".to_owned()),
+            undo_depth: 1,
+            undo_stack: vec![UndoStackEntry {
+                source_job_id: older,
+                operation_label: "copy".to_owned(),
+                available: true,
+                reason: None,
+            }],
+            ..UndoInfo::default()
         }
     );
 
