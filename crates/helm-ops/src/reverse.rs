@@ -44,6 +44,9 @@ pub enum ReversePlanItem {
         original: EffectPath,
         receipt: TrashReceipt,
     },
+    /// Redo of a mkdir: create the directory an undo removed. Refuses an
+    /// occupied path rather than adopting whatever is there.
+    CreateDirectory { target: EffectPath },
 }
 
 /// Items to execute in their listed order.
@@ -53,6 +56,10 @@ pub struct ReversePlan {
 }
 
 impl ReversePlan {
+    pub(crate) fn from_items(items: Vec<ReversePlanItem>) -> Self {
+        Self { items }
+    }
+
     pub fn items(&self) -> &[ReversePlanItem] {
         &self.items
     }
@@ -98,6 +105,7 @@ pub enum ReverseItemOutcome {
     Relocated,
     ReplacementRestored,
     TrashRestored,
+    DirectoryCreated,
     /// Accepted only for a durable recovered checkpoint.
     AlreadyRemoved,
     AlreadyRelocated,
@@ -155,7 +163,7 @@ pub fn plan_created_reversal(receipt: &UndoReceipt) -> Result<ReversePlan, Rever
     Ok(ReversePlan { items })
 }
 
-fn reverse_tag(
+pub(crate) fn reverse_tag(
     prefix: &str,
     receipt: &UndoReceipt,
     effect_index: usize,
@@ -228,6 +236,7 @@ pub fn preflight_reverse_plan(
     provider_identity: &ProviderIdentity,
     provider: &dyn VfsProvider,
 ) -> Result<(), ReversePreflightError> {
+    crate::redo::preflight_created_directories(plan, provider_identity, provider)?;
     preflight_reverse_plan_impl(plan, provider_identity, provider, None)
 }
 
@@ -238,6 +247,7 @@ pub fn preflight_reverse_plan_with_trash(
     provider: &dyn VfsProvider,
     trash: &dyn Trash,
 ) -> Result<(), ReversePreflightError> {
+    crate::redo::preflight_created_directories(plan, provider_identity, provider)?;
     preflight_reverse_plan_impl(plan, provider_identity, provider, Some(trash))
 }
 
@@ -250,6 +260,7 @@ fn preflight_reverse_plan_impl(
     let mut virtual_paths: HashMap<VPath, Option<RelocationIdentity>> = HashMap::new();
     for (item_index, item) in plan.items().iter().enumerate() {
         match item {
+            ReversePlanItem::CreateDirectory { .. } => {}
             ReversePlanItem::RemoveCreated { target, proof, .. } => {
                 if target.provider() != provider_identity {
                     return Err(ReversePreflightError::Refused {
@@ -377,13 +388,7 @@ fn preflight_reverse_plan_impl(
                 result_relocated_first,
                 ..
             } => {
-                if target.provider() != provider_identity {
-                    return Err(ReversePreflightError::Refused {
-                        item_index,
-                        reason: ReverseRefusal::ProviderIdentityMismatch,
-                    });
-                }
-                if backup.destination() != target {
+                if target.provider() != provider_identity || backup.destination() != target {
                     return Err(ReversePreflightError::Refused {
                         item_index,
                         reason: ReverseRefusal::ProviderIdentityMismatch,
@@ -503,6 +508,9 @@ fn execute_reverse_item_impl(
     mode: ReverseExecutionMode,
 ) -> ReverseItemOutcome {
     match item {
+        ReversePlanItem::CreateDirectory { target } => {
+            crate::redo::create_directory(target, provider_identity, provider)
+        }
         ReversePlanItem::RemoveCreated { target, proof, tag } => {
             if target.provider() != provider_identity {
                 return ReverseItemOutcome::Refused(ReverseRefusal::ProviderIdentityMismatch);

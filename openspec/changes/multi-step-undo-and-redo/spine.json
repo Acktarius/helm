@@ -1,0 +1,24 @@
+{
+  "change": "multi-step-undo-and-redo",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "operation-undo: bounded multi-step undo stack with barriers and step/byte caps",
+      "library": "crates/helm-ops/src/undo_stack.rs, journal_undo.rs, engine_undo.rs",
+      "runtimeOwner": "helm_ops::Engine terminal-job arming + Engine::submit_undo, called by helm-core dispatch for file.undo (helm-cli undo, desktop, TUI)",
+      "writes": "queue.jsonl undo stack records (format 15), reverse jobs, durable backup-cleanup records on eviction",
+      "reads": "completed job undo facts, UndoLimits from settings",
+      "uiConsumer": "Query::UndoStatus (helm-cli undo --list, desktop Undo control, TUI)",
+      "evidence": "crates/helm-ops/tests/undo_stack.rs; tasks/1.1-undo-stack/tdd-runs.jsonl"
+    },
+    {
+      "capability": "operation-undo: redo of the most recently undone step",
+      "library": "crates/helm-ops/src/redo.rs, journal_redo.rs, engine_redo.rs",
+      "runtimeOwner": "helm_ops::Engine reverse-job completion arming + Engine::submit_redo, called by helm-core dispatch for file.redo",
+      "writes": "queue.jsonl redo stack records, redo jobs, a new undo entry when a redo job completes",
+      "reads": "realized effects of completed undo jobs",
+      "uiConsumer": "Query::UndoStatus redo fields (helm-cli redo/undo --list, desktop Redo button, TUI)",
+      "evidence": "crates/helm-ops/tests/redo_stack.rs; tasks/1.2-redo/tdd-runs.jsonl"
+    }
+  ]
+}

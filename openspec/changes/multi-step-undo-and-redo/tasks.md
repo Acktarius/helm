@@ -1,7 +1,7 @@
 ## 1. Journal and engine multi-step stack (`helm-ops`)
 
-- [ ] 1.1 Extend the durable operation journal to store bounded LIFO Undo and Redo stacks with seamless v1 single-slot migration and atomic eviction/orphan backup sweep; verify `cargo test -p helm-ops` including crash-recovery tests.
-- [ ] 1.2 Implement `file.redo` forward-job planning/execution with identical proof, staleness, collision, barrier, and backup-cap enforcement; verify with `FakeVfs` and local NTFS/Linux proof tests in `cargo test -p helm-ops`.
+- [x] 1.1 Extend the durable operation journal to store bounded LIFO Undo and Redo stacks with seamless v1 single-slot migration and atomic eviction/orphan backup sweep; verify `cargo test -p helm-ops` including crash-recovery tests.
+- [x] 1.2 Implement `file.redo` forward-job planning/execution with identical proof, staleness, collision, barrier, and backup-cap enforcement; verify with `FakeVfs` and local NTFS/Linux proof tests in `cargo test -p helm-ops`.
 
 ## 2. Core, settings, keymap, and API
 

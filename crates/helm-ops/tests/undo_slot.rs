@@ -1,4 +1,4 @@
-//! Engine-owned selection for the single durable undo slot.
+//! Engine-owned selection for the top of the durable undo stack.
 
 #![allow(clippy::expect_used, clippy::panic)]
 
@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use helm_ops::{
     BackupCleanupFailureKind, ConflictDecision, ConflictPolicy, Engine, EngineUndoStatus,
-    JobRequest, JobSpec, JobState, Journal, ProviderIdentity, UndoEffect, UndoOrigin,
+    JobRequest, JobSpec, JobState, Journal, ProviderIdentity, UndoEffect, UndoLimits, UndoOrigin,
 };
 use helm_testkit::{FakeVfs, FaultRule, OpKind};
 use helm_vfs::{UndoBackupTag, VPath, VfsError, VfsProvider};
@@ -23,6 +23,14 @@ fn durable_engine(vfs: &Arc<FakeVfs>, journal: Journal) -> Engine {
         |_| {},
     )
     .expect("open durable engine")
+}
+
+/// One undo step: every newer entry evicts the older one and its backups.
+fn single_step_engine(vfs: &Arc<FakeVfs>, journal: Journal) -> Engine {
+    durable_engine(vfs, journal).with_undo_limits(UndoLimits::new(
+        std::num::NonZeroUsize::MIN,
+        UndoLimits::DEFAULT.max_backup_bytes(),
+    ))
 }
 
 fn ready_job(engine: &Engine) -> helm_api::JobId {
@@ -397,7 +405,7 @@ fn mixed_reversible_and_irreversible_success_is_unavailable() {
 }
 
 #[test]
-fn replacing_a_ready_slot_cleans_only_its_exact_owned_backup() {
+fn evicting_a_ready_entry_cleans_only_its_exact_owned_backup() {
     let directory = tempfile::tempdir().expect("journal directory");
     let journal_path = directory.path().join("queue.jsonl");
     let vfs = Arc::new(
@@ -407,7 +415,7 @@ fn replacing_a_ready_slot_cleans_only_its_exact_owned_backup() {
             .file_with_content("/out/source.txt", b"old".to_vec())
             .build(),
     );
-    let engine = durable_engine(&vfs, Journal::open(&journal_path).expect("open journal"));
+    let engine = single_step_engine(&vfs, Journal::open(&journal_path).expect("open journal"));
     let overwritten = engine
         .submit(JobSpec::new(
             JobRequest::Copy {
@@ -449,7 +457,7 @@ fn replacing_a_ready_slot_cleans_only_its_exact_owned_backup() {
 }
 
 #[test]
-fn superseding_cleanup_refusal_stays_exact_durable_and_visible() {
+fn eviction_cleanup_refusal_stays_exact_durable_and_visible() {
     let directory = tempfile::tempdir().expect("journal directory");
     let journal_path = directory.path().join("queue.jsonl");
     let vfs = Arc::new(
@@ -459,7 +467,7 @@ fn superseding_cleanup_refusal_stays_exact_durable_and_visible() {
             .file_with_content("/out/source.txt", b"old".to_vec())
             .build(),
     );
-    let engine = durable_engine(&vfs, Journal::open(&journal_path).expect("open journal"));
+    let engine = single_step_engine(&vfs, Journal::open(&journal_path).expect("open journal"));
     let overwritten = engine
         .submit(JobSpec::new(
             JobRequest::Copy {

@@ -921,12 +921,23 @@ use crate::job::{
 use crate::reverse::ReversePlanItem;
 use crate::undo::{BackupOwnership, UndoReceipt, UndoUnavailable};
 
+#[path = "journal_undo.rs"]
+mod journal_undo;
+use journal_undo::{DurableUndo, ReplayedUndo, UndoReplay};
+#[path = "journal_redo.rs"]
+mod journal_redo;
+use journal_redo::RedoChange;
+
 /// The highest journal format this build reads.
 ///
 /// A journal whose version this build does not understand is refused rather
 /// than guessed at: acting on a half-understood record is how a recovery
 /// deletes the wrong file.
-const FORMAT_VERSION: u32 = TRASH_INVENTORY_FORMAT_VERSION;
+const FORMAT_VERSION: u32 = UNDO_STACK_FORMAT_VERSION;
+/// Format 15: undo records have stack semantics, plus [`Record::UndoEvicted`].
+/// Declared lazily before the first record whose meaning differs from the
+/// single-slot rule older formats replay with (see `journal_undo.rs`).
+const UNDO_STACK_FORMAT_VERSION: u32 = 15;
 /// Format 14: trash-restore and trash-purge requests, item records, and
 /// recreated-parent / typed trash failure outcomes.
 const TRASH_INVENTORY_FORMAT_VERSION: u32 = 14;
@@ -1071,6 +1082,10 @@ impl<'de> Deserialize<'de> for PathRecord {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 fn yes() -> bool {
@@ -1411,11 +1426,15 @@ enum Record {
         version: u16,
         receipt: UndoReceipt,
     },
-    /// Commit that makes a previously durable receipt the global ready slot.
+    /// Commit that pushes a previously durable receipt onto the undo stack
+    /// (before format 15: makes it the single ready slot).
     UndoReady {
         version: u16,
         source_job: u64,
         submission_sequence: u64,
+        /// Bytes of the receipt's overwrite backups; absent (0) when older.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        backup_bytes: u64,
     },
     /// An irreversible newest operation replaces the slot with an explanation.
     UndoUnavailable {
@@ -1435,10 +1454,25 @@ enum Record {
         submission_sequence: u64,
         reverse_job: u64,
     },
+    /// One exact entry left the undo stack for good (format 15). Its
+    /// remaining overwrite backups become pending cleanup on replay.
+    UndoEvicted {
+        version: u16,
+        source_job: u64,
+        submission_sequence: u64,
+    },
+    /// One change to the redo stack (format 15).
+    Redo {
+        version: u16,
+        change: RedoChange,
+    },
     /// Exact ownership is durable before the provider moves old bytes aside.
     BackupOwned {
         version: u16,
         ownership: BackupOwnership,
+        /// Size of the entry about to be kept, when it could be measured.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bytes: Option<u64>,
     },
     /// Provider confirmed that the exact old destination is now in the backup.
     BackupStashed {
@@ -1575,6 +1609,9 @@ impl Record {
     /// Minimum header format for this record in a compacted journal.
     /// Native path overlays in any payload additionally require format 6.
     fn compacted_format(&self) -> u32 {
+        if self.requires_undo_stack_format() {
+            return UNDO_STACK_FORMAT_VERSION;
+        }
         if self.requires_trash_inventory_format() {
             return TRASH_INVENTORY_FORMAT_VERSION;
         }
@@ -1716,9 +1753,36 @@ impl Record {
             | Self::UndoReady { version, .. }
             | Self::UndoUnavailable { version, .. }
             | Self::UndoSpent { version, .. }
-            | Self::UndoSpendPrepared { version, .. } => Some(*version),
+            | Self::UndoSpendPrepared { version, .. }
+            | Self::UndoEvicted { version, .. }
+            | Self::Redo { version, .. } => Some(*version),
             _ => None,
         }
+    }
+
+    /// Records only a format-15 reader understands: stack evictions, redo
+    /// stack changes and redo jobs.
+    fn requires_undo_stack_format(&self) -> bool {
+        matches!(
+            self,
+            Self::UndoEvicted { .. }
+                | Self::Redo { .. }
+                | Self::Submitted {
+                    request: RequestRecord::Redo { .. },
+                    ..
+                }
+                | Self::Retired {
+                    request: RequestRecord::Redo { .. },
+                    ..
+                }
+        )
+    }
+
+    /// Records the global undo and backup state is folded from.
+    fn replays_globally(&self) -> bool {
+        matches!(self, Self::Version(_))
+            || self.undo_version().is_some()
+            || self.backup_version().is_some()
     }
 
     fn backup_version(&self) -> Option<u16> {
@@ -1937,6 +2001,10 @@ enum RequestRecord {
     Undo {
         source_job: u64,
     },
+    Redo {
+        source_job: u64,
+        origin: crate::UndoOrigin,
+    },
 }
 
 impl RequestRecord {
@@ -2085,6 +2153,13 @@ impl RequestRecord {
             JobRequest::Undo { source_job_id } => Self::Undo {
                 source_job: source_job_id.get(),
             },
+            JobRequest::Redo {
+                source_job_id,
+                origin,
+            } => Self::Redo {
+                source_job: source_job_id.get(),
+                origin: *origin,
+            },
         }
     }
 
@@ -2215,6 +2290,10 @@ impl RequestRecord {
             },
             Self::Undo { source_job } => JobRequest::Undo {
                 source_job_id: JobId::new(*source_job),
+            },
+            Self::Redo { source_job, origin } => JobRequest::Redo {
+                source_job_id: JobId::new(*source_job),
+                origin: *origin,
             },
         }
     }
@@ -2352,7 +2431,8 @@ impl RequestRecord {
                 source: CombineSourceRecord::Starter(_),
                 ..
             }
-            | Self::Undo { .. } => (self.clone(), 1),
+            | Self::Undo { .. }
+            | Self::Redo { .. } => (self.clone(), 1),
         }
     }
 
@@ -2411,7 +2491,7 @@ impl RequestRecord {
                         CombineSourceRecord::Parts(parts) => all(parts),
                     }
             }
-            Self::Undo { .. } => true,
+            Self::Undo { .. } | Self::Redo { .. } => true,
         }
     }
 }
@@ -2541,44 +2621,6 @@ enum QueueIncarnation {
     Missing,
     Known([u8; 16]),
     Inconsistent,
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(crate) enum DurableUndo {
-    Empty(Option<u64>),
-    Ready(u64),
-    Unavailable(u64),
-    Spent(u64),
-    Consuming,
-}
-
-impl DurableUndo {
-    fn from_replay(state: &RecoveredUndo, frontier: Option<u64>) -> Self {
-        match state {
-            RecoveredUndo::Empty => Self::Empty(frontier),
-            RecoveredUndo::Ready(receipt) => Self::Ready(receipt.submission_sequence()),
-            RecoveredUndo::Unavailable(descriptor) => {
-                Self::Unavailable(descriptor.submission_sequence())
-            }
-            RecoveredUndo::Spent(receipt) => Self::Spent(receipt.submission_sequence()),
-            RecoveredUndo::Consuming { .. } => Self::Consuming,
-        }
-    }
-
-    pub(crate) fn proves_obsolete(self, job: JobId) -> bool {
-        match self {
-            Self::Ready(sequence) | Self::Unavailable(sequence) => sequence > job.get(),
-            Self::Spent(sequence) => sequence >= job.get(),
-            Self::Empty(_) | Self::Consuming => false,
-        }
-    }
-
-    pub(crate) fn unarmed_sequence(self) -> Option<u64> {
-        match self {
-            Self::Empty(sequence) => sequence,
-            _ => None,
-        }
-    }
 }
 
 #[derive(Default)]
@@ -2903,7 +2945,7 @@ impl Journal {
             compacting: false,
             retention: policy,
             incarnation,
-            durable_undo: DurableUndo::Empty(None),
+            durable_undo: DurableUndo::default(),
             managed_proofs_need_replay,
         };
         if read.needs_separator {
@@ -2927,7 +2969,7 @@ impl Journal {
             journal.append(&Record::Version(DEFERRED_FORMAT_VERSION))?;
         }
         let recovered = fold(read.records);
-        journal.durable_undo = DurableUndo::from_replay(&recovered.undo, recovered.undo_sequence);
+        journal.durable_undo = DurableUndo::from_replay(&recovered.undo_replay);
         journal.recovered = Some(recovered);
         Ok(journal)
     }
@@ -3078,7 +3120,9 @@ impl Journal {
         let mut final_format = format;
         let mut out = std::io::BufWriter::new(&mut copy);
         for record in tail {
-            if matches!(record, Record::Version(_)) {
+            if let Record::Version(version) = record {
+                // Tail records were written under this format.
+                final_format = final_format.max(version);
                 continue;
             }
             let mut line = serde_json::to_vec(&record).map_err(|err| OpsError::Journal {
@@ -3280,8 +3324,8 @@ impl Journal {
         }
     }
 
-    pub(crate) fn durable_undo(&self) -> DurableUndo {
-        self.durable_undo
+    pub(crate) fn durable_undo(&self) -> &DurableUndo {
+        &self.durable_undo
     }
 
     pub(crate) fn managed_proofs_ready(&self) -> bool {
@@ -3522,15 +3566,26 @@ impl Journal {
         source_job: JobId,
         items: &[ReversePlanItem],
     ) -> Result<()> {
+        let request = RequestRecord::Undo {
+            source_job: source_job.get(),
+        };
+        self.submitted_reverse_request(job, request, items)
+    }
+
+    /// Durably submit an engine-owned reverse plan under `request`.
+    fn submitted_reverse_request(
+        &mut self,
+        job: JobId,
+        request: RequestRecord,
+        items: &[ReversePlanItem],
+    ) -> Result<()> {
         self.write_record(&Record::Submitted {
             deferred_scan: false,
             reviewed: false,
             preserve_reviewed_relocations: false,
             queue_incarnation: None,
             job: job.get(),
-            request: RequestRecord::Undo {
-                source_job: source_job.get(),
-            },
+            request,
             conflict: ConflictPolicy::Fail,
             error: ErrorPolicy::Stop,
             retry_of: None,
@@ -3755,7 +3810,20 @@ impl Journal {
     }
 
     /// Durably checkpoint one inverse item before the next guard can run.
+    #[cfg(test)]
     pub(crate) fn finished_reverse(&mut self, job: JobId, index: usize, done: bool) -> Result<()> {
+        self.finished_reverse_realized(job, index, done, Default::default())
+    }
+
+    /// Durably checkpoint one inverse item before the next guard can run,
+    /// with what a redo item realized for the redone step's own undo.
+    pub(crate) fn finished_reverse_realized(
+        &mut self,
+        job: JobId,
+        index: usize,
+        done: bool,
+        (effects, unavailable_reasons): (Vec<crate::UndoEffect>, Vec<String>),
+    ) -> Result<()> {
         self.append(&Record::Finished {
             job: job.get(),
             index,
@@ -3765,8 +3833,8 @@ impl Journal {
                 ItemOutcome::Failed
             },
             bytes: 0,
-            effects: Vec::new(),
-            unavailable_reasons: Vec::new(),
+            effects,
+            unavailable_reasons,
             transfer: None,
             managed_receipt: None,
             trash_failure: None,
@@ -3954,44 +4022,44 @@ impl Journal {
         })
     }
 
-    /// Persist a complete receipt, then arm it as the ready global slot.
+    /// Persist a complete receipt, then push it onto the undo stack.
     ///
     /// Each append is synced separately. A stop after the first record leaves
     /// a durable but unarmed receipt; replay never reports it ready.
     pub fn record_undo_ready(&mut self, receipt: &UndoReceipt) -> Result<()> {
+        self.record_undo_ready_sized(receipt, 0)
+    }
+
+    /// [`Self::record_undo_ready`] for a receipt whose overwrite backups hold
+    /// `backup_bytes`, so the stack's byte budget survives a restart.
+    pub fn record_undo_ready_sized(
+        &mut self,
+        receipt: &UndoReceipt,
+        backup_bytes: u64,
+    ) -> Result<()> {
         self.record_undo_receipt(receipt)?;
-        self.record_undo_ready_marker(receipt)
+        self.append_undo(&journal_undo::ready_marker(receipt, backup_bytes))
     }
 
     /// Make one complete receipt durable without making it invokable yet.
     pub fn record_undo_receipt(&mut self, receipt: &UndoReceipt) -> Result<()> {
-        self.append(&Record::UndoReceipt {
+        self.append_undo(&Record::UndoReceipt {
             version: UNDO_RECORD_VERSION,
             receipt: receipt.clone(),
-        })?;
-        self.durable_undo = DurableUndo::Empty(Some(receipt.submission_sequence()));
-        Ok(())
+        })
     }
 
     /// Arm the exact receipt only after [`Self::record_undo_receipt`] is durable.
     pub fn record_undo_ready_marker(&mut self, receipt: &UndoReceipt) -> Result<()> {
-        self.append(&Record::UndoReady {
-            version: UNDO_RECORD_VERSION,
-            source_job: receipt.source_job_id().get(),
-            submission_sequence: receipt.submission_sequence(),
-        })?;
-        self.durable_undo = DurableUndo::Ready(receipt.submission_sequence());
-        Ok(())
+        self.append_undo(&journal_undo::ready_marker(receipt, 0))
     }
 
-    /// Durably replace the global slot with an explicit unavailable barrier.
+    /// Durably push an explicit unavailable barrier onto the undo stack.
     pub fn record_undo_unavailable(&mut self, descriptor: &UndoUnavailable) -> Result<()> {
-        self.append(&Record::UndoUnavailable {
+        self.append_undo(&Record::UndoUnavailable {
             version: UNDO_RECORD_VERSION,
             descriptor: descriptor.clone(),
-        })?;
-        self.durable_undo = DurableUndo::Unavailable(descriptor.submission_sequence());
-        Ok(())
+        })
     }
 
     /// Durably consume one exact ready receipt.
@@ -3999,13 +4067,11 @@ impl Journal {
     /// The caller must first make reverse-job submission durable. Once this
     /// synced record returns, replay will not offer the receipt again.
     pub fn record_undo_spent(&mut self, receipt: &UndoReceipt) -> Result<()> {
-        self.append(&Record::UndoSpent {
+        self.append_undo(&Record::UndoSpent {
             version: UNDO_RECORD_VERSION,
             source_job: receipt.source_job_id().get(),
             submission_sequence: receipt.submission_sequence(),
-        })?;
-        self.durable_undo = DurableUndo::Spent(receipt.submission_sequence());
-        Ok(())
+        })
     }
 
     /// Durably stop offering a slot before its reverse job is committed.
@@ -4014,21 +4080,56 @@ impl Journal {
         receipt: &UndoReceipt,
         reverse_job: JobId,
     ) -> Result<()> {
-        self.append(&Record::UndoSpendPrepared {
+        self.append_undo(&Record::UndoSpendPrepared {
             version: UNDO_RECORD_VERSION,
             source_job: receipt.source_job_id().get(),
             submission_sequence: receipt.submission_sequence(),
             reverse_job: reverse_job.get(),
-        })?;
-        self.durable_undo = DurableUndo::Consuming;
+        })
+    }
+
+    /// Durably remove one exact entry from the undo stack for good. From this
+    /// record on, replay treats the entry's remaining overwrite backups as
+    /// pending cleanup, so a stop before their cleanup records loses nothing.
+    pub fn record_undo_evicted(
+        &mut self,
+        source_job: JobId,
+        submission_sequence: u64,
+    ) -> Result<()> {
+        self.append_undo(&Record::UndoEvicted {
+            version: UNDO_RECORD_VERSION,
+            source_job: source_job.get(),
+            submission_sequence,
+        })
+    }
+
+    /// Append one undo record, declaring the stack format first when the
+    /// single-slot rule would replay it differently.
+    fn append_undo(&mut self, record: &Record) -> Result<()> {
+        if self.durable_undo.needs_stack_format(record) {
+            self.declare_format(UNDO_STACK_FORMAT_VERSION)?;
+        }
+        self.append(record)?;
+        self.durable_undo.note(record);
         Ok(())
     }
 
     /// Make one exact backup ownership fact durable before any VFS mutation.
     pub fn record_backup_owned(&mut self, ownership: &BackupOwnership) -> Result<()> {
+        self.record_backup_owned_sized(ownership, None)
+    }
+
+    /// [`Self::record_backup_owned`] with the measured size of the entry the
+    /// backup is about to keep; `None` when it could not be measured.
+    pub(crate) fn record_backup_owned_sized(
+        &mut self,
+        ownership: &BackupOwnership,
+        bytes: Option<u64>,
+    ) -> Result<()> {
         self.append(&Record::BackupOwned {
             version: BACKUP_RECORD_VERSION,
             ownership: ownership.clone(),
+            bytes,
         })
     }
 
@@ -4076,10 +4177,13 @@ pub struct Recovered {
     pub jobs: Vec<RecoveredJob>,
     /// The highest job id the journal mentions, so new ids continue past it.
     pub last_id: u64,
-    /// Durable workspace-global undo slot reconstructed from journal records.
+    /// Top of the durable workspace-global undo stack (or what the last
+    /// undo spent when the stack is empty).
     pub undo: RecoveredUndo,
-    undo_sequence: Option<u64>,
-    unarmed_undo: Option<Record>,
+    /// The whole undo stack reconstructed from journal records.
+    pub(crate) undo_replay: ReplayedUndo,
+    /// Measured sizes of owned overwrite backups, by `(job, item index)`.
+    pub(crate) backup_bytes: BTreeMap<(u64, usize), u64>,
     /// Exact overwrite backups that may still exist on their providers.
     pub pending_backups: Vec<RecoveredBackup>,
     /// Exact obsolete backups whose provider cleanup has not completed durably.
@@ -4259,6 +4363,28 @@ fn structural_children(line: &[u8]) -> bool {
 
 fn read_records(path: &Path, limit: Option<u64>) -> Result<ReadRecords> {
     read_records_through(path, limit, FORMAT_VERSION)
+}
+
+/// Refuse an undo record this build does not understand, or a stack-only
+/// record before the format-15 transition.
+fn check_undo_record(record: &Record, format_version: u32, path: &Path) -> Result<()> {
+    if let Some(version) = record.undo_version().filter(|v| *v != UNDO_RECORD_VERSION) {
+        return Err(OpsError::Journal {
+            message: format!(
+                "queue journal at {} contains undo record version {version}; this build understands {UNDO_RECORD_VERSION}",
+                path.display()
+            ),
+        });
+    }
+    if format_version < UNDO_STACK_FORMAT_VERSION && record.requires_undo_stack_format() {
+        return Err(OpsError::Journal {
+            message: format!(
+                "queue journal at {} contains an undo eviction or redo record before format {UNDO_STACK_FORMAT_VERSION} transition",
+                path.display()
+            ),
+        });
+    }
+    Ok(())
 }
 
 fn read_records_through(path: &Path, limit: Option<u64>, max_format: u32) -> Result<ReadRecords> {
@@ -4445,16 +4571,7 @@ fn read_records_through(path: &Path, limit: Option<u64>, max_format: u32) -> Res
                 ),
             });
         }
-        if let Some(version) = record.undo_version() {
-            if version != UNDO_RECORD_VERSION {
-                return Err(OpsError::Journal {
-                    message: format!(
-                        "queue journal at {} contains undo record version {version}; this build understands {UNDO_RECORD_VERSION}",
-                        path.display()
-                    ),
-                });
-            }
-        }
+        check_undo_record(record, format_version, path)?;
         if let Some(version) = record.backup_version() {
             if version != BACKUP_RECORD_VERSION {
                 return Err(OpsError::Journal {
@@ -4762,20 +4879,18 @@ impl ItemProgress {
 fn fold(records: Vec<Record>) -> Recovered {
     let mut jobs: BTreeMap<u64, RecoveredJob> = BTreeMap::new();
     let mut progress: BTreeMap<u64, ItemProgress> = BTreeMap::new();
-    let mut receipts: BTreeMap<(u64, u64), UndoReceipt> = BTreeMap::new();
     let mut pending_backups: BTreeMap<(u64, usize), RecoveredBackup> = BTreeMap::new();
     let mut pending_backup_cleanups: BTreeMap<(u64, usize), BackupOwnership> = BTreeMap::new();
+    let mut backup_bytes = BTreeMap::new();
     let mut last_id = 0;
-    let mut undo = RecoveredUndo::Empty;
-    let mut undo_sequence = None;
+    let mut undo = UndoReplay::default();
     let mut reviewed_jobs = BTreeSet::new();
-    let mut unarmed_undo = None;
     let mut preserved_relocations = BTreeSet::new();
     let mut dismissed_jobs = BTreeSet::new();
 
     for record in records {
         match record {
-            Record::Version(_) => {}
+            Record::Version(version) => undo.version(version),
             Record::FailedItems {
                 job, items, total, ..
             } => {
@@ -5465,106 +5580,22 @@ fn fold(records: Vec<Record>) -> Recovered {
                     dismissed_jobs.insert(job);
                 }
             }
-            Record::UndoReceipt { version, receipt } => {
-                let sequence = receipt.submission_sequence();
-                let source_job = receipt.source_job_id().get();
-                if undo_sequence.is_none_or(|current| sequence >= current) {
-                    undo = RecoveredUndo::Empty;
-                    undo_sequence = Some(sequence);
-                    unarmed_undo = Some(Record::UndoReceipt {
-                        version,
-                        receipt: receipt.clone(),
-                    });
-                }
-                receipts.insert((sequence, source_job), receipt);
+            record @ (Record::UndoReceipt { .. }
+            | Record::UndoReady { .. }
+            | Record::UndoUnavailable { .. }
+            | Record::UndoSpent { .. }
+            | Record::UndoSpendPrepared { .. }
+            | Record::UndoEvicted { .. }
+            | Record::Redo { .. }) => {
+                undo.apply(record, &pending_backups, &mut pending_backup_cleanups);
             }
-            Record::UndoReady {
-                version,
-                source_job,
-                submission_sequence,
+            Record::BackupOwned {
+                ownership, bytes, ..
             } => {
-                if undo_sequence.is_none_or(|current| submission_sequence >= current) {
-                    undo = receipts
-                        .get(&(submission_sequence, source_job))
-                        .cloned()
-                        .map_or(RecoveredUndo::Empty, RecoveredUndo::Ready);
-                    undo_sequence = Some(submission_sequence);
-                    unarmed_undo =
-                        matches!(undo, RecoveredUndo::Empty).then_some(Record::UndoReady {
-                            version,
-                            source_job,
-                            submission_sequence,
-                        });
-                }
-            }
-            Record::UndoUnavailable { descriptor, .. } => {
-                let sequence = descriptor.submission_sequence();
-                if undo_sequence.is_none_or(|current| sequence >= current) {
-                    undo = RecoveredUndo::Unavailable(descriptor);
-                    undo_sequence = Some(sequence);
-                    unarmed_undo = None;
-                }
-            }
-            Record::UndoSpent {
-                version,
-                source_job,
-                submission_sequence,
-            } => {
-                if undo_sequence.is_none_or(|current| submission_sequence >= current) {
-                    let receipt = match &undo {
-                        RecoveredUndo::Ready(receipt) => Some(receipt),
-                        RecoveredUndo::Consuming { receipt, .. } => Some(receipt),
-                        _ => None,
-                    };
-                    undo = receipt
-                        .filter(|receipt| {
-                            receipt.source_job_id().get() == source_job
-                                && receipt.submission_sequence() == submission_sequence
-                        })
-                        .cloned()
-                        .map_or(RecoveredUndo::Empty, RecoveredUndo::Spent);
-                    undo_sequence = Some(submission_sequence);
-                    unarmed_undo =
-                        matches!(undo, RecoveredUndo::Empty).then_some(Record::UndoSpent {
-                            version,
-                            source_job,
-                            submission_sequence,
-                        });
-                }
-            }
-            Record::UndoSpendPrepared {
-                version,
-                source_job,
-                submission_sequence,
-                reverse_job,
-            } => {
-                last_id = last_id.max(reverse_job);
-                if undo_sequence.is_none_or(|current| submission_sequence >= current) {
-                    undo = match &undo {
-                        RecoveredUndo::Ready(receipt)
-                            if receipt.source_job_id().get() == source_job
-                                && receipt.submission_sequence() == submission_sequence =>
-                        {
-                            RecoveredUndo::Consuming {
-                                receipt: receipt.clone(),
-                                reverse_job: JobId::new(reverse_job),
-                            }
-                        }
-                        _ => RecoveredUndo::Empty,
-                    };
-                    undo_sequence = Some(submission_sequence);
-                    unarmed_undo =
-                        matches!(undo, RecoveredUndo::Empty).then_some(Record::UndoSpendPrepared {
-                            version,
-                            source_job,
-                            submission_sequence,
-                            reverse_job,
-                        });
-                }
-            }
-            Record::BackupOwned { ownership, .. } => {
+                let key = (ownership.source_job_id().get(), ownership.item_index());
+                backup_bytes.extend(bytes.map(|bytes| (key, bytes)));
                 pending_backups.insert(
-                    (ownership.source_job_id().get(), ownership.item_index()),
+                    key,
                     RecoveredBackup {
                         ownership,
                         state: BackupState::Recorded,
@@ -5653,12 +5684,14 @@ fn fold(records: Vec<Record>) -> Recovered {
 
     jobs.retain(|id, entry| !(dismissed_jobs.contains(id) && entry.state.is_terminal()));
 
+    let undo = undo.finish();
+    backup_bytes.retain(|key, _| pending_backups.contains_key(key));
     Recovered {
         jobs: jobs.into_values().collect(),
-        last_id: last_id.max(undo_sequence.unwrap_or_default()),
-        undo,
-        undo_sequence,
-        unarmed_undo,
+        last_id: last_id.max(undo.max_job()),
+        undo: undo.view(),
+        undo_replay: undo,
+        backup_bytes,
         pending_backups: pending_backups.into_values().collect(),
         pending_backup_cleanups: pending_backup_cleanups.into_values().collect(),
         in_flight_items,
@@ -5712,6 +5745,8 @@ impl Record {
             | Self::UndoUnavailable { .. }
             | Self::UndoSpent { .. }
             | Self::UndoSpendPrepared { .. }
+            | Self::UndoEvicted { .. }
+            | Self::Redo { .. }
             | Self::BackupOwned { .. }
             | Self::BackupStashed { .. }
             | Self::BackupPublished { .. }
@@ -5812,11 +5847,11 @@ fn compacted(
     let global = fold(
         records
             .iter()
-            .filter(|record| record.undo_version().is_some() || record.backup_version().is_some())
+            .filter(|record| record.replays_globally())
             .cloned()
             .collect(),
     );
-    if matches!(global.undo, RecoveredUndo::Consuming { .. }) {
+    if global.undo_replay.consuming() {
         return None;
     }
 
@@ -5970,7 +6005,7 @@ fn compacted(
         .filter(|(_, done)| !**done)
         .map(|(job, _)| *job)
         .collect();
-    let undo_sequence = global.undo_sequence;
+    let undo_sequence = global.undo_replay.frontier();
     pinned.extend(
         preserved_relocations
             .into_iter()
@@ -6128,24 +6163,7 @@ fn compacted(
         }
     }
 
-    match global.undo {
-        RecoveredUndo::Empty => out.extend(global.unarmed_undo),
-        RecoveredUndo::Consuming { .. } => {}
-        RecoveredUndo::Unavailable(descriptor) => out.push(Record::UndoUnavailable {
-            version: UNDO_RECORD_VERSION,
-            descriptor,
-        }),
-        RecoveredUndo::Ready(receipt) => out.extend(undo_ready_records(receipt)),
-        RecoveredUndo::Spent(receipt) => {
-            let spent = Record::UndoSpent {
-                version: UNDO_RECORD_VERSION,
-                source_job: receipt.source_job_id().get(),
-                submission_sequence: receipt.submission_sequence(),
-            };
-            out.extend(undo_ready_records(receipt));
-            out.push(spent);
-        }
-    }
+    let undo_format = global.undo_replay.compacted_into(&mut out);
     for backup in global.pending_backups {
         let (source_job, item_index, tag) = (
             backup.ownership.source_job_id().get(),
@@ -6154,6 +6172,7 @@ fn compacted(
         );
         out.push(Record::BackupOwned {
             version: BACKUP_RECORD_VERSION,
+            bytes: global.backup_bytes.get(&(source_job, item_index)).copied(),
             ownership: backup.ownership,
         });
         if matches!(backup.state, BackupState::Stashed | BackupState::Published) {
@@ -6183,7 +6202,8 @@ fn compacted(
         .iter()
         .map(Record::compacted_format)
         .max()
-        .unwrap_or(RETIRED_FORMAT_VERSION);
+        .unwrap_or(RETIRED_FORMAT_VERSION)
+        .max(undo_format);
     if format < DECISION_FORMAT_VERSION
         && records_format(records) >= DECISION_FORMAT_VERSION
         && out.iter().any(|record| {
@@ -6235,21 +6255,6 @@ fn queue_incarnation(records: &[Record]) -> QueueIncarnation {
         Some(first) if ids.all(|id| id == first) => QueueIncarnation::Known(first),
         Some(_) => QueueIncarnation::Inconsistent,
     }
-}
-
-fn undo_ready_records(receipt: UndoReceipt) -> [Record; 2] {
-    let ready = Record::UndoReady {
-        version: UNDO_RECORD_VERSION,
-        source_job: receipt.source_job_id().get(),
-        submission_sequence: receipt.submission_sequence(),
-    };
-    [
-        Record::UndoReceipt {
-            version: UNDO_RECORD_VERSION,
-            receipt,
-        },
-        ready,
-    ]
 }
 
 /// One finished job's records as a single [`Record::Retired`]; a job already

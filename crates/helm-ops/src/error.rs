@@ -39,6 +39,48 @@ pub enum UndoSubmitError {
     },
 }
 
+/// Typed reasons a global redo submission was not accepted.
+#[derive(Debug, Error)]
+pub enum RedoSubmitError {
+    #[error("there is no undone operation to redo")]
+    Empty,
+    #[error("file work is still active; wait for it to finish before redo")]
+    Busy,
+    #[error("the last undone operation cannot be redone: {reason}")]
+    Unavailable { reason: String },
+    #[error("a redo submission is already being committed")]
+    Consuming,
+    #[error("redo requires a durable queue journal")]
+    PersistenceUnavailable,
+    #[error("redo requires a stable provider identity")]
+    ProviderIdentityUnavailable,
+    #[error(transparent)]
+    Plan(crate::ReversePlanError),
+    #[error("{source}")]
+    Preflight {
+        /// Exact affected path from the redo plan item, when present.
+        target: Option<helm_vfs::VPath>,
+        #[source]
+        source: crate::ReversePreflightError,
+    },
+}
+
+/// Undo and redo share one submission path; its refusals read as redo's.
+impl From<UndoSubmitError> for RedoSubmitError {
+    fn from(error: UndoSubmitError) -> Self {
+        match error {
+            UndoSubmitError::Empty | UndoSubmitError::Spent => Self::Empty,
+            UndoSubmitError::Busy => Self::Busy,
+            UndoSubmitError::Unavailable { reason } => Self::Unavailable { reason },
+            UndoSubmitError::Consuming => Self::Consuming,
+            UndoSubmitError::PersistenceUnavailable => Self::PersistenceUnavailable,
+            UndoSubmitError::ProviderIdentityUnavailable => Self::ProviderIdentityUnavailable,
+            UndoSubmitError::Plan(error) => Self::Plan(error),
+            UndoSubmitError::Preflight { target, source } => Self::Preflight { target, source },
+        }
+    }
+}
+
 /// Errors from the operation engine.
 #[derive(Debug, Error)]
 pub enum OpsError {
@@ -91,6 +133,10 @@ pub enum OpsError {
     /// Global undo was not safe or not available at submission time.
     #[error(transparent)]
     Undo(#[from] UndoSubmitError),
+
+    /// Global redo was not safe or not available at submission time.
+    #[error(transparent)]
+    Redo(#[from] RedoSubmitError),
 }
 
 /// Result alias for operation-engine fallible paths.

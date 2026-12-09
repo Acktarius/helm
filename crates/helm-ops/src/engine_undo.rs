@@ -1,0 +1,236 @@
+//! Engine side of the bounded undo stack: arming finished jobs, the step and
+//! byte limits, eviction with backup cleanup, and the stack summary.
+//!
+//! Every stack change is journaled before it is applied in memory. Evicted
+//! entries are written first ([`Journal::record_undo_evicted`] makes their
+//! job's backups a durable cleanup obligation), then those backups are
+//! discarded. A barrier keeps its own job's backups until it is evicted; the
+//! size-limit barrier releases them at once, since keeping them defeats the cap.
+//! Barrier backups count 0 toward the byte budget: `UndoUnavailable` records
+//! no size, so a reopened stack could not count them either.
+
+use std::sync::Arc;
+
+use helm_api::JobId;
+use helm_vfs::VPath;
+
+use super::{
+    journal_write, lock, schedule_backup_cleanup_shared, EngineUndoDescriptor, EngineUndoEntry,
+    Shared, UndoCandidate,
+};
+use crate::error::Result;
+use crate::journal::{Journal, RecoveredUndo};
+use crate::runner::BackupCheckpoint;
+use crate::undo_stack::{
+    receipt_backups, StackEntry, UndoLimits, UndoStack, UNDO_BACKUP_LIMIT_REASON,
+};
+use crate::{BackupOwnership, UndoEffect, UndoOrigin, UndoReceipt, UndoUnavailable};
+
+const UNDURABLE_REASON: &str = "the undo slot could not be made durable";
+
+/// Push a finished job's entry beneath any later submission, then evict
+/// from the bottom until the stack fits its limits.
+pub(super) fn arm(shared: &Arc<Shared>, candidate: UndoCandidate) {
+    let released = {
+        let mut stack = lock(&shared.undo_stack);
+        if stack.knows(candidate.submission_sequence) {
+            return;
+        }
+        let limits = *lock(&shared.undo_limits);
+        let (entry, mut released) = candidate_entry(shared, candidate, limits);
+        if journal_write(shared, |journal| record_entry(journal, &entry)).is_err() {
+            stack.insert(undurable(&entry));
+            return;
+        }
+        stack.insert(entry);
+        let _ = evict_over_limits(shared, &mut stack, limits, &mut released);
+        released
+    };
+    release(shared, released);
+}
+
+/// Replace the limits and evict whatever no longer fits on either stack, now.
+pub(super) fn set_limits(shared: &Arc<Shared>, limits: UndoLimits) -> Result<()> {
+    let mut released = Vec::new();
+    let evicted = {
+        let mut stack = lock(&shared.undo_stack);
+        *lock(&shared.undo_limits) = limits;
+        evict_over_limits(shared, &mut stack, limits, &mut released)
+    };
+    release(shared, released);
+    evicted?;
+    super::engine_redo::evict_over_limits(shared, &mut lock(&shared.redo_stack), limits)
+}
+
+/// Stack entries newest first, as frontends list them.
+pub(super) fn summary(stack: &UndoStack) -> Vec<EngineUndoEntry> {
+    stack
+        .entries()
+        .iter()
+        .rev()
+        .filter_map(|entry| match entry.state() {
+            RecoveredUndo::Ready(receipt) | RecoveredUndo::Consuming { receipt, .. } => {
+                Some(EngineUndoEntry::Ready(EngineUndoDescriptor {
+                    source_job_id: receipt.source_job_id(),
+                    origin: receipt.origin(),
+                    submission_sequence: receipt.submission_sequence(),
+                }))
+            }
+            RecoveredUndo::Unavailable(descriptor) => {
+                Some(EngineUndoEntry::Unavailable(descriptor.clone()))
+            }
+            RecoveredUndo::Empty | RecoveredUndo::Spent(_) => None,
+        })
+        .collect()
+}
+
+/// Whether any entry still needs the relocation `from` ↔ `to`, or an undo
+/// is being committed. A relocation stays live while any ready entry names it.
+pub(super) fn holds_relocation(stack: &UndoStack, from: &VPath, to: &VPath) -> bool {
+    stack.entries().iter().any(|entry| {
+        matches!(entry.state(), RecoveredUndo::Consuming { .. })
+            || entry
+                .receipt()
+                .is_some_and(|receipt| receipt.effects().iter().any(|e| relocates(e, from, to)))
+    })
+}
+
+fn relocates(effect: &UndoEffect, from: &VPath, to: &VPath) -> bool {
+    let UndoEffect::Relocated { from: a, to: b, .. } = effect else {
+        return false;
+    };
+    (a.path() == from && b.path() == to) || (a.path() == to && b.path() == from)
+}
+
+/// Measure the entry an overwrite backup is about to keep, at its `Owned`
+/// checkpoint, and remember it for the receipt's byte accounting.
+pub(super) fn measure_backup(
+    shared: &Shared,
+    state: BackupCheckpoint,
+    ownership: &BackupOwnership,
+) -> Option<u64> {
+    if state != BackupCheckpoint::Owned {
+        return None;
+    }
+    let bytes = shared
+        .provider
+        .metadata_no_follow(ownership.destination().path())
+        .ok()?
+        .size;
+    lock(&shared.backup_bytes).insert(
+        (ownership.source_job_id().get(), ownership.item_index()),
+        bytes,
+    );
+    Some(bytes)
+}
+
+/// The entry a finished job pushes, and the backups the size-limit barrier
+/// releases.
+fn candidate_entry(
+    shared: &Arc<Shared>,
+    candidate: UndoCandidate,
+    limits: UndoLimits,
+) -> (StackEntry, Vec<BackupOwnership>) {
+    let reason = barrier_reason(candidate.origin, &candidate.facts.unavailable_reasons);
+    let receipt = UndoReceipt::new(
+        candidate.source_job_id,
+        candidate.origin,
+        candidate.submission_sequence,
+        candidate.facts.effects,
+    );
+    let bytes = receipt_bytes(shared, &receipt);
+    if let Some(reason) = reason {
+        return (barrier(&receipt, reason), Vec::new());
+    }
+    if bytes > limits.max_backup_bytes() {
+        let owned = job_backups(shared, receipt.source_job_id());
+        return (barrier(&receipt, UNDO_BACKUP_LIMIT_REASON), owned);
+    }
+    (StackEntry::ready(receipt, bytes), Vec::new())
+}
+
+fn barrier(receipt: &UndoReceipt, reason: impl Into<String>) -> StackEntry {
+    StackEntry::barrier(UndoUnavailable::new(
+        receipt.source_job_id(),
+        receipt.origin(),
+        receipt.submission_sequence(),
+        reason,
+    ))
+}
+
+fn barrier_reason(origin: UndoOrigin, reasons: &[String]) -> Option<String> {
+    let first = reasons.first()?;
+    Some(match origin {
+        UndoOrigin::TrashRestore => crate::TRASH_RESTORE_UNDO_BARRIER_REASON.to_owned(),
+        UndoOrigin::TrashPurge => crate::TRASH_PURGE_UNDO_BARRIER_REASON.to_owned(),
+        _ => first.clone(),
+    })
+}
+
+/// Bytes the receipt's overwrite backups hold; unmeasured backups count 0.
+/// The job's measurements are no longer needed once its entry is built.
+fn receipt_bytes(shared: &Shared, receipt: &UndoReceipt) -> u64 {
+    let mut measured = lock(&shared.backup_bytes);
+    let bytes = receipt_backups(receipt)
+        .filter_map(|backup| {
+            measured
+                .get(&(backup.source_job_id().get(), backup.item_index()))
+                .copied()
+        })
+        .fold(0u64, u64::saturating_add);
+    let job = receipt.source_job_id().get();
+    measured.retain(|(source, _), _| *source != job);
+    bytes
+}
+
+fn record_entry(journal: &mut Journal, entry: &StackEntry) -> Result<()> {
+    match entry.state() {
+        RecoveredUndo::Ready(receipt) => {
+            journal.record_undo_ready_sized(receipt, entry.backup_bytes())
+        }
+        RecoveredUndo::Unavailable(descriptor) => journal.record_undo_unavailable(descriptor),
+        _ => Ok(()),
+    }
+}
+
+/// In-memory barrier for an entry the journal refused: nothing older may be
+/// undone past this job, and its receipt is not offered.
+fn undurable(entry: &StackEntry) -> StackEntry {
+    match entry.state() {
+        RecoveredUndo::Ready(receipt) => barrier(receipt, UNDURABLE_REASON),
+        _ => entry.clone(),
+    }
+}
+
+/// Durably evict bottom entries beyond `limits`, collecting their backups.
+fn evict_over_limits(
+    shared: &Arc<Shared>,
+    stack: &mut UndoStack,
+    limits: UndoLimits,
+    released: &mut Vec<BackupOwnership>,
+) -> Result<()> {
+    for (source, sequence) in stack.over_limits(limits) {
+        journal_write(shared, |journal| {
+            journal.record_undo_evicted(JobId::new(source), sequence)
+        })?;
+        if stack.evict(source, sequence).is_some() {
+            released.extend(job_backups(shared, JobId::new(source)));
+        }
+    }
+    Ok(())
+}
+
+/// Every backup the journal still owns for `job`, ready entry or barrier.
+fn job_backups(shared: &Shared, job: JobId) -> Vec<BackupOwnership> {
+    lock(&shared.known_backups)
+        .iter()
+        .filter(|backup| backup.ownership.source_job_id() == job)
+        .map(|backup| backup.ownership.clone())
+        .collect()
+}
+
+fn release(shared: &Arc<Shared>, released: Vec<BackupOwnership>) {
+    for ownership in released {
+        let _ = schedule_backup_cleanup_shared(shared, ownership);
+    }
+}

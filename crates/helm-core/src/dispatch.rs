@@ -4376,6 +4376,11 @@ fn to_api_route_summary(route: &helm_ops::RouteSummary) -> ApiRouteSummary {
         helm_ops::RouteSummary::Undo { source_job } => ApiRouteSummary::Undo {
             source_job: *source_job,
         },
+        // Core submits no redo job until `file.redo` is wired, which also
+        // gives the wire its own redo route; until then none reaches here.
+        helm_ops::RouteSummary::Redo { source_job } => ApiRouteSummary::Undo {
+            source_job: *source_job,
+        },
     }
 }
 

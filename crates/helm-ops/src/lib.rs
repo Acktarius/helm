@@ -41,23 +41,25 @@ mod journal;
 mod native_path;
 mod plan;
 mod rate_limiter;
+mod redo;
 mod reverse;
 mod runner;
 mod split_combine;
 mod undo;
+mod undo_stack;
 mod workers;
 
 pub use engine::{
     BackupCleanupFailure, BackupCleanupFailureKind, Clock, CurrentItem, ElapsedTime, Engine,
-    EngineUndoDescriptor, EngineUndoStatus, FailureDetails, FailureIdentity, FailureWindow,
-    FileOutcomeResult, FileOutcomeRow, FileOutcomeWindow, FileOutcomes, ItemFailure, JobEvent,
-    JobSummary, JobUndoFacts, MutationTarget, Observation, PendingFailure, Phase,
+    EngineUndoDescriptor, EngineUndoEntry, EngineUndoStatus, FailureDetails, FailureIdentity,
+    FailureWindow, FileOutcomeResult, FileOutcomeRow, FileOutcomeWindow, FileOutcomes, ItemFailure,
+    JobEvent, JobSummary, JobUndoFacts, MutationTarget, Observation, PendingFailure, Phase,
     PreparedDeferredSubmission, Progress, QueueStateCounts, QueueSummary, QueueView, QueueWindow,
     RetentionOutcome, RetryProof, RevealPaths, RouteSummary, SourceSummary, SystemClock, Timing,
     TrashItemFailureKind, VerificationProgress, WorkTotal, WorkUnit, MAX_FILE_OUTCOMES_PER_ENGINE,
     MAX_FILE_OUTCOMES_PER_JOB, MAX_FILE_OUTCOME_WINDOW,
 };
-pub use error::{OpsError, Result, RetentionError, UndoSubmitError};
+pub use error::{OpsError, RedoSubmitError, Result, RetentionError, UndoSubmitError};
 pub use helm_api::{
     ConflictDecision, ConflictDecisions, ConflictPolicy, DecisionAvailability, ErrorPolicy,
     FailureDecision, FailureDecisions, JobState, ParkedDecisions,
@@ -90,3 +92,4 @@ pub use undo::{
     UndoEffect, UndoOrigin, UndoReceipt, UndoUnavailable, MAX_RELOCATION_IDENTITY_BYTES,
     RELOCATION_IDENTITY_VERSION, UNDO_EFFECT_VERSION, UNDO_RECEIPT_VERSION,
 };
+pub use undo_stack::{UndoLimits, UNDO_BACKUP_LIMIT_REASON};

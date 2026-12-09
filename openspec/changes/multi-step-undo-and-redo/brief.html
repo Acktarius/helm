@@ -1,0 +1,88 @@
+<!-- forge-brief-specs-hash:4896bb33a3e73050 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brief — Automatic agent wiring for managed folders</title>
+<style>
+  :root { color-scheme: light dark; --fg:#1d1f23; --muted:#5b616b; --bg:#fbfbf9; --line:#dfe1e4; --accent:#2f5d8a; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#e6e7e9; --muted:#a1a6ae; --bg:#17191c; --line:#30343a; --accent:#8db4dc; } }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width:46rem; margin:0 auto; padding:3rem 1.5rem 4rem; }
+  h1 { font-size:2.1rem; line-height:1.2; margin:0 0 .5rem; letter-spacing:-.01em; }
+  h2 { font-size:1.35rem; margin:2.5rem 0 .6rem; color:var(--accent); }
+  p.lede { font-size:1.15rem; color:var(--muted); margin:0 0 1.5rem; }
+  ul { padding-left:1.2rem; } li { margin:.3rem 0; }
+  code { font:.9em ui-monospace, "Cascadia Mono", Consolas, monospace; background:color-mix(in srgb, var(--line) 55%, transparent); padding:.05rem .3rem; border-radius:4px; }
+  table { border-collapse:collapse; width:100%; font-size:.95rem; }
+  td, th { border-bottom:1px solid var(--line); padding:.45rem .5rem; text-align:left; vertical-align:top; }
+  th { color:var(--muted); font-weight:600; }
+  .mermaid { margin:1rem 0; }
+</style>
+<body>
+<main>
+<h1>Multi-step Undo and Redo</h1>
+<p class="lede">Ctrl+Z goes back more than one step, and Ctrl+Y / Ctrl+Shift+Z steps forward again, with the same safety checks Undo already has.</p>
+
+<h2>TL;DR</h2>
+<p>Today Helm remembers only the last file operation for Undo, and there is no Redo. After this change it keeps a bounded history (20 steps and 512 MB of overwrite backups by default), undoes them newest first, and can redo an undone rename, move or new folder. Anything it cannot reverse safely still stops Undo with a plain reason.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>Press Ctrl+Z repeatedly to walk back through several renames, moves, copies, new folders and so on, newest first.</li>
+  <li>Press Ctrl+Y or Ctrl+Shift+Z to redo the step you just undid. Doing any new file operation clears Redo, as in other programs.</li>
+  <li>Permanent delete and other irreversible actions still stop Undo: Helm never skips over them to change something older.</li>
+  <li>History is capped by step count and by the disk space used for overwrite backups; the oldest steps drop off and their backups are deleted.</li>
+  <li>An overwrite whose backup alone is bigger than the cap still succeeds, and Undo then says that step was too large to keep.</li>
+  <li>Desktop: Redo button and a list of the next Undo/Redo steps; Settings → Operations gets the two limits. TUI: Redo command and a step count. CLI: <code>helm-cli redo</code> and <code>helm-cli undo --list</code>.</li>
+  <li>An existing queue from the previous version keeps its one pending Undo after upgrading.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>Finished operations go on an Undo stack. Undo takes the top one, reverses it as an ordinary queue job, and, if that step can be redone safely, puts it on a Redo stack. Redo reverses it again and puts it back on the Undo stack. Both stacks are saved in the operation journal, so they survive a restart or crash.</p>
+<pre class="mermaid">
+stateDiagram-v2
+  direction LR
+  Done: Operation finished
+  Undo: Undo stack (newest on top)
+  Redo: Redo stack
+  Done --> Undo: push (oldest dropped past the caps)
+  Undo --> Redo: Ctrl+Z (when it can be redone)
+  Redo --> Undo: Ctrl+Y
+  Done --> Redo: any new operation clears Redo
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>New keys: Ctrl+Y and Ctrl+Shift+Z for Redo.</li>
+  <li>New settings: <code>ops.undo_max_steps</code> (default 20) and <code>ops.undo_backup_max_mb</code> (default 512).</li>
+  <li>Undo status now shows the next Undo and Redo steps and how many are kept.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li><strong>Redo is limited on purpose.</strong> Only renames, moves and new folders can be redone. Undoing a copy deletes the copies, so Redo says it cannot recreate them; the same goes for overwrites, trash restores, packing and split/combine. Keeping extra copies just for Redo would cost disk space; it can be added later.</li>
+  <li>The operation journal gets a new format. Older journals are read with the old one-step rule so nothing already cleaned up comes back.</li>
+  <li>Overwrite backups now count against a disk budget, so old overwrite steps can drop out of Undo sooner than step count alone suggests.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Undoing a step from the middle of the history (only newest first).</li>
+  <li>A command to clear an Undo barrier by hand.</li>
+  <li>Per-pane or per-tab undo history.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>What</th><th>Tasks</th></tr>
+  <tr><td>1. Engine</td><td>Undo/Redo stacks in the journal, upgrade from one step, limits and backup cleanup, Redo jobs</td><td>2</td></tr>
+  <tr><td>2. Core and API</td><td>Settings, <code>file.redo</code> command and keys, status fields</td><td>1</td></tr>
+  <tr><td>3. Frontends and docs</td><td>CLI, desktop, TUI, user docs, final checks</td><td>4</td></tr>
+</table>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

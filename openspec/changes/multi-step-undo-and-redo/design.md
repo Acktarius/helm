@@ -34,3 +34,17 @@ See `proposal.md` — Why and `docs/roadmap.md` R1. ADR-0084 intentionally start
 
 - [Evicting old undo backups on disk if the process crashes mid-eviction] → Update journal metadata atomically first so evicted entries are no longer referenced, then sweep unreferenced backup blobs on startup (matching existing journal-orphan hygiene).
 - [Redo of an undone Trash or Overwrite needs exact forward receipts] → Only arm Redo when the reverse job produces a complete, provable forward receipt (for example, undoing a Create or Move has a clean provable forward action; if an undone step cannot be safely redone, record an explicit Redo-unavailable reason honestly).
+
+## Implementation decisions (pinned at apply, 2026-12-09)
+
+These narrow the decisions above where the original design left a choice open.
+
+5. **Which undone steps can be redone.** Redo is armed only when the completed reverse job has a provable forward action for every item:
+   - every source effect was a `Relocated` (rename, move, multi-rename): redo relocates the same entry back, guarded by its recorded relocation identity exactly like undo;
+   - the source was `mkdir` and every effect was a `Created` directory: redo creates the directories again (vacant destination required) and records fresh creation proofs.
+   Every other undone step (copy, create-file, pack, overwrite restore, trash restore, split/combine, attribute changes) arms an honest redo-unavailable entry naming why ("Undo removed the copied files; Redo cannot recreate them", …). Undo never keeps extra copies of removed files just to enable redo, so there are no redo-only backups in this change; clearing the redo stack therefore reclaims nothing on disk.
+6. **Redo stack entries are receipts of the undo job's realized effects.** A redo job's completion pushes a normal undo entry (original operation label kept), so undo → redo → undo cycles indefinitely. A redo job does not clear the redo stack; every other mutating submission does, at submission time.
+7. **Ordering.** Undo entries stay sorted by source submission sequence; a job that finishes after a later-submitted one is inserted beneath it. Undo/redo are refused while any mutating job is unfinished, so no completion can land after a pop.
+8. **Backup bytes.** Each `Replaced` effect records the byte size of its journal-owned backup at the moment the backup is taken. Eviction schedules the evicted entry's backups through the existing durable backup-cleanup records, so a crash mid-eviction is finished by the existing startup cleanup retry.
+9. **Journal format.** A new queue-journal format version introduces stack semantics (push/pop/evict/redo records). Journals written by older formats replay with the old single-slot rule (newest record wins), so an upgraded queue opens with at most one undo entry and never resurrects an older, already-retired receipt. Compaction rewrites the stacks in the new format.
+10. **Engine limits.** `helm-ops` owns an `UndoLimits { max_steps, max_backup_bytes }` value (defaults 20 steps, 512 MiB) set on the engine at open and updatable live, following the history-retention pattern; `helm-core` settings load it and each frontend passes it in.

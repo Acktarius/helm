@@ -446,9 +446,12 @@ pub fn scan_until(
             let item = scan_combine_files(provider, source, destination, *verify_manifest)?;
             items.push(item);
         }
-        JobRequest::Undo { .. } => {
+        JobRequest::Undo { .. } | JobRequest::Redo { .. } => {
             return Err(OpsError::InvalidRequest {
-                message: "undo jobs may only be created by Engine::submit_undo".to_owned(),
+                message: format!(
+                    "{0} jobs may only be created by Engine::submit_{0}",
+                    spec.request.verb()
+                ),
             });
         }
     }

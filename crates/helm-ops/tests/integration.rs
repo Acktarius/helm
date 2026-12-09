@@ -55,6 +55,7 @@ mod queue;
 mod queue_views;
 mod recover_batch;
 mod recovery;
+mod redo_stack;
 mod replacement_reversal;
 mod resume_own_publish;
 mod retry_failed;
@@ -78,6 +79,7 @@ mod trash_reversal;
 mod undo_queue;
 mod undo_receipt;
 mod undo_slot;
+mod undo_stack;
 mod undo_work_counts;
 
 /// With `autotests = false`, Cargo ignores new `tests/*.rs` files unless a test-crate root

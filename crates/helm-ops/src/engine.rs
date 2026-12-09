@@ -48,8 +48,8 @@ use helm_api::{
 use crate::job::{op_kind, JobRequest, JobSpec, PlanItem};
 use crate::journal::{
     apply_history_retention, system_time_to_unix_secs, BackupState, FailedItemRecord, ItemOutcome,
-    Journal, LiveHistoryJob, OutcomeStore, PersistedOutcomeRow, RecoveredBackup, RecoveredUndo,
-    RetentionPolicy, ReviewedSubmission, TerminalSummary, FAILED_ITEMS_RECORDED_MAX,
+    Journal, LiveHistoryJob, OutcomeStore, PersistedOutcomeRow, RecoveredBackup, RetentionPolicy,
+    ReviewedSubmission, TerminalSummary, FAILED_ITEMS_RECORDED_MAX,
 };
 use crate::rate_limiter::{GlobalRate, RateLimiter};
 use crate::runner::{
@@ -57,14 +57,13 @@ use crate::runner::{
     BackupCheckpoint, Control, ControlState, Executed, ItemContext, ItemMutation,
     OverwriteBackupContext,
 };
+use crate::undo_stack::{UndoLimits, UndoStack};
 use crate::{
-    execute_reverse_item_with_trash, plan_reversal, preflight_reverse_plan_with_trash,
-    ReverseExecutionMode, ReverseItemOutcome, ReversePlan, ReversePlanItem, ReversePreflightError,
-    ReverseRefusal,
+    execute_reverse_item_with_trash, ReverseExecutionMode, ReverseItemOutcome, ReversePlan,
+    ReversePlanItem, ReversePreflightError, ReverseRefusal,
 };
 use crate::{
-    BackupOwnership, EffectPath, ProviderIdentity, UndoEffect, UndoOrigin, UndoReceipt,
-    UndoUnavailable,
+    BackupOwnership, EffectPath, ProviderIdentity, UndoOrigin, UndoReceipt, UndoUnavailable,
 };
 
 /// Largest copy Helm will stream solely to derive a durable undo proof.
@@ -529,6 +528,8 @@ pub enum RouteSummary<P = String> {
     /// `Undo`. Describes the reversal by naming the job it reverses; the
     /// request itself carries nothing else.
     Undo { source_job: JobId },
+    /// `Redo`. Names the job whose undone step it applies again.
+    Redo { source_job: JobId },
 }
 
 /// The two paths History can reveal for one finished job: the first source
@@ -1053,7 +1054,7 @@ fn child_segments_affect_target(
 }
 
 fn record_may_mutate_target(record: &JobRecord, target: MutationTarget<'_>) -> bool {
-    use crate::{ItemAction, JobRequest, ReversePlanItem};
+    use crate::{ItemAction, JobRequest};
 
     let request_mutates = match &record.spec.request {
         JobRequest::TransferChildren {
@@ -1121,32 +1122,9 @@ fn record_may_mutate_target(record: &JobRecord, target: MutationTarget<'_>) -> b
             let start = segs.len().saturating_sub(count);
             (start..segs.len()).any(|idx| entry_segments_affect_target(&segs[..=idx], target))
         }
-        JobRequest::Undo { .. } => record.reverse_items.as_ref().is_none_or(|items| {
-            items.iter().any(|item| match item {
-                ReversePlanItem::RemoveCreated { target: effect, .. } => {
-                    entry_affects_target(effect.path(), target)
-                }
-                ReversePlanItem::Relocate {
-                    source,
-                    destination,
-                    ..
-                } => {
-                    entry_affects_target(source.path(), target)
-                        || entry_affects_target(destination.path(), target)
-                }
-                ReversePlanItem::RestoreReplaced {
-                    target: effect,
-                    backup,
-                    ..
-                } => {
-                    entry_affects_target(effect.path(), target)
-                        || entry_affects_target(backup.destination().path(), target)
-                }
-                ReversePlanItem::RestoreTrashed { original, .. } => {
-                    entry_affects_target(original.path(), target)
-                }
-            })
-        }),
+        JobRequest::Undo { .. } | JobRequest::Redo { .. } => {
+            engine_redo::reverse_job_touches(record, |path| entry_affects_target(path, target))
+        }
     };
 
     request_mutates
@@ -1164,6 +1142,7 @@ fn record_may_mutate_folders(record: &JobRecord, target: MutationTarget<'_>) -> 
     if matches!(
         record.spec.request,
         crate::JobRequest::Undo { .. }
+            | crate::JobRequest::Redo { .. }
             | crate::JobRequest::Trash { .. }
             | crate::JobRequest::TrashRestore { .. }
     ) {
@@ -1210,12 +1189,21 @@ impl EngineUndoDescriptor {
     }
 }
 
-/// Current engine-owned global undo state.
+/// Current engine-owned global undo state: the top of the undo stack.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineUndoStatus {
     Empty,
     Busy,
     Ready(EngineUndoDescriptor),
+    Unavailable(UndoUnavailable),
+}
+
+/// One undo stack entry, as [`Engine::undo_stack_summary`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineUndoEntry {
+    /// A receipt undo can reverse once it reaches the top.
+    Ready(EngineUndoDescriptor),
+    /// A barrier undo stops at, with its reason.
     Unavailable(UndoUnavailable),
 }
 
@@ -2226,6 +2214,9 @@ fn request_route<'a, P: Default>(
         JobRequest::Undo { source_job_id } => RouteSummary::Undo {
             source_job: *source_job_id,
         },
+        JobRequest::Redo { source_job_id, .. } => RouteSummary::Redo {
+            source_job: *source_job_id,
+        },
     }
 }
 
@@ -2312,7 +2303,7 @@ fn history_paths(
             (history_source(targets), None)
         }
         RouteSummary::Create { path } => (path.map(|path| (path, 1)), None),
-        RouteSummary::Undo { .. } => (None, None),
+        RouteSummary::Undo { .. } | RouteSummary::Redo { .. } => (None, None),
     }
 }
 
@@ -2342,13 +2333,7 @@ fn first_destination(request: &JobRequest) -> Option<VPath> {
             source,
             destination_dir,
             ..
-        } => {
-            let name = source.segments().last()?.display();
-            Some(crate::split_combine::child_named(
-                destination_dir,
-                &crate::split_combine::format_part_name(&name, 1),
-            ))
-        }
+        } => first_split_part(source, destination_dir),
         JobRequest::CopyTo { target, .. } | JobRequest::MoveTo { target, .. } => {
             Some(target.clone())
         }
@@ -2374,8 +2359,18 @@ fn first_destination(request: &JobRequest) -> Option<VPath> {
             ..
         }
         | JobRequest::TrashPurge { .. }
-        | JobRequest::Undo { .. } => None,
+        | JobRequest::Undo { .. }
+        | JobRequest::Redo { .. } => None,
     }
+}
+
+/// The first part file a split writes.
+fn first_split_part(source: &VPath, destination_dir: &VPath) -> Option<VPath> {
+    let name = source.segments().last()?.display();
+    Some(crate::split_combine::child_named(
+        destination_dir,
+        &crate::split_combine::format_part_name(&name, 1),
+    ))
 }
 
 #[cfg(test)]
@@ -2507,7 +2502,8 @@ fn with_source_count(mut route: RouteSummary, count: Option<u64>) -> RouteSummar
             }
             RouteSummary::Rename { .. }
             | RouteSummary::Create { .. }
-            | RouteSummary::Undo { .. } => {}
+            | RouteSummary::Undo { .. }
+            | RouteSummary::Redo { .. } => {}
         }
     }
     route
@@ -2537,7 +2533,8 @@ fn work_unit(request: &JobRequest) -> WorkUnit {
         | JobRequest::MkdirAll { .. }
         | JobRequest::CreateFile { .. }
         | JobRequest::ChangeAttributes { .. }
-        | JobRequest::Undo { .. } => WorkUnit::Items,
+        | JobRequest::Undo { .. }
+        | JobRequest::Redo { .. } => WorkUnit::Items,
     }
 }
 
@@ -3112,7 +3109,8 @@ impl<'a> RetryPlan<'a> {
             | JobRequest::CombineFiles { .. }
             | JobRequest::TrashRestore { .. }
             | JobRequest::TrashPurge { .. }
-            | JobRequest::Undo { .. } => return Err(RetryRefusal::Unsupported),
+            | JobRequest::Undo { .. }
+            | JobRequest::Redo { .. } => return Err(RetryRefusal::Unsupported),
         };
         let plan = Self { record, kind };
         let covered = match plan.kind {
@@ -3251,8 +3249,13 @@ struct Shared {
     backup_cleanup_failures: Mutex<Vec<BackupCleanupFailure>>,
     /// Exact backup facts known from durable ownership checkpoints.
     known_backups: Mutex<Vec<RecoveredBackup>>,
-    /// Durable slot payload. Active jobs are overlaid as [`EngineUndoStatus::Busy`].
-    undo_slot: Mutex<RecoveredUndo>,
+    /// Durable undo stack. Active jobs are overlaid as [`EngineUndoStatus::Busy`].
+    undo_stack: Mutex<UndoStack>,
+    /// Durable redo stack: steps undone since the last ordinary submission.
+    redo_stack: Mutex<UndoStack>,
+    undo_limits: Mutex<UndoLimits>,
+    /// Measured overwrite backup sizes by `(job, item index)` until armed.
+    backup_bytes: Mutex<BTreeMap<(u64, usize), u64>>,
     /// Retention can run concurrently with normal submissions, but must
     /// refuse while undo preflights and commits its reverse job.
     undo_submission: RwLock<()>,
@@ -3694,24 +3697,14 @@ fn undo_origin(request: &crate::JobRequest) -> Option<UndoOrigin> {
         crate::JobRequest::ChangeAttributes { .. } => Some(UndoOrigin::ChangeAttributes),
         crate::JobRequest::SplitFile { .. } => Some(UndoOrigin::SplitFile),
         crate::JobRequest::CombineFiles { .. } => Some(UndoOrigin::CombineFiles),
-        crate::JobRequest::Undo { .. } => None,
-    }
-}
-
-pub(crate) fn slot_sequence(slot: &RecoveredUndo) -> Option<u64> {
-    match slot {
-        RecoveredUndo::Empty => None,
-        RecoveredUndo::Ready(receipt)
-        | RecoveredUndo::Spent(receipt)
-        | RecoveredUndo::Consuming { receipt, .. } => Some(receipt.submission_sequence()),
-        RecoveredUndo::Unavailable(descriptor) => Some(descriptor.submission_sequence()),
+        crate::JobRequest::Undo { .. } | crate::JobRequest::Redo { .. } => None,
     }
 }
 
 fn terminal_candidate(shared: &Arc<Shared>, id: u64) -> Option<UndoCandidate> {
     let jobs = lock(&shared.jobs);
     let record = jobs.get(&id)?;
-    if matches!(record.spec.request, JobRequest::Undo { .. }) {
+    if record.spec.request.is_reverse() {
         return None;
     }
     if !record.state.is_terminal()
@@ -3730,25 +3723,6 @@ fn terminal_candidate(shared: &Arc<Shared>, id: u64) -> Option<UndoCandidate> {
     })
 }
 
-fn receipt_backup_ownerships(shared: &Arc<Shared>, receipt: &UndoReceipt) -> Vec<BackupOwnership> {
-    let backups = lock(&shared.known_backups);
-    backups
-        .iter()
-        .filter(|backup| {
-            backup.ownership.source_job_id() == receipt.source_job_id()
-                && receipt.effects().iter().any(|effect| {
-                    matches!(
-                        effect,
-                        UndoEffect::Replaced { target, backup: effect_backup, .. }
-                            if backup.ownership.destination() == target
-                                && &backup.ownership == effect_backup
-                    )
-                })
-        })
-        .map(|backup| backup.ownership.clone())
-        .collect()
-}
-
 /// Set or clear [`JobRecord::finalizing`]. A no-op if the job has vanished
 /// (cancelled/dropped mid-batch) — there is nothing left to mark.
 fn set_finalizing(shared: &Arc<Shared>, id: u64, value: bool) {
@@ -3762,78 +3736,11 @@ fn arm_terminal_job(shared: &Arc<Shared>, id: u64) {
         .get_mut(&id)
         .and_then(|record| record.reviewed.take());
     drop(review);
+    engine_redo::arm_reverse_job(shared, id);
     let Some(candidate) = terminal_candidate(shared, id) else {
         return;
     };
-
-    let obsolete = {
-        let mut slot = lock(&shared.undo_slot);
-        let unarmed = lock(&shared.journal)
-            .as_ref()
-            .and_then(|journal| journal.durable_undo().unarmed_sequence());
-        if slot_sequence(&slot)
-            .into_iter()
-            .chain(unarmed)
-            .any(|current| current >= candidate.submission_sequence)
-        {
-            return;
-        }
-
-        let previous = match &*slot {
-            RecoveredUndo::Ready(receipt) => receipt_backup_ownerships(shared, receipt),
-            _ => Vec::new(),
-        };
-        let next = if candidate.facts.unavailable_reasons.is_empty() {
-            let receipt = UndoReceipt::new(
-                candidate.source_job_id,
-                candidate.origin,
-                candidate.submission_sequence,
-                candidate.facts.effects,
-            );
-            if journal_write(shared, |journal| journal.record_undo_ready(&receipt)).is_err() {
-                *slot = RecoveredUndo::Unavailable(UndoUnavailable::new(
-                    candidate.source_job_id,
-                    candidate.origin,
-                    candidate.submission_sequence,
-                    "the undo slot could not be made durable",
-                ));
-                return;
-            }
-            RecoveredUndo::Ready(receipt)
-        } else {
-            let reason = match candidate.origin {
-                UndoOrigin::TrashRestore => crate::TRASH_RESTORE_UNDO_BARRIER_REASON.to_owned(),
-                UndoOrigin::TrashPurge => crate::TRASH_PURGE_UNDO_BARRIER_REASON.to_owned(),
-                _ => candidate
-                    .facts
-                    .unavailable_reasons
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| "operation contains an irreversible change".to_owned()),
-            };
-            let descriptor = UndoUnavailable::new(
-                candidate.source_job_id,
-                candidate.origin,
-                candidate.submission_sequence,
-                reason,
-            );
-            if journal_write(shared, |journal| {
-                journal.record_undo_unavailable(&descriptor)
-            })
-            .is_err()
-            {
-                *slot = RecoveredUndo::Unavailable(descriptor);
-                return;
-            }
-            RecoveredUndo::Unavailable(descriptor)
-        };
-        *slot = next;
-        previous
-    };
-
-    for ownership in obsolete {
-        let _ = schedule_backup_cleanup_shared(shared, ownership);
-    }
+    engine_undo::arm(shared, candidate);
 }
 
 fn reverse_job_record(
@@ -3937,7 +3844,8 @@ fn reverse_preflight_target(
     let item = plan.items().get(item_index)?;
     let path = match item {
         ReversePlanItem::RemoveCreated { target, .. }
-        | ReversePlanItem::RestoreReplaced { target, .. } => target.path(),
+        | ReversePlanItem::RestoreReplaced { target, .. }
+        | ReversePlanItem::CreateDirectory { target } => target.path(),
         ReversePlanItem::Relocate {
             source,
             destination,
@@ -3956,7 +3864,8 @@ fn reverse_preflight_target(
 
 fn reverse_plan_matches_provider(plan: &ReversePlan, identity: &ProviderIdentity) -> bool {
     plan.items().iter().all(|item| match item {
-        ReversePlanItem::RemoveCreated { target, .. } => target.provider() == identity,
+        ReversePlanItem::RemoveCreated { target, .. }
+        | ReversePlanItem::CreateDirectory { target } => target.provider() == identity,
         ReversePlanItem::Relocate {
             source,
             destination,
@@ -4402,7 +4311,10 @@ impl Engine {
                 pending_backup_cleanups: Mutex::new(Vec::new()),
                 backup_cleanup_failures: Mutex::new(Vec::new()),
                 known_backups: Mutex::new(Vec::new()),
-                undo_slot: Mutex::new(RecoveredUndo::Empty),
+                undo_stack: Mutex::new(UndoStack::default()),
+                redo_stack: Mutex::new(UndoStack::default()),
+                undo_limits: Mutex::new(UndoLimits::DEFAULT),
+                backup_bytes: Mutex::new(BTreeMap::new()),
                 undo_submission: RwLock::new(()),
                 submission_lock: Mutex::new(()),
                 decision_lock: Mutex::new(()),
@@ -4545,7 +4457,10 @@ impl Engine {
                 pending_backup_cleanups: Mutex::new(recovered.pending_backup_cleanups),
                 backup_cleanup_failures: Mutex::new(Vec::new()),
                 known_backups: Mutex::new(recovered.pending_backups),
-                undo_slot: Mutex::new(recovered.undo),
+                undo_stack: Mutex::new(recovered.undo_replay.stack),
+                redo_stack: Mutex::new(recovered.undo_replay.redo.stack),
+                undo_limits: Mutex::new(UndoLimits::DEFAULT),
+                backup_bytes: Mutex::new(recovered.backup_bytes),
                 undo_submission: RwLock::new(()),
                 submission_lock: Mutex::new(()),
                 decision_lock: Mutex::new(()),
@@ -4682,33 +4597,8 @@ impl Engine {
     }
 
     fn recover_consuming_undo(&self) -> Result<()> {
-        let consuming = match &*lock(&self.shared.undo_slot) {
-            RecoveredUndo::Consuming {
-                receipt,
-                reverse_job,
-            } => Some((receipt.clone(), *reverse_job)),
-            _ => None,
-        };
-        let Some((receipt, reverse_job)) = consuming else {
-            return Ok(());
-        };
-
-        let exists = lock(&self.shared.jobs).contains_key(&reverse_job.get());
-        if !exists {
-            let plan = plan_reversal(&receipt).map_err(|error| OpsError::Journal {
-                message: format!("cannot reconstruct prepared undo job: {error}"),
-            })?;
-            journal_write(&self.shared, |journal| {
-                journal.submitted_reverse(reverse_job, receipt.source_job_id(), plan.items())
-            })?;
-            lock(&self.shared.jobs).insert(
-                reverse_job.get(),
-                reverse_job_record(&receipt, plan.items().to_vec(), true),
-            );
-        }
-        journal_write(&self.shared, |journal| journal.record_undo_spent(&receipt))?;
-        *lock(&self.shared.undo_slot) = RecoveredUndo::Spent(receipt);
-        Ok(())
+        engine_redo::recover_consuming(&self.shared, engine_redo::Direction::Undo)?;
+        engine_redo::recover_consuming(&self.shared, engine_redo::Direction::Redo)
     }
 
     /// The VFS provider this engine routes jobs through.
@@ -4742,18 +4632,11 @@ impl Engine {
         {
             return false;
         }
-        let slot = lock(&self.shared.undo_slot);
-        match &*slot {
-            RecoveredUndo::Consuming { .. } => return false,
-            RecoveredUndo::Ready(receipt)
-                if receipt.effects().iter().any(|effect| {
-                    matches!(effect, crate::UndoEffect::Relocated { from: a, to: b, .. }
-                    if (a.path() == from && b.path() == to) || (a.path() == to && b.path() == from))
-                }) =>
-            {
-                return false
-            }
-            _ => {}
+        let stack = lock(&self.shared.undo_stack);
+        if engine_undo::holds_relocation(&stack, from, to)
+            || engine_undo::holds_relocation(&lock(&self.shared.redo_stack), from, to)
+        {
+            return false;
         }
         let journal = lock(&self.shared.journal);
         let Some(journal) = journal.as_ref() else {
@@ -4811,141 +4694,64 @@ impl Engine {
 
     /// Bounded global undo state. Any unfinished mutating job masks the slot as busy.
     pub fn undo_status(&self) -> EngineUndoStatus {
-        if lock(&self.shared.jobs)
-            .values()
-            .any(|record| record.running || !record.state.is_terminal())
-        {
-            return EngineUndoStatus::Busy;
-        }
-        let slot = lock(&self.shared.undo_slot).clone();
-        match slot {
-            RecoveredUndo::Empty | RecoveredUndo::Spent(_) => EngineUndoStatus::Empty,
-            RecoveredUndo::Consuming { .. } => EngineUndoStatus::Busy,
-            RecoveredUndo::Ready(receipt) => {
-                if lock(&self.shared.journal).is_none() {
-                    return unavailable_status(&receipt, "Undo requires a durable queue");
-                }
-                let provider_identity = match validated_provider_identity(&self.shared) {
-                    Ok(identity) => identity,
-                    Err(issue) => return unavailable_status(&receipt, issue.reason()),
-                };
-                let plan = match plan_reversal(&receipt) {
-                    Ok(plan) => plan,
-                    Err(error) => {
-                        return unavailable_status(
-                            &receipt,
-                            format!("Undo plan is not supported: {error}"),
-                        )
-                    }
-                };
-                if !reverse_plan_matches_provider(&plan, provider_identity) {
-                    return unavailable_status(
-                        &receipt,
-                        "Undo record belongs to a different storage provider",
-                    );
-                }
-                EngineUndoStatus::Ready(EngineUndoDescriptor {
-                    source_job_id: receipt.source_job_id(),
-                    origin: receipt.origin(),
-                    submission_sequence: receipt.submission_sequence(),
-                })
-            }
-            RecoveredUndo::Unavailable(descriptor) => EngineUndoStatus::Unavailable(descriptor),
-        }
+        engine_redo::status(&self.shared, engine_redo::Direction::Undo)
     }
 
     /// Consume the ready slot and submit its complete inverse as one durable queue job.
     pub fn submit_undo(&self) -> Result<JobId> {
-        let _submission = lock(&self.shared.submission_lock);
-        let undo_submission = self
-            .shared
-            .undo_submission
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        if lock(&self.shared.jobs)
-            .values()
-            .any(|record| record.running || !record.state.is_terminal())
-        {
-            return Err(crate::UndoSubmitError::Busy.into());
-        }
-        if lock(&self.shared.journal).is_none() {
-            return Err(crate::UndoSubmitError::PersistenceUnavailable.into());
-        }
-        let provider_identity = validated_provider_identity(&self.shared).map_err(|issue| {
-            if issue == ProviderIdentityIssue::Unconfigured {
-                crate::UndoSubmitError::ProviderIdentityUnavailable
-            } else {
-                crate::UndoSubmitError::Unavailable {
-                    reason: issue.reason().to_owned(),
-                }
-            }
-        })?;
+        engine_redo::submit(self, engine_redo::Direction::Undo)
+    }
 
-        let mut slot = lock(&self.shared.undo_slot);
-        let receipt = match &*slot {
-            RecoveredUndo::Empty => return Err(crate::UndoSubmitError::Empty.into()),
-            RecoveredUndo::Ready(receipt) => receipt.clone(),
-            RecoveredUndo::Unavailable(descriptor) => {
-                return Err(crate::UndoSubmitError::Unavailable {
-                    reason: descriptor.reason().to_owned(),
-                }
-                .into());
-            }
-            RecoveredUndo::Consuming { .. } => {
-                return Err(crate::UndoSubmitError::Consuming.into());
-            }
-            RecoveredUndo::Spent(_) => return Err(crate::UndoSubmitError::Spent.into()),
-        };
+    /// The top of the redo stack: the most recently undone step. Any
+    /// unfinished mutating job masks it as busy.
+    pub fn redo_status(&self) -> EngineUndoStatus {
+        engine_redo::status(&self.shared, engine_redo::Direction::Redo)
+    }
 
-        let plan = plan_reversal(&receipt).map_err(crate::UndoSubmitError::from)?;
-        if !reverse_plan_matches_provider(&plan, provider_identity) {
-            return Err(crate::UndoSubmitError::Unavailable {
-                reason: "Undo record belongs to a different storage provider".to_owned(),
-            }
-            .into());
-        }
-        if let Err(source) = preflight_reverse_plan_with_trash(
-            &plan,
-            provider_identity,
-            &*self.shared.provider,
-            &*self.shared.trash,
-        ) {
-            return Err(crate::UndoSubmitError::Preflight {
-                target: reverse_preflight_target(&plan, &source),
-                source,
-            }
-            .into());
-        }
+    /// Pop the most recently undone step and submit its forward replay as one
+    /// durable queue job, under the same proof, staleness and collision
+    /// checks as undo. Its completion pushes a normal undo entry.
+    ///
+    /// # Errors
+    ///
+    /// [`OpsError::Redo`] with a typed [`crate::RedoSubmitError`] when nothing
+    /// is submitted; [`OpsError::Journal`] when the queue refused a record.
+    pub fn submit_redo(&self) -> Result<JobId> {
+        engine_redo::submit(self, engine_redo::Direction::Redo)
+    }
 
-        let id = JobId::new(self.shared.next_id.fetch_add(1, Ordering::Relaxed));
-        journal_write(&self.shared, |journal| {
-            journal.record_undo_spend_prepared(&receipt, id)
-        })?;
-        *slot = RecoveredUndo::Consuming {
-            receipt: receipt.clone(),
-            reverse_job: id,
-        };
+    /// Every redo stack entry, newest (next to redo) first.
+    pub fn redo_stack_summary(&self) -> Vec<EngineUndoEntry> {
+        engine_undo::summary(&lock(&self.shared.redo_stack))
+    }
 
-        journal_write(&self.shared, |journal| {
-            journal.submitted_reverse(id, receipt.source_job_id(), plan.items())
-        })?;
+    /// Bound the undo stack, evicting at once whatever no longer fits.
+    ///
+    /// A journal refusal leaves the over-limit entries in place until the
+    /// next eviction; [`Self::set_undo_limits`] reports it.
+    pub fn with_undo_limits(self, limits: UndoLimits) -> Self {
+        let _ = self.set_undo_limits(limits);
+        self
+    }
 
-        let record = reverse_job_record(&receipt, plan.items().to_vec(), false);
-        lock(&self.shared.jobs).insert(id.get(), record);
-        self.shared.bump_order();
+    /// Replace the undo limits live. Entries beyond them are evicted from the
+    /// bottom now, durably, and their overwrite backups are discarded.
+    ///
+    /// # Errors
+    ///
+    /// [`OpsError::Journal`] if an eviction could not be recorded; entries
+    /// not yet evicted stay on the stack.
+    pub fn set_undo_limits(&self, limits: UndoLimits) -> Result<()> {
+        engine_undo::set_limits(&self.shared, limits)
+    }
 
-        if journal_write(&self.shared, |journal| journal.record_undo_spent(&receipt)).is_ok() {
-            *slot = RecoveredUndo::Spent(receipt);
-        }
-        drop(slot);
-        drop(undo_submission);
+    pub fn undo_limits(&self) -> UndoLimits {
+        *lock(&self.shared.undo_limits)
+    }
 
-        self.emit(JobEvent {
-            job: id,
-            generation: 1,
-        });
-        self.start_ready();
-        Ok(id)
+    /// Every undo stack entry, newest first. Bounded by the step limit.
+    pub fn undo_stack_summary(&self) -> Vec<EngineUndoEntry> {
+        engine_undo::summary(&lock(&self.shared.undo_stack))
     }
 
     /// Journal and perform cleanup of one exact obsolete overwrite backup.
@@ -5383,6 +5189,7 @@ impl Engine {
             sample_scope: None,
         };
 
+        engine_redo::clear(&self.shared)?;
         journal_write(&self.shared, |journal| {
             if let Some((_, encoded)) = prepared {
                 return journal.submit_prepared(encoded);
@@ -6144,7 +5951,7 @@ impl Engine {
     /// First nonterminal job referencing this mount, including reverse plans.
     /// Inspection stays beside queue-owned paths; no plans cross the API boundary.
     pub fn job_using_path(&self, root: &helm_vfs::VPath) -> Option<JobId> {
-        use crate::{JobRequest, ReversePlanItem};
+        use crate::JobRequest;
         let uses = |path: &helm_vfs::VPath| path.segments().starts_with(root.segments());
         // Sources can be directory ancestors of the mount. Moves keep a
         // shallow plan until their worker expands a merge/CrossDevice fallback.
@@ -6224,22 +6031,9 @@ impl Engine {
                             crate::CombineSource::Parts(parts) => parts.iter().any(overlaps),
                         }
                 }
-                JobRequest::Undo { .. } => record.reverse_items.as_ref().is_none_or(|items| {
-                    items.iter().any(|item| match item {
-                        ReversePlanItem::RemoveCreated { target, .. } => overlaps(target.path()),
-                        ReversePlanItem::Relocate {
-                            source,
-                            destination,
-                            ..
-                        } => overlaps(source.path()) || overlaps(destination.path()),
-                        ReversePlanItem::RestoreReplaced { target, backup, .. } => {
-                            overlaps(target.path()) || overlaps(backup.destination().path())
-                        }
-                        ReversePlanItem::RestoreTrashed { original, .. } => {
-                            overlaps(original.path())
-                        }
-                    })
-                }),
+                JobRequest::Undo { .. } | JobRequest::Redo { .. } => {
+                    engine_redo::reverse_job_touches(record, overlaps)
+                }
             };
             (request_uses
                 || record.items.iter().any(|item| {
@@ -6657,7 +6451,7 @@ impl Engine {
         let end = start
             .saturating_add(len as usize)
             .min(record.failures.len());
-        let is_undo = matches!(record.spec.request, JobRequest::Undo { .. });
+        let is_undo = record.spec.request.is_reverse();
         Some(FailureWindow {
             failures: record.failures[start..end]
                 .iter()
@@ -8032,8 +7826,9 @@ fn run_item(
     let checkpoint = |state: BackupCheckpoint,
                       ownership: &BackupOwnership|
      -> std::result::Result<(), VfsError> {
+        let measured = engine_undo::measure_backup(shared, state, ownership);
         let recorded = journal_write(shared, |journal| match state {
-            BackupCheckpoint::Owned => journal.record_backup_owned(ownership),
+            BackupCheckpoint::Owned => journal.record_backup_owned_sized(ownership, measured),
             BackupCheckpoint::Stashed => journal.record_backup_stashed(ownership),
             BackupCheckpoint::Published => journal.record_backup_published(ownership),
         });
@@ -9504,7 +9299,8 @@ fn batch_step(
 fn reverse_item_paths(item: &ReversePlanItem) -> (Option<VPath>, VPath) {
     match item {
         ReversePlanItem::RemoveCreated { target, .. }
-        | ReversePlanItem::RestoreReplaced { target, .. } => (None, target.path().clone()),
+        | ReversePlanItem::RestoreReplaced { target, .. }
+        | ReversePlanItem::CreateDirectory { target } => (None, target.path().clone()),
         ReversePlanItem::Relocate {
             source,
             destination,
@@ -9520,6 +9316,7 @@ fn reverse_failure(outcome: ReverseItemOutcome) -> Option<VfsError> {
         | ReverseItemOutcome::Relocated
         | ReverseItemOutcome::ReplacementRestored
         | ReverseItemOutcome::TrashRestored
+        | ReverseItemOutcome::DirectoryCreated
         | ReverseItemOutcome::AlreadyRemoved
         | ReverseItemOutcome::AlreadyRelocated
         | ReverseItemOutcome::AlreadyRestored
@@ -9579,12 +9376,14 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
             None
         };
         let relocated = matches!(outcome, ReverseItemOutcome::Relocated);
+        let realized = engine_redo::realized(&shared, id, &item, &outcome);
         let failure = reverse_failure(outcome);
         let (event, stop) = {
             let mut jobs = lock(&shared.jobs);
             let Some(record) = jobs.get_mut(&id) else {
                 return;
             };
+            engine_redo::note_realized(record, record.cursor, &realized);
             record.cursor = record.cursor.saturating_add(1);
             record.progress.items_done = record.progress.items_done.saturating_add(1);
             let stop = if let Some(error) = failure.clone() {
@@ -9610,7 +9409,12 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
                 };
                 (record.cursor.saturating_sub(1), source)
             });
-            journal.finished_reverse(JobId::new(id), index, failure.is_none())?;
+            journal.finished_reverse_realized(
+                JobId::new(id),
+                index,
+                failure.is_none(),
+                realized,
+            )?;
             if relocated {
                 if let Some(source) = source {
                     journal.record_managed_inverse(source, &item)?;
@@ -10792,6 +10596,12 @@ mod decision_durability_tests {
         );
     }
 }
+
+#[path = "engine_redo.rs"]
+mod engine_redo;
+
+#[path = "engine_undo.rs"]
+mod engine_undo;
 
 #[cfg(test)]
 #[path = "failure_parking_tests.rs"]

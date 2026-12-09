@@ -155,6 +155,14 @@ pub enum JobRequest {
     /// Callers create this only through `Engine::submit_undo`; carrying the
     /// source id makes the durable queue record self-describing.
     Undo { source_job_id: JobId },
+    /// One engine-owned forward job re-applying the most recently undone step.
+    ///
+    /// Callers create this only through `Engine::submit_redo`. `origin` is the
+    /// undone operation's kind, which the redone step's new undo entry keeps.
+    Redo {
+        source_job_id: JobId,
+        origin: crate::UndoOrigin,
+    },
 }
 
 /// The History group for a request, independent of its execution outcome.
@@ -192,7 +200,7 @@ pub fn op_kind(request: &JobRequest) -> OpKind {
         JobRequest::Pack { .. }
         | JobRequest::SplitFile { .. }
         | JobRequest::CombineFiles { .. } => OpKind::Archive,
-        JobRequest::Undo { .. } => OpKind::Other,
+        JobRequest::Undo { .. } | JobRequest::Redo { .. } => OpKind::Other,
     }
 }
 
@@ -241,7 +249,13 @@ impl JobRequest {
             Self::SplitFile { .. } => "split-file",
             Self::CombineFiles { .. } => "combine-files",
             Self::Undo { .. } => "undo",
+            Self::Redo { .. } => "redo",
         }
+    }
+
+    /// An engine-owned job that runs a reverse plan: undo or redo.
+    pub(crate) fn is_reverse(&self) -> bool {
+        matches!(self, Self::Undo { .. } | Self::Redo { .. })
     }
 
     pub(crate) fn has_exact_target(&self) -> bool {
