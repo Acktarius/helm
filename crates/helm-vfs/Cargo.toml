@@ -21,7 +21,7 @@ notify = "8"
 thiserror = { workspace = true }
 helm-platform = { path = "../helm-platform" }
 zip = "8"
-# Reuse ZIP?s locked primitives to verify AES tags the decoder leaves unread.
+# Reuse the ZIP dependency's locked primitives to verify AES tags the decoder leaves unread.
 hmac = "0.13"
 pbkdf2 = "0.13"
 sha1 = "0.11"
