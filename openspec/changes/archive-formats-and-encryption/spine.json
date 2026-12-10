@@ -1,0 +1,51 @@
+{
+  "change": "archive-formats-and-encryption",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Compressed tar browsing and indexing",
+      "library": "helm-vfs tar provider",
+      "runtimeOwner": "Workspace archive mount and listing worker",
+      "writes": "Bounded member index and index progress",
+      "reads": "Compressed archive stream",
+      "uiConsumer": "Pane window and archive-index query",
+      "evidence": "tasks/1.2 and tasks/5.2"
+    },
+    {
+      "capability": "ISO browsing",
+      "library": "helm-vfs ISO provider",
+      "runtimeOwner": "Workspace archive mount",
+      "writes": "Directory listings, member bytes and UDF status",
+      "reads": "ISO descriptors and directory extents",
+      "uiConsumer": "CLI, desktop and TUI panes",
+      "evidence": "tasks/2.2 and tasks/5.2"
+    },
+    {
+      "capability": "Archive unlock and password lifetime",
+      "library": "helm-core password store and helm-vfs providers",
+      "runtimeOwner": "archive.unlock and archive.forget_passwords commands",
+      "writes": "Verified in-memory password and typed refusals",
+      "reads": "Archive identity and write-only password",
+      "uiConsumer": "CLI, desktop and TUI password prompts",
+      "evidence": "tasks/4.1 and tasks/4.5"
+    },
+    {
+      "capability": "Pack, unpack, test and transfer",
+      "library": "helm-ops and helm-vfs archive codecs",
+      "runtimeOwner": "Queue worker executing archive and transfer jobs",
+      "writes": "Staged archive or extracted file, typed item result or parked question",
+      "reads": "Input archive or source files and session password",
+      "uiConsumer": "Queue, pack dialogs and CLI archive commands",
+      "evidence": "tasks/4.3 and tasks/5.2"
+    },
+    {
+      "capability": "Archive API and settings",
+      "library": "helm-api and helm-core settings store",
+      "runtimeOwner": "Command dispatcher and settings update handler",
+      "writes": "Retention setting, archive status and redacted events",
+      "reads": "Typed command, setting update or query",
+      "uiConsumer": "CLI JSON, desktop and TUI",
+      "evidence": "tasks/4.2, tasks/4.4, tasks/6.1 and tasks/7.1"
+    }
+  ]
+}
