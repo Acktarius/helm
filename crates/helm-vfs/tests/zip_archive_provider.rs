@@ -3,12 +3,13 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::io::{Cursor, Write};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use helm_testkit::FakeVfs;
 use helm_vfs::{
-    DeleteMode, FileType, ListOptions, RenameOptions, VPath, VfsError, VfsProvider, WriteOptions,
-    ZipArchiveProvider,
+    ArchiveEncryptionMethod, ArchiveKey, ArchivePassword, ArchivePasswordScope,
+    ArchivePasswordSource, DeleteMode, FileType, ListOptions, RenameOptions, VPath, VfsError,
+    VfsProvider, WriteOptions, ZipArchiveProvider,
 };
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -271,7 +272,7 @@ fn truncated_zip_list_returns_typed_error() {
 }
 
 #[test]
-fn encrypted_member_read_is_refused() {
+fn encrypted_zip_read_requires_a_password() {
     let photo = b"secret-bytes";
     let mut cursor = Cursor::new(Vec::new());
     {
@@ -296,13 +297,230 @@ fn encrypted_member_read_is_refused() {
     );
 
     let err = zip.read(&vp("/secret.txt")).expect_err("encrypted read");
-    assert!(
-        matches!(
-            err,
-            VfsError::Unsupported { op: "read" } | VfsError::InvalidInput { .. }
-        ),
-        "encrypted member must be a typed refusal, got {err:?}"
+    assert_eq!(list_names(&zip, &vp("/")), ["secret.txt"]);
+    assert_eq!(
+        zip.metadata(&vp("/secret.txt")).unwrap().size,
+        photo.len() as u64
     );
+    assert_eq!(
+        err,
+        VfsError::ArchivePasswordRequired {
+            archive: vp("/data/enc.zip"),
+            scope: ArchivePasswordScope::Members,
+            method: ArchiveEncryptionMethod::ZipAes,
+        },
+    );
+}
+
+const ZIP_CRYPTO: &[u8] = include_bytes!("fixtures/zip-zipcrypto.zip");
+const AES_128: &[u8] = include_bytes!("fixtures/zip-aes128.zip");
+const AES_192: &[u8] = include_bytes!("fixtures/zip-aes192.zip");
+const AES_256: &[u8] = include_bytes!("fixtures/zip-aes256.zip");
+const FIXTURE_PASSWORD: &str = "helm-fixture";
+const FIXTURE_PAYLOAD: &[u8] = b"Helm ZIP interoperability fixture.\n";
+
+struct FixturePasswordSource {
+    password: Option<&'static str>,
+    lookups: Mutex<Vec<ArchiveKey>>,
+    rejections: Mutex<Vec<ArchiveKey>>,
+}
+
+impl ArchivePasswordSource for FixturePasswordSource {
+    fn password_for(&self, key: &ArchiveKey) -> Option<ArchivePassword> {
+        self.lookups.lock().unwrap().push(key.clone());
+        self.password
+            .map(|password| ArchivePassword::new(password.to_owned()))
+    }
+
+    fn rejected(&self, key: &ArchiveKey) {
+        self.rejections.lock().unwrap().push(key.clone());
+    }
+}
+
+fn sourced_zip(
+    bytes: &[u8],
+    password: Option<&'static str>,
+) -> (ZipArchiveProvider, Arc<FixturePasswordSource>, ArchiveKey) {
+    let relative = vp("/archive.zip");
+    let archive_path = vp("/outer.zip/archive.zip");
+    let parent = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/archive.zip", bytes.to_vec())
+            .build(),
+    );
+    let meta = parent.metadata(&relative).unwrap();
+    let key = ArchiveKey {
+        path: archive_path.clone(),
+        size: meta.size,
+        mtime: meta.mtime,
+    };
+    let source = Arc::new(FixturePasswordSource {
+        password,
+        lookups: Mutex::default(),
+        rejections: Mutex::default(),
+    });
+    let provider = ZipArchiveProvider::new(parent, relative)
+        .with_password_source(archive_path, source.clone());
+    (provider, source, key)
+}
+
+#[test]
+fn reads_all_supported_encryption_methods_from_reference_zips() {
+    for (fixture, method) in [
+        (ZIP_CRYPTO, ArchiveEncryptionMethod::ZipCrypto),
+        (AES_128, ArchiveEncryptionMethod::ZipAes),
+        (AES_192, ArchiveEncryptionMethod::ZipAes),
+        (AES_256, ArchiveEncryptionMethod::ZipAes),
+    ] {
+        let member = vp("/member.txt");
+        let (locked, source, key) = sourced_zip(fixture, None);
+        assert_eq!(list_names(&locked, &vp("/")), ["member.txt"]);
+        assert_eq!(
+            locked.metadata(&member).unwrap().size,
+            FIXTURE_PAYLOAD.len() as u64
+        );
+        assert!(source.lookups.lock().unwrap().is_empty());
+        assert_eq!(
+            locked.read(&member).expect_err("password needed"),
+            VfsError::ArchivePasswordRequired {
+                archive: key.path,
+                scope: ArchivePasswordScope::Members,
+                method
+            },
+        );
+
+        let (unlocked, source, key) = sourced_zip(fixture, Some(FIXTURE_PASSWORD));
+        assert_eq!(read_all(&unlocked, &member), FIXTURE_PAYLOAD);
+        assert_eq!(*source.lookups.lock().unwrap(), [key]);
+        assert!(source.rejections.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn rejects_wrong_passwords_before_returning_a_read_handle() {
+    let member = vp("/member.txt");
+    for fixture in [ZIP_CRYPTO, AES_128, AES_192, AES_256] {
+        assert_rejected(fixture, "wrong synthetic password", &member);
+    }
+}
+
+fn assert_rejected(fixture: &[u8], password: &'static str, member: &VPath) {
+    let (provider, source, key) = sourced_zip(fixture, Some(password));
+    let err = provider
+        .read(member)
+        .expect_err("unverified member must not yield a read handle");
+    assert!(!format!("{err} {err:?}").contains(password));
+    assert_eq!(
+        err,
+        VfsError::ArchivePasswordRejected {
+            archive: key.path.clone()
+        }
+    );
+    assert_eq!(*source.rejections.lock().unwrap(), [key]);
+}
+
+#[test]
+fn rejects_zipcrypto_header_collision_at_crc() {
+    const COLLISION_PASSWORD: &str = "wrong-fixture-797";
+    let mut archive = zip::ZipArchive::new(Cursor::new(ZIP_CRYPTO)).unwrap();
+    let mut entry = archive
+        .by_index_decrypt(0, COLLISION_PASSWORD.as_bytes())
+        .expect("1-byte check passes");
+    let error = std::io::Read::read_to_end(&mut entry, &mut Vec::new()).expect_err("CRC must fail");
+    assert_eq!(error.to_string(), "Invalid checksum");
+    assert_rejected(ZIP_CRYPTO, COLLISION_PASSWORD, &vp("/member.txt"));
+}
+
+#[test]
+fn refuses_unsupported_zip_encryption_without_looking_up_passwords() {
+    let mut fixture = ZIP_CRYPTO.to_vec();
+    let (header, central) = {
+        let mut archive = zip::ZipArchive::new(Cursor::new(&fixture)).unwrap();
+        let entry = archive.by_index_raw(0).unwrap();
+        (
+            entry.header_start() as usize,
+            entry.central_header_start() as usize,
+        )
+    };
+    // PKWARE strong-encryption flag in both headers.
+    fixture[header + 6] |= 1 << 6;
+    fixture[central + 8] |= 1 << 6;
+    let (zip, source, _) = sourced_zip(&fixture, Some(FIXTURE_PASSWORD));
+    assert_eq!(list_names(&zip, &vp("/")), ["member.txt"]);
+    assert!(matches!(
+        zip.read(&vp("/member.txt")),
+        Err(VfsError::ArchiveEncryptionUnsupported { .. })
+    ));
+    assert!(source.lookups.lock().unwrap().is_empty());
+}
+
+#[test]
+fn rejects_undersized_zip_aes_payload_before_password_lookup() {
+    let mut fixture = AES_256.to_vec();
+    let central = {
+        let mut archive = zip::ZipArchive::new(Cursor::new(&fixture)).unwrap();
+        let entry = archive.by_index_raw(0).unwrap();
+        entry.central_header_start() as usize
+    };
+    fixture[central + 20..central + 24].copy_from_slice(&1u32.to_le_bytes());
+    let (zip, source, _) = sourced_zip(&fixture, Some(FIXTURE_PASSWORD));
+    assert!(matches!(
+        zip.read(&vp("/member.txt")),
+        Err(VfsError::InvalidInput { .. })
+    ));
+    assert!(source.lookups.lock().unwrap().is_empty());
+}
+
+#[test]
+fn refuses_zipcrypto_rewrite_that_would_drop_encryption_metadata() {
+    let (zip, source, _) = sourced_zip(ZIP_CRYPTO, Some(FIXTURE_PASSWORD));
+    let mut write = zip.write(&vp("/new.txt"), WriteOptions::default()).unwrap();
+    write.write_all(b"added member").unwrap();
+    assert_eq!(
+        write.finish(),
+        Err(VfsError::Unsupported {
+            op: "rewrite encrypted zip"
+        })
+    );
+    assert!(source.lookups.lock().unwrap().is_empty());
+    assert_eq!(list_names(&zip, &vp("/")), ["member.txt"]);
+    assert_eq!(read_all(&zip, &vp("/member.txt")), FIXTURE_PAYLOAD);
+}
+
+#[test]
+fn deleting_the_last_zipcrypto_member_needs_no_password() {
+    let (zip, source, _) = sourced_zip(ZIP_CRYPTO, None);
+    zip.delete(&vp("/member.txt"), DeleteMode::Single).unwrap();
+    assert!(list_names(&zip, &vp("/")).is_empty());
+    assert!(source.lookups.lock().unwrap().is_empty());
+}
+
+#[test]
+fn authenticates_zip_aes_even_when_the_payload_is_empty() {
+    const PASSWORD: &str = "fixture-??";
+    for (compression, payload) in [
+        (CompressionMethod::Stored, Vec::new()),
+        (CompressionMethod::Deflated, FIXTURE_PAYLOAD.repeat(100)),
+    ] {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default()
+            .compression_method(compression)
+            .with_aes_encryption(zip::AesMode::Aes256, PASSWORD);
+        writer.start_file(r"docs\member.txt", options).unwrap();
+        writer.write_all(&payload).unwrap();
+        let mut fixture = writer.finish().unwrap().into_inner();
+        let member = vp("/docs/member.txt");
+        let (zip, _, _) = sourced_zip(&fixture, Some(PASSWORD));
+        assert_eq!(read_all(&zip, &member), payload);
+
+        let last = {
+            let mut archive = zip::ZipArchive::new(Cursor::new(&fixture)).unwrap();
+            let entry = archive.by_index_raw(0).unwrap();
+            (entry.data_start().unwrap() + entry.compressed_size() - 1) as usize
+        };
+        fixture[last] ^= 0x80;
+        assert_rejected(&fixture, PASSWORD, &member);
+    }
 }
 
 #[test]

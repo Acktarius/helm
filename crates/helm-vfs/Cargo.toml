@@ -21,6 +21,10 @@ notify = "8"
 thiserror = { workspace = true }
 helm-platform = { path = "../helm-platform" }
 zip = "8"
+# Reuse ZIP?s locked primitives to verify AES tags the decoder leaves unread.
+hmac = "0.13"
+pbkdf2 = "0.13"
+sha1 = "0.11"
 tar = "0.4"
 flate2 = "1"
 lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "encoder", "xz"] }

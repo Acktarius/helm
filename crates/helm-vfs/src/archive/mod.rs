@@ -17,6 +17,7 @@ mod tar_stream;
 mod verify;
 mod walk;
 mod zip;
+mod zip_password;
 
 pub use inspect::{
     inspect_archive_bytes, inspect_archive_from_provider, ArchiveInspectLimits,

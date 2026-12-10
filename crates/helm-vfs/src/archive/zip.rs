@@ -5,11 +5,12 @@ use std::io::{Cursor, Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use zip::read::ZipReadOptions;
+use zip::read::HasZipMetadata;
 use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use super::zip_password::EncryptedZipMember;
 use crate::error::{Result, VfsError};
 use crate::name::VfsName;
 use crate::provider::{
@@ -18,6 +19,7 @@ use crate::provider::{
     WriteHandle, WriteOptions, WriteSink,
 };
 use crate::vpath::VPath;
+use crate::{ArchiveKey, ArchivePasswordScope, ArchivePasswordSource};
 
 /// Shared state for [`ZipArchiveProvider`] and in-flight write sinks.
 struct ZipInner {
@@ -31,6 +33,7 @@ struct ZipInner {
 /// rebuild the archive and replace the blob on the parent only on success.
 pub struct ZipArchiveProvider {
     inner: Arc<ZipInner>,
+    passwords: Option<(VPath, Arc<dyn ArchivePasswordSource>)>,
 }
 
 impl ZipArchiveProvider {
@@ -43,7 +46,20 @@ impl ZipArchiveProvider {
                 parent,
                 archive_path,
             }),
+            passwords: None,
         }
+    }
+
+    /// Attach the mount's password source. `archive` is the full virtual path,
+    /// which can include outer archives or mounts absent from the parent path.
+    #[must_use]
+    pub fn with_password_source(
+        mut self,
+        archive: VPath,
+        source: Arc<dyn ArchivePasswordSource>,
+    ) -> Self {
+        self.passwords = Some((archive, source));
+        self
     }
 
     /// Absolute path of the archive file on the parent provider.
@@ -75,6 +91,38 @@ impl ZipArchiveProvider {
             .map(VfsName::display)
             .collect::<Vec<_>>()
             .join("/")
+    }
+
+    fn read_encrypted_member(
+        &self,
+        archive: ZipArchive<Cursor<&[u8]>>,
+        archive_size: u64,
+        index: usize,
+        member: EncryptedZipMember<'_>,
+    ) -> Result<Vec<u8>> {
+        let required = |archive: &VPath| VfsError::ArchivePasswordRequired {
+            archive: archive.clone(),
+            scope: ArchivePasswordScope::Members,
+            method: member.method(),
+        };
+        let (archive_path, source) = self
+            .passwords
+            .as_ref()
+            .ok_or_else(|| required(&self.inner.archive_path))?;
+        let metadata = self.inner.parent.metadata(&self.inner.archive_path)?;
+        let key = ArchiveKey {
+            path: archive_path.clone(),
+            size: archive_size,
+            mtime: metadata.mtime,
+        };
+        let password = source
+            .password_for(&key)
+            .ok_or_else(|| required(archive_path))?;
+        let result = member.read(archive, index, &password, archive_path);
+        if matches!(result, Err(VfsError::ArchivePasswordRejected { .. })) {
+            source.rejected(&key);
+        }
+        result
     }
 
     fn publish_bytes(inner: &ZipInner, bytes: &[u8]) -> Result<()> {
@@ -184,34 +232,40 @@ impl VfsProvider for ZipArchiveProvider {
             });
         }
         let bytes = Self::load_bytes(&self.inner)?;
-        let mut archive = Self::open_archive(bytes)?;
+        let mut archive = ZipArchive::new(Cursor::new(bytes.as_slice()))
+            .map_err(|err| map_zip_error(&err, "/"))?;
         let key = Self::member_key(path);
         if dir_exists(&mut archive, &key) && !file_exists(&mut archive, &key) {
             return Err(VfsError::IsADirectory {
                 path: path.display(),
             });
         }
-        let mut file = match open_entry_by_name(&mut archive, &key) {
-            Ok(f) => f,
-            Err(VfsError::NotFound { .. }) => {
-                return Err(VfsError::NotFound {
-                    path: path.display(),
-                });
-            }
-            Err(err) => return Err(err),
-        };
+        let index = entry_index(&mut archive, &key).ok_or_else(|| VfsError::NotFound {
+            path: path.display(),
+        })?;
+        let file = open_entry(&mut archive, index)?;
         if is_dir_name(&member_name(&file)) {
             return Err(VfsError::IsADirectory {
                 path: path.display(),
             });
         }
-        if file.encrypted() {
-            return Err(VfsError::Unsupported { op: "read" });
-        }
-        let mut content = Vec::new();
-        file.read_to_end(&mut content).map_err(|err| VfsError::Io {
-            message: format!("{}: {err}", path.display()),
-        })?;
+        let encrypted = EncryptedZipMember::inspect(&file, &bytes, path)?;
+        drop(file);
+        let content = match encrypted {
+            Some(member) => {
+                self.read_encrypted_member(archive, bytes.len() as u64, index, member)?
+            }
+            None => {
+                let mut file = archive
+                    .by_index(index)
+                    .map_err(|err| map_zip_error(&err, &path.display()))?;
+                let mut content = Vec::new();
+                file.read_to_end(&mut content).map_err(|err| VfsError::Io {
+                    message: format!("{}: {err}", path.display()),
+                })?;
+                content
+            }
+        };
         Ok(ReadHandle::new(Box::new(BytesSource {
             bytes: content,
             pos: 0,
@@ -571,7 +625,7 @@ fn apply_edit<R: Read + std::io::Seek, W: Write + std::io::Seek>(
             }
             for (index, new_name) in renames {
                 let file = open_entry(src, index)?;
-                if file.encrypted() {
+                if file.encrypted() || EncryptedZipMember::unsupported_flags(&file) {
                     return Err(VfsError::Unsupported { op: "rename" });
                 }
                 writer
@@ -596,6 +650,13 @@ where
         let name = member_name(&file);
         if skip(&name) {
             continue;
+        }
+        // The writer can carry WinZip AES metadata through a raw copy. It
+        // cannot preserve the encryption flags of ZipCrypto or PKWARE entries.
+        if EncryptedZipMember::unsupported_flags(&file)
+            || (file.encrypted() && file.get_metadata().aes_mode.is_none())
+        {
+            return unsupported("rewrite encrypted zip");
         }
         writer
             .raw_copy_file(file)
@@ -780,26 +841,26 @@ fn open_entry<'a, R: Read + std::io::Seek>(
     archive: &'a mut ZipArchive<R>,
     index: usize,
 ) -> Result<zip::read::ZipFile<'a, R>> {
-    // Listing/metadata must not demand a password; encrypted content is refused
-    // only when the caller tries to read member bytes.
+    // A raw entry exposes metadata without constructing a decoder or reading ciphertext.
     archive
-        .by_index_with_options(index, ZipReadOptions::new().ignore_encryption_flag(true))
+        .by_index_raw(index)
         .map_err(|err| map_zip_error(&err, "/"))
+}
+
+fn entry_index<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>, name: &str) -> Option<usize> {
+    // Members written with `\` separators are matched by normalized name.
+    archive.index_for_name(name).or_else(|| {
+        (0..archive.len()).find(|&i| open_entry(archive, i).is_ok_and(|f| member_name(&f) == name))
+    })
 }
 
 fn open_entry_by_name<'a, R: Read + std::io::Seek>(
     archive: &'a mut ZipArchive<R>,
     name: &str,
 ) -> Result<zip::read::ZipFile<'a, R>> {
-    let index = match archive.index_for_name(name) {
-        Some(index) => index,
-        // Members written with `\` separators are matched by normalized name.
-        None => (0..archive.len())
-            .find(|&i| open_entry(archive, i).is_ok_and(|f| member_name(&f) == name))
-            .ok_or_else(|| VfsError::NotFound {
-                path: format!("/{name}"),
-            })?,
-    };
+    let index = entry_index(archive, name).ok_or_else(|| VfsError::NotFound {
+        path: format!("/{name}"),
+    })?;
     open_entry(archive, index)
 }
 
@@ -896,7 +957,7 @@ fn file_exists<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>, key: &str) 
     }
 }
 
-fn map_zip_error(err: &ZipError, path: &str) -> VfsError {
+pub(super) fn map_zip_error(err: &ZipError, path: &str) -> VfsError {
     match err {
         ZipError::FileNotFound => VfsError::NotFound {
             path: path.to_owned(),
