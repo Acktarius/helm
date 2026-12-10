@@ -75,28 +75,30 @@ const PRIMARY: &[u8] = include_bytes!("../fuzz/corpus/iso_list/primary");
 const JOLIET: &[u8] = include_bytes!("../fuzz/corpus/iso_list/joliet");
 const UDF: &[u8] = include_bytes!("../fuzz/corpus/iso_list/udf_bridge");
 
-fn mount(bytes: &[u8]) -> Arc<dyn VfsProvider + Send + Sync> {
-    let path = VPath::parse("/disc.iso").unwrap();
+fn mount(
+    bytes: &[u8],
+) -> std::result::Result<Arc<dyn VfsProvider + Send + Sync>, Box<dyn std::error::Error>> {
+    let path = VPath::parse("/disc.iso")?;
     let parent = Arc::new(
         helm_testkit::FakeVfs::builder()
             .file_with_content("/disc.iso", bytes.to_vec())
             .build(),
     );
-    let kind = sniff_archive(parent.as_ref(), &path).unwrap();
-    open_archive_provider(parent, path, kind).unwrap()
+    let kind = sniff_archive(parent.as_ref(), &path)?;
+    Ok(open_archive_provider(parent, path, kind)?)
 }
 
 #[test]
 fn iso_mount_prefers_joliet_and_streams_visible_and_hidden_members() {
     use helm_vfs::{DeleteMode, ListOptions, RenameOptions, VfsError, WriteOptions};
 
-    let primary = mount(PRIMARY);
+    let primary = mount(PRIMARY).unwrap();
     let primary_path = VPath::parse("/DOCS/README.TXT").unwrap();
     assert_eq!(
         primary.read(&primary_path).unwrap().read_to_end().unwrap(),
         b"hello from ISO\n",
     );
-    let joliet = mount(JOLIET);
+    let joliet = mount(JOLIET).unwrap();
     let root = VPath::root();
     let entries: Vec<_> = joliet
         .list(&root, ListOptions::default())
@@ -152,6 +154,7 @@ fn iso_mount_prefers_joliet_and_streams_visible_and_hidden_members() {
     assert!(!(caps.write || caps.mkdir || caps.delete || caps.rename || caps.watch));
 
     assert!(mount(UDF)
+        .unwrap()
         .archive_index_status()
         .is_some_and(|status| status.udf_present));
     assert!(!joliet.archive_index_status().unwrap().udf_present);
@@ -255,7 +258,7 @@ fn iso_refuses_directories_above_the_record_cap_without_a_partial_listing() {
         image[start..start + file.len()].copy_from_slice(&file);
     }
 
-    let provider = mount(&image);
+    let provider = mount(&image).unwrap();
     assert_eq!(
         provider
             .list(&VPath::root(), ListOptions::default())

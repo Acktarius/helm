@@ -259,21 +259,10 @@ mod listing_tests {
         let path = VPath::parse("/").expect("root");
         let table = ListingTable::enumerate(&vfs, &path).expect("enumerate");
         let WindowResult {
-            selection_context: _,
-            quick_search: _,
-            usage: _,
-            git: _,
-            initial_read_count: _,
-            file_colors_recheck_at: _,
-            source_id: _,
             rows,
             total,
-            generation: _,
-            cursor_index: _,
             complete,
-            enumeration_phase: _,
-            has_parent_entry: _,
-            listing_error: _,
+            ..
         } = table.query_window(0, 100);
         assert_eq!(total, 4);
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
