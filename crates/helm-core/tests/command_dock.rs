@@ -1,9 +1,11 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use helm_api::*;
+use helm_core::managed::ManagedStore;
 use helm_core::{default_keymap, handle_command, handle_query, Workspace};
 use helm_platform::shell::{FakeShellRun, FakeShellRunner, OutputChunk, OutputStream};
 use helm_platform::terminal::FakeTerminal;
@@ -20,10 +22,21 @@ fn workspace(mounts: MountTable, folder: &str) -> Workspace {
     Workspace::new(mounts, path(folder), path(folder)).expect("fixture workspace")
 }
 
-fn history_workspace(dir: &std::path::Path) -> Workspace {
+fn local_mounts(dir: &Path) -> MountTable {
     let mut mounts = MountTable::new();
     mounts.mount(path("/"), Arc::new(LocalProvider::new(dir.into())));
-    let mut ws = workspace(mounts, "/");
+    mounts
+}
+
+fn local_workspace(dir: &Path, folder: &str) -> Workspace {
+    let mut ws = workspace(local_mounts(dir), folder);
+    // Fake shell runners and terminal launchers still look up managed auto-env.
+    ws.set_managed_store(ManagedStore::at(dir.join("managed")));
+    ws
+}
+
+fn history_workspace(dir: &Path) -> Workspace {
+    let mut ws = local_workspace(dir, "/");
     ws.set_settings_store(helm_core::SettingsStore::at(dir.join("settings.toml")));
     ws
 }
@@ -167,10 +180,10 @@ fn workspace_shell_failure_missing_program_keeps_one_corrective_action() {
 #[test]
 fn workspace_reports_output_and_exit_in_one_clock_interval() {
     let dir = tempfile::tempdir().unwrap();
-    let mut mounts = MountTable::new();
-    mounts.mount(path("/"), Arc::new(LocalProvider::new(dir.path().into())));
     let clock = Arc::new(helm_testkit::TestClock::new(Duration::ZERO));
-    let mut ws = Workspace::new_with_clock(mounts, path("/"), path("/"), clock).unwrap();
+    let mut ws =
+        Workspace::new_with_clock(local_mounts(dir.path()), path("/"), path("/"), clock).unwrap();
+    ws.set_managed_store(ManagedStore::at(dir.path().join("managed")));
     let events = ws.subscribe();
     let fake = Arc::new(FakeShellRunner::new([FakeShellRun::Output {
         chunks: vec![
@@ -234,9 +247,7 @@ fn workspace_reports_output_and_exit_in_one_clock_interval() {
 #[test]
 fn history_and_completion_use_dispatch_and_preserve_private_lines() {
     let dir = tempfile::tempdir().unwrap();
-    let mut mounts = MountTable::new();
-    mounts.mount(path("/"), Arc::new(LocalProvider::new(dir.path().into())));
-    let mut ws = workspace(mounts, "/");
+    let mut ws = local_workspace(dir.path(), "/");
     let finished = || FakeShellRun::Output {
         chunks: vec![],
         exit_code: 7,
@@ -408,6 +419,7 @@ fn history_and_completion_merge_a_terminal_handoff_and_retry_erasure() {
     assert!(history(&mut ws).entries.is_empty());
     assert!(history(&mut open()).entries.is_empty());
     assert_eq!(launcher.launched_commands().len(), 7);
+    assert!(launcher.launched_envs().iter().all(|env| env.is_empty()));
 }
 
 #[test]
@@ -458,9 +470,7 @@ fn registry_and_settings_round_trip_through_dispatch() {
 #[test]
 fn workspace_confirm_stop_evict_and_keep_absolute_completed_offsets() {
     let dir = tempfile::tempdir().unwrap();
-    let mut mounts = MountTable::new();
-    mounts.mount(path("/"), Arc::new(LocalProvider::new(dir.path().into())));
-    let mut ws = workspace(mounts, "/");
+    let mut ws = local_workspace(dir.path(), "/");
     let range = 0..(MAX_CMDLINE_OUTPUT_LINES + 20);
     let bytes = range
         .clone()
@@ -602,10 +612,11 @@ fn workspace_captures_cwd_and_refreshes_the_origin_after_pane_focus_moves() {
     let dir = tempfile::tempdir().unwrap();
     let left = dir.path().join("left");
     std::fs::create_dir(&left).unwrap();
-    let mut mounts = MountTable::new();
-    mounts.mount(path("/"), Arc::new(LocalProvider::new(dir.path().into())));
     let clock = Arc::new(helm_testkit::TestClock::new(Duration::ZERO));
-    let mut ws = Workspace::new_with_clock(mounts, path("/left"), path("/"), clock).unwrap();
+    let mut ws =
+        Workspace::new_with_clock(local_mounts(dir.path()), path("/left"), path("/"), clock)
+            .unwrap();
+    ws.set_managed_store(ManagedStore::at(dir.path().join("managed")));
     let events = ws.subscribe();
     let fake = Arc::new(FakeShellRunner::new([FakeShellRun::Pending {
         chunks: vec![],
@@ -667,9 +678,7 @@ fn history_and_completion_merge_writers_rank_folders_and_forget() {
     }
     let store = helm_core::SettingsStore::at(dir.path().join("settings.toml"));
     let open = |folder| {
-        let mut mounts = MountTable::new();
-        mounts.mount(path("/"), Arc::new(LocalProvider::new(dir.path().into())));
-        let mut ws = workspace(mounts, folder);
+        let mut ws = local_workspace(dir.path(), folder);
         ws.set_settings_store(store.clone());
         ws
     };
