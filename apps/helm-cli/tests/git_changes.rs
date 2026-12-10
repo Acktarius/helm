@@ -259,7 +259,7 @@ fn workspace_git_changes_page_jump_refresh_and_toggle() {
     let mut unavailable = Workspace::start(&repo.join("nested"), &stores, true);
     assert_eq!(
         unavailable.query(json!("GitSettings"))["GitSettings"],
-        json!({"installed":false,"enabled":true,"dim_ignored":false})
+        json!({"installed":false,"enabled":true,"dim_ignored":false,"badge_position":"right"})
     );
     unavailable.send(&format!("command {open}"));
     assert!(unavailable.page(0)["Unavailable"]
