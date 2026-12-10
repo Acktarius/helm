@@ -16,3 +16,7 @@ Show a blue N on new files and folders, color each status symbol, and retain neu
 ## Impact
 
 Core and helm-vcs provide bounded pane data to desktop, TUI and CLI. Existing Git listing fields remain compatible.
+
+## Decision record
+
+[ADR-0189](../../../../docs/adr/0189-publish-local-svn-status-in-pane-windows.md) records how SVN status reaches pane windows.
