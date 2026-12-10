@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
+import { stripCssComments } from "../jsxSourceTree";
 
 const component = readFileSync(new URL("./TransferDetails.tsx", import.meta.url), "utf8");
 const styles = readFileSync(new URL("../styles/base.css", import.meta.url), "utf8");
@@ -57,11 +58,14 @@ describe("TransferDetails — reduced motion and 200% text", () => {
   });
 
   it("sizes type with rem tokens, never px font sizes or colour literals", () => {
-    expect(detailsCss.length).toBeGreaterThan(0);
-    expect(detailsCss).not.toMatch(/font-size:\s*\d+px/);
-    expect(detailsCss).toMatch(/font-size:\s*var\(--text-/);
-    expect(detailsCss).not.toMatch(/#[0-9a-fA-F]{3,8}/);
-    expect(detailsCss).not.toMatch(/\brgb\(|\bhsl\(/);
+    const declarations = [...stripCssComments(styles).matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter(([, selector]) => /\.transfer-details(?:__|--|[^\w-]|$)/.test(selector ?? ""))
+      .map(([, , body]) => body)
+      .join("\n");
+    expect(declarations).not.toMatch(/font-size:\s*\d+px/);
+    expect(declarations).toMatch(/font-size:\s*var\(--text-/);
+    expect(declarations).not.toMatch(/#[0-9a-fA-F]{3,8}/);
+    expect(declarations).not.toMatch(/\brgb\(|\bhsl\(/);
   });
 });
 

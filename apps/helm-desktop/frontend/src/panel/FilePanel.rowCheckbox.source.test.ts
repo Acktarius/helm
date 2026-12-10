@@ -5,11 +5,13 @@ const panel = readFileSync(new URL("./FilePanel.tsx", import.meta.url), "utf8");
 const main = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
 
 function checkboxMarkup(): string {
-  const start = panel.indexOf('class="row__check"');
-  expect(start, "row checkbox").toBeGreaterThanOrEqual(0);
-  const icon = panel.indexOf("<EntryIcon", start);
-  expect(icon, "checkbox precedes icon").toBeGreaterThan(start);
-  return panel.slice(start - 80, icon);
+  const marker = panel.indexOf('class="row__check"');
+  expect(marker, "row checkbox class").toBeGreaterThanOrEqual(0);
+  const start = panel.lastIndexOf("<input", marker);
+  const end = panel.indexOf("/>", marker);
+  expect(start, "row checkbox opening tag").toBeGreaterThanOrEqual(0);
+  expect(end, "row checkbox closing tag").toBeGreaterThan(marker);
+  return panel.slice(start, end + 2);
 }
 
 describe("FilePanel row checkbox", () => {

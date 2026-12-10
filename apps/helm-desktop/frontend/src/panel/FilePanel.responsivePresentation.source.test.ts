@@ -54,8 +54,9 @@ describe("FilePanel responsive presentation contract", () => {
     expect(panel).toContain('aria-multiselectable="true"');
     expect(panel).toContain('aria-activedescendant={renderedCursorOptionId()}');
     expect(panel).toContain('role="option"');
-    expect(panel).toContain('aria-posinset={virtualOptionMetadata(props.side, entry(), listingTotal()).posInSet}');
-    expect(panel).toContain('aria-setsize={virtualOptionMetadata(props.side, entry(), listingTotal()).setSize}');
+    expect(panel).toContain("const option = () => virtualOptionMetadata(props.side, entry(), listingTotal());");
+    expect(panel).toContain("aria-posinset={option().posInSet}");
+    expect(panel).toContain("aria-setsize={option().setSize}");
   });
 
   it("keeps strong focus rules and no motion on rows or virtual containers", () => {

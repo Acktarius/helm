@@ -16,6 +16,13 @@ afterEach(() => { dispose?.(); dispose = undefined; document.body.innerHTML = ""
 async function flush() { for (let i = 0; i < 30; i++) await Promise.resolve(); }
 function deferred<T>() { let resolve!: (v: T) => void; const promise = new Promise<T>(yes => { resolve = yes; }); return { promise, resolve }; }
 function valid(capture: number, destination: string): TransferValidation { return { capture, destination, interpretation: "Directory", refusal: null, resolved_destination: destination }; }
+function buttonNamed(host: HTMLElement, name: string): HTMLButtonElement {
+  const button = Array.from(host.querySelectorAll("button")).find(
+    candidate => (candidate.getAttribute("aria-label") ?? candidate.textContent?.trim()) === name,
+  );
+  if (button == null) throw new Error(`Could not find transfer button named "${name}"`);
+  return button;
+}
 function fixture(options: { probe?: (v: {capture: number; destination: string}) => Promise<TransferValidation>; confirm?: (c: {capture: number; destination: string}) => Promise<QueryResult> } = {}) {
   let capture = 0;
   const commands: Command[] = [];
@@ -58,7 +65,7 @@ function fixture(options: { probe?: (v: {capture: number; destination: string}) 
 it("5.4 initial destination focus, native close lifecycle and source focus return", async () => {
   const f = fixture(); const input = await f.open();
   expect(document.activeElement).toBe(input);
-  f.host.querySelector("button")!.click();
+  buttonNamed(f.host, "Cancel").click();
   await flush();
   expect(f.host.querySelector("dialog")?.open).toBe(false);
   expect(f.gateway.transfers.state()).toBeNull();
@@ -77,10 +84,12 @@ it("5.4 IME/repeat Enter cannot submit; ordinary Enter confirms once and closes"
 });
 
 it("5.4 Tab wraps within the modal and overlay suppresses pane chords", async () => {
-  const f = fixture(); const input = await f.open();
-  const buttons = f.host.querySelectorAll("button"); buttons[buttons.length - 1]!.focus();
-  f.key(buttons[buttons.length - 1]!, "Tab"); expect(document.activeElement).toBe(input);
-  f.key(input, "Tab", { shiftKey: true }); expect(document.activeElement).toBe(buttons[buttons.length - 1]);
+  const f = fixture(); await f.open();
+  const close = buttonNamed(f.host, "Close");
+  const copy = buttonNamed(f.host, "Copy");
+  copy.focus();
+  f.key(copy, "Tab"); expect(document.activeElement).toBe(close);
+  f.key(close, "Tab", { shiftKey: true }); expect(document.activeElement).toBe(copy);
   expect(shouldSuppressChords({ transferRequestOpen: true } as unknown as OverlayChordState)).toBe(true);
 });
 
@@ -99,7 +108,7 @@ it("5.4 late already-accepted confirmation cannot close a newer dialog", async (
   const accepted = deferred<QueryResult>();
   const f = fixture({ confirm: () => accepted.promise }); const input = await f.open();
   f.key(input, "Enter"); await flush();
-  f.host.querySelector("button")!.click();
+  buttonNamed(f.host, "Cancel").click();
   await f.gateway.execute("file.move"); await flush();
   const owner = f.gateway.transfers.state()?.owner;
   accepted.resolve({ TransferConfirmation: { validation: valid(1, "/out"), job: 91 } }); await flush();
@@ -179,7 +188,7 @@ it.each([
   expect(input.value).toBe(destination);
   expect(f.gateway.transfers.state()?.draft?.capture).toBe(capture);
   if (activation === "button") {
-    const button = f.host.querySelectorAll("button")[1]!;
+    const button = buttonNamed(f.host, "Copy");
     expect(button.disabled).toBe(false);
     button.click();
   } else f.key(input, "Enter");

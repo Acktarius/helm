@@ -95,7 +95,7 @@ it("refreshes after failed Cut publication cleanup without hiding the failure", 
 });
 it("connects real shell queue and clipboard completion to the shared pane refresh", () => {
   const main = readFileSync(new URL("./main.tsx", import.meta.url), "utf8");
-  expect(main).toMatch(/onTerminalJob:\s*\(\)\s*=>\s*refreshReconciledPanes\(\)/);
+  expect(main).toMatch(/onTerminalJob:\s*\(\)\s*=>\s*(?:\{[^}]*?)?refreshReconciledPanes\(\)/);
   expect(main).toMatch(/settled:\s*\(\)\s*=>\s*refreshReconciledPanes\(\)/);
 });
 it("keeps its terminal observation when an older Running response overwrites the cache", async () => {
