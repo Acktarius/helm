@@ -116,9 +116,9 @@ pub enum JobRequest {
     CreateFile { path: VPath },
     /// Pack sources into a new archive at `destination`.
     ///
-    /// `destination`'s extension selects the format (`.zip` / `.tar` /
-    /// `.tar.gz` / `.tgz` / `.7z`). Unknown extensions fail at scan before anything
-    /// is touched. Directory sources expand recursively like copy. The runner
+    /// `destination`'s extension selects ZIP, 7z, or plain or compressed tar.
+    /// Unsupported extensions fail at scan before touching the destination.
+    /// Directory sources expand recursively like copy. The runner
     /// batches [`ItemAction::PackMember`] items, encodes once, and publishes
     /// atomically at the destination.
     Pack {

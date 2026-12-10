@@ -398,43 +398,50 @@ fn pack_seven_z_cancel_at_staging_keeps_previous_destination() {
 }
 
 #[test]
-fn packing_two_files_to_tar_gz_round_trips_member_bytes() {
+fn packing_two_files_to_compressed_tar_round_trips_member_bytes() {
     let vfs = Arc::new(pack_sources_tree());
     let a_bytes = read_all(&*vfs, &vp("/src/a.txt"));
     let b_bytes = read_all(&*vfs, &vp("/src/b.txt"));
-    let dest = vp("/dst/backup.tar.gz");
+    for (name, kind) in [
+        ("/dst/backup.tar.gz", helm_vfs::ArchiveKind::TarGz),
+        ("/dst/backup.txz", helm_vfs::ArchiveKind::TarXz),
+        ("/dst/backup.tzst", helm_vfs::ArchiveKind::TarZstd),
+        ("/dst/backup.tbz2", helm_vfs::ArchiveKind::TarBzip2),
+    ] {
+        let dest = vp(name);
 
-    let plan = helm_ops::scan(
-        &*vfs,
-        &JobSpec::new(
-            JobRequest::Pack {
-                sources: vec![vp("/src/a.txt"), vp("/src/b.txt")],
-                destination: dest.clone(),
-            },
-            ConflictPolicy::Fail,
-        ),
-    )
-    .expect("tar.gz pack must scan");
-    let trash = FakeTrash::new();
-    let report = run_plan(
-        plan.items(),
-        &item_ctx(&*vfs, &trash, Control::default(), ConflictPolicy::Fail),
-    );
-    assert!(
-        report.is_clean(),
-        "tar.gz pack must succeed cleanly, got {report:?}"
-    );
+        let plan = helm_ops::scan(
+            &*vfs,
+            &JobSpec::new(
+                JobRequest::Pack {
+                    sources: vec![vp("/src/a.txt"), vp("/src/b.txt")],
+                    destination: dest.clone(),
+                },
+                ConflictPolicy::Fail,
+            ),
+        )
+        .expect("compressed tar pack must scan");
+        let trash = FakeTrash::new();
+        let report = run_plan(
+            plan.items(),
+            &item_ctx(&*vfs, &trash, Control::default(), ConflictPolicy::Fail),
+        );
+        assert!(
+            report.is_clean(),
+            "compressed tar pack must succeed cleanly, got {report:?}"
+        );
 
-    let tar = TarArchiveProvider::new(
-        Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>,
-        dest,
-        helm_vfs::ArchiveKind::TarGz,
-    );
-    let mut names = list_names(&tar, &vp("/"));
-    names.sort();
-    assert_eq!(names, vec!["a.txt".to_string(), "b.txt".to_string()]);
-    assert_eq!(read_all(&tar, &vp("/a.txt")), a_bytes);
-    assert_eq!(read_all(&tar, &vp("/b.txt")), b_bytes);
+        let tar = TarArchiveProvider::new(
+            Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>,
+            dest,
+            kind,
+        );
+        let mut names = list_names(&tar, &vp("/"));
+        names.sort();
+        assert_eq!(names, vec!["a.txt".to_string(), "b.txt".to_string()]);
+        assert_eq!(read_all(&tar, &vp("/a.txt")), a_bytes);
+        assert_eq!(read_all(&tar, &vp("/b.txt")), b_bytes);
+    }
 }
 
 #[test]

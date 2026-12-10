@@ -1,24 +1,19 @@
-//! Create a new zip/tar/tar.gz/7z archive from source files on a [`VfsProvider`].
-//!
-//! Encode builds the archive in memory, then publishes through
-//! [`VfsProvider::write`] + [`WriteHandle::finish`] so a cancelled or failed
-//! pack never leaves a half-written blob at the destination path.
+//! Create an archive and publish it only after encoding succeeds.
 
 use std::io::{Cursor, Write};
 
-use flate2::write::GzEncoder;
-use flate2::Compression;
-use tar::{Builder, EntryType, Header};
 use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipWriter};
+use zip::{AesMode, CompressionMethod, ZipWriter};
 
 use crate::error::{Result, VfsError};
 use crate::name::VfsName;
 use crate::provider::{VfsProvider, WriteOptions};
 use crate::vpath::VPath;
+use crate::ArchivePassword;
 
 use super::sevenz_pack::encode_sevenz;
 use super::sniff::{candidate_kind, ArchiveKind};
+use super::tar_pack::stream_tar;
 
 /// One source file to include under `member_name` inside the archive.
 #[derive(Debug, Clone, Copy)]
@@ -33,12 +28,29 @@ pub struct PackInput<'a> {
 ///
 /// Returns `None` for `.rar` and unknown extensions.
 pub fn pack_kind_from_name(name: &str) -> Option<ArchiveKind> {
-    candidate_kind(name).filter(|kind| {
-        matches!(
-            kind,
-            ArchiveKind::Zip | ArchiveKind::Tar | ArchiveKind::TarGz | ArchiveKind::SevenZ
-        )
-    })
+    candidate_kind(name).filter(|kind| is_packable(*kind))
+}
+
+fn is_packable(kind: ArchiveKind) -> bool {
+    !matches!(kind, ArchiveKind::Rar | ArchiveKind::Iso)
+}
+
+/// AES-256 creation options, borrowed for the duration of a pack.
+#[derive(Debug, Clone, Copy)]
+pub struct PackEncryption<'a> {
+    /// Password owned by the caller and cleared when dropped.
+    pub password: &'a ArchivePassword,
+    /// Also hide file names, where supported.
+    pub encrypt_names: bool,
+}
+
+/// Publication and encryption options for packing an archive.
+#[derive(Debug, Default)]
+pub struct PackOptions<'a> {
+    /// Options for staging and publishing the destination.
+    pub write: WriteOptions,
+    /// Optional encryption for the new archive.
+    pub encryption: Option<PackEncryption<'a>>,
 }
 
 /// Derive archive member names by stripping the common parent of `sources`.
@@ -79,12 +91,12 @@ pub fn member_names_for_sources(sources: &[&VPath]) -> Vec<String> {
 /// returns `true`, this returns [`VfsError::Other`] with an empty message so
 /// callers can map it to an interruption without publishing.
 ///
-/// `progress` receives cumulative member bytes after each source is read.
+/// `progress` receives cumulative member bytes as sources are read.
 ///
-/// `write_opts` is forwarded to [`VfsProvider::write`] on publish — callers that
-/// may be killed mid-publish must supply a [`WriteOptions::staging_tag`] so
-/// recovery can [`VfsProvider::discard_incomplete`] the orphan (same contract
-/// as a tagged copy).
+/// `write_opts` is forwarded to [`VfsProvider::write`] when opening the staged
+/// destination. Callers that may be killed mid-pack must supply a
+/// [`WriteOptions::staging_tag`] so recovery can use
+/// [`VfsProvider::discard_incomplete`] to remove an orphaned write.
 pub fn pack_and_publish(
     provider: &dyn VfsProvider,
     inputs: &[PackInput<'_>],
@@ -125,23 +137,120 @@ pub fn pack_and_publish_with_proof(
     progress: Option<&(dyn Fn(u64) + Sync)>,
     write_opts: WriteOptions,
 ) -> Result<PackPublication> {
+    pack_and_publish_with_options(
+        provider,
+        inputs,
+        destination,
+        kind,
+        interrupt,
+        progress,
+        PackOptions {
+            write: write_opts,
+            encryption: None,
+        },
+    )
+}
+
+/// Encode and publish an archive, with an optional in-memory encryption request.
+pub fn pack_and_publish_with_options(
+    provider: &dyn VfsProvider,
+    inputs: &[PackInput<'_>],
+    destination: &VPath,
+    kind: ArchiveKind,
+    interrupt: &dyn Fn() -> bool,
+    progress: Option<&(dyn Fn(u64) + Sync)>,
+    options: PackOptions<'_>,
+) -> Result<PackPublication> {
+    validate_pack(kind, inputs, options.encryption)?;
+    let (writer, source_bytes) = match kind {
+        ArchiveKind::Tar
+        | ArchiveKind::TarGz
+        | ArchiveKind::TarXz
+        | ArchiveKind::TarZstd
+        | ArchiveKind::TarBzip2 => {
+            check_interrupt(interrupt)?;
+            let mut writer = provider.write(destination, options.write)?;
+            let total = stream_tar(provider, inputs, kind, &mut writer, interrupt, progress)?;
+            (writer, total)
+        }
+        ArchiveKind::Zip | ArchiveKind::SevenZ => {
+            let (blob, total) = encode_seekable(
+                provider,
+                inputs,
+                kind,
+                interrupt,
+                progress,
+                options.encryption,
+            )?;
+            check_interrupt(interrupt)?;
+            let mut writer = provider.write(destination, options.write)?;
+            writer.write_all(&blob)?;
+            (writer, total)
+        }
+        ArchiveKind::Rar | ArchiveKind::Iso => return Err(unsupported_pack(kind)),
+    };
+    check_interrupt(interrupt)?;
+    let publication = writer.finish_with_proof()?;
+    Ok(PackPublication {
+        source_bytes,
+        proof: publication.proof,
+    })
+}
+
+fn validate_pack(
+    kind: ArchiveKind,
+    inputs: &[PackInput<'_>],
+    encryption: Option<PackEncryption<'_>>,
+) -> Result<()> {
+    if !is_packable(kind) {
+        return Err(unsupported_pack(kind));
+    }
     if inputs.is_empty() {
         return Err(VfsError::InvalidInput {
             message: "pack requires at least one member".to_owned(),
         });
     }
+    if inputs.iter().any(|input| input.member_name.is_empty()) {
+        return Err(VfsError::InvalidInput {
+            message: "pack member name must not be empty".to_owned(),
+        });
+    }
+    let Some(encryption) = encryption else {
+        return Ok(());
+    };
+    if encryption.password.expose_secret().is_empty() {
+        return Err(VfsError::InvalidInput {
+            message: "archive password must not be empty".to_owned(),
+        });
+    }
+    let method = match kind {
+        ArchiveKind::Zip if !encryption.encrypt_names => return Ok(()),
+        ArchiveKind::Zip => "ZIP file name encryption",
+        // sevenz-rust can silently emit a plain header for small archives.
+        ArchiveKind::SevenZ => "7z AES creation",
+        _ => "tar archive encryption",
+    };
+    Err(VfsError::ArchiveEncryptionUnsupported { method })
+}
 
+fn unsupported_pack(kind: ArchiveKind) -> VfsError {
+    VfsError::InvalidInput {
+        message: format!("pack does not support {kind:?} destinations"),
+    }
+}
+
+fn encode_seekable(
+    provider: &dyn VfsProvider,
+    inputs: &[PackInput<'_>],
+    kind: ArchiveKind,
+    interrupt: &dyn Fn() -> bool,
+    progress: Option<&(dyn Fn(u64) + Sync)>,
+    encryption: Option<PackEncryption<'_>>,
+) -> Result<(Vec<u8>, u64)> {
     let mut members: Vec<(String, Vec<u8>)> = Vec::with_capacity(inputs.len());
     let mut total: u64 = 0;
     for input in inputs {
-        if interrupt() {
-            return Err(interrupted());
-        }
-        if input.member_name.is_empty() {
-            return Err(VfsError::InvalidInput {
-                message: "pack member name must not be empty".to_owned(),
-            });
-        }
+        check_interrupt(interrupt)?;
         let bytes = read_all(provider, input.source)?;
         total = total.saturating_add(bytes.len() as u64);
         members.push((input.member_name.to_owned(), bytes));
@@ -150,52 +259,22 @@ pub fn pack_and_publish_with_proof(
         }
     }
 
-    if interrupt() {
-        return Err(interrupted());
-    }
-
-    let blob = encode_archive(kind, &members, destination)?;
-
-    if interrupt() {
-        return Err(interrupted());
-    }
-
-    let mut writer = provider.write(destination, write_opts)?;
-    writer.write_all(&blob)?;
-    if interrupt() {
-        return Err(interrupted());
-    }
-    let publication = writer.finish_with_proof()?;
-    Ok(PackPublication {
-        source_bytes: total,
-        proof: publication.proof,
-    })
+    check_interrupt(interrupt)?;
+    let blob = match kind {
+        ArchiveKind::Zip => encode_zip(&members, encryption),
+        ArchiveKind::SevenZ => encode_sevenz(&members),
+        _ => Err(unsupported_pack(kind)),
+    }?;
+    Ok((blob, total))
 }
 
-fn encode_archive(
-    kind: ArchiveKind,
-    members: &[(String, Vec<u8>)],
-    destination: &VPath,
-) -> Result<Vec<u8>> {
-    match kind {
-        ArchiveKind::Zip => encode_zip(members),
-        ArchiveKind::Tar => encode_tar(members),
-        ArchiveKind::TarGz => encode_gzip(&encode_tar(members)?, destination),
-        ArchiveKind::SevenZ => encode_sevenz(members),
-        ArchiveKind::Rar
-        | ArchiveKind::TarXz
-        | ArchiveKind::TarZstd
-        | ArchiveKind::TarBzip2
-        | ArchiveKind::Iso => Err(VfsError::InvalidInput {
-            message: format!("pack does not support {kind:?} destinations"),
-        }),
+pub(super) fn check_interrupt(interrupt: &dyn Fn() -> bool) -> Result<()> {
+    if interrupt() {
+        return Err(VfsError::Other {
+            message: String::new(),
+        });
     }
-}
-
-fn interrupted() -> VfsError {
-    VfsError::Other {
-        message: String::new(),
-    }
+    Ok(())
 }
 
 fn read_all(provider: &dyn VfsProvider, path: &VPath) -> Result<Vec<u8>> {
@@ -212,11 +291,20 @@ fn read_all(provider: &dyn VfsProvider, path: &VPath) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn encode_zip(members: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
+fn encode_zip(
+    members: &[(String, Vec<u8>)],
+    encryption: Option<PackEncryption<'_>>,
+) -> Result<Vec<u8>> {
     let mut out = Cursor::new(Vec::new());
     {
         let mut writer = ZipWriter::new(&mut out);
         let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        let opts = match encryption {
+            Some(encryption) => {
+                opts.with_aes_encryption(AesMode::Aes256, encryption.password.expose_secret())
+            }
+            None => opts,
+        };
         for (name, bytes) in members {
             writer
                 .start_file(name.as_str(), opts)
@@ -232,46 +320,6 @@ fn encode_zip(members: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
         })?;
     }
     Ok(out.into_inner())
-}
-
-fn encode_tar(members: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
-    let mut buf = Vec::new();
-    {
-        let mut builder = Builder::new(&mut buf);
-        for (name, data) in members {
-            let mut header = Header::new_gnu();
-            header.set_path(name).map_err(|err| VfsError::Io {
-                message: format!("tar member {name}: {err}"),
-            })?;
-            header.set_entry_type(EntryType::Regular);
-            header.set_size(data.len() as u64);
-            header.set_mode(0o644);
-            header.set_cksum();
-            builder
-                .append(&header, data.as_slice())
-                .map_err(|err| VfsError::Io {
-                    message: format!("tar member {name}: {err}"),
-                })?;
-        }
-        builder.finish().map_err(|err| VfsError::Io {
-            message: format!("tar finish: {err}"),
-        })?;
-    }
-    Ok(buf)
-}
-
-fn encode_gzip(tar_bytes: &[u8], destination: &VPath) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    {
-        let mut encoder = GzEncoder::new(&mut out, Compression::default());
-        encoder.write_all(tar_bytes).map_err(|err| VfsError::Io {
-            message: format!("{}: {err}", destination.display()),
-        })?;
-        encoder.finish().map_err(|err| VfsError::Io {
-            message: format!("{}: {err}", destination.display()),
-        })?;
-    }
-    Ok(out)
 }
 
 #[cfg(test)]

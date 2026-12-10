@@ -14,6 +14,7 @@ mod sniff;
 mod tar;
 mod tar_headers;
 mod tar_index;
+mod tar_pack;
 mod tar_stream;
 mod verify;
 mod walk;
@@ -25,8 +26,9 @@ pub use inspect::{
     ArchiveInspectOutcome, ArchiveMemberInfo, ArchiveVisitor, MemberAction,
 };
 pub use pack::{
-    member_names_for_sources, pack_and_publish, pack_and_publish_with_proof, pack_kind_from_name,
-    PackInput, PackPublication,
+    member_names_for_sources, pack_and_publish, pack_and_publish_with_options,
+    pack_and_publish_with_proof, pack_kind_from_name, PackEncryption, PackInput, PackOptions,
+    PackPublication,
 };
 pub use password::{
     ArchiveEncryptionMethod, ArchiveKey, ArchivePassword, ArchivePasswordScope,

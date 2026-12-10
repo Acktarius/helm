@@ -2,13 +2,15 @@
 
 #![allow(clippy::expect_used)]
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use helm_vfs::{
-    member_names_for_sources, pack_and_publish, pack_kind_from_name, sniff_archive, ArchiveKind,
-    Capabilities, ListOptions, LocalProvider, PackInput, ReadHandle, Result as VfsResult,
-    SevenZArchiveProvider, TarArchiveProvider, VPath, VfsError, VfsProvider, WriteHandle,
-    WriteOptions, WriteSink, ZipArchiveProvider,
+    member_names_for_sources, pack_and_publish, pack_and_publish_with_options, pack_kind_from_name,
+    sniff_archive, ArchiveKey, ArchiveKind, ArchivePassword, ArchivePasswordScope,
+    ArchivePasswordSource, Capabilities, ListOptions, LocalProvider, PackEncryption, PackInput,
+    PackOptions, ReadHandle, Result as VfsResult, SevenZArchiveProvider, TarArchiveProvider, VPath,
+    VfsError, VfsProvider, WriteHandle, WriteOptions, WriteSink, ZipArchiveProvider,
 };
 
 #[derive(Clone, Copy)]
@@ -85,6 +87,18 @@ fn read_all(provider: &dyn VfsProvider, path: &VPath) -> Vec<u8> {
     }
 }
 
+const TAR_FORMATS: [(&str, ArchiveKind); 9] = [
+    ("out.tar", ArchiveKind::Tar),
+    ("out.tar.gz", ArchiveKind::TarGz),
+    ("out.tgz", ArchiveKind::TarGz),
+    ("out.tar.xz", ArchiveKind::TarXz),
+    ("out.txz", ArchiveKind::TarXz),
+    ("out.tar.zst", ArchiveKind::TarZstd),
+    ("out.tzst", ArchiveKind::TarZstd),
+    ("out.tar.bz2", ArchiveKind::TarBzip2),
+    ("out.tbz2", ArchiveKind::TarBzip2),
+];
+
 #[test]
 fn supported_formats_round_trip_nested_members_and_report_progress() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -107,12 +121,10 @@ fn supported_formats_round_trip_nested_members_and_report_progress() {
         },
     ];
 
-    for (name, kind) in [
+    for (name, kind) in TAR_FORMATS.into_iter().chain([
         ("out.zip", ArchiveKind::Zip),
-        ("out.tar", ArchiveKind::Tar),
-        ("out.tar.gz", ArchiveKind::TarGz),
         ("out.7z", ArchiveKind::SevenZ),
-    ] {
+    ]) {
         let progress = Mutex::new(Vec::new());
         let destination = vp(&format!("/{name}"));
         let total = pack_and_publish(
@@ -153,9 +165,11 @@ fn mount_packed_archive(
 ) -> Box<dyn VfsProvider> {
     match kind {
         ArchiveKind::Zip => Box::new(ZipArchiveProvider::new(parent, destination)),
-        ArchiveKind::Tar | ArchiveKind::TarGz => {
-            Box::new(TarArchiveProvider::new(parent, destination, kind))
-        }
+        ArchiveKind::Tar
+        | ArchiveKind::TarGz
+        | ArchiveKind::TarXz
+        | ArchiveKind::TarZstd
+        | ArchiveKind::TarBzip2 => Box::new(TarArchiveProvider::new(parent, destination, kind)),
         ArchiveKind::SevenZ => Box::new(SevenZArchiveProvider::new(parent, destination)),
         _ => unreachable!("supported matrix"),
     }
@@ -367,23 +381,212 @@ fn destination_write_and_finish_failures_propagate_without_success() {
         source: &source,
     }];
 
-    for fault in [PublishFault::Write, PublishFault::Finish] {
-        let provider = FaultingPublishProvider {
-            local: LocalProvider::new(dir.path().to_path_buf()),
-            fault,
-        };
-        assert!(matches!(
-            pack_and_publish(
+    for (name, kind) in TAR_FORMATS
+        .into_iter()
+        .chain([("out.zip", ArchiveKind::Zip)])
+    {
+        for fault in [PublishFault::Write, PublishFault::Finish] {
+            let provider = FaultingPublishProvider {
+                local: LocalProvider::new(dir.path().to_path_buf()),
+                fault,
+            };
+            let result = pack_and_publish(
                 &provider,
                 &input,
-                &vp("/archive.zip"),
-                ArchiveKind::Zip,
+                &vp(&format!("/{name}")),
+                kind,
                 &|| false,
                 None,
                 WriteOptions::default(),
-            ),
-            Err(VfsError::Io { .. })
+            );
+            let expected = match fault {
+                PublishFault::Write => "injected archive publish write failure",
+                PublishFault::Finish => "injected archive publish finish failure",
+            };
+            assert!(matches!(result, Err(VfsError::Io { message }) if message == expected));
+        }
+        assert!(!dir.path().join(name).exists());
+    }
+}
+
+#[test]
+fn tar_streams_progress_and_abandons_the_staged_file_on_cancel() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source_bytes = 256 * 1024;
+    std::fs::write(dir.path().join("a.txt"), vec![b'a'; source_bytes]).expect("source");
+    let provider = LocalProvider::new(dir.path().to_path_buf());
+    let source = vp("/a.txt");
+    let input = [PackInput {
+        member_name: "a.txt",
+        source: &source,
+    }];
+
+    for (name, kind) in TAR_FORMATS {
+        let path = dir.path().join(name);
+        std::fs::write(&path, b"original").expect("destination");
+        let consumed = AtomicU64::new(0);
+        let result = pack_and_publish(
+            &provider,
+            &input,
+            &vp(&format!("/{name}")),
+            kind,
+            &|| consumed.load(Ordering::Relaxed) != 0,
+            Some(&|bytes| consumed.store(bytes, Ordering::Relaxed)),
+            WriteOptions::default(),
+        );
+        assert!(matches!(result, Err(VfsError::Other { message }) if message.is_empty()));
+        assert!((1..=64 * 1024).contains(&consumed.load(Ordering::Relaxed)));
+        assert_eq!(std::fs::read(path).expect("destination"), b"original");
+    }
+    assert_eq!(
+        std::fs::read_dir(dir.path()).expect("entries").count(),
+        TAR_FORMATS.len() + 1
+    );
+}
+
+const FIXTURE_PASSWORD: &str = "helm-fixture";
+
+struct FixturePasswordSource;
+
+impl ArchivePasswordSource for FixturePasswordSource {
+    fn password_for(&self, _: &ArchiveKey) -> Option<ArchivePassword> {
+        Some(ArchivePassword::new(FIXTURE_PASSWORD.to_owned()))
+    }
+
+    fn rejected(&self, _: &ArchiveKey) {}
+}
+
+#[test]
+fn aes_zip_encrypts_every_file_including_empty_members() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("a.txt"), b"alpha").expect("source");
+    std::fs::write(dir.path().join("empty.txt"), b"").expect("empty source");
+    let provider = Arc::new(LocalProvider::new(dir.path().to_path_buf()));
+    let source = vp("/a.txt");
+    let empty = vp("/empty.txt");
+    let inputs = [
+        PackInput {
+            member_name: "docs/a.txt",
+            source: &source,
+        },
+        PackInput {
+            member_name: "empty.txt",
+            source: &empty,
+        },
+    ];
+    let password = ArchivePassword::new(FIXTURE_PASSWORD.to_owned());
+    let destination = vp("/out.zip");
+    let publication = pack_and_publish_with_options(
+        provider.as_ref(),
+        &inputs,
+        &destination,
+        ArchiveKind::Zip,
+        &|| false,
+        None,
+        PackOptions {
+            encryption: Some(PackEncryption {
+                password: &password,
+                encrypt_names: false,
+            }),
+            ..PackOptions::default()
+        },
+    )
+    .expect("AES ZIP");
+    assert_eq!(publication.source_bytes, 5);
+    let archive = ZipArchiveProvider::new(provider, destination.clone());
+    assert_eq!(
+        archive
+            .list(&vp("/"), ListOptions::default())
+            .expect("password-free list")
+            .count(),
+        2
+    );
+    for member in ["/docs/a.txt", "/empty.txt"] {
+        assert!(matches!(
+            archive.read(&vp(member)),
+            Err(VfsError::ArchivePasswordRequired {
+                scope: ArchivePasswordScope::Members,
+                ..
+            })
         ));
     }
-    assert!(!dir.path().join("archive.zip").exists());
+    let archive = archive.with_password_source(destination, Arc::new(FixturePasswordSource));
+    assert_eq!(read_all(&archive, &vp("/docs/a.txt")), b"alpha");
+    assert_eq!(read_all(&archive, &vp("/empty.txt")), b"");
+}
+
+struct NoPackIo(AtomicU64);
+
+impl VfsProvider for NoPackIo {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
+    }
+
+    fn read(&self, _: &VPath) -> VfsResult<ReadHandle> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Err(VfsError::Unsupported { op: "read" })
+    }
+
+    fn write(&self, _: &VPath, _: WriteOptions) -> VfsResult<WriteHandle> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Err(VfsError::Unsupported { op: "write" })
+    }
+}
+
+#[test]
+fn invalid_encryption_and_unsupported_formats_are_refused_before_io() {
+    let path = vp("/file");
+    let inputs = [PackInput {
+        member_name: "file",
+        source: &path,
+    }];
+    let password = ArchivePassword::new(FIXTURE_PASSWORD.to_owned());
+    let empty = ArchivePassword::new(String::new());
+    let provider = NoPackIo(AtomicU64::new(0));
+    let pack = |kind, password, encrypt_names| {
+        pack_and_publish_with_options(
+            &provider,
+            &inputs,
+            &path,
+            kind,
+            &|| false,
+            None,
+            PackOptions {
+                encryption: Some(PackEncryption {
+                    password,
+                    encrypt_names,
+                }),
+                ..PackOptions::default()
+            },
+        )
+    };
+    for kind in [ArchiveKind::Iso, ArchiveKind::Rar] {
+        assert!(matches!(
+            pack(kind, &password, false),
+            Err(VfsError::InvalidInput { .. })
+        ));
+    }
+    assert_eq!(pack_kind_from_name("out.iso"), None);
+    assert_eq!(pack_kind_from_name("out.rar"), None);
+    assert!(matches!(
+        pack(ArchiveKind::Zip, &empty, false),
+        Err(VfsError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        pack(ArchiveKind::Zip, &password, true),
+        Err(VfsError::ArchiveEncryptionUnsupported { .. })
+    ));
+    for (_, kind) in TAR_FORMATS {
+        assert!(matches!(
+            pack(kind, &password, false),
+            Err(VfsError::ArchiveEncryptionUnsupported { .. })
+        ));
+    }
+    for encrypt_names in [false, true] {
+        assert!(matches!(
+            pack(ArchiveKind::SevenZ, &password, encrypt_names),
+            Err(VfsError::ArchiveEncryptionUnsupported { .. })
+        ));
+    }
+    assert_eq!(provider.0.load(Ordering::Relaxed), 0);
 }

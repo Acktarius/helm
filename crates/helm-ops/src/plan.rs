@@ -856,7 +856,7 @@ pub(crate) fn require_packable_extension(destination: &VPath) -> Result<()> {
     }
     Err(OpsError::InvalidRequest {
         message: format!(
-            "destination {} has an unsupported pack extension — use .zip, .tar, .tar.gz, .tgz, or .7z",
+            "destination {} has an unsupported pack extension — use .zip, .7z, .tar, .tar.gz, .tar.xz, .tar.zst, or .tar.bz2",
             destination.display()
         ),
     })

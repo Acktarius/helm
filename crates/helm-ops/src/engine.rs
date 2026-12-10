@@ -7825,13 +7825,9 @@ fn run_item(
                     // a batch several items stream at once, and every actual stream feeds the job-wide rate samples.
 
                     let mut updated_transferred = None;
-                    // A pack batch's sink fires once per member, with the
-                    // cumulative total read so far — the same number
-                    // `current.total` holds once every member has been read
-                    // (see `current_item_total` above). Reaching it here is
-                    // the real read/publish boundary: everything after this
-                    // sink call in `pack_and_publish_with_proof` is encode and
-                    // the one destination write, never another read.
+                    // Pack reports cumulative source bytes. Once the planned
+                    // bytes have been read, the archive still needs to finish
+                    // encoding and publish its staged output.
                     let mut reads_complete = false;
                     if let Some(current) = in_flight_entry_mut(record, index) {
                         if let WorkTotal::Known(so_far) = current.transferred {

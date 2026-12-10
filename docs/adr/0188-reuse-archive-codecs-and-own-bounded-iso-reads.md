@@ -72,12 +72,16 @@ cost of implementing and testing ISO parsing itself.
   All were already locked. `sha2` 0.10.9 was already an unconditional
   dependency of `sevenz-rust`. The AES branch reuses the already duplicated
   `aes` 0.8/0.9, `cbc` 0.1/0.2, and `rand` 0.8/0.9/0.10 families.
-- Encrypted 7z creation depends on the later 7-Zip round-trip tests, including
-  header encryption. The current writer can fall back to writing the raw
-  header when encoding fails its size threshold, even with header encryption
-  enabled. The gate must prove a reader without the password cannot list the
-  names, including for a small archive. If it fails, refuse encrypted 7z
-  creation before writing, as the pack spec requires.
+- Helm refuses encrypted 7z creation with `ArchiveEncryptionUnsupported` before
+  opening the destination. A probe used the locked writer's AES-256 and LZMA2
+  settings on a one-byte member named `a`. 7-Zip 25.01 extracted the exact byte
+  with the fixture password in both modes. Its password-free list showed `a`
+  and exited 0 even with `set_encrypt_header(true)`. The writer falls back
+  to a plain header when its encoded header plus 20 bytes is at least as large
+  as the raw header. The 7-Zip-created reference fixtures behaved as expected:
+  members-only listed both names, and the header-encrypted fixture exited 2
+  without listing either name. Both reference fixtures extracted exact bytes
+  with the password. Encrypted 7z reads and plain 7z writes remain supported.
   [7z 0.6.1 writer source](https://docs.rs/crate/sevenz-rust/0.6.1/source/src/writer.rs).
 - The upstream 7z `Password` derives `Debug` and holds a plain UTF-16LE
   buffer. Keep it local to each backend operation and out of logs. Helm's
