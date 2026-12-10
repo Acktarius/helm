@@ -102,6 +102,10 @@ pub enum VfsError {
         path: String,
     },
 
+    /// An archive member path cannot be contained in the extraction root.
+    #[error("archive path traversal refused: {path}")]
+    PathTraversal { path: String },
+
     /// A strict read refuses a FIFO, socket, device or other non-regular node.
     #[error("not a regular file: {path}")]
     NotRegularFile {

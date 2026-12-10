@@ -47,6 +47,7 @@ impl FavoriteFailureEvidence {
             VfsError::AlreadyExists { .. }
             | VfsError::DirectoryNotEmpty { .. }
             | VfsError::InvalidInput { .. }
+            | VfsError::PathTraversal { .. }
             | VfsError::FastCopyFallback { .. }
             | VfsError::VerifyMismatch { .. }
             | VfsError::VerifyUnreadable { .. } => Self::Unclassified,

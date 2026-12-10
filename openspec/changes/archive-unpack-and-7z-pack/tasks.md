@@ -5,9 +5,9 @@
 
 ## 2. Operation engine (`helm-ops`)
 
-- [ ] 2.1 Implement `JobRequest::Unpack` with path containment, `each_to_separate_subdir`, `preserve_paths`, wildcard filter, `ConflictPolicy`, cancellation, and semantic undo receipts; verify with `cargo test -p helm-ops` using `FakeVfs` and fault injection.
-- [ ] 2.2 Implement `JobRequest::TestArchive` as a read-only streaming verification job that leaves the undo and redo stacks untouched; verify with `cargo test -p helm-ops` covering valid, corrupt, encrypted, and cancelled runs.
-- [ ] 2.3 Extend `JobRequest::Pack` to accept `.7z` with atomic staging/publish and cancellation safety; verify `cargo test -p helm-ops pack`.
+- [x] 2.1 Implement `JobRequest::Unpack` with path containment, `each_to_separate_subdir`, `preserve_paths`, wildcard filter, `ConflictPolicy`, cancellation, and semantic undo receipts; verify with `cargo test -p helm-ops` using `FakeVfs` and fault injection.
+- [x] 2.2 Implement `JobRequest::TestArchive` as a read-only streaming verification job that leaves the undo and redo stacks untouched; verify with `cargo test -p helm-ops` covering valid, corrupt, encrypted, and cancelled runs.
+- [x] 2.3 Extend `JobRequest::Pack` to accept `.7z` with atomic staging/publish and cancellation safety; verify `cargo test -p helm-ops pack`.
 
 ## 3. Core, API, and CLI
 

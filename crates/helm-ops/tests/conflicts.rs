@@ -1142,7 +1142,7 @@ fn supplied_name_pack_invalid_extension_keeps_the_pending_choice_unchanged() {
         .expect("submit");
     assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
     let before = engine.job(id).expect("job");
-    for name in ["no-extension", "unsupported.7z", "unsupported.rar"] {
+    for name in ["no-extension", "unsupported.iso", "unsupported.rar"] {
         assert!(
             matches!(
                 engine.resolve_conflict_named_observed(id, name, Some(before.generation)),

@@ -4,12 +4,10 @@
 //! [`super::commands`]'s module docs for why `set_sort` has no registry
 //! command id to attach to).
 
-use std::sync::Arc;
-
 use helm_api::{FavoriteViewPreset, SortDirection as ApiSortDirection, SortKey as ApiSortKey};
 use helm_vfs::{
-    is_archive_extension, sniff_archive, ArchiveKind, MountedProvider, SevenZArchiveProvider,
-    TarArchiveProvider, VPath, VfsName, VfsProvider, ZipArchiveProvider,
+    is_archive_extension, open_archive_provider, sniff_archive, MountedProvider, VPath, VfsName,
+    VfsProvider,
 };
 
 use crate::command::PaneSide;
@@ -120,35 +118,6 @@ pub(super) fn smb_identity_at(
         .map(|(_, identity)| identity)
 }
 
-fn build_archive_provider(
-    parent: Arc<dyn VfsProvider + Send + Sync>,
-    relative: VPath,
-    kind: ArchiveKind,
-) -> Result<Arc<dyn VfsProvider + Send + Sync>> {
-    match kind {
-        ArchiveKind::Zip => Ok(Arc::new(ZipArchiveProvider::new(parent, relative))),
-        ArchiveKind::Tar | ArchiveKind::TarGz => {
-            Ok(Arc::new(TarArchiveProvider::new(parent, relative, kind)))
-        }
-        ArchiveKind::SevenZ => Ok(Arc::new(SevenZArchiveProvider::new(parent, relative))),
-        ArchiveKind::Rar => {
-            #[cfg(feature = "unrar")]
-            {
-                Ok(Arc::new(helm_vfs::RarArchiveProvider::new(
-                    parent, relative,
-                )))
-            }
-            #[cfg(not(feature = "unrar"))]
-            {
-                // Sniff never returns Rar without the feature; keep a typed refuse.
-                Err(CoreError::Vfs(helm_vfs::VfsError::Unsupported {
-                    op: "enter",
-                }))
-            }
-        }
-    }
-}
-
 impl Workspace {
     /// Open an explicitly addressed archive in a pane, using the same
     /// provider and mount lifecycle as entering it from the cursor.
@@ -201,11 +170,11 @@ impl Workspace {
                     return Err(err.into());
                 }
             };
-            let provider = match build_archive_provider(parent, relative, kind) {
+            let provider = match open_archive_provider(parent, relative, kind) {
                 Ok(provider) => provider,
                 Err(err) => {
                     self.rollback_archive_mounts(&newly_mounted);
-                    return Err(err);
+                    return Err(err.into());
                 }
             };
             self.mounts.mount(prefix.clone(), provider);
@@ -251,7 +220,7 @@ impl Workspace {
     ) -> Result<()> {
         let (parent, relative) = self.mounts.resolve(&archive_abs)?;
         let kind = sniff_archive(parent.as_ref(), &relative)?;
-        let provider = build_archive_provider(parent, relative, kind)?;
+        let provider = open_archive_provider(parent, relative, kind)?;
         self.mounts.mount(archive_abs.clone(), provider);
         match self.navigate_tab(side, index, archive_abs.clone(), HistoryMode::Push) {
             Ok(()) => Ok(()),

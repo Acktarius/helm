@@ -521,7 +521,7 @@ pub enum RouteSummary<P = String> {
     },
     /// `Delete`, `Trash`. No destination.
     Remove { targets: SourceSummary<P> },
-    /// `ChangeAttributes`. Modifies target metadata in place; no destination.
+    /// `ChangeAttributes`, `TestArchive`. Operates in place; no destination.
     Modify { targets: SourceSummary<P> },
     /// `Mkdir`, `CreateFile`.
     Create { path: P },
@@ -1069,6 +1069,7 @@ fn record_may_mutate_target(record: &JobRecord, target: MutationTarget<'_>) -> b
                         || child_segments_affect_target(parent, names, target)))
         }
         JobRequest::Copy { destination, .. }
+        | JobRequest::Unpack { destination, .. }
         | JobRequest::SplitFile {
             destination_dir: destination,
             ..
@@ -1105,7 +1106,7 @@ fn record_may_mutate_target(record: &JobRecord, target: MutationTarget<'_>) -> b
             crate::TrashRestoreDestination::OriginalPath => false,
             crate::TrashRestoreDestination::Folder(dir) => dir_affects_target(dir, target),
         },
-        JobRequest::TrashPurge { .. } => false,
+        JobRequest::TrashPurge { .. } | JobRequest::TestArchive { .. } => false,
         JobRequest::TransferPairs { op, pairs } => pairs.iter().any(|(from, to)| {
             entry_affects_target(to, target)
                 || (*op == helm_api::TransferOperation::Move && entry_affects_target(from, target))
@@ -1129,12 +1130,14 @@ fn record_may_mutate_target(record: &JobRecord, target: MutationTarget<'_>) -> b
 
     request_mutates
         || record.items.iter().any(|item| {
-            item.action() != ItemAction::TrashPurge
-                && (entry_affects_target(item.target(), target)
-                    || (item.action() == ItemAction::MoveEntry
-                        && item
-                            .source()
-                            .is_some_and(|source| entry_affects_target(source, target))))
+            !matches!(
+                item.action(),
+                ItemAction::TrashPurge | ItemAction::TestArchive
+            ) && (entry_affects_target(item.target(), target)
+                || (item.action() == ItemAction::MoveEntry
+                    && item
+                        .source()
+                        .is_some_and(|source| entry_affects_target(source, target))))
         })
 }
 
@@ -1256,6 +1259,7 @@ fn require_independent_relocations(items: &[PlanItem]) -> Result<()> {
 }
 
 struct JobRecord {
+    archive_test: Option<crate::archive_test::ArchiveTestCheckpoint>,
     reviewed: Option<ReviewedItem>,
     /// This finished job already fed a stack (or never will again): arming
     /// happens once per job, so an evicted or spent entry cannot come back.
@@ -2078,6 +2082,11 @@ fn request_route<'a, P: Default>(
         | JobRequest::Pack {
             sources,
             destination,
+        }
+        | JobRequest::Unpack {
+            sources,
+            destination,
+            ..
         } => RouteSummary::Transfer {
             sources: source_summary(sources),
             destination: display(destination, None),
@@ -2207,7 +2216,8 @@ fn request_route<'a, P: Default>(
                 },
             }
         }
-        JobRequest::ChangeAttributes { targets, .. } => RouteSummary::Modify {
+        JobRequest::ChangeAttributes { targets, .. }
+        | JobRequest::TestArchive { sources: targets } => RouteSummary::Modify {
             targets: source_summary(targets),
         },
         JobRequest::Mkdir { path }
@@ -2345,9 +2355,9 @@ fn first_destination(request: &JobRequest) -> Option<VPath> {
             pairs.first().map(|(_, target)| target.clone())
         }
         JobRequest::Rename { to, .. } => Some(to.clone()),
-        JobRequest::Pack { destination, .. } | JobRequest::CombineFiles { destination, .. } => {
-            Some(destination.clone())
-        }
+        JobRequest::Pack { destination, .. }
+        | JobRequest::Unpack { destination, .. }
+        | JobRequest::CombineFiles { destination, .. } => Some(destination.clone()),
         JobRequest::Mkdir { path }
         | JobRequest::MkdirAll { path, .. }
         | JobRequest::CreateFile { path } => Some(path.clone()),
@@ -2363,6 +2373,7 @@ fn first_destination(request: &JobRequest) -> Option<VPath> {
             ..
         }
         | JobRequest::TrashPurge { .. }
+        | JobRequest::TestArchive { .. }
         | JobRequest::Undo { .. }
         | JobRequest::Redo { .. } => None,
     }
@@ -2525,6 +2536,8 @@ fn work_unit(request: &JobRequest) -> WorkUnit {
         | JobRequest::MoveTo { .. }
         | JobRequest::TransferPairs { .. }
         | JobRequest::Pack { .. }
+        | JobRequest::Unpack { .. }
+        | JobRequest::TestArchive { .. }
         | JobRequest::SplitFile { .. }
         | JobRequest::CombineFiles { .. } => WorkUnit::Bytes,
         JobRequest::Delete { .. }
@@ -2549,6 +2562,7 @@ fn record_unit(record: &JobRecord) -> WorkUnit {
     match work_unit(&record.spec.request) {
         WorkUnit::Bytes
             if !record.needs_scan
+                && !matches!(record.spec.request, JobRequest::TestArchive { .. })
                 && record.progress.bytes_total == 0
                 && record.progress.items_total > 0 =>
         {
@@ -2565,6 +2579,13 @@ fn record_unit(record: &JobRecord) -> WorkUnit {
 fn work_total(record: &JobRecord) -> WorkTotal {
     if record.needs_scan {
         return WorkTotal::Unknown;
+    }
+    if matches!(record.spec.request, JobRequest::TestArchive { .. }) {
+        return if record.state.is_terminal() {
+            WorkTotal::Known(record.progress.bytes_done)
+        } else {
+            WorkTotal::Unknown
+        };
     }
     WorkTotal::Known(match record_unit(record) {
         WorkUnit::Bytes => record.progress.bytes_total,
@@ -2744,6 +2765,7 @@ impl JobRecord {
             None
         };
         Self {
+            archive_test: job.archive_test,
             reviewed: None,
             // A job already finished in the journal was armed before the
             // restart, or never will be: only open's reviewed rename re-arms.
@@ -3112,6 +3134,8 @@ impl<'a> RetryPlan<'a> {
                 target: path,
             },
             JobRequest::Pack { .. }
+            | JobRequest::Unpack { .. }
+            | JobRequest::TestArchive { .. }
             | JobRequest::SplitFile { .. }
             | JobRequest::CombineFiles { .. }
             | JobRequest::TrashRestore { .. }
@@ -3701,10 +3725,13 @@ fn undo_origin(request: &crate::JobRequest) -> Option<UndoOrigin> {
         }
         crate::JobRequest::CreateFile { .. } => Some(UndoOrigin::CreateFile),
         crate::JobRequest::Pack { .. } => Some(UndoOrigin::Pack),
+        crate::JobRequest::Unpack { .. } => Some(UndoOrigin::Unpack),
         crate::JobRequest::ChangeAttributes { .. } => Some(UndoOrigin::ChangeAttributes),
         crate::JobRequest::SplitFile { .. } => Some(UndoOrigin::SplitFile),
         crate::JobRequest::CombineFiles { .. } => Some(UndoOrigin::CombineFiles),
-        crate::JobRequest::Undo { .. } | crate::JobRequest::Redo { .. } => None,
+        crate::JobRequest::Undo { .. }
+        | crate::JobRequest::Redo { .. }
+        | JobRequest::TestArchive { .. } => None,
     }
 }
 
@@ -3779,6 +3806,7 @@ fn reverse_job_record(
     awaiting_resume: bool,
 ) -> JobRecord {
     JobRecord {
+        archive_test: None,
         reviewed: None,
         undo_armed: false,
         needs_scan: false,
@@ -5143,6 +5171,7 @@ impl Engine {
         let (pending_failures, pending_scan_paths) =
             scan_pending_failures(&plan, spec.error_policy);
         let record = JobRecord {
+            archive_test: None,
             reviewed,
             undo_armed: false,
             pending_failures,
@@ -5221,7 +5250,7 @@ impl Engine {
             sample_scope: None,
         };
 
-        engine_redo::clear(&self.shared)?;
+        engine_redo::clear_for_submission(&self.shared, &record.spec.request)?;
         journal_write(&self.shared, |journal| {
             if let Some((_, encoded)) = prepared {
                 return journal.submit_prepared(encoded);
@@ -6019,6 +6048,11 @@ impl Engine {
                 | JobRequest::Pack {
                     sources,
                     destination,
+                }
+                | JobRequest::Unpack {
+                    sources,
+                    destination,
+                    ..
                 } => uses(destination) || sources.iter().any(overlaps),
                 JobRequest::Delete { targets, recursive }
                 | JobRequest::ChangeAttributes {
@@ -6026,7 +6060,9 @@ impl Engine {
                 } => targets
                     .iter()
                     .any(|path| uses(path) || (*recursive && overlaps(path))),
-                JobRequest::Trash { targets } => targets.iter().any(overlaps),
+                JobRequest::Trash { targets } | JobRequest::TestArchive { sources: targets } => {
+                    targets.iter().any(overlaps)
+                }
                 JobRequest::TrashRestore { destination, .. } => match destination {
                     crate::TrashRestoreDestination::OriginalPath => false,
                     crate::TrashRestoreDestination::Folder(dir) => uses(dir),
@@ -7676,7 +7712,7 @@ fn run_item(
     // *before* the handle that creates the staging artefact exists. Recorded
     // afterwards, there would be a window in which the artefact is on disk
     // and nothing names it — and that window is exactly where a crash lands.
-    let tag = staging_tag_for(id, index);
+    let tag = staging_tag_for_item(id, index, item);
     if journal_start {
         if let Some(tag) = tag.as_ref() {
             journal_write(shared, |journal| {
@@ -7697,6 +7733,7 @@ fn run_item(
         item.action(),
         crate::ItemAction::CopyFile
             | crate::ItemAction::PackMember
+            | crate::ItemAction::TestArchive
             | crate::ItemAction::SplitPart
             | crate::ItemAction::CombineFiles
     );
@@ -7899,9 +7936,11 @@ fn run_item(
     };
     // An explicit rename observes its source before mutation. Bulk moves and
     // copies do not open an identity handle per item.
-    let observe_arrival = lock(&shared.jobs)
+    let spec = lock(&shared.jobs)
         .get(&id)
-        .is_some_and(|record| matches!(record.spec.request, JobRequest::Rename { .. }));
+        .map(|record| record.spec.clone());
+    let request = spec.as_deref().map(|spec| &spec.request);
+    let observe_arrival = matches!(request, Some(JobRequest::Rename { .. }));
     let arrival_identity = if observe_arrival {
         item.source()
             .and_then(|source| shared.provider.observe_identity(source).ok().flatten())
@@ -8003,7 +8042,9 @@ fn run_item(
         set_finalizing(shared, id, false);
         result
     } else {
-        execute_item_with_split_stream(
+        execute_queued_item(
+            (shared, id, index),
+            request,
             item,
             &ctx,
             recovered_in_flight,
@@ -8015,7 +8056,7 @@ fn run_item(
                 retry_target: verify_retry_target.as_ref(),
                 start_alternative: &start_alternative,
             }),
-        )
+        )?
     };
     if move_source && matches!(outcome, Executed::Done { .. }) {
         remember_move_source(shared, id, item, *lock(&verified_move_proof));
@@ -8070,6 +8111,33 @@ fn run_item(
         });
     }
     Ok((outcome, announced_bytes))
+}
+
+fn execute_queued_item(
+    (shared, id, index): (&Arc<Shared>, u64, usize),
+    request: Option<&JobRequest>,
+    item: &PlanItem,
+    ctx: &ItemContext<'_>,
+    recovered: bool,
+    split_stream: &mut Option<crate::split_combine::SplitReadStream>,
+    verify: Option<crate::runner::VerificationHooks<'_>>,
+) -> Result<Executed> {
+    if item.action() == crate::ItemAction::TestArchive {
+        return engine_archive_test::execute(shared, id, index, item, ctx);
+    }
+    Ok(
+        match crate::unpack::item_provider(&shared.provider, request, item) {
+            Ok(Some(provider)) => {
+                let ctx = ItemContext {
+                    provider: &provider,
+                    ..ctx.clone()
+                };
+                execute_item_with_split_stream(item, &ctx, recovered, split_stream, verify)
+            }
+            Ok(None) => execute_item_with_split_stream(item, ctx, recovered, split_stream, verify),
+            Err(error) => Executed::Failed(error),
+        },
+    )
 }
 
 fn remember_move_source(
@@ -9696,6 +9764,13 @@ fn start_next(shared: &Arc<Shared>) {
 /// Derived from the job and the item index, which makes it deterministic: a
 /// resumed job computes the same tag for the same item, and group 6 can
 /// journal it before the write begins rather than reading it back afterwards.
+fn staging_tag_for_item(job: u64, index: usize, item: &PlanItem) -> Option<StagingTag> {
+    if item.action() == crate::ItemAction::TestArchive {
+        return None;
+    }
+    staging_tag_for(job, index)
+}
+
 fn staging_tag_for(job: u64, item: usize) -> Option<StagingTag> {
     StagingTag::new(format!("j{job}-i{item}")).ok()
 }
@@ -10129,6 +10204,7 @@ mod samples_capacity_tests {
     #[test]
     fn a_recovered_jobs_sample_ring_is_pre_sized() {
         let record = JobRecord::recovered(crate::journal::RecoveredJob {
+            archive_test: None,
             pending_failures: BTreeMap::new(),
             pending_scan_paths: Vec::new(),
             deferred_scan: false,
@@ -10631,6 +10707,9 @@ mod decision_durability_tests {
 
 #[path = "engine_redo.rs"]
 mod engine_redo;
+
+#[path = "engine_archive_test.rs"]
+mod engine_archive_test;
 
 #[path = "engine_undo.rs"]
 mod engine_undo;

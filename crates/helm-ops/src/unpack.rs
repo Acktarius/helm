@@ -1,0 +1,303 @@
+//! Plan archive copies from stored member names before any destination write.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use helm_vfs::{
+    inspect_archive_from_provider, open_archive_provider, sniff_archive, ArchiveInspectLimits,
+    ArchiveKind, ArchiveMemberInfo, ArchiveVisitor, FileType, MemberAction, MountTable,
+    MountedProvider, VPath, VfsError, VfsName, VfsProvider,
+};
+
+use crate::plan::{look_for_collision, require_directory, require_sources};
+use crate::{JobRequest, OpsError, Plan, PlanItem, Result, ScanError};
+
+pub(crate) fn scan(
+    provider: &dyn VfsProvider,
+    request: &JobRequest,
+    stop: &dyn Fn() -> bool,
+) -> Result<Plan> {
+    let JobRequest::Unpack {
+        sources,
+        destination,
+        each_to_separate_subdir,
+        preserve_paths,
+        filter,
+    } = request
+    else {
+        return Err(OpsError::InvalidRequest {
+            message: "expected an unpack request".into(),
+        });
+    };
+    require_sources(sources)?;
+    require_directory(provider, destination)?;
+    let filter = filter
+        .as_ref()
+        .map(|pattern| pattern.chars().collect::<Vec<_>>());
+    let mut items = Vec::new();
+    let mut errors = Vec::new();
+    let mut directories = HashSet::new();
+    for source in sources {
+        if stop() {
+            break;
+        }
+        let kind = sniff_archive(provider, source)?;
+        let root = extraction_root(destination, source, *each_to_separate_subdir)?;
+        let mut planner = ArchivePlanner {
+            provider,
+            archive: source,
+            destination,
+            root,
+            preserve_paths: *preserve_paths,
+            filter: filter.as_deref(),
+            items: &mut items,
+            errors: &mut errors,
+            directories: &mut directories,
+        };
+        planner.scan(kind, stop);
+    }
+    Ok(Plan::new(items, errors))
+}
+
+struct ArchivePlanner<'a> {
+    provider: &'a dyn VfsProvider,
+    archive: &'a VPath,
+    destination: &'a VPath,
+    root: VPath,
+    preserve_paths: bool,
+    filter: Option<&'a [char]>,
+    items: &'a mut Vec<PlanItem>,
+    errors: &'a mut Vec<ScanError>,
+    directories: &'a mut HashSet<VPath>,
+}
+
+impl ArchivePlanner<'_> {
+    fn scan(&mut self, kind: ArchiveKind, stop: &dyn Fn() -> bool) {
+        let limits = ArchiveInspectLimits {
+            max_archive_bytes: u64::MAX,
+            max_expansion_ratio: u64::MAX,
+            ..ArchiveInspectLimits::default()
+        };
+        let outcome =
+            inspect_archive_from_provider(self.provider, self.archive, kind, limits, stop, self);
+        if let Some(message) = outcome.message {
+            self.refuse(VfsError::Io { message });
+        }
+    }
+
+    fn refuse(&mut self, error: VfsError) {
+        self.errors.push(ScanError {
+            path: self.archive.clone(),
+            error,
+        });
+    }
+
+    fn includes(&self, member: &ArchiveMemberInfo) -> bool {
+        if member.is_dir {
+            return self.preserve_paths && self.filter.is_none();
+        }
+        self.filter.is_none_or(|pattern| {
+            let name = if pattern.contains(&'/') {
+                &member.relative_path
+            } else {
+                &member.name
+            };
+            helm_vfs::name::glob_match(pattern, &name.chars().collect::<Vec<_>>())
+        })
+    }
+
+    fn plan_member(&mut self, member: &ArchiveMemberInfo) -> helm_vfs::Result<()> {
+        let segments = if self.preserve_paths {
+            member.segments.as_slice()
+        } else {
+            member
+                .segments
+                .last()
+                .map(std::slice::from_ref)
+                .unwrap_or_default()
+        };
+        let target = append(&self.root, segments);
+        validate_target(self.provider, self.destination, &target)?;
+        let end = target.segments().len() - usize::from(!member.is_dir);
+        for depth in self.destination.segments().len() + 1..=end {
+            let directory = VPath::from_segments(target.segments()[..depth].to_vec());
+            if self.directories.insert(directory.clone()) {
+                self.items.push(PlanItem::ensure_dir(directory));
+            }
+        }
+        if !member.is_dir {
+            let source = append(self.archive, &member.segments);
+            let item = PlanItem::copy_file(source, target, member.size);
+            let collision = look_for_collision(self.provider, item.target());
+            self.items.push(match collision {
+                Some(collision) => item.with_collision(collision),
+                None => item,
+            });
+        }
+        Ok(())
+    }
+}
+
+impl ArchiveVisitor for ArchivePlanner<'_> {
+    fn admit_stored_member(&mut self, name: &str, is_link: bool) -> bool {
+        let normalized = name.replace('\\', "/");
+        if normalized.starts_with('/') || normalized.split('/').any(unsafe_segment) {
+            self.refuse(traversal(name));
+            return false;
+        }
+        // Archived symlinks and hard links are never materialized by Unpack.
+        if is_link {
+            self.refuse(VfsError::LinkRefused {
+                path: name.to_owned(),
+            });
+            return false;
+        }
+        true
+    }
+
+    fn decide(&mut self, member: &ArchiveMemberInfo) -> MemberAction {
+        if self.includes(member) {
+            if let Err(error) = self.plan_member(member) {
+                self.refuse(error);
+            }
+        }
+        MemberAction::Skip
+    }
+
+    fn read_member(&mut self, _: &ArchiveMemberInfo, _: &mut dyn std::io::Read) -> bool {
+        false
+    }
+}
+
+fn unsafe_segment(segment: &str) -> bool {
+    segment == ".."
+        || segment.contains([':', '\0', '/', '\\'])
+        || (!segment.is_empty()
+            && segment != "."
+            && segment.trim_end_matches(['.', ' ']).is_empty())
+}
+
+fn traversal(path: impl Into<String>) -> VfsError {
+    VfsError::PathTraversal { path: path.into() }
+}
+
+fn append(base: &VPath, tail: &[VfsName]) -> VPath {
+    VPath::from_segments([base.segments(), tail].concat())
+}
+
+fn extraction_root(
+    destination: &VPath,
+    archive: &VPath,
+    separate: bool,
+) -> helm_vfs::Result<VPath> {
+    if !separate {
+        return Ok(destination.clone());
+    }
+    let name = archive
+        .segments()
+        .last()
+        .map(VfsName::display)
+        .unwrap_or_default();
+    let stem = if name.to_ascii_lowercase().ends_with(".tar.gz") {
+        &name[..name.len() - ".tar.gz".len()]
+    } else {
+        name.rsplit_once('.')
+            .map_or(name.as_str(), |(stem, _)| stem)
+    };
+    if stem.is_empty() || stem == "." || unsafe_segment(stem) {
+        return Err(traversal(name));
+    }
+    Ok(append(destination, &[VfsName::from(stem)]))
+}
+
+fn validate_target(
+    provider: &dyn VfsProvider,
+    destination: &VPath,
+    target: &VPath,
+) -> helm_vfs::Result<()> {
+    let tail = target
+        .segments()
+        .strip_prefix(destination.segments())
+        .ok_or_else(|| traversal(target.display()))?;
+    if tail.is_empty() {
+        return Err(traversal(target.display()));
+    }
+    match provider.project_os_path(target) {
+        Ok(_) | Err(VfsError::Unsupported { .. }) => {}
+        Err(error) => return Err(error),
+    }
+    let mut prefix = destination.clone();
+    refuse_existing_link(provider, &prefix)?;
+    for segment in tail {
+        let name = segment.display();
+        if name.is_empty() || name == "." || unsafe_segment(&name) {
+            return Err(traversal(target.display()));
+        }
+        prefix.push(segment.clone());
+        refuse_existing_link(provider, &prefix)?;
+    }
+    Ok(())
+}
+
+fn refuse_existing_link(provider: &dyn VfsProvider, path: &VPath) -> helm_vfs::Result<()> {
+    let metadata = match provider.metadata_no_follow(path) {
+        Err(VfsError::Unsupported { .. }) => provider.metadata(path),
+        result => result,
+    };
+    match metadata {
+        Ok(meta) if matches!(meta.file_type, FileType::Symlink { .. }) => {
+            Err(VfsError::LinkRefused {
+                path: path.display(),
+            })
+        }
+        Ok(_) | Err(VfsError::NotFound { .. }) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Mount only this item's archive in a private router. The normal copy runner
+/// sees the member as its source and keeps all destination operations on the
+/// original provider, including overwrite backups and undo proofs.
+pub(crate) fn item_provider(
+    provider: &Arc<dyn VfsProvider + Send + Sync>,
+    request: Option<&JobRequest>,
+    item: &PlanItem,
+) -> helm_vfs::Result<Option<MountedProvider>> {
+    let Some(JobRequest::Unpack {
+        sources,
+        destination,
+        each_to_separate_subdir,
+        ..
+    }) = request
+    else {
+        return Ok(None);
+    };
+    let target = item.target();
+    validate_target(provider.as_ref(), destination, target)?;
+    if sources
+        .iter()
+        .any(|source| target.segments().starts_with(source.segments()))
+    {
+        return Err(traversal(target.display()));
+    }
+    let Some(member) = item.source() else {
+        return Ok(None);
+    };
+    let source = sources
+        .iter()
+        .filter(|archive| member.segments().starts_with(archive.segments()) && *archive != member)
+        .max_by_key(|archive| archive.segments().len())
+        .ok_or_else(|| traversal(member.display()))?;
+    let root = extraction_root(destination, source, *each_to_separate_subdir)?;
+    if target.segments().len() <= root.segments().len()
+        || !target.segments().starts_with(root.segments())
+    {
+        return Err(traversal(target.display()));
+    }
+    let kind = sniff_archive(provider.as_ref(), source)?;
+    let archive = open_archive_provider(Arc::clone(provider), source.clone(), kind)?;
+    let mut mounts = MountTable::new();
+    mounts.mount(VPath::root(), Arc::clone(provider));
+    mounts.mount(source.clone(), archive);
+    Ok(Some(MountedProvider::new(mounts)))
+}

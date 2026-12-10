@@ -157,6 +157,9 @@ pub fn pack_and_publish_with_proof(
 
     let mut writer = provider.write(destination, write_opts)?;
     writer.write_all(&blob)?;
+    if interrupt() {
+        return Err(interrupted());
+    }
     let publication = writer.finish_with_proof()?;
     Ok(PackPublication {
         source_bytes: total,

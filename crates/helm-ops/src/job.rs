@@ -117,7 +117,7 @@ pub enum JobRequest {
     /// Pack sources into a new archive at `destination`.
     ///
     /// `destination`'s extension selects the format (`.zip` / `.tar` /
-    /// `.tar.gz` / `.tgz`). Unknown extensions fail at scan before anything
+    /// `.tar.gz` / `.tgz` / `.7z`). Unknown extensions fail at scan before anything
     /// is touched. Directory sources expand recursively like copy. The runner
     /// batches [`ItemAction::PackMember`] items, encodes once, and publishes
     /// atomically at the destination.
@@ -125,6 +125,16 @@ pub enum JobRequest {
         sources: Vec<VPath>,
         destination: VPath,
     },
+    /// Extract archive members into an existing directory.
+    Unpack {
+        sources: Vec<VPath>,
+        destination: VPath,
+        each_to_separate_subdir: bool,
+        preserve_paths: bool,
+        filter: Option<String>,
+    },
+    /// Verify archive integrity without extracting any members.
+    TestArchive { sources: Vec<VPath> },
     /// Modify timestamps, Windows attributes, or POSIX permissions on each
     /// target, optionally walking real directories recursively (never
     /// following symlinks).
@@ -198,6 +208,8 @@ pub fn op_kind(request: &JobRequest) -> OpKind {
         }
         JobRequest::ChangeAttributes { .. } => OpKind::Attributes,
         JobRequest::Pack { .. }
+        | JobRequest::Unpack { .. }
+        | JobRequest::TestArchive { .. }
         | JobRequest::SplitFile { .. }
         | JobRequest::CombineFiles { .. } => OpKind::Archive,
         JobRequest::Undo { .. } | JobRequest::Redo { .. } => OpKind::Other,
@@ -245,6 +257,8 @@ impl JobRequest {
             Self::Mkdir { .. } | Self::MkdirAll { .. } => "mkdir",
             Self::CreateFile { .. } => "create-file",
             Self::Pack { .. } => "pack",
+            Self::Unpack { .. } => "unpack",
+            Self::TestArchive { .. } => "test-archive",
             Self::ChangeAttributes { .. } => "change-attributes",
             Self::SplitFile { .. } => "split-file",
             Self::CombineFiles { .. } => "combine-files",
@@ -471,6 +485,8 @@ pub enum ItemAction {
     /// target are encoded together and published once (cancel before publish
     /// leaves the destination untouched).
     PackMember,
+    /// Stream one archive's members through integrity checks.
+    TestArchive,
     /// Apply a tri-state [`helm_vfs::SetAttributesRequest`] patch to `target`.
     SetAttributes,
     /// Stream one planned byte range (`offset..offset + length`) from `source`
@@ -837,6 +853,12 @@ impl PlanItem {
         }
     }
 
+    pub(crate) fn test_archive(path: VPath) -> Self {
+        let mut item = Self::create_file(path);
+        item.action = ItemAction::TestArchive;
+        item
+    }
+
     /// Apply a tri-state attribute patch to `target`.
     pub fn set_attributes(target: VPath, attributes: helm_vfs::SetAttributesRequest) -> Self {
         Self {
@@ -1102,6 +1124,7 @@ impl PlanItem {
             ItemAction::Trash
             | ItemAction::TrashRestore
             | ItemAction::TrashPurge
+            | ItemAction::TestArchive
             | ItemAction::SetAttributes => WorkTotal::Unknown,
             _ => WorkTotal::Known(self.bytes),
         }

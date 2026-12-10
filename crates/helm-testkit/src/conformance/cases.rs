@@ -217,6 +217,7 @@ fn err_variant(err: &VfsError) -> &'static str {
         VfsError::NotADirectory { .. } => "NotADirectory",
         VfsError::IsADirectory { .. } => "IsADirectory",
         VfsError::LinkRefused { .. } => "LinkRefused",
+        VfsError::PathTraversal { .. } => "PathTraversal",
         VfsError::NotRegularFile { .. } => "NotRegularFile",
         VfsError::CrossDevice { .. } => "CrossDevice",
         VfsError::FastCopyFallback { .. } => "FastCopyFallback",

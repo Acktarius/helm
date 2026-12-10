@@ -54,6 +54,7 @@ pub(crate) fn redo_unavailable_reason(receipt: &UndoReceipt) -> Option<&'static 
         UndoOrigin::Copy => COPIED_REASON,
         UndoOrigin::CreateFile => CREATED_FILE_REASON,
         UndoOrigin::Pack => PACKED_REASON,
+        UndoOrigin::Unpack => "Undo removed the extracted files; Redo cannot recreate them",
         UndoOrigin::ChangeAttributes => ATTRIBUTES_REASON,
         UndoOrigin::SplitFile => SPLIT_REASON,
         UndoOrigin::CombineFiles => COMBINED_REASON,

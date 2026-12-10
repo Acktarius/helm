@@ -15,7 +15,7 @@ use super::sniff::ArchiveKind;
 const CHUNK_SIZE: usize = 64 * 1024;
 
 /// A failed integrity check for a member or archive container.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, thiserror::Error)]
 pub enum ArchiveVerifyFailure {
     #[error("corrupt archive data: {0}")]
     Corrupt(String),

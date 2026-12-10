@@ -12,8 +12,8 @@ use helm_ops::{
 use helm_platform::trash::FakeTrash;
 use helm_testkit::FakeVfs;
 use helm_vfs::{
-    ListOptions, StagingTag, TarArchiveProvider, VPath, VfsError, VfsProvider, WriteOptions,
-    ZipArchiveProvider,
+    ListOptions, SevenZArchiveProvider, StagingTag, TarArchiveProvider, VPath, VfsError,
+    VfsProvider, WriteOptions, ZipArchiveProvider,
 };
 
 fn vp(path: &str) -> VPath {
@@ -40,34 +40,52 @@ fn pack_request_names_itself_pack() {
 }
 
 #[test]
-fn packing_to_seven_z_fails_before_any_destination_exists() {
-    let vfs = pack_sources_tree();
-    let dest = vp("/dst/backup.7z");
-    assert!(
-        vfs.metadata(&dest).is_err(),
-        "precondition: destination must not already exist"
+fn pack_seven_z_round_trips_file_and_directory_members() {
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/src")
+            .dir("/src/docs")
+            .file_with_content("/src/a.txt", b"alpha")
+            .file_with_content("/src/docs/nested.txt", b"nested content")
+            .dir("/dst")
+            .build(),
     );
-
-    let err = helm_ops::scan(
-        &vfs,
-        &JobSpec::new(
+    let expected = [
+        (vp("/a.txt"), read_all(&*vfs, &vp("/src/a.txt"))),
+        (
+            vp("/docs/nested.txt"),
+            read_all(&*vfs, &vp("/src/docs/nested.txt")),
+        ),
+    ];
+    let dest = vp("/dst/backup.7Z");
+    let engine = Engine::new(Arc::clone(&vfs) as Arc<_>, |_| {});
+    let job = engine
+        .submit(JobSpec::new(
             JobRequest::Pack {
-                sources: vec![vp("/src/a.txt"), vp("/src/b.txt")],
+                sources: vec![vp("/src/a.txt"), vp("/src/docs")],
                 destination: dest.clone(),
             },
             ConflictPolicy::Fail,
-        ),
-    )
-    .expect_err("unsupported pack extension must fail closed");
-
-    assert!(
-        matches!(err, OpsError::InvalidRequest { .. }),
-        "expected InvalidRequest, got {err:?}"
+        ))
+        .expect("submit 7z pack");
+    assert_eq!(
+        engine.wait_terminal(job),
+        Some(JobState::Completed),
+        "{:?}",
+        engine.failures(job, 0, 5)
     );
-    assert!(
-        vfs.metadata(&dest).is_err(),
-        "scan must not create the unsupported destination"
+    let bytes = expected
+        .iter()
+        .map(|(_, bytes)| bytes.len() as u64)
+        .sum::<u64>();
+    assert_eq!(
+        engine.job(job).expect("pack job").progress.bytes_done,
+        bytes
     );
+    let archive = SevenZArchiveProvider::new(vfs, dest);
+    for (member, bytes) in expected {
+        assert_eq!(read_all(&archive, &member), bytes);
+    }
 }
 
 #[test]
@@ -316,6 +334,67 @@ fn pack_cancel_before_publish_leaves_destination_untouched() {
         before,
         "cancel before publish must leave pre-job destination bytes unchanged"
     );
+}
+
+struct CancelOnPackStage {
+    inner: FakeVfs,
+    control: Control,
+}
+
+impl VfsProvider for CancelOnPackStage {
+    fn capabilities(&self) -> helm_vfs::Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn metadata(&self, path: &VPath) -> helm_vfs::Result<helm_vfs::Metadata> {
+        self.inner.metadata(path)
+    }
+
+    fn read(&self, path: &VPath) -> helm_vfs::Result<helm_vfs::ReadHandle> {
+        self.inner.read(path)
+    }
+
+    fn write(
+        &self,
+        path: &VPath,
+        options: WriteOptions,
+    ) -> helm_vfs::Result<helm_vfs::WriteHandle> {
+        let stage = self.inner.write(path, options)?;
+        self.control.cancel();
+        Ok(stage)
+    }
+}
+
+#[test]
+fn pack_seven_z_cancel_at_staging_keeps_previous_destination() {
+    let previous = b"previous archive bytes";
+    let destination = vp("/dst/backup.7z");
+    let vfs = CancelOnPackStage {
+        inner: FakeVfs::builder()
+            .file_with_content("/source.txt", b"new payload")
+            .dir("/dst")
+            .file_with_content("/dst/backup.7z", previous)
+            .build(),
+        control: Control::default(),
+    };
+    let spec = JobSpec::new(
+        JobRequest::Pack {
+            sources: vec![vp("/source.txt")],
+            destination: destination.clone(),
+        },
+        ConflictPolicy::Overwrite,
+    );
+    let plan = helm_ops::scan(&vfs, &spec).expect("scan 7z pack");
+    let trash = FakeTrash::new();
+    let report = run_plan(
+        plan.items(),
+        &item_ctx(&vfs, &trash, vfs.control.clone(), ConflictPolicy::Overwrite),
+    );
+    assert_eq!(vfs.inner.call_count(helm_testkit::OpKind::Write), 1);
+    assert_eq!(report.done, 0, "cancelled pack published an archive");
+    assert!(report.failures.is_empty(), "{report:?}");
+    assert_eq!(read_all(&vfs.inner, &destination), previous);
+    assert_eq!(vfs.inner.in_flight_writes(), 0);
 }
 
 #[test]

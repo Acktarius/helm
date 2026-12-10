@@ -33,6 +33,7 @@
 //! removes the member. Platform trash refusal after an OS path resolves still
 //! fails closed without permanent delete.
 
+mod archive_test;
 mod engine;
 mod error;
 mod hashing;
@@ -47,8 +48,10 @@ mod runner;
 mod split_combine;
 mod undo;
 mod undo_stack;
+mod unpack;
 mod workers;
 
+pub use archive_test::{ArchiveTestFailure, ArchiveTestSummary, MAX_ARCHIVE_TEST_FAILURES};
 pub use engine::{
     BackupCleanupFailure, BackupCleanupFailureKind, Clock, CurrentItem, ElapsedTime, Engine,
     EngineUndoDescriptor, EngineUndoEntry, EngineUndoStatus, FailureDetails, FailureIdentity,

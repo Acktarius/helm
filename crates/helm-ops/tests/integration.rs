@@ -8,6 +8,7 @@
 mod parallel_support;
 
 mod acknowledgement;
+mod archive_test;
 mod backup_cleanup;
 mod change_attributes;
 mod collision_facts;
@@ -82,6 +83,7 @@ mod undo_receipt;
 mod undo_slot;
 mod undo_stack;
 mod undo_work_counts;
+mod unpack;
 
 /// With `autotests = false`, Cargo ignores new `tests/*.rs` files unless a test-crate root
 /// declares them. This fails if a file was added without a `mod` line, so no test is

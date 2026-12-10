@@ -82,6 +82,12 @@ pub enum MemberAction {
 
 /// Visitor invoked by [`inspect_archive_from_provider`] / [`inspect_archive_bytes`].
 pub trait ArchiveVisitor {
+    /// Accept a stored name before normalization and before links are skipped.
+    /// Implementations that extract files can refuse unsafe names and links here.
+    fn admit_stored_member(&mut self, _name: &str, _is_link: bool) -> bool {
+        true
+    }
+
     /// Decide whether to skip, read, or stop for `info` before decompressing it.
     fn decide(&mut self, info: &ArchiveMemberInfo) -> MemberAction;
     /// Consume a member's bounded, cancellable byte stream. Return `false` to stop.
@@ -491,6 +497,27 @@ fn normalize_member_segments(raw: &str) -> Option<(Vec<VfsName>, String, String,
     Some((segments, name, relative_path, is_dir_hint))
 }
 
+fn admitted_member_segments(
+    visitor: &mut dyn ArchiveVisitor,
+    raw: &str,
+    is_link: bool,
+) -> Option<(Vec<VfsName>, String, String, bool)> {
+    if !visitor.admit_stored_member(raw, is_link) {
+        return None;
+    }
+    normalize_member_segments(raw)
+}
+
+fn sevenz_link(entry: &sevenz_rust::SevenZArchiveEntry) -> bool {
+    let attributes = entry.windows_attributes();
+    (attributes >> 16) & 0o170000 == 0o120000 || attributes & 0x400 != 0
+}
+
+#[cfg(feature = "unrar")]
+fn rar_link(entry: &unrar::FileHeader) -> bool {
+    entry.file_attr & 0o170000 == 0o120000 || entry.file_attr & 0x400 != 0
+}
+
 fn inspect_zip_seek<R: Read + Seek>(
     reader: R,
     limits: ArchiveInspectLimits,
@@ -518,6 +545,9 @@ fn inspect_zip_seek<R: Read + Seek>(
         {
             Ok(entry) => {
                 let raw_name = entry.name().to_owned();
+                if !visitor.admit_stored_member(&raw_name, entry.is_symlink()) {
+                    continue;
+                }
                 let encrypted = entry.encrypted();
                 let compressed = entry.compressed_size();
                 let size = entry.size();
@@ -686,39 +716,15 @@ fn inspect_tar_reader<R: Read>(
                 break;
             }
         };
-        let raw_path = match entry.path() {
-            Ok(p) => p.to_string_lossy().into_owned(),
+        let info = match tar_member_info(&entry, visitor) {
+            Ok(info) => info,
             Err(err) => {
                 outcome.mark_corrupt(err.to_string());
                 continue;
             }
         };
-        let entry_type = entry.header().entry_type();
-        let is_dir_type = entry_type.is_dir();
-        if !is_dir_type && !entry_type.is_file() {
+        let Some(info) = info else {
             continue;
-        }
-        let Some((segments, name, relative_path, is_dir_hint)) =
-            normalize_member_segments(&raw_path)
-        else {
-            continue;
-        };
-        let is_dir = is_dir_type || is_dir_hint;
-        let size = if is_dir { 0 } else { entry.size() };
-        let mtime = entry
-            .header()
-            .mtime()
-            .ok()
-            .and_then(|secs| i64::try_from(secs).ok());
-        let info = ArchiveMemberInfo {
-            segments,
-            is_hidden: name.starts_with('.'),
-            name,
-            relative_path,
-            is_dir,
-            size,
-            mtime,
-            encrypted: false,
         };
 
         match visitor.decide(&info) {
@@ -759,6 +765,38 @@ fn inspect_tar_reader<R: Read>(
         outcome.mark_corrupt(msg);
     }
     outcome
+}
+
+fn tar_member_info<R: Read>(
+    entry: &tar::Entry<'_, R>,
+    visitor: &mut dyn ArchiveVisitor,
+) -> io::Result<Option<ArchiveMemberInfo>> {
+    let path = entry.path()?;
+    let raw = path.to_string_lossy();
+    let kind = entry.header().entry_type();
+    if !visitor.admit_stored_member(&raw, kind.is_symlink() || kind.is_hard_link())
+        || !(kind.is_dir() || kind.is_file())
+    {
+        return Ok(None);
+    }
+    let Some((segments, name, relative_path, dir_hint)) = normalize_member_segments(&raw) else {
+        return Ok(None);
+    };
+    let is_dir = kind.is_dir() || dir_hint;
+    Ok(Some(ArchiveMemberInfo {
+        segments,
+        is_hidden: name.starts_with('.'),
+        name,
+        relative_path,
+        is_dir,
+        size: if is_dir { 0 } else { entry.size() },
+        mtime: entry
+            .header()
+            .mtime()
+            .ok()
+            .and_then(|secs| i64::try_from(secs).ok()),
+        encrypted: false,
+    }))
 }
 
 fn finish_tar_error(
@@ -829,7 +867,7 @@ fn inspect_sevenz_seek<R: Read + Seek>(
             return outcome;
         }
         let Some((segments, name, relative_path, is_dir_hint)) =
-            normalize_member_segments(entry.name())
+            admitted_member_segments(visitor, entry.name(), sevenz_link(entry))
         else {
             continue;
         };
@@ -1016,7 +1054,9 @@ fn inspect_rar_bytes(
         let is_dir = entry.is_directory();
         let encrypted = entry.is_encrypted();
         let size = entry.unpacked_size;
-        let Some((segments, name, relative_path, _)) = normalize_member_segments(&raw_name) else {
+        let Some((segments, name, relative_path, _)) =
+            admitted_member_segments(visitor, &raw_name, rar_link(entry))
+        else {
             archive = match header.skip() {
                 Ok(a) => a,
                 Err(err) => {

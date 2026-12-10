@@ -28,8 +28,8 @@ mod favorite_auth_error_tests;
 pub use archive::RarArchiveProvider;
 pub use archive::{
     inspect_archive_bytes, inspect_archive_from_provider, is_archive_extension,
-    member_names_for_sources, pack_and_publish, pack_and_publish_with_proof, pack_kind_from_name,
-    sniff_archive, sniff_archive_bytes, verify_archive, ArchiveInspectLimits,
+    member_names_for_sources, open_archive_provider, pack_and_publish, pack_and_publish_with_proof,
+    pack_kind_from_name, sniff_archive, sniff_archive_bytes, verify_archive, ArchiveInspectLimits,
     ArchiveInspectOutcome, ArchiveKind, ArchiveMemberInfo, ArchiveVerifyError,
     ArchiveVerifyFailure, ArchiveVisitor, MemberAction, PackInput, PackPublication,
     SevenZArchiveProvider, TarArchiveProvider, ZipArchiveProvider,

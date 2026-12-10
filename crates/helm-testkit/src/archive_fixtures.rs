@@ -15,6 +15,22 @@ const TAR_CHECKSUM: std::ops::Range<usize> = 148..156;
 const SEVENZ_SIGNATURE_HEADER: usize = 32;
 const MEMBER: &str = "fixture.txt";
 
+/// Stored name of the link in the escaping TAR fixture.
+pub const ESCAPING_LINK: &str = "link.txt";
+
+/// Build a TAR containing a symbolic link pointing above the extraction root.
+pub fn escaping_tar_symlink() -> Result<Vec<u8>> {
+    let mut bytes = pack_fixture(ArchiveKind::Tar, ESCAPING_LINK)?;
+    let header = &mut bytes[..TAR_BLOCK];
+    header[124..136].copy_from_slice(b"00000000000\0"); // No member body.
+    header[156] = b'2'; // TAR symbolic link type.
+    let target = b"../../outside";
+    header[157..157 + target.len()].copy_from_slice(target);
+    set_tar_checksum(header);
+    bytes.drain(TAR_BLOCK..2 * TAR_BLOCK);
+    Ok(bytes)
+}
+
 /// The unusual name or damage applied to a one-member archive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostileArchiveCase {
@@ -104,6 +120,10 @@ fn set_tar_name(bytes: &mut [u8], name: &str) {
     let header = &mut bytes[..TAR_BLOCK];
     header[TAR_NAME].fill(0);
     header[..name.len()].copy_from_slice(name.as_bytes());
+    set_tar_checksum(header);
+}
+
+fn set_tar_checksum(header: &mut [u8]) {
     header[TAR_CHECKSUM].fill(b' ');
     let checksum: u32 = header.iter().map(|&byte| u32::from(byte)).sum();
     header[TAR_CHECKSUM].copy_from_slice(format!("{checksum:06o}\0 ").as_bytes());

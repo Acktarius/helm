@@ -382,6 +382,8 @@ pub fn scan_until(
             }
             items.push(item);
         }
+        request @ JobRequest::Unpack { .. } => return crate::unpack::scan(provider, request, stop),
+        JobRequest::TestArchive { sources } => return crate::archive_test::scan(sources),
         JobRequest::Pack {
             sources,
             destination,
@@ -506,7 +508,7 @@ fn scan_exact_transfer(
     Ok(())
 }
 
-fn require_sources<T>(sources: &[T]) -> Result<()> {
+pub(crate) fn require_sources<T>(sources: &[T]) -> Result<()> {
     if sources.is_empty() {
         return Err(OpsError::InvalidRequest {
             message: "a job needs at least one source".to_owned(),
@@ -842,32 +844,22 @@ pub(crate) fn strict_targets(provider: &dyn VfsProvider, items: &mut [PlanItem])
 /// Destination filename must be a packable archive extension.
 ///
 /// Checked before any plan items are built so an unsupported extension
-/// (`.7z`, `.rar`, …) fails closed without touching the destination. Pack
-/// formats are a fixed subset of enterable archives — when `.7z`/`.rar` join
-/// the enter allowlist they still must not become pack destinations.
+/// such as `.rar` is refused before touching the destination.
 pub(crate) fn require_packable_extension(destination: &VPath) -> Result<()> {
     let name = destination
         .segments()
         .last()
         .map(helm_vfs::VfsName::display)
         .unwrap_or_default();
-    if is_packable_extension(&name) {
+    if helm_vfs::pack_kind_from_name(&name).is_some() {
         return Ok(());
     }
     Err(OpsError::InvalidRequest {
         message: format!(
-            "destination {} has an unsupported pack extension — use .zip, .tar, .tar.gz, or .tgz",
+            "destination {} has an unsupported pack extension — use .zip, .tar, .tar.gz, .tgz, or .7z",
             destination.display()
         ),
     })
-}
-
-fn is_packable_extension(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.ends_with(".tar.gz")
-        || lower.ends_with(".tgz")
-        || lower.ends_with(".tar")
-        || lower.ends_with(".zip")
 }
 
 /// Pack writes a file into an existing parent directory (the other pane's cwd).
@@ -888,7 +880,7 @@ fn require_pack_parent(provider: &dyn VfsProvider, destination: &VPath) -> Resul
 /// creates a parent (that is `mkdir -p`, a decision the caller makes), so a
 /// missing destination would otherwise fail every item in the job
 /// individually and bury the one thing that was actually wrong.
-fn require_directory(provider: &dyn VfsProvider, destination: &VPath) -> Result<()> {
+pub(crate) fn require_directory(provider: &dyn VfsProvider, destination: &VPath) -> Result<()> {
     let meta = provider
         .metadata(destination)
         .map_err(|error| OpsError::InvalidRequest {
@@ -919,7 +911,7 @@ fn child_of(parent: &VPath, source: &VPath) -> Option<VPath> {
 /// influences is whether the plan warns about a collision up front, and the
 /// runner re-checks anyway. Reporting a scan error for every non-existent
 /// destination — which is the normal case — would fill the plan with noise.
-fn look_for_collision(provider: &dyn VfsProvider, path: &VPath) -> Option<Collision> {
+pub(crate) fn look_for_collision(provider: &dyn VfsProvider, path: &VPath) -> Option<Collision> {
     let meta = provider.metadata(path).ok()?;
     Some(Collision {
         existing: meta.file_type,

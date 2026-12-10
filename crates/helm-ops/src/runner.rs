@@ -424,6 +424,7 @@ pub enum Executed {
 }
 
 /// Everything executing an item needs beyond the item itself.
+#[derive(Clone)]
 pub struct ItemContext<'a> {
     pub provider: &'a dyn VfsProvider,
     pub policy: ConflictPolicy,
@@ -471,6 +472,7 @@ pub enum BackupCheckpoint {
 }
 
 /// Exact ownership and journal callback for one possible item overwrite.
+#[derive(Clone)]
 pub struct OverwriteBackupContext<'a> {
     pub ownership: BackupOwnership,
     pub checkpoint: &'a dyn Fn(BackupCheckpoint, &BackupOwnership) -> Result<(), VfsError>,
@@ -631,6 +633,12 @@ fn execute_item_inner(
         // batch consecutive members targeting the same archive so the dest is
         // published only after every member has been staged in memory.
         ItemAction::PackMember => execute_pack_members(std::slice::from_ref(item), ctx),
+        ItemAction::TestArchive => {
+            crate::archive_test::verify(0, item.target(), ctx, Default::default())
+                .map_or(Executed::Interrupted, |result| {
+                    result.outcome(item.target())
+                })
+        }
         ItemAction::SetAttributes => execute_set_attributes(item, ctx),
         ItemAction::SplitPart => {
             crate::split_combine::execute_split_part(item, ctx, recovered_in_flight, split_stream)
@@ -1422,6 +1430,7 @@ fn capture_incoming(
         | ItemAction::Trash
         | ItemAction::TrashRestore
         | ItemAction::TrashPurge
+        | ItemAction::TestArchive
         | ItemAction::SetAttributes => None,
     }
     .map(Box::new);

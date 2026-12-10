@@ -5,8 +5,8 @@
 //! the step has no provable forward action ([`redo_unavailable_reason`]).
 //! A redo job replays that receipt forward through the ordinary queue. What
 //! it realized pushes a normal undo entry carrying the original operation's
-//! label, so undo and redo cycle. Every other submission durably empties the
-//! redo stack first; undo and redo submissions keep it. Redo entries own no
+//! label, so undo and redo cycle. New mutating work durably empties the redo
+//! stack first. Undo, redo, and archive verification keep it. Redo entries own no
 //! backups, so they count nothing toward the byte budget.
 
 use std::sync::atomic::Ordering;
@@ -406,8 +406,11 @@ pub(super) fn evict_over_limits(
     Ok(())
 }
 
-/// Durably empty the redo stack before an ordinary job is submitted.
-pub(super) fn clear(shared: &Arc<Shared>) -> Result<()> {
+/// Durably empty the redo stack before admitting a mutating job.
+pub(super) fn clear_for_submission(shared: &Arc<Shared>, request: &JobRequest) -> Result<()> {
+    if matches!(request, JobRequest::TestArchive { .. }) {
+        return Ok(());
+    }
     let mut stack = lock(&shared.redo_stack);
     if stack.entries().is_empty() {
         return Ok(());

@@ -938,7 +938,8 @@ use journal_redo::RedoChange;
 /// A journal whose version this build does not understand is refused rather
 /// than guessed at: acting on a half-understood record is how a recovery
 /// deletes the wrong file.
-const FORMAT_VERSION: u32 = UNDO_STACK_FORMAT_VERSION;
+const FORMAT_VERSION: u32 = ARCHIVE_JOBS_FORMAT_VERSION;
+const ARCHIVE_JOBS_FORMAT_VERSION: u32 = 16;
 /// Format 15: undo records have stack semantics, plus [`Record::UndoEvicted`].
 /// Declared lazily before the first record whose meaning differs from the
 /// single-slot rule older formats replay with (see `journal_undo.rs`).
@@ -1312,6 +1313,11 @@ enum Record {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         recreated_parents: Vec<String>,
     },
+    /// Archive verification result, recorded before its item is settled.
+    ArchiveTestReport {
+        job: u64,
+        checkpoint: crate::archive_test::ArchiveTestCheckpoint,
+    },
     /// A move that could not rename grew into these items.
     Expanded {
         job: u64,
@@ -1615,9 +1621,29 @@ impl Record {
         )
     }
 
+    fn requires_archive_jobs_format(&self) -> bool {
+        matches!(
+            self,
+            Self::Submitted {
+                request: RequestRecord::Unpack(_) | RequestRecord::TestArchive { .. },
+                ..
+            } | Self::Retired {
+                request: RequestRecord::Unpack(_) | RequestRecord::TestArchive { .. },
+                ..
+            } | Self::ArchiveTestReport { .. }
+                | Self::Item {
+                    action: ItemAction::TestArchive,
+                    ..
+                }
+        )
+    }
+
     /// Minimum header format for this record in a compacted journal.
     /// Native path overlays in any payload additionally require format 6.
     fn compacted_format(&self) -> u32 {
+        if self.requires_archive_jobs_format() {
+            return ARCHIVE_JOBS_FORMAT_VERSION;
+        }
         if self.requires_undo_stack_format() {
             return UNDO_STACK_FORMAT_VERSION;
         }
@@ -1995,6 +2021,10 @@ enum RequestRecord {
         sources: Vec<PathRecord>,
         destination: PathRecord,
     },
+    Unpack(UnpackRecord),
+    TestArchive {
+        sources: Vec<PathRecord>,
+    },
     ChangeAttributes {
         targets: Vec<PathRecord>,
         recursive: bool,
@@ -2020,7 +2050,65 @@ enum RequestRecord {
     },
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct UnpackRecord {
+    sources: Vec<PathRecord>,
+    destination: PathRecord,
+    each_to_separate_subdir: bool,
+    preserve_paths: bool,
+    filter: Option<String>,
+}
+
+impl UnpackRecord {
+    fn trimmed_unpack(&self) -> (RequestRecord, u64) {
+        let record = Self {
+            sources: self.sources.iter().take(1).cloned().collect(),
+            destination: self.destination.clone(),
+            each_to_separate_subdir: self.each_to_separate_subdir,
+            preserve_paths: self.preserve_paths,
+            filter: self.filter.clone(),
+        };
+        (RequestRecord::Unpack(record), self.sources.len() as u64)
+    }
+
+    fn unpack_request(&self) -> JobRequest {
+        JobRequest::Unpack {
+            sources: self.sources.iter().map(PathRecord::to_vpath).collect(),
+            destination: self.destination.to_vpath(),
+            each_to_separate_subdir: self.each_to_separate_subdir,
+            preserve_paths: self.preserve_paths,
+            filter: self.filter.clone(),
+        }
+    }
+}
+
 impl RequestRecord {
+    fn pack_or_unpack_record(
+        request: &JobRequest,
+        sources: Vec<PathRecord>,
+        destination: PathRecord,
+    ) -> Self {
+        let JobRequest::Unpack {
+            each_to_separate_subdir,
+            preserve_paths,
+            filter,
+            ..
+        } = request
+        else {
+            return Self::Pack {
+                sources,
+                destination,
+            };
+        };
+        Self::Unpack(UnpackRecord {
+            sources,
+            destination,
+            each_to_separate_subdir: *each_to_separate_subdir,
+            preserve_paths: *preserve_paths,
+            filter: filter.clone(),
+        })
+    }
+
     fn valid_children(&self) -> bool {
         let Self::TransferChildren { names, .. } = self else {
             return true;
@@ -2125,9 +2213,14 @@ impl RequestRecord {
             JobRequest::Pack {
                 sources,
                 destination,
-            } => Self::Pack {
+            }
+            | JobRequest::Unpack {
+                sources,
+                destination,
+                ..
+            } => Self::pack_or_unpack_record(request, many(sources), PathRecord::of(destination)),
+            JobRequest::TestArchive { sources } => Self::TestArchive {
                 sources: many(sources),
-                destination: PathRecord::of(destination),
             },
             JobRequest::ChangeAttributes {
                 targets,
@@ -2267,6 +2360,10 @@ impl RequestRecord {
                 sources: many(sources),
                 destination: destination.to_vpath(),
             },
+            Self::Unpack(request) => request.unpack_request(),
+            Self::TestArchive { sources } => JobRequest::TestArchive {
+                sources: many(sources),
+            },
             Self::ChangeAttributes {
                 targets,
                 recursive,
@@ -2370,6 +2467,13 @@ impl RequestRecord {
                 },
                 sources.len() as u64,
             ),
+            Self::Unpack(request) => request.trimmed_unpack(),
+            Self::TestArchive { sources } => (
+                Self::TestArchive {
+                    sources: first(sources),
+                },
+                sources.len() as u64,
+            ),
             Self::Delete { targets, recursive } => (
                 Self::Delete {
                     targets: first(targets),
@@ -2470,6 +2574,8 @@ impl RequestRecord {
                 sources,
                 destination,
             } => all(sources) && destination.exact,
+            Self::Unpack(request) => all(&request.sources) && request.destination.exact,
+            Self::TestArchive { sources } => all(sources),
             Self::Delete { targets, .. }
             | Self::Trash { targets }
             | Self::ChangeAttributes { targets, .. } => all(targets),
@@ -3401,6 +3507,17 @@ impl Journal {
         })
     }
 
+    pub(crate) fn archive_test_report(
+        &mut self,
+        job: JobId,
+        checkpoint: &crate::archive_test::ArchiveTestCheckpoint,
+    ) -> Result<()> {
+        self.append(&Record::ArchiveTestReport {
+            job: job.get(),
+            checkpoint: checkpoint.clone(),
+        })
+    }
+
     pub(crate) fn verified_copy(
         &mut self,
         job: JobId,
@@ -3524,6 +3641,12 @@ impl Journal {
     }
 
     fn declare_submission(&mut self, spec: &crate::JobSpec) -> Result<()> {
+        if matches!(
+            spec.request,
+            JobRequest::Unpack { .. } | JobRequest::TestArchive { .. }
+        ) {
+            return self.declare_format(ARCHIVE_JOBS_FORMAT_VERSION);
+        }
         if matches!(
             spec.request,
             JobRequest::TrashRestore { .. } | JobRequest::TrashPurge { .. }
@@ -4264,6 +4387,7 @@ pub enum RecoveredUndo {
 /// One job as the journal remembers it.
 #[derive(Debug)]
 pub struct RecoveredJob {
+    pub(crate) archive_test: Option<crate::archive_test::ArchiveTestCheckpoint>,
     pub pending_failures: BTreeMap<crate::FailureIdentity, crate::PendingFailure>,
     /// Exact paths of pending scan failures, indexed by scan ordinal.
     pub(crate) pending_scan_paths: Vec<helm_vfs::VPath>,
@@ -4951,6 +5075,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                 jobs.insert(
                     job,
                     RecoveredJob {
+                        archive_test: None,
                         pending_failures: BTreeMap::new(),
                         pending_scan_paths: Vec::new(),
                         deferred_scan,
@@ -5041,6 +5166,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                 jobs.insert(
                     job,
                     RecoveredJob {
+                        archive_test: None,
                         pending_failures: BTreeMap::new(),
                         pending_scan_paths: Vec::new(),
                         deferred_scan: false,
@@ -5144,6 +5270,9 @@ fn fold(records: Vec<Record>) -> Recovered {
                 if let Some(entry) = jobs.get_mut(&job) {
                     entry.reverse_items.push(item);
                 }
+            }
+            Record::ArchiveTestReport { job, checkpoint } => {
+                recover_archive_test_report(jobs.get_mut(&job), checkpoint);
             }
             Record::ScanCoverage {
                 job,
@@ -5740,6 +5869,15 @@ fn current_unix_secs() -> Option<u64> {
     system_time_to_unix_secs(std::time::SystemTime::now())
 }
 
+fn recover_archive_test_report(
+    entry: Option<&mut RecoveredJob>,
+    checkpoint: crate::archive_test::ArchiveTestCheckpoint,
+) {
+    if let Some(entry) = entry {
+        entry.archive_test = Some(checkpoint);
+    }
+}
+
 impl Record {
     /// The job a job-scoped record belongs to; `None` for version, undo and
     /// backup records, which describe the queue as a whole.
@@ -5762,6 +5900,7 @@ impl Record {
             | Self::PendingFailure { job, .. }
             | Self::FailureResolved { job, .. }
             | Self::FailedItems { job, .. }
+            | Self::ArchiveTestReport { job, .. }
             | Self::Terminal { job, .. }
             | Self::Retired { job, .. }
             | Self::IssuesAcknowledged { job, .. } => Some(*job),
@@ -6158,15 +6297,7 @@ fn compacted(
         }
     }
     for records in by_job.into_values() {
-        let failed_items = records
-            .iter()
-            .rev()
-            .find(|record| matches!(record, Record::FailedItems { .. }))
-            .cloned();
-        if let Some(summary) = retire(records) {
-            out.push(summary);
-            out.extend(failed_items);
-        }
+        retire_job_records(&mut out, records);
     }
     if !out_dismissed.is_empty() {
         out.push(Record::HistoryDismissed {
@@ -6281,6 +6412,17 @@ fn queue_incarnation(records: &[Record]) -> QueueIncarnation {
         None => QueueIncarnation::Missing,
         Some(first) if ids.all(|id| id == first) => QueueIncarnation::Known(first),
         Some(_) => QueueIncarnation::Inconsistent,
+    }
+}
+
+fn retire_job_records(out: &mut Vec<Record>, records: Vec<Record>) {
+    let newest = |matches: fn(&Record) -> bool| records.iter().rev().find(|r| matches(r)).cloned();
+    let failed = newest(|record| matches!(record, Record::FailedItems { .. }));
+    let report = newest(|record| matches!(record, Record::ArchiveTestReport { .. }));
+    if let Some(summary) = retire(records) {
+        out.push(summary);
+        out.extend(failed);
+        out.extend(report);
     }
 }
 
@@ -6604,6 +6746,7 @@ fn rebuild(
             target,
             bytes,
         ),
+        ItemAction::TestArchive => PlanItem::test_archive(target),
         ItemAction::SetAttributes => {
             let item =
                 PlanItem::set_attributes(target, attributes.unwrap_or_default().to_request());
