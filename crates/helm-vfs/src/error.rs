@@ -11,9 +11,13 @@ pub enum VfsError {
     #[error("verify_unreadable: cannot read staged bytes for {path}: {message}")]
     VerifyUnreadable { path: String, message: String },
 
-    /// The tar member index exceeded its count or allocation budget.
+    /// An archive exceeded its bounded member count or allocation budget.
     #[error("archive index exceeds its {limit} limit ({max})")]
     ArchiveIndexLimit { limit: &'static str, max: usize },
+
+    /// A remote or nested image is too large to buffer for random access.
+    #[error("ISO image is {size} bytes (non-local limit: {cap} bytes). Copy the image to a local folder first.")]
+    ArchiveNeedsLocalFile { size: u64, cap: u64 },
 
     /// The provider does not support this operation.
     ///

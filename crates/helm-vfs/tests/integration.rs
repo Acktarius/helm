@@ -14,6 +14,7 @@ mod conformance_sftp;
 mod guarded_relocation;
 mod hostile_local;
 mod hostile_write_local;
+mod iso_archive_provider;
 mod local_bounded_read;
 mod local_fast_copy_errors;
 mod local_fast_copy_windows;

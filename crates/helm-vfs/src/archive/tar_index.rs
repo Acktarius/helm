@@ -14,13 +14,14 @@ use crate::{
     VPath, VfsError, VfsName, VfsProvider,
 };
 
-/// Progress of the current or most recent tar index build on a mount.
+/// Browse status of a mounted archive, including index progress when applicable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArchiveIndexStatus {
     pub compressed_bytes: u64,
     pub archive_size: u64,
     pub members_found: usize,
     pub building: bool,
+    pub udf_present: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -177,6 +178,7 @@ impl Cache {
             archive_size: build.identity.size,
             members_found: build.found.load(Ordering::Relaxed),
             building,
+            udf_present: false,
         })
     }
 }

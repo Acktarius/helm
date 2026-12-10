@@ -1849,7 +1849,7 @@ pub trait VfsProvider {
         self.parallel_items()
     }
 
-    /// Progress of a mounted archive's browse index, if it has one.
+    /// Browse index progress or archive format notices, when available.
     fn archive_index_status(&self) -> Option<crate::ArchiveIndexStatus> {
         None
     }

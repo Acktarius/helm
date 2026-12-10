@@ -2406,6 +2406,7 @@ pub(crate) fn vfs_target(err: &VfsError) -> Option<String> {
         | VfsError::InvalidInput { .. }
         | VfsError::Other { .. }
         | VfsError::ArchiveIndexLimit { .. }
+        | VfsError::ArchiveNeedsLocalFile { .. }
         | VfsError::Io { .. } => None,
     }
 }

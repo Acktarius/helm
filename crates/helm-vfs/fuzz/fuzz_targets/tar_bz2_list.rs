@@ -1,9 +1,9 @@
 #![no_main]
 
-#[path = "support/tar.rs"]
-mod tar;
+#[path = "support/archive.rs"]
+mod archive;
 
 use helm_vfs::ArchiveKind;
 use libfuzzer_sys::fuzz_target;
 
-fuzz_target!(|data: &[u8]| tar::list(data, ArchiveKind::TarBzip2));
+fuzz_target!(|data: &[u8]| archive::list(data, "/seed.tar.bz2", ArchiveKind::TarBzip2));

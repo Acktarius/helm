@@ -203,3 +203,41 @@ fn compressed_tar_list_corpora_replay_the_mount_parser() {
         );
     }
 }
+
+#[test]
+fn iso_list_corpus_replays_the_mounted_parser() {
+    let target = "iso_list";
+    let manifest = corpus_dir(target).join("../../Cargo.toml");
+    assert!(
+        std::fs::read_to_string(manifest)
+            .unwrap()
+            .contains("name = \"iso_list\""),
+        "fuzz target {target} must be registered",
+    );
+    let mut valid = 0;
+    let mut invalid = 0;
+    for (name, bytes) in load_seeds(target) {
+        let path = vp("/seed.iso");
+        let parent = Arc::new(
+            helm_testkit::FakeVfs::builder()
+                .file_with_content("/seed.iso", bytes)
+                .build(),
+        );
+        let listing = helm_vfs::sniff_archive(parent.as_ref(), &path)
+            .and_then(|kind| helm_vfs::open_archive_provider(parent, path, kind))
+            .and_then(|provider| provider.list(&VPath::root(), ListOptions::default()))
+            .and_then(|stream| stream.collect::<VfsResult<Vec<_>>>());
+        match name.as_str() {
+            "primary" | "joliet" | "udf_bridge" | "enhanced" => {
+                let entries = listing.unwrap_or_else(|err| panic!("{name}: {err}"));
+                assert_eq!(entries.len(), 4, "{name}");
+                valid += 1;
+            }
+            _ => {
+                assert!(listing.is_err(), "{name} must return a typed error");
+                invalid += 1;
+            }
+        }
+    }
+    assert!(valid > 0 && invalid > 0);
+}

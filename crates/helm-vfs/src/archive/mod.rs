@@ -1,6 +1,8 @@
 //! Archive sniffing and archive-backed [`VfsProvider`]s.
 
+mod byte_source;
 mod inspect;
+mod iso;
 mod pack;
 #[cfg(feature = "unrar")]
 mod rar;
@@ -50,11 +52,25 @@ pub fn open_archive_provider(
         | ArchiveKind::TarXz
         | ArchiveKind::TarZstd
         | ArchiveKind::TarBzip2 => Ok(Arc::new(TarArchiveProvider::new(parent, path, kind))),
-        ArchiveKind::Iso => Err(crate::VfsError::Unsupported { op: "enter" }),
+        ArchiveKind::Iso => Ok(Arc::new(iso::IsoArchiveProvider::open(
+            parent.as_ref(),
+            &path,
+        )?)),
         ArchiveKind::SevenZ => Ok(Arc::new(SevenZArchiveProvider::new(parent, path))),
         #[cfg(feature = "unrar")]
         ArchiveKind::Rar => Ok(Arc::new(RarArchiveProvider::new(parent, path))),
         #[cfg(not(feature = "unrar"))]
         ArchiveKind::Rar => Err(crate::VfsError::Unsupported { op: "enter" }),
     }
+}
+
+/// Days since 1970-01-01 for a proleptic Gregorian civil date.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }

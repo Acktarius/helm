@@ -226,6 +226,7 @@ fn err_variant(err: &VfsError) -> &'static str {
         VfsError::Io { .. } => "Io",
         VfsError::NoMount { .. } => "NoMount",
         VfsError::ArchiveIndexLimit { .. } => "ArchiveIndexLimit",
+        VfsError::ArchiveNeedsLocalFile { .. } => "ArchiveNeedsLocalFile",
         VfsError::HostKeyUntrusted { .. } => "HostKeyUntrusted",
         VfsError::HostKeyMismatch { .. } => "HostKeyMismatch",
         VfsError::VerifyMismatch { .. } => "VerifyMismatch",

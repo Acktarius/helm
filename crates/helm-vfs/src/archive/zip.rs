@@ -845,7 +845,7 @@ pub(crate) fn member_mtime<R: Read>(file: &zip::read::ZipFile<'_, R>) -> Option<
         }
     }
     let dt = file.last_modified()?;
-    let days = days_from_civil(
+    let days = super::days_from_civil(
         i64::from(dt.year()),
         i64::from(dt.month()),
         i64::from(dt.day()),
@@ -856,17 +856,6 @@ pub(crate) fn member_mtime<R: Read>(file: &zip::read::ZipFile<'_, R>) -> Option<
             + i64::from(dt.minute()) * 60
             + i64::from(dt.second()),
     )
-}
-
-/// Days since 1970-01-01 for a proleptic Gregorian civil date.
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }
 
 fn dir_exists<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>, key: &str) -> bool {

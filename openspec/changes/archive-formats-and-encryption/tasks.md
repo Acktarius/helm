@@ -13,9 +13,9 @@
 
 ## 2. ISO provider (`helm-vfs`)
 
-- [ ] 2.1 Add the internal `ArchiveByteSource` port (OS file through `to_os_path`, bounded 128 MiB buffer otherwise, typed `ArchiveNeedsLocalFile`), with a counting fake for tests. Verify: `cargo test -p helm-vfs` asserts the local path never buffers the image and the non-local path refuses above the cap after reading only the sniff bytes.
-- [ ] 2.2 Implement the read-only ISO 9660 + Joliet provider (on-demand directory reads, `;1` stripping, multi-extent, hidden flag, recording time with offset, 65,536-record directory cap, UDF descriptor detection to `udf_present`). Verify: `cargo test -p helm-vfs iso` with generated fixtures (primary-only, Joliet, multi-extent, UDF bridge, hostile record length and self-loop) and sector-count assertions.
-- [ ] 2.3 Add the `iso_list` fuzz target with seed corpus. Verify: corpus replay without panic.
+- [x] 2.1 Add the internal `ArchiveByteSource` port (OS file through `to_os_path`, bounded 128 MiB buffer otherwise, typed `ArchiveNeedsLocalFile`), with a counting fake for tests. Verify: `cargo test -p helm-vfs` asserts the local path never buffers the image and the non-local path refuses above the cap after reading only the sniff bytes.
+- [x] 2.2 Implement the read-only ISO 9660 + Joliet provider (on-demand directory reads, `;1` stripping, multi-extent, hidden flag, recording time with offset, 65,536-record directory cap, UDF descriptor detection to `udf_present`). Verify: `cargo test -p helm-vfs iso` with generated fixtures (primary-only, Joliet, multi-extent, UDF bridge, hostile record length and self-loop) and sector-count assertions.
+- [x] 2.3 Add the `iso_list` fuzz target with seed corpus. Verify: corpus replay without panic.
 
 ## 3. Encryption in providers (`helm-vfs`)
 

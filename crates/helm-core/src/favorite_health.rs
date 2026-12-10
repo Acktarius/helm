@@ -51,6 +51,7 @@ impl FavoriteFailureEvidence {
             | VfsError::FastCopyFallback { .. }
             | VfsError::VerifyMismatch { .. }
             | VfsError::ArchiveIndexLimit { .. }
+            | VfsError::ArchiveNeedsLocalFile { .. }
             | VfsError::VerifyUnreadable { .. } => Self::Unclassified,
         }
     }
