@@ -9,7 +9,7 @@
       "writes": "extracted files/folders under the destination root; queue.jsonl job + undo entry",
       "reads": "archive members through helm-vfs archive providers",
       "uiConsumer": "job progress/history; helm-cli unpack --json; desktop/TUI Unpack dialogs",
-      "evidence": "pending group 2-4: crates/helm-ops/tests (unpack), apps/helm-cli product loop (forge e2e run)"
+      "evidence": "crates/helm-ops/tests/unpack.rs (tasks/2.1-unpack-job); apps/helm-cli/tests/unpack_cli.rs product loop (e2e.json, forge e2e run); desktop/TUI dialogs pending group 4"
     },
     {
       "capability": "archive-unpack: TestArchive verifies archive integrity without extracting to disk",
@@ -18,7 +18,7 @@
       "writes": "bounded verification summary on the job record (no files)",
       "reads": "archive bytes through the source provider",
       "uiConsumer": "archive-test report query/event; helm-cli archive-test --json; desktop/TUI result views",
-      "evidence": "crates/helm-vfs/tests/archive_verify.rs (tasks/1.1-sevenz-writer-and-verify/tdd-runs.jsonl); pending group 2-4 engine/CLI evidence"
+      "evidence": "crates/helm-vfs/tests/archive_verify.rs (tasks/1.1); crates/helm-ops/tests/archive_test.rs (tasks/2.2); apps/helm-cli/tests/unpack_cli.rs archive_test_* (e2e.json); desktop/TUI result views pending group 4"
     },
     {
       "capability": "archive-pack: .7z as a pack destination",
@@ -27,7 +27,7 @@
       "writes": "atomically published .7z archive at the destination",
       "reads": "source files",
       "uiConsumer": "pack job progress; helm-cli pack out.7z",
-      "evidence": "crates/helm-vfs/tests/archive_pack.rs (tasks/1.1-sevenz-writer-and-verify/tdd-runs.jsonl); pending 2.3 helm-ops + 3.2 CLI"
+      "evidence": "crates/helm-vfs/tests/archive_pack.rs (tasks/1.1); crates/helm-ops/tests/pack.rs (tasks/2.3); apps/helm-cli/tests/unpack_cli.rs workspace_pack_exec_writes_7z_members_and_bytes (e2e.json)"
     },
     {
       "capability": "keymap + frontend-api: Alt+F9 file.unpack, Alt+Shift+F9 file.archive_test, UnpackArgs/ArchiveTestArgs/report shapes",
@@ -36,7 +36,7 @@
       "writes": "N/A (dispatch only)",
       "reads": "default.toml keymap",
       "uiConsumer": "desktop/TUI keymaps, API snapshot",
-      "evidence": "pending group 3: helm-api/helm-core snapshot tests"
+      "evidence": "crates/helm-api public_api_schema_snapshot, crates/helm-core keymap default_bindings/registry snapshots, crates/helm-core/tests/{file_commands,job_surface}.rs (tasks/3.1-core-api-keymap, 3.2-cli-product-loop tdd-runs.jsonl)"
     }
   ]
 }
