@@ -654,7 +654,7 @@ is queued, running, parked, paused, or recovered, undo and redo report Busy
 instead of racing that work.
 
 Supported effects are copy, move, rename, multi-rename, create-file, mkdir,
-pack, and trash when the backend returns an exact restorable receipt. An
+pack, unpack, and trash when the backend returns an exact restorable receipt. An
 overwrite can restore the exact previous entry from its journal-owned sibling
 backup. A partial or cancelled original job is ready only when every successful
 mutation has a complete safe inverse; skipped, refused, and never-started items
