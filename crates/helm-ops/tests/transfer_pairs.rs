@@ -203,12 +203,22 @@ fn fake_recovery_reuses_the_saved_pairs_and_completed_item() {
     // FakeVfs is in-memory. Recreate the disk and journal state at the first
     // durable item checkpoint, before the second target was written.
     let mut prefix = String::new();
+    let mut declared_format = None;
+    let mut submission = None;
     for line in std::fs::read_to_string(&journal).unwrap().lines() {
         prefix.push_str(line);
         prefix.push('\n');
         let record: serde_json::Value = serde_json::from_str(line).unwrap();
+        if let Some(version) = record["Version"].as_u64() {
+            declared_format = Some(version);
+        }
         if record["Finished"]["job"] == id.get() {
             break;
+        }
+        if record["Submitted"]["job"] == id.get() {
+            // The completed witness already declared the outcome summary format.
+            assert_eq!(declared_format, Some(13));
+            submission = Some(record);
         }
     }
     std::fs::write(&journal, &prefix).unwrap();
@@ -218,18 +228,22 @@ fn fake_recovery_reuses_the_saved_pairs_and_completed_item() {
     let recovered = replayed.jobs.iter().find(|job| job.id == id).unwrap();
     assert_eq!(recovered.request, request);
     assert_eq!(recovered.cursor, 1);
-    let version = prefix.find("{\"Version\":12}").unwrap();
-    assert!(version < prefix.find("\"TransferPairs\"").unwrap());
+    let submission = submission.expect("transfer pairs submission");
     let wrong_version = tmp.path().join("old-version.jsonl");
     std::fs::write(
         &wrong_version,
-        prefix.replace("{\"Version\":12}", "{\"Version\":11}"),
+        format!("{{\"Version\":11}}\n{submission}\n"),
     )
     .unwrap();
-    assert!(Journal::open(&wrong_version).is_err());
+    let error = Journal::open(&wrong_version).expect_err("transfer pairs need format 12");
+    assert!(error
+        .to_string()
+        .contains("transfer pairs before format 12 transition"));
     assert!(Journal::open(&journal).unwrap().compact().unwrap());
     let compacted = std::fs::read_to_string(&journal).unwrap();
-    assert_eq!(compacted.lines().next(), Some("{\"Version\":12}"));
+    let header: serde_json::Value =
+        serde_json::from_str(compacted.lines().next().unwrap()).unwrap();
+    assert_eq!(header["Version"], 13);
     assert_eq!(
         helm_ops::replay(&journal)
             .unwrap()
