@@ -1103,9 +1103,9 @@ fn connections_6_4_reconnect_uses_retained_endpoint_not_selected_neighbor() {
 fn connections_6_4_pending_replacement_cancels_original_observer() {
     use std::sync::{Arc, Mutex};
     let fixture = fixture();
-    let mut app = open_app(fixture.path());
     let remote = fixture.path().join("replacement-share");
     std::fs::create_dir(&remote).expect("owned root");
+    let mut app = open_app(fixture.path());
     let drives = Arc::new(Mutex::new(Vec::new()));
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
