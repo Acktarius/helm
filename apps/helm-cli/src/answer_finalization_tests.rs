@@ -21,7 +21,7 @@ fn workspace(vfs: &Arc<FakeVfs>) -> Workspace {
 
 fn queue_session(ws: Workspace) -> QueueSession {
     QueueSession {
-        ws,
+        ws: Box::new(ws),
         ctx: DispatchContext::new().unwrap(),
         abort_after_bytes: None,
         _ephemeral: None,

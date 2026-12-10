@@ -1,6 +1,6 @@
 //! F2 binding previews and writes share the actual attached-store compositions.
 #![allow(clippy::expect_used, clippy::panic)]
-use helm_api::{Command, Query, QueryResult};
+use helm_api::{Command, PaneSide, Query, QueryResult};
 use helm_core::{
     build_registry, default_keymap, handle_command, handle_query, FavoriteStore, UserKeymapStore,
     Workspace,
@@ -9,6 +9,7 @@ use helm_testkit::FakeVfs;
 use helm_vfs::{MountTable, VPath};
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 fn fixture() -> (
     tempfile::TempDir,
@@ -25,6 +26,18 @@ fn fixture() -> (
     let vfs = Arc::new(FakeVfs::builder().dir("/first").dir("/second").build());
     mounts.mount(VPath::root(), vfs.clone());
     let mut ws = Workspace::new(mounts, VPath::root(), VPath::root()).expect("workspace");
+    // The session snapshot records the cursor's basename once rows land.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    for side in [PaneSide::Left, PaneSide::Right] {
+        let session = ws.column(side).active().file().expect("pane").session();
+        while !session.is_complete() {
+            assert!(
+                Instant::now() < deadline,
+                "{side:?} fixture listing did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
     ws.attach_hotlist_store(favorites).expect("attach");
     let first = ws.hotlist().entries()[0].id.clone();
     let second = ws.hotlist().entries()[1].id.clone();
@@ -335,16 +348,7 @@ fn safe_favorite_preview_uses_the_same_initial_stroke_guard_as_real_rebind() {
 fn preview_query_is_cache_only_with_live_provider_counters_and_no_product_side_effects() {
     use helm_testkit::{FaultRule, OpKind};
     use helm_vfs::VfsProvider;
-    use std::time::{Duration, Instant};
     let (_dir, mut ws, store, first, _, vfs) = fixture();
-    for side in [helm_api::PaneSide::Left, helm_api::PaneSide::Right] {
-        let session = ws.column(side).active().file().expect("pane").session();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !session.is_complete() && Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-        assert!(session.is_complete());
-    }
     std::fs::write(store.path(), "# read only\n").expect("seed");
     let bytes = std::fs::read(store.path()).expect("bytes");
     for operation in [OpKind::List, OpKind::Metadata] {

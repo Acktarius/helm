@@ -2,7 +2,10 @@
 #![cfg(feature = "dev-fixtures")]
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-use helm_core::suggestions::{SuggestionDocument, SuggestionPath, CORRUPT_FILE_NAME, FILE_NAME};
+use helm_core::suggestions::{
+    SuggestionDay, SuggestionDocument, SuggestionPath, SystemUtcDaySource, UtcDaySource,
+    CORRUPT_FILE_NAME, FILE_NAME,
+};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -27,6 +30,12 @@ fn canonical(path: &Path) -> String {
 
 fn navigate(path: &Path) -> String {
     format!("navigate {}\n", json!(canonical(path)))
+}
+
+// Standalone mutation and settings commands load records using the system clock.
+fn system_day() -> String {
+    let day = SuggestionDay::from_utc_day(SystemUtcDaySource.utc_day()).unwrap();
+    toml::value::Datetime::from(day).to_string()
 }
 
 impl Fixture {
@@ -177,12 +186,16 @@ impl Fixture {
     }
 
     fn assert_paths(&self, expected: &[&Path]) {
+        self.assert_paths_on(TODAY, expected);
+    }
+
+    fn assert_paths_on(&self, day: &str, expected: &[&Path]) {
         let mut expected: Vec<_> = expected.iter().map(|path| canonical(path)).collect();
         expected.sort();
         let mut disk = self.disk_paths();
         disk.sort();
         assert_eq!(disk, expected, "physical store contents");
-        let listed = self.list(TODAY);
+        let listed = self.list(day);
         let mut paths: Vec<_> = listed
             .iter()
             .filter_map(|record| record["path"].as_str().map(str::to_owned))
@@ -356,17 +369,18 @@ fn eligibility_uses_drive_media_temp_unknown_roots_and_patterns() {
 #[test]
 fn forget_never_suggest_and_clear_change_disk_and_fresh_queries() {
     let fixture = Fixture::new();
+    let day = system_day();
     let a = fixture.folder("alpha");
     let b = fixture.folder("bravo");
     let child = fixture.folder("bravo/child");
-    fixture.browse(TODAY, &format!("{}{}", navigate(&a), navigate(&b)));
+    fixture.browse(&day, &format!("{}{}", navigate(&a), navigate(&b)));
     let epoch = fixture.document().epoch;
     fixture.mutate(&["forget", a.to_str().unwrap()]);
-    fixture.assert_paths(&[&b]);
+    fixture.assert_paths_on(&day, &[&b]);
     assert!(fixture.document().epoch > epoch);
-    fixture.browse(TODAY, &navigate(&a));
+    fixture.browse(&day, &navigate(&a));
     let row = fixture
-        .list(TODAY)
+        .list(&day)
         .into_iter()
         .find(|record| record["path"] == canonical(&a))
         .unwrap();
@@ -379,26 +393,27 @@ fn forget_never_suggest_and_clear_change_disk_and_fresh_queries() {
         .navigation
         .suggestion_exclusions
         .contains(&canonical(&b)));
-    fixture.browse(TODAY, &format!("{}{}", navigate(&b), navigate(&child)));
-    fixture.assert_paths(&[&a]);
+    fixture.browse(&day, &format!("{}{}", navigate(&b), navigate(&child)));
+    fixture.assert_paths_on(&day, &[&a]);
     let missing = json_lines(&fixture.mutate(&["forget", b.to_str().unwrap()]));
     assert_eq!(missing[0]["ForgetSuggestion"], "not_present");
     let epoch = fixture.document().epoch;
     let cleared = json_lines(&fixture.mutate(&["clear"]));
     assert_eq!(cleared[0]["ClearSuggestions"]["removed"], 1);
-    fixture.assert_paths(&[]);
+    fixture.assert_paths_on(&day, &[]);
     assert!(fixture.document().epoch > epoch);
-    assert_eq!(status(&fixture.list(TODAY))["enabled"], true);
+    assert_eq!(status(&fixture.list(&day))["enabled"], true);
 }
 
 #[test]
 fn settings_exclusions_purge_existing_records_without_a_workspace() {
     let fixture = Fixture::new();
+    let day = system_day();
     let parent = fixture.folder("private");
     let child = fixture.folder("private/child");
     let keep = fixture.folder("keep");
     fixture.browse(
-        TODAY,
+        &day,
         &format!(
             "{}{}{}",
             navigate(&parent),
@@ -412,10 +427,10 @@ fn settings_exclusions_purge_existing_records_without_a_workspace() {
         &json!([canonical(&parent)]).to_string(),
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("completed"));
-    fixture.assert_paths(&[&keep]);
+    fixture.assert_paths_on(&day, &[&keep]);
     assert!(fixture.document().epoch > epoch);
-    fixture.browse(TODAY, &navigate(&child));
-    fixture.assert_paths(&[&keep]);
+    fixture.browse(&day, &navigate(&child));
+    fixture.assert_paths_on(&day, &[&keep]);
 }
 
 // Denying delete sharing on Windows permits loads but refuses atomic replacement.
@@ -426,11 +441,12 @@ fn fix_saved_exclusions_hide_and_retry_a_failed_standalone_purge() {
     use std::os::windows::fs::OpenOptionsExt;
 
     let fixture = Fixture::new();
+    let day = system_day();
     let excluded = fixture.folder("private");
     let child = fixture.folder("private/child");
     let keep = fixture.folder("keep");
     fixture.browse(
-        TODAY,
+        &day,
         &format!(
             "{}{}{}",
             navigate(&excluded),
@@ -456,7 +472,7 @@ fn fix_saved_exclusions_hide_and_retry_a_failed_standalone_purge() {
         [canonical(&excluded)]
     );
 
-    let listed = fixture.list(TODAY);
+    let listed = fixture.list(&day);
     let paths: Vec<_> = listed
         .iter()
         .filter_map(|row| row["path"].as_str())
@@ -471,11 +487,11 @@ fn fix_saved_exclusions_hide_and_retry_a_failed_standalone_purge() {
     drop(blocker);
 
     // No second settings command: attach reconstructs the pending purge.
-    let queried = fixture.browse(TODAY, "query folder-suggestions\nquit\n");
+    let queried = fixture.browse(&day, "query folder-suggestions\nquit\n");
     let page = observation(&queried);
     assert_eq!(page.total, 1);
     assert_eq!(page.records[0].display_path, canonical(&keep));
-    fixture.assert_paths(&[&keep]);
+    fixture.assert_paths_on(&day, &[&keep]);
 }
 
 fn hold_suggestions_lock(fixture: &Fixture) -> fs::File {
@@ -812,10 +828,11 @@ fn default_store_and_environment_override_are_used_for_disable() {
 #[test]
 fn fix_standalone_exclusion_under_held_lock_reports_pending_purge() {
     let fixture = Fixture::new();
+    let day = system_day();
     let private = fixture.folder("private");
     let keep = fixture.folder("keep");
-    fixture.browse(TODAY, &format!("{}{}", navigate(&private), navigate(&keep)));
-    fixture.assert_paths(&[&private, &keep]);
+    fixture.browse(&day, &format!("{}{}", navigate(&private), navigate(&keep)));
+    fixture.assert_paths_on(&day, &[&private, &keep]);
     let before = fs::read(fixture.path(FILE_NAME)).unwrap();
     let lock = hold_suggestions_lock(&fixture);
     let exclusions = json!([canonical(&private)]).to_string();
@@ -850,8 +867,8 @@ fn fix_standalone_exclusion_under_held_lock_reports_pending_purge() {
         .contains(&canonical(&private)));
     assert_eq!(fs::read(fixture.path(FILE_NAME)).unwrap(), before);
     drop(lock);
-    fixture.browse(TODAY, &navigate(&keep));
-    fixture.assert_paths(&[&keep]);
+    fixture.browse(&day, &navigate(&keep));
+    fixture.assert_paths_on(&day, &[&keep]);
 }
 
 #[cfg(windows)]
@@ -859,8 +876,9 @@ fn fix_standalone_exclusion_under_held_lock_reports_pending_purge() {
 fn never_suggest_cli_reports_pending_purge_and_saved_exclusion() {
     use std::os::windows::fs::OpenOptionsExt;
     let fixture = Fixture::new();
+    let day = system_day();
     let private = fixture.folder("private");
-    fixture.browse(TODAY, &navigate(&private));
+    fixture.browse(&day, &navigate(&private));
     let before = fs::read(fixture.path(FILE_NAME)).unwrap();
     let blocker = fs::OpenOptions::new()
         .read(true)
@@ -880,10 +898,10 @@ fn never_suggest_cli_reports_pending_purge_and_saved_exclusion() {
         .navigation
         .suggestion_exclusions
         .contains(&canonical(&private)));
-    assert_eq!(status(&fixture.list(TODAY))["record_count"], 0);
+    assert_eq!(status(&fixture.list(&day))["record_count"], 0);
     drop(blocker);
-    fixture.browse(TODAY, "query folder-suggestions\nquit\n");
-    fixture.assert_paths(&[]);
+    fixture.browse(&day, "query folder-suggestions\nquit\n");
+    fixture.assert_paths_on(&day, &[]);
 }
 
 #[test]

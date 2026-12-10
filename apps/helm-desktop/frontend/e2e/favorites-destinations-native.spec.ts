@@ -18,15 +18,15 @@ const control='[data-favorite-drop="control"]';
 const entry='[data-favorite-entry="native-archive"][aria-disabled="false"]';
 const dialog="dialog.transfer-request";
 const input=dialog+' input[role="combobox"]';
-const out=process.env.HELM_NATIVE_EVIDENCE;
-if (!out) throw Error("HELM_NATIVE_EVIDENCE must select an isolated receipt directory");
 let desktop:RunningDesktop|undefined, foreign:ExternalDragSource|undefined, restarted:PluginClient|undefined, page:TauriPage|undefined;
-let fixture:SmokeFixture, destination:string, folder:string, payload:Buffer, records:Record<string,unknown>;
+let out:string, fixture:SmokeFixture, destination:string, folder:string, payload:Buffer, records:Record<string,unknown>;
 const sha=(bytes:Buffer)=>createHash("sha256").update(bytes).digest("hex");
 const roles=["internal-move.bin","copy.bin","picker.bin","external.bin","decoy.bin"];
 
 test.beforeEach(async ({}, info)=>{
   const isolation=await mkdtemp(join(tmpdir(),"helm-favorite-native-"));
+  out=process.env.HELM_NATIVE_EVIDENCE || join(isolation,"evidence");
+  await mkdir(out,{recursive:true});
   const root=join(isolation,"source");destination=join(isolation,"Archive");folder=join(root,"save-folder");
   await mkdir(folder,{recursive:true});await mkdir(destination);
   payload=Buffer.from(`native exact bytes\0${info.title}\n`);
@@ -47,8 +47,7 @@ test.afterEach(async ({},info)=>{
   try {
     if(page){
       records.jobs=await jobs().catch(error=>({error:String(error)}));
-      await mkdir(out!,{recursive:true});
-      await page.screenshot({path:join(out!,`${info.title.replace(/\W+/g,"-")}.png`)}).catch(()=>{});
+      await page.screenshot({path:join(out,`${info.title.replace(/\W+/g,"-")}.png`)}).catch(()=>{});
       records.finalDom=await page.content().catch(()=>"");
       records.nativeKeys=JSON.parse(await page.evaluate<string>('JSON.stringify(window.__nativeAcceptanceKeys ?? [])').catch(()=>"[]"));
       records.nativeDragEvents=JSON.parse(await page.evaluate<string>('JSON.stringify(window.__nativeAcceptanceDrags ?? [])').catch(()=>"[]"));
@@ -57,8 +56,7 @@ test.afterEach(async ({},info)=>{
     records.destinationFiles=await readdir(destination);
     records.hotlist=await readFile(join(fixture.isolation,"hotlist.toml"),"utf8");
     records.status=info.status;records.errors=info.errors.map(error=>error.message);
-    await mkdir(out!,{recursive:true});
-    await writeFile(join(out!,`${info.title.replace(/\W+/g,"-")}.json`),JSON.stringify(records,null,2)+"\n");
+    await writeFile(join(out,`${info.title.replace(/\W+/g,"-")}.json`),JSON.stringify(records,null,2)+"\n");
   } finally {
     if(page) await endInAppDrag(page).catch(()=>{});
     await foreign?.stop();foreign=undefined;
@@ -275,7 +273,7 @@ test(`08 ${theme} ${width}x${height} five raw surfaces before human acceptance`,
     expect(geometry.right).toBeLessThanOrEqual(width!);expect(geometry.bottom).toBeLessThanOrEqual(height!);
     expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth);
     const file=`${theme}-${width}x${height}-${surface}.png`;
-    await page!.screenshot({path:join(out!,file)});
+    await page!.screenshot({path:join(out,file)});
     (records.captures as unknown[]).push({file,surface,geometry});
     if(surface==="picker-actions"){
       const menu=JSON.parse(await page!.evaluate<string>(`JSON.stringify((()=>{

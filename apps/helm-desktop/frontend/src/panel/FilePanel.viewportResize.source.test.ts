@@ -13,8 +13,8 @@ const source = compact(panel);
 
 describe("FilePanel resize wiring", () => {
   it("observes the row scroller's own size and coalesces notifications per frame", () => {
-    expect(source).toContain(compact("const resizeObserver = new ResizeObserver(() => viewportResize.observe());"));
-    expect(source).toContain(compact("if (scroller != null) resizeObserver.observe(scroller);"));
+    expect(source).toMatch(/constresizeObserver=newResizeObserver\(\(\)=>(?:\{[^}]*?)?viewportResize\.observe\(\)/);
+    expect(source).toContain("resizeObserver.observe(scroller);");
     expect(source).toContain(compact("resizeObserver.disconnect();"));
     expect(source).toContain(compact("viewportResize.dispose();"));
     // A window-level listener would miss splitter drags and chrome growth.

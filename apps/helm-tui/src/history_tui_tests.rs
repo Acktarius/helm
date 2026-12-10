@@ -591,11 +591,13 @@ fn history_action_s_on_a_missing_source_opens_the_nearest_folder() {
     );
     assert!(matches!(app.mode(), UiMode::Normal), "the pane is shown");
     assert_eq!(pane_path(&app, side), folder);
-    let status = status_line(&mut app);
-    assert!(
-        status.contains(&format!("{item} is missing; opened {folder}")),
-        "{status}"
-    );
+    let message = format!("{item} is missing; opened {folder}");
+    // Managed temporary paths can appear twice and exceed the usual fixture width.
+    let width = u16::try_from(ratatui::text::Line::raw(message.as_str()).width())
+        .expect("status fits the terminal width range")
+        .max(140);
+    let status = lines(&mut app, width, 36).pop().expect("status row");
+    assert!(status.contains(&message), "{status}");
 }
 
 #[test]

@@ -408,26 +408,34 @@ export function pathDown(top: JsxNode, node: JsxNode): JsxNode[] {
 
 // ------------------------------------------------------- reachability ---
 
+// Reachability looks up many names in the same source, including names with no declaration.
+const declarationsBySource = new WeakMap<ts.SourceFile, Map<string, ts.Node[]>>();
+
 /** Source text of every function/variable declaration named `name` in `file`. */
 function declarationsNamed(file: string, name: string): string[] {
   const tree = load(file);
   if (tree == null) return [];
-  const out: string[] = [];
-  const visit = (node: ts.Node) => {
-    if (ts.isFunctionDeclaration(node) && node.name?.text === name && node.body != null) {
-      out.push(node.body.getText(tree));
-    } else if (
-      ts.isVariableDeclaration(node)
-      && ts.isIdentifier(node.name)
-      && node.name.text === name
-      && node.initializer != null
-    ) {
-      out.push(node.initializer.getText(tree));
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(tree);
-  return out;
+  let declarations = declarationsBySource.get(tree);
+  if (declarations == null) {
+    const index = new Map<string, ts.Node[]>();
+    const indexBody = (name: string, body: ts.Node) => {
+      const bodies = index.get(name) ?? [];
+      bodies.push(body);
+      index.set(name, bodies);
+    };
+    const visit = (node: ts.Node) => {
+      if (ts.isFunctionDeclaration(node) && node.name != null && node.body != null) {
+        indexBody(node.name.text, node.body);
+      } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer != null) {
+        indexBody(node.name.text, node.initializer);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(tree);
+    declarationsBySource.set(tree, index);
+    declarations = index;
+  }
+  return (declarations.get(name) ?? []).map(body => body.getText(tree));
 }
 
 /** Where `props.x` in `node`'s component comes from: the inlining usage element. */

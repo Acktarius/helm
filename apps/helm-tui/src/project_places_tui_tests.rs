@@ -557,9 +557,18 @@ fn settled(app: &App) {
 
 fn open_actual_picker(app: &mut App) {
     settled(app);
+    let project = app
+        .shell
+        .with_workspace(|ws, _, _| ws.project_places_state(ws.active_side()));
+    assert_eq!(project.status, ProjectPlacesStatus::Active, "{project:?}");
     app.favorites_height.set(HEIGHT);
     key(app, KeyCode::Char('d'), KeyModifiers::CONTROL);
     assert_eq!(app.mode, UiMode::Favorites);
+}
+
+fn open_project_app(root: &std::path::Path) -> crate::test_support::IsolatedApp {
+    let clock = std::sync::Arc::new(helm_testkit::TestClock::new(std::time::Duration::ZERO));
+    crate::test_support::open_isolated_app_with_clock(root, clock)
 }
 
 fn action(app: &mut App, ch: char) {
@@ -575,7 +584,7 @@ fn pane_path(app: &App, side: PaneSide) -> String {
 #[test]
 fn project_places_tui_8_1_add_has_durable_shared_receipt_and_transfers_selection_to_saved_id() {
     let root = fixture();
-    let mut app = crate::test_support::open_isolated_app(root.path());
+    let mut app = open_project_app(root.path());
     open_actual_picker(&mut app);
     key(&mut app, KeyCode::Char('R'), KeyModifiers::NONE);
     let project_id = app
@@ -614,9 +623,10 @@ fn project_places_tui_8_1_add_has_durable_shared_receipt_and_transfers_selection
 #[test]
 fn project_places_tui_8_1_failed_add_retains_query_row_and_has_no_saved_feedback() {
     let root = fixture();
-    let mut app = crate::test_support::open_isolated_app(root.path());
+    let mut app = open_project_app(root.path());
     open_actual_picker(&mut app);
-    key(&mut app, KeyCode::Char('R'), KeyModifiers::NONE);
+    let search = app.handle_key(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::NONE));
+    assert!(matches!(search, FeedOutcome::Ignored), "{search:?}");
     let before = app
         .favorites
         .as_ref()
@@ -643,7 +653,7 @@ fn project_places_tui_8_1_failed_add_retains_query_row_and_has_no_saved_feedback
 #[test]
 fn project_places_tui_8_1_palette_add_chooses_explicit_project_and_show_waits_for_named_file() {
     let root = fixture();
-    let mut app = crate::test_support::open_isolated_app(root.path());
+    let mut app = open_project_app(root.path());
     settled(&app);
     let outcome = app.route_resolved_command(
         "hotlist.project_add_favorite".into(),
@@ -696,7 +706,7 @@ fn project_places_tui_8_1_palette_add_chooses_explicit_project_and_show_waits_fo
 fn project_places_tui_8_1_project_event_requeries_only_captured_pane_and_never_selects_another_id()
 {
     let root = fixture();
-    let mut app = crate::test_support::open_isolated_app(root.path());
+    let mut app = open_project_app(root.path());
     open_actual_picker(&mut app);
     let before = app
         .favorites
@@ -735,7 +745,7 @@ fn project_places_tui_8_1_project_event_requeries_only_captured_pane_and_never_s
 #[test]
 fn project_places_tui_8_1_show_file_error_retains_picker_and_query() {
     let root = fixture();
-    let mut app = crate::test_support::open_isolated_app(root.path());
+    let mut app = open_project_app(root.path());
     open_actual_picker(&mut app);
     key(&mut app, KeyCode::Char('R'), KeyModifiers::NONE);
     std::fs::remove_file(root.path().join(".helm/places.toml")).unwrap();
@@ -758,7 +768,7 @@ fn project_places_tui_8_1_show_file_error_retains_picker_and_query() {
 #[test]
 fn project_places_tui_8_1_quick_menu_keeps_snapshot_and_resolves_project_identity() {
     let root = fixture();
-    let mut app = crate::test_support::open_isolated_app(root.path());
+    let mut app = open_project_app(root.path());
     settled(&app);
     app.open_quick_menu(serde_json::Value::Null).unwrap();
     let before = app.quick_menu.as_ref().unwrap().model.clone();
@@ -795,7 +805,7 @@ fn project_places_tui_8_1_quick_menu_keeps_snapshot_and_resolves_project_identit
 #[test]
 fn project_places_tui_8_1_explicit_show_binding_keeps_its_own_capture() {
     let root = fixture();
-    let mut app = crate::test_support::open_isolated_app(root.path());
+    let mut app = open_project_app(root.path());
     settled(&app);
     app.shell
         .with_workspace_mut(|ws, _| ws.set_active_side(PaneSide::Right));
@@ -824,7 +834,7 @@ fn project_places_tui_8_1_explicit_show_binding_keeps_its_own_capture() {
 #[test]
 fn project_places_tui_8_1_quick_menu_cells_show_project_root_marker_relative_and_group() {
     let root = fixture();
-    let mut app = crate::test_support::open_isolated_app(root.path());
+    let mut app = open_project_app(root.path());
     settled(&app);
     app.open_quick_menu(serde_json::Value::Null).unwrap();
     for width in [80, 120] {
@@ -856,7 +866,7 @@ fn project_places_tui_8_1_failed_second_add_replaces_prior_saved_feedback() {
     let mut document = std::fs::read_to_string(&file).unwrap();
     document.push_str("[[place]]\nlabel = 'Root'\ntarget = '.'\n");
     std::fs::write(file, document).unwrap();
-    let mut app = crate::test_support::open_isolated_app(root.path());
+    let mut app = open_project_app(root.path());
     open_actual_picker(&mut app);
     action(&mut app, 'a');
     assert!(text(&render(&mut app, 100)).contains("Saved favorite"));
@@ -896,7 +906,7 @@ fn project_places_tui_8_1_failed_second_add_replaces_prior_saved_feedback() {
 #[test]
 fn project_places_tui_8_1_show_pending_is_not_arrival_and_escape_retires_only_owned_request() {
     let root = fixture();
-    let mut app = crate::test_support::open_isolated_app(root.path());
+    let mut app = open_project_app(root.path());
     open_actual_picker(&mut app);
     action(&mut app, 's');
     assert!(

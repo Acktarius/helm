@@ -801,6 +801,10 @@ fn multi_rename_undo_alias_uses_matching_global_slot() {
         "the alias must restore names through the engine reverse job"
     );
 
+    // The job can report completion while Undo is still finalizing its journal.
+    until("the reverse job to finish finalizing Undo", || {
+        panel.undo_state() != UndoState::Busy
+    });
     let jobs_before = panel.jobs().len();
     let spent = panel
         .exec("file.multi_rename.undo", Value::Null)

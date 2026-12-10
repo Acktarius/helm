@@ -28,9 +28,9 @@ import {
 } from "../context-menu/contextMenuOrchestration";
 import type { AddressedOutcome, CoreCommandGateway } from "../coreCommandGateway";
 import { recordRoundtrip, registerPanel } from "../instrument";
-import type { ColumnWidths, FileSource, ProviderKind, PaneSide, Row, SelectionSummary, VcsBadgePosition, WorkspaceSnapshot } from "../generated/api";
+import type { ColumnWidths, FileSource, ProviderKind, PaneSide, Row, SelectionSummary, VcsBadgePosition, WindowResult, WorkspaceSnapshot } from "../generated/api";
 import { createFilePanelSortOrchestrator } from "./filePanelSortOrchestrator";
-import { closeFindResults } from "./paneChromeController";
+import { closeFindResults, fetchPanelWindow } from "./paneChromeController";
 import { FindResultsStrip, findResultsHeading, matchCount } from "./FindResultsStrip";
 import { FedHitLocation, FedHitName } from "./FedHitName";
 import { matchPosition } from "../overlays/find";
@@ -231,6 +231,7 @@ export interface FilePanelProps {
   chromeIdentity: string;
   /** Bumped by the owner to force a bounded window re-read after listing invalidation. */
   revision?: number;
+  gitRevision?: number;
   gitDimIgnored?: boolean;
   gitBadgePosition?: VcsBadgePosition;
   /**
@@ -352,14 +353,42 @@ export function FilePanel(props: FilePanelProps) {
   const projectionState = createTabBoundPanelProjection(() => props.tab);
   const owningTab = () => props.tab;
   const window_ = projectionState.window;
-  const git = () => window_()?.git;
+  const [badgeRefresh, setBadgeRefresh] = createSignal<{ listing: WindowResult; git: WindowResult["git"] }>();
+  const git = () => {
+    const listing = window_();
+    const refresh = badgeRefresh();
+    return refresh && refresh.listing === listing ? refresh.git : listing?.git;
+  };
+  // A Git invalidation carries decorations only. Its reply can race a cursor
+  // move or a directory change, so never publish the listing from this read.
+  let appliedBadges: { tab: number; revision: number } | undefined;
+  const refreshBadges = createSingleFlightTrailingRequest(async () => {
+    const tab = props.tab;
+    const revision = props.gitRevision;
+    const listing = window_();
+    const request = projectionState.held();
+    if (!listing || !request || !revision ||
+        (tab === appliedBadges?.tab && revision === appliedBadges.revision)) return;
+    const { window } = await fetchPanelWindow(query, tab, request);
+    if (listing !== window_() || window.source_id !== listing.source_id ||
+        window.generation !== listing.generation || window.rows.length !== listing.rows.length ||
+        !window.rows.every((row, i) => row.name === listing.rows[i]?.name)) return;
+    setBadgeRefresh({ listing, git: window.git });
+    appliedBadges = { tab, revision };
+  });
+  createEffect(() => {
+    // An invalidation can arrive before the first window (or while the user
+    // changes folders). Service it once the corresponding rows are published.
+    const revision = props.gitRevision;
+    if (window_() && revision && (props.tab !== appliedBadges?.tab || revision !== appliedBadges.revision)) refreshBadges();
+  });
   const gitHeaderText = createMemo(() => {
     const status = git();
-    return status ? gitHeader(status) : null;
+    return status && status.state !== "pending" ? gitHeader(status) : null;
   });
   const hasGitGutter = createMemo(() => {
     const status = git();
-    return status != null && status.state !== "unavailable";
+    return status != null && status.state !== "pending" && status.state !== "unavailable";
   });
   const badgePosition = () => props.gitBadgePosition ?? "right";
   const showLeftGitBadge = () => hasGitGutter() && badgePosition() === "left";
@@ -1846,9 +1875,6 @@ export function FilePanel(props: FilePanelProps) {
       {/* Provider-retry banner slot (N13) — between the chrome it belongs
           under and the listing it speaks about. */}
       {props.banner}
-      <Show when={gitHeaderText()}>{header => (
-        <div class="panel__git-status" title={header()}>{header()}</div>
-      )}</Show>
       <Show when={window_()?.quick_search}>{search => (
         <div class="panel__filename-search" aria-hidden="true">
           <span>Jump to: {search().prefix}</span>
@@ -1888,11 +1914,15 @@ export function FilePanel(props: FilePanelProps) {
               class="panel__sort-button"
               data-testid={paneSortTestId(props.side, header.key)}
               aria-label={header.accessibleName}
+              aria-describedby={header.key === "Name" && gitHeaderText() ? `pane-${props.side}-git-status` : undefined}
               aria-pressed={header.pressed}
               onClick={() => void sortByHeader(header.key)}
             >
               <span>{header.visibleLabel}</span>
               <span class="panel__sort-direction" aria-hidden="true">{header.visibleIndicator}</span>
+              <Show when={header.key === "Name" && gitHeaderText()}>{status => (
+                <span class="panel__git-status" id={`pane-${props.side}-git-status`} title={status()}>{status()}</span>
+              )}</Show>
               <Show when={RESIZABLE[header.key]}>
                 {(column) => (
                   <span

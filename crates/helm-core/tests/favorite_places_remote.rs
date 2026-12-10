@@ -1783,7 +1783,8 @@ fn streaming_side(
     let deadline = Instant::now() + WAIT;
     while !tab(&fx.ws, right_tab)
         .file()
-        .is_ok_and(|file| !file.query_window(0, 50).rows.is_empty())
+        // The tab may already show its synthetic parent before the provider runs.
+        .is_ok_and(|file| !file.session().query_window(0, 1).rows.is_empty())
     {
         let receipt = fx.ws.folder_open_result(&intent).expect("receipt");
         assert_eq!(receipt.status, FolderWorkStatus::Pending, "{receipt:?}");

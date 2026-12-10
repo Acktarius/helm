@@ -11510,7 +11510,9 @@ impl QueueOptions<'_> {
 /// it means the same thing in the next process as in this one. [`Self::pause`]'s
 /// doc comment argues the split in full.
 pub struct QueueSession {
-    ws: Workspace,
+    // Keep the workspace off callers' stacks. Each queue command branch can
+    // reserve a session in a debug build, enough to overflow Windows stacks.
+    ws: Box<Workspace>,
     ctx: DispatchContext,
     /// Where the foreground wait kills this process, if it was asked to — see
     /// [`ABORT_AFTER_BYTES_ENV`].
@@ -11704,7 +11706,7 @@ impl QueueSession {
         let engine = open_engine(dir, &ws, trash)?;
         ws.attach_engine(Arc::new(engine));
         Ok(Self {
-            ws,
+            ws: Box::new(ws),
             ctx,
             abort_after_bytes,
             _ephemeral: ephemeral,

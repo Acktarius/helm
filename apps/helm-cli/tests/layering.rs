@@ -221,6 +221,9 @@ const ALLOWED: &[(&str, &str)] = &[
     // Only converts an absolute OS path to a `VPath` for a favorite target.
     // No provider is built or touched.
     ("suggestions.rs::local_target", HANDS_ON),
+    // The trash inventory benchmark mounts a FakeVfs in its Workspace and
+    // exercises the seeded trash through commands and queries.
+    ("trash_inventory_bench.rs::measure", HANDS_ON),
     // `soak watch-storm`'s up-front watcher probe: calls `provider.watch(path)`
     // itself, before `ListingSession::open_with_watch` exists to swallow the
     // same failure as a graceful no-op — see this module's doc comment

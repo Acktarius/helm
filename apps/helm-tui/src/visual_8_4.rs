@@ -71,25 +71,28 @@ fn assert_trash_body_lines(trash: &str) {
         !trash.contains("\\n"),
         "trash body shows a visible backslash-n:\n{trash}"
     );
-    let target_line = line_with(trash, "Target:");
-    assert!(
-        target_line.trim_start().starts_with("Target:")
-            && target_line.contains("alpha.txt")
-            && !target_line.contains("Recoverable")
-            && !target_line.contains("Reason:"),
-        "target path on its own line:\n{target_line}"
-    );
     let lines: Vec<&str> = trash.lines().collect();
     let target_at = lines
         .iter()
-        .position(|line| line.contains("Target:"))
+        .position(|line| line.trim_start().starts_with("Target:"))
         .expect("target");
     let reason_at = lines
         .iter()
         .position(|line| line.trim_start().starts_with("Reason:"))
         .unwrap_or_else(|| panic!("reason must start its own line:\n{trash}"));
     assert!(reason_at > target_at, "reason follows the target:\n{trash}");
-    let prompt: String = lines[target_at + 1..reason_at]
+    let mut target = String::new();
+    let prompt_at = (target_at..reason_at)
+        .find_map(|row| {
+            target.push_str(lines[row].trim());
+            target.ends_with("/alpha.txt").then_some(row + 1)
+        })
+        .unwrap_or_else(|| panic!("target path must be complete before the prompt:\n{trash}"));
+    assert!(
+        !target.contains("Recoverable"),
+        "target and prompt share a row:\n{trash}"
+    );
+    let prompt: String = lines[prompt_at..reason_at]
         .iter()
         .map(|line| line.trim())
         .collect();

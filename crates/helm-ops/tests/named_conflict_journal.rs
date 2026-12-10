@@ -232,9 +232,12 @@ fn named_cross_device_expansion_reopens_exact_subtree_and_never_repeats_finished
             && i.is_guarded()
             && i.target() == &vp("/src/taken/b")));
     assert!(Journal::open(&path).unwrap().compact().unwrap());
-    assert!(std::fs::read_to_string(&path)
-        .unwrap()
-        .starts_with("{\"Version\":6}\n"));
+    let compacted = std::fs::read_to_string(&path).unwrap();
+    let header: serde_json::Value =
+        serde_json::from_str(compacted.lines().next().unwrap()).unwrap();
+    // The completed history job's outcome summary requires format 13, which
+    // also covers the parked decision's format 6 records.
+    assert_eq!(header["Version"], 13);
     let after = helm_ops::replay(&path)
         .unwrap()
         .jobs

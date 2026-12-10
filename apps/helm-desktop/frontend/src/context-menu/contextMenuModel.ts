@@ -20,7 +20,9 @@ export interface ContextMenuCommand extends ContextMenuRosterCommand {
   disabledReason?: string;
 }
 
-export type ContextMenuRosterEntry = ContextMenuRosterCommand | { kind: "separator" };
+export type ContextMenuRosterEntry =
+  | (ContextMenuRosterCommand & { alias?: { title: string; testId: string } })
+  | { kind: "separator" };
 export type ContextMenuEntry = ContextMenuCommand | ContextMenuSeparator;
 
 export const CONTEXT_MENU_TEST_ID = "context-menu";
@@ -55,6 +57,7 @@ export const CONTEXT_MENU_ROSTER: readonly ContextMenuRosterEntry[] = [
   { kind: "separator" },
   { kind: "command", id: "file.copy_path" },
   { kind: "command", id: "file.copy_names" },
+  { kind: "command", id: "file.copy_path", alias: { title: "Copy Paths", testId: "context-menu-file-copy-paths" } },
   { kind: "command", id: "select.toggle_size" },
   { kind: "command", id: "select.restore_previous" },
   { kind: "separator" },
@@ -83,7 +86,7 @@ export const CONTEXT_MENU_LABELS: Readonly<Record<string, string>> = {
   "file.pack": "Pack…",
   "file.rename": "Rename",
   "file.trash": "Delete",
-  "file.copy_path": "Copy Path",
+  "file.copy_path": "Copy Path and Name",
   "file.copy_names": "Copy Names",
   "select.toggle_size": "Select and Size",
   "shell.open_terminal": "Open Terminal Here",
@@ -173,9 +176,9 @@ export function projectContextMenu(
     groups[groups.length - 1]?.push({
       kind: "command",
       id: command.id,
-      title: CONTEXT_MENU_LABELS[command.id] ?? command.title,
+      title: rosterEntry.alias?.title ?? CONTEXT_MENU_LABELS[command.id] ?? command.title,
       shortcut: formatContextMenuShortcut(command.bindings),
-      testId: contextMenuItemTestId(command.id),
+      testId: rosterEntry.alias?.testId ?? contextMenuItemTestId(command.id),
     });
   }
 

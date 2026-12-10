@@ -532,6 +532,7 @@ function Pane(props: {
   onTreeMenuOpenChange: (open: boolean) => void;
   onTreeClosedWithFocus: () => void;
   revisionOf: (tab: number) => number;
+  gitRevisionOf: (tab: number) => number;
   gitDimIgnored: boolean;
   gitBadgePosition: "right" | "left";
   capacityRevision: number;
@@ -890,6 +891,7 @@ function Pane(props: {
                 banner={recoveryBannerFor(fileTab().tab)}
                 incoming={props.incomingFor(fileTab().path)}
                 chromeIdentity={paneChromeIdentity(fileTab(), props.revisionOf(fileTab().tab))}
+                gitRevision={props.gitRevisionOf(fileTab().tab)}
                 revision={props.revisionOf(fileTab().tab)}
                 gitDimIgnored={props.gitDimIgnored}
                 gitBadgePosition={props.gitBadgePosition}
@@ -1748,13 +1750,14 @@ function App(props: AppProps) {
   // not make the right pane re-read a directory nothing touched — which on a
   // slow network share would be a real cost, not a theoretical one.
   const [revisions, setRevisions] = createStore<Record<number, number>>({});
+  const [gitRevisions, setGitRevisions] = createStore<Record<number, number>>({});
   const clipboard = new ClipboardController({
     gateway: coreCommands, native: clipboardNative,
     message: setMessage,
     accepted: (job) => { void queue.onJobUpdated(job); },
     settled: () => refreshReconciledPanes(),
   });
-  function clipboardTarget(): FileDestination | null {
+  function activeFileDestination(): FileDestination | null {
     if (workspace.error != null) return null;
     const snapshot = workspace();
     if (snapshot == null) return null;
@@ -1778,7 +1781,7 @@ function App(props: AppProps) {
     return restorePreviousAvailableFor(workspace(), side, tab);
   }
   function captureClipboardAction(source: FileSource | null = renderedFileSource(resolveActiveSide())) {
-    const destination = clipboardTarget();
+    const destination = activeFileDestination();
     return async (id: string): Promise<boolean> => {
       if (!isClipboardCommand(id)) return false;
       await clipboard.run(id, source, destination);
@@ -5728,6 +5731,7 @@ function App(props: AppProps) {
   // UX-01: the one place that returns DOM focus to the active pane's list
   // (startup, Tab, any overlay that closed without handing focus elsewhere).
   createActivePaneFocus({
+    activeFolder: () => activeFileDestination()?.path ?? null,
     activeSide: () => {
       if (workspace.error != null) return null;
       const side = workspace()?.active_side;
@@ -6167,7 +6171,7 @@ function App(props: AppProps) {
       requestListingWorkspaceRefresh();
     }, (tab) => {
       recordEvent();
-      setStale(tab, (n) => n + 1);
+      setGitRevisions(tab, n => (n ?? 0) + 1);
     });
 
     void onTrashUpdated((_side, tab) => {
@@ -6371,6 +6375,7 @@ function App(props: AppProps) {
                   onTreeClosedWithFocus={restoreTreeFocusAfterClose}
                   active={ws().left.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
+                  gitRevisionOf={(tab) => gitRevisions[tab] ?? 0}
                   gitDimIgnored={gitSettings()?.enabled === true && gitSettings()?.dim_ignored === true}
                   gitBadgePosition={gitSettings()?.badge_position ?? "right"}
                   capacityRevision={paneCapacityRevision()}
@@ -6453,6 +6458,7 @@ function App(props: AppProps) {
                   onTreeClosedWithFocus={restoreTreeFocusAfterClose}
                   active={ws().right.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
+                  gitRevisionOf={(tab) => gitRevisions[tab] ?? 0}
                   gitDimIgnored={gitSettings()?.enabled === true && gitSettings()?.dim_ignored === true}
                   gitBadgePosition={gitSettings()?.badge_position ?? "right"}
                   capacityRevision={paneCapacityRevision()}

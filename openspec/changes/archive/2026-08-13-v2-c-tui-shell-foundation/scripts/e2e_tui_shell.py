@@ -4,10 +4,8 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
-import pty
 import re
 import select
 import shutil
@@ -16,7 +14,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-import termios
 import time
 from pathlib import Path
 
@@ -114,6 +111,8 @@ class Screen:
 
 class TuiProcess:
     def __init__(self, binary: Path, root: Path, queue: Path, settings: Path) -> None:
+        import pty
+
         self.rows, self.cols = 28, 100
         master, slave = pty.openpty()
         self.master = master
@@ -149,6 +148,9 @@ class TuiProcess:
 
     @staticmethod
     def _set_size(fd: int, rows: int, cols: int) -> None:
+        import fcntl
+        import termios
+
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 
     def resize(self, rows: int, cols: int) -> None:

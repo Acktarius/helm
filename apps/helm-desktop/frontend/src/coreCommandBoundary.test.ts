@@ -16,6 +16,8 @@ const expected = join(sourceRoot, "core-command-boundary.inventory.json");
 // paths in coreCommandBoundary.favoriteActivation.test.ts.
 const production: readonly Source[] = readSources(sourceRoot);
 const committed = readFileSync(expected, "utf8");
+// Cold passes parse the entire production tree, including on loaded CI workers.
+const coldAuditTimeout = 30_000;
 
 /** `--check` failures for the production tree with each `files` entry added or replaced. */
 function check(files: Record<string, string>): string[] {
@@ -39,9 +41,10 @@ describe("mandatory TypeScript-AST CoreCommandGateway boundary", () => {
     const result = spawnSync(process.execPath, [audit, "--check", "--root", sourceRoot, "--expected", expected], {
       cwd: frontend,
       encoding: "utf8",
+      timeout: coldAuditTimeout,
     });
-    expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
-  });
+    expect(result.status, `${result.error ?? ""}${result.stdout}${result.stderr}`).toBe(0);
+  }, coldAuditTimeout);
 
   it("inventories the shared gateway object and every production addressed call", () => {
     const inventory = JSON.parse(committed) as {
@@ -68,7 +71,7 @@ describe("mandatory TypeScript-AST CoreCommandGateway boundary", () => {
       { [file]: before.replace(needle, "void gateway.addressed({} as never);\n  const outcome = await gateway.addressed({") },
       basename(expected),
     );
-  });
+  }, coldAuditTimeout);
 
   it("rejects a single-quoted direct raw dispatch", () => {
     expectRejected(

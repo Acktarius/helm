@@ -352,16 +352,32 @@ fn identity_worker_late_physical_completion_is_timeout_even_before_first_poll() 
 fn identity_worker_preserves_shorter_deadline_and_caps_native_budget() {
     for supplied in [Duration::from_secs(60), Duration::from_millis(25)] {
         let (ws, clock) = workspace();
-        let (fake, mut request, candidate) = fixture(8);
-        request.timeout = supplied;
-        let gate = gated(&fake, &request, &candidate, false);
         let expected = supplied.min(if cfg!(target_os = "linux") {
             Duration::from_millis(500)
         } else {
             Duration::from_secs(2)
         });
-        let job = start(&ws, &fake, request);
-        entered(&gate);
+        // Inspect the native budget without depending on the worker getting
+        // scheduled before that real-time budget expires.
+        let (report_budget, native_budget) = mpsc::sync_channel(1);
+        let (release_worker, wait_for_release) = mpsc::channel();
+        let job = ws
+            .lock()
+            .unwrap()
+            .start_identity_work("budget-fixture".into(), supplied, move |_, budget, _| {
+                let _ = report_budget.send(budget.timeout());
+                let _ = wait_for_release.recv();
+                IdentityWorkOutcome::Port(Ok(IdentityResolution::NotFound {
+                    limited_coverage: false,
+                }))
+            })
+            .unwrap();
+        assert_eq!(
+            native_budget
+                .recv_timeout(Duration::from_secs(5))
+                .expect("worker reported its native budget"),
+            expected
+        );
         clock.advance(expected - Duration::from_nanos(1));
         assert_eq!(
             ws.lock().unwrap().identity_resolution_status(job),
@@ -372,7 +388,7 @@ fn identity_worker_preserves_shorter_deadline_and_caps_native_budget() {
             ws.lock().unwrap().identity_resolution_status(job),
             Some(IdentityWorkStatus::Complete(IdentityWorkOutcome::TimedOut))
         );
-        gate.release();
+        release_worker.send(()).unwrap();
         retired(&ws);
     }
 }

@@ -26761,7 +26761,11 @@ record_recent_folders = false
         render_buffer(&mut app, 120, 36);
         app.reset_query_counts();
         app.handle_key(KeyEvent::from(KeyCode::Char('d')));
-        let text = buffer_text(&render_buffer(&mut app, 120, 36));
+        // Fit the full fixture path alongside the History list.
+        let width = u16::try_from(source.as_os_str().len() * 2 + 32)
+            .expect("fixture path fits the terminal width range")
+            .max(120);
+        let text = buffer_text(&render_buffer(&mut app, width, 36));
         assert!(
             text.contains(&format!("Details #{id}")),
             "discoverable addressed detail: {text}"
@@ -26860,7 +26864,10 @@ record_recent_folders = false
         let before = app.queue_summary.clone().expect("summary");
         assert!(before.unreviewed_issue_total > 0);
         app.handle_key(KeyEvent::from(KeyCode::Char('e')));
-        let text = buffer_text(&render_buffer(&mut app, 80, 24));
+        let width = u16::try_from(dst.join("failure.bin").as_os_str().len() + 8)
+            .expect("fixture path fits the terminal width range")
+            .max(80);
+        let text = buffer_text(&render_buffer(&mut app, width, 24));
         assert!(
             text.contains("failure.bin"),
             "actual displayed issue: {text}"
@@ -27791,7 +27798,7 @@ record_recent_folders = false
     }
 
     #[test]
-    fn transfer_detail_runtime_zero_and_reopened_expired_observations_are_honest() {
+    fn transfer_detail_runtime_keeps_zero_bytes_and_settled_outcomes_after_reopening() {
         use crossterm::event::{KeyCode, KeyEvent};
         let root = tempfile::tempdir().expect("root");
         let queue = root.path().join("queue");
@@ -27800,7 +27807,7 @@ record_recent_folders = false
         std::fs::create_dir(&dst).expect("destination");
         let source = root.path().join("empty.bin");
         std::fs::write(&source, []).expect("empty source");
-        let id = {
+        let (id, elapsed_ms) = {
             let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
             let id = submit_copy_job(&app, &source, &dst);
             wait_for_job(&app, id, JobState::is_terminal);
@@ -27835,7 +27842,10 @@ record_recent_folders = false
                 std::fs::read(dst.join("empty.bin")).expect("exact empty copy"),
                 Vec::<u8>::new()
             );
-            id
+            let helm_api::ElapsedTime::KnownMs(elapsed_ms) = observed.timing.elapsed else {
+                panic!("a settled copy reports elapsed time");
+            };
+            (id, elapsed_ms)
         };
         let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
         assert_eq!(queried_job(&app, id).state, JobState::Completed);
@@ -27845,14 +27855,17 @@ record_recent_folders = false
         app.handle_key(KeyEvent::from(KeyCode::Char('d')));
         let overview = buffer_text(&render_buffer(&mut app, 120, 36));
         assert!(
-            overview.contains("split unavailable") && overview.contains("Elapsed: unavailable"),
-            "volatile measurements cannot be recreated: {overview}"
+            overview.contains("Files: 1 succeeded, 0 skipped, 0 failed, 0 pending")
+                && overview.contains(&format!("Elapsed: {elapsed_ms} ms")),
+            "reopened details retain the file counts and frozen elapsed time: {overview}"
         );
         app.handle_key(KeyEvent::from(KeyCode::Char('l')));
         let files = buffer_text(&render_buffer(&mut app, 120, 36));
         assert!(
-            files.contains("Expired: detail unavailable") && !files.contains("Pending"),
-            "reopened row is expired: {files}"
+            files.contains("Settled Succeeded")
+                && files.contains("0 / 0 bytes")
+                && !files.contains("Pending"),
+            "reopened file row retains its settled zero-byte outcome: {files}"
         );
         let retained = format!(
             "retained from {}",

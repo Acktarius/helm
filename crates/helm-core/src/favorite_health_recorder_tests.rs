@@ -249,6 +249,58 @@ fn queue_pressure_is_bounded_and_cancelled_event_cannot_publish_after_os_lock_wa
 }
 
 #[test]
+fn health_admission_survives_queue_contention_while_sidecar_io_is_blocked() {
+    let (_dir, state, writer, runtime, update) = setup();
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(state.lock_path())
+        .expect("lock file");
+    lock.lock().expect("OS lock");
+    send(&writer, &update);
+    runtime.wait();
+
+    let (contended, result, unlocked) = std::thread::scope(|threads| {
+        let queue = writer.queue.try_lock();
+        if queue.is_err() {
+            let _ = lock.unlock();
+            runtime.release();
+        }
+        let queue = queue.expect("queue available during I/O");
+        let previous_contentions = writer.counts.contended_admissions.load(Ordering::Acquire);
+        let (completed, completion) = mpsc::sync_channel(1);
+        let queued_writer = &writer;
+        threads.spawn(move || {
+            let result = queued_writer.enqueue(update, Arc::new(AtomicBool::new(true)));
+            let _ = completed.send(result);
+        });
+        let until = Instant::now() + Duration::from_secs(5);
+        while writer.counts.contended_admissions.load(Ordering::Acquire) == previous_contentions
+            && Instant::now() < until
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let contended =
+            writer.counts.contended_admissions.load(Ordering::Acquire) > previous_contentions;
+        drop(queue);
+        let result = completion.recv_timeout(Duration::from_secs(5));
+        let unlocked = lock.unlock();
+        runtime.release();
+        (contended, result, unlocked)
+    });
+
+    unlocked.expect("unlock");
+    assert!(contended, "the admission must encounter the held queue");
+    result
+        .expect("enqueue must finish while sidecar I/O is still blocked")
+        .expect("health admission");
+    writer.flush(Duration::from_secs(5)).expect("flush");
+    assert_eq!(writer.dropped_updates(), 0);
+    assert_eq!(writer.processed_updates(), 2);
+}
+
+#[test]
 fn retained_listing_watch_has_no_unbounded_terminal_error_payload() {
     fn requires_copy<T: Copy>() {}
     requires_copy::<crate::session::EnumerationTerminal>();

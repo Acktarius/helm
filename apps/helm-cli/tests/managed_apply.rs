@@ -351,7 +351,8 @@ fn plan_apply_restore_and_purge() {
         .is_some_and(|path| Path::new(path).is_dir()));
     assert_eq!(
         applied.quarantined_bytes,
-        recoverable.bytes() + disposable.bytes()
+        recoverable.bytes() + disposable.bytes(),
+        "{applied:#?}"
     );
     assert_eq!(applied.freed_bytes, 0);
     let busy_row = applied

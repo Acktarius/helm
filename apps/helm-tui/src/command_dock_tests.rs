@@ -271,7 +271,11 @@ fn command_dock_history_picker_enter_selects_and_second_enter_runs() {
         .with_workspace_mut(|ws, _| ws.set_shell_runner(runner.clone()));
     focus(&mut app);
     type_line(&mut app, "echo recent");
-    key(&mut app, KeyCode::Enter);
+    let first_run = key(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(first_run, FeedOutcome::Executed { .. }),
+        "{first_run:?}"
+    );
     let deadline = Instant::now() + Duration::from_secs(5);
     while !app.shell().with_workspace(|ws, registry, keymap| {
         let result = helm_core::handle_query(
@@ -297,8 +301,9 @@ fn command_dock_history_picker_enter_selects_and_second_enter_runs() {
     assert_eq!(app.mode(), &UiMode::CommandDock);
     assert!(screen(&mut app).contains("echo recent"));
     assert_eq!(runner.requests().len(), 1);
-    assert!(matches!(
-        key(&mut app, KeyCode::Enter),
-        FeedOutcome::Executed { .. }
-    ));
+    let recalled_run = key(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(recalled_run, FeedOutcome::Executed { .. }),
+        "{recalled_run:?}"
+    );
 }

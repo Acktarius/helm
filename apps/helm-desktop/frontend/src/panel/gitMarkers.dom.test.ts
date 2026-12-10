@@ -41,7 +41,7 @@ beforeEach(() => {
     }
     const window: WindowResult = {
       source_id: 1, generation: 1, complete: true, enumeration_phase: "Complete",
-      total: rows.length, rows, git: current,
+      total: rows.length, rows, cursor_index: 0, git: current,
     };
     return { Window: window };
   });
@@ -57,12 +57,14 @@ afterEach(() => {
 
 function mount(tab = 3, initialPosition: "right" | "left" = "right") {
   const [revision, setRevision] = createSignal(0);
+  const [gitRevision, setGitRevision] = createSignal(0);
   const [dim, setDim] = createSignal(false);
   const [badgePosition, setBadgePosition] = createSignal<"right" | "left">(initialPosition);
   const host = document.body.appendChild(document.createElement("div"));
   cleanups.push(render(() => createComponent(FilePanel, {
     tab, total: rows.length, side: tab === 3 ? "left" : "right", chromeIdentity: "fixture",
     get revision() { return revision(); },
+    get gitRevision() { return gitRevision(); },
     get gitDimIgnored() { return dim(); },
     get gitBadgePosition() { return badgePosition(); },
     commandGateway: new CoreCommandGateway(async () => null),
@@ -70,7 +72,7 @@ function mount(tab = 3, initialPosition: "right" | "left" = "right") {
     onRowToggle: vi.fn(), onRowActivate: vi.fn(), onContextMenu: vi.fn(), onBackgroundClick: vi.fn(),
     onBackgroundContextMenu: vi.fn(), onPointerDragDown: vi.fn(), onCursorRow: vi.fn(),
   }), host));
-  return { host, setDim, setBadgePosition, refresh: () => setRevision(n => n + 1) };
+  return { host, setDim, setBadgePosition, refresh: () => setRevision(n => n + 1), refreshGit: () => setGitRevision(n => n + 1) };
 }
 
 it("renders each marker as text and describes it from the file option", async () => {
@@ -100,7 +102,8 @@ it("shows scan state, branch or detached commit, and suppresses pending and unav
   await settle();
   const header = () => panel.host.querySelector(".panel__git-status")?.textContent;
   const markers = () => panel.host.querySelectorAll(".row__git-marker");
-  expect(header()).toContain("pending");
+  expect(header()).toBeUndefined();
+  expect(panel.host.querySelector(".panel__sort-label--vcs")).toBeNull();
   expect(markers()).toHaveLength(0);
   current = { ...git, state: "refreshing" };
   panel.refresh();
@@ -108,6 +111,7 @@ it("shows scan state, branch or detached commit, and suppresses pending and unav
   expect(header()).toContain(git.branch);
   expect(header()).toContain(`↑${ahead} ↓${behind}`);
   expect(header()).toContain("refreshing");
+  expect(panel.host.querySelector(".panel__sort .panel__git-status")).not.toBeNull();
   const commit = "abd1234567890";
   current = { ...git, state: "stale", branch: null, detached_commit: commit };
   panel.refresh();
@@ -123,11 +127,31 @@ it("shows scan state, branch or detached commit, and suppresses pending and unav
   expect(markers()).toHaveLength(0);
 });
 
+it("updates cold Git badges without replacing the focused listing or its cursor", async () => {
+  current = { ...git, state: "pending" };
+  const panel = mount();
+  await settle();
+  const list = panel.host.querySelector<HTMLElement>('[role="listbox"]')!;
+  list.focus();
+  const cursor = list.getAttribute("aria-activedescendant");
+  expect(cursor).toBe("pane-left-row-0");
+  boundary.query.mockClear().mockResolvedValue({ Window: {
+    source_id: 1, generation: 1, complete: true, enumeration_phase: "Complete",
+    total: rows.length, rows, cursor_index: 2, git,
+  } });
+  panel.refreshGit();
+  await settle();
+  expect(panel.host.querySelector(".panel__git-status")?.textContent).toContain(git.branch);
+  expect(boundary.query.mock.calls.map(([q]) => Object.keys(q))).toEqual([["ListWindow"]]);
+  expect(list.getAttribute("aria-activedescendant")).toBe(cursor);
+  expect(document.activeElement).toBe(list);
+});
+
 it("re-queries only the tab named by the Git invalidation", async () => {
   const left = mount(3);
   const right = mount(4);
   const onListingInvalidatedNormally = vi.fn();
-  await onListingInvalidated(onListingInvalidatedNormally, tab => ({ 3: left, 4: right })[tab]?.refresh());
+  await onListingInvalidated(onListingInvalidatedNormally, tab => ({ 3: left, 4: right })[tab]?.refreshGit());
   await settle();
   boundary.query.mockClear();
   const listener = boundary.listen.mock.calls.find(([channel]) => channel === "helm://listing")?.[1];

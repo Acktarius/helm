@@ -27,7 +27,10 @@
 
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use helm_core::managed::ManagedStore;
+use helm_core::Clock;
 use helm_testkit::env::{env_lock, scoped_var};
 use tempfile::TempDir;
 
@@ -100,7 +103,17 @@ impl DerefMut for IsolatedApp {
 
 /// Open an app on `root` with private ambient store paths.
 pub(crate) fn open_isolated_app(root: &Path) -> IsolatedApp {
-    open_inner(root, None, None, None, None, None, None)
+    open_inner(root, StartupFixture::default())
+}
+
+pub(crate) fn open_isolated_app_with_clock(root: &Path, clock: Arc<dyn Clock>) -> IsolatedApp {
+    open_inner(
+        root,
+        StartupFixture {
+            clock: Some(clock),
+            ..Default::default()
+        },
+    )
 }
 
 /// Startup fixtures that need to seed, lock, and reopen one suggestions file.
@@ -127,7 +140,10 @@ pub(crate) fn open_isolated_app_with_suggestions_at(
         .collect();
     let _trace = scoped_var("HELM_SUGGESTIONS_TRACE", None);
     let _credentials = scoped_var("HELM_FAKE_CREDENTIALS", Some(std::ffi::OsStr::new("1")));
-    App::new(ShellState::open(root).expect("suggestions never block startup"))
+    let shell = ShellState::open(root).expect("suggestions never block startup");
+    shell
+        .with_workspace_mut(|ws, _| ws.set_managed_store(ManagedStore::at(stores.join("managed"))));
+    App::new(shell)
 }
 
 /// Open an app on `root` against a caller-supplied queue directory.
@@ -135,36 +151,44 @@ pub(crate) fn open_isolated_app_with_suggestions_at(
 /// For the tests that seed a journal, break one on purpose, or read jobs back
 /// out of it. The settings file is still private.
 pub(crate) fn open_isolated_app_with_queue(root: &Path, queue: &Path) -> IsolatedApp {
-    open_inner(root, Some(queue), None, None, None, None, None)
+    open_inner(
+        root,
+        StartupFixture {
+            queue: Some(queue),
+            ..Default::default()
+        },
+    )
 }
 
 /// Open an app with exact settings text at its private settings path.
 pub(crate) fn open_isolated_app_with_settings(root: &Path, settings_source: &str) -> IsolatedApp {
-    open_inner(root, None, Some(settings_source), None, None, None, None)
+    open_inner(
+        root,
+        StartupFixture {
+            settings: Some(settings_source),
+            ..Default::default()
+        },
+    )
 }
 
 /// Open an app with exact user keymap text at its private keymap path.
 pub(crate) fn open_isolated_app_with_keymap(root: &Path, source: &str) -> IsolatedApp {
     open_inner(
         root,
-        None,
-        None,
-        None,
-        None,
-        Some(KeymapFixture::File(source)),
-        None,
+        StartupFixture {
+            keymap: Some(KeymapFixture::File(source)),
+            ..Default::default()
+        },
     )
 }
 
 pub(crate) fn open_isolated_app_with_unreadable_keymap(root: &Path) -> IsolatedApp {
     open_inner(
         root,
-        None,
-        None,
-        None,
-        None,
-        Some(KeymapFixture::Directory),
-        None,
+        StartupFixture {
+            keymap: Some(KeymapFixture::Directory),
+            ..Default::default()
+        },
     )
 }
 
@@ -177,27 +201,48 @@ pub(crate) fn open_isolated_app_with_connections(
     root: &Path,
     connections_source: Option<&str>,
 ) -> IsolatedApp {
-    open_inner(root, None, None, connections_source, None, None, None)
+    open_inner(
+        root,
+        StartupFixture {
+            connections: connections_source,
+            ..Default::default()
+        },
+    )
 }
 
 /// Open an app with exact favorites (hotlist) store text at its private path.
 pub(crate) fn open_isolated_app_with_hotlist(root: &Path, source: &str) -> IsolatedApp {
-    open_inner(root, None, None, None, None, None, Some(source))
+    open_inner(
+        root,
+        StartupFixture {
+            hotlist: Some(source),
+            ..Default::default()
+        },
+    )
 }
 
 pub(crate) fn open_isolated_app_with_connections_error(root: &Path, reason: &str) -> IsolatedApp {
-    open_inner(root, None, None, None, Some(reason), None, None)
+    open_inner(
+        root,
+        StartupFixture {
+            connections_error: Some(reason),
+            ..Default::default()
+        },
+    )
 }
 
-fn open_inner(
-    root: &Path,
-    queue: Option<&Path>,
-    settings_source: Option<&str>,
-    connections_source: Option<&str>,
-    connections_error: Option<&str>,
-    keymap_source: Option<KeymapFixture<'_>>,
-    hotlist_source: Option<&str>,
-) -> IsolatedApp {
+#[derive(Default)]
+struct StartupFixture<'a> {
+    queue: Option<&'a Path>,
+    settings: Option<&'a str>,
+    connections: Option<&'a str>,
+    connections_error: Option<&'a str>,
+    keymap: Option<KeymapFixture<'a>>,
+    hotlist: Option<&'a str>,
+    clock: Option<Arc<dyn Clock>>,
+}
+
+fn open_inner(root: &Path, startup: StartupFixture<'_>) -> IsolatedApp {
     let stores = tempfile::tempdir().expect("store tempdir");
     let private_queue = stores.path().join("queue");
     let settings = stores.path().join("settings.toml");
@@ -207,10 +252,10 @@ fn open_inner(
     let saved_searches = stores.path().join("saved-searches.json");
     let known_hosts = stores.path().join("known_hosts");
     std::fs::write(&known_hosts, "").expect("write isolated known_hosts fixture");
-    if let Some(source) = settings_source {
+    if let Some(source) = startup.settings {
         std::fs::write(&settings, source).expect("write isolated settings fixture");
     }
-    match keymap_source {
+    match startup.keymap {
         Some(KeymapFixture::File(source)) => {
             std::fs::write(&keymap, source).expect("write isolated keymap fixture")
         }
@@ -219,17 +264,17 @@ fn open_inner(
         }
         None => {}
     }
-    if let Some(source) = connections_source {
+    if let Some(source) = startup.connections {
         std::fs::write(&connections, source).expect("write isolated connections fixture");
     }
-    if let Some(source) = hotlist_source {
+    if let Some(source) = startup.hotlist {
         std::fs::write(&hotlist, source).expect("write isolated hotlist fixture");
     }
 
     let guard = env_lock();
     let _queue_var = scoped_var(
         QUEUE_DIR_ENV,
-        Some(queue.unwrap_or(&private_queue).as_os_str()),
+        Some(startup.queue.unwrap_or(&private_queue).as_os_str()),
     );
     // A path that does not exist: the shipped defaults, which is what a clean
     // checkout gives on every machine — never the developer's real
@@ -247,11 +292,21 @@ fn open_inner(
     let _suggestions_trace_var = scoped_var("HELM_SUGGESTIONS_TRACE", None);
     let _known_hosts_var = scoped_var("HELM_SFTP_KNOWN_HOSTS", Some(known_hosts.as_os_str()));
     let _credentials_var = scoped_var("HELM_FAKE_CREDENTIALS", Some(std::ffi::OsStr::new("1")));
-    let shell = match connections_error {
-        Some(reason) => ShellState::open_with_connections_resolution(root, Err(reason.into())),
-        None => ShellState::open(root),
-    }
+    let connections = match startup.connections_error {
+        Some(reason) => Err(reason.into()),
+        None => crate::connections_file::resolve_connections_store(),
+    };
+    let shell = ShellState::open_with_clock(
+        root,
+        connections,
+        startup
+            .clock
+            .unwrap_or_else(|| Arc::new(helm_core::SystemClock)),
+    )
     .expect("open");
+    shell.with_workspace_mut(|ws, _| {
+        ws.set_managed_store(ManagedStore::at(stores.path().join("managed")));
+    });
     drop(_credentials_var);
     drop(_suggestions_trace_var);
     drop(_suggestions_var);
