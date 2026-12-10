@@ -85,6 +85,21 @@ pub(super) fn server_check_with(
     })
 }
 
+/// Offline status for pane decorations. Each working copy owns its scan,
+/// including externals when opened as separate panes.
+pub fn pane_changes(root: &Path, cancel: &AtomicBool) -> Result<Vec<Change>, Error> {
+    let output = run(
+        root,
+        &["status", "--xml", "--ignore-externals", "--no-ignore"],
+        cancel,
+    )?;
+    let parsed = parse_status(&output.bytes, output.truncated, root, MAX_ROWS)?;
+    if parsed.partial {
+        return Err(invalid_data("SVN returned an incomplete working-copy scan"));
+    }
+    Ok(parsed.changes)
+}
+
 pub fn scan(root: &Path, cancel: &AtomicBool) -> Result<Status, Error> {
     let (repository_url, root_revision) = repository_info(root, cancel)?;
     let output = run(root, &["status", "--xml"], cancel)?;

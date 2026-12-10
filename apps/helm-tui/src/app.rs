@@ -14127,19 +14127,18 @@ fn pane_tab_strip(pane: &PaneRender, cells: usize) -> String {
 }
 
 fn pane_path_with_git(pane: &PaneRender, cells: usize) -> String {
-    let Some(git) = pane
-        .window
-        .as_ref()
-        .and_then(|window| window.git.as_deref())
-    else {
+    let Some(window) = &pane.window else {
+        return pane_path(pane, cells);
+    };
+    let status = if let Some(git) = &window.git {
+        git_changes::pane_git_summary(git)
+    } else if let Some(svn) = &window.svn {
+        format!("SVN {}", svn.state.label())
+    } else {
         return pane_path(pane, cells);
     };
     let path_reserve = (cells / 4).clamp(4, 16);
-    let summary = presentation::clip(
-        &git_changes::pane_git_summary(git),
-        cells.saturating_sub(path_reserve + 3),
-        "",
-    );
+    let summary = presentation::clip(&status, cells.saturating_sub(path_reserve + 3), "");
     if summary.is_empty() {
         return pane_path(pane, cells);
     }
@@ -14343,8 +14342,21 @@ fn pane_columns(
         .window
         .as_ref()
         .is_some_and(|window| window.usage.is_some());
-    let columns = Columns::for_usage(width, usage_active);
-    if width >= 32 && visible_pane_git(pane).is_some() {
+    let mut columns = Columns::for_usage(width, usage_active);
+    let svn = pane
+        .window
+        .as_ref()
+        .and_then(|w| w.svn.as_deref())
+        .is_some_and(|s| {
+            !matches!(
+                s.state,
+                helm_api::GitScanState::Pending | helm_api::GitScanState::Unavailable
+            )
+        });
+    if svn {
+        columns.vcs_label = "SVN";
+    }
+    if width >= 32 && (svn || visible_pane_git(pane).is_some()) {
         columns.with_git(git_position)
     } else {
         columns
@@ -14437,6 +14449,10 @@ fn pane_rows_with_details(
                     usage_entry,
                     usage_active,
                     marker,
+                    svn_marker: window
+                        .svn
+                        .as_ref()
+                        .and_then(|s| s.markers.get(row_idx).copied().flatten()),
                     dim_ignored,
                 },
                 is_cursor,
@@ -14515,6 +14531,7 @@ struct RowDetails<'a> {
     usage_entry: Option<&'a helm_api::UsageEntry>,
     usage_active: bool,
     marker: Option<helm_api::GitMarker>,
+    svn_marker: Option<helm_api::SvnMarker>,
     dim_ignored: bool,
 }
 
@@ -14625,15 +14642,39 @@ fn format_row_with_details(
     } else {
         theme.muted
     };
+    let badge = || {
+        let text = if let Some(marker) = details.svn_marker {
+            marker.badge()
+        } else {
+            details
+                .marker
+                .map_or_else(String::new, git_changes::pane_git_marker)
+        };
+        let padded = presentation::padded(&text, columns.git_width, false);
+        padded
+            .chars()
+            .map(|mark| {
+                use helm_api::FileColorSlot::*;
+                let slot = match mark {
+                    'N' => Blue,
+                    'A' => Green,
+                    'M' | 'T' => Yellow,
+                    'D' | '!' | '−' | '~' | 'B' => Red,
+                    'R' if details.svn_marker.is_some() => Yellow,
+                    'R' | 'C' | 'X' => Purple,
+                    _ => Muted,
+                };
+                let style = theme
+                    .file_color(slot)
+                    .map_or(metadata_style, |color| metadata_style.fg(color));
+                Span::styled(mark.to_string(), style)
+            })
+            .collect::<Vec<_>>()
+    };
     let mut spans = vec![cursor, mark, cut];
     if columns.git_width > 0 && columns.git_position == helm_api::VcsBadgePosition::Left {
-        let text = details
-            .marker
-            .map_or_else(String::new, git_changes::pane_git_marker);
-        spans.push(Span::styled(
-            format!("{} ", presentation::padded(&text, columns.git_width, false)),
-            metadata_style,
-        ));
+        spans.extend(badge());
+        spans.push(Span::raw(" "));
     }
     if !link_tag.is_empty() {
         spans.push(Span::styled(link_tag, kind_style));
@@ -14678,13 +14719,8 @@ fn format_row_with_details(
         ));
     }
     if columns.git_width > 0 && columns.git_position == helm_api::VcsBadgePosition::Right {
-        let text = details
-            .marker
-            .map_or_else(String::new, git_changes::pane_git_marker);
-        spans.push(Span::styled(
-            format!(" {}", presentation::padded(&text, columns.git_width, false)),
-            metadata_style,
-        ));
+        spans.push(Span::raw(" "));
+        spans.extend(badge());
     }
     Line::from(spans)
 }
@@ -15202,6 +15238,7 @@ mod tests {
                                 selection_context: None,
                                 quick_search: None,
                                 usage: None,
+                                svn: None,
                                 git: None,
                                 initial_read_count: None,
                                 file_colors_recheck_at: None,
@@ -22878,6 +22915,7 @@ theme = \"dark\"
                     selection_context: None,
                     quick_search: None,
                     usage: None,
+                    svn: None,
                     git: None,
                     initial_read_count: None,
                     file_colors_recheck_at: None,
@@ -23587,6 +23625,7 @@ record_recent_folders = false
                 selection_context: None,
                 quick_search: None,
                 usage: None,
+                svn: None,
                 git: None,
                 initial_read_count: None,
                 file_colors_recheck_at: None,
@@ -29638,6 +29677,7 @@ record_recent_folders = false
             selection_context: None,
             quick_search: None,
             usage: None,
+            svn: None,
             git: None,
             initial_read_count: None,
             file_colors_recheck_at: None,
@@ -29682,6 +29722,7 @@ record_recent_folders = false
             selection_context: None,
             quick_search: None,
             usage: None,
+            svn: None,
             git: None,
             initial_read_count: None,
             file_colors_recheck_at: None,

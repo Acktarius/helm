@@ -32183,6 +32183,64 @@ expression: rendered
         }
       ]
     },
+    "SvnMarker": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "change"
+          ],
+          "properties": {
+            "change": {
+              "type": "object",
+              "required": [
+                "content",
+                "properties",
+                "tree_conflicted"
+              ],
+              "properties": {
+                "content": {
+                  "type": "string",
+                  "maxLength": 1,
+                  "minLength": 1
+                },
+                "properties": {
+                  "type": "string",
+                  "maxLength": 1,
+                  "minLength": 1
+                },
+                "tree_conflicted": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "folder"
+          ],
+          "properties": {
+            "folder": {
+              "type": "object",
+              "required": [
+                "changed_descendants"
+              ],
+              "properties": {
+                "changed_descendants": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
     "SvnServerCheckState": {
       "oneOf": [
         {
@@ -32252,6 +32310,38 @@ expression: rendered
           "additionalProperties": false
         }
       ]
+    },
+    "SvnWindow": {
+      "description": "Local Subversion status for the visible rows, in listing order.",
+      "type": "object",
+      "required": [
+        "markers",
+        "state"
+      ],
+      "properties": {
+        "markers": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SvnMarker"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/definitions/GitScanState"
+        }
+      }
     },
     "SyncAction": {
       "type": "string",
@@ -35632,6 +35722,17 @@ expression: rendered
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        },
+        "svn": {
+          "description": "Local SVN working-copy status when the SVN integration is enabled.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SvnWindow"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "total": {
           "type": "integer",

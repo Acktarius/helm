@@ -91,7 +91,7 @@ read path is rebuilt on a bounded member index as part of this change.
   `tar_bz2_list`, `iso_list`.
 - Dependencies (ADR required): direct use of `lzma-rust2`, `zstd` and `bzip2`.
   Zstandard and bzip2 reuse ZIP's codec versions. Helm's XZ reader uses 0.26.0
-  for its decoder memory cap ([ADR-0189](../../../docs/adr/0189-bound-xz-decoder-memory.md)).
+  for its decoder memory cap ([ADR-0190](../../../docs/adr/0190-bound-xz-decoder-memory.md)).
   Zip AES and ZipCrypto come from `zip` 8 default features, already compiled. 7z AES
   needs the AES feature of the selected 7z crate (`sevenz-rust` `aes256` or the
   `sevenz-rust2` equivalent). For ISO, the ADR evaluates `cdfs`, `hadris-iso` and

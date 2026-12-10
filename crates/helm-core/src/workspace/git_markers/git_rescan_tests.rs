@@ -183,7 +183,8 @@ fn ignored_markers_stay_visible_during_recheck_and_unchanged_recheck_does_not_no
     // Querying the window right after gen2 must keep the previous Ignored marker
     // visible while re-checking, rather than dropping it to None (which flickers).
     let win = markers
-        .window(tab, path.clone(), &rows, &names)
+        .window(tab, path.clone(), &rows, &names, true, false)
+        .0
         .expect("git window");
     assert_eq!(win.markers, vec![Some(GitMarker::Ignored), None]);
     // Drain any stray invalidations before testing publish_checked.

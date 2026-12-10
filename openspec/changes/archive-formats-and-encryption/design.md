@@ -211,7 +211,7 @@ See `proposal.md` — Why. Relevant current state, checked in the code on 2026-1
    - `lzma-rust2` (xz read/write, pure Rust), `zstd` (C `zstd-sys`, already in the tree
      through `zip`) and `bzip2` (pure-Rust `libbz2-rs-sys` backend) become direct
      `helm-vfs` dependencies. Zstandard and bzip2 reuse the versions `zip` 8 resolves.
-     XZ uses 0.26.0 for its per-block memory check (ADR-0189).
+     XZ uses 0.26.0 for its per-block memory check (ADR-0190).
    - 7z AES uses the selected 7z crate's AES feature, and the ADR lists the transitive
      crates it adds (`aes`, `cbc`, `sha2` versions).
    - ISO: in-house, unless a crate meets the criteria in Decision 3.

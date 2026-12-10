@@ -6869,6 +6869,11 @@ function App(props: AppProps) {
           onSvnSettingChange={async (enabled) => {
             await coreCommands.dispatch({ SetSvnEnabled: { enabled } });
             await refetchSvnSettings();
+            const ws = workspace();
+            if (ws) {
+              setStale(ws.left.active_tab, (n) => n + 1);
+              setStale(ws.right.active_tab, (n) => n + 1);
+            }
           }}
           onHistorySettingsSaved={() => void queue.syncAfterHistoryCleared().catch(() => {})}
           onUndoSettingsSaved={() => void queue.refreshUndo().catch(() => {})}

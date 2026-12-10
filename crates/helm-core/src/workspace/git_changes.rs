@@ -15,24 +15,35 @@ use crate::{command::PaneSide, settings::VcsSettings, CoreError, Result};
 pub(super) struct GitChanges {
     pub(super) markers: GitMarkers,
     pub(super) enabled: bool,
+    pub(super) svn_panes: bool,
     view: Option<View>,
     generation: u64,
 }
 
 impl GitChanges {
-    pub(super) fn new(events: mpsc::Sender<TaggedEvent>, enabled: bool) -> Self {
+    pub(super) fn new(events: mpsc::Sender<TaggedEvent>, enabled: bool, svn_panes: bool) -> Self {
         Self {
             markers: GitMarkers::new(events),
             enabled,
+            svn_panes,
             view: None,
             generation: 0,
         }
     }
 
+    pub(super) fn set_svn_panes(&mut self, enabled: bool) {
+        if self.svn_panes != enabled {
+            self.markers.clear(true);
+            self.svn_panes = enabled;
+        }
+    }
+
     pub(super) fn set_enabled(&mut self, enabled: bool) {
-        if self.enabled && !enabled {
-            self.view = None;
-            self.markers.clear();
+        if self.enabled != enabled {
+            if !enabled {
+                self.view = None;
+            }
+            self.markers.clear(false);
         }
         self.enabled = enabled;
     }

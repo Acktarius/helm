@@ -5823,6 +5823,53 @@ pub struct UsageWindow {
     pub rows: Vec<Option<UsageEntry>>,
 }
 
+/// Local Subversion status for the visible rows, in listing order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SvnWindow {
+    pub state: GitScanState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub markers: Vec<Option<SvnMarker>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SvnMarker {
+    Change {
+        content: char,
+        properties: char,
+        tree_conflicted: bool,
+    },
+    Folder {
+        changed_descendants: usize,
+    },
+}
+
+impl SvnMarker {
+    pub fn badge(self) -> String {
+        match self {
+            Self::Folder {
+                changed_descendants,
+            } => format!("+{changed_descendants}"),
+            Self::Change {
+                content,
+                properties,
+                tree_conflicted,
+            } => {
+                if tree_conflicted || content == 'C' || properties == 'C' {
+                    return "!".into();
+                }
+                let letter = match content {
+                    '?' => 'N',
+                    '!' => '−',
+                    other => other,
+                };
+                format!("{letter}{properties}").trim().to_owned()
+            }
+        }
+    }
+}
+
 /// Git data for an ordinary directory window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GitWindow {
@@ -5848,6 +5895,18 @@ pub enum GitScanState {
     Refreshing,
     Stale,
     Unavailable,
+}
+
+impl GitScanState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Current => "current",
+            Self::Refreshing => "refreshing",
+            Self::Stale => "stale",
+            Self::Unavailable => "unavailable",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -5893,6 +5952,9 @@ pub struct WindowResult {
     /// Git decoration for a local worktree when Git integration is enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<Box<GitWindow>>,
+    /// Local SVN working-copy status when the SVN integration is enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svn: Option<Box<SvnWindow>>,
     /// Identity of the listing or find session, unique within this core process.
     /// Pair with generation when acting on rendered rows. Zero means a legacy
     /// or bare-table window and cannot authorize a file export.
@@ -9432,6 +9494,7 @@ mod tests {
             selection_context: None,
             quick_search: None,
             usage: None,
+            svn: None,
             git: None,
             initial_read_count: None,
             file_colors_recheck_at: None,
@@ -9482,6 +9545,7 @@ mod tests {
             selection_context: None,
             quick_search: None,
             usage: None,
+            svn: None,
             git: None,
             initial_read_count: None,
             file_colors_recheck_at: None,
@@ -9512,6 +9576,7 @@ mod tests {
                 selection_context: None,
                 quick_search: None,
                 usage: None,
+                svn: None,
                 git: None,
                 initial_read_count: None,
                 file_colors_recheck_at: None,
@@ -9545,6 +9610,7 @@ mod tests {
             selection_context: None,
             quick_search: None,
             usage: None,
+            svn: None,
             git: None,
             initial_read_count: None,
             file_colors_recheck_at: None,
@@ -9569,6 +9635,7 @@ mod tests {
             selection_context: None,
             quick_search: None,
             usage: None,
+            svn: None,
             git: None,
             initial_read_count: None,
             file_colors_recheck_at: None,
@@ -11176,6 +11243,7 @@ mod tests {
 selection_context: None,
 quick_search: None,
                 usage: None,
+                svn: None,
                 git: None,
                 initial_read_count: None,
                 file_colors_recheck_at: None,
@@ -11666,6 +11734,7 @@ quick_search: Default::default(),
 selection_context: None,
 quick_search: None,
                     usage: None,
+                    svn: None,
                     git: None,
                     initial_read_count: None,
                     file_colors_recheck_at: None,
@@ -12040,6 +12109,7 @@ quick_search: None,
 selection_context: None,
 quick_search: None,
                 usage: None,
+                svn: None,
                 git: None,
                 initial_read_count: None,
                 file_colors_recheck_at: None,
@@ -13196,6 +13266,7 @@ quick_search: None,
             selection_context: None,
             quick_search: None,
             usage: None,
+            svn: None,
             git: None,
             initial_read_count: None,
             file_colors_recheck_at: None,
@@ -13222,6 +13293,7 @@ quick_search: None,
             selection_context: None,
             quick_search: None,
             usage: None,
+            svn: None,
             git: None,
             initial_read_count: None,
             file_colors_recheck_at: None,
@@ -13479,6 +13551,7 @@ quick_search: None,
             selection_context: None,
             quick_search: None,
             usage: Some(Box::new(usage)),
+            svn: None,
             git: None,
             initial_read_count: None,
             file_colors_recheck_at: None,

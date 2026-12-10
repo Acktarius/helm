@@ -1,4 +1,4 @@
-# 0189. Bound XZ decoder memory
+# 0190. Bound XZ decoder memory
 
 - **Status**: Accepted
 - **Date**: 2026-12-10

@@ -4741,15 +4741,15 @@ where the view opens.
 With Git integration enabled, local worktree panes show markers beside file
 and folder names. The first letter is the staged status and the second is the
 unstaged status. For example, ` M` is unstaged and `MM` has both kinds of
-changes. `??` means untracked, `!!` means ignored, `*` marks a conflict, and
-`+N` counts changed descendants. See the [full legend](user-guide.md#version-control).
+changes. `N` means untracked, `I` means ignored, `!` marks a conflict, and
+`+N` counts changed descendants of a versioned folder. See the [full legend](user-guide.md#version-control).
 
 The pane lists files while Git scans in the background. The header shows the
 branch or detached commit, ahead and behind counts when known, and the scan
 state. Refresh the pane to rescan. A stale header means the previous scan's
 markers are still visible after a refresh failed.
 
-Run `helm-cli ls PATH` for the same markers in a bounded listing. It waits
+Run `helm-cli ls PATH` for the raw Git status codes in a bounded listing. It waits
 briefly for Git and can return a pending header. Enable **Dim ignored files**
 under **Settings → Version control** to mute ignored entries.
 
@@ -4838,6 +4838,8 @@ Hover a status marker to read its meaning.
 check. **Unavailable** can mean that the selected folder is outside an SVN
 working copy, or that Helm cannot find `svn` on PATH. On Windows, select
 **command line client tools** in TortoiseSVN setup to install it.
+
+Local SVN panes show each entry's content and property status, with a folder summary for changed descendants. Enable SVN integration to read the same row-aligned data in the optional `svn` field of `ListWindow`. `helm-cli ls PATH` displays the badges for an SVN working copy. When working copies are nested, panes select the nearest enabled repository. Git takes precedence at the same root.
 
 ### For agents: enable and read SVN Changes
 

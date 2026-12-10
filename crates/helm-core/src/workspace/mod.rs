@@ -1000,6 +1000,9 @@ impl Workspace {
                 configured_settings
                     .as_ref()
                     .is_some_and(|settings| settings.vcs.git),
+                configured_settings
+                    .as_ref()
+                    .is_some_and(|settings| settings.vcs.svn),
             ),
             svn_changes: svn_changes::SvnChanges::default(),
             environment: Arc::new(crate::SystemEnvLookup),
@@ -1207,6 +1210,8 @@ impl Workspace {
         let settings = store.load();
         self.git_changes
             .set_enabled(settings.as_ref().is_ok_and(|settings| settings.vcs.git));
+        self.git_changes
+            .set_svn_panes(settings.as_ref().is_ok_and(|settings| settings.vcs.svn));
         if let Ok(settings) = settings {
             self.set_folder_tree_layout(settings.ui.folder_tree);
             self.favorite_health.startup_recording = Some(settings.favorites.record_health);

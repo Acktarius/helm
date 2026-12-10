@@ -256,6 +256,7 @@ impl Workspace {
             .settings_store()
             .and_then(|store| store.load().ok())
             .is_some_and(|settings| settings.vcs.svn);
+        self.git_changes.set_svn_panes(enabled);
         if !enabled {
             self.svn_changes.cancel();
         }
@@ -287,6 +288,7 @@ impl Workspace {
             settings.vcs.svn = enabled;
             store.save(&settings)?;
         }
+        self.git_changes.set_svn_panes(enabled);
         if !enabled {
             self.svn_changes.cancel();
         }

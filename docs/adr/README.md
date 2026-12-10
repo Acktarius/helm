@@ -192,4 +192,5 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0186](0186-undo-is-a-bounded-lifo-stack-with-provable-redo.md) | Undo is a bounded LIFO stack with provable redo | Accepted | 2026-12-09 |
 | [0187](0187-unpack-and-archive-test-are-engine-jobs-with-strict-containment.md) | Unpack and archive test are engine jobs with strict containment | Accepted | 2026-12-10 |
 | [0188](0188-reuse-archive-codecs-and-own-bounded-iso-reads.md) | Reuse archive codecs and own bounded ISO reads | Accepted | 2026-12-10 |
-| [0189](0189-bound-xz-decoder-memory.md) | Bound XZ decoder memory | Accepted | 2026-12-10 |
+| [0189](0189-publish-local-svn-status-in-pane-windows.md) | Publish local SVN status in pane windows | Accepted | 2026-12-10 |
+| [0190](0190-bound-xz-decoder-memory.md) | Bound XZ decoder memory | Accepted | 2026-12-10 |

@@ -378,7 +378,7 @@ impl Workspace {
             bus.global_sender(),
         );
         let mut ws = Self {
-            git_changes: super::git_changes::GitChanges::new(bus.global_sender(), false),
+            git_changes: super::git_changes::GitChanges::new(bus.global_sender(), false, false),
             svn_changes: super::svn_changes::SvnChanges::default(),
             environment: Arc::new(crate::SystemEnvLookup),
             known_folders: Arc::new(crate::OsKnownFolders),

@@ -15,7 +15,7 @@ too large to load into memory. Archive bytes are untrusted input.
 
 ## Decision
 
-[ADR-0189](0189-bound-xz-decoder-memory.md) revises the direct XZ codec version below.
+[ADR-0190](0190-bound-xz-decoder-memory.md) revises the direct XZ codec version below.
 
 Use the codec versions already resolved through `zip` 8.6.0 as direct `helm-vfs`
 dependencies. Enable `aes256` on the existing `sevenz-rust` and keep its default

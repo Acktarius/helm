@@ -286,7 +286,7 @@ impl Workspace {
                 window.usage = Some(Box::new(usage));
             }
         }
-        if self.git_changes.enabled {
+        if self.git_changes.enabled || self.git_changes.svn_panes {
             let directory = self
                 .mounts
                 .resolve(file.path())
@@ -294,10 +294,14 @@ impl Workspace {
                 .and_then(|(provider, relative)| provider.to_os_path(&relative).ok());
             if let Some(directory) = directory {
                 let names = file.session().window_native_names(window.generation, &ids);
-                window.git = self
-                    .git_changes
-                    .markers
-                    .window(tab, directory, &window.rows, &names);
+                (window.git, window.svn) = self.git_changes.markers.window(
+                    tab,
+                    directory,
+                    &window.rows,
+                    &names,
+                    self.git_changes.enabled,
+                    self.git_changes.svn_panes,
+                );
             } else {
                 self.git_changes.markers.forget_tab(tab);
             }

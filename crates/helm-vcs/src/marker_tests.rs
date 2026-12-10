@@ -149,3 +149,36 @@ fn marker_tests_lookup_uses_real_porcelain_paths() {
         );
     }
 }
+
+#[test]
+fn svn_entries_inherit_collapsed_directory_status_only() {
+    let root = test_root();
+    let index = MarkerIndex::from_paths(
+        &root,
+        [
+            (Path::new("new"), *b"? ", false),
+            (Path::new("build"), *b"I ", false),
+            (Path::new("tracked/changed"), *b"M ", false),
+            (Path::new("tracked/ignored"), *b"I ", false),
+        ],
+    );
+    for (folder, markers) in [("new/sub", *b"? "), ("build", *b"I ")] {
+        assert_eq!(
+            index.lookup_svn(&root.join(folder), OsStr::new("file"), false),
+            Some(EntryMarker::Change {
+                markers,
+                conflict: false
+            })
+        );
+    }
+    assert_eq!(
+        index.lookup_svn(&root, OsStr::new("tracked"), true),
+        Some(EntryMarker::Folder {
+            changed_descendants: 1
+        })
+    );
+    assert_eq!(
+        index.lookup_svn(&root.join("tracked"), OsStr::new("clean"), false),
+        None
+    );
+}

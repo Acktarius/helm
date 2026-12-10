@@ -2633,13 +2633,19 @@ the time of the check. Paths that are out of date or locked on the server also
 appear when you have no local changes to them. Their Content and Properties
 columns are blank.
 
+**SVN pane badges** appear when SVN integration is enabled. Files and folders
+use the same colors as Git. Blue `N` means unversioned. SVN `R` means replaced
+and appears in amber. Hover a badge for content, property or tree conflict
+details. The scan reads local status and the badge position applies to both providers.
+
 **Git markers** appear beside names in local worktree panes when
 **Settings → Version control → Git integration** is on. The first position is
 staged and the second is unstaged. A blank position means no change on that side.
 `M` means modified, `T` type changed, `A` added, `D` deleted, `R` renamed,
-`C` copied, and `U` unmerged. `??` means untracked, `!!` means ignored, and
-`*` after the letters marks a conflict. `+N` counts changed descendants under
-a folder. The pane header shows the branch and scan state. Stale markers may
+and `C` copied. Pane badges use blue `N` for untracked, green `A` for added,
+amber `M` for modified, violet for rename or copy, red `D` for deleted,
+red `!` for a conflict, and muted `I` for ignored. A muted `+N` counts
+changed descendants of a folder. An entirely untracked folder has its own `N` badge. The pane header shows the branch and scan state. Stale markers may
 be out of date. Turn on **Dim ignored files** in the Git settings to mute
 ignored entries, or run `helm-cli settings set vcs.git_dim_ignored true`.
 

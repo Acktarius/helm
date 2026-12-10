@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Event, GitWindow, Query, Row, WindowResult } from "../generated/api";
+import type { Event, GitWindow, SvnWindow, Query, Row, WindowResult } from "../generated/api";
 import { CoreCommandGateway } from "../coreCommandGateway";
 import { onListingInvalidated, routeCoreEvent } from "../events";
 import { FilePanel } from "./FilePanel";
@@ -28,6 +28,7 @@ const git: GitWindow = {
   ],
 };
 let current: GitWindow;
+let svn: SvnWindow | undefined;
 const cleanups: (() => void)[] = [];
 const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
 
@@ -41,11 +42,12 @@ beforeEach(() => {
     }
     const window: WindowResult = {
       source_id: 1, generation: 1, complete: true, enumeration_phase: "Complete",
-      total: rows.length, rows, cursor_index: 0, git: current,
+      total: rows.length, rows, cursor_index: 0, git: svn ? undefined : current, svn,
     };
     return { Window: window };
   });
   current = git;
+  svn = undefined;
 });
 
 afterEach(() => {
@@ -80,7 +82,7 @@ it("renders each marker as text and describes it from the file option", async ()
   await settle();
   const labels = ["Staged: Modified, Unstaged: no change", "Staged: Unmerged, Unstaged: Unmerged, conflict", `${ahead} changed descendants`, "Ignored"];
   const options = [...panel.host.querySelectorAll('[role="option"]')];
-  expect(options.map(row => row.querySelector(".row__git-marker")?.textContent)).toEqual(["M ", "UU*", `+${ahead}`, "!!"]);
+  expect(options.map(row => row.querySelector(".row__git-marker")?.textContent)).toEqual(["M ", "!", `+${ahead}`, "I"]);
   expect(options.map(row => {
     const description = row.getAttribute("aria-describedby");
     const marker = row.querySelector(".row__git-marker");
@@ -93,7 +95,29 @@ it("renders each marker as text and describes it from the file option", async ()
   expect(dimStyle?.trim()).toBe("color: var(--text-secondary);");
   panel.setDim(false);
   expect(panel.host.querySelector(".row--git-ignored")).toBeNull();
-  expect(panel.host.textContent).toContain("!!");
+  expect(options.at(-1)?.querySelector(".row__git-marker")?.textContent).toBe("I");
+});
+
+it.each(["right", "left"] as const)("shows the new-file badge in the %s position", async position => {
+  current = { ...git, markers: [{change: {index: "?", worktree: "?", conflicted: false}}] };
+  const {host} = mount(3, position);
+  await settle();
+  const badge = host.querySelector(".row__git-marker");
+  expect(badge?.textContent).toBe("N");
+  expect(badge?.getAttribute("title")).toBe("Untracked");
+  expect(badge?.querySelector('[data-vcs-mark="N"]')).toBeTruthy();
+});
+
+it.each(["right", "left"] as const)("shows SVN markers and accessible meanings in the %s position", async position => {
+  const change = (content: string, properties = " ") => ({ change: { content, properties, tree_conflicted: false } });
+  svn = { state: "current", markers: [change(" ", "M"), change("C"), change("?"), { folder: { changed_descendants: 2 } }] };
+  const { host } = mount(3, position);
+  await settle();
+  const badges = [...host.querySelectorAll(".row__git-marker")];
+  expect(badges.map(b => b.textContent)).toEqual(["M", "!", "N", "+2"]);
+  expect(badges.map(b => b.getAttribute("aria-label"))).toEqual(["Properties: Modified", "Conflicted", "Unversioned", "2 changed descendants"]);
+  expect(badges.map(b => b.getAttribute("data-vcs-provider"))).toEqual(Array(4).fill("SVN"));
+  expect(badges[2]?.querySelector('[data-vcs-mark="N"]')).toBeTruthy();
 });
 
 it("shows scan state, branch or detached commit, and suppresses pending and unavailable markers", async () => {
