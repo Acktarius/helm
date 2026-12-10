@@ -1906,9 +1906,10 @@ items are not removed blindly.
 ## Archives
 
 Press **Enter** or **Ctrl+PgDn** to browse a `.zip`, `.tar`, `.tar.gz` /
-`.tgz`, or `.7z` archive. You can also unpack and test these formats. Browsing,
-unpacking, and testing `.rar` requires a build with the optional `unrar`
-feature, which is off by default. RAR creation is unavailable.
+`.tgz`, or `.7z` archive. You can also unpack and test these formats. Browsing
+and unpacking `.rar` requires a build with the optional `unrar` feature, which
+is off by default. Testing a `.rar` reports it as unsupported, and RAR creation
+is unavailable.
 
 - **Unpack (Alt+F9).** Select one or more archives or place the cursor on one.
   The destination starts at the other pane's folder. Enable **Each archive in

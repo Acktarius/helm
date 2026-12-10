@@ -1,4 +1,4 @@
-﻿import { createSignal } from "solid-js";
+import { createSignal } from "solid-js";
 import type { ArchiveTestSummary, JobInfo, Observation, SourceSummary } from "../generated/api";
 
 export interface ArchiveTestReport {

@@ -1,4 +1,4 @@
-﻿import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import type { JobInfo, Observation, Query, QueryResult } from "../generated/api";
 import { createQueueStore } from "../queue/store";

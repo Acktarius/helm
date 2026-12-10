@@ -1,4 +1,4 @@
-﻿import { onMount } from "solid-js";
+import { onMount } from "solid-js";
 import type { UnpackArgs } from "../generated/api";
 import { displayPath, logicalPath } from "../nativePath";
 import { handleArgumentPromptKey } from "./argumentPromptKeys";

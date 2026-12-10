@@ -1,4 +1,4 @@
-﻿import { For, Show, onMount } from "solid-js";
+import { For, Show, onMount } from "solid-js";
 import type { ArchiveTestFailureKind } from "../generated/api";
 import { displayPath, displayPathText } from "../nativePath";
 import { closeShellDialog } from "../overlays/dialog";

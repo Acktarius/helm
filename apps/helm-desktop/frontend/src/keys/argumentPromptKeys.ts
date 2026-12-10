@@ -1,4 +1,4 @@
-﻿import { trapTabFocus } from "../overlays/focusTrap";
+import { trapTabFocus } from "../overlays/focusTrap";
 
 export function handleArgumentPromptKey(
   event: KeyboardEvent,

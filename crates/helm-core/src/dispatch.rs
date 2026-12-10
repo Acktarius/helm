@@ -200,9 +200,13 @@ fn to_api_category(category: CoreCategory) -> ApiCategory {
 /// ("a caller that could not learn the id would have to guess which of the
 /// queue's jobs was its own"), and the shape was pinned into the v3 schema
 /// snapshot before this signature caught up with it. `file.rename` answers the
-/// same variant so its inline editor can follow the submitted rename.
-/// `file.archive_test` also answers `JobQueued` so clients can open the report
-/// for the exact job they submitted.
+/// same variant for the same reason: its inline editor submits through this
+/// gateway and cannot follow a rename it cannot name (see the `file.rename`
+/// arm below). `file.archive_test` answers it too, so a frontend can open the
+/// report for the exact job it submitted. Every other command answers `None`,
+/// which is the honest shape for "this changed something and has nothing to
+/// report"; a `CommandOutcome` enum of its own would strand `JobQueued` as dead
+/// wire and cost a second snapshot bump for no new information.
 ///
 /// `hotlist.quick_menu` requires the caller's current effective keymap and is
 /// available through [`handle_command_with_keymap`]. This legacy entry point
@@ -309,6 +313,8 @@ pub fn handle_command_with_keymap(
     handle_command_api(workspace, registry, Some(keymap), cmd)
 }
 
+/// `file.rename` and `file.archive_test` answer the id of the job they queue
+/// (see [`handle_command`]).
 fn execute_file_job_returning_id(
     workspace: &mut Workspace,
     registry: &Registry<Workspace>,
@@ -316,11 +322,20 @@ fn execute_file_job_returning_id(
     args: serde_json::Value,
 ) -> Result<Option<QueryResult>> {
     registry.validate_args(&id, &args)?;
-    if id == "file.archive_test" {
-        return workspace
+    match id.as_str() {
+        "file.archive_test" => workspace
             .test_archives()
-            .map(|job| Some(QueryResult::JobQueued(job)));
+            .map(|job| Some(QueryResult::JobQueued(job))),
+        "file.rename" => rename_returning_id(workspace, id, args),
+        _ => Err(CoreError::UnknownCommand(id)),
     }
+}
+
+fn rename_returning_id(
+    workspace: &mut Workspace,
+    id: String,
+    args: serde_json::Value,
+) -> Result<Option<QueryResult>> {
     let parsed: crate::command::RenameArgs =
         serde_json::from_value(args).map_err(|error| CoreError::InvalidArguments {
             id,
