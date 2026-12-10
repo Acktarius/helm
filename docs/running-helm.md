@@ -20,7 +20,8 @@
 > native tab label activation is separate from close, and the accessible pane
 > splitter resizes within 25–75% and persists its completed value.
 > **Alt+F5** packs the selection (or cursor entry) into a new `.zip` / `.tar` /
-> `.tar.gz` / `.tgz` in the other pane (`file.pack`). Archives enter like directories
+> `.tar.gz` / `.tgz` / `.7z` in the other pane (`file.pack`); **Alt+F9** unpacks and
+> **Alt+Shift+F9** tests the chosen archives (`file.unpack`, `file.archive_test`). Archives enter like directories
 > (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`; `.rar` with `--features unrar`).
 > **`helm-tui`** ships the redesigned terminal, archived 2026-10-11 (ADR-0121): dual
 > panes, jobs, dialogs, Find, the viewer, quick view, locations, connections, Settings,
@@ -3778,7 +3779,7 @@ typed refusal. With it enabled, rar mounts are read-only (list/read; mutations
 `file.pack` / `Alt+F5` builds a **new** archive from the chosen paths (selection, or the
 cursor entry when nothing is selected) into the **other** pane's directory. The destination
 filename is a `{"name":"…"}` argument; its extension selects the format among `.zip`,
-`.tar`, `.tar.gz`, and `.tgz`. Unsupported extensions (including `.7z` / `.rar`) fail before
+`.tar`, `.tar.gz`, `.tgz`, and `.7z`. Unsupported extensions (including `.rar`) fail before
 any work. Sources stay where they were — pack does not delete them. An existing destination
 honours the job conflict policy (keystrokes use `ask`).
 
@@ -3905,7 +3906,9 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `select.context_prepare` | — (pointer/menu) | Capture the marked batch, or the pointed row alone when unmarked; prints `context-scope: <json>` from `helm-cli workspace exec`. Pair with `select.context_validate`. `{"folder":true}` captures the current folder instead (no index, marks untouched; the scope carries `folder`), which stays valid until the tab, path or listing changes |
 | `select.context_release` | — (menu closed) | `{"token":N}`; end the matching menu scope after dismissal or action. Marks and cursor stay in place. A stale or unknown token changes nothing |
 | `shell.open_terminal` | `F9` | Open a platform terminal with cwd = active pane path (local OS only); override with `HELM_TERMINAL` || `file.copy` / `file.move` | `F5` / `F6` | Submit the chosen paths to the other pane, as a job. Optional `{"destination":{"pane":…,"tab":N,"path":"…","source_id":N?,"row":{"index":N,"generation":N,"entry_token":"…"?}?}}` is a captured drop target (the same shape as `ImportFiles.destination`): a real child directory row targets that child; no row, or a file or symlink row, targets that pane's folder; the `..` row, a changed tab/folder/listing, a replaced row or the active pane itself refuses with no job |
-| `file.pack` | `Alt+F5` | `{"name":"…"}`; pack chosen paths into a new archive in the other pane (`.zip` / `.tar` / `.tar.gz` / `.tgz`) |
+| `file.pack` | `Alt+F5` | `{"name":"…"}`; pack chosen paths into a new archive in the other pane (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`) |
+| `file.unpack` | `Alt+F9` | `{"dest":"…"?,"each_to_separate_subdir":bool?,"preserve_paths":bool?,"filter":"…"?,"conflict_policy":…?}`; extract the chosen archives as one job, into the other pane's directory unless `dest` is given. Member paths stay inside the destination; a non-archive source refuses the whole batch before any write. Undoable |
+| `file.archive_test` | `Alt+Shift+F9` | Verify the chosen archives without extracting; answers `JobQueued`. The bounded report (members checked, typed failures) is on the job's transfer detail. Leaves undo and redo untouched; RAR reports unsupported |
 | `file.rename` | `Shift+F6`, `F2` (desktop; the terminal variant keeps `F2` for Jobs) | `{"name":"…","index":N?,"generation":N?,"source_id":N?,"pane":…?,"tab":N?,"entry_token":"…"?,"find_capture":…?}`; Directory row identity selects the captured native row under one validation lock. Optional `find_capture` addresses a captured fed Find hit in its own parent even after cursor movement. Omitted identity keeps historical cursor-source/active-tab-destination behavior. Desktop uses inline Directory identity; TUI dialogs supply the displayed source capture. `file.multi_rename.*` keeps its preview dialog |
 | `file.copy_path` | unbound by default; `Ctrl+P` under the `vanilla-tc` preset (see § Keymap customization) | Resolve the cursor entry's path (`Query::CursorPath` reads the same resolution); refuses if nothing is under the cursor. Palette-reachable; rebindable like any other command. Phase 7 — registers the command `ARCHITECTURE.md` §7.2 promises exists, but does not close it: the handler resolves and discards the path, no frontend consumes `Query::CursorPath` to write it anywhere, and no chord is bound by default because binding one would be a keystroke to nothing |
 | `file.mkdir` | `F7` | `{"name":"…"}` — a name or a relative path (`a/b/c` or `a\b\c`) creating every missing folder in one job; absolute, `.`/`..` and empty segments refuse with `InvalidPath` |
@@ -3914,7 +3917,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `file.multi_rename.preview` | `Ctrl+M` | `{"search":"…","replace":"…","counter_start":N,"counter_step":N,"counter_width":N,"case":"none\|upper\|lower\|title"}` — live preview on chosen paths; no writes |
 | `file.multi_rename.apply` | — | Same rules as preview; one MultiRename job; adds one step to the workspace-global undo list |
 | `file.redo` | `Ctrl+Y`, `Ctrl+Shift+Z` | Apply the most recently undone file operation again, as one ordinary queue job with the same safety checks as undo. Any new file operation clears what can be redone. Refuses with typed `RedoEmpty`, `RedoBusy`, `RedoUnsupported` or `RedoStaleState` |
-| `file.undo` | `Ctrl+Z` | Undo the latest completed safe file job globally, independent of pane focus. Supports copy, move, rename/multi-rename, create, mkdir, pack, and exactly restorable trash; runs one ordinary reverse job. Refuses empty/spent, busy, unsupported, stale/changed, and colliding state without force-overwrite |
+| `file.undo` | `Ctrl+Z` | Undo the latest completed safe file job globally, independent of pane focus. Supports copy, move, rename/multi-rename, create, mkdir, pack, unpack, and exactly restorable trash; runs one ordinary reverse job. Refuses empty/spent, busy, unsupported, stale/changed, and colliding state without force-overwrite |
 | `file.multi_rename.undo` | — | Compatibility alias: delegates to global undo only while the newest undo step is that multi-rename job; refuses when there is no such step, a newer step is on top, or work is busy, and never undoes an unrelated action |
 | `file.trash` | `F8` / `Delete` | Move chosen paths to the OS trash (recoverable); refuses an unconfirmed call with a typed error naming the target(s) while `[safety] confirm_trash` is on (the default, governed independently of `confirm_permanent_delete`) — see the settings row above and §2's "`trash` asks too" note. A target that cannot resolve an OS path (archive members, most remotes) always asks and, once confirmed, is permanently deleted via the provider instead (ADR-0029) |
 | `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so; refuses an unconfirmed call with a typed error naming the target(s) while `[safety] confirm_permanent_delete` is on (the default) — see the settings row above and ADR-0058 |
