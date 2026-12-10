@@ -1304,35 +1304,43 @@ impl FavoritesPicker {
                 recent_header = true;
             }
             let selected = self.selected == Some(Selected::Row(row.id.clone()));
-            let path = if selected && row.project.is_none() {
-                format!(" {}", row.path.as_str())
+            let heading = if row.project.is_some() && row.favorite_id.is_none() {
+                format!("{}  Project", row.name)
             } else {
-                String::new()
+                let badge = if row.project.is_some() {
+                    "  Project"
+                } else if let Some(connection) = &row.connection {
+                    match connection.kind {
+                        helm_api::ConnectionKind::Sftp => "  SFTP connection",
+                        helm_api::ConnectionKind::Smb => "  SMB connection",
+                    }
+                } else if is_suggestion(row) {
+                    "  Suggested"
+                } else {
+                    ""
+                };
+                format!("Id:{} {}{badge}", row.id, row.name)
+            };
+            let mut heading = presentation::escape(&heading);
+            let target = row.path.as_str();
+            let wrapped_target = if selected && row.project.is_none() {
+                let escaped_target = presentation::escape(target);
+                let width =
+                    presentation::width(&heading) + 1 + presentation::width(&escaped_target);
+                if width <= cells {
+                    heading.push(' ');
+                    heading.push_str(&escaped_target);
+                    None
+                } else {
+                    Some(target)
+                }
+            } else {
+                None
             };
             let mut block = Block::single(
                 selected,
                 styled(
-                    if row.project.is_some() && row.favorite_id.is_none() {
-                        format!("{}  Project", row.name)
-                    } else {
-                        format!(
-                            "Id:{} {}{}{path}",
-                            row.id,
-                            row.name,
-                            if row.project.is_some() {
-                                "  Project"
-                            } else if let Some(connection) = &row.connection {
-                                match connection.kind {
-                                    helm_api::ConnectionKind::Sftp => "  SFTP connection",
-                                    helm_api::ConnectionKind::Smb => "  SMB connection",
-                                }
-                            } else if is_suggestion(row) {
-                                "  Suggested"
-                            } else {
-                                ""
-                            }
-                        )
-                    },
+                    heading,
                     if selected {
                         LineKind::Selected
                     } else {
@@ -1340,6 +1348,11 @@ impl FavoritesPicker {
                     },
                 ),
             );
+            if let Some(target) = wrapped_target {
+                block
+                    .detail
+                    .extend(detail_lines(target, cells, LineKind::Plain));
+            }
             for text in
                 crate::favorite_observations::labels(row.health.as_ref(), row.identity.as_ref())
             {

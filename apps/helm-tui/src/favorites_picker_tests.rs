@@ -1321,10 +1321,11 @@ fn right_names_contain(app: &App, name: &str) -> bool {
 #[test]
 fn favorites_6_6_resize_keeps_duplicate_label_and_bounds_the_query() {
     let root = tempfile::tempdir().expect("root");
-    let side_a = root.path().join("marker-a-path");
-    let side_b = root.path().join("marker-b-path");
-    std::fs::create_dir(&side_a).unwrap();
-    std::fs::create_dir(&side_b).unwrap();
+    let parent = root.path().join("long-favorite-folder-".repeat(4));
+    let side_a = parent.join("marker-a-path");
+    let side_b = parent.join("marker-b-path");
+    std::fs::create_dir_all(&side_a).unwrap();
+    std::fs::create_dir_all(&side_b).unwrap();
     std::fs::write(side_a.join("from-a.txt"), b"a").unwrap();
     std::fs::write(side_b.join("from-b.txt"), b"b").unwrap();
     let mut app = open_at(root.path());
@@ -1334,9 +1335,24 @@ fn favorites_6_6_resize_keeps_duplicate_label_and_bounds_the_query() {
     open_picker(&mut app);
     type_text(&mut app, "QQ");
     app.handle_key(press(KeyCode::Down, KeyModifiers::NONE));
+    let selected_target = helm_vfs::VPath::from_os_path(&side_b).unwrap().display();
+    let target_lines = crate::presentation::wrap(&selected_target, 90 - 4);
+    let shows_target = |screen: &str| {
+        let lines: Vec<_> = screen.lines().collect();
+        lines.windows(target_lines.len()).any(|rows| {
+            rows.iter()
+                .zip(&target_lines)
+                .enumerate()
+                .all(|(index, (row, part))| {
+                    row.strip_prefix(if index == 0 { "  " } else { "    " })
+                        .and_then(|row| row.strip_prefix(part.as_str()))
+                        .is_some_and(|padding| padding.chars().all(|ch| ch == ' '))
+                })
+        })
+    };
     let before_resize = render(&mut app, 90, 12);
     assert!(
-        before_resize.contains("marker-b-path"),
+        shows_target(&before_resize),
         "full target of the second duplicate must be inspectable: {before_resize}"
     );
     assert!(
@@ -1346,7 +1362,7 @@ fn favorites_6_6_resize_keeps_duplicate_label_and_bounds_the_query() {
     app.handle_resize(90, 18);
     let after_resize = render(&mut app, 90, 18);
     assert!(
-        after_resize.contains("Search: QQ") && after_resize.contains("marker-b-path"),
+        after_resize.contains("Search: QQ") && shows_target(&after_resize),
         "resize must keep the query and the selected full target: {after_resize}"
     );
     let small = requested_len_from_screen(&before_resize);
