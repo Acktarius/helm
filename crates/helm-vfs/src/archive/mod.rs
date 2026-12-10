@@ -9,6 +9,7 @@ mod sevenz_pack;
 mod sniff;
 mod tar;
 mod verify;
+mod walk;
 mod zip;
 
 pub use inspect::{
@@ -25,6 +26,7 @@ pub use sevenz::SevenZArchiveProvider;
 pub use sniff::{is_archive_extension, sniff_archive, sniff_archive_bytes, ArchiveKind};
 pub use tar::TarArchiveProvider;
 pub use verify::{verify_archive, ArchiveVerifyError, ArchiveVerifyFailure};
+pub use walk::{ArchiveWalk, WalkMember};
 pub use zip::ZipArchiveProvider;
 
 use std::sync::Arc;

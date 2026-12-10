@@ -4,9 +4,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use helm_vfs::{
-    inspect_archive_from_provider, open_archive_provider, sniff_archive, ArchiveInspectLimits,
-    ArchiveKind, ArchiveMemberInfo, ArchiveVisitor, FileType, MemberAction, MountTable,
-    MountedProvider, VPath, VfsError, VfsName, VfsProvider,
+    inspect_archive_from_provider, sniff_archive, ArchiveInspectLimits, ArchiveKind,
+    ArchiveMemberInfo, ArchiveVisitor, ArchiveWalk, FileType, MemberAction, MountTable,
+    MountedProvider, VPath, VfsError, VfsName, VfsProvider, WalkMember,
 };
 
 use crate::plan::{look_for_collision, require_directory, require_sources};
@@ -37,9 +37,13 @@ pub(crate) fn scan(
     let mut items = Vec::new();
     let mut errors = Vec::new();
     let mut directories = HashSet::new();
+    let mut archives = HashSet::new();
     for source in sources {
         if stop() {
             break;
+        }
+        if !archives.insert(source) {
+            continue;
         }
         let kind = sniff_archive(provider, source)?;
         let root = extraction_root(destination, source, *each_to_separate_subdir)?;
@@ -73,13 +77,24 @@ struct ArchivePlanner<'a> {
 
 impl ArchivePlanner<'_> {
     fn scan(&mut self, kind: ArchiveKind, stop: &dyn Fn() -> bool) {
-        let limits = ArchiveInspectLimits {
-            max_archive_bytes: u64::MAX,
-            max_expansion_ratio: u64::MAX,
-            ..ArchiveInspectLimits::default()
-        };
-        let outcome =
-            inspect_archive_from_provider(self.provider, self.archive, kind, limits, stop, self);
+        let start = self.items.len();
+        let outcome = inspect_archive_from_provider(
+            self.provider,
+            self.archive,
+            kind,
+            unpack_limits(),
+            stop,
+            self,
+        );
+        if outcome.truncated {
+            for item in self.items.drain(start..) {
+                if item.action() == crate::ItemAction::EnsureDir {
+                    self.directories.remove(item.target());
+                }
+            }
+            self.refuse(limit_error(outcome.message));
+            return;
+        }
         if let Some(message) = outcome.message {
             self.refuse(VfsError::Io { message });
         }
@@ -138,10 +153,28 @@ impl ArchivePlanner<'_> {
     }
 }
 
+fn unpack_limits() -> ArchiveInspectLimits {
+    ArchiveInspectLimits {
+        // Extraction can stream files larger than Find's scan cap. Retain the
+        // expansion ratio and the memory cap on buffered compressed inputs.
+        max_archive_bytes: u64::MAX,
+        ..ArchiveInspectLimits::default()
+    }
+}
+
+fn limit_error(message: Option<String>) -> VfsError {
+    VfsError::InvalidInput {
+        message: message.unwrap_or_else(|| "archive exceeded decompression limits".into()),
+    }
+}
+
 impl ArchiveVisitor for ArchivePlanner<'_> {
+    fn visit_in_stream_order(&self) -> bool {
+        true
+    }
+
     fn admit_stored_member(&mut self, name: &str, is_link: bool) -> bool {
-        let normalized = name.replace('\\', "/");
-        if normalized.starts_with('/') || normalized.split('/').any(unsafe_segment) {
+        if !safe_member_name(name) {
             self.refuse(traversal(name));
             return false;
         }
@@ -167,6 +200,11 @@ impl ArchiveVisitor for ArchivePlanner<'_> {
     fn read_member(&mut self, _: &ArchiveMemberInfo, _: &mut dyn std::io::Read) -> bool {
         false
     }
+}
+
+fn safe_member_name(name: &str) -> bool {
+    let normalized = name.replace('\\', "/");
+    !normalized.starts_with('/') && !normalized.split('/').any(unsafe_segment)
 }
 
 fn unsafe_segment(segment: &str) -> bool {
@@ -255,25 +293,15 @@ fn refuse_existing_link(provider: &dyn VfsProvider, path: &VPath) -> helm_vfs::R
     }
 }
 
-/// Mount only this item's archive in a private router. The normal copy runner
-/// sees the member as its source and keeps all destination operations on the
-/// original provider, including overwrite backups and undo proofs.
-pub(crate) fn item_provider(
-    provider: &Arc<dyn VfsProvider + Send + Sync>,
-    request: Option<&JobRequest>,
+pub(crate) fn item_archive<'a>(
+    provider: &dyn VfsProvider,
     item: &PlanItem,
-) -> helm_vfs::Result<Option<MountedProvider>> {
-    let Some(JobRequest::Unpack {
-        sources,
-        destination,
-        each_to_separate_subdir,
-        ..
-    }) = request
-    else {
-        return Ok(None);
-    };
+    sources: &'a [VPath],
+    destination: &VPath,
+    separate: bool,
+) -> helm_vfs::Result<Option<&'a VPath>> {
     let target = item.target();
-    validate_target(provider.as_ref(), destination, target)?;
+    validate_target(provider, destination, target)?;
     if sources
         .iter()
         .any(|source| target.segments().starts_with(source.segments()))
@@ -288,16 +316,40 @@ pub(crate) fn item_provider(
         .filter(|archive| member.segments().starts_with(archive.segments()) && *archive != member)
         .max_by_key(|archive| archive.segments().len())
         .ok_or_else(|| traversal(member.display()))?;
-    let root = extraction_root(destination, source, *each_to_separate_subdir)?;
+    let root = extraction_root(destination, source, separate)?;
     if target.segments().len() <= root.segments().len()
         || !target.segments().starts_with(root.segments())
     {
         return Err(traversal(target.display()));
     }
-    let kind = sniff_archive(provider.as_ref(), source)?;
-    let archive = open_archive_provider(Arc::clone(provider), source.clone(), kind)?;
+    Ok(Some(source))
+}
+
+pub(crate) fn open_walk(
+    provider: &Arc<dyn VfsProvider + Send + Sync>,
+    archive: &VPath,
+    control: crate::runner::Control,
+) -> helm_vfs::Result<ArchiveWalk> {
+    let kind = sniff_archive(provider.as_ref(), archive)?;
+    ArchiveWalk::open(
+        Arc::clone(provider),
+        archive.clone(),
+        kind,
+        unpack_limits(),
+        move || control.interrupted(),
+        |name, is_link| !is_link && safe_member_name(name),
+    )
+}
+
+/// Mount the current member as the copy source, leaving destination operations
+/// on the original provider so existing conflict, backup, and undo logic runs.
+pub(crate) fn mount_member(
+    provider: &Arc<dyn VfsProvider + Send + Sync>,
+    member_path: VPath,
+    member: WalkMember,
+) -> MountedProvider {
     let mut mounts = MountTable::new();
     mounts.mount(VPath::root(), Arc::clone(provider));
-    mounts.mount(source.clone(), archive);
-    Ok(Some(MountedProvider::new(mounts)))
+    mounts.mount(member_path, Arc::new(member));
+    MountedProvider::new(mounts)
 }

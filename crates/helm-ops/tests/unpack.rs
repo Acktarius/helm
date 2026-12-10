@@ -1,6 +1,10 @@
 // Fixture helpers should report their failed setup step in the test output.
-#![allow(clippy::expect_used, reason = "fixture helpers report failed setup steps")]
+#![allow(
+    clippy::expect_used,
+    reason = "fixture helpers report failed setup steps"
+)]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use helm_ops::{
@@ -237,4 +241,235 @@ fn unpack_selects_member_names_and_uses_compound_stems() {
     assert_eq!(read(&vfs, "/out/alpha/file.txt"), PAYLOAD);
     assert_eq!(read(&vfs, "/out/beta/a.txt"), PAYLOAD);
     assert!(vfs.metadata(&path("/out/beta/b.bin")).is_err());
+}
+
+fn tar_fixture(members: &[(&str, &[u8])]) -> Arc<FakeVfs> {
+    archive_fixture("/input.tar.gz", ArchiveKind::TarGz, members)
+}
+
+fn archive_fixture(archive: &str, kind: ArchiveKind, members: &[(&str, &[u8])]) -> Arc<FakeVfs> {
+    let mut builder = FakeVfs::builder().dir("/out");
+    for (name, bytes) in members {
+        builder = builder.file_with_content(&format!("/{name}"), *bytes);
+    }
+    let vfs = Arc::new(builder.build());
+    let sources: Vec<_> = members
+        .iter()
+        .map(|(name, _)| path(&format!("/{name}")))
+        .collect();
+    let inputs: Vec<_> = members
+        .iter()
+        .zip(&sources)
+        .map(|((name, _), source)| PackInput {
+            member_name: name,
+            source,
+        })
+        .collect();
+    pack_and_publish(
+        vfs.as_ref(),
+        &inputs,
+        &path(archive),
+        kind,
+        &|| false,
+        None,
+        WriteOptions::default(),
+    )
+    .expect("build archive fixture");
+    vfs
+}
+
+#[test]
+fn unpack_streams_archive_members_in_one_walk() {
+    use helm_testkit::OpKind;
+
+    let members = [
+        ("a.txt", &b"first"[..]),
+        ("b.txt", &b"second"[..]),
+        ("c.txt", PAYLOAD),
+    ];
+    for (archive, kind) in [
+        ("/input.tar.gz", ArchiveKind::TarGz),
+        ("/input.7z", ArchiveKind::SevenZ),
+    ] {
+        let vfs = archive_fixture(archive, kind, &members);
+        let spec = unpack(&[archive, archive], false, true, ConflictPolicy::Fail);
+        let before_scan = vfs.call_count(OpKind::Read);
+        let plan = helm_ops::scan(vfs.as_ref(), &spec).expect("plan");
+        assert_eq!(plan.items().len(), members.len());
+        let scan_opens = vfs.call_count(OpKind::Read) - before_scan;
+        let engine = Engine::new(Arc::clone(&vfs) as Arc<_>, |_| {});
+        let before_job = vfs.call_count(OpKind::Read);
+        let job = engine.submit(spec).expect("submit unpack");
+        assert_eq!(engine.wait_terminal(job), Some(JobState::Completed));
+        let job_opens = vfs.call_count(OpKind::Read) - before_job;
+        assert!(
+            job_opens <= 2 * scan_opens,
+            "{kind:?}: {job_opens} opens vs {scan_opens} for planning"
+        );
+        for (name, bytes) in members {
+            assert_eq!(read(&vfs, &format!("/out/{name}")), bytes);
+        }
+    }
+}
+
+#[test]
+fn unpack_refuses_the_whole_archive_when_the_ratio_guard_fires() {
+    let limits = helm_vfs::ArchiveInspectLimits::default();
+    let compressible = vec![b'x'; 2 * limits.ratio_floor_bytes as usize];
+    let vfs = tar_fixture(&[("a.txt", PAYLOAD), ("bomb.txt", &compressible)]);
+    let compressed = read(&vfs, "/input.tar.gz");
+    assert!(compressible.len() as u64 / compressed.len() as u64 > limits.max_expansion_ratio);
+    let spec = unpack(&["/input.tar.gz"], true, true, ConflictPolicy::Fail);
+    let engine = Engine::new(Arc::clone(&vfs) as Arc<_>, |_| {});
+    let job = engine.submit(spec).expect("submit unpack");
+    assert_ratio_refusal(&engine, job);
+    assert!(vfs.metadata(&path("/out/input")).is_err());
+}
+
+#[test]
+fn unpack_checks_the_ratio_again_when_extracting() {
+    use helm_testkit::OpKind;
+
+    let archive = "/input.tar.gz";
+    let name = "member.txt";
+    let vfs = tar_fixture(&[(name, PAYLOAD)]);
+    let limits = helm_vfs::ArchiveInspectLimits::default();
+    let bomb = tar_fixture(&[(name, &vec![b'x'; 2 * limits.ratio_floor_bytes as usize])]);
+    let replacement = read(&bomb, archive);
+    let spec = unpack(&[archive], false, true, ConflictPolicy::Fail);
+    let before_scan = vfs.call_count(OpKind::Read);
+    helm_ops::scan(vfs.as_ref(), &spec).expect("plan original archive");
+    let scan_opens = vfs.call_count(OpKind::Read) - before_scan;
+    let (hold, gate) = FaultRule::hang(OpKind::Read);
+    vfs.schedule(hold.on_path(&path(archive)).after_calls(scan_opens));
+    let engine = Engine::new(Arc::clone(&vfs) as Arc<_>, |_| {});
+    let job = engine.submit(spec).expect("submit unpack");
+    let held = gate.wait_until_waiting(1, std::time::Duration::from_secs(10));
+    let replaced = vfs
+        .write(&path(archive), WriteOptions::default())
+        .and_then(|mut writer| {
+            writer.write_all(&replacement)?;
+            writer.finish()
+        });
+    gate.release();
+    assert!(held, "the extraction walk reached its first archive read");
+    replaced.expect("replace archive after planning");
+    assert_ratio_refusal(&engine, job);
+    assert!(vfs.metadata(&path("/out/member.txt")).is_err());
+}
+
+#[track_caller]
+fn assert_ratio_refusal(engine: &Engine, job: helm_api::JobId) {
+    assert_eq!(
+        engine.wait_terminal(job),
+        Some(JobState::CompletedWithErrors)
+    );
+    let failure = engine.failures(job, 0, 1).expect("unpack failure");
+    assert!(
+        matches!(&failure.failures[0].error, VfsError::InvalidInput { message }
+        if message.contains("expansion ratio")),
+        "{failure:?}"
+    );
+}
+
+fn tar_unpack_spec() -> JobSpec {
+    unpack(&["/input.tar.gz"], false, true, ConflictPolicy::Fail)
+}
+
+#[test]
+fn unpack_counts_bytes_decoded_to_pass_a_filtered_member() {
+    let filtered = b"decoded so the gzip stream can advance";
+    let vfs = tar_fixture(&[("filtered.bin", filtered), ("kept.txt", PAYLOAD)]);
+    let engine = Engine::new(Arc::clone(&vfs) as Arc<_>, |_| {});
+    let job = engine.submit(tar_unpack_spec()).expect("submit unpack");
+    assert_eq!(engine.wait_terminal(job), Some(JobState::Completed));
+    let progress = engine.job(job).expect("unpack job").progress;
+    assert_eq!(progress.bytes_done, (filtered.len() + PAYLOAD.len()) as u64);
+    assert_eq!(progress.bytes_done, progress.bytes_total);
+    assert!(vfs.metadata(&path("/out/filtered.bin")).is_err());
+    assert_eq!(read(&vfs, "/out/kept.txt"), PAYLOAD);
+}
+
+#[test]
+fn unpack_cancel_during_a_member_discards_its_staged_file() {
+    use helm_testkit::OpKind;
+
+    let chunk = helm_vfs::ArchiveInspectLimits::default().chunk_size;
+    let payload: Vec<_> = (0..4 * chunk)
+        .scan(1u32, |state, _| {
+            *state ^= *state << 13;
+            *state ^= *state >> 17;
+            *state ^= *state << 5;
+            Some(*state as u8)
+        })
+        .collect();
+    let vfs = tar_fixture(&[("large.txt", &payload), ("later.txt", PAYLOAD)]);
+    let archive_size = read(&vfs, "/input.tar.gz").len();
+    let compressed_read = Arc::new(AtomicUsize::new(0));
+    let mut mounts = helm_vfs::MountTable::new();
+    mounts.mount(VPath::root(), Arc::clone(&vfs) as Arc<_>);
+    mounts.mount(
+        path("/input.tar.gz"),
+        Arc::new(ArchiveReadProbe {
+            vfs: Arc::clone(&vfs),
+            read: Arc::clone(&compressed_read),
+        }),
+    );
+    let target = path("/out/large.txt");
+    let (hold, gate) = FaultRule::hang(OpKind::WriteChunk);
+    vfs.schedule(hold.on_path(&target));
+    let engine = Engine::new(Arc::new(helm_vfs::MountedProvider::new(mounts)), |_| {});
+    let job = engine.submit(tar_unpack_spec()).expect("submit unpack");
+    let held = gate.wait_until_waiting(1, std::time::Duration::from_secs(10));
+    let read_at_cancel = compressed_read.load(Ordering::SeqCst);
+    let cancelled = engine.cancel(job);
+    gate.release();
+    assert!(held, "the first member reached its first staged write");
+    cancelled.expect("cancel unpack");
+    assert_eq!(engine.wait_terminal(job), Some(JobState::Cancelled));
+    assert!(
+        (1..archive_size).contains(&read_at_cancel),
+        "read {read_at_cancel} of {archive_size} bytes before the first write"
+    );
+    assert_eq!(compressed_read.load(Ordering::SeqCst), read_at_cancel);
+    assert_eq!(vfs.fault_reports()[0].calls_seen, 1);
+    assert!(vfs.metadata(&target).is_err());
+    assert!(vfs.metadata(&path("/out/later.txt")).is_err());
+}
+
+struct ArchiveReadProbe {
+    vfs: Arc<FakeVfs>,
+    read: Arc<AtomicUsize>,
+}
+
+impl VfsProvider for ArchiveReadProbe {
+    fn capabilities(&self) -> helm_vfs::Capabilities {
+        self.vfs.capabilities()
+    }
+
+    fn metadata(&self, _: &VPath) -> helm_vfs::Result<helm_vfs::Metadata> {
+        self.vfs.metadata(&path("/input.tar.gz"))
+    }
+
+    fn read(&self, _: &VPath) -> helm_vfs::Result<helm_vfs::ReadHandle> {
+        let reader = self.vfs.read(&path("/input.tar.gz"))?;
+        self.read.store(0, Ordering::SeqCst);
+        Ok(helm_vfs::ReadHandle::new(Box::new(CountedArchiveRead {
+            reader,
+            read: Arc::clone(&self.read),
+        })))
+    }
+}
+
+struct CountedArchiveRead {
+    reader: helm_vfs::ReadHandle,
+    read: Arc<AtomicUsize>,
+}
+
+impl helm_vfs::ReadSource for CountedArchiveRead {
+    fn read_chunk(&mut self, buf: &mut [u8]) -> helm_vfs::Result<usize> {
+        let size = self.reader.read(buf)?;
+        self.read.fetch_add(size, Ordering::SeqCst);
+        Ok(size)
+    }
 }

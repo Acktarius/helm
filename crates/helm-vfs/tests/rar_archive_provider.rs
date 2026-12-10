@@ -92,6 +92,39 @@ fn list_and_read_a_rar_member() {
 }
 
 #[test]
+fn rar_walk_delivers_chunks_before_enforcing_the_uncompressed_limit() {
+    let (parent, rar) = open_rar_on_fake();
+    let payload = read_all(&rar, &vp("/VERSION"));
+    let limit = payload.len() / 2;
+    let limits = helm_vfs::ArchiveInspectLimits {
+        max_archive_bytes: limit as u64,
+        chunk_size: limit,
+        ..Default::default()
+    };
+    let mut walk = helm_vfs::ArchiveWalk::open(
+        parent,
+        rar.archive_path().clone(),
+        ArchiveKind::Rar,
+        limits,
+        || false,
+        |_, link| !link,
+    )
+    .expect("open archive walk");
+    let member = walk
+        .next_member(|_| {})
+        .expect("read header")
+        .expect("fixture member");
+    let mut source = member.read(&VPath::root()).expect("open member");
+    let mut chunk = vec![0; limit];
+    assert_eq!(source.read(&mut chunk).expect("first chunk"), limit);
+    assert_eq!(chunk, payload[..limit]);
+    assert!(matches!(
+        source.read(&mut chunk),
+        Err(VfsError::InvalidInput { .. })
+    ));
+}
+
+#[test]
 fn watch_is_unsupported_and_caps_report_watch_false() {
     let (_parent, rar) = open_rar_on_fake();
     let caps = rar.capabilities();

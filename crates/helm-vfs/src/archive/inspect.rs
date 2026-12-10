@@ -82,6 +82,16 @@ pub enum MemberAction {
 
 /// Visitor invoked by [`inspect_archive_from_provider`] / [`inspect_archive_bytes`].
 pub trait ArchiveVisitor {
+    /// Visit 7z headers in the order in which the decoder yields their streams.
+    fn visit_in_stream_order(&self) -> bool {
+        false
+    }
+
+    /// Decide inline during the 7z decode, including for duplicate member names.
+    fn stream_all_members(&self) -> bool {
+        false
+    }
+
     /// Accept a stored name before normalization and before links are skipped.
     /// Implementations that extract files can refuse unsafe names and links here.
     fn admit_stored_member(&mut self, _name: &str, _is_link: bool) -> bool {
@@ -135,7 +145,7 @@ impl ArchiveInspectOutcome {
 /// What compressed byte count the zip-bomb expansion-ratio guard compares
 /// uncompressed output against.
 #[derive(Clone, Copy)]
-enum RatioBasis {
+pub(super) enum RatioBasis {
     /// Per-member compressed size (e.g. a ZIP entry): compared strictly
     /// against that member's own uncompressed bytes so earlier members in a
     /// multi-file archive never distort a small later member's ratio.
@@ -151,7 +161,7 @@ enum RatioBasis {
 /// Shared mutable budget state tracked across every decompression read inside
 /// one archive.
 #[derive(Default)]
-struct BudgetState {
+pub(super) struct BudgetState {
     uncompressed_bytes: u64,
     compressed_bytes: u64,
     truncated: Option<String>,
@@ -160,7 +170,7 @@ struct BudgetState {
 }
 
 impl BudgetState {
-    fn record_uncompressed(
+    pub(super) fn record_uncompressed(
         &mut self,
         added: u64,
         member_uncompressed: u64,
@@ -209,7 +219,8 @@ impl Read for HandleRead<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if (self.is_cancelled)() {
             self.budget.borrow_mut().cancelled = true;
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            // Read::read_exact and tar's skipping loop retry Interrupted.
+            return Err(io::Error::other("cancelled"));
         }
         let max = buf.len().min(self.chunk_size.max(1));
         let n = self
@@ -237,7 +248,7 @@ impl<R: Read> Read for BudgetCancelRead<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if (self.is_cancelled)() {
             self.budget.borrow_mut().cancelled = true;
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            return Err(io::Error::other("cancelled"));
         }
         let max = buf.len().min(self.limits.chunk_size.max(1));
         let n = match self.inner.read(&mut buf[..max]) {
@@ -473,7 +484,7 @@ fn read_bounded_from_provider(
 
 /// Normalize an archive member path into safe relative segments, rejecting
 /// empty paths, `.`, `..`, and leading separators (zip-slip safe).
-fn normalize_member_segments(raw: &str) -> Option<(Vec<VfsName>, String, String, bool)> {
+pub(super) fn normalize_member_segments(raw: &str) -> Option<(Vec<VfsName>, String, String, bool)> {
     let normalized = raw.replace('\\', "/");
     let is_dir_hint = normalized.ends_with('/');
     let trimmed = normalized.trim_matches('/');
@@ -514,7 +525,7 @@ fn sevenz_link(entry: &sevenz_rust::SevenZArchiveEntry) -> bool {
 }
 
 #[cfg(feature = "unrar")]
-fn rar_link(entry: &unrar::FileHeader) -> bool {
+pub(super) fn rar_link(entry: &unrar::FileHeader) -> bool {
     entry.file_attr & 0o170000 == 0o120000 || entry.file_attr & 0x400 != 0
 }
 
@@ -855,37 +866,28 @@ fn inspect_sevenz_seek<R: Read + Seek>(
         outcome.mark_encrypted("7z archive contains encrypted streams");
         return outcome;
     }
+    if visitor.stream_all_members() {
+        return stream_sevenz(&mut sz, archive_len, limits, is_cancelled, visitor);
+    }
 
     // First pass over central metadata: decide which members (if any) need
     // content decompression. If none need bytes, avoid decompressing solid
     // blocks altogether!
     let mut want_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut stopped = false;
-    for entry in &sz.archive().files {
+    let entries = sevenz_headers(sz.archive(), visitor.visit_in_stream_order());
+    for entry in entries {
         if is_cancelled() {
             outcome.cancelled = true;
             return outcome;
         }
-        let Some((segments, name, relative_path, is_dir_hint)) =
-            admitted_member_segments(visitor, entry.name(), sevenz_link(entry))
-        else {
+        let Some(info) = sevenz_stream_info(entry, visitor) else {
             continue;
-        };
-        let is_dir = entry.is_directory() || is_dir_hint;
-        let info = ArchiveMemberInfo {
-            segments,
-            is_hidden: name.starts_with('.'),
-            name,
-            relative_path: relative_path.clone(),
-            is_dir,
-            size: if is_dir { 0 } else { entry.size() },
-            mtime: sevenz_mtime(entry),
-            encrypted: false,
         };
         match visitor.decide(&info) {
             MemberAction::Skip => {}
             MemberAction::ReadContent if !info.is_dir => {
-                want_paths.insert(relative_path);
+                want_paths.insert(info.relative_path);
             }
             MemberAction::ReadContent => {}
             MemberAction::Stop => {
@@ -983,6 +985,106 @@ fn inspect_sevenz_seek<R: Read + Seek>(
     }
 
     outcome
+}
+
+fn sevenz_headers(
+    archive: &sevenz_rust::Archive,
+    stream_order: bool,
+) -> Box<dyn Iterator<Item = &sevenz_rust::SevenZArchiveEntry> + '_> {
+    if !stream_order {
+        return Box::new(archive.files.iter());
+    }
+    let folders = archive
+        .folders
+        .iter()
+        .zip(&archive.stream_map.folder_first_file_index);
+    let streams = folders.flat_map(|(folder, &start)| {
+        archive
+            .files
+            .iter()
+            .skip(start)
+            .take(folder.num_unpack_sub_streams)
+    });
+    let empty = archive
+        .files
+        .iter()
+        .zip(&archive.stream_map.file_folder_index)
+        .filter_map(|(entry, folder)| folder.is_none().then_some(entry));
+    Box::new(streams.chain(empty))
+}
+
+fn stream_sevenz<R: Read + Seek>(
+    archive: &mut SevenZReader<R>,
+    archive_len: u64,
+    limits: ArchiveInspectLimits,
+    stop: &dyn Fn() -> bool,
+    visitor: &mut dyn ArchiveVisitor,
+) -> ArchiveInspectOutcome {
+    let budget = Rc::new(RefCell::new(BudgetState::default()));
+    let mut stopped = false;
+    let result = archive.for_each_entries(|entry, stream| {
+        if stop() {
+            budget.borrow_mut().cancelled = true;
+            return Err(sevenz_rust::Error::io(io::Error::other("cancelled")));
+        }
+        let mut bounded = BudgetCancelRead {
+            inner: stream,
+            budget: Rc::clone(&budget),
+            member_uncompressed: 0,
+            ratio_basis: RatioBasis::Archive(archive_len),
+            limits,
+            is_cancelled: stop,
+        };
+        if let Some(info) = sevenz_stream_info(entry, visitor) {
+            stopped = match visitor.decide(&info) {
+                MemberAction::Stop => true,
+                MemberAction::ReadContent => !visitor.read_member(&info, &mut bounded),
+                MemberAction::Skip => false,
+            };
+        }
+        if stopped {
+            // Returning false stops only the current solid block in sevenz-rust.
+            return Err(sevenz_rust::Error::io(io::Error::other(
+                "member walk stopped",
+            )));
+        }
+        io::copy(&mut bounded, &mut io::sink()).map_err(sevenz_rust::Error::io)?;
+        Ok(true)
+    });
+    let state = budget.borrow();
+    let mut outcome = ArchiveInspectOutcome {
+        cancelled: state.cancelled || stop(),
+        ..Default::default()
+    };
+    if let Some(message) = &state.truncated {
+        outcome.mark_truncated(message.clone());
+    } else if let Some(message) = &state.io_error {
+        outcome.mark_corrupt(message.clone());
+    } else if let Err(error) = result {
+        if !stopped && !outcome.cancelled {
+            classify_sevenz_error(&error, &mut outcome);
+        }
+    }
+    outcome
+}
+
+fn sevenz_stream_info(
+    entry: &sevenz_rust::SevenZArchiveEntry,
+    visitor: &mut dyn ArchiveVisitor,
+) -> Option<ArchiveMemberInfo> {
+    let (segments, name, relative_path, dir_hint) =
+        admitted_member_segments(visitor, entry.name(), sevenz_link(entry))?;
+    let is_dir = entry.is_directory() || dir_hint;
+    Some(ArchiveMemberInfo {
+        segments,
+        is_hidden: name.starts_with('.'),
+        name,
+        relative_path,
+        is_dir,
+        size: if is_dir { 0 } else { entry.size() },
+        mtime: sevenz_mtime(entry),
+        encrypted: false,
+    })
 }
 
 fn classify_sevenz_error(err: &sevenz_rust::Error, outcome: &mut ArchiveInspectOutcome) {

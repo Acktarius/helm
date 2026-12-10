@@ -31,8 +31,8 @@ pub use archive::{
     member_names_for_sources, open_archive_provider, pack_and_publish, pack_and_publish_with_proof,
     pack_kind_from_name, sniff_archive, sniff_archive_bytes, verify_archive, ArchiveInspectLimits,
     ArchiveInspectOutcome, ArchiveKind, ArchiveMemberInfo, ArchiveVerifyError,
-    ArchiveVerifyFailure, ArchiveVisitor, MemberAction, PackInput, PackPublication,
-    SevenZArchiveProvider, TarArchiveProvider, ZipArchiveProvider,
+    ArchiveVerifyFailure, ArchiveVisitor, ArchiveWalk, MemberAction, PackInput, PackPublication,
+    SevenZArchiveProvider, TarArchiveProvider, WalkMember, ZipArchiveProvider,
 };
 pub use error::{Result, VfsError};
 pub use local::LocalProvider;

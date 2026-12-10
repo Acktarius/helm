@@ -7243,7 +7243,7 @@ fn run_job(shared: Arc<Shared>, id: u64) {
     let durable_undo_provider =
         lock(&shared.journal).is_some() && validated_provider_identity(&shared).is_ok();
     let mut workers = crate::workers::JobWorkers::default();
-    let mut split_stream: Option<crate::split_combine::SplitReadStream> = None;
+    let mut streams = engine_unpack::ItemStreams::default();
     loop {
         // Drained sibling failures remain parked while the explicitly chosen
         // retry alone runs. They must be answered before normal dispatch.
@@ -7379,9 +7379,14 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 finish(&shared, id);
                 return;
             }
-            Some(Step::Skips { items, index }) => {
-                skip_step(&shared, id, &items, index, durable_undo_provider)
-            }
+            Some(Step::Skips { items, index }) => skip_step(
+                &shared,
+                id,
+                &items,
+                index,
+                durable_undo_provider,
+                &mut streams,
+            ),
             Some(Step::Serial {
                 members,
                 policy,
@@ -7393,7 +7398,7 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 policy,
                 index,
                 durable_undo_provider,
-                &mut split_stream,
+                &mut streams,
             ),
             Some(Step::Batch(batch)) => {
                 batch_step(&mut workers, &shared, id, batch, durable_undo_provider)
@@ -7480,6 +7485,7 @@ fn skip_step(
     items: &[PlanItem],
     start: usize,
     durable_undo_provider: bool,
+    streams: &mut engine_unpack::ItemStreams,
 ) -> bool {
     let control = match lock(&shared.jobs).get(&id) {
         Some(r) => r.control.clone(),
@@ -7506,7 +7512,7 @@ fn skip_step(
             ConflictPolicy::Skip,
             start,
             durable_undo_provider,
-            &mut None,
+            streams,
         );
     }
     let indices: Vec<_> = (start..start + count).collect();
@@ -7609,14 +7615,6 @@ fn batch_eligible(item: &PlanItem) -> bool {
     }
 }
 
-/// The parallel width the provider allows for `item`: the smaller of what the
-/// mounts serving its source and its target report (a delete has only a
-/// target).
-fn item_width(provider: &dyn VfsProvider, item: &PlanItem) -> usize {
-    let target = item.target();
-    provider.parallel_items_between(item.source().unwrap_or(target), target)
-}
-
 /// The batch starting at `cursor`, if one is worth running: the maximal run of
 /// consecutive eligible items (stepping over items already finished ahead),
 /// capped at [`MAX_BATCH_ITEMS`], and the width to run it at — the smallest
@@ -7641,7 +7639,7 @@ fn parallel_batch(
         if !batch_eligible(item) {
             break;
         }
-        let item_width = item_width(&*shared.provider, item);
+        let item_width = engine_unpack::item_width(&*shared.provider, item, &record.spec.request);
         if item_width <= 1 {
             break;
         }
@@ -7671,7 +7669,7 @@ fn run_item(
     control: Control,
     durable_undo_provider: bool,
     journal_start: bool,
-    split_stream: Option<&mut Option<crate::split_combine::SplitReadStream>>,
+    streams: Option<&mut engine_unpack::ItemStreams>,
 ) -> Result<(Executed, u64)> {
     let item = &members[0];
     let recovered_source = lock(&shared.jobs).get(&id).and_then(|record| {
@@ -8048,7 +8046,7 @@ fn run_item(
             item,
             &ctx,
             recovered_in_flight,
-            split_stream.unwrap_or(&mut None),
+            streams.unwrap_or(&mut engine_unpack::ItemStreams::default()),
             verify.then_some(crate::runner::VerificationHooks {
                 progress: &report_verification,
                 checkpoint: &checkpoint_verification,
@@ -8114,30 +8112,30 @@ fn run_item(
 }
 
 fn execute_queued_item(
-    (shared, id, index): (&Arc<Shared>, u64, usize),
+    location @ (shared, id, index): (&Arc<Shared>, u64, usize),
     request: Option<&JobRequest>,
     item: &PlanItem,
     ctx: &ItemContext<'_>,
     recovered: bool,
-    split_stream: &mut Option<crate::split_combine::SplitReadStream>,
+    streams: &mut engine_unpack::ItemStreams,
     verify: Option<crate::runner::VerificationHooks<'_>>,
 ) -> Result<Executed> {
     if item.action() == crate::ItemAction::TestArchive {
         return engine_archive_test::execute(shared, id, index, item, ctx);
     }
-    Ok(
-        match crate::unpack::item_provider(&shared.provider, request, item) {
-            Ok(Some(provider)) => {
-                let ctx = ItemContext {
-                    provider: &provider,
-                    ..ctx.clone()
-                };
-                execute_item_with_split_stream(item, &ctx, recovered, split_stream, verify)
-            }
-            Ok(None) => execute_item_with_split_stream(item, ctx, recovered, split_stream, verify),
-            Err(error) => Executed::Failed(error),
-        },
-    )
+    Ok(match streams.provider(location, request, item, ctx) {
+        Ok(Some(provider)) => {
+            let ctx = ItemContext {
+                provider: &provider,
+                ..ctx.clone()
+            };
+            execute_item_with_split_stream(item, &ctx, recovered, &mut streams.split, verify)
+        }
+        Ok(None) => {
+            execute_item_with_split_stream(item, ctx, recovered, &mut streams.split, verify)
+        }
+        Err(error) => engine_unpack::stream_failure(ctx, error),
+    })
 }
 
 fn remember_move_source(
@@ -8972,7 +8970,7 @@ fn serial_step(
     policy: ConflictPolicy,
     cursor: usize,
     durable_undo_provider: bool,
-    split_stream: &mut Option<crate::split_combine::SplitReadStream>,
+    streams: &mut engine_unpack::ItemStreams,
 ) -> bool {
     let item = &members[0];
     // A guarded item — the removal half of a cross-device move — runs only if
@@ -9046,7 +9044,7 @@ fn serial_step(
             control,
             durable_undo_provider,
             true,
-            Some(split_stream),
+            Some(streams),
         ) {
             Ok(ran) => ran,
             Err(err) => {
@@ -10710,6 +10708,8 @@ mod engine_redo;
 
 #[path = "engine_archive_test.rs"]
 mod engine_archive_test;
+#[path = "engine_unpack.rs"]
+mod engine_unpack;
 
 #[path = "engine_undo.rs"]
 mod engine_undo;
