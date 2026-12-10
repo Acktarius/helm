@@ -9,14 +9,13 @@ import {nativeClickSelector} from "./helpers/operations.ts";
 
 // A packaged Tauri/WebKitGTK loop. Queries only observe the shipped state;
 // every accepted open/confirmation/decline/trash action uses real XTest input.
-const output = process.env.HELM_NATIVE_EVIDENCE;
-const rawOutput = process.env.HELM_NATIVE_RAW;
-if (!output || !rawOutput) throw Error("Select HELM_NATIVE_EVIDENCE and ignored HELM_NATIVE_RAW directories");
 const picker = '[data-testid="favorites-picker"]';
 const prompt = '[data-testid="favorite-relocation-prompt"]';
 let desktop: RunningDesktop | undefined;
 let page: TauriPage | undefined;
 let isolation: string;
+let output: string;
+let rawOutput: string;
 let origin: string;
 let paths: Record<string, string>;
 let records: Record<string, any>;
@@ -63,7 +62,7 @@ async function returnToOrigin() {
   await expect(page!.locator(picker)).toHaveCount(0);
 }
 async function capture(label: string) {
-  const path = join(output!, records.theme + "-" + label + ".png");
+  const path = join(output, records.theme + "-" + label + ".png");
   await page!.screenshot({path});
   records.captures.push(path.split("/").at(-1));
 }
@@ -83,6 +82,8 @@ test.beforeEach(async ({}, info) => {
     const base = "/tmp/Helm-Favorites-Acceptance";
     await mkdir(base, {recursive: true});
     isolation = await mkdtemp(join(base, theme + "-"));
+    output = process.env.HELM_NATIVE_EVIDENCE || join(isolation, "evidence");
+    rawOutput = process.env.HELM_NATIVE_RAW || join(isolation, "raw-evidence");
     expect((await statfs(isolation)).type).toBe(0xef53);
     origin = join(isolation, "stable-origin");
     paths = {update: join(isolation, "work-folder"), decline: join(isolation, "decline-folder"), trash: join(isolation, "trash-parent", "owned-trash-folder")};
@@ -98,8 +99,8 @@ test.beforeEach(async ({}, info) => {
     await writeFile(join(isolation, "hotlist.toml"), "version=2\nrevision=0\n" + Object.entries(paths).map(([id, path]) => `[[favorite]]\nid="f7-${id}"\nname=${JSON.stringify(names[id as keyof typeof names])}\n[favorite.target]\nkind="local"\nsegments=[${segments(path).map(part => `{kind="text",value=${JSON.stringify(part.value)}}`).join(",")}]\n`).join(""));
     await writeFile(join(isolation, "keymap.toml"), '[[binding]]\nchord="Ctrl+F"\ncommand="hotlist.go"\nargs={id="f7-decline"}\n');
     records = {theme, setting, checks: [], captures: [], fixtureFilesystem: "ext4", inputTransport: "existing private Xephyr and nativePointer.py XTest", status: "running"};
-    await mkdir(output!, {recursive: true});
-    await mkdir(rawOutput!, {recursive: true});
+    await mkdir(output, {recursive: true});
+    await mkdir(rawOutput, {recursive: true});
     desktop = await startDesktopWithFixture({root: origin, isolation, settingsFile, entryNames: ["origin-witness.txt"]}, 45_000, {XDG_DATA_HOME: join(isolation, "xdg-data"), WEBKIT_DISABLE_DMABUF_RENDERER: "1"});
     records.binary = {path: desktop.binary, sha256: sha(await readFile(desktop.binary))};
 });
@@ -111,8 +112,8 @@ test.afterEach(async ({}, info) => {
       records.finalStore = await readFile(join(isolation, "hotlist.toml"), "utf8");
       const state = await readFile(join(isolation, "hotlist-state.toml")).catch(() => null);
       records.stateDisk = state ? {bytes: state.length, sha256: sha(state)} : null;
-      await writeFile(join(rawOutput!, records.theme + ".raw.json"), JSON.stringify({...records, isolation, rawState: state?.toString("utf8")}, null, 2) + "\n");
-      await writeFile(join(output!, records.theme + ".json"), JSON.stringify(sanitized(records), null, 2) + "\n");
+      await writeFile(join(rawOutput, records.theme + ".raw.json"), JSON.stringify({...records, isolation, rawState: state?.toString("utf8")}, null, 2) + "\n");
+      await writeFile(join(output, records.theme + ".json"), JSON.stringify(sanitized(records), null, 2) + "\n");
     } finally {
       if (desktop) await stopDesktop(desktop.process);
       desktop = undefined;

@@ -9,8 +9,6 @@ import {nativeKeyInput} from "./helpers/nativeInput.ts";
 import {nativeClickSelector} from "./helpers/operations.ts";
 import {beginInAppDrag,dwellInAppDrag,endInAppDrag,exactRowId} from "./helpers/drag.ts";
 import type {WorkspaceSnapshot,WindowResult} from "../src/generated/api";
-const out=process.env.HELM_NATIVE_EVIDENCE;
-if(!out)throw Error("HELM_NATIVE_EVIDENCE must select an isolated receipt directory");
 const q='[data-testid="toolbar-hotlist-quick-menu"]',menu="#favorites-quick-menu",picker='[data-testid="favorites-picker"]';
 let desktop:RunningDesktop|undefined,page:TauriPage|undefined,isolation:string,root:string,places:string[],records:Record<string,unknown>;
 function store(indices:number[],revision=0,broken?:number){return `version=2\nrevision=${revision}\n[[group]]\nid="work"\nname="Work"\n`+indices.map(i=>`[[favorite]]\nid="native-${i}"\nname="Place ${String(i).padStart(2,"0")}"\n${i<=2?'group_id="work"\n':""}${i===19?'quick_key=9\n':i===2?'quick_key=2\n':""}[favorite.target]\n`+(i===broken?'kind="unresolved_legacy"\npath="sftp://legacy.invalid/folder"\nreason="Choose a durable saved target"\n':`kind="local"\nsegments=[${places[i-1]!.split("/").filter(Boolean).map(value=>`{kind="text",value=${JSON.stringify(value)}}`).join(",")}]\n`)).join("");}
@@ -21,7 +19,27 @@ test.beforeEach(async({},info)=>{
  if(info.title.includes("typed shortcut repair"))await writeFile(join(isolation,"keymap.toml"),'[[binding]]\nchord="Ctrl+F"\ncommand="hotlist.go"\nargs={id="native-3"}\n');
  records={title:info.title,inputTransport:"XTest through existing nativePointer.py on private display",isolation,checks:[]};desktop=await startDesktopWithFixture({root,isolation,settingsFile,entryNames:["origin.txt"]});records.binary={path:desktop.binary,sha256:createHash("sha256").update(await readFile(desktop.binary)).digest("hex")};
 });
-test.afterEach(async({},info)=>{try{await mkdir(out!,{recursive:true});if(page){await page.screenshot({path:join(out!,info.title.replace(/\W+/g,"-")+".png")}).catch(()=>{});records.dom=await page.content().catch(()=>"");records.events=JSON.parse(await page.evaluate<string>('JSON.stringify(window.__quickAccessEvents)').catch(()=>"[]"));}records.status=info.status;records.errors=info.errors.map(e=>e.message);records.hotlist=await readFile(join(isolation,"hotlist.toml"),"utf8");records.keymap=await readFile(join(isolation,"keymap.toml"),"utf8").catch(()=>null);await writeFile(join(out!,info.title.replace(/\W+/g,"-")+".json"),JSON.stringify(records,null,2)+"\n");}finally{if(desktop)await stopDesktop(desktop.process);desktop=undefined;page=undefined;}});
+test.afterEach(async({},info)=>{
+ try {
+  const out=process.env.HELM_NATIVE_EVIDENCE || join(isolation,"evidence");
+  const name=info.title.replace(/\W+/g,"-");
+  await mkdir(out,{recursive:true});
+  if(page){
+   await page.screenshot({path:join(out,name+".png")}).catch(()=>{});
+   records.dom=await page.content().catch(()=>"");
+   records.events=JSON.parse(await page.evaluate<string>('JSON.stringify(window.__quickAccessEvents)').catch(()=>"[]"));
+  }
+  records.status=info.status;
+  records.errors=info.errors.map(e=>e.message);
+  records.hotlist=await readFile(join(isolation,"hotlist.toml"),"utf8");
+  records.keymap=await readFile(join(isolation,"keymap.toml"),"utf8").catch(()=>null);
+  await writeFile(join(out,name+".json"),JSON.stringify(records,null,2)+"\n");
+ } finally {
+  if(desktop) await stopDesktop(desktop.process);
+  desktop=undefined;
+  page=undefined;
+ }
+});
 async function ready(tauri:TauriPage){page=await tauri.waitForWindow(w=>w.label==="main",{timeout:30000});await page.waitForSelector('[data-testid="pane-left-rows"] .row',30000);await page.evaluate(`(()=>{window.__quickAccessEvents=[];window.__quickAccessCommands=[];window.__quickAccessReads=0;const send=window.fetch;window.fetch=function(input,options){const url=String(input instanceof Request?input.url:input);if(url.startsWith('ipc:')){if(url.endsWith('/dispatch_command'))window.__quickAccessCommands.push(JSON.parse(options.body).command);if(url.endsWith('/run_query'))window.__quickAccessReads++;}return send.call(this,input,options)};for(const kind of ['click','keydown'])document.addEventListener(kind,e=>window.__quickAccessEvents.push({kind,key:e.key,trusted:e.isTrusted,target:e.target?.tagName+'#'+e.target?.id}),true);})()`);await page.evaluate('window.__TAURI__.core.invoke("run_query",{query:"Workspace"})');expect(await page.evaluate<number>('window.__quickAccessReads')).toBeGreaterThan(0);}
 async function open(){await nativeClickSelector(page!,q);await page!.waitForSelector(menu+' [data-more]',20000);}
 async function escape(){await nativeKeyInput({key:"Escape"});await page!.waitForFunction(`!document.querySelector('${menu}')`,20000);}

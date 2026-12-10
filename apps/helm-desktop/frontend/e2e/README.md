@@ -49,6 +49,11 @@ npx playwright test -c e2e/playwright.config.ts
 
 Optional: point at a prebuilt binary with `HELM_DESKTOP_BIN=/path/to/helm-desktop`.
 
+The native Favorites specs save receipts in their temporary fixtures by default.
+Set `HELM_NATIVE_EVIDENCE` to write receipts to a specific directory and
+`HELM_NATIVE_RAW` to direct raw durable-identity receipts to a separate private
+directory.
+
 The smoke creates a temp fixture directory (≥3 files), isolates
 `HELM_SESSION_FILE` / `HELM_QUEUE_DIR` / `HELM_SETTINGS_FILE` /
 `HELM_HOTLIST_FILE` / `HELM_SAVED_SEARCHES_FILE`, waits up to ~45s for `/tmp/helm-playwright.sock`, attaches
