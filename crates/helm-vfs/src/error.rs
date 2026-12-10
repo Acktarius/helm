@@ -2,6 +2,8 @@
 
 use thiserror::Error;
 
+use crate::{ArchiveEncryptionMethod, ArchivePasswordScope, VPath};
+
 /// Errors from [`crate::VfsProvider`] operations.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum VfsError {
@@ -10,6 +12,22 @@ pub enum VfsError {
 
     #[error("verify_unreadable: cannot read staged bytes for {path}: {message}")]
     VerifyUnreadable { path: String, message: String },
+
+    /// Reading encrypted headers or members requires a password.
+    #[error("Password required for {archive} ({method}, {scope})")]
+    ArchivePasswordRequired {
+        archive: VPath,
+        scope: ArchivePasswordScope,
+        method: ArchiveEncryptionMethod,
+    },
+
+    /// The supplied password failed verification.
+    #[error("Password rejected for {archive}")]
+    ArchivePasswordRejected { archive: VPath },
+
+    /// Helm cannot use this archive encryption method.
+    #[error("Unsupported archive encryption: {method}")]
+    ArchiveEncryptionUnsupported { method: &'static str },
 
     /// An archive exceeded its bounded member count or allocation budget.
     #[error("archive index exceeds its {limit} limit ({max})")]

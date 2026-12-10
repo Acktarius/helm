@@ -50,6 +50,9 @@ impl FavoriteFailureEvidence {
             | VfsError::PathTraversal { .. }
             | VfsError::FastCopyFallback { .. }
             | VfsError::VerifyMismatch { .. }
+            | VfsError::ArchivePasswordRequired { .. }
+            | VfsError::ArchivePasswordRejected { .. }
+            | VfsError::ArchiveEncryptionUnsupported { .. }
             | VfsError::ArchiveIndexLimit { .. }
             | VfsError::ArchiveNeedsLocalFile { .. }
             | VfsError::VerifyUnreadable { .. } => Self::Unclassified,

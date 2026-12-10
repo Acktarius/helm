@@ -7,6 +7,7 @@
 mod archive_fuzz_corpus;
 mod archive_hostile_fixtures;
 mod archive_pack;
+mod archive_password;
 mod archive_verify;
 mod conformance_archive;
 mod conformance_local;

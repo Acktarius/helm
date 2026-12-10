@@ -4,6 +4,7 @@ mod byte_source;
 mod inspect;
 mod iso;
 mod pack;
+mod password;
 #[cfg(feature = "unrar")]
 mod rar;
 mod sevenz;
@@ -24,6 +25,10 @@ pub use inspect::{
 pub use pack::{
     member_names_for_sources, pack_and_publish, pack_and_publish_with_proof, pack_kind_from_name,
     PackInput, PackPublication,
+};
+pub use password::{
+    ArchiveEncryptionMethod, ArchiveKey, ArchivePassword, ArchivePasswordScope,
+    ArchivePasswordSource,
 };
 #[cfg(feature = "unrar")]
 pub use rar::RarArchiveProvider;
