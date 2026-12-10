@@ -21,8 +21,10 @@ See `proposal.md` — Why. Relevant current state, checked in the code on 2026-1
   is `ApiErrorKind::HostKeyUntrusted`. The precedent for a password over the
   headless protocol is `connections.attempt.begin {"password":…}` on the workspace stdin.
   `conflict-policy` requires that a parked job be resolved by a command, not a callback.
-- `archive-unpack-and-7z-pack` (in flight) adds `JobRequest::Unpack`/`TestArchive`,
-  `.7z` pack, `helm-cli unpack` / `archive-test` / `pack`, and defers encryption here.
+- The archived `archive-unpack-and-7z-pack` change added `JobRequest::Unpack`/`TestArchive`,
+  `.7z` pack, the `helm-cli unpack` and `archive-test` one-shots, and `.7z` packing
+  through `helm-cli workspace` with `exec file.pack`. The standalone `helm-cli pack`
+  command in the encryption spec has no existing CLI entry point.
 
 ## Goals / Non-Goals
 

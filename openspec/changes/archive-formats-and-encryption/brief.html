@@ -1,0 +1,52 @@
+<!-- forge-brief-specs-hash:8bcc916455e339d9 -->
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Archive formats and passwords</title>
+<style>
+  body { max-width: 46rem; margin: 3rem auto; padding: 0 1.25rem; font: 1rem/1.6 system-ui, sans-serif; color: #20252b; background: #fff; }
+  h1, h2 { line-height: 1.2; }
+  h2 { margin-top: 2rem; }
+</style>
+<main>
+  <h1>Archive formats and passwords</h1>
+  <p>Helm will open more compressed tar archives and browse ISO disc images. It will also open password-protected ZIP and 7z archives, and create AES-encrypted archives where the writer passes compatibility checks.</p>
+
+  <h2>What you’ll get</h2>
+  <ul>
+    <li>Browse and pack tar archives compressed with xz, Zstandard, or bzip2.</li>
+    <li>Browse ISO 9660 and Joliet files with their long names where available. Helm will flag images that also contain a UDF filesystem it cannot read.</li>
+    <li>Unlock encrypted files for viewing, copying, unpacking, or testing. Archive jobs that need a password can wait for your answer.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>Helm scans a tar archive once for its member names and offsets, then decodes forward to read a file. ISO browsing seeks to the directory you open. The desktop, terminal, and command-line clients use the same archive code and report when Helm needs a password.</p>
+
+  <h2>What changes for you</h2>
+  <p>Desktop and terminal users will see masked password prompts, index progress, and encryption options when packing. Passwords stay in memory while the archive is open by default. You can keep them until Helm closes or clear them on demand. The command line takes archive passwords on standard input.</p>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>The first tar scan can take time. Unpack is the better choice for reading many files spread across a compressed archive.</li>
+    <li>Encrypted 7z creation depends on a round-trip test against 7-Zip, including encrypted file names.</li>
+    <li>Large ISO images on remote or nested filesystems may need to be copied to a local folder first.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <p>UDF contents, Rock Ridge names, ISO creation, encrypted RAR, and editing members of the new archive formats are outside this change.</p>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Confirm the prerequisite and record dependency choices (2 tasks).</li>
+    <li>Index and browse compressed tar archives (4 tasks).</li>
+    <li>Build and exercise the ISO reader (3 tasks).</li>
+    <li>Read and create encrypted archives (4 tasks).</li>
+    <li>Connect passwords, jobs, settings, and API responses (5 tasks).</li>
+    <li>Drive the archive workflows through the command line (2 tasks).</li>
+    <li>Check desktop controls and real workflows (2 tasks).</li>
+    <li>Wire the terminal controls (1 task).</li>
+    <li>Update the guides and verify the whole change (2 tasks).</li>
+  </ul>
+</main>
+</html>

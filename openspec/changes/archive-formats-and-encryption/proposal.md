@@ -1,7 +1,7 @@
 ## Why
 
-Helm browses `.zip`, `.tar`, `.tar.gz`/`.tgz`, `.7z` and (opt-in) `.rar`, and the in-flight
-[`archive-unpack-and-7z-pack`](../archive-unpack-and-7z-pack/proposal.md) change adds
+Helm browses `.zip`, `.tar`, `.tar.gz`/`.tgz`, `.7z` and (opt-in) `.rar`. The archived
+[`archive-unpack-and-7z-pack`](../archive/2026-12-10-archive-unpack-and-7z-pack/proposal.md) change added
 Unpack, Test archive and `.7z` creation. Two gaps remain that Total Commander, 7-Zip and
 Directory Opus users hit daily:
 
