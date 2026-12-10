@@ -46,6 +46,7 @@ pub(super) fn root_entries(
         base,
         ListOptions {
             max_workers: Some(0),
+            ..ListOptions::default()
         },
     ) {
         Ok(entries) => entries,

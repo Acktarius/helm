@@ -222,13 +222,14 @@ fn run_worker(
     chunk_size: usize,
     request: SearchRequest,
     regex: Option<&Regex>,
-    validity: &SearchValidity,
+    validity: &Arc<SearchValidity>,
     shared: &Mutex<SearchState>,
 ) {
     if validity.obsolete() {
         return;
     }
-    let mut handle = match provider.read(&path) {
+    let cancel = Arc::clone(validity);
+    let mut handle = match provider.read_cancellable(&path, Arc::new(move || cancel.obsolete())) {
         Ok(handle) => handle,
         Err(error) => {
             land_failure(shared, error.into(), validity);

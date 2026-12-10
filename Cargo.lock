@@ -2660,11 +2660,13 @@ name = "helm-vfs"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "bzip2",
  "flate2",
  "futures",
  "helm-platform",
  "helm-testkit",
  "libc",
+ "lzma-rust2",
  "notify",
  "proptest",
  "rand 0.10.2",
@@ -2679,6 +2681,7 @@ dependencies = [
  "unrar",
  "unrar_sys",
  "zip",
+ "zstd",
 ]
 
 [[package]]

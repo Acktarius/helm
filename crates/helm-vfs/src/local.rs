@@ -5046,6 +5046,7 @@ mod tests {
         let liveness = Arc::new(());
         let opts = ListOptions {
             max_workers: Some(0),
+            ..ListOptions::default()
         };
         let mut listed = 0;
         for item in provider
@@ -5072,6 +5073,7 @@ mod tests {
         let liveness = Arc::new(());
         let opts = ListOptions {
             max_workers: Some(2),
+            ..ListOptions::default()
         };
         let mut peak = 0;
         let mut listed = 0;
@@ -5857,6 +5859,7 @@ mod windows_bulk_listing_tests {
         let provider = LocalProvider::new(root.to_owned());
         let options = ListOptions {
             max_workers: Some(0),
+            ..ListOptions::default()
         };
         let mut bulk = provider.list(&VPath::root(), options).unwrap();
         let mut refused = Some(Err(io::Error::from_raw_os_error(50)));
@@ -5928,6 +5931,7 @@ mod windows_bulk_listing_tests {
                 &VPath::root(),
                 ListOptions {
                     max_workers: Some(0),
+                    ..ListOptions::default()
                 },
             )
             .unwrap()

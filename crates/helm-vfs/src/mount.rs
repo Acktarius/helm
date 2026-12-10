@@ -742,6 +742,15 @@ impl VfsProvider for MountedProvider {
         provider.read(&relative)
     }
 
+    fn read_cancellable(
+        &self,
+        path: &VPath,
+        cancel: crate::ReadCancellation,
+    ) -> Result<crate::ReadHandle> {
+        let (provider, relative) = self.route(path)?;
+        provider.read_cancellable(&relative, cancel)
+    }
+
     fn write(
         &self,
         path: &VPath,

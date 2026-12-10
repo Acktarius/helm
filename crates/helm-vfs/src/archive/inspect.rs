@@ -350,6 +350,11 @@ pub fn inspect_archive_from_provider(
                 BoundedRead::Outcome(out) => out,
             }
         }
+        ArchiveKind::TarXz | ArchiveKind::TarZstd | ArchiveKind::TarBzip2 | ArchiveKind::Iso => {
+            let mut out = ArchiveInspectOutcome::default();
+            out.mark_corrupt("archive format is unsupported by sequential inspection");
+            out
+        }
         ArchiveKind::Rar => {
             #[cfg(feature = "unrar")]
             {
@@ -417,6 +422,11 @@ pub fn inspect_archive_bytes(
         ArchiveKind::SevenZ => {
             let len = bytes.len() as u64;
             inspect_sevenz_seek(Cursor::new(bytes), len, limits, is_cancelled, visitor)
+        }
+        ArchiveKind::TarXz | ArchiveKind::TarZstd | ArchiveKind::TarBzip2 | ArchiveKind::Iso => {
+            let mut out = ArchiveInspectOutcome::default();
+            out.mark_corrupt("archive format is unsupported by sequential inspection");
+            out
         }
         ArchiveKind::Rar => {
             #[cfg(feature = "unrar")]

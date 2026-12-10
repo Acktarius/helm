@@ -2405,6 +2405,7 @@ pub(crate) fn vfs_target(err: &VfsError) -> Option<String> {
         VfsError::FastCopyFallback { .. }
         | VfsError::InvalidInput { .. }
         | VfsError::Other { .. }
+        | VfsError::ArchiveIndexLimit { .. }
         | VfsError::Io { .. } => None,
     }
 }

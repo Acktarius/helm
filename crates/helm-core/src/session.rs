@@ -644,7 +644,7 @@ struct Shared {
     /// stops taking `Rescan`s too. Never unset once `true`: there is no
     /// "un-cancel", so a watch worker that observes it exits permanently,
     /// not just for the enumeration in progress.
-    cancel: AtomicBool,
+    cancel: Arc<AtomicBool>,
     /// Set once enumeration finishes (success or failure). Never unset.
     complete: AtomicBool,
     /// [`EnumerationPhase`] as `u8` — see [`EnumerationPhase::from_u8`].
@@ -971,7 +971,7 @@ fn new_shared_with_sink(
         cached_refresh,
         generation: AtomicU64::new(0),
         enumeration_epoch: AtomicU64::new(0),
-        cancel: AtomicBool::new(false),
+        cancel: Arc::default(),
         complete: AtomicBool::new(false),
         phase: AtomicU8::new(EnumerationPhase::Streaming as u8),
         progress: AtomicU64::new(0),
@@ -3105,7 +3105,10 @@ fn enumerate_worker(
         let error = if list_shared.cancel.load(Ordering::Acquire) {
             None
         } else {
-            let options = ListOptions::default();
+            let options = ListOptions {
+                cancel: Some(Arc::clone(&list_shared.cancel)),
+                ..ListOptions::default()
+            };
             let listing = if is_tree {
                 provider.list_without_recovery(&path, options)
             } else {

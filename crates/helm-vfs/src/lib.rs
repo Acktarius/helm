@@ -29,10 +29,10 @@ pub use archive::RarArchiveProvider;
 pub use archive::{
     inspect_archive_bytes, inspect_archive_from_provider, is_archive_extension,
     member_names_for_sources, open_archive_provider, pack_and_publish, pack_and_publish_with_proof,
-    pack_kind_from_name, sniff_archive, sniff_archive_bytes, verify_archive, ArchiveInspectLimits,
-    ArchiveInspectOutcome, ArchiveKind, ArchiveMemberInfo, ArchiveVerifyError,
-    ArchiveVerifyFailure, ArchiveVisitor, ArchiveWalk, MemberAction, PackInput, PackPublication,
-    SevenZArchiveProvider, TarArchiveProvider, WalkMember, ZipArchiveProvider,
+    pack_kind_from_name, sniff_archive, sniff_archive_bytes, verify_archive, ArchiveIndexStatus,
+    ArchiveInspectLimits, ArchiveInspectOutcome, ArchiveKind, ArchiveMemberInfo,
+    ArchiveVerifyError, ArchiveVerifyFailure, ArchiveVisitor, ArchiveWalk, MemberAction, PackInput,
+    PackPublication, SevenZArchiveProvider, TarArchiveProvider, WalkMember, ZipArchiveProvider,
 };
 pub use error::{Result, VfsError};
 pub use local::LocalProvider;
@@ -43,11 +43,11 @@ pub use provider::{
     EntryAttributes, FastCopyMechanism, FastCopyOptions, FastCopyProgress, FastCopyReport,
     FileType, GuardedBackupRestoreOutcome, GuardedDeleteOutcome, GuardedRelocationOutcome,
     ListOptions, ListingStream, Metadata, MutationProof, ObjectIdentity, ProviderKind,
-    ProviderRecoveryOutcome, ProviderRecoveryRef, ProviderRecoveryStage, ReadHandle, ReadSource,
-    RenameOptions, RenamePublication, SetAttributesRequest, StagedCheck, StagingTag, SyncDirectory,
-    TargetKind, TryRecvResult, UndoBackupTag, VfsProvider, WatchEvent, WatchEventKind, WatchGuard,
-    WatchSender, WatchStream, WriteHandle, WriteOptions, WritePublication, WriteSink,
-    WATCH_CHANNEL_CAPACITY,
+    ProviderRecoveryOutcome, ProviderRecoveryRef, ProviderRecoveryStage, ReadCancellation,
+    ReadHandle, ReadSource, RenameOptions, RenamePublication, SetAttributesRequest, StagedCheck,
+    StagingTag, SyncDirectory, TargetKind, TryRecvResult, UndoBackupTag, VfsProvider, WatchEvent,
+    WatchEventKind, WatchGuard, WatchSender, WatchStream, WriteHandle, WriteOptions,
+    WritePublication, WriteSink, WATCH_CHANNEL_CAPACITY,
 };
 pub use sftp::SftpProvider;
 pub use sftp_conn::{

@@ -661,6 +661,7 @@ fn walk(
                 list_path,
                 ListOptions {
                     max_workers: Some(0),
+                    ..ListOptions::default()
                 },
             ),
         } {

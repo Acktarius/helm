@@ -243,6 +243,7 @@ impl DynamicResolutionRequest {
             &relative,
             ListOptions {
                 max_workers: Some(0),
+                ..ListOptions::default()
             },
         )?;
         self.mark_progress();

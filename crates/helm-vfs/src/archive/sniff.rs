@@ -13,6 +13,14 @@ pub enum ArchiveKind {
     Tar,
     /// Gzip-compressed tar as a single kind (`.tar.gz` / `.tgz`).
     TarGz,
+    /// XZ-compressed tar.
+    TarXz,
+    /// Zstandard-compressed tar.
+    TarZstd,
+    /// Bzip2-compressed tar.
+    TarBzip2,
+    /// ISO 9660 disc image.
+    Iso,
     /// 7z container (`.7z`) — read-only provider.
     SevenZ,
     /// RAR container (`.rar`) — sniff/enter only when the `unrar` feature is on.
@@ -26,7 +34,7 @@ pub fn is_archive_extension(name: &str) -> bool {
 
 /// Confirm an allowlisted archive kind from `name` and leading `prefix` bytes
 /// (at least 262 bytes recommended so plain `.tar` ustar magic at offset 257 is
-/// covered). Returns `None` when the extension is not allowlisted or magic
+/// covered, or 32774 bytes for ISO). Returns `None` when the extension is not allowlisted or magic
 /// bytes do not match.
 pub fn sniff_archive_bytes(name: &str, prefix: &[u8]) -> Option<ArchiveKind> {
     let kind = candidate_kind(name)?;
@@ -73,6 +81,14 @@ pub(super) fn candidate_kind(name: &str) -> Option<ArchiveKind> {
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
         Some(ArchiveKind::TarGz)
+    } else if lower.ends_with(".tar.xz") || lower.ends_with(".txz") {
+        Some(ArchiveKind::TarXz)
+    } else if lower.ends_with(".tar.zst") || lower.ends_with(".tzst") {
+        Some(ArchiveKind::TarZstd)
+    } else if lower.ends_with(".tar.bz2") || lower.ends_with(".tbz2") {
+        Some(ArchiveKind::TarBzip2)
+    } else if lower.ends_with(".iso") {
+        Some(ArchiveKind::Iso)
     } else if lower.ends_with(".tar") {
         Some(ArchiveKind::Tar)
     } else if lower.ends_with(".zip") {
@@ -87,12 +103,18 @@ pub(super) fn candidate_kind(name: &str) -> Option<ArchiveKind> {
     }
 }
 
+const ISO_IDENTIFIER_OFFSET: usize = 16 * 2048 + 1;
+const ISO_SNIFF_LEN: usize = ISO_IDENTIFIER_OFFSET + 5;
+
 fn magic_read_len(kind: ArchiveKind) -> usize {
     match kind {
         // Local-file header / EOCD signature is 4 bytes at offset 0.
         ArchiveKind::Zip => 4,
         // Gzip ID1/ID2.
         ArchiveKind::TarGz => 2,
+        ArchiveKind::TarXz => 6,
+        ArchiveKind::TarZstd | ArchiveKind::TarBzip2 => 4,
+        ArchiveKind::Iso => ISO_SNIFF_LEN,
         // ustar magic lives at offset 257 (`ustar\0` or `ustar `).
         ArchiveKind::Tar => 262,
         // 7z signature header is 6 bytes (`7z BC AF 27 1C`).
@@ -103,16 +125,16 @@ fn magic_read_len(kind: ArchiveKind) -> usize {
 }
 
 fn read_prefix(handle: &mut crate::provider::ReadHandle, want: usize) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(want);
-    let mut buf = [0u8; 512];
-    while out.len() < want {
-        let n = handle.read(&mut buf)?;
+    let mut out = vec![0; want];
+    let mut filled = 0;
+    while filled < want {
+        let n = handle.read(&mut out[filled..])?;
         if n == 0 {
             break;
         }
-        let take = n.min(want - out.len());
-        out.extend_from_slice(&buf[..take]);
+        filled += n;
     }
+    out.truncate(filled);
     Ok(out)
 }
 
@@ -120,6 +142,10 @@ fn magic_matches(kind: ArchiveKind, header: &[u8]) -> bool {
     match kind {
         ArchiveKind::Zip => is_zip_magic(header),
         ArchiveKind::TarGz => header.len() >= 2 && header[0] == 0x1f && header[1] == 0x8b,
+        ArchiveKind::TarXz => header.starts_with(b"\xfd7zXZ\0"),
+        ArchiveKind::TarZstd => header.starts_with(b"\x28\xb5\x2f\xfd"),
+        ArchiveKind::TarBzip2 => matches!(header.get(..4), Some([b'B', b'Z', b'h', b'1'..=b'9'])),
+        ArchiveKind::Iso => header.get(ISO_IDENTIFIER_OFFSET..ISO_SNIFF_LEN) == Some(b"CD001"),
         ArchiveKind::Tar => is_ustar_magic(header),
         ArchiveKind::SevenZ => is_sevenz_magic(header),
         ArchiveKind::Rar => is_rar_magic(header),
@@ -422,5 +448,34 @@ mod tests {
         let err = sniff_archive(&vfs, &vp("/backup.txt")).expect_err("not allowlisted");
         assert!(matches!(err, VfsError::InvalidInput { .. }));
         assert!(!is_archive_extension("backup.txt"));
+    }
+
+    #[test]
+    fn sniff_compressed_tar_and_iso_candidates_and_magic() {
+        let mut iso = vec![0; 32774];
+        iso[32769..].copy_from_slice(b"CD001");
+        for (name, magic, kind) in [
+            ("a.tar.xz", b"\xfd7zXZ\0".as_slice(), "TarXz"),
+            ("a.TXZ", b"\xfd7zXZ\0".as_slice(), "TarXz"),
+            ("a.tar.zst", b"\x28\xb5\x2f\xfd".as_slice(), "TarZstd"),
+            ("a.TZST", b"\x28\xb5\x2f\xfd".as_slice(), "TarZstd"),
+            ("a.tar.bz2", b"BZh9".as_slice(), "TarBzip2"),
+            ("a.TBZ2", b"BZh1".as_slice(), "TarBzip2"),
+            ("a.ISO", iso.as_slice(), "Iso"),
+        ] {
+            let path = vp(&format!("/{name}"));
+            assert!(is_archive_extension(name), "{name}");
+            let source = BytesProvider::with_file(&path.display(), magic.to_vec());
+            assert_eq!(
+                format!("{:?}", sniff_archive(&source, &path).unwrap()),
+                kind
+            );
+            let wrong = BytesProvider::with_file(&path.display(), vec![0; magic.len()]);
+            assert!(matches!(
+                sniff_archive(&wrong, &path),
+                Err(VfsError::InvalidInput { .. })
+            ));
+        }
+        assert_eq!(sniff_archive_bytes("a.tar.xz", b"\x28\xb5\x2f\xfd"), None);
     }
 }

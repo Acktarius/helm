@@ -93,18 +93,29 @@ fn local_subfolder_parent_is_where_nav_parent_goes() {
 
 #[test]
 fn archive_mount_root_and_inner_folder_follow_nav_parent() {
-    let zip_bytes = fixture_zip("nested/inside.txt", b"hello");
+    check_archive_parent("backup.zip", fixture_zip("nested/inside.txt", b"hello"));
+}
+
+#[test]
+fn compressed_tar_archive_mount_and_leave() {
+    check_archive_parent(
+        "backup.tar.xz",
+        include_bytes!("../../helm-vfs/tests/fixtures/compressed-tar/nested.tar.xz").to_vec(),
+    );
+}
+
+fn check_archive_parent(name: &str, bytes: Vec<u8>) {
     let vfs = FakeVfs::builder()
         .dir("/data")
-        .file_with_content("/data/backup.zip", zip_bytes)
+        .file_with_content(&format!("/data/{name}"), bytes)
         .dir("/other")
         .build();
     let mut ws = open(root_mount(vfs), "/data", "/other");
-    let zip_index = window_index(&ws, "backup.zip");
-    ws.cursor_to(zip_index).expect("cursor on zip");
-    ws.enter().expect("enter zip");
+    let archive_index = window_index(&ws, name);
+    ws.cursor_to(archive_index).expect("cursor on archive");
+    ws.enter().expect("enter archive");
     wait_listed(&ws);
-    let archive = vp("/data/backup.zip");
+    let archive = vp(&format!("/data/{name}"));
     assert_eq!(path_of(&ws), archive);
     assert_eq!(ws.parent_target(&archive), Some(vp("/data")));
 
@@ -112,7 +123,7 @@ fn archive_mount_root_and_inner_folder_follow_nav_parent() {
     ws.cursor_to(nested).expect("cursor on nested");
     ws.enter().expect("enter nested folder");
     wait_listed(&ws);
-    let inside = vp("/data/backup.zip/nested");
+    let inside = vp(&format!("/data/{name}/nested"));
     assert_eq!(path_of(&ws), inside);
     assert_eq!(ws.parent_target(&inside), Some(archive.clone()));
 

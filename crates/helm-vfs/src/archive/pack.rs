@@ -33,7 +33,12 @@ pub struct PackInput<'a> {
 ///
 /// Returns `None` for `.rar` and unknown extensions.
 pub fn pack_kind_from_name(name: &str) -> Option<ArchiveKind> {
-    candidate_kind(name).filter(|kind| *kind != ArchiveKind::Rar)
+    candidate_kind(name).filter(|kind| {
+        matches!(
+            kind,
+            ArchiveKind::Zip | ArchiveKind::Tar | ArchiveKind::TarGz | ArchiveKind::SevenZ
+        )
+    })
 }
 
 /// Derive archive member names by stripping the common parent of `sources`.
@@ -177,8 +182,12 @@ fn encode_archive(
         ArchiveKind::Tar => encode_tar(members),
         ArchiveKind::TarGz => encode_gzip(&encode_tar(members)?, destination),
         ArchiveKind::SevenZ => encode_sevenz(members),
-        ArchiveKind::Rar => Err(VfsError::InvalidInput {
-            message: "pack does not support RAR destinations".to_owned(),
+        ArchiveKind::Rar
+        | ArchiveKind::TarXz
+        | ArchiveKind::TarZstd
+        | ArchiveKind::TarBzip2
+        | ArchiveKind::Iso => Err(VfsError::InvalidInput {
+            message: format!("pack does not support {kind:?} destinations"),
         }),
     }
 }

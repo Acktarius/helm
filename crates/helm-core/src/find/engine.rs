@@ -2001,6 +2001,7 @@ fn list_dir(
     let shared = &context.shared;
     let opts = ListOptions {
         max_workers: Some(spare),
+        ..ListOptions::default()
     };
     let mut outcome = DirOutcome::default();
     let stream = match &context.git_ignore {

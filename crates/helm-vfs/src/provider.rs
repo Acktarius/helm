@@ -241,6 +241,8 @@ pub struct ListOptions {
     /// add up to more threads than the machine has. Providers that list
     /// without helper threads ignore it.
     pub max_workers: Option<usize>,
+    /// Cancel this caller while it waits on a shared archive index.
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// A caller-chosen label for whatever a provider stages during one write.
@@ -908,6 +910,9 @@ pub trait ReadSource: Send {
         None
     }
 }
+
+/// A cancellation check that may run on an archive indexing worker.
+pub type ReadCancellation = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// Streaming read handle returned by [`VfsProvider::read`].
 ///
@@ -1599,6 +1604,7 @@ pub trait SyncDirectory {
             self.directory(),
             ListOptions {
                 max_workers: Some(0),
+                ..ListOptions::default()
             },
         )
     }
@@ -1843,6 +1849,11 @@ pub trait VfsProvider {
         self.parallel_items()
     }
 
+    /// Progress of a mounted archive's browse index, if it has one.
+    fn archive_index_status(&self) -> Option<crate::ArchiveIndexStatus> {
+        None
+    }
+
     /// List directory entries at `path` as a stream.
     ///
     /// # Errors
@@ -1918,6 +1929,13 @@ pub trait VfsProvider {
     fn read(&self, path: &VPath) -> Result<ReadHandle> {
         let _ = path;
         unsupported("read")
+    }
+
+    /// Open a stream whose archive preparation can stop when the caller cancels.
+    /// Providers without archive preparation inherit the ordinary read path.
+    fn read_cancellable(&self, path: &VPath, cancel: ReadCancellation) -> Result<ReadHandle> {
+        let _ = cancel;
+        self.read(path)
     }
 
     /// Open `path` for writing, replacing any file already there.

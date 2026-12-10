@@ -157,7 +157,7 @@ fn mount_packed_archive(
             Box::new(TarArchiveProvider::new(parent, destination, kind))
         }
         ArchiveKind::SevenZ => Box::new(SevenZArchiveProvider::new(parent, destination)),
-        ArchiveKind::Rar => unreachable!("supported matrix"),
+        _ => unreachable!("supported matrix"),
     }
 }
 

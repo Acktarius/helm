@@ -58,7 +58,7 @@ impl Fixture {
             ArchiveKind::Tar => 0, // A filename byte covered by the tar header checksum.
             ArchiveKind::TarGz => bytes.len() - 8, // First gzip trailer checksum byte.
             ArchiveKind::SevenZ => 32, // First packed byte after the 7z signature header.
-            ArchiveKind::Rar => unreachable!("pack fixture format"),
+            _ => unreachable!("pack fixture format"),
         };
         bytes[offset] ^= 0xff;
         std::fs::write(path, bytes).expect("damaged archive");

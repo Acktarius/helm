@@ -49,6 +49,24 @@ impl VfsProvider for BytesProvider {
         }
     }
 
+    fn metadata(&self, path: &VPath) -> VfsResult<helm_vfs::Metadata> {
+        let size = self
+            .files
+            .get(&path.display())
+            .ok_or_else(|| VfsError::NotFound {
+                path: path.display(),
+            })?
+            .len() as u64;
+        Ok(helm_vfs::Metadata {
+            attributes: Default::default(),
+            object_identity: None,
+            file_type: helm_vfs::FileType::File,
+            is_hidden: false,
+            size,
+            mtime: None,
+        })
+    }
+
     fn read(&self, path: &VPath) -> VfsResult<ReadHandle> {
         match self.files.get(&path.display()) {
             Some(bytes) => Ok(ReadHandle::new(Box::new(SliceSource {
@@ -141,5 +159,47 @@ fn sevenz_list_corpus_never_panics() {
         );
         let _ = sevenz.list(&vp("/"), ListOptions::default());
         let _ = name;
+    }
+}
+
+#[test]
+fn compressed_tar_list_corpora_replay_the_mount_parser() {
+    for (target, ext, expected) in [
+        ("tar_xz_list", "xz", ArchiveKind::TarXz),
+        ("tar_zst_list", "zst", ArchiveKind::TarZstd),
+        ("tar_bz2_list", "bz2", ArchiveKind::TarBzip2),
+    ] {
+        let manifest = corpus_dir(target).join("../../Cargo.toml");
+        assert!(
+            std::fs::read_to_string(manifest)
+                .unwrap()
+                .contains(&format!("name = \"{target}\"")),
+            "fuzz target {target} must be registered",
+        );
+        let mut valid = 0;
+        let mut invalid = 0;
+        for (name, bytes) in load_seeds(target) {
+            let path = vp(&format!("/seed.tar.{ext}"));
+            let parent = Arc::new(
+                helm_testkit::FakeVfs::builder()
+                    .file_with_content(&path.display(), bytes)
+                    .build(),
+            );
+            let provider = TarArchiveProvider::new(parent, path, expected);
+            let result = provider.list(&vp("/"), ListOptions::default());
+            if name == "nested" {
+                assert!(result
+                    .unwrap()
+                    .any(|entry| entry.unwrap().name.display() == "nested"));
+                valid += 1;
+            } else {
+                assert!(result.is_err(), "{target}/{name} must return a typed error");
+                invalid += 1;
+            }
+        }
+        assert!(
+            valid > 0 && invalid > 0,
+            "{target} needs valid and hostile seeds"
+        );
     }
 }

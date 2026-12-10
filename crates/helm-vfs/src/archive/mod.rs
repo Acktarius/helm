@@ -8,6 +8,9 @@ mod sevenz;
 mod sevenz_pack;
 mod sniff;
 mod tar;
+mod tar_headers;
+mod tar_index;
+mod tar_stream;
 mod verify;
 mod walk;
 mod zip;
@@ -25,6 +28,7 @@ pub use rar::RarArchiveProvider;
 pub use sevenz::SevenZArchiveProvider;
 pub use sniff::{is_archive_extension, sniff_archive, sniff_archive_bytes, ArchiveKind};
 pub use tar::TarArchiveProvider;
+pub use tar_index::ArchiveIndexStatus;
 pub use verify::{verify_archive, ArchiveVerifyError, ArchiveVerifyFailure};
 pub use walk::{ArchiveWalk, WalkMember};
 pub use zip::ZipArchiveProvider;
@@ -41,9 +45,12 @@ pub fn open_archive_provider(
 ) -> Result<Arc<dyn VfsProvider + Send + Sync>> {
     match kind {
         ArchiveKind::Zip => Ok(Arc::new(ZipArchiveProvider::new(parent, path))),
-        ArchiveKind::Tar | ArchiveKind::TarGz => {
-            Ok(Arc::new(TarArchiveProvider::new(parent, path, kind)))
-        }
+        ArchiveKind::Tar
+        | ArchiveKind::TarGz
+        | ArchiveKind::TarXz
+        | ArchiveKind::TarZstd
+        | ArchiveKind::TarBzip2 => Ok(Arc::new(TarArchiveProvider::new(parent, path, kind))),
+        ArchiveKind::Iso => Err(crate::VfsError::Unsupported { op: "enter" }),
         ArchiveKind::SevenZ => Ok(Arc::new(SevenZArchiveProvider::new(parent, path))),
         #[cfg(feature = "unrar")]
         ArchiveKind::Rar => Ok(Arc::new(RarArchiveProvider::new(parent, path))),

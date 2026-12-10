@@ -77,6 +77,9 @@ pub fn verify_archive(
         ArchiveKind::Tar | ArchiveKind::TarGz => {
             verify_tar_source(provider, path, kind, &mut verify)
         }
+        ArchiveKind::TarXz | ArchiveKind::TarZstd | ArchiveKind::TarBzip2 | ArchiveKind::Iso => {
+            Err(ArchiveVerifyFailure::Unsupported("archive format integrity testing".into()).into())
+        }
         ArchiveKind::SevenZ => verify_sevenz_source(provider, path, &mut verify),
         ArchiveKind::Rar => {
             Err(ArchiveVerifyFailure::Unsupported("RAR integrity testing".to_owned()).into())

@@ -2444,10 +2444,18 @@ fn copy_bytes_generic(
     verify: VerificationSink<'_>,
     before_publish: impl FnOnce() -> Result<(), VfsError>,
 ) -> Result<(u64, Option<MutationProof>), CopyFailure> {
-    let mut reader = ctx.provider.read(source).map_err(|error| CopyFailure {
-        error,
-        proof: crate::RetryProof::SourceUnopened,
-    })?;
+    let control = ctx.control.clone();
+    let mut reader = ctx
+        .provider
+        .read_cancellable(source, Arc::new(move || control.interrupted()))
+        .map_err(|error| CopyFailure {
+            error: if ctx.control.interrupted() {
+                INTERRUPTED
+            } else {
+                error
+            },
+            proof: crate::RetryProof::SourceUnopened,
+        })?;
     if verify.is_some_and(|hooks| hooks.move_source) {
         reader.enable_mutation_proof();
     }
@@ -2495,7 +2503,13 @@ fn copy_bytes_generic(
         if ctx.control.interrupted() {
             return Err(failed(INTERRUPTED));
         }
-        let read = read_transfer_chunk(&ctx.control, &mut reader, &mut buf).map_err(failed)?;
+        let read = read_transfer_chunk(&ctx.control, &mut reader, &mut buf).map_err(|error| {
+            failed(if ctx.control.interrupted() {
+                INTERRUPTED
+            } else {
+                error
+            })
+        })?;
         if read == 0 {
             break;
         }

@@ -50,6 +50,7 @@ impl FavoriteFailureEvidence {
             | VfsError::PathTraversal { .. }
             | VfsError::FastCopyFallback { .. }
             | VfsError::VerifyMismatch { .. }
+            | VfsError::ArchiveIndexLimit { .. }
             | VfsError::VerifyUnreadable { .. } => Self::Unclassified,
         }
     }

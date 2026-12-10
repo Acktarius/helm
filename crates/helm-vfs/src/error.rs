@@ -11,6 +11,10 @@ pub enum VfsError {
     #[error("verify_unreadable: cannot read staged bytes for {path}: {message}")]
     VerifyUnreadable { path: String, message: String },
 
+    /// The tar member index exceeded its count or allocation budget.
+    #[error("archive index exceeds its {limit} limit ({max})")]
+    ArchiveIndexLimit { limit: &'static str, max: usize },
+
     /// The provider does not support this operation.
     ///
     /// Callers MUST treat this as a typed capability miss — never a panic.

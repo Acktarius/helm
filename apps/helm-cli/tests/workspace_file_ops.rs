@@ -561,3 +561,48 @@ fn copy_into_and_delete_inside_zip_become_visible_without_manual_refresh() {
         "deleted file must vanish from the zip pane without manual nav.refresh"
     );
 }
+
+#[test]
+fn compressed_tar_workspace_copy_reads_real_member_bytes() {
+    for (name, bytes) in [
+        (
+            "nested.tar.xz",
+            include_bytes!("../../../crates/helm-vfs/tests/fixtures/compressed-tar/nested.tar.xz")
+                .as_slice(),
+        ),
+        (
+            "nested.tar.zst",
+            include_bytes!("../../../crates/helm-vfs/tests/fixtures/compressed-tar/nested.tar.zst")
+                .as_slice(),
+        ),
+        (
+            "nested.tar.bz2",
+            include_bytes!("../../../crates/helm-vfs/tests/fixtures/compressed-tar/nested.tar.bz2")
+                .as_slice(),
+        ),
+    ] {
+        let dir = two_directories();
+        fs::write(dir.path().join("inbox").join(format!("z-{name}")), bytes).unwrap();
+        let stdout = run_ok(
+            dir.path(),
+            &format!(
+                "{PANES_APART}\
+             exec cursor.last\n\
+             exec nav.enter\n\
+             query window right\n\
+             exec cursor.last\n\
+             exec nav.enter\n\
+             exec cursor.last\n\
+             exec file.copy\n\
+             exec nav.parent\n\
+             exec nav.parent\n"
+            ),
+        );
+        assert!(stdout.contains("nested"), "{name}: {stdout}");
+        assert_eq!(
+            fs::read(dir.path().join("outbox").join("inside.txt")).unwrap(),
+            b"archive member payload\n",
+            "{name}"
+        );
+    }
+}

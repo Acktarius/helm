@@ -518,3 +518,240 @@ fn truncated_tar_list_returns_typed_error() {
         "truncated tar must be a typed error, got {err:?}"
     );
 }
+
+struct CountingArchive {
+    parent: FakeVfs,
+    opens: std::sync::atomic::AtomicUsize,
+}
+
+impl VfsProvider for CountingArchive {
+    fn capabilities(&self) -> helm_vfs::Capabilities {
+        self.parent.capabilities()
+    }
+
+    fn metadata(&self, path: &VPath) -> helm_vfs::Result<helm_vfs::Metadata> {
+        self.parent.metadata(path)
+    }
+
+    fn list(&self, path: &VPath, opts: ListOptions) -> helm_vfs::Result<helm_vfs::ListingStream> {
+        self.parent.list(path, opts)
+    }
+
+    fn read(&self, path: &VPath) -> helm_vfs::Result<helm_vfs::ReadHandle> {
+        self.opens
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.parent.read(path)
+    }
+}
+
+#[test]
+fn sniff_listing_archive_candidates_opens_no_files() {
+    let source = CountingArchive {
+        parent: FakeVfs::builder()
+            .file_with_content("/one.tar.xz", vec![0])
+            .file_with_content("/two.tar.zst", vec![0])
+            .file_with_content("/three.iso", vec![0])
+            .build(),
+        opens: Default::default(),
+    };
+    let entries = source.list(&vp("/"), ListOptions::default()).unwrap();
+    let candidates: Vec<_> = entries
+        .map(|entry| entry.unwrap().name.display())
+        .filter(|name| helm_vfs::is_archive_extension(name))
+        .collect();
+    assert_eq!(candidates.len(), 3);
+    assert_eq!(source.opens.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+#[test]
+fn tar_index_reuses_one_pass_and_rebuilds_after_replacement() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let (bytes, _) = fixture_tar_bytes();
+    let archive_path = vp("/a.tar.gz");
+    let source = Arc::new(CountingArchive {
+        parent: FakeVfs::builder()
+            .file_with_content("/a.tar.gz", gzip_wrap(&bytes))
+            .build(),
+        opens: Default::default(),
+    });
+    let tar = TarArchiveProvider::new(source.clone(), archive_path.clone(), ArchiveKind::TarGz);
+    assert_eq!(list_names(&tar, &vp("/")), ["photos"]);
+    assert_eq!(list_names(&tar, &vp("/photos")), ["a.jpg"]);
+    assert!(tar.metadata(&vp("/photos/a.jpg")).is_ok());
+    assert_eq!(source.opens.load(Relaxed), 1);
+
+    let replacement = gzip_wrap(&[0; 1024]);
+    let mut write = source
+        .parent
+        .write(&archive_path, WriteOptions::default())
+        .unwrap();
+    write.write_all(&replacement).unwrap();
+    write.finish().unwrap();
+    assert!(list_names(&tar, &vp("/")).is_empty());
+    assert_eq!(source.opens.load(Relaxed), 2);
+}
+
+#[test]
+fn compressed_tar_mounts_browse_and_refuse_mutation() {
+    for (name, bytes) in [
+        (
+            "nested.tar.xz",
+            include_bytes!("fixtures/compressed-tar/nested.tar.xz").as_slice(),
+        ),
+        (
+            "nested.tar.zst",
+            include_bytes!("fixtures/compressed-tar/nested.tar.zst").as_slice(),
+        ),
+        (
+            "nested.tar.bz2",
+            include_bytes!("fixtures/compressed-tar/nested.tar.bz2").as_slice(),
+        ),
+    ] {
+        let path = vp(&format!("/{name}"));
+        let parent = Arc::new(
+            FakeVfs::builder()
+                .file_with_content(&path.display(), bytes.to_vec())
+                .build(),
+        );
+        let kind = helm_vfs::sniff_archive(parent.as_ref(), &path).expect("sniff fixture");
+        let archive = helm_vfs::open_archive_provider(parent.clone(), path.clone(), kind)
+            .expect("mount fixture");
+        let member = vp("/nested/inside.txt");
+        assert_eq!(list_names(archive.as_ref(), &vp("/")), ["nested"]);
+        assert_eq!(list_names(archive.as_ref(), &vp("/nested")), ["inside.txt"]);
+        assert_eq!(
+            read_all(archive.as_ref(), &member),
+            b"archive member payload\n"
+        );
+        assert_eq!(
+            archive.metadata(&member).unwrap().mtime,
+            Some(1_700_000_000)
+        );
+        let caps = archive.capabilities();
+        assert!(
+            !caps.write
+                && !caps.mkdir
+                && !caps.delete
+                && !caps.rename
+                && !caps.watch
+                && !caps.atomic_publish
+        );
+        assert!(matches!(
+            archive.write(&member, WriteOptions::default()),
+            Err(VfsError::Unsupported { .. })
+        ));
+        assert!(matches!(
+            archive.mkdir(&vp("/new")),
+            Err(VfsError::Unsupported { .. })
+        ));
+        assert!(matches!(
+            archive.delete(&member, DeleteMode::Single),
+            Err(VfsError::Unsupported { .. })
+        ));
+        assert!(matches!(
+            archive.rename(&member, &vp("/new"), RenameOptions::default()),
+            Err(VfsError::Unsupported { .. })
+        ));
+        assert_eq!(read_all(parent.as_ref(), &path), bytes);
+    }
+}
+
+#[test]
+fn tar_index_cancels_the_only_waiter_and_rebuilds() {
+    use helm_vfs::{ReadHandle, ReadSource};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct CancellingParent {
+        source: CountingArchive,
+        cancel: Arc<AtomicBool>,
+    }
+
+    struct CancellingSource {
+        source: ReadHandle,
+        cancel: Arc<AtomicBool>,
+    }
+
+    impl ReadSource for CancellingSource {
+        fn read_chunk(&mut self, buf: &mut [u8]) -> helm_vfs::Result<usize> {
+            let count = self.source.read(buf)?;
+            // The input is plain tar, so these are decoded bytes too.
+            self.cancel.store(true, Ordering::Release);
+            assert!(count <= 64 * 1024);
+            Ok(count)
+        }
+    }
+
+    impl VfsProvider for CancellingParent {
+        fn capabilities(&self) -> helm_vfs::Capabilities {
+            self.source.capabilities()
+        }
+
+        fn metadata(&self, path: &VPath) -> helm_vfs::Result<helm_vfs::Metadata> {
+            self.source.metadata(path)
+        }
+
+        fn read(&self, path: &VPath) -> helm_vfs::Result<ReadHandle> {
+            Ok(ReadHandle::new(Box::new(CancellingSource {
+                source: self.source.read(path)?,
+                cancel: self.cancel.clone(),
+            })))
+        }
+    }
+
+    let (bytes, _) = fixture_tar_bytes();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let parent = Arc::new(CancellingParent {
+        source: CountingArchive {
+            parent: FakeVfs::builder()
+                .file_with_content("/a.tar", bytes)
+                .build(),
+            opens: Default::default(),
+        },
+        cancel: cancel.clone(),
+    });
+    let tar = TarArchiveProvider::new(parent.clone(), vp("/a.tar"), ArchiveKind::Tar);
+    let options = ListOptions {
+        cancel: Some(cancel),
+        ..ListOptions::default()
+    };
+    assert!(tar.list(&vp("/"), options).is_err());
+    let abandoned = tar.archive_index_status().unwrap();
+    assert_eq!(abandoned.compressed_bytes, 512);
+    assert_eq!(list_names(&tar, &vp("/")), ["photos"]);
+    assert_eq!(parent.source.opens.load(Ordering::Acquire), 2);
+}
+
+#[test]
+fn tar_index_reads_gnu_long_names_and_pax_path_size_and_mtime() {
+    let name = format!("nested/{}.txt", "a".repeat(150));
+    let mut bytes = Vec::new();
+    let mut builder = tar::Builder::new(&mut bytes);
+    let mut header = tar::Header::new_gnu();
+    header.set_mode(0o644);
+    header.set_size(1);
+    builder.append_data(&mut header, &name, &b"G"[..]).unwrap();
+    builder
+        .append_pax_extensions([
+            ("path", &b"nested/pax.txt"[..]),
+            ("size", &b"3"[..]),
+            ("mtime", &b"-1.25"[..]),
+        ])
+        .unwrap();
+    header.set_path("placeholder").unwrap();
+    header.set_size(1);
+    header.set_cksum();
+    builder.append(&header, &b"PAX"[..]).unwrap();
+    builder.finish().unwrap();
+    drop(builder);
+    let parent = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/a.tar", bytes)
+            .build(),
+    );
+    let tar = TarArchiveProvider::new(parent, vp("/a.tar"), ArchiveKind::Tar);
+    assert_eq!(read_all(&tar, &vp(&format!("/{name}"))), b"G");
+    let pax = vp("/nested/pax.txt");
+    assert_eq!(read_all(&tar, &pax), b"PAX");
+    assert_eq!(tar.metadata(&pax).unwrap().mtime, Some(-2));
+}

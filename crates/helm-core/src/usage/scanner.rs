@@ -30,6 +30,7 @@ fn list_for_usage(
         path,
         ListOptions {
             max_workers: Some(0),
+            ..ListOptions::default()
         },
     )
 }

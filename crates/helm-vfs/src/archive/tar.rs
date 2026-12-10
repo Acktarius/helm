@@ -1,6 +1,5 @@
 //! Tar / tar.gz-backed [`VfsProvider`] with rewrite-on-commit publish.
 
-use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,12 +10,12 @@ use flate2::Compression;
 use tar::{Archive, Builder, EntryType, Header};
 
 use super::sniff::ArchiveKind;
+use super::tar_index::{self, Cache};
 use crate::error::{Result, VfsError};
 use crate::name::VfsName;
 use crate::provider::{
-    unsupported, Capabilities, DeleteMode, DirEntry, FileType, ListOptions, ListingStream,
-    Metadata, ReadHandle, ReadSource, RenameOptions, StagingTag, VfsProvider, WatchStream,
-    WriteHandle, WriteOptions, WriteSink,
+    unsupported, Capabilities, DeleteMode, ListOptions, ListingStream, Metadata, ReadHandle,
+    RenameOptions, StagingTag, VfsProvider, WatchStream, WriteHandle, WriteOptions, WriteSink,
 };
 use crate::vpath::VPath;
 
@@ -26,6 +25,8 @@ struct TarInner {
     archive_path: VPath,
     /// When true, the parent blob is gzip-compressed tar ([`ArchiveKind::TarGz`]).
     gzip: bool,
+    kind: ArchiveKind,
+    cache: Cache,
 }
 
 /// One member in the in-memory tar index used for list/read/rewrite.
@@ -37,7 +38,7 @@ struct TarMember {
     data: Vec<u8>,
 }
 
-/// Archive provider over a tar or tar.gz file living on a parent [`VfsProvider`].
+/// Tar-family browsing provider over a file on a parent [`VfsProvider`].
 ///
 /// Relative paths are tar member paths (`/` is the archive root). Mutations
 /// rebuild the archive and replace the blob on the parent only on success.
@@ -47,10 +48,7 @@ pub struct TarArchiveProvider {
 }
 
 impl TarArchiveProvider {
-    /// Open a tar / tar.gz file at `archive_path` on `parent`.
-    ///
-    /// `kind` must be [`ArchiveKind::Tar`] or [`ArchiveKind::TarGz`]. Other
-    /// kinds are treated as plain tar (callers should sniff first).
+    /// Open an archive of the sniffed tar-family `kind` on `parent`.
     pub fn new(
         parent: Arc<dyn VfsProvider + Send + Sync>,
         archive_path: VPath,
@@ -61,8 +59,36 @@ impl TarArchiveProvider {
                 parent,
                 archive_path,
                 gzip: matches!(kind, ArchiveKind::TarGz),
+                kind,
+                cache: Cache::default(),
             }),
         }
+    }
+
+    fn open_member(
+        &self,
+        path: &VPath,
+        cancel: Option<crate::ReadCancellation>,
+    ) -> Result<ReadHandle> {
+        let (index, build) = self.inner.cache.get(
+            &self.inner.parent,
+            &self.inner.archive_path,
+            self.inner.kind,
+            cancel.clone(),
+        )?;
+        let member = tar_index::member(&index, path, &Self::member_key(path))?;
+        tar_index::read(
+            build,
+            Arc::clone(&self.inner.parent),
+            self.inner.archive_path.clone(),
+            self.inner.kind,
+            member,
+            cancel,
+        )
+    }
+
+    fn writable(&self) -> bool {
+        matches!(self.inner.kind, ArchiveKind::Tar | ArchiveKind::TarGz)
     }
 
     /// Absolute path of the archive file on the parent provider.
@@ -149,7 +175,9 @@ impl TarArchiveProvider {
             .parent
             .write(&inner.archive_path, WriteOptions::default())?;
         handle.write_all(bytes)?;
-        handle.finish()
+        handle.finish()?;
+        inner.cache.invalidate();
+        Ok(())
     }
 
     /// Rebuild the archive applying `edit`, then atomically replace the parent blob.
@@ -198,12 +226,12 @@ impl VfsProvider for TarArchiveProvider {
             metadata_no_follow: false,
             read: true,
             read_bounded_no_follow: false,
-            write: true,
-            mkdir: true,
-            delete: true,
-            rename: true,
+            write: self.writable(),
+            mkdir: self.writable(),
+            delete: self.writable(),
+            rename: self.writable(),
             watch: false,
-            atomic_publish: true,
+            atomic_publish: self.writable(),
             staged_readback: false,
             fast_copy: false,
             strong_mutation_proof: false,
@@ -214,53 +242,50 @@ impl VfsProvider for TarArchiveProvider {
         }
     }
 
-    fn list(&self, path: &VPath, _opts: ListOptions) -> Result<ListingStream> {
-        let members = Self::load_members(&self.inner)?;
-        let entries = list_entries(&members, path)?;
+    fn archive_index_status(&self) -> Option<crate::ArchiveIndexStatus> {
+        self.inner.cache.status()
+    }
+
+    fn list(&self, path: &VPath, opts: ListOptions) -> Result<ListingStream> {
+        let (index, _) = self.inner.cache.get(
+            &self.inner.parent,
+            &self.inner.archive_path,
+            self.inner.kind,
+            opts.cancel.map(|flag| {
+                Arc::new(move || flag.load(std::sync::atomic::Ordering::Acquire))
+                    as crate::ReadCancellation
+            }),
+        )?;
+        let entries = tar_index::entries(&index, path, &Self::member_key(path))?;
         Ok(ListingStream::from_entries(entries))
     }
 
     fn metadata(&self, path: &VPath) -> Result<Metadata> {
-        if path.segments().is_empty() {
-            return Ok(Metadata {
-                attributes: Default::default(),
-                object_identity: None,
-                file_type: FileType::Dir,
-                is_hidden: false,
-                size: 0,
-                mtime: None,
-            });
-        }
-        let members = Self::load_members(&self.inner)?;
-        let key = Self::member_key(path);
-        lookup_metadata(&members, path, &key)
+        let (index, _) = self.inner.cache.get(
+            &self.inner.parent,
+            &self.inner.archive_path,
+            self.inner.kind,
+            None,
+        )?;
+        tar_index::metadata(&index, path, &Self::member_key(path))
     }
 
     fn read(&self, path: &VPath) -> Result<ReadHandle> {
-        if path.segments().is_empty() {
-            return Err(VfsError::IsADirectory {
-                path: path.display(),
-            });
-        }
-        let members = Self::load_members(&self.inner)?;
-        let key = Self::member_key(path);
-        if dir_exists(&members, &key) && !file_exists(&members, &key) {
-            return Err(VfsError::IsADirectory {
-                path: path.display(),
-            });
-        }
-        let Some(member) = members.iter().find(|m| m.key == key && !m.is_dir) else {
-            return Err(VfsError::NotFound {
-                path: path.display(),
-            });
-        };
-        Ok(ReadHandle::new(Box::new(BytesSource {
-            bytes: member.data.clone(),
-            pos: 0,
-        })))
+        self.open_member(path, None)
+    }
+
+    fn read_cancellable(
+        &self,
+        path: &VPath,
+        cancel: crate::ReadCancellation,
+    ) -> Result<ReadHandle> {
+        self.open_member(path, Some(cancel))
     }
 
     fn write(&self, path: &VPath, opts: WriteOptions) -> Result<WriteHandle> {
+        if !self.writable() {
+            return unsupported("write");
+        }
         if path.segments().is_empty() {
             return Err(VfsError::InvalidInput {
                 message: "cannot write over the archive root".to_owned(),
@@ -307,6 +332,9 @@ impl VfsProvider for TarArchiveProvider {
     }
 
     fn mkdir(&self, path: &VPath) -> Result<()> {
+        if !self.writable() {
+            return unsupported("mkdir");
+        }
         if path.segments().is_empty() {
             return Err(VfsError::AlreadyExists {
                 path: path.display(),
@@ -352,6 +380,9 @@ impl VfsProvider for TarArchiveProvider {
     }
 
     fn delete(&self, path: &VPath, mode: DeleteMode) -> Result<()> {
+        if !self.writable() {
+            return unsupported("delete");
+        }
         if path.segments().is_empty() {
             return Err(VfsError::InvalidInput {
                 message: "cannot delete the archive root".to_owned(),
@@ -396,6 +427,9 @@ impl VfsProvider for TarArchiveProvider {
     }
 
     fn rename(&self, from: &VPath, to: &VPath, opts: RenameOptions) -> Result<()> {
+        if !self.writable() {
+            return unsupported("rename");
+        }
         if from.segments().is_empty() {
             return Err(VfsError::InvalidInput {
                 message: "cannot rename the archive root".to_owned(),
@@ -535,21 +569,6 @@ impl WriteSink for TarWriteSink {
     }
 }
 
-struct BytesSource {
-    bytes: Vec<u8>,
-    pos: usize,
-}
-
-impl ReadSource for BytesSource {
-    fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize> {
-        let remain = self.bytes.len().saturating_sub(self.pos);
-        let n = remain.min(buf.len());
-        buf[..n].copy_from_slice(&self.bytes[self.pos..self.pos + n]);
-        self.pos += n;
-        Ok(n)
-    }
-}
-
 fn parse_members(tar_bytes: &[u8]) -> Result<Vec<TarMember>> {
     let mut archive = Archive::new(Cursor::new(tar_bytes));
     let mut members = Vec::new();
@@ -668,133 +687,6 @@ fn apply_edit(members: &mut Vec<TarMember>, edit: TarEdit<'_>) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum ChildKind {
-    Dir,
-    File { size: u64 },
-}
-
-fn list_entries(members: &[TarMember], path: &VPath) -> Result<Vec<DirEntry>> {
-    let prefix = TarArchiveProvider::member_key(path);
-    if !prefix.is_empty() {
-        if file_exists(members, &prefix) && !dir_exists(members, &prefix) {
-            return Err(VfsError::NotADirectory {
-                path: path.display(),
-            });
-        }
-        if !dir_exists(members, &prefix) {
-            return Err(VfsError::NotFound {
-                path: path.display(),
-            });
-        }
-    }
-
-    let prefix_slash = if prefix.is_empty() {
-        String::new()
-    } else {
-        format!("{prefix}/")
-    };
-
-    let mut children: BTreeMap<String, ChildKind> = BTreeMap::new();
-    for member in members {
-        let rest = if prefix_slash.is_empty() {
-            member.key.as_str()
-        } else if let Some(r) = member.key.strip_prefix(&prefix_slash) {
-            r
-        } else {
-            continue;
-        };
-        if rest.is_empty() {
-            continue;
-        }
-        let Some((child, kind)) = child_from_rest(rest, member.is_dir, member.data.len() as u64)
-        else {
-            continue;
-        };
-        match children.get(child) {
-            Some(ChildKind::Dir) => {}
-            Some(ChildKind::File { .. }) if matches!(kind, ChildKind::Dir) => {
-                children.insert(child.to_owned(), ChildKind::Dir);
-            }
-            None => {
-                children.insert(child.to_owned(), kind);
-            }
-            Some(ChildKind::File { .. }) => {}
-        }
-    }
-
-    Ok(children
-        .into_iter()
-        .map(|(name, kind)| DirEntry {
-            name: VfsName::from(name.as_str()),
-            metadata: match kind {
-                ChildKind::Dir => Metadata {
-                    attributes: Default::default(),
-                    object_identity: None,
-                    file_type: FileType::Dir,
-                    is_hidden: name.starts_with('.'),
-                    size: 0,
-                    mtime: None,
-                },
-                ChildKind::File { size } => Metadata {
-                    attributes: Default::default(),
-                    object_identity: None,
-                    file_type: FileType::File,
-                    is_hidden: name.starts_with('.'),
-                    size,
-                    mtime: None,
-                },
-            },
-        })
-        .collect())
-}
-
-fn child_from_rest(rest: &str, entry_is_dir: bool, size: u64) -> Option<(&str, ChildKind)> {
-    if let Some((first, rem)) = rest.split_once('/') {
-        if first.is_empty() {
-            return None;
-        }
-        let _ = rem;
-        Some((first, ChildKind::Dir))
-    } else if entry_is_dir {
-        Some((rest, ChildKind::Dir))
-    } else {
-        Some((rest, ChildKind::File { size }))
-    }
-}
-
-fn lookup_metadata(members: &[TarMember], path: &VPath, key: &str) -> Result<Metadata> {
-    if dir_exists(members, key) {
-        return Ok(Metadata {
-            attributes: Default::default(),
-            object_identity: None,
-            file_type: FileType::Dir,
-            is_hidden: path
-                .segments()
-                .last()
-                .is_some_and(|n| n.display().starts_with('.')),
-            size: 0,
-            mtime: None,
-        });
-    }
-    if let Some(member) = members.iter().find(|m| m.key == key && !m.is_dir) {
-        return Ok(Metadata {
-            attributes: Default::default(),
-            object_identity: None,
-            file_type: FileType::File,
-            is_hidden: path
-                .segments()
-                .last()
-                .is_some_and(|n| n.display().starts_with('.')),
-            size: member.data.len() as u64,
-            mtime: None,
-        });
-    }
-    Err(VfsError::NotFound {
-        path: path.display(),
-    })
-}
-
 fn dir_exists(members: &[TarMember], key: &str) -> bool {
     let prefix = format!("{key}/");
     members
@@ -811,9 +703,15 @@ fn file_exists(members: &[TarMember], key: &str) -> bool {
     members.iter().any(|m| m.key == key && !m.is_dir)
 }
 
-fn map_tar_io(err: &std::io::Error, path: &str) -> VfsError {
+pub(super) fn map_tar_io(err: &std::io::Error, path: &str) -> VfsError {
     // Truncated / corrupt archives surface as IO errors from the tar crate.
     // Prefer InvalidInput so callers can treat malformed archives uniformly.
+    if let Some(error) = err
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<VfsError>())
+    {
+        return error.clone();
+    }
     let kind = err.kind();
     if matches!(
         kind,
