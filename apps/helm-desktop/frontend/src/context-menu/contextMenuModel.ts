@@ -83,7 +83,7 @@ export const CONTEXT_MENU_LABELS: Readonly<Record<string, string>> = {
   "file.pack": "Pack…",
   "file.rename": "Rename",
   "file.trash": "Delete",
-  "file.copy_path": "Copy Path",
+  "file.copy_path": "Copy Path and Name",
   "file.copy_names": "Copy Names",
   "select.toggle_size": "Select and Size",
   "shell.open_terminal": "Open Terminal Here",

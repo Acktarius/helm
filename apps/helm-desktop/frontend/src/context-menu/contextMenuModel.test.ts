@@ -78,7 +78,7 @@ describe("context-menu registry projector", () => {
       {
         kind: "command",
         id: "file.copy_path",
-        title: "Copy Path",
+        title: "Copy Path and Name",
         shortcut: "",
         testId: "context-menu-file-copy-path",
       },
