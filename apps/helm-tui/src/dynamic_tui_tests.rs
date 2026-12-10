@@ -347,11 +347,11 @@ fn dynamic_tui_filesystem_alias_show_target_composes_final_typed_destination() {
 
 #[test]
 fn dynamic_tui_quick_menu_presents_cached_canonical_template() {
-    let (_dir, mut app, _, calendar) = setup("ROOT/{yyyy}");
+    let template = "{env:HELM_TUI_TEMPLATE}/{yyyy}";
+    let (_dir, mut app, _, calendar) = setup(template);
     app.open_quick_menu(serde_json::Value::Null).unwrap();
     let view = screen(&mut app);
-    assert!(view.contains("Dynamic:"), "{view}");
-    assert!(view.contains("{yyyy}"), "{view}");
+    assert!(view.contains(&format!("Dynamic: {template}")), "{view}");
     assert_eq!(calendar.calls(), 0);
 }
 
@@ -562,7 +562,8 @@ fn dynamic_tui_transfer_show_target_retains_filesystem_alias_through_real_copy()
     );
     key(&mut app, KeyCode::F(9));
     pump_until(&mut app, |app| {
-        screen(app).contains("winner/child") && screen(app).contains("Directory:")
+        let view = screen(app);
+        view.contains("Build alias | @build/child/") && view.contains("Directory:")
     });
     assert_eq!(
         source_scope,
@@ -3078,13 +3079,15 @@ fn assert_find_field_handoff(action: FindFieldHandoff) {
             .map(|s| serde_json::to_value(&s.controls.alias_roots).unwrap())
     );
     if start {
-        let submitted = app.shell.with_workspace(|ws, _, _| {
-            serde_json::to_string(ws.find_session().unwrap().submitted().unwrap()).unwrap()
-        });
-        assert!(
-            submitted.contains("2030") && !submitted.contains("2026"),
-            "{submitted}"
-        );
+        let intended = helm_vfs::VPath::from_os_path(&dir.path().join("2030"))
+            .unwrap()
+            .display();
+        let submitted = app
+            .shell
+            .with_workspace(|ws, _, _| ws.find_session().unwrap().submitted().unwrap().clone());
+        assert_eq!(submitted.root.text, intended);
+        assert_eq!(submitted.roots.len(), 1);
+        assert_eq!(submitted.roots[0].path.text, intended);
     } else {
         if hide {
             assert_eq!(app.search.as_ref().unwrap().drafts.root, "@date/");

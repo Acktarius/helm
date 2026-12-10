@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use helm_core::{
-    build_registry, default_keymap_from_attached_stores_with_variant, EventSubscription, Keymap,
-    KeymapSources, Registry, Workspace,
+    build_registry, default_keymap_from_attached_stores_with_variant, Clock, EventSubscription,
+    Keymap, KeymapSources, Registry, SystemClock, Workspace,
 };
 use helm_vfs::{MountTable, VPath};
 
@@ -67,6 +67,14 @@ impl ShellState {
         root: &Path,
         resolved_connections: Result<helm_core::ConnectionStore, String>,
     ) -> Result<Self, ShellError> {
+        Self::open_with_clock(root, resolved_connections, Arc::new(SystemClock))
+    }
+
+    pub(crate) fn open_with_clock(
+        root: &Path,
+        resolved_connections: Result<helm_core::ConnectionStore, String>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, ShellError> {
         let canonical = std::fs::canonicalize(root)
             .map_err(|err| ShellError::Startup(format!("{}: {err}", root.display())))?;
         let vpath = VPath::from_os_path(&canonical)
@@ -93,10 +101,12 @@ impl ShellState {
         let keymap_store = resolved_keymap.as_ref().ok().cloned();
         let keymap_resolution_error = resolved_keymap.err();
 
-        let mut workspace = Workspace::new_with_settings(
+        let mut workspace = Workspace::new_with_clock_drives_and_settings(
             MountTable::platform_local(),
             vpath.clone(),
             vpath,
+            clock,
+            helm_platform::drives::DriveCache::native(),
             settings_store.clone(),
         )
         .map_err(|err| ShellError::Startup(err.to_string()))?;
