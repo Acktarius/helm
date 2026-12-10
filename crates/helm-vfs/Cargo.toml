@@ -31,7 +31,7 @@ lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", 
 zstd = { version = "0.13.3", default-features = false }
 bzip2 = "0.6.1"
 zeroize = "1.9"
-sevenz-rust = "0.6.1"
+sevenz-rust = { version = "0.6.1", features = ["aes256"] }
 unrar = { version = "0.5.8", optional = true }
 unrar_sys = { version = "0.5.8", optional = true }
 tempfile = "3"

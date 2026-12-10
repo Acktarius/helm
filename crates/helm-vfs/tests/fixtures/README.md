@@ -10,3 +10,15 @@ The `zip-zipcrypto.zip`, `zip-aes128.zip`, `zip-aes192.zip`, and
 LF. The synthetic password is `helm-fixture`. The ZipCrypto fixture uses Store
 (`-mx=0`). Python's `zipfile` independently confirmed that `wrong-fixture-797`
 passes its ZipCrypto header check and then fails CRC for this exact fixture.
+
+The 7z fixtures were created and tested with 7-Zip 25.01. Their synthetic
+password is `helm-fixtur\u{e9}` (the last character is U+00E9). Both
+`7z-encrypted-members.7z` and `7z-encrypted-headers.7z` hold
+`a-secret.txt` and `b-secret.txt` in one solid block. The contents are
+`Helm 7z reference member.` and `Second file in the solid block.`, each
+followed by LF. The members-only fixture uses `-mhe=off -mhc=off`. The
+header-encrypted fixture uses `-mhe=on`.
+
+For `7z-mixed.7z`, add `a-secret.txt` with `-mhe=off -ms=off` and the
+password, then add `plain.txt` with `-ms=off` and no password.
+`plain.txt` contains `Unencrypted member.` followed by LF.

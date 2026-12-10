@@ -5501,13 +5501,16 @@ version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26482cf1ecce4540dc782fc70019eba89ffc4d87b3717eb5ec524b5db6fdefef"
 dependencies = [
+ "aes 0.8.4",
  "bit-set 0.6.0",
  "byteorder",
+ "cbc 0.1.2",
  "crc",
  "filetime_creation",
  "js-sys",
  "lzma-rust",
  "nt-time",
+ "rand 0.8.7",
  "sha2 0.10.9",
  "wasm-bindgen",
 ]

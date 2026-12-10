@@ -4,7 +4,11 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::sync::Arc;
 
-use sevenz_rust::{Password, SevenZReader};
+use sevenz_rust::{Archive, BlockDecoder, Error as SevenZError, Password};
+use zeroize::Zeroizing;
+
+use super::sevenz_aes::{check_coder, check_header};
+use super::{ArchiveEncryptionMethod, ArchiveKey, ArchivePasswordScope, ArchivePasswordSource};
 
 use crate::error::{Result, VfsError};
 use crate::name::VfsName;
@@ -19,6 +23,11 @@ use crate::vpath::VPath;
 struct SevenZInner {
     parent: Arc<dyn VfsProvider + Send + Sync>,
     archive_path: VPath,
+}
+
+struct SevenZPassword {
+    key: ArchiveKey,
+    bytes: Zeroizing<Vec<u8>>,
 }
 
 /// One indexed member (directory or file) from the 7z central directory.
@@ -36,6 +45,7 @@ struct SevenZMember {
 /// always return [`VfsError::Unsupported`]. `watch` is false.
 pub struct SevenZArchiveProvider {
     inner: Arc<SevenZInner>,
+    passwords: Option<(VPath, Arc<dyn ArchivePasswordSource>)>,
 }
 
 impl SevenZArchiveProvider {
@@ -48,7 +58,19 @@ impl SevenZArchiveProvider {
                 parent,
                 archive_path,
             }),
+            passwords: None,
         }
+    }
+
+    /// Attach the mount's password source and the archive's full virtual path.
+    #[must_use]
+    pub fn with_password_source(
+        mut self,
+        archive: VPath,
+        source: Arc<dyn ArchivePasswordSource>,
+    ) -> Self {
+        self.passwords = Some((archive, source));
+        self
     }
 
     /// Absolute path of the archive file on the parent provider.
@@ -70,15 +92,77 @@ impl SevenZArchiveProvider {
         Ok(bytes)
     }
 
-    fn open_reader(bytes: Vec<u8>) -> Result<SevenZReader<Cursor<Vec<u8>>>> {
-        let len = bytes.len() as u64;
-        SevenZReader::new(Cursor::new(bytes), len, Password::empty()).map_err(map_sevenz_error)
+    fn password(&self, scope: ArchivePasswordScope) -> Result<SevenZPassword> {
+        let archive = self
+            .passwords
+            .as_ref()
+            .map_or(&self.inner.archive_path, |(archive, _)| archive);
+        let required = || VfsError::ArchivePasswordRequired {
+            archive: archive.clone(),
+            scope,
+            method: ArchiveEncryptionMethod::SevenZAes,
+        };
+        let (_, source) = self.passwords.as_ref().ok_or_else(required)?;
+        let metadata = self.inner.parent.metadata(&self.inner.archive_path)?;
+        let key = ArchiveKey {
+            path: archive.clone(),
+            size: metadata.size,
+            mtime: metadata.mtime,
+        };
+        let password = source.password_for(&key).ok_or_else(required)?;
+        let bytes = Zeroizing::new(Password::from(password.expose_secret()).to_vec());
+        if bytes.is_empty() {
+            return Err(required());
+        }
+        Ok(SevenZPassword { key, bytes })
     }
 
-    fn load_members(inner: &SevenZInner) -> Result<Vec<SevenZMember>> {
-        let bytes = Self::load_bytes(inner)?;
-        let reader = Self::open_reader(bytes)?;
-        Ok(index_members(reader.archive().files.iter()))
+    fn rejected(&self, password: &SevenZPassword) -> VfsError {
+        if let Some((_, source)) = &self.passwords {
+            source.rejected(&password.key);
+        }
+        VfsError::ArchivePasswordRejected {
+            archive: password.key.path.clone(),
+        }
+    }
+
+    fn open_archive(
+        &self,
+        source: &mut Cursor<Vec<u8>>,
+    ) -> Result<(Archive, Option<SevenZPassword>)> {
+        let len = source.get_ref().len() as u64;
+        match Archive::read(source, len, &[]) {
+            Ok(archive) => Ok((archive, None)),
+            Err(SevenZError::PasswordRequired) => {
+                check_header(source.get_ref())?;
+                let password = self.password(ArchivePasswordScope::Headers)?;
+                source.set_position(0);
+                let archive = Archive::read(source, len, &password.bytes)
+                    .map_err(|err| self.map_decode_error(err, Some(&password)))?;
+                Ok((archive, Some(password)))
+            }
+            Err(err) => Err(map_sevenz_error(err)),
+        }
+    }
+
+    fn load_members(&self) -> Result<Vec<SevenZMember>> {
+        let mut source = Cursor::new(Self::load_bytes(&self.inner)?);
+        let (archive, _) = self.open_archive(&mut source)?;
+        Ok(index_members(archive.files.iter()))
+    }
+
+    fn map_decode_error(&self, err: SevenZError, password: Option<&SevenZPassword>) -> VfsError {
+        if let Some(password) = password {
+            if matches!(
+                err,
+                SevenZError::MaybeBadPassword(_)
+                    | SevenZError::Io(..)
+                    | SevenZError::ChecksumVerificationFailed
+            ) {
+                return self.rejected(password);
+            }
+        }
+        map_sevenz_error(err)
     }
 
     fn member_key(path: &VPath) -> String {
@@ -89,31 +173,57 @@ impl SevenZArchiveProvider {
             .join("/")
     }
 
-    fn read_member_bytes(inner: &SevenZInner, key: &str) -> Result<Vec<u8>> {
-        let bytes = Self::load_bytes(inner)?;
-        let mut reader = Self::open_reader(bytes)?;
-        let mut found: Option<Vec<u8>> = None;
-        reader
-            .for_each_entries(|entry, reader| {
-                if entry.is_directory() {
-                    return Ok(true);
-                }
-                let name = normalize_member_name(entry.name());
-                if name != key {
-                    // Solid archives require consuming preceding streams.
-                    let mut sink = std::io::sink();
-                    std::io::copy(reader, &mut sink).map_err(sevenz_rust::Error::io)?;
-                    return Ok(true);
-                }
-                let mut data = Vec::new();
-                std::io::copy(reader, &mut data).map_err(sevenz_rust::Error::io)?;
-                found = Some(data);
-                Ok(false)
+    fn read_block_member(
+        &self,
+        mut archive: Archive,
+        source: &mut Cursor<Vec<u8>>,
+        index: usize,
+        header_password: Option<SevenZPassword>,
+    ) -> Result<Vec<u8>> {
+        let entry = &archive.files[index];
+        if !entry.has_stream {
+            return Ok(Vec::new());
+        }
+        let folder_index = archive.stream_map.file_folder_index[index]
+            .ok_or_else(|| invalid_sevenz("missing block for 7z member"))?;
+        let folder = &mut archive.folders[folder_index];
+        let mut encrypted = false;
+        for coder in &folder.coders {
+            encrypted |= check_coder(coder.decompression_method_id(), &coder.properties)?;
+        }
+        let password = if encrypted {
+            Some(match header_password {
+                Some(password) => password,
+                None => self.password(ArchivePasswordScope::Members)?,
             })
-            .map_err(map_sevenz_error)?;
-        found.ok_or_else(|| VfsError::NotFound {
-            path: format!("/{key}"),
-        })
+        } else {
+            None
+        };
+        let secret = password.as_ref().map_or(&[][..], |p| p.bytes.as_slice());
+
+        let first = archive.stream_map.folder_first_file_index[folder_index];
+        // BlockDecoder counts file records, including empty records within a solid block.
+        folder.num_unpack_sub_streams = index - first + 1;
+        let mut data = Vec::new();
+        let mut current = first;
+        BlockDecoder::new(folder_index, &archive, secret, source)
+            .for_each_entries(&mut |_, reader| {
+                if current == index {
+                    reader.read_to_end(&mut data).map_err(SevenZError::io)?;
+                    return Ok(false);
+                }
+                std::io::copy(reader, &mut std::io::sink()).map_err(SevenZError::io)?;
+                current += 1;
+                Ok(true)
+            })
+            .map_err(|err| self.map_decode_error(err, password.as_ref()))?;
+        if data.len() as u64 != entry.size() {
+            return Err(match password.as_ref() {
+                Some(password) => self.rejected(password),
+                None => invalid_sevenz("incomplete 7z member"),
+            });
+        }
+        Ok(data)
     }
 }
 
@@ -146,7 +256,7 @@ impl VfsProvider for SevenZArchiveProvider {
     }
 
     fn list(&self, path: &VPath, _opts: ListOptions) -> Result<ListingStream> {
-        let members = Self::load_members(&self.inner)?;
+        let members = self.load_members()?;
         let entries = list_entries(&members, path)?;
         Ok(ListingStream::from_entries(entries))
     }
@@ -162,7 +272,7 @@ impl VfsProvider for SevenZArchiveProvider {
                 mtime: None,
             });
         }
-        let members = Self::load_members(&self.inner)?;
+        let members = self.load_members()?;
         let key = Self::member_key(path);
         lookup_metadata(&members, path, &key)
     }
@@ -173,19 +283,26 @@ impl VfsProvider for SevenZArchiveProvider {
                 path: path.display(),
             });
         }
-        let members = Self::load_members(&self.inner)?;
+        let mut source = Cursor::new(Self::load_bytes(&self.inner)?);
+        let (archive, password) = self.open_archive(&mut source)?;
         let key = Self::member_key(path);
-        if dir_exists(&members, &key) && !file_exists(&members, &key) {
-            return Err(VfsError::IsADirectory {
-                path: path.display(),
-            });
-        }
-        if !file_exists(&members, &key) {
-            return Err(VfsError::NotFound {
-                path: path.display(),
-            });
-        }
-        let data = Self::read_member_bytes(&self.inner, &key)?;
+        let index = archive
+            .files
+            .iter()
+            .position(|entry| !entry.is_directory() && normalize_member_name(entry.name()) == key);
+        let Some(index) = index else {
+            let members = index_members(archive.files.iter());
+            return if dir_exists(&members, &key) {
+                Err(VfsError::IsADirectory {
+                    path: path.display(),
+                })
+            } else {
+                Err(VfsError::NotFound {
+                    path: path.display(),
+                })
+            };
+        };
+        let data = self.read_block_member(archive, &mut source, index, password)?;
         Ok(ReadHandle::new(Box::new(BytesSource {
             bytes: data,
             pos: 0,
@@ -413,15 +530,23 @@ fn dir_exists(members: &[SevenZMember], key: &str) -> bool {
     members.iter().any(|m| m.key.starts_with(&prefix))
 }
 
-fn map_sevenz_error(err: sevenz_rust::Error) -> VfsError {
+fn invalid_sevenz(message: impl Into<String>) -> VfsError {
+    VfsError::InvalidInput {
+        message: message.into(),
+    }
+}
+
+fn map_sevenz_error(err: SevenZError) -> VfsError {
     match err {
-        sevenz_rust::Error::PasswordRequired
-        | sevenz_rust::Error::MaybeBadPassword(_)
-        | sevenz_rust::Error::UnsupportedCompressionMethod(_)
-        | sevenz_rust::Error::Unsupported(_)
-        | sevenz_rust::Error::ExternalUnsupported => VfsError::Unsupported { op: "sevenz" },
-        other => VfsError::InvalidInput {
-            message: other.to_string(),
-        },
+        // sevenz-rust formats unrecognized method IDs as a decimal byte array.
+        SevenZError::UnsupportedCompressionMethod(ref id) if id.starts_with("[6,") => {
+            VfsError::ArchiveEncryptionUnsupported {
+                method: "7z cipher",
+            }
+        }
+        SevenZError::UnsupportedCompressionMethod(_)
+        | SevenZError::Unsupported(_)
+        | SevenZError::ExternalUnsupported => VfsError::Unsupported { op: "sevenz" },
+        other => invalid_sevenz(other.to_string()),
     }
 }

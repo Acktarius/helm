@@ -7,8 +7,10 @@ use std::sync::Arc;
 
 use helm_testkit::FakeVfs;
 use helm_vfs::{
-    DeleteMode, FileType, ListOptions, RenameOptions, SevenZArchiveProvider, VPath, VfsError,
-    VfsProvider, WriteOptions,
+    open_archive_provider_with_password_source, sniff_archive, ArchiveEncryptionMethod, ArchiveKey,
+    ArchivePassword, ArchivePasswordScope, ArchivePasswordSource, DeleteMode, FileType,
+    ListOptions, MountTable, MountedProvider, RenameOptions, SevenZArchiveProvider, VPath,
+    VfsError, VfsProvider, WriteOptions,
 };
 use sevenz_rust::{SevenZArchiveEntry, SevenZWriter};
 
@@ -215,4 +217,245 @@ fn metadata_listing_and_reads_distinguish_roots_directories_files_and_missing_pa
         sevenz.list(&vp("/missing"), ListOptions::default()),
         Err(VfsError::NotFound { .. })
     ));
+}
+
+const ENCRYPTED_MEMBERS: &[u8] = include_bytes!("fixtures/7z-encrypted-members.7z");
+const ENCRYPTED_HEADERS: &[u8] = include_bytes!("fixtures/7z-encrypted-headers.7z");
+const MIXED: &[u8] = include_bytes!("fixtures/7z-mixed.7z");
+const FIXTURE_PASSWORD: &str = "helm-fixtur\u{e9}";
+const WRONG_PASSWORD: &str = "wrong-7z-fixture";
+const FIRST_MEMBER: &[u8] = b"Helm 7z reference member.\n";
+const SECOND_MEMBER: &[u8] = b"Second file in the solid block.\n";
+
+struct PasswordSource {
+    password: std::sync::Mutex<Option<&'static str>>,
+    lookups: std::sync::Mutex<Vec<ArchiveKey>>,
+    rejections: std::sync::Mutex<Vec<ArchiveKey>>,
+}
+
+impl ArchivePasswordSource for PasswordSource {
+    fn password_for(&self, key: &ArchiveKey) -> Option<ArchivePassword> {
+        self.lookups.lock().unwrap().push(key.clone());
+        self.password
+            .lock()
+            .unwrap()
+            .map(|password| ArchivePassword::new(password.to_owned()))
+    }
+
+    fn rejected(&self, key: &ArchiveKey) {
+        self.rejections.lock().unwrap().push(key.clone());
+        *self.password.lock().unwrap() = None;
+    }
+}
+
+fn mount_fixture(fixture: &[u8]) -> (MountedProvider, Arc<PasswordSource>, ArchiveKey) {
+    let relative = vp("/sample.7z");
+    let mount = vp("/data/sample.7z");
+    let parent = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/sample.7z", fixture.to_vec())
+            .build(),
+    );
+    let meta = parent.metadata(&relative).unwrap();
+    let key = ArchiveKey {
+        path: mount.clone(),
+        size: meta.size,
+        mtime: meta.mtime,
+    };
+    let passwords = Arc::new(PasswordSource {
+        password: Default::default(),
+        lookups: Default::default(),
+        rejections: Default::default(),
+    });
+    let kind = sniff_archive(parent.as_ref(), &relative).unwrap();
+    let archive = open_archive_provider_with_password_source(
+        parent,
+        relative,
+        kind,
+        mount.clone(),
+        passwords.clone(),
+    )
+    .unwrap();
+    let provider = MountedProvider::new(MountTable::new());
+    provider.mount(mount, archive);
+    (provider, passwords, key)
+}
+
+fn required(key: &ArchiveKey, scope: ArchivePasswordScope) -> VfsError {
+    VfsError::ArchivePasswordRequired {
+        archive: key.path.clone(),
+        scope,
+        method: ArchiveEncryptionMethod::SevenZAes,
+    }
+}
+
+fn assert_rejected(err: VfsError, key: &ArchiveKey, source: &PasswordSource) {
+    assert!(!format!("{err} {err:?}").contains(WRONG_PASSWORD));
+    assert_eq!(
+        err,
+        VfsError::ArchivePasswordRejected {
+            archive: key.path.clone(),
+        }
+    );
+    assert_eq!(*source.rejections.lock().unwrap(), [key.clone()]);
+}
+
+#[test]
+fn encrypted_sevenz_members_keep_headers_readable_without_a_password() {
+    let (mounted, source, key) = mount_fixture(ENCRYPTED_MEMBERS);
+    let member = vp("/data/sample.7z/b-secret.txt");
+    assert_eq!(
+        list_names(&mounted, &key.path),
+        ["a-secret.txt", "b-secret.txt"],
+    );
+    assert_eq!(
+        mounted.metadata(&member).unwrap().size,
+        SECOND_MEMBER.len() as u64
+    );
+    assert!(source.lookups.lock().unwrap().is_empty());
+    assert_eq!(
+        mounted.read(&member).expect_err("password needed"),
+        required(&key, ArchivePasswordScope::Members),
+    );
+
+    *source.password.lock().unwrap() = Some(WRONG_PASSWORD);
+    assert_rejected(
+        mounted.read(&member).expect_err("unverified bytes"),
+        &key,
+        &source,
+    );
+    assert_eq!(
+        mounted
+            .read(&member)
+            .expect_err("rejected password removed"),
+        required(&key, ArchivePasswordScope::Members),
+    );
+
+    *source.password.lock().unwrap() = Some(FIXTURE_PASSWORD);
+    assert_eq!(read_all(&mounted, &member), SECOND_MEMBER);
+    assert_eq!(*source.lookups.lock().unwrap(), vec![key; 4]);
+}
+
+#[test]
+fn encrypted_sevenz_headers_need_a_password_before_listing() {
+    let (mounted, source, key) = mount_fixture(ENCRYPTED_HEADERS);
+    let list_error = || match mounted.list(&key.path, ListOptions::default()) {
+        Err(err) => err,
+        Ok(_) => panic!("encrypted names must stay hidden"),
+    };
+    let member = vp("/data/sample.7z/a-secret.txt");
+    assert_eq!(list_error(), required(&key, ArchivePasswordScope::Headers));
+    assert_eq!(
+        mounted
+            .read(&member)
+            .expect_err("headers must unlock first"),
+        required(&key, ArchivePasswordScope::Headers),
+    );
+    *source.password.lock().unwrap() = Some(WRONG_PASSWORD);
+    assert_rejected(list_error(), &key, &source);
+    assert_eq!(list_error(), required(&key, ArchivePasswordScope::Headers));
+
+    *source.password.lock().unwrap() = Some(FIXTURE_PASSWORD);
+    assert_eq!(
+        list_names(&mounted, &key.path),
+        ["a-secret.txt", "b-secret.txt"],
+    );
+    assert_eq!(read_all(&mounted, &member), FIRST_MEMBER);
+    assert_eq!(*source.lookups.lock().unwrap(), vec![key; 6]);
+}
+
+#[test]
+fn mixed_sevenz_only_requires_a_password_for_the_encrypted_block() {
+    let (mounted, source, key) = mount_fixture(MIXED);
+    assert_eq!(
+        list_names(&mounted, &key.path),
+        ["a-secret.txt", "plain.txt"]
+    );
+    let plain = vp("/data/sample.7z/plain.txt");
+    assert_eq!(read_all(&mounted, &plain), b"Unencrypted member.\n");
+    assert!(source.lookups.lock().unwrap().is_empty());
+
+    let secret = vp("/data/sample.7z/a-secret.txt");
+    assert_eq!(
+        mounted.read(&secret).expect_err("password needed"),
+        required(&key, ArchivePasswordScope::Members),
+    );
+    *source.password.lock().unwrap() = Some(FIXTURE_PASSWORD);
+    assert_eq!(read_all(&mounted, &secret), FIRST_MEMBER);
+}
+
+#[test]
+fn unsupported_sevenz_cipher_does_not_prompt_for_a_password() {
+    let fixture = change_aes_descriptor(ENCRYPTED_MEMBERS, |coder| coder[3] = 0xff);
+    let (mounted, source, key) = mount_fixture(&fixture);
+    assert_eq!(
+        list_names(&mounted, &key.path),
+        ["a-secret.txt", "b-secret.txt"]
+    );
+    assert!(matches!(
+        mounted.read(&vp("/data/sample.7z/a-secret.txt")),
+        Err(VfsError::ArchiveEncryptionUnsupported { .. })
+    ));
+    assert!(source.lookups.lock().unwrap().is_empty());
+
+    let fixture = change_aes_descriptor(ENCRYPTED_HEADERS, |coder| coder[3] = 0xff);
+    let (mounted, source, key) = mount_fixture(&fixture);
+    assert!(matches!(
+        mounted.list(&key.path, ListOptions::default()),
+        Err(VfsError::ArchiveEncryptionUnsupported { .. })
+    ));
+    assert!(source.lookups.lock().unwrap().is_empty());
+}
+
+#[test]
+fn unsupported_sevenz_aes_work_factor_is_refused_before_password_lookup() {
+    // The codec panics in direct-key mode, whose low six property bits are all set.
+    let change = |coder: &mut [u8]| coder[5] |= 0x3f;
+    let fixture = change_aes_descriptor(ENCRYPTED_HEADERS, change);
+    let (mounted, source, key) = mount_fixture(&fixture);
+    assert!(matches!(
+        mounted.list(&key.path, ListOptions::default()),
+        Err(VfsError::ArchiveEncryptionUnsupported { .. })
+    ));
+    assert!(source.lookups.lock().unwrap().is_empty());
+
+    let fixture = change_aes_descriptor(ENCRYPTED_MEMBERS, change);
+    let (mounted, source, _) = mount_fixture(&fixture);
+    assert!(matches!(
+        mounted.read(&vp("/data/sample.7z/a-secret.txt")),
+        Err(VfsError::ArchiveEncryptionUnsupported { .. })
+    ));
+    assert!(source.lookups.lock().unwrap().is_empty());
+}
+
+fn change_aes_descriptor(bytes: &[u8], change: impl FnOnce(&mut [u8])) -> Vec<u8> {
+    let mut fixture = bytes.to_vec();
+    let next_header = 32 + u64::from_le_bytes(fixture[12..20].try_into().unwrap()) as usize;
+    let method = fixture[next_header..]
+        .windows(4)
+        .position(|id| id == [0x06, 0xf1, 0x07, 0x01])
+        .unwrap()
+        + next_header;
+    change(&mut fixture[method..]);
+    refresh_sevenz_header_crc(&mut fixture, next_header);
+    fixture
+}
+
+fn refresh_sevenz_header_crc(bytes: &mut [u8], start: usize) {
+    let next_crc = crc32(&bytes[start..]).to_le_bytes();
+    bytes[28..32].copy_from_slice(&next_crc);
+    let start_crc = crc32(&bytes[12..32]).to_le_bytes();
+    bytes[8..12].copy_from_slice(&start_crc);
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let polynomial = if crc & 1 == 1 { 0xedb8_8320 } else { 0 };
+            crc = (crc >> 1) ^ polynomial;
+        }
+    }
+    !crc
 }

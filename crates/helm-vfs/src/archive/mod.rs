@@ -8,6 +8,7 @@ mod password;
 #[cfg(feature = "unrar")]
 mod rar;
 mod sevenz;
+mod sevenz_aes;
 mod sevenz_pack;
 mod sniff;
 mod tar;
@@ -67,6 +68,25 @@ pub fn open_archive_provider(
         ArchiveKind::Rar => Ok(Arc::new(RarArchiveProvider::new(parent, path))),
         #[cfg(not(feature = "unrar"))]
         ArchiveKind::Rar => Err(crate::VfsError::Unsupported { op: "enter" }),
+    }
+}
+
+/// Build a browsing provider with a password source for encrypted archives.
+pub fn open_archive_provider_with_password_source(
+    parent: Arc<dyn VfsProvider + Send + Sync>,
+    path: VPath,
+    kind: ArchiveKind,
+    archive: VPath,
+    source: Arc<dyn ArchivePasswordSource>,
+) -> Result<Arc<dyn VfsProvider + Send + Sync>> {
+    match kind {
+        ArchiveKind::Zip => Ok(Arc::new(
+            ZipArchiveProvider::new(parent, path).with_password_source(archive, source),
+        )),
+        ArchiveKind::SevenZ => Ok(Arc::new(
+            SevenZArchiveProvider::new(parent, path).with_password_source(archive, source),
+        )),
+        _ => open_archive_provider(parent, path, kind),
     }
 }
 
