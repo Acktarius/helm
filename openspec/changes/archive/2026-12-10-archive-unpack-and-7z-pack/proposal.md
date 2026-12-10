@@ -33,3 +33,7 @@ Total Commander users unpack archives directly from the file list with `Alt+F9` 
 - `crates/helm-core` & `crates/helm-api`: `file.unpack`, `file.archive_test`, `default.toml` bindings, snapshots.
 - `apps/helm-cli`, `apps/helm-desktop`, `apps/helm-tui`: CLI subcommands and Unpack / Test Archive UI dialogs.
 - Docs: update `docs/tc-migration.md`, `docs/user-guide.md`, and `docs/roadmap.md`.
+
+## Decision record
+
+This change is recorded as ADR-0187 (docs/adr/0187-unpack-and-archive-test-are-engine-jobs-with-strict-containment.md).

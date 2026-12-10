@@ -190,3 +190,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0184](0184-recent-folders-persist-in-a-separate-merged-store.md) | Recent folders persist in a separate, cross-process merged store; loose matches always rank below direct ones | Accepted | 2026-12-08 |
 | [0185](0185-wire-agents-through-the-user-environment.md) | Wire agents and outside terminals through the user environment, reversibly | Accepted | 2026-12-08 |
 | [0186](0186-undo-is-a-bounded-lifo-stack-with-provable-redo.md) | Undo is a bounded LIFO stack with provable redo | Accepted | 2026-12-09 |
+| [0187](0187-unpack-and-archive-test-are-engine-jobs-with-strict-containment.md) | Unpack and archive test are engine jobs with strict containment | Accepted | 2026-12-10 |
