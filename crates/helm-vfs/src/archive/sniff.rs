@@ -69,7 +69,7 @@ pub fn sniff_archive(provider: &dyn VfsProvider, path: &VPath) -> Result<Archive
 }
 
 /// Candidate kind from the allowlist only (compound `.tar.gz` before `.tar`).
-fn candidate_kind(name: &str) -> Option<ArchiveKind> {
+pub(super) fn candidate_kind(name: &str) -> Option<ArchiveKind> {
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
         Some(ArchiveKind::TarGz)

@@ -5,8 +5,10 @@ mod pack;
 #[cfg(feature = "unrar")]
 mod rar;
 mod sevenz;
+mod sevenz_pack;
 mod sniff;
 mod tar;
+mod verify;
 mod zip;
 
 pub use inspect::{
@@ -22,4 +24,5 @@ pub use rar::RarArchiveProvider;
 pub use sevenz::SevenZArchiveProvider;
 pub use sniff::{is_archive_extension, sniff_archive, sniff_archive_bytes, ArchiveKind};
 pub use tar::TarArchiveProvider;
+pub use verify::{verify_archive, ArchiveVerifyError, ArchiveVerifyFailure};
 pub use zip::ZipArchiveProvider;

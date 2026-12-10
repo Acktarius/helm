@@ -5,9 +5,10 @@
 use std::sync::{Arc, Mutex};
 
 use helm_vfs::{
-    member_names_for_sources, pack_and_publish, sniff_archive, ArchiveKind, Capabilities,
-    ListOptions, LocalProvider, PackInput, ReadHandle, Result as VfsResult, TarArchiveProvider,
-    VPath, VfsError, VfsProvider, WriteHandle, WriteOptions, WriteSink, ZipArchiveProvider,
+    member_names_for_sources, pack_and_publish, pack_kind_from_name, sniff_archive, ArchiveKind,
+    Capabilities, ListOptions, LocalProvider, PackInput, ReadHandle, Result as VfsResult,
+    SevenZArchiveProvider, TarArchiveProvider, VPath, VfsError, VfsProvider, WriteHandle,
+    WriteOptions, WriteSink, ZipArchiveProvider,
 };
 
 #[derive(Clone, Copy)]
@@ -87,10 +88,13 @@ fn read_all(provider: &dyn VfsProvider, path: &VPath) -> Vec<u8> {
 #[test]
 fn supported_formats_round_trip_nested_members_and_report_progress() {
     let dir = tempfile::tempdir().expect("tempdir");
-    std::fs::write(dir.path().join("a.txt"), b"alpha").expect("source a");
-    std::fs::write(dir.path().join("b.txt"), b"bravo!").expect("source b");
+    let a_bytes = b"alpha";
+    let b_bytes = b"bravo!";
+    std::fs::create_dir(dir.path().join("nested")).expect("source directory");
+    std::fs::write(dir.path().join("nested/a.txt"), a_bytes).expect("source a");
+    std::fs::write(dir.path().join("b.txt"), b_bytes).expect("source b");
     let provider = Arc::new(LocalProvider::new(dir.path().to_path_buf()));
-    let a = vp("/a.txt");
+    let a = vp("/nested/a.txt");
     let b = vp("/b.txt");
     let inputs = [
         PackInput {
@@ -107,6 +111,7 @@ fn supported_formats_round_trip_nested_members_and_report_progress() {
         ("out.zip", ArchiveKind::Zip),
         ("out.tar", ArchiveKind::Tar),
         ("out.tar.gz", ArchiveKind::TarGz),
+        ("out.7z", ArchiveKind::SevenZ),
     ] {
         let progress = Mutex::new(Vec::new());
         let destination = vp(&format!("/{name}"));
@@ -120,25 +125,39 @@ fn supported_formats_round_trip_nested_members_and_report_progress() {
             WriteOptions::default(),
         )
         .expect("pack");
-        assert_eq!(total, 11);
-        assert_eq!(*progress.lock().expect("progress lock"), vec![5, 11]);
+        let expected_total = (a_bytes.len() + b_bytes.len()) as u64;
+        assert_eq!(total, expected_total);
+        assert_eq!(pack_kind_from_name(name), Some(kind));
+        assert_eq!(
+            *progress.lock().expect("progress lock"),
+            vec![a_bytes.len() as u64, expected_total]
+        );
 
         let parent = Arc::clone(&provider) as Arc<dyn VfsProvider + Send + Sync>;
-        let archive: Box<dyn VfsProvider> = match kind {
-            ArchiveKind::Zip => Box::new(ZipArchiveProvider::new(parent, destination)),
-            ArchiveKind::Tar | ArchiveKind::TarGz => {
-                Box::new(TarArchiveProvider::new(parent, destination, kind))
-            }
-            ArchiveKind::SevenZ | ArchiveKind::Rar => unreachable!("supported matrix"),
-        };
+        let archive = mount_packed_archive(kind, parent, destination);
         let root: Vec<_> = archive
             .list(&vp("/"), ListOptions::default())
             .expect("list root")
             .map(|entry| entry.expect("entry").name.display())
             .collect();
         assert_eq!(root, vec!["b.txt", "nested"]);
-        assert_eq!(read_all(archive.as_ref(), &vp("/nested/a.txt")), b"alpha");
-        assert_eq!(read_all(archive.as_ref(), &vp("/b.txt")), b"bravo!");
+        assert_eq!(read_all(archive.as_ref(), &vp("/nested/a.txt")), a_bytes);
+        assert_eq!(read_all(archive.as_ref(), &vp("/b.txt")), b_bytes);
+    }
+}
+
+fn mount_packed_archive(
+    kind: ArchiveKind,
+    parent: Arc<dyn VfsProvider + Send + Sync>,
+    destination: VPath,
+) -> Box<dyn VfsProvider> {
+    match kind {
+        ArchiveKind::Zip => Box::new(ZipArchiveProvider::new(parent, destination)),
+        ArchiveKind::Tar | ArchiveKind::TarGz => {
+            Box::new(TarArchiveProvider::new(parent, destination, kind))
+        }
+        ArchiveKind::SevenZ => Box::new(SevenZArchiveProvider::new(parent, destination)),
+        ArchiveKind::Rar => unreachable!("supported matrix"),
     }
 }
 
@@ -184,20 +203,18 @@ fn invalid_inputs_and_unsupported_formats_fail_before_publish() {
         member_name: "a.txt",
         source: &source,
     }];
-    for kind in [ArchiveKind::SevenZ, ArchiveKind::Rar] {
-        assert!(matches!(
-            pack_and_publish(
-                &provider,
-                &input,
-                &destination,
-                kind,
-                &|| false,
-                None,
-                WriteOptions::default(),
-            ),
-            Err(VfsError::InvalidInput { .. })
-        ));
-    }
+    assert!(matches!(
+        pack_and_publish(
+            &provider,
+            &input,
+            &destination,
+            ArchiveKind::Rar,
+            &|| false,
+            None,
+            WriteOptions::default(),
+        ),
+        Err(VfsError::InvalidInput { .. })
+    ));
     assert!(!dir.path().join("out.zip").exists());
 }
 
@@ -280,6 +297,44 @@ fn source_and_publish_failures_are_typed_and_preserve_existing_data() {
         std::fs::read(dir.path().join("out.zip")).expect("destination"),
         b"original"
     );
+}
+
+#[test]
+fn sevenz_cancellation_at_publish_leaves_destination_untouched() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("source.txt"), b"source").expect("source");
+    let provider = LocalProvider::new(dir.path().to_path_buf());
+    let source = vp("/source.txt");
+    let input = [PackInput {
+        member_name: "source.txt",
+        source: &source,
+    }];
+    let destination = vp("/out.7z");
+    let disk_path = dir.path().join("out.7z");
+
+    for existing in [None, Some(b"original")] {
+        if let Some(bytes) = existing {
+            std::fs::write(&disk_path, bytes).expect("destination");
+        }
+        let polls = std::cell::Cell::new(0);
+        let result = pack_and_publish(
+            &provider,
+            &input,
+            &destination,
+            ArchiveKind::SevenZ,
+            &|| {
+                polls.set(polls.get() + 1);
+                polls.get() == input.len() + 2
+            },
+            None,
+            WriteOptions::default(),
+        );
+        assert!(matches!(result, Err(VfsError::Other { message }) if message.is_empty()));
+        assert_eq!(
+            std::fs::read(&disk_path).ok().as_deref(),
+            existing.map(|b| b.as_slice())
+        );
+    }
 }
 
 #[test]

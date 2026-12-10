@@ -1,4 +1,4 @@
-//! Create a new zip/tar/tar.gz archive from source files on a [`VfsProvider`].
+//! Create a new zip/tar/tar.gz/7z archive from source files on a [`VfsProvider`].
 //!
 //! Encode builds the archive in memory, then publishes through
 //! [`VfsProvider::write`] + [`WriteHandle::finish`] so a cancelled or failed
@@ -17,7 +17,8 @@ use crate::name::VfsName;
 use crate::provider::{VfsProvider, WriteOptions};
 use crate::vpath::VPath;
 
-use super::sniff::ArchiveKind;
+use super::sevenz_pack::encode_sevenz;
+use super::sniff::{candidate_kind, ArchiveKind};
 
 /// One source file to include under `member_name` inside the archive.
 #[derive(Debug, Clone, Copy)]
@@ -30,19 +31,9 @@ pub struct PackInput<'a> {
 
 /// Map a destination filename to a packable [`ArchiveKind`].
 ///
-/// Returns `None` for extensions that are not pack destinations (`.7z`,
-/// `.rar`, unknown). Compound `.tar.gz` / `.tgz` wins over `.tar`.
+/// Returns `None` for `.rar` and unknown extensions.
 pub fn pack_kind_from_name(name: &str) -> Option<ArchiveKind> {
-    let lower = name.to_ascii_lowercase();
-    if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
-        Some(ArchiveKind::TarGz)
-    } else if lower.ends_with(".tar") {
-        Some(ArchiveKind::Tar)
-    } else if lower.ends_with(".zip") {
-        Some(ArchiveKind::Zip)
-    } else {
-        None
-    }
+    candidate_kind(name).filter(|kind| *kind != ArchiveKind::Rar)
 }
 
 /// Derive archive member names by stripping the common parent of `sources`.
@@ -158,22 +149,7 @@ pub fn pack_and_publish_with_proof(
         return Err(interrupted());
     }
 
-    let blob = match kind {
-        ArchiveKind::Zip => encode_zip(&members)?,
-        ArchiveKind::Tar => encode_tar(&members)?,
-        ArchiveKind::TarGz => {
-            let tar = encode_tar(&members)?;
-            encode_gzip(&tar, destination)?
-        }
-        ArchiveKind::SevenZ | ArchiveKind::Rar => {
-            return Err(VfsError::InvalidInput {
-                message: format!(
-                    "pack does not support {:?} destinations (zip/tar/tar.gz only)",
-                    kind
-                ),
-            });
-        }
-    };
+    let blob = encode_archive(kind, &members, destination)?;
 
     if interrupt() {
         return Err(interrupted());
@@ -186,6 +162,22 @@ pub fn pack_and_publish_with_proof(
         source_bytes: total,
         proof: publication.proof,
     })
+}
+
+fn encode_archive(
+    kind: ArchiveKind,
+    members: &[(String, Vec<u8>)],
+    destination: &VPath,
+) -> Result<Vec<u8>> {
+    match kind {
+        ArchiveKind::Zip => encode_zip(members),
+        ArchiveKind::Tar => encode_tar(members),
+        ArchiveKind::TarGz => encode_gzip(&encode_tar(members)?, destination),
+        ArchiveKind::SevenZ => encode_sevenz(members),
+        ArchiveKind::Rar => Err(VfsError::InvalidInput {
+            message: "pack does not support RAR destinations".to_owned(),
+        }),
+    }
 }
 
 fn interrupted() -> VfsError {
@@ -303,8 +295,7 @@ mod tests {
         assert_eq!(pack_kind_from_name("x.tgz"), Some(ArchiveKind::TarGz));
         assert_eq!(pack_kind_from_name("x.tar"), Some(ArchiveKind::Tar));
         assert_eq!(pack_kind_from_name("x.zip"), Some(ArchiveKind::Zip));
-        assert_eq!(pack_kind_from_name("x.7z"), None);
+        assert_eq!(pack_kind_from_name("x.7z"), Some(ArchiveKind::SevenZ));
         assert_eq!(pack_kind_from_name("x.rar"), None);
-        assert_eq!(pack_kind_from_name("x.7z"), None);
     }
 }

@@ -1,5 +1,6 @@
 //! Helm test harness utilities.
 
+pub mod archive_fixtures;
 mod clock;
 pub mod conformance;
 mod dynamic_inputs;

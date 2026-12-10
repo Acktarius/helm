@@ -1,0 +1,92 @@
+<!-- forge-brief-specs-hash:ba1bcbdda35bb35a -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brief — Unpack, Test archive and 7z packing</title>
+<style>
+  :root { color-scheme: light dark; --fg:#1d1f23; --muted:#5b616b; --bg:#fbfbf9; --line:#dfe1e4; --accent:#2f5d8a; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#e6e7e9; --muted:#a1a6ae; --bg:#17191c; --line:#30343a; --accent:#8db4dc; } }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width:46rem; margin:0 auto; padding:3rem 1.5rem 4rem; }
+  h1 { font-size:2.1rem; line-height:1.2; margin:0 0 .5rem; letter-spacing:-.01em; }
+  h2 { font-size:1.35rem; margin:2.5rem 0 .6rem; color:var(--accent); }
+  p.lede { font-size:1.15rem; color:var(--muted); margin:0 0 1.5rem; }
+  ul { padding-left:1.2rem; } li { margin:.3rem 0; }
+  code { font:.9em ui-monospace, "Cascadia Mono", Consolas, monospace; background:color-mix(in srgb, var(--line) 55%, transparent); padding:.05rem .3rem; border-radius:4px; }
+  table { border-collapse:collapse; width:100%; font-size:.95rem; }
+  td, th { border-bottom:1px solid var(--line); padding:.45rem .5rem; text-align:left; vertical-align:top; }
+  th { color:var(--muted); font-weight:600; }
+  .mermaid { margin:1rem 0; }
+</style>
+<body>
+<main>
+<h1>Unpack, Test archive and 7z packing</h1>
+<p class="lede">Alt+F9 unpacks the selected archives in one step, Alt+Shift+F9 checks them for damage, and Pack can now create <code>.7z</code> files.</p>
+
+<h2>TL;DR</h2>
+<p>Today you can open an archive and copy files out of it, but there is no one-step Unpack, no way to check whether an archive is damaged, and Pack refuses <code>.7z</code>. After this change Helm does all three, through the same job queue as Copy and Move, so unpacking gets progress, pause and cancel, the usual "file already exists" questions, and Undo.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li><b>Alt+F9 Unpack</b>: extract one or many selected archives (<code>.zip</code>, <code>.tar</code>, <code>.tar.gz</code>/<code>.tgz</code>, <code>.7z</code>, and <code>.rar</code> when RAR support is built in) into the other pane's folder by default.</li>
+  <li>Options in the Unpack dialog: put each archive into its own subfolder (<code>photos.zip</code> → <code>photos/</code>), keep or drop the folder structure inside the archive, and extract only matching files (for example <code>*.pdf</code>).</li>
+  <li>Files that already exist follow the normal conflict choices: ask, overwrite, overwrite older, skip, or stop.</li>
+  <li>Malicious archives cannot write outside the target folder: entries like <code>../../escape.txt</code>, absolute paths or drive letters are refused one by one with a clear reason.</li>
+  <li>Ctrl+Z after an unpack removes what it extracted and leaves files that were there before untouched.</li>
+  <li><b>Alt+Shift+F9 Test archive</b>: reads every entry and checks its checksum without writing anything to disk, then shows a short report: how many entries were fine, and which ones are damaged, encrypted, unsupported or unreadable (long lists are capped with a "+N more" count). Testing never touches your Undo or Redo history.</li>
+  <li><b>Pack to .7z</b>: name the target <code>something.7z</code> and Pack creates a 7-Zip archive, with the same "no half-written file if cancelled" guarantee as zip and tar.</li>
+  <li>All of it also works from the command line: <code>helm-cli unpack</code>, <code>helm-cli archive-test</code>, and <code>helm-cli pack … out.7z</code>, in the desktop app and in the terminal UI.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>Unpack and Test are new kinds of job in Helm's operation engine, next to Copy, Move and Pack. Unpack reads each archive through the same archive readers Helm already uses for browsing, checks every entry's path before creating anything, and writes files through the normal destination provider, so it works to a local folder, a network share or SFTP alike. Test streams each entry through its checksum and throws the bytes away. 7z creation uses the pure-Rust 7z library Helm already uses for reading, so no external <code>7z</code> program is needed.</p>
+<pre class="mermaid">
+flowchart LR
+  A[Selected archives] --> B{Job}
+  B -- Alt+F9 Unpack --> C[Check each entry path<br/>stays inside target]
+  C -- safe --> D[Conflict choice<br/>ask/overwrite/skip...]
+  D --> E[Write file<br/>+ record for Undo]
+  C -- escapes --> F[Refuse entry<br/>with reason]
+  B -- Alt+Shift+F9 Test --> G[Stream entry through<br/>checksum, discard bytes]
+  G --> H[Report: ok / damaged /<br/>encrypted / unreadable]
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>Two new shortcuts: <b>Alt+F9</b> (Unpack) and <b>Alt+Shift+F9</b> (Test archive), the same chords as Total Commander.</li>
+  <li>New Unpack dialog and Test archive result view in the desktop app and the terminal UI.</li>
+  <li>Pack accepts <code>.7z</code> as the target extension.</li>
+  <li>Selecting non-archive files and pressing Alt+F9 gives a plain "not an archive" message and changes nothing.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li><b>Zip bombs:</b> a tiny archive can expand to huge data. Unpack shows byte progress and can be cancelled at any moment; it does not cap the size by itself.</li>
+  <li><b>7z packing speed:</b> 7z compression is slow on big folders. It runs in the background job queue with progress and cancel, so the window stays responsive.</li>
+  <li><b>Library choice:</b> 7z writing needs the write feature of the existing 7z library (<code>sevenz-rust</code>). If that turns out unsuitable, the implementer stops and asks before adding a different library.</li>
+  <li><b>Overlap:</b> a later change (<i>archive formats and encryption</i>) will add <code>.tar.xz</code>/<code>.tar.zst</code>/<code>.iso</code> and passwords on top of this one.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Creating <code>.rar</code> archives.</li>
+  <li>Password-protected archives: they are reported as "encrypted" and not opened (handled by the later encryption change).</li>
+  <li>Editing an existing <code>.7z</code> in place (adding or deleting entries inside it).</li>
+  <li>A size limit or ratio guard against zip bombs.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>What</th><th>Tasks</th></tr>
+  <tr><td>1. Archive library</td><td>7z writing, streaming checksum checks, hostile test archives</td><td>2</td></tr>
+  <tr><td>2. Operation engine</td><td>Unpack job, Test archive job, 7z in Pack</td><td>3</td></tr>
+  <tr><td>3. Commands, API, CLI</td><td>Commands, shortcuts, API shapes, <code>helm-cli</code> subcommands</td><td>2</td></tr>
+  <tr><td>4. Desktop, TUI, docs</td><td>Dialogs in both frontends, user docs</td><td>3</td></tr>
+</table>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>
