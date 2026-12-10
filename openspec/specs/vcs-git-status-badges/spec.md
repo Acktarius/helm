@@ -1,7 +1,7 @@
 # vcs-git-status-badges Specification
 
 ## Purpose
-TBD - created by archiving change git-status-badges. Update Purpose after archive.
+Show Git status for visible files and folders while keeping directory navigation responsive.
 
 ## Requirements
 
@@ -26,7 +26,12 @@ When Git integration is enabled, local panes inside a Git worktree SHALL show a 
 
 ### Requirement: Pane header shows Git state
 
-The pane header SHALL show branch or detached commit and the scan state: pending, current, refreshing, stale or unavailable.
+The pane header SHALL show the branch or detached commit and the current, refreshing, stale or unavailable scan state. On desktop, initial pending discovery SHALL be silent. Git scan updates SHALL fit within the existing header height and preserve file-list keyboard focus.
+
+#### Scenario: First visit to a folder
+
+- **WHEN** a user enters a folder by double-click or Enter and moves the cursor while Git discovery is pending
+- **THEN** the cursor moves immediately and a later badge update preserves the cursor, keyboard focus and the vertical position of the list
 
 #### Scenario: Refresh failure
 

@@ -24,6 +24,7 @@ import { paneTestId } from "./paneTestIds";
 export interface ActivePaneFocusDeps {
   /** Core's active side, or null while the workspace is not readable. */
   activeSide: () => PaneSide | null;
+  activeFolder: () => string | null;
   /** True while any modal chrome owns the keyboard (`shouldSuppressChords`). */
   overlayOwnsFocus: () => boolean;
   /** Tracked so a pane re-render (route change) re-checks focus. */
@@ -67,29 +68,36 @@ export function activePaneNeedsFocus(
 export function createActivePaneFocus(deps: ActivePaneFocusDeps): void {
   const doc = deps.doc ?? document;
   let lastSide: PaneSide | null = null;
+  let lastFolder: string | null = null;
   let disposed = false;
 
-  function check(sideChanged: boolean) {
+  function check(sideChanged: boolean, folderChanged: boolean) {
     if (disposed || deps.overlayOwnsFocus()) return;
     const side = deps.activeSide();
     if (side == null) return;
-    if (activePaneNeedsFocus(doc, side, sideChanged)) deps.focusPane(side);
+    const navigationControl = doc.activeElement?.closest(
+      `.toolbar__nav-button, [data-testid="${paneTestId(side)}"] .panel__breadcrumbs`,
+    );
+    if ((folderChanged && navigationControl) || activePaneNeedsFocus(doc, side, sideChanged)) deps.focusPane(side);
   }
 
   // Deferred: an overlay's own close handler (which may hand focus to its
   // opener) runs first, and the pane DOM for a new route is in place.
-  function schedule(sideChanged: boolean) {
-    queueMicrotask(() => check(sideChanged));
+  function schedule(sideChanged: boolean, folderChanged = false) {
+    queueMicrotask(() => check(sideChanged, folderChanged));
   }
 
   createEffect(() => {
     const side = deps.activeSide();
     const owned = deps.overlayOwnsFocus();
+    const folder = deps.activeFolder();
     deps.revision();
+    const folderChanged = lastFolder != null && folder != null && lastFolder !== folder;
+    lastFolder = folder;
     if (side == null || owned) return;
     const sideChanged = lastSide != null && lastSide !== side;
     lastSide = side;
-    schedule(sideChanged);
+    schedule(sideChanged, folderChanged);
   });
 
   onMount(() => {

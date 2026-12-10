@@ -20,6 +20,7 @@ beforeEach(() => {
     <div data-testid="pane-left"><button data-testid="pane-left-breadcrumb-0">C:</button><div data-testid="pane-left-rows" tabindex="0"></div></div>
     <div data-testid="pane-right"><div data-testid="pane-right-rows" tabindex="0"></div></div>
     <button data-testid="toolbar">Find</button>
+    <button class="toolbar__nav-button" data-testid="toolbar-nav-up">Up</button>
     <div data-testid="dialog"><input data-testid="prompt" /></div>`;
 });
 afterEach(() => { dispose?.(); dispose = undefined; document.body.innerHTML = ""; });
@@ -32,12 +33,26 @@ function install(initial: PaneSide | null = "left") {
     const [side, setSide] = createSignal<PaneSide | null>(initial);
     const [overlay, setOverlay] = createSignal(false);
     const [revision, setRevision] = createSignal(0);
+    const [folder, setFolder] = createSignal("/work/child");
     createActivePaneFocus({
-      activeSide: side, overlayOwnsFocus: overlay, revision, focusPane: (s) => focusPaneRows(s),
+      activeSide: side, activeFolder: folder, overlayOwnsFocus: overlay, revision, focusPane: (s) => focusPaneRows(s),
     });
-    return { setSide, setOverlay, bump: () => setRevision((n) => n + 1) };
+    return { setSide, setOverlay, setFolder, bump: () => setRevision((n) => n + 1) };
   });
 }
+
+it("returns focus from Up to the listing when the folder changes, even with a subsequent Git refresh", async () => {
+  const shell = install();
+  await flush();
+  el("toolbar-nav-up").focus();
+  shell.bump();
+  await flush();
+  expect(document.activeElement).toBe(el("toolbar-nav-up"));
+  shell.setFolder("/work");
+  shell.bump();
+  await flush();
+  expect(document.activeElement).toBe(el("pane-left-rows"));
+});
 
 it("focuses the active pane rows at startup once the workspace is readable", async () => {
   const shell = install(null);
