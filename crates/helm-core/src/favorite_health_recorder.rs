@@ -1,4 +1,4 @@
-//! A single bounded writer; callers only try a short in-memory queue lock.
+//! A single bounded writer. Health admissions synchronize only on its in-memory queue.
 use crate::favorite_capture::{CaptureHealth, CaptureJob, CaptureRoute};
 use crate::favorite_identity::FavoriteHealthTargetGuard;
 use crate::favorite_state_store::{
@@ -82,6 +82,8 @@ struct Counts {
     coalesced: AtomicU64,
     watches: AtomicU64,
     published: AtomicU64,
+    #[cfg(test)]
+    contended_admissions: AtomicU64,
 }
 /// Clone under the workspace lock; flush only after releasing that lock.
 /// Dropping a handle never joins or waits for a worker.
@@ -410,10 +412,7 @@ impl FavoriteHealthFlushHandle {
             max: 128,
         })?;
         let result = (|| {
-            let mut queue = self
-                .queue
-                .try_lock()
-                .map_err(|_| FavoriteStateDiagnostic::Busy)?;
+            let mut queue = self.health_admission_queue()?;
             if queue.admissions == FAVORITE_HEALTH_QUEUE_EVENTS
                 || queue.events.len() == FAVORITE_HEALTH_QUEUE_EVENTS
             {
@@ -440,6 +439,24 @@ impl FavoriteHealthFlushHandle {
         }
         result
     }
+
+    fn health_admission_queue(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Queue>, FavoriteStateDiagnostic> {
+        // The worker releases the queue before processing a message, so even
+        // a blocked sidecar read, write, or notification cannot hold this lock.
+        #[cfg(test)]
+        if matches!(
+            self.queue.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ) {
+            self.counts
+                .contended_admissions
+                .fetch_add(1, Ordering::Release);
+        }
+        self.queue.lock().map_err(|_| FavoriteStateDiagnostic::Busy)
+    }
+
     pub fn dropped_updates(&self) -> u64 {
         self.counts.dropped.load(Ordering::Relaxed)
     }
@@ -531,10 +548,7 @@ impl FavoriteHealthFlushHandle {
             }
         }
         let result = (|| {
-            let mut queue = self
-                .queue
-                .try_lock()
-                .map_err(|_| FavoriteStateDiagnostic::Busy)?;
+            let mut queue = self.health_admission_queue()?;
             if queue.admissions == FAVORITE_HEALTH_QUEUE_EVENTS
                 || queue.events.len() == FAVORITE_HEALTH_QUEUE_EVENTS
             {
