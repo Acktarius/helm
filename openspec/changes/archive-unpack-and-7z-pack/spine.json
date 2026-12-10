@@ -1,0 +1,42 @@
+{
+  "change": "archive-unpack-and-7z-pack",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "archive-unpack: Unpack job extracts one or more archives with path containment",
+      "library": "crates/helm-ops (Unpack planning/execution, group 2); crates/helm-vfs archive providers; crates/helm-testkit/src/archive_fixtures.rs",
+      "runtimeOwner": "helm_ops::Engine::submit(JobRequest::Unpack) via helm-core file.unpack from helm-cli unpack, desktop Alt+F9 dialog, TUI Alt+F9 prompt",
+      "writes": "extracted files/folders under the destination root; queue.jsonl job + undo entry",
+      "reads": "archive members through helm-vfs archive providers",
+      "uiConsumer": "job progress/history; helm-cli unpack --json; desktop/TUI Unpack dialogs",
+      "evidence": "pending group 2-4: crates/helm-ops/tests (unpack), apps/helm-cli product loop (forge e2e run)"
+    },
+    {
+      "capability": "archive-unpack: TestArchive verifies archive integrity without extracting to disk",
+      "library": "crates/helm-vfs/src/archive/verify.rs (verify_archive)",
+      "runtimeOwner": "helm_ops::Engine::submit(JobRequest::TestArchive) via helm-core file.archive_test from helm-cli archive-test, desktop Alt+Shift+F9, TUI Alt+Shift+F9",
+      "writes": "bounded verification summary on the job record (no files)",
+      "reads": "archive bytes through the source provider",
+      "uiConsumer": "archive-test report query/event; helm-cli archive-test --json; desktop/TUI result views",
+      "evidence": "crates/helm-vfs/tests/archive_verify.rs (tasks/1.1-sevenz-writer-and-verify/tdd-runs.jsonl); pending group 2-4 engine/CLI evidence"
+    },
+    {
+      "capability": "archive-pack: .7z as a pack destination",
+      "library": "crates/helm-vfs/src/archive/sevenz_pack.rs, archive/pack.rs",
+      "runtimeOwner": "helm_ops::Engine::submit(JobRequest::Pack) via helm-core file.pack from helm-cli pack, desktop/TUI pack dialogs",
+      "writes": "atomically published .7z archive at the destination",
+      "reads": "source files",
+      "uiConsumer": "pack job progress; helm-cli pack out.7z",
+      "evidence": "crates/helm-vfs/tests/archive_pack.rs (tasks/1.1-sevenz-writer-and-verify/tdd-runs.jsonl); pending 2.3 helm-ops + 3.2 CLI"
+    },
+    {
+      "capability": "keymap + frontend-api: Alt+F9 file.unpack, Alt+Shift+F9 file.archive_test, UnpackArgs/ArchiveTestArgs/report shapes",
+      "library": "crates/helm-core command registry + default.toml; crates/helm-api",
+      "runtimeOwner": "helm-core command dispatch from desktop/TUI key handling and helm-cli",
+      "writes": "N/A (dispatch only)",
+      "reads": "default.toml keymap",
+      "uiConsumer": "desktop/TUI keymaps, API snapshot",
+      "evidence": "pending group 3: helm-api/helm-core snapshot tests"
+    }
+  ]
+}

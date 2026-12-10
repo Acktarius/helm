@@ -48,8 +48,9 @@ type MemberResult = Result<(), ArchiveVerifyFailure>;
 /// name are returned directly. The caller owns any result retention and path
 /// policy. Cancellation is polled before members and before each bounded read.
 ///
-/// TAR and TAR.GZ stream directly from the provider. 7z and ZIP without a
-/// seekable OS path buffer the compressed archive. RAR testing is unsupported.
+/// TAR and TAR.GZ stream directly from the provider. ZIP and 7z read a
+/// seekable OS file when the provider has one and otherwise buffer the
+/// compressed archive. RAR testing is unsupported.
 pub fn verify_archive(
     provider: &dyn VfsProvider,
     path: &VPath,
@@ -76,8 +77,7 @@ pub fn verify_archive(
         ArchiveKind::Tar | ArchiveKind::TarGz => {
             verify_tar_source(provider, path, kind, &mut verify)
         }
-        ArchiveKind::SevenZ => read_compressed(provider, path, &poll)
-            .and_then(|bytes| verify_sevenz(bytes, &mut verify)),
+        ArchiveKind::SevenZ => verify_sevenz_source(provider, path, &mut verify),
         ArchiveKind::Rar => {
             Err(ArchiveVerifyFailure::Unsupported("RAR integrity testing".to_owned()).into())
         }
@@ -277,10 +277,34 @@ fn verify_tar(reader: impl Read, verify: &mut Verifier<'_>) -> Result<(), Archiv
     verify.drain(&mut archive.into_inner(), None)
 }
 
-fn verify_sevenz(bytes: Vec<u8>, verify: &mut Verifier<'_>) -> Result<(), ArchiveVerifyError> {
+fn verify_sevenz_source(
+    provider: &dyn VfsProvider,
+    path: &VPath,
+    verify: &mut Verifier<'_>,
+) -> Result<(), ArchiveVerifyError> {
+    // A seekable OS file keeps the compressed archive on disk; only providers
+    // without one (SFTP, nested archives) buffer it.
+    if let Ok(os_path) = provider.to_os_path(path) {
+        let file =
+            File::open(os_path).map_err(|err| ArchiveVerifyFailure::Unreadable(err.to_string()))?;
+        let len = file
+            .metadata()
+            .map_err(|err| ArchiveVerifyFailure::Unreadable(err.to_string()))?
+            .len();
+        verify_sevenz(io::BufReader::new(file), len, verify)
+    } else {
+        let bytes = read_compressed(provider, path, verify.poll)?;
+        let len = bytes.len() as u64;
+        verify_sevenz(Cursor::new(bytes), len, verify)
+    }
+}
+
+fn verify_sevenz(
+    mut reader: impl Read + Seek,
+    len: u64,
+    verify: &mut Verifier<'_>,
+) -> Result<(), ArchiveVerifyError> {
     verify.check()?;
-    let len = bytes.len() as u64;
-    let mut reader = Cursor::new(bytes);
     let mut archive = SevenZArchive::read(&mut reader, len, &[]).map_err(sevenz_failure)?;
     separate_sevenz_empty_entries(&mut archive, verify)?;
     for (index, folder) in archive.folders.iter().enumerate() {

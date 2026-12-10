@@ -218,3 +218,108 @@ fn missing_source_and_unsupported_format_are_distinct() {
         ))
     ));
 }
+
+/// Serves archives only through `to_os_path`: a streamed `read` fails, so a
+/// verifier that buffers the whole archive through `read` cannot pass.
+struct OsPathOnlyProvider {
+    local: LocalProvider,
+}
+
+impl helm_vfs::VfsProvider for OsPathOnlyProvider {
+    fn capabilities(&self) -> helm_vfs::Capabilities {
+        helm_vfs::Capabilities {
+            read: true,
+            ..helm_vfs::Capabilities::default()
+        }
+    }
+
+    fn read(&self, _path: &VPath) -> helm_vfs::Result<helm_vfs::ReadHandle> {
+        Err(helm_vfs::VfsError::Io {
+            message: "whole-archive read must not be used when an OS path exists".to_owned(),
+        })
+    }
+
+    fn to_os_path(&self, path: &VPath) -> helm_vfs::Result<std::path::PathBuf> {
+        self.local.to_os_path(path)
+    }
+}
+
+#[test]
+fn seekable_formats_verify_from_the_os_path_without_reading_the_whole_archive() {
+    let payload = b"seekable member";
+    for kind in [ArchiveKind::Zip, ArchiveKind::SevenZ] {
+        let fixture = Fixture::pack(kind, payload);
+        let provider = OsPathOnlyProvider {
+            local: LocalProvider::new(fixture.dir.path().to_path_buf()),
+        };
+        let mut members = Vec::new();
+        verify_archive(
+            &provider,
+            &fixture.archive,
+            kind,
+            &|| false,
+            &mut |_| {},
+            &mut |name, status| members.push((name.to_owned(), status)),
+        )
+        .unwrap_or_else(|err| panic!("{kind:?} verified from its OS path: {err}"));
+        assert_eq!(members, [(MEMBER.to_owned(), Ok(()))], "{kind:?}");
+    }
+}
+
+#[test]
+fn sevenz_empty_member_between_streamed_members_keeps_each_member_aligned() {
+    let dir = tempfile::tempdir().expect("fixture directory");
+    let members: [(&str, &[u8]); 3] = [
+        ("a.txt", b"first streamed member"),
+        ("empty.txt", b""),
+        ("c.txt", b"third member, a different length"),
+    ];
+    for (name, bytes) in members {
+        std::fs::write(dir.path().join(name), bytes).expect("member fixture");
+    }
+    let provider = LocalProvider::new(dir.path().to_path_buf());
+    let sources: Vec<VPath> = members
+        .iter()
+        .map(|(name, _)| VPath::parse(&format!("/{name}")).expect("source path"))
+        .collect();
+    let inputs: Vec<PackInput<'_>> = members
+        .iter()
+        .zip(&sources)
+        .map(|((name, _), source)| PackInput {
+            member_name: name,
+            source,
+        })
+        .collect();
+    let archive = VPath::parse("/mixed.7z").expect("archive path");
+    pack_and_publish(
+        &provider,
+        &inputs,
+        &archive,
+        ArchiveKind::SevenZ,
+        &|| false,
+        None,
+        WriteOptions::default(),
+    )
+    .expect("pack fixture");
+
+    let mut reported = Vec::new();
+    let mut processed = 0;
+    verify_archive(
+        &provider,
+        &archive,
+        ArchiveKind::SevenZ,
+        &|| false,
+        &mut |count| processed += count,
+        &mut |name, status| reported.push((name.to_owned(), status)),
+    )
+    .expect("valid archive");
+    reported.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut expected: Vec<_> = members
+        .iter()
+        .map(|(name, _)| ((*name).to_owned(), Ok(())))
+        .collect();
+    expected.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(reported, expected);
+    let total: usize = members.iter().map(|(_, bytes)| bytes.len()).sum();
+    assert_eq!(processed, total as u64);
+}
