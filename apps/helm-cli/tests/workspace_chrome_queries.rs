@@ -104,6 +104,15 @@ fn fresh_workspace(
     run_workspace(root, stores.path(), environment.path(), script, configure)
 }
 
+fn disable_recent_folders(stores: &Path) {
+    // Recording visits hydrates the drive cache before the first directive.
+    fs::write(
+        stores.join("settings.toml"),
+        "version = 1\n[navigation]\nrecord_recent_folders = false\n",
+    )
+    .expect("settings without recent folders");
+}
+
 fn json_records(output: &str, prefix: &str) -> Vec<Value> {
     output
         .lines()
@@ -292,7 +301,7 @@ fn sort_ui_entry_and_functional_filter_are_freshly_observable() {
          query pane-chrome left\nquery window left\n\
          exec nav.quick_filter {\"pattern\":\"large\"}\n\
          query pane-chrome left\nquery window left\n",
-        |_, _| {},
+        |_, stores| disable_recent_folders(stores),
     );
     assert!(
         output.status.success(),
@@ -440,6 +449,7 @@ fn pane_chrome_reports_longest_mounted_capacity_in_binary_product_loop() {
         &pane_path,
         "query pane-chrome left\nexec locations.list {\"refresh\":false}\nquery locations\nquery pane-chrome left\n",
         |command, stores| {
+            disable_recent_folders(stores);
             let drives = stores.join("drives.json");
             fs::write(&drives, serde_json::to_vec(&fixture).expect("drives JSON"))
                 .expect("drives fixture");
