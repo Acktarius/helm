@@ -297,7 +297,10 @@ fn assert_rejected(err: VfsError, key: &ArchiveKey, source: &PasswordSource) {
             archive: key.path.clone(),
         }
     );
-    assert_eq!(*source.rejections.lock().unwrap(), [key.clone()]);
+    assert_eq!(
+        source.rejections.lock().unwrap().as_slice(),
+        std::slice::from_ref(key)
+    );
 }
 
 #[test]
