@@ -82,6 +82,13 @@ describe("context-menu registry projector", () => {
         shortcut: "",
         testId: "context-menu-file-copy-path",
       },
+      {
+        kind: "command",
+        id: "file.copy_path",
+        title: "Copy Paths",
+        shortcut: "",
+        testId: "context-menu-file-copy-paths",
+      },
     ]);
   });
 
