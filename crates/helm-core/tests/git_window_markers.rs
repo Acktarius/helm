@@ -133,6 +133,7 @@ fn local_window_starts_pending_and_invalidation_reveals_marks() {
     let repo = temp.path().join("repo");
     std::fs::create_dir_all(repo.join("nested")).expect("nested folder");
     git(&repo, &["init", "-b", "fixture"]);
+    std::fs::write(repo.join("nested/tracked"), "clean").expect("tracked folder");
     for name in ["modified", "both", "conflict", "clean"] {
         std::fs::write(repo.join(name), "original\n").expect("tracked file");
     }
@@ -154,6 +155,8 @@ fn local_window_starts_pending_and_invalidation_reveals_marks() {
     );
     std::fs::write(repo.join("both"), "staged\n").expect("staged content");
     git(&repo, &["add", "both"]);
+    std::fs::create_dir(repo.join("new-folder")).expect("untracked folder");
+    std::fs::write(repo.join("new-folder/new"), "new").expect("untracked child");
     let changed_children = ["nested/change"];
     for name in ["both", "modified", "untracked", "ignored"]
         .into_iter()
@@ -203,6 +206,10 @@ fn local_window_starts_pending_and_invalidation_reveals_marks() {
         result["git"]["state"] == "current"
     });
     assert_eq!(current["git"]["detached_commit"], &oid[..7]);
+    assert_eq!(
+        marker(&current, "new-folder"),
+        marker(&current, "untracked")
+    );
     assert_eq!(
         marker(&current, "modified"),
         &json!({"change":{"index":".","worktree":"M","conflicted":false}})

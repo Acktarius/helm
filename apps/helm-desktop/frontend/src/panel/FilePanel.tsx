@@ -34,7 +34,7 @@ import { closeFindResults, fetchPanelWindow } from "./paneChromeController";
 import { FindResultsStrip, findResultsHeading, matchCount } from "./FindResultsStrip";
 import { FedHitLocation, FedHitName } from "./FedHitName";
 import { matchPosition } from "../overlays/find";
-import { describeGitMarker, gitHeader, gitMarkerAt } from "./gitMarkers";
+import { describeGitMarker, describeSvnMarker, gitHeader, gitMarkerAt } from "./gitMarkers";
 import { createFindResultsExit } from "./findResultsExit";
 import {
   FED_FILTER_REASON,
@@ -349,16 +349,29 @@ export interface FilePanelProps {
   onFindResultsClosed?: (tab: number, outcome: AddressedOutcome) => void;
 }
 
+function PaneBadge(props: { id: string; provider: string; description: { text: string; label: string } }) {
+  const text = () => props.description.text;
+  return (
+    <span class="row__git-marker" id={props.id} role="img" aria-label={props.description.label} title={props.description.label}
+      data-vcs-provider={props.provider}>
+      {text().startsWith("+") ? text() : Array.from(text(), mark => <span data-vcs-mark={mark}>{mark}</span>)}
+    </span>
+  );
+}
+
 export function FilePanel(props: FilePanelProps) {
   const projectionState = createTabBoundPanelProjection(() => props.tab);
   const owningTab = () => props.tab;
   const window_ = projectionState.window;
-  const [badgeRefresh, setBadgeRefresh] = createSignal<{ listing: WindowResult; git: WindowResult["git"] }>();
-  const git = () => {
+  const [badgeRefresh, setBadgeRefresh] = createSignal<{ listing: WindowResult; window: Pick<WindowResult, "git" | "svn"> }>();
+  const badgeWindow = () => {
     const listing = window_();
     const refresh = badgeRefresh();
-    return refresh && refresh.listing === listing ? refresh.git : listing?.git;
+    return refresh && refresh.listing === listing ? refresh.window : listing;
   };
+  const git = () => badgeWindow()?.git;
+  const svn = () => badgeWindow()?.svn;
+  const vcsName = () => svn() ? "SVN" : "Git";
   // A Git invalidation carries decorations only. Its reply can race a cursor
   // move or a directory change, so never publish the listing from this read.
   let appliedBadges: { tab: number; revision: number } | undefined;
@@ -373,7 +386,7 @@ export function FilePanel(props: FilePanelProps) {
     if (listing !== window_() || window.source_id !== listing.source_id ||
         window.generation !== listing.generation || window.rows.length !== listing.rows.length ||
         !window.rows.every((row, i) => row.name === listing.rows[i]?.name)) return;
-    setBadgeRefresh({ listing, git: window.git });
+    setBadgeRefresh({ listing, window: { git: window.git, svn: window.svn } });
     appliedBadges = { tab, revision };
   });
   createEffect(() => {
@@ -384,10 +397,14 @@ export function FilePanel(props: FilePanelProps) {
   });
   const gitHeaderText = createMemo(() => {
     const status = git();
+    const workingCopy = svn();
+    if (workingCopy && workingCopy.state !== "pending") {
+      return ["SVN", workingCopy.state, workingCopy.reason].filter(Boolean).join(" ");
+    }
     return status && status.state !== "pending" ? gitHeader(status) : null;
   });
   const hasGitGutter = createMemo(() => {
-    const status = git();
+    const status = svn() ?? git();
     return status != null && status.state !== "pending" && status.state !== "unavailable";
   });
   const badgePosition = () => props.gitBadgePosition ?? "right";
@@ -1942,7 +1959,7 @@ export function FilePanel(props: FilePanelProps) {
           </>)}
         </For>
         <Show when={showRightGitColumn()}>
-          <span class="panel__sort-label panel__sort-label--vcs" data-testid={`pane-${props.side}-vcs-header`}>Git</span>
+          <span class="panel__sort-label panel__sort-label--vcs" data-testid={`pane-${props.side}-vcs-header`}>{vcsName()}</span>
         </Show>
       </div>
       <Show when={failureMessage()}>
@@ -2005,6 +2022,11 @@ export function FilePanel(props: FilePanelProps) {
                       const marker = () => gitMarkerAt(git(), rowIdx);
                       const markerDescription = createMemo(
                         () => {
+                          const workingCopy = svn();
+                          if (workingCopy) {
+                            const value = workingCopy.markers[rowIdx];
+                            return hasGitGutter() && value ? describeSvnMarker(value) : null;
+                          }
                           const value = marker();
                           return value == null ? null : describeGitMarker(value);
                         },
@@ -2132,13 +2154,7 @@ export function FilePanel(props: FilePanelProps) {
                               fallback={<span class="row__git-marker-slot" aria-hidden="true" />}
                             >
                               {description => (
-                                <span
-                                  class="row__git-marker"
-                                  id={`${option().id}-git`}
-                                  role="img"
-                                  aria-label={description().label}
-                                  title={description().label}
-                                >{description().text}</span>
+                                <PaneBadge id={option().id + "-git"} provider={vcsName()} description={description()} />
                               )}
                             </Show>
                           </Show>
@@ -2327,13 +2343,7 @@ export function FilePanel(props: FilePanelProps) {
                           <span class="row__vcs-cell">
                             <Show when={markerDescription()}>
                               {description => (
-                                <span
-                                  class="row__git-marker"
-                                  id={`${option().id}-git`}
-                                  role="img"
-                                  aria-label={description().label}
-                                  title={description().label}
-                                >{description().text}</span>
+                                <PaneBadge id={option().id + "-git"} provider={vcsName()} description={description()} />
                               )}
                             </Show>
                           </span>

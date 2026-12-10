@@ -47,6 +47,7 @@ fn pane(state: GitScanState, width: u16) -> PaneRender {
             selection_context: None,
             quick_search: None,
             usage: None,
+            svn: None,
             git: Some(Box::new(GitWindow {
                 state,
                 branch: Some("marker-fixture".into()),
@@ -116,9 +117,9 @@ fn git_markers_render_as_text_and_keep_names_in_narrow_panes() {
             .iter()
             .zip([
                 "M ".into(),
-                "UU*".into(),
+                "!".into(),
                 format!("+{}", rows.len()),
-                "!!".into(),
+                "I".into(),
             ])
             .enumerate()
         {
@@ -158,7 +159,7 @@ fn git_markers_header_reports_scan_state_and_dim_setting_is_re_read() {
         .unwrap();
     let dimmed = paint(&app, &pane, &theme, width);
     assert_eq!(Some(dimmed[(x, ignored)].fg), theme.muted.fg);
-    assert!(line(&dimmed, ignored).contains("!!"));
+    assert!(line(&dimmed, ignored).contains(" I"));
 
     for state in [GitScanState::Pending, GitScanState::Unavailable] {
         let git = pane.window.as_mut().unwrap().git.as_mut().unwrap();
@@ -174,7 +175,7 @@ fn git_markers_header_reports_scan_state_and_dim_setting_is_re_read() {
             }),
             "{path}"
         );
-        assert!(!line(&buffer, ignored).contains("!!"));
+        assert!(!line(&buffer, ignored).contains(" I"));
     }
 }
 
@@ -223,4 +224,42 @@ fn git_markers_follow_vcs_badge_position_right_and_left() {
         left_row.find("M ").unwrap() < left_row.find("file").unwrap(),
         "expected badge left of name: {left_row}"
     );
+}
+
+#[test]
+fn svn_pane_shows_a_blue_new_folder_and_neutral_descendant_count() {
+    let disk = tempfile::tempdir().unwrap();
+    let app = crate::test_support::open_isolated_app(disk.path());
+    let theme = TuiTheme::from_choice_with_truecolor(helm_api::ThemeChoice::Dark, true);
+    let mut pane = pane(GitScanState::Current, 90);
+    let window = pane.window.as_mut().unwrap();
+    window.git = None;
+    window.rows[3].is_dir = true;
+    window.svn = Some(Box::new(helm_api::SvnWindow {
+        state: GitScanState::Current,
+        reason: None,
+        markers: vec![
+            None,
+            None,
+            Some(helm_api::SvnMarker::Change {
+                content: '?',
+                properties: ' ',
+                tree_conflicted: false,
+            }),
+            Some(helm_api::SvnMarker::Folder {
+                changed_descendants: 2,
+            }),
+        ],
+    }));
+    let buffer = paint(&app, &pane, &theme, 90);
+    let body = calculate_pane_layout(buffer.area, false).body;
+    let y = body.y + 2;
+    let x = (0..buffer.area.width)
+        .find(|&x| buffer[(x, y)].symbol() == "N")
+        .expect("new-folder badge");
+    assert_eq!(
+        Some(buffer[(x, y)].fg),
+        theme.file_color(helm_api::FileColorSlot::Blue)
+    );
+    assert!(line(&buffer, y + 1).contains("+2"));
 }

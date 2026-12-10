@@ -1254,6 +1254,7 @@ impl FindSession {
             selection_context: None,
             quick_search: None,
             usage: None,
+            svn: None,
             git: None,
             initial_read_count: None,
             file_colors_recheck_at: colors.and_then(|colors| colors.recheck_at()),

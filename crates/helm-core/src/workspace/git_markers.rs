@@ -19,6 +19,9 @@ use super::TaggedEvent;
 #[cfg(test)]
 mod git_rescan_tests;
 
+mod svn_pane;
+use svn_pane::{svn_index, svn_window};
+
 const DISCOVERY_LIMIT: usize = 32;
 const WATCH_TICK: Duration = Duration::from_millis(50);
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(100);
@@ -28,12 +31,32 @@ const FOLDER_WATCH_DEBOUNCE: Duration = Duration::from_millis(250);
 enum Directory {
     Pending(u64),
     OutsideWorktree,
+    Svn {
+        root: PathBuf,
+        path: PathBuf,
+    },
     Unavailable(String),
     Worktree {
         root: PathBuf,
         path: PathBuf,
         git_dir: Option<PathBuf>,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum PaneVcs {
+    Git,
+    Svn,
+}
+
+impl Directory {
+    fn repository(&self) -> Option<(PaneVcs, &PathBuf)> {
+        match self {
+            Self::Worktree { root, .. } => Some((PaneVcs::Git, root)),
+            Self::Svn { root, .. } => Some((PaneVcs::Svn, root)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -46,6 +69,7 @@ struct Checked {
 
 struct Cache {
     scans: Scans,
+    svn_scans: Scans<helm_vcs::MarkerIndex>,
     directories: VecDeque<(PathBuf, Directory)>,
     checked: HashMap<PathBuf, Checked>,
     tabs: HashMap<TabId, PathBuf>,
@@ -74,6 +98,13 @@ impl Cache {
                 Some(Directory::Worktree { root, git_dir, .. }) => Some((root, git_dir)),
                 _ => None,
             })
+    }
+
+    fn rescan(&mut self, vcs: PaneVcs, root: &Path) {
+        match vcs {
+            PaneVcs::Git => self.scans.request(root, true),
+            PaneVcs::Svn => self.svn_scans.request(root, true),
+        }
     }
 
     fn notify(
@@ -105,6 +136,13 @@ impl Shared {
 
     fn settle_scans(&self) {
         let mut cache = self.lock();
+        let svn = cache.svn_scans.settle();
+        if !svn.is_empty() {
+            cache.notify(
+                &self.events,
+                |_, entry| matches!(entry, Some(Directory::Svn { root, .. }) if svn.contains(root)),
+            );
+        }
         let changed = cache.scans.settle();
         if !changed.is_empty() {
             cache.notify(&self.events, |_, entry| {
@@ -117,13 +155,15 @@ impl Shared {
         let mut cache = self.lock();
         let roots: HashSet<_> = tabs
             .into_iter()
-            .filter_map(|tab| match cache.tab_directory(tab) {
-                Some(Directory::Worktree { root, .. }) => Some(root.clone()),
-                _ => None,
+            .filter_map(|tab| {
+                cache
+                    .tab_directory(tab)?
+                    .repository()
+                    .map(|(vcs, root)| (vcs, root.clone()))
             })
             .collect();
-        for root in roots {
-            cache.scans.request(&root, true);
+        for (vcs, root) in roots {
+            cache.rescan(vcs, &root);
         }
     }
 
@@ -132,12 +172,12 @@ impl Shared {
         if !cache.visible.contains(&Some(tab)) {
             return;
         }
-        if let Some(Directory::Worktree { root, .. }) = cache.tab_directory(tab) {
+        if let Some((vcs, root)) = cache.tab_directory(tab).and_then(Directory::repository) {
             let root = root.clone();
             if let Some(worker) = &cache.worker {
-                let _ = worker.send(Work::FolderChanged { root });
+                let _ = worker.send(Work::FolderChanged { vcs, root });
             } else {
-                cache.scans.request(&root, true);
+                cache.rescan(vcs, &root);
             }
         }
     }
@@ -146,11 +186,14 @@ impl Shared {
 enum Work {
     SyncWatches,
     FolderChanged {
+        vcs: PaneVcs,
         root: PathBuf,
     },
     Discover {
         path: PathBuf,
         ticket: u64,
+        git: bool,
+        svn: bool,
     },
     Check {
         root: PathBuf,
@@ -171,14 +214,17 @@ impl GitMarkers {
     pub(super) fn new(events: Sender<TaggedEvent>) -> Self {
         let shared = Arc::new_cyclic(|shared: &Weak<Shared>| {
             let weak = shared.clone();
-            let scans = Scans::default().with_waker(Arc::new(move || {
+            let wake = Arc::new(move || {
                 if let Some(shared) = weak.upgrade() {
                     shared.settle_scans();
                 }
-            }));
+            });
+            let scans = Scans::default().with_waker(wake.clone());
+            let svn_scans = Scans::new(svn_index).with_waker(wake);
             Shared {
                 cache: Mutex::new(Cache {
                     scans,
+                    svn_scans,
                     directories: VecDeque::new(),
                     checked: HashMap::new(),
                     tabs: HashMap::new(),
@@ -242,20 +288,22 @@ impl GitMarkers {
         }
     }
 
-    pub(super) fn clear(&mut self) {
+    pub(super) fn clear(&mut self, keep_git_scans: bool) {
         self.cancel.store(true, Ordering::Release);
         self.worker = None;
         let worker_handle = self.worker_handle.take();
         self.cancel = Arc::new(AtomicBool::new(false));
         let scan_workers = {
             let mut cache = self.shared.lock();
-            cache.notify(&self.shared.events, |_, entry| {
-                !matches!(entry, Some(Directory::OutsideWorktree))
-            });
+            cache.notify(&self.shared.events, |_, _| true);
             cache.tabs.clear();
             cache.worker = None;
-            let scan_workers = cache.scans.cancel_and_take_workers();
-            cache.scans.reset();
+            let mut scan_workers = cache.svn_scans.cancel_and_take_workers();
+            cache.svn_scans.reset();
+            if !keep_git_scans {
+                scan_workers.extend(cache.scans.cancel_and_take_workers());
+                cache.scans.reset();
+            }
             cache.directories.clear();
             cache.checked.clear();
             scan_workers
@@ -274,13 +322,18 @@ impl GitMarkers {
         path: PathBuf,
         rows: &[Row],
         names: &[Option<VfsName>],
-    ) -> Option<Box<GitWindow>> {
+        git: bool,
+        svn: bool,
+    ) -> PaneWindows {
         let worker = match self.worker() {
             Ok(worker) => worker,
             Err(error) => {
-                let mut window = blank_window(GitScanState::Unavailable, rows.len());
-                window.reason = Some(error.to_string());
-                return Some(Box::new(window));
+                return empty_pane_window(
+                    git,
+                    GitScanState::Unavailable,
+                    Some(error.to_string()),
+                    rows.len(),
+                );
             }
         };
         let mut cache = self.shared.lock();
@@ -298,6 +351,8 @@ impl GitMarkers {
                 match worker.send(Work::Discover {
                     path: path.clone(),
                     ticket,
+                    git,
+                    svn,
                 }) {
                     Ok(()) => Directory::Pending(ticket),
                     Err(error) => Directory::Unavailable(error.to_string()),
@@ -314,12 +369,24 @@ impl GitMarkers {
             }
         }
         let window = match entry {
-            Directory::Pending(_) => blank_window(GitScanState::Pending, rows.len()),
-            Directory::OutsideWorktree => return None,
+            Directory::Pending(_) => {
+                return empty_pane_window(git, GitScanState::Pending, None, rows.len())
+            }
+            Directory::OutsideWorktree => return (None, None),
+            Directory::Svn { root, path } => {
+                cache.svn_scans.request(&root, false);
+                return (
+                    None,
+                    Some(Box::new(svn_window(
+                        cache.svn_scans.state(&root),
+                        &path,
+                        rows,
+                        names,
+                    ))),
+                );
+            }
             Directory::Unavailable(reason) => {
-                let mut window = blank_window(GitScanState::Unavailable, rows.len());
-                window.reason = Some(reason);
-                window
+                return empty_pane_window(git, GitScanState::Unavailable, Some(reason), rows.len());
             }
             Directory::Worktree { root, path, .. } => {
                 cache.scans.request(&root, false);
@@ -368,7 +435,7 @@ impl GitMarkers {
                 window
             }
         };
-        Some(Box::new(window))
+        (Some(Box::new(window)), None)
     }
 
     fn worker(&mut self) -> std::io::Result<Sender<Work>> {
@@ -401,11 +468,37 @@ impl Drop for GitMarkers {
         }
         let scan_workers = {
             let mut cache = self.shared.lock();
-            cache.scans.cancel_and_take_workers()
+            let mut workers = cache.scans.cancel_and_take_workers();
+            workers.extend(cache.svn_scans.cancel_and_take_workers());
+            workers
         };
         for handle in scan_workers {
             let _ = handle.join();
         }
+    }
+}
+
+type PaneWindows = (Option<Box<GitWindow>>, Option<Box<helm_api::SvnWindow>>);
+
+fn empty_pane_window(
+    git: bool,
+    state: GitScanState,
+    reason: Option<String>,
+    len: usize,
+) -> PaneWindows {
+    if git {
+        let mut window = blank_window(state, len);
+        window.reason = reason;
+        (Some(Box::new(window)), None)
+    } else {
+        (
+            None,
+            Some(Box::new(helm_api::SvnWindow {
+                state,
+                reason,
+                markers: vec![None; len],
+            })),
+        )
     }
 }
 
@@ -479,7 +572,7 @@ fn scan_window(
 fn run_worker(receive: Receiver<Work>, shared: &Weak<Shared>, cancel: &AtomicBool) {
     let mut ignore = IgnoreCache::default();
     let mut watches = HashMap::new();
-    let mut folder_deadlines: HashMap<PathBuf, Instant> = HashMap::new();
+    let mut folder_deadlines: HashMap<(PaneVcs, PathBuf), Instant> = HashMap::new();
     loop {
         let polling = !folder_deadlines.is_empty()
             || watches
@@ -505,11 +598,16 @@ fn run_worker(receive: Receiver<Work>, shared: &Weak<Shared>, cancel: &AtomicBoo
         }
         let sync = matches!(work, Some(Work::Discover { .. } | Work::SyncWatches));
         match work {
-            Some(Work::Discover { path, ticket }) => {
-                discover(&shared, cancel, &path, ticket, &mut watches);
+            Some(Work::Discover {
+                path,
+                ticket,
+                git,
+                svn,
+            }) => {
+                discover(&shared, cancel, &path, ticket, git, svn, &mut watches);
             }
-            Some(Work::FolderChanged { root }) => {
-                folder_deadlines.insert(root, Instant::now() + FOLDER_WATCH_DEBOUNCE);
+            Some(Work::FolderChanged { vcs, root }) => {
+                folder_deadlines.insert((vcs, root), Instant::now() + FOLDER_WATCH_DEBOUNCE);
             }
             Some(Work::Check {
                 root,
@@ -537,29 +635,23 @@ fn run_worker(receive: Receiver<Work>, shared: &Weak<Shared>, cancel: &AtomicBoo
     }
 }
 
-fn poll_folder_deadlines(shared: &Shared, deadlines: &mut HashMap<PathBuf, Instant>) {
+fn poll_folder_deadlines(shared: &Shared, deadlines: &mut HashMap<(PaneVcs, PathBuf), Instant>) {
     if deadlines.is_empty() {
         return;
     }
     let now = Instant::now();
-    let due: Vec<PathBuf> = deadlines
-        .iter()
-        .filter(|(_, deadline)| now >= **deadline)
-        .map(|(root, _)| root.clone())
-        .collect();
-    if due.is_empty() {
-        return;
-    }
-    let mut cache = shared.lock();
-    for root in due {
-        deadlines.remove(&root);
-        if cache
-            .visible_worktrees()
-            .any(|(visible, _)| visible == &root)
-        {
-            cache.scans.request(&root, true);
+    deadlines.retain(|(vcs, root), deadline| {
+        if *deadline > now {
+            return true;
         }
-    }
+        let mut cache = shared.lock();
+        if cache.visible.iter().flatten().any(|tab| {
+            cache.tab_directory(*tab).and_then(Directory::repository) == Some((*vcs, root))
+        }) {
+            cache.rescan(*vcs, root);
+        }
+        false
+    });
 }
 
 struct MetadataWatch {
@@ -640,6 +732,8 @@ fn discover(
     cancel: &AtomicBool,
     visible: &Path,
     ticket: u64,
+    git: bool,
+    svn: bool,
     watches: &mut HashMap<PathBuf, MetadataWatch>,
 ) {
     if !is_discovery(&shared.lock(), visible, ticket) {
@@ -647,9 +741,24 @@ fn discover(
     }
     // Both discovery and lookup use the canonical directory, even when the
     // pane opened via a junction, a short name, or a verbatim Windows path.
-    let result = std::fs::canonicalize(visible)
-        .and_then(|path| helm_vcs::discover_optional(&path, cancel).map(|root| (root, path)));
-    let git_dir = if let Ok((Some(root), _)) = &result {
+    let result = std::fs::canonicalize(visible).and_then(|path| {
+        let svn_root = svn
+            .then(|| path.ancestors().find(|p| p.join(".svn/wc.db").is_file()))
+            .flatten();
+        let git_root = if git {
+            helm_vcs::discover_optional(&path, cancel)
+        } else {
+            Ok(None)
+        };
+        if let Some(root) = svn_root {
+            if !matches!(&git_root, Ok(Some(g)) if g.starts_with(root)) {
+                let root = root.to_owned();
+                return Ok((Some((PaneVcs::Svn, root)), path));
+            }
+        }
+        git_root.map(|root| (root.map(|root| (PaneVcs::Git, root)), path))
+    });
+    let git_dir = if let Ok((Some((PaneVcs::Git, root)), _)) = &result {
         let known = shared
             .lock()
             .directories
@@ -666,7 +775,7 @@ fn discover(
     } else {
         None
     };
-    if let (Ok((Some(root), _)), Some(git_dir)) = (&result, &git_dir) {
+    if let (Ok((Some((PaneVcs::Git, root)), _)), Some(git_dir)) = (&result, &git_dir) {
         let visible_in_pane = {
             let cache = shared.lock();
             cache
@@ -686,7 +795,7 @@ fn discover(
         return;
     }
     let (entry, settled) = match result {
-        Ok((Some(root), path)) => {
+        Ok((Some((PaneVcs::Git, root)), path)) => {
             cache.scans.request(&root, false);
             let settled = !matches!(cache.scans.state(&root), ScanState::Pending);
             (
@@ -697,6 +806,11 @@ fn discover(
                 },
                 settled,
             )
+        }
+        Ok((Some((PaneVcs::Svn, root)), path)) => {
+            cache.svn_scans.request(&root, false);
+            let settled = !matches!(cache.svn_scans.state(&root), ScanState::Pending);
+            (Directory::Svn { root, path }, settled)
         }
         Ok((None, _)) => (Directory::OutsideWorktree, true),
         Err(error) => (Directory::Unavailable(error.to_string()), true),

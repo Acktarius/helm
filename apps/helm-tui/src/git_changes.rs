@@ -296,13 +296,18 @@ pub(super) fn pane_git_marker(marker: GitMarker) -> String {
             conflicted,
         } => {
             let letter = |value| if value == '.' { ' ' } else { value };
-            let conflict = if conflicted { "*" } else { "" };
-            format!("{}{}{conflict}", letter(index), letter(worktree))
+            if conflicted {
+                return "!".into();
+            }
+            if [index, worktree] == ['?', '?'] {
+                return "N".into();
+            }
+            format!("{}{}", letter(index), letter(worktree))
         }
         GitMarker::Folder {
             changed_descendants,
         } => format!("+{changed_descendants}"),
-        GitMarker::Ignored => "!!".into(),
+        GitMarker::Ignored => "I".into(),
     }
 }
 

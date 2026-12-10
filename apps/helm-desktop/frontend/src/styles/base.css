@@ -2479,6 +2479,7 @@ img.row__icon {
 }
 
 .row__git-marker {
+  color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: pre;
@@ -2487,6 +2488,20 @@ img.row__icon {
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
+
+.row__git-marker [data-vcs-mark="N"] { color: var(--file-color-blue); }
+.row__git-marker [data-vcs-mark="A"] { color: var(--file-color-green); }
+.row__git-marker :is([data-vcs-mark="M"], [data-vcs-mark="T"], [data-vcs-provider="SVN"] [data-vcs-mark="R"]) { color: var(--attention); }
+.row__git-marker :is([data-vcs-mark="D"], [data-vcs-mark="!"], [data-vcs-mark="−"], [data-vcs-mark="~"], [data-vcs-mark="B"]) { color: var(--danger); }
+.row__git-marker :is([data-vcs-provider="Git"] [data-vcs-mark="R"], [data-vcs-mark="C"], [data-vcs-mark="X"]) { color: var(--file-color-purple); }
+.row__git-marker [data-vcs-mark="!"] { font-weight: 800; }
+
+/* Filled selections supply their own contrast pair. Other selection styles
+   keep the normal status colors. */
+:root:not([data-selection-soft="true"], [data-selection-style="bar"], [data-selection-style="minimal"])
+  .row--selected .row__git-marker,
+:root:not([data-selection-soft="true"], [data-selection-style="bar"], [data-selection-style="minimal"])
+  .row--selected .row__git-marker [data-vcs-mark] { color: inherit; }
 
 .panel__sort-label--vcs {
   display: inline-flex;
@@ -10252,7 +10267,7 @@ img.row__icon {
   inline-size: 2.25rem;
   text-align: center;
   font-family: var(--font-mono);
-  color: var(--text-secondary);
+  color: var(--attention);
 }
 
 .vcs-badge-position__preview-name {

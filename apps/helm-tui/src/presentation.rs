@@ -107,6 +107,7 @@ pub(crate) struct Columns {
     pub size_width: usize,
     pub usage_bar: bool,
     pub git_width: usize,
+    pub vcs_label: &'static str,
     pub git_position: helm_api::VcsBadgePosition,
 }
 
@@ -132,6 +133,7 @@ impl Columns {
             size_width,
             usage_bar,
             git_width: 0,
+            vcs_label: "Git",
             git_position: helm_api::VcsBadgePosition::Right,
         }
     }
@@ -149,7 +151,10 @@ impl Columns {
     pub fn header(&self) -> String {
         let mut text = String::from("   ");
         if self.git_width > 0 && self.git_position == helm_api::VcsBadgePosition::Left {
-            text.push_str(&format!("{} ", padded("Git", self.git_width, false)));
+            text.push_str(&format!(
+                "{} ",
+                padded(self.vcs_label, self.git_width, false)
+            ));
         }
         text.push_str(&padded("Name", self.name, false));
         if self.extended {
@@ -162,7 +167,10 @@ impl Columns {
             text.push_str(" Modified  ");
         }
         if self.git_width > 0 && self.git_position == helm_api::VcsBadgePosition::Right {
-            text.push_str(&format!(" {}", padded("Git", self.git_width, false)));
+            text.push_str(&format!(
+                " {}",
+                padded(self.vcs_label, self.git_width, false)
+            ));
         }
         text
     }

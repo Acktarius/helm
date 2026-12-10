@@ -1,0 +1,25 @@
+{
+  "change": "vcs-pane-status-badges",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "git-pane-listing",
+      "cmd": "cargo test -p helm-cli --jobs 2 --test integration git_status_badges:: -- --test-threads=2",
+      "expect": "test result: ok\\. 2 passed",
+      "timeoutMs": 1800000
+    },
+    {
+      "name": "svn-pane-listing",
+      "cmd": "cargo test -p helm-cli --jobs 2 --test integration svn_changes:: -- --test-threads=2",
+      "expect": "test result: ok\\. 1 passed",
+      "timeoutMs": 1800000
+    },
+    {
+      "name": "windows-webview-badges",
+      "cmd": "node apps/helm-desktop/frontend/e2e/vcs-badges-webview2.mjs",
+      "expect": "Verified live Git and SVN file and folder badges in WebView2",
+      "timeoutMs": 1800000
+    }
+  ],
+  "outcome": "Passed on Windows with local Git and SVN repositories. WebView2 displayed the expected symbols, tooltips and theme colors after navigating from Git into a nested SVN working copy."
+}

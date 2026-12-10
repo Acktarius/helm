@@ -184,6 +184,16 @@ impl Fixture {
         for (folder, count) in folders {
             markers.insert(folder, json!({"folder":{"changed_descendants":count}}));
         }
+        let collapsed = self.git(&["status", "--porcelain", "--untracked-files=normal"]);
+        for name in collapsed
+            .lines()
+            .filter_map(|line| line.strip_prefix("?? ")?.strip_suffix('/'))
+        {
+            markers.insert(
+                name.to_owned(),
+                json!({"change":{"index":"?","worktree":"?","conflicted":false}}),
+            );
+        }
         (branch.unwrap(), markers)
     }
 }
@@ -389,9 +399,14 @@ fn workspace_git_badges_arrive_after_listing_and_follow_git_refresh() {
     let window = ws.window(&tab);
     assert_eq!(markers(&window), expected);
     let after_ignore = fixture.launches();
-    let Some([ignore]) = after_ignore.strip_prefix(launches.as_slice()) else {
+    let Some([directories, ignore]) = after_ignore.strip_prefix(launches.as_slice()) else {
         panic!("expected one visible-window ignore batch: {after_ignore:?}");
     };
+    assert!(
+        directories
+            .contains("ls-files -z --others --exclude-standard --directory --no-empty-directory"),
+        "{directories}"
+    );
     assert!(ignore.contains("check-ignore --stdin -z"), "{ignore}");
     let input = fs::read_to_string(fixture.control.join("ignore-input")).unwrap();
     let visible_unmarked: BTreeSet<_> = names(&window)

@@ -1,4 +1,4 @@
-import type { GitMarker, GitWindow } from "../generated/api";
+import type { GitMarker, GitWindow, SvnMarker } from "../generated/api";
 
 /** Git porcelain v2 status letters, in words. `.` means no change on that side. */
 const MARKER_WORDS: Record<string, string> = {
@@ -16,16 +16,35 @@ export function gitMarkerAt(git: GitWindow | null | undefined, row: number): Git
 }
 
 export function describeGitMarker(marker: GitMarker): { text: string; label: string } {
-  if (marker === "ignored") return { text: "!!", label: "Ignored" };
+  if (marker === "ignored") return { text: "I", label: "Ignored" };
   if ("folder" in marker) {
     const count = marker.folder.changed_descendants;
     return { text: `+${count}`, label: `${count} changed ${count === 1 ? "descendant" : "descendants"}` };
   }
   const { index, worktree, conflicted } = marker.change;
+  if (index === "?" && worktree === "?") return { text: "N", label: "Untracked" };
   return {
-    text: `${index === "." ? " " : index}${worktree === "." ? " " : worktree}${conflicted ? "*" : ""}`,
+    text: conflicted ? "!" : `${index === "." ? " " : index}${worktree === "." ? " " : worktree}`,
     label: `${markerLabel("Staged", index)}, ${markerLabel("Unstaged", worktree)}${conflicted ? ", conflict" : ""}`,
   };
+}
+
+const SVN_WORDS: Record<string, string> = {
+  " ": "No change", M: "Modified", A: "Added", D: "Scheduled for deletion", R: "Replaced",
+  C: "Conflicted", "!": "Missing", B: "Incomplete", "?": "Unversioned", "~": "Obstructed",
+  G: "Merged", "*": "Other SVN status", X: "External", I: "Ignored", S: "Switched", K: "Local lock",
+};
+
+export function describeSvnMarker(marker: SvnMarker) {
+  if ("folder" in marker) return describeGitMarker(marker);
+  const { content, properties, tree_conflicted } = marker.change;
+  const labels = [];
+  if (content !== " ") labels.push(SVN_WORDS[content] ?? content);
+  if (properties !== " ") labels.push("Properties: " + (SVN_WORDS[properties] ?? properties));
+  if (tree_conflicted) labels.push("Tree conflict");
+  const conflict = tree_conflicted || content === "C" || properties === "C";
+  const letter = content === "?" ? "N" : content === "!" ? "\u2212" : content;
+  return { text: conflict ? "!" : (letter + properties).trim(), label: labels.join(", ") };
 }
 
 export function gitHeader(git: GitWindow): string {

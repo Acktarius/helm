@@ -4438,7 +4438,11 @@ fn format_ls_local(
     let _ = attach_ls_colors(&mut ws, file_colors_store);
     if let Some(settings) = helm_core::SettingsStore::open_default()
         .ok()
-        .filter(|store| store.load().is_ok_and(|settings| settings.vcs.git))
+        .filter(|store| {
+            store
+                .load()
+                .is_ok_and(|settings| settings.vcs.git || settings.vcs.svn)
+        })
     {
         // Attach after opening so the one-shot listing keeps its existing
         // visibility and sort defaults.
@@ -4447,6 +4451,13 @@ fn format_ls_local(
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         let window = query_content_window(&mut ws, &ctx, tab_id, offset, len)?;
+        if let Some(svn) = window.svn.as_deref() {
+            if svn.state != helm_api::GitScanState::Pending || Instant::now() >= deadline {
+                return Ok(format_svn_window(&window, svn));
+            }
+            std::thread::sleep(Duration::from_millis(25));
+            continue;
+        }
         let Some(git) = window.git.as_deref() else {
             return Ok(format_window(&window));
         };
@@ -4505,6 +4516,25 @@ fn run_ls_json(
         file_colors_error,
         rows: window.rows,
     })
+}
+
+fn format_svn_window(window: &WindowResult, svn: &helm_api::SvnWindow) -> String {
+    use std::fmt::Write as _;
+    let mut out = format!("SVN {}", svn.state.label());
+    if let Some(reason) = &svn.reason {
+        let _ = write!(out, " ({})", escape_cli_controls(reason));
+    }
+    out.push('\n');
+    for (row, marker) in window
+        .rows
+        .iter()
+        .zip(&svn.markers)
+        .filter(|(row, _)| !row.is_parent)
+    {
+        let text = marker.map_or_else(String::new, |marker| marker.badge());
+        let _ = writeln!(out, "{text}\t{}", escape_cli_controls(&row.name));
+    }
+    out
 }
 
 fn format_git_window(window: &WindowResult, git: &helm_api::GitWindow) -> String {
@@ -17030,6 +17060,7 @@ mod tests {
                 selection_context: None,
                 quick_search: None,
                 usage: None,
+                svn: None,
                 git: None,
                 initial_read_count: None,
                 file_colors_recheck_at: None,
@@ -17117,6 +17148,7 @@ mod tests {
             quick_search: None,
             selection_context: None,
             usage: None,
+            svn: None,
             git: None,
             initial_read_count: None,
             file_colors_recheck_at: None,

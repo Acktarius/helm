@@ -29,6 +29,7 @@ impl PartialEq for Status {
             && self.oid == other.oid
             && self.ahead_behind == other.ahead_behind
             && self.changes == other.changes
+            && self.marker_index == other.marker_index
     }
 }
 
@@ -85,7 +86,32 @@ fn scan_with_cancel(root: &Path, cancel: &AtomicBool) -> io::Result<Status> {
         ],
         cancel,
     )?)?;
-    status.marker_index = Some(MarkerIndex::new(root, &status));
+    let mut index = MarkerIndex::new(root, &status);
+    if status
+        .changes
+        .iter()
+        .any(|change| change.markers == *b"??" && change.path.components().count() > 1)
+    {
+        let collapsed = git(
+            root,
+            &[
+                "ls-files",
+                "-z",
+                "--others",
+                "--exclude-standard",
+                "--directory",
+                "--no-empty-directory",
+            ],
+            cancel,
+        )?;
+        for directory in collapsed
+            .split(|&byte| byte == 0)
+            .filter_map(|name| name.strip_suffix(b"/"))
+        {
+            index.mark_untracked_directory(&path(directory)?);
+        }
+    }
+    status.marker_index = Some(index);
     Ok(status)
 }
 

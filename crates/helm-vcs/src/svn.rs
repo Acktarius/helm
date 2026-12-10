@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 mod status;
 #[cfg(test)]
 mod tests;
-pub use status::{scan, server_check, Change, RepositoryStatus, ServerCheck, Status};
+pub use status::{pane_changes, scan, server_check, Change, RepositoryStatus, ServerCheck, Status};
 
 const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ERROR_BYTES: usize = 64 * 1024;

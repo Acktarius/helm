@@ -192,6 +192,16 @@ fn launches(control: &Path) -> Vec<String> {
     }
 }
 
+const PANE_SCAN: &str =
+    "status --xml --ignore-externals --no-ignore --non-interactive --no-auth-cache";
+
+fn dialog_launches(control: &Path) -> Vec<String> {
+    launches(control)
+        .into_iter()
+        .filter(|command| command != PANE_SCAN)
+        .collect()
+}
+
 fn page_rows(workspace: &mut Workspace, first: &Value, total: usize) -> Vec<Value> {
     let mut rows = Vec::new();
     for offset in (0..=total).step_by(PAGE_SIZE) {
@@ -393,7 +403,7 @@ fn workspace_svn_changes_page_jump_server_check_and_toggle() {
         wc.join(EXTERNAL).canonicalize().unwrap()
     );
     assert_eq!(row(LOCKED)["local_lock"], true);
-    let open_launches = launches(&control);
+    let open_launches = dialog_launches(&control);
     assert_eq!(
         open_launches,
         [
@@ -421,12 +431,28 @@ fn workspace_svn_changes_page_jump_server_check_and_toggle() {
     let cursor = listing["Window"]["cursor_index"].as_u64().unwrap() as usize;
     assert_eq!(listing["Window"]["rows"][cursor]["name"], NEW_FILE);
 
+    let marked = wait_until(|| {
+        let window = workspace.query(json!({"ListWindow":{"tab":tab,"offset":0,"len":10}}));
+        (window["Window"]["svn"]["state"] == "current").then_some(window)
+    });
+    let wi = &marked["Window"];
+    let index = wi["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|row| row["name"] == NEW_FILE)
+        .unwrap();
+    assert_eq!(wi["svn"]["markers"][index]["change"]["content"], "?");
+
+    assert!(launches(&control)
+        .iter()
+        .any(|command| command == PANE_SCAN));
     let hold = control.join("hold-status");
     let running_path = control.join("running-status");
     File::create(&running_path).unwrap();
     File::create(&hold).unwrap();
     workspace.send(&format!("command {REFRESH}"));
-    wait_until(|| (launches(&control).len() > open_launches.len() + 1).then_some(()));
+    wait_until(|| (dialog_launches(&control).len() > open_launches.len() + 1).then_some(()));
     let refreshing = workspace.page(0)["Ready"].clone();
     assert_eq!(refreshing["refreshing"], true);
     assert_eq!(refreshing["rows"], first["rows"]);
@@ -445,7 +471,7 @@ fn workspace_svn_changes_page_jump_server_check_and_toggle() {
         refreshed_rows
     );
     workspace.send(&format!("command-refused {jump}"));
-    let offline_trace = launches(&control);
+    let offline_trace = dialog_launches(&control);
     let status = "status --xml --non-interactive --no-auth-cache";
     let info = "info --xml --non-interactive --no-auth-cache";
     assert_eq!(
@@ -490,7 +516,7 @@ fn workspace_svn_changes_page_jump_server_check_and_toggle() {
     }
     assert_eq!(checked_row(LOCKED)["server_lock_owner"], USER);
     assert_eq!(checked_row(MODIFIED)["out_of_date"], true);
-    let checked_trace = launches(&control);
+    let checked_trace = dialog_launches(&control);
     assert_eq!(
         checked_trace[offline_trace.len()..],
         ["status --xml -u --non-interactive --no-auth-cache"]
@@ -498,11 +524,14 @@ fn workspace_svn_changes_page_jump_server_check_and_toggle() {
 
     File::create(&hold).unwrap();
     workspace.send(&format!("command {REFRESH}"));
-    wait_until(|| (launches(&control).len() > checked_trace.len() + 1).then_some(()));
+    wait_until(|| (dialog_launches(&control).len() > checked_trace.len() + 1).then_some(()));
     let running = File::open(running_path).unwrap();
     assert!(matches!(running.try_lock(), Err(TryLockError::WouldBlock)));
     let before_disable = launches(&control);
-    assert_eq!(before_disable[checked_trace.len()..], [info, status]);
+    assert_eq!(
+        dialog_launches(&control)[checked_trace.len()..],
+        [info, status]
+    );
     workspace.send(r#"command {"SetSvnEnabled":{"enabled":false}}"#);
     disabled(&mut workspace, &jump);
     wait_until(|| match running.try_lock() {
