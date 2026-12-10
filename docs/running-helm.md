@@ -379,6 +379,8 @@ binary. It simulates a process that gave up partway, **not** an I/O error from t
 | --- | --- |
 | `helm-cli copy [--queue DIR] [--wait] [--on-conflict P] <SRC>... <DEST-DIR>` | Copy paths into a directory, as a job |
 | `helm-cli move [--queue DIR] [--wait] [--on-conflict P] <SRC>... <DEST-DIR>` | Move paths into a directory, as a job |
+| `helm-cli unpack <ARCHIVE>... --dest DIR [--each-subdir] [--flat] [--filter GLOB] [--on-conflict P] [--queue DIR] [--json]` | Extract archives and wait for the outcome |
+| `helm-cli archive-test <ARCHIVE>... [--queue DIR] [--json]` | Verify archive integrity without extracting files |
 | `helm-cli queue list --queue DIR` | One line per job, with state and progress |
 | `helm-cli queue history --queue DIR [--status GROUP] [--type KIND]... [--path TEXT] [--offset N] [--limit N] [--json]` | A page of finished jobs, newest first, with retry availability |
 | `helm-cli queue retry <JOB> --queue DIR [--dry-run] [--json]` | Retry a finished job's recorded failed items and wait for the new job |
@@ -392,6 +394,13 @@ binary. It simulates a process that gave up partway, **not** an I/O error from t
 | `helm-cli jobs speed-limit <JOB> <RATE\|off> --queue DIR [--json]` | Change the limit saved on an unfinished transfer before resuming the named queue |
 | `helm-cli jobs errors <JOB> --queue DIR [--json]` | Read a page of recorded failures, including verification failure kinds |
 | `helm-cli undo --queue DIR` | Query the queue-global undo list, submit one reverse job for its newest step when ready, wait, and report its domain result |
+
+`unpack` preserves member paths by default and fails on conflicts unless you
+choose another policy with `--on-conflict`. Use `--queue DIR` with an existing
+queue directory if you want to undo the extraction later with `undo --queue DIR`.
+`archive-test --json` prints the bounded integrity report with member counts and
+typed failures. It exits with status 1 when a check fails and leaves undo history
+available.
 
 For `copy` and `move`, pass `--filter '*.txt | *.bak node_modules/'` to select
 text files, skip backups and prune `node_modules`. Quote patterns with spaces

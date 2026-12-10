@@ -200,7 +200,7 @@ fn trash_confirmation(
     }
 }
 
-fn parse_command_vpath(cmd_id: &str, raw: &helm_api::VPathRepr) -> Result<VPath> {
+pub(super) fn parse_command_vpath(cmd_id: &str, raw: &helm_api::VPathRepr) -> Result<VPath> {
     VPath::parse(raw.as_str()).map_err(|err| CoreError::InvalidArguments {
         id: cmd_id.into(),
         message: format!("invalid path `{}`: {err}", raw.as_str()),
@@ -476,18 +476,7 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             }
         },
     )?;
-    registry.attach_handler::<NameArgs, _>(CommandId::new("file.pack"), |ws, args: NameArgs| {
-        let sources = ws.chosen_paths()?;
-        if ws.active_tab_in_find_mode() {
-            ws.ensure_archive_chains_mounted(&sources)?;
-        }
-        let mut destination = ws.other_pane_path()?;
-        destination.push(VfsName::from(args.name.as_str()));
-        ws.submit_job(helm_ops::JobRequest::Pack {
-            sources,
-            destination,
-        })
-    })?;
+    super::archive_commands::attach_handlers(registry)?;
     registry.attach_handler::<ChangeAttributesArgs, _>(
         CommandId::new("file.change_attributes"),
         |ws, args: ChangeAttributesArgs| ws.change_attributes(&args),

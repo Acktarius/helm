@@ -343,6 +343,7 @@ mod tests {
             .cloned()
             .map(|job| {
                 let observation = helm_api::Observation {
+                    archive_test: None,
                     transfer: None,
                     job_speed_limit: None,
                     global_speed_limit: None,
@@ -403,6 +404,7 @@ mod tests {
             0,
         );
         let mut observation = helm_api::Observation {
+            archive_test: None,
             transfer: None,
             job_speed_limit: None,
             global_speed_limit: None,
@@ -500,6 +502,7 @@ mod tests {
         };
         let mut job = job(5, JobState::Running, JobProgress::default(), 0);
         let mut observation = helm_api::Observation {
+            archive_test: None,
             transfer: None,
             job_speed_limit: None,
             global_speed_limit: None,

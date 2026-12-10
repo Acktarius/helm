@@ -176,6 +176,7 @@ fn observation_with_absent_current_item_round_trips_as_explicit_null() {
         },
         waiting: None,
         generation: 8,
+        archive_test: None,
     };
 
     let encoded = serde_json::to_value(&observation).expect("serialize");
@@ -226,6 +227,7 @@ fn observation_generation_is_wire_visible_and_distinguishes_two_snapshots() {
             },
             waiting: None,
             generation,
+            archive_test: None,
         }
     }
 

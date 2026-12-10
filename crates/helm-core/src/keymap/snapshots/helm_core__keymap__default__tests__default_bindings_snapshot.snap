@@ -14,6 +14,7 @@ cursor.page_down -> PgDn
 cursor.page_up -> PgUp
 cursor.up -> Up
 file.activate -> Enter
+file.archive_test -> Alt+Shift+F9
 file.clipboard_copy -> Ctrl+C
 file.clipboard_cut -> Ctrl+X
 file.clipboard_paste -> Ctrl+V
@@ -33,6 +34,7 @@ file.rename -> Shift+F6
 file.trash -> Delete
 file.trash -> F8
 file.undo -> Ctrl+Z
+file.unpack -> Alt+F9
 find.start -> Alt+F7
 hotlist.go -> Ctrl+D
 nav.enter -> Ctrl+PgDn

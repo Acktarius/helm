@@ -412,6 +412,14 @@ chord = "Alt+F5"
 command = "file.pack"
 
 [[binding]]
+chord = "Alt+F9"
+command = "file.unpack"
+
+[[binding]]
+chord = "Alt+Shift+F9"
+command = "file.archive_test"
+
+[[binding]]
 chord = "F6"
 command = "file.move"
 

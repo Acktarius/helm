@@ -229,7 +229,7 @@ pub(super) fn jobs(action: JobsAction) -> Result<(), CliError> {
     Ok(())
 }
 
-fn error_output(error: CliError, json: bool) -> CliError {
+pub(super) fn error_output(error: CliError, json: bool) -> CliError {
     match error {
         CliError::Api(error) if json => CliError::api_output(
             ApiError {

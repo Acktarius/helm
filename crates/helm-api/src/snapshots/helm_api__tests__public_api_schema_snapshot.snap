@@ -8,6 +8,7 @@ expression: rendered
   "description": "Aggregate of the public API surface for JSON Schema snapshotting (v2).\n\nOne field per [`QueryResult`] variant (`query_result_window`/ `_workspace`/`_commands`/`_hotlist`/`_locations`/`_chord_resolution`), each populated with THAT variant in the round-trip test below — not one generic `query_result` field holding only one variant's value. A single field would still pull every variant's type definitions into the JSON Schema (schemars derives a type's schema from its definition, independent of which variant any test instance happens to hold), but the 7.7 round-trip test needs a REAL populated value of each variant to actually flow through serialize/deserialize/compare — otherwise a `#[serde(skip)]`ped field buried inside, say, `TabSnapshot` (reachable only via `QueryResult::Workspace`) would never be exercised at all if nothing in this struct ever constructed one (independent-review fix-round finding).",
   "type": "object",
   "required": [
+    "archive_test_args",
     "change_attributes_args",
     "combine_files_args",
     "command",
@@ -102,6 +103,7 @@ expression: rendered
     "sync_set_action_args",
     "sync_start_args",
     "trash_commands",
+    "unpack_args",
     "view_goto_line_args",
     "view_pdf_page_args",
     "view_search_args",
@@ -110,6 +112,9 @@ expression: rendered
     "window_result"
   ],
   "properties": {
+    "archive_test_args": {
+      "$ref": "#/definitions/ArchiveTestArgs"
+    },
     "change_attributes_args": {
       "$ref": "#/definitions/ChangeAttributesArgs"
     },
@@ -411,6 +416,9 @@ expression: rendered
     },
     "trash_commands": {
       "$ref": "#/definitions/TrashCommandContracts"
+    },
+    "unpack_args": {
+      "$ref": "#/definitions/UnpackArgs"
     },
     "view_goto_line_args": {
       "$ref": "#/definitions/ViewGotoLineArgs"
@@ -2867,6 +2875,118 @@ expression: rendered
         },
         "name": {
           "type": "string"
+        }
+      }
+    },
+    "ArchiveTestArgs": {
+      "description": "`file.archive_test` verifies the active selection or cursor entry.",
+      "type": "null"
+    },
+    "ArchiveTestFailure": {
+      "description": "A member or container that could not be verified.",
+      "type": "object",
+      "required": [
+        "archive",
+        "failure"
+      ],
+      "properties": {
+        "archive": {
+          "type": "string"
+        },
+        "failure": {
+          "$ref": "#/definitions/ArchiveTestFailureKind"
+        },
+        "member": {
+          "description": "Absent for errors encountered before or between members.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "ArchiveTestFailureKind": {
+      "description": "Reason an archive integrity check failed.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Encrypted"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "Corrupt"
+          ],
+          "properties": {
+            "Corrupt": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Unsupported"
+          ],
+          "properties": {
+            "Unsupported": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Unreadable"
+          ],
+          "properties": {
+            "Unreadable": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ArchiveTestSummary": {
+      "description": "Bounded integrity results for the archives verified so far in a job.",
+      "type": "object",
+      "required": [
+        "checked",
+        "failures",
+        "ok",
+        "overflow"
+      ],
+      "properties": {
+        "checked": {
+          "description": "Number of members checked.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "failures": {
+          "description": "Up to 64 member or container failures.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ArchiveTestFailure"
+          },
+          "maxItems": 64
+        },
+        "ok": {
+          "description": "Number of members that passed verification.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "overflow": {
+          "description": "Number of additional failures omitted from the report.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
         }
       }
     },
@@ -19744,6 +19864,72 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Extract archives named by explicit paths.",
+          "type": "object",
+          "required": [
+            "Unpack"
+          ],
+          "properties": {
+            "Unpack": {
+              "type": "object",
+              "required": [
+                "destination",
+                "sources"
+              ],
+              "properties": {
+                "destination": {
+                  "type": "string"
+                },
+                "each_to_separate_subdir": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "filter": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "preserve_paths": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "sources": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Verify the integrity of archives named by explicit paths.",
+          "type": "object",
+          "required": [
+            "TestArchive"
+          ],
+          "properties": {
+            "TestArchive": {
+              "type": "object",
+              "required": [
+                "sources"
+              ],
+              "properties": {
+                "sources": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Copy one source to this exact path, with strict no-replace publication.",
           "type": "object",
           "required": [
@@ -23328,6 +23514,17 @@ expression: rendered
         "unit"
       ],
       "properties": {
+        "archive_test": {
+          "description": "Integrity results for a `TestArchive` job. During verification these counts cover the archives completed so far.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ArchiveTestSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "current_item": {
           "anyOf": [
             {
@@ -34255,6 +34452,48 @@ expression: rendered
           ]
         }
       ]
+    },
+    "UnpackArgs": {
+      "description": "Arguments for `file.unpack`.",
+      "type": "object",
+      "properties": {
+        "conflict_policy": {
+          "description": "How to handle existing destinations. Defaults to Ask.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ConflictPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dest": {
+          "description": "Destination directory. When omitted, use the inactive pane's directory.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "each_to_separate_subdir": {
+          "description": "Create a separate folder named for each archive.",
+          "default": false,
+          "type": "boolean"
+        },
+        "filter": {
+          "description": "Optional wildcard matching archive members.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preserve_paths": {
+          "description": "Retain the member directory structure. Defaults to true.",
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
     },
     "UnsupportedLocationCause": {
       "type": "string",

@@ -135,6 +135,40 @@ fn copy_ten() -> JobSubmission {
     }
 }
 
+#[test]
+fn unpack_submission_refuses_non_archive_before_queueing() {
+    let vfs = ten_files();
+    let mut wire = Wire::with_engine(&vfs, vfs.clone());
+    // Use the wire shape and omit preserve_paths, which defaults to true.
+    let command = serde_json::from_value(serde_json::json!({
+        "SubmitJob": {
+            "submission": { "Unpack": { "sources": ["/src/f0.bin"], "destination": "/dst" } },
+            "conflict": "Fail",
+            "error": "Continue"
+        }
+    }))
+    .expect("decode unpack submission");
+    assert!(matches!(
+        &command,
+        Command::SubmitJob {
+            submission: JobSubmission::Unpack {
+                preserve_paths: true,
+                ..
+            },
+            ..
+        }
+    ));
+
+    let error = wire.send(command).expect_err("non-archive must be refused");
+
+    assert_eq!(error.kind, ApiErrorKind::Vfs);
+    let QueryResult::Jobs(jobs) = wire.ask(Query::Jobs).expect("queue query") else {
+        panic!("expected jobs reply");
+    };
+    assert!(jobs.is_empty());
+    assert!(names(&vfs, "/dst").is_empty());
+}
+
 fn copy_three() -> JobSubmission {
     JobSubmission::Copy {
         options: Default::default(),

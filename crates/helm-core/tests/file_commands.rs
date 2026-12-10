@@ -153,7 +153,10 @@ impl Panel {
     /// Left pane on [`LEFT`], right pane on [`RIGHT`], both listed, engine
     /// running over the same tree the panes are reading.
     fn open() -> Self {
-        let vfs = tree();
+        Self::open_tree(tree())
+    }
+
+    fn open_tree(vfs: Arc<FakeVfs>) -> Self {
         let provider = Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>;
         let mut table = MountTable::new();
         table.mount(VPath::from_segments(Vec::new()), Arc::clone(&provider));
@@ -924,6 +927,128 @@ fn pack_with_nothing_selected_takes_the_cursor_entry_alone() {
     );
 }
 
+const ARCHIVE_MEMBERS: &[(&str, &[u8])] = &[
+    ("nested/selected.txt", b"archive contents"),
+    ("other.bin", b"other"),
+];
+
+fn archive_panel() -> Panel {
+    use std::io::{Cursor, Write};
+
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in ARCHIVE_MEMBERS {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .expect("start archive member");
+        zip.write_all(bytes).expect("write archive member");
+    }
+    Panel::open_tree(Arc::new(
+        FakeVfs::builder()
+            .dir(LEFT)
+            .dir(RIGHT)
+            .dir("/explicit")
+            .dir("/explicit/bundle")
+            .file_with_content(
+                "/left/bundle.zip",
+                zip.finish().expect("finish zip").into_inner(),
+            )
+            .file_with_content("/left/cursor.txt", b"not an archive".to_vec())
+            .file_with_content("/explicit/bundle/selected.txt", b"existing".to_vec())
+            .build(),
+    ))
+}
+
+fn exec_archive_chord(panel: &mut Panel, chord: &str, expected_id: &str) {
+    let QueryResult::ChordResolution(helm_api::ChordResolution::Command { id, args }) =
+        panel.ask(Query::ResolveChord {
+            sequence: vec![chord.into()],
+        })
+    else {
+        panic!("{chord} must resolve to a command");
+    };
+    assert_eq!(id, expected_id);
+    panel.exec(&id, args).expect("run archive shortcut");
+}
+
+fn file_operation_probe_panel(id: &str) -> Panel {
+    let (mut panel, chosen) = if matches!(id, "file.unpack" | "file.archive_test") {
+        (archive_panel(), "bundle.zip")
+    } else {
+        (Panel::open(), "alpha.txt")
+    };
+    panel.focus(PaneSide::Left, chosen);
+    panel
+}
+
+#[test]
+fn archive_unpacks_selected_archive_to_inactive_pane_with_paths() {
+    let mut panel = archive_panel();
+    panel.select("*.zip");
+    panel.focus(PaneSide::Left, "cursor.txt");
+    exec_archive_chord(&mut panel, "Alt+F9", "file.unpack");
+    panel.one_completed_job("unpack");
+    for (name, bytes) in ARCHIVE_MEMBERS {
+        assert_eq!(read(&panel.vfs, &format!("{RIGHT}/{name}")), *bytes);
+    }
+    assert_eq!(names(&panel.vfs, LEFT), set(&["bundle.zip", "cursor.txt"]));
+}
+
+#[test]
+fn archive_unpack_passes_destination_filter_flattening_subdir_and_conflict_policy() {
+    let mut panel = archive_panel();
+    panel.focus(PaneSide::Left, "bundle.zip");
+    panel
+        .exec(
+            "file.unpack",
+            json!({
+                "dest": "/explicit",
+                "each_to_separate_subdir": true,
+                "preserve_paths": false,
+                "filter": "*.txt",
+                "conflict_policy": "Overwrite",
+            }),
+        )
+        .expect("run unpack with options");
+    panel.one_completed_job("unpack");
+    assert_eq!(
+        names(&panel.vfs, "/explicit/bundle"),
+        set(&["selected.txt"])
+    );
+    assert_eq!(
+        read(&panel.vfs, "/explicit/bundle/selected.txt"),
+        ARCHIVE_MEMBERS[0].1
+    );
+    assert!(names(&panel.vfs, RIGHT).is_empty());
+}
+
+#[test]
+fn archive_unpack_refuses_mixed_selection_before_writing() {
+    let mut panel = archive_panel();
+    panel.select("*");
+    let error = panel
+        .exec("file.unpack", Value::Null)
+        .expect_err("refuse non-archive");
+    assert_eq!(error.kind, ApiErrorKind::Vfs, "{error:?}");
+    assert!(names(&panel.vfs, RIGHT).is_empty());
+}
+
+#[test]
+fn archive_test_reports_verified_cursor_archive_without_extracting() {
+    let mut panel = archive_panel();
+    panel.focus(PaneSide::Left, "bundle.zip");
+    exec_archive_chord(&mut panel, "Alt+Shift+F9", "file.archive_test");
+    let job = panel.one_completed_job("test-archive");
+    let QueryResult::TransferDetail(detail) = panel.ask(Query::TransferDetail { job: job.id })
+    else {
+        panic!("job detail must answer");
+    };
+    assert_eq!(
+        serde_json::to_value(detail).expect("serialize job detail")["archive_test"],
+        json!({ "checked": ARCHIVE_MEMBERS.len(), "ok": ARCHIVE_MEMBERS.len(), "failures": [], "overflow": 0 })
+    );
+    assert_eq!(names(&panel.vfs, LEFT), set(&["bundle.zip", "cursor.txt"]));
+    assert!(names(&panel.vfs, RIGHT).is_empty());
+}
+
 /// Missing name is refused before anything reaches the queue — same typed
 /// refusal as every other NameArgs command, and the empty-queue half is what
 /// proves validation ran before submit.
@@ -1621,8 +1746,7 @@ fn no_file_operation_command_lacks_an_implementation() {
     for id in &ids {
         // A fresh tree per command: each one really modifies the filesystem,
         // and the next command must not inherit the last one's leftovers.
-        let mut panel = Panel::open();
-        panel.focus(PaneSide::Left, "alpha.txt");
+        let mut panel = file_operation_probe_panel(id);
         // Pack destinations need a packable extension; other NameArgs commands
         // accept any name. Keep the id in the stem so collisions stay unique.
         let name = if id.as_str() == "file.pack" {

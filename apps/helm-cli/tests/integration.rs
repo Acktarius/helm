@@ -142,6 +142,7 @@ mod typed_network_routes;
 mod undo;
 mod undo_limits;
 mod undo_redo_product_loop;
+mod unpack_cli;
 mod viewer;
 mod viewer_previews;
 mod watch;

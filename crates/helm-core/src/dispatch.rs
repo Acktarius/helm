@@ -1599,6 +1599,7 @@ fn handle_query_core(
             let observation = engine.observation(job).ok_or(CoreError::UnknownJob(job))?;
             Ok(QueryResult::TransferDetail(to_api_observation(
                 &observation,
+                engine.archive_test_summary(job),
             )))
         }
         Query::FileOutcomeWindow { job, offset, len } => {
@@ -3969,48 +3970,97 @@ fn cursor_path_snapshot(workspace: &Workspace) -> Option<VPathRepr> {
 /// before the job is queued, so a bad submission leaves nothing behind in the
 /// queue to explain.
 fn to_job_request(submission: JobSubmission) -> Result<helm_ops::JobRequest> {
-    Ok(match submission {
+    use helm_ops::JobRequest;
+
+    let moving = matches!(&submission, JobSubmission::Move { .. });
+    match submission {
         JobSubmission::Copy {
             sources,
             destination,
             ..
-        } => helm_ops::JobRequest::Copy {
-            sources: to_vpaths(&sources)?,
-            destination: VPath::parse(destination.as_str())?,
-        },
-        JobSubmission::Move {
+        }
+        | JobSubmission::Move {
             sources,
             destination,
             ..
-        } => helm_ops::JobRequest::Move {
+        } => to_transfer_request(&sources, &destination, moving),
+        JobSubmission::Unpack {
+            sources,
+            destination,
+            each_to_separate_subdir,
+            preserve_paths,
+            filter,
+        } => to_unpack_request(
+            &sources,
+            &destination,
+            each_to_separate_subdir,
+            preserve_paths,
+            filter,
+        ),
+        JobSubmission::TestArchive { sources } => Ok(JobRequest::TestArchive {
             sources: to_vpaths(&sources)?,
-            destination: VPath::parse(destination.as_str())?,
-        },
-        JobSubmission::Delete { targets, recursive } => helm_ops::JobRequest::Delete {
+        }),
+        JobSubmission::Delete { targets, recursive } => Ok(JobRequest::Delete {
             targets: to_vpaths(&targets)?,
             recursive,
-        },
-        JobSubmission::CopyTo { source, target, .. } => helm_ops::JobRequest::CopyTo {
+        }),
+        JobSubmission::CopyTo { source, target, .. } => Ok(JobRequest::CopyTo {
             source: VPath::parse(source.as_str())?,
             target: VPath::parse(target.as_str())?,
-        },
-        JobSubmission::MoveTo { source, target, .. } => helm_ops::JobRequest::MoveTo {
+        }),
+        JobSubmission::MoveTo { source, target, .. } => Ok(JobRequest::MoveTo {
             source: VPath::parse(source.as_str())?,
             target: VPath::parse(target.as_str())?,
-        },
-        JobSubmission::Trash { targets } => helm_ops::JobRequest::Trash {
+        }),
+        JobSubmission::Trash { targets } => Ok(JobRequest::Trash {
             targets: to_vpaths(&targets)?,
-        },
-        JobSubmission::Rename { from, to } => helm_ops::JobRequest::Rename {
+        }),
+        JobSubmission::Rename { from, to } => Ok(JobRequest::Rename {
             from: VPath::parse(from.as_str())?,
             to: VPath::parse(to.as_str())?,
-        },
-        JobSubmission::Mkdir { path } => helm_ops::JobRequest::Mkdir {
+        }),
+        JobSubmission::Mkdir { path } => Ok(JobRequest::Mkdir {
             path: VPath::parse(path.as_str())?,
-        },
-        JobSubmission::CreateFile { path } => helm_ops::JobRequest::CreateFile {
+        }),
+        JobSubmission::CreateFile { path } => Ok(JobRequest::CreateFile {
             path: VPath::parse(path.as_str())?,
-        },
+        }),
+    }
+}
+
+fn to_transfer_request(
+    sources: &[VPathRepr],
+    destination: &VPathRepr,
+    moving: bool,
+) -> Result<helm_ops::JobRequest> {
+    let sources = to_vpaths(sources)?;
+    let destination = VPath::parse(destination.as_str())?;
+    if moving {
+        Ok(helm_ops::JobRequest::Move {
+            sources,
+            destination,
+        })
+    } else {
+        Ok(helm_ops::JobRequest::Copy {
+            sources,
+            destination,
+        })
+    }
+}
+
+fn to_unpack_request(
+    sources: &[VPathRepr],
+    destination: &VPathRepr,
+    each_to_separate_subdir: bool,
+    preserve_paths: bool,
+    filter: Option<String>,
+) -> Result<helm_ops::JobRequest> {
+    Ok(helm_ops::JobRequest::Unpack {
+        sources: to_vpaths(sources)?,
+        destination: VPath::parse(destination.as_str())?,
+        each_to_separate_subdir,
+        preserve_paths,
+        filter,
     })
 }
 
@@ -4365,8 +4415,12 @@ fn to_api_timing(timing: helm_ops::Timing) -> ApiTiming {
 
 /// Map the engine's [`helm_ops::Observation`] onto the wire's
 /// [`ApiObservation`] — the bounded answer to `Query::TransferDetail`.
-fn to_api_observation(observation: &helm_ops::Observation) -> ApiObservation {
+fn to_api_observation(
+    observation: &helm_ops::Observation,
+    archive_test: Option<helm_ops::ArchiveTestSummary>,
+) -> ApiObservation {
     ApiObservation {
+        archive_test: archive_test.map(to_api_archive_test),
         transfer: observation
             .is_copy_or_move
             .then(|| helm_api::TransferCounts {
@@ -4393,6 +4447,31 @@ fn to_api_observation(observation: &helm_ops::Observation) -> ApiObservation {
             .as_ref()
             .map(to_api_provider_recovery_ref),
         generation: observation.generation,
+    }
+}
+
+fn to_api_archive_test(summary: helm_ops::ArchiveTestSummary) -> helm_api::ArchiveTestSummary {
+    use helm_api::ArchiveTestFailureKind as Wire;
+    use helm_vfs::ArchiveVerifyFailure as Vfs;
+
+    helm_api::ArchiveTestSummary {
+        checked: summary.checked,
+        ok: summary.ok,
+        overflow: summary.overflow,
+        failures: summary
+            .failures
+            .into_iter()
+            .map(|entry| helm_api::ArchiveTestFailure {
+                archive: entry.archive,
+                member: entry.member,
+                failure: match entry.failure {
+                    Vfs::Corrupt(reason) => Wire::Corrupt(reason),
+                    Vfs::Encrypted => Wire::Encrypted,
+                    Vfs::Unsupported(reason) => Wire::Unsupported(reason),
+                    Vfs::Unreadable(reason) => Wire::Unreadable(reason),
+                },
+            })
+            .collect(),
     }
 }
 

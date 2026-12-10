@@ -1475,6 +1475,19 @@ expression: rendered
     ]
   },
   {
+    "id": "file.archive_test",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "`file.archive_test` verifies the active selection or cursor entry.",
+      "title": "ArchiveTestArgs",
+      "type": "null"
+    },
+    "binding_args_schema": null,
+    "bindings": [
+      "Alt+Shift+F9"
+    ]
+  },
+  {
     "id": "file.change_attributes",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -3131,6 +3144,106 @@ expression: rendered
     "binding_args_schema": null,
     "bindings": [
       "Ctrl+Z"
+    ]
+  },
+  {
+    "id": "file.unpack",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "ConflictPolicy": {
+          "description": "What to do when a destination already exists.\n\nNo `Default`: `ARCHITECTURE.md` §5.4 requires that a job never silently overwrites, and a default is how that erodes.",
+          "oneOf": [
+            {
+              "description": "Park the job and wait for a decision.",
+              "enum": [
+                "Ask"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Replace the existing destination.",
+              "enum": [
+                "Overwrite"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Replace a regular file only when the destination is strictly older.",
+              "enum": [
+                "OverwriteOlder"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Leave it alone and record the item as skipped.",
+              "enum": [
+                "Skip"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Write beside it under a deterministically derived name.",
+              "enum": [
+                "Rename"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Record the item as failed and touch nothing.",
+              "enum": [
+                "Fail"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Arguments for `file.unpack`.",
+      "properties": {
+        "conflict_policy": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ConflictPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How to handle existing destinations. Defaults to Ask."
+        },
+        "dest": {
+          "description": "Destination directory. When omitted, use the inactive pane's directory.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "each_to_separate_subdir": {
+          "default": false,
+          "description": "Create a separate folder named for each archive.",
+          "type": "boolean"
+        },
+        "filter": {
+          "description": "Optional wildcard matching archive members.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preserve_paths": {
+          "default": true,
+          "description": "Retain the member directory structure. Defaults to true.",
+          "type": "boolean"
+        }
+      },
+      "title": "UnpackArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": [
+      "Alt+F9"
     ]
   },
   {

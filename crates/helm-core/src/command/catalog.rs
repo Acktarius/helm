@@ -87,7 +87,31 @@ pub fn phase2a_catalog() -> &'static [CommandMeta] {
     &CATALOG
 }
 
+fn archive_commands() -> [CommandMeta; 3] {
+    [
+        CommandMeta::new::<NameArgs>(
+            CommandId::new("file.pack"),
+            "Pack to Other Pane",
+            Category::File,
+            Some("Alt+F5"),
+        ),
+        CommandMeta::new::<helm_api::UnpackArgs>(
+            CommandId::new("file.unpack"),
+            "Unpack Archives",
+            Category::File,
+            Some("Alt+F9"),
+        ),
+        CommandMeta::new::<helm_api::ArchiveTestArgs>(
+            CommandId::new("file.archive_test"),
+            "Test Archive Integrity",
+            Category::File,
+            Some("Alt+Shift+F9"),
+        ),
+    ]
+}
+
 fn build_phase2a_commands() -> Vec<CommandMeta> {
+    let [pack, unpack, archive_test] = archive_commands();
     let mut commands = vec![
         // --- Panel ---------------------------------------------------
         CommandMeta::new::<NoArgs>(
@@ -701,12 +725,9 @@ fn build_phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             Some("F7"),
         ),
-        CommandMeta::new::<NameArgs>(
-            CommandId::new("file.pack"),
-            "Pack to Other Pane",
-            Category::File,
-            Some("Alt+F5"),
-        ),
+        pack,
+        unpack,
+        archive_test,
         CommandMeta::new::<ChangeAttributesArgs>(
             CommandId::new("file.change_attributes"),
             "Change Attributes",

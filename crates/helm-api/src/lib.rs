@@ -6412,6 +6412,73 @@ pub struct ChangeAttributesArgs {
     pub posix_mode: Option<u32>,
 }
 
+/// Arguments for `file.unpack`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct UnpackArgs {
+    /// Destination directory. When omitted, use the inactive pane's directory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dest: Option<VPathRepr>,
+    /// Create a separate folder named for each archive.
+    pub each_to_separate_subdir: bool,
+    /// Retain the member directory structure. Defaults to true.
+    pub preserve_paths: bool,
+    /// Optional wildcard matching archive members.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    /// How to handle existing destinations. Defaults to Ask.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conflict_policy: Option<ConflictPolicy>,
+}
+
+impl Default for UnpackArgs {
+    fn default() -> Self {
+        Self {
+            dest: None,
+            each_to_separate_subdir: false,
+            preserve_paths: true,
+            filter: None,
+            conflict_policy: None,
+        }
+    }
+}
+
+/// `file.archive_test` verifies the active selection or cursor entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArchiveTestArgs;
+
+/// Bounded integrity results for the archives verified so far in a job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArchiveTestSummary {
+    /// Number of members checked.
+    pub checked: u64,
+    /// Number of members that passed verification.
+    pub ok: u64,
+    /// Up to 64 member or container failures.
+    #[schemars(length(max = 64))]
+    pub failures: Vec<ArchiveTestFailure>,
+    /// Number of additional failures omitted from the report.
+    pub overflow: u64,
+}
+
+/// A member or container that could not be verified.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArchiveTestFailure {
+    pub archive: String,
+    /// Absent for errors encountered before or between members.
+    pub member: Option<String>,
+    pub failure: ArchiveTestFailureKind,
+}
+
+/// Reason an archive integrity check failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ArchiveTestFailureKind {
+    Corrupt(String),
+    Encrypted,
+    Unsupported(String),
+    Unreadable(String),
+}
+
 /// Arguments for `file.split`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -6966,6 +7033,21 @@ pub enum JobSubmission {
         #[serde(default, skip_serializing_if = "TransferOptions::is_default")]
         options: TransferOptions,
     },
+    /// Extract archives named by explicit paths.
+    Unpack {
+        sources: Vec<VPathRepr>,
+        destination: VPathRepr,
+        #[serde(default)]
+        each_to_separate_subdir: bool,
+        #[serde(default = "default_preserve_archive_paths")]
+        preserve_paths: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<String>,
+    },
+    /// Verify the integrity of archives named by explicit paths.
+    TestArchive {
+        sources: Vec<VPathRepr>,
+    },
     /// Copy one source to this exact path, with strict no-replace publication.
     CopyTo {
         source: VPathRepr,
@@ -6997,6 +7079,10 @@ pub enum JobSubmission {
     CreateFile {
         path: VPathRepr,
     },
+}
+
+const fn default_preserve_archive_paths() -> bool {
+    true
 }
 
 /// How far a job has got. Four counters, no derived percentage: a frontend
@@ -7572,6 +7658,10 @@ pub struct Timing {
 pub struct Observation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transfer: Option<TransferCounts>,
+    /// Integrity results for a `TestArchive` job. During verification these
+    /// counts cover the archives completed so far.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_test: Option<ArchiveTestSummary>,
     /// Configured and effective transfer budgets, in bytes per second.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_speed_limit: Option<u64>,
@@ -9069,6 +9159,8 @@ pub struct PublicApiSurface {
     pub folder_tree_commands: FolderTreeCommandContracts,
     pub compare_files_args: CompareFilesArgs,
     pub change_attributes_args: ChangeAttributesArgs,
+    pub unpack_args: UnpackArgs,
+    pub archive_test_args: ArchiveTestArgs,
     pub split_file_args: SplitFileArgs,
     pub combine_files_args: CombineFilesArgs,
     pub sync_start_args: SyncStartArgs,
@@ -10108,6 +10200,57 @@ mod tests {
         }
     }
 
+    fn sample_job_detail() -> QueryResult {
+        QueryResult::TransferDetail(Observation {
+            transfer: None,
+            archive_test: Some(ArchiveTestSummary {
+                checked: 1,
+                ok: 0,
+                failures: vec![ArchiveTestFailure {
+                    archive: "/src/test.zip".into(),
+                    member: Some("document.txt".into()),
+                    failure: ArchiveTestFailureKind::Corrupt("checksum mismatch".into()),
+                }],
+                overflow: 0,
+            }),
+            job_speed_limit: None,
+            global_speed_limit: None,
+            effective_speed_limit: None,
+            waiting_for_speed_limit: None,
+            route: RouteSummary::Transfer {
+                sources: SourceSummary {
+                    count: 2,
+                    representative: VPathRepr::from("/src/a.txt"),
+                },
+                destination: VPathRepr::from("/dst"),
+            },
+            phase: Phase::Transferring,
+            unit: WorkUnit::Bytes,
+            total: WorkTotal::Known(4096),
+            current_item: Some(CurrentItem {
+                verification: None,
+                path: VPathRepr::from("/src/a.txt"),
+                total: WorkTotal::Known(2048),
+                transferred: WorkTotal::Known(512),
+            }),
+            file_outcomes: FileOutcomes {
+                succeeded: 1,
+                skipped: 0,
+                failed: 0,
+                pending: 1,
+                split_known: true,
+            },
+            timing: Timing {
+                elapsed: ElapsedTime::KnownMs(1_500),
+                rate_bytes_per_sec: Some(2_048),
+                rate_files_per_sec: None,
+                eta_ms: Some(750),
+            },
+            waiting: None,
+            generation: 5,
+        })
+    }
+
     /// Task 7.7 / risk R8 / ADR-0004: every public wire type must be plain
     /// serializable data — no handles, pointers, shared memory, or
     /// callbacks. Proven structurally: a fully populated instance of every
@@ -10418,6 +10561,14 @@ mod tests {
                 },
             },
             compare_files_args: CompareFilesArgs::default(),
+            unpack_args: UnpackArgs {
+                dest: Some(VPathRepr::from("/out")),
+                each_to_separate_subdir: true,
+                preserve_paths: false,
+                filter: Some("*.txt".into()),
+                conflict_policy: Some(ConflictPolicy::Skip),
+            },
+            archive_test_args: ArchiveTestArgs,
             change_attributes_args: ChangeAttributesArgs {
                 targets: vec![VPathRepr::from("/home/me/projects/readme.md")],
                 recursive: false,
@@ -11353,44 +11504,7 @@ quick_search: None,
                 unreviewed_issue_total: 1,
                 order_generation: 2,
             }),
-            query_result_transfer_detail: QueryResult::TransferDetail(Observation {
-                transfer: None,
-                job_speed_limit: None,
-                global_speed_limit: None,
-                effective_speed_limit: None,
-                waiting_for_speed_limit: None,
-                route: RouteSummary::Transfer {
-                    sources: SourceSummary {
-                        count: 2,
-                        representative: VPathRepr::from("/src/a.txt"),
-                    },
-                    destination: VPathRepr::from("/dst"),
-                },
-                phase: Phase::Transferring,
-                unit: WorkUnit::Bytes,
-                total: WorkTotal::Known(4096),
-                current_item: Some(CurrentItem {
-                    verification: None,
-                    path: VPathRepr::from("/src/a.txt"),
-                    total: WorkTotal::Known(2048),
-                    transferred: WorkTotal::Known(512),
-                }),
-                file_outcomes: FileOutcomes {
-                    succeeded: 1,
-                    skipped: 0,
-                    failed: 0,
-                    pending: 1,
-                    split_known: true,
-                },
-                timing: Timing {
-                    elapsed: ElapsedTime::KnownMs(1_500),
-                    rate_bytes_per_sec: Some(2_048),
-                    rate_files_per_sec: None,
-                    eta_ms: Some(750),
-                },
-                waiting: None,
-                generation: 5,
-            }),
+            query_result_transfer_detail: sample_job_detail(),
             query_result_file_outcome_window: QueryResult::FileOutcomeWindow(FileOutcomeWindow {
                 rows: vec![
                     FileOutcomeRow::Settled {

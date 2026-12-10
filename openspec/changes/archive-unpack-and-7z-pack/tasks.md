@@ -11,8 +11,8 @@
 
 ## 3. Core, API, and CLI
 
-- [ ] 3.1 Register `file.unpack` and `file.archive_test` in `helm-core`, bind `Alt+F9` and `Alt+Shift+F9` in `default.toml`, add additive `helm-api` shapes, and update registry/keymap/API snapshots; verify `cargo test -p helm-api` and `cargo test -p helm-core`.
-- [ ] 3.2 Add `helm-cli unpack`, `helm-cli archive-test`, and `.7z` coverage for `helm-cli pack`; verify end-to-end product loop in `cargo test -p helm-cli`.
+- [x] 3.1 Register `file.unpack` and `file.archive_test` in `helm-core`, bind `Alt+F9` and `Alt+Shift+F9` in `default.toml`, add additive `helm-api` shapes, and update registry/keymap/API snapshots; verify `cargo test -p helm-api` and `cargo test -p helm-core`.
+- [x] 3.2 Add `helm-cli unpack`, `helm-cli archive-test`, and `.7z` coverage for `helm-cli pack`; verify end-to-end product loop in `cargo test -p helm-cli`.
 
 ## 4. Desktop, TUI, and docs
 

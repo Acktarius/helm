@@ -85,6 +85,7 @@ pub use attributes_split::{
     run_attributes, run_combine, run_split, AttributesArgs, CliSplitManifestKind, CombineArgs,
     SplitArgs,
 };
+mod archive_cli;
 mod cmdline;
 mod colors;
 mod directory_sync;
@@ -1234,6 +1235,10 @@ pub enum Commands {
     Undo(undo_cli::UndoArgs),
     /// Redo the latest undone file job in a durable queue and wait.
     Redo(QueueLocation),
+    /// Extract one or more archives into a directory and wait.
+    Unpack(archive_cli::UnpackArgs),
+    /// Check archive integrity without extracting files.
+    ArchiveTest(archive_cli::ArchiveArgs),
     /// Run one shell line or navigate the headless pane.
     Run {
         /// Starting folder (defaults to the current directory).
@@ -3048,6 +3053,8 @@ fn run_main_inner() -> Result<i32, CliError> {
         },
         Commands::Undo(args) => undo_cli::print_undo(&args),
         Commands::Redo(at) => undo_cli::print_redo(&at.queue),
+        Commands::Unpack(args) => archive_cli::unpack(args),
+        Commands::ArchiveTest(args) => archive_cli::test_archives(args),
         Commands::Attributes(args) => {
             let out = run_attributes(args)?;
             print!("{out}");
@@ -17134,6 +17141,7 @@ mod tests {
 
     fn sample_observation(waiting: Option<helm_api::ProviderRecoveryRef>) -> Observation {
         Observation {
+            archive_test: None,
             transfer: None,
             job_speed_limit: None,
             global_speed_limit: None,

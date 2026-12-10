@@ -157,6 +157,7 @@ mod transfer;
 mod trash;
 mod view;
 
+mod archive_commands;
 pub mod cmdline;
 pub mod commands;
 
