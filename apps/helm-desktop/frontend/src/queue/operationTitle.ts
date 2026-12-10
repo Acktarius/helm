@@ -47,6 +47,7 @@ const PROSE_VERBS: Record<string, string> = {
   "change-attributes": "Changing attributes",
   "split-file": "Splitting",
   "combine-files": "Combining",
+  "test-archive": "Testing",
 };
 
 function proseVerb(verb: string): string {

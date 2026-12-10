@@ -1,4 +1,47 @@
-use helm_api::{Command, ConflictDecision, JobInfo, JobState, UndoInfo, UndoState};
+use helm_api::{
+    ArchiveTestFailure, ArchiveTestFailureKind, ArchiveTestSummary, Command, ConflictDecision,
+    JobInfo, JobState, UndoInfo, UndoState,
+};
+
+pub(crate) fn archive_test_lines(summary: &ArchiveTestSummary, state: JobState) -> Vec<String> {
+    let mut lines = vec![format!(
+        "{} of {} members verified",
+        summary.ok, summary.checked
+    )];
+    if state == JobState::Cancelled {
+        lines.push("Test cancelled".into());
+    }
+    if summary.failures.is_empty() && summary.overflow == 0 && state == JobState::Completed {
+        lines.push("No errors".into());
+    }
+    lines.extend(summary.failures.iter().map(archive_failure_line));
+    if summary.overflow > 0 {
+        lines.push(format!("{} more failures omitted", summary.overflow));
+    }
+    lines
+}
+
+fn archive_failure_line(failure: &ArchiveTestFailure) -> String {
+    let (kind, diagnostic) = match &failure.failure {
+        ArchiveTestFailureKind::Corrupt(reason) => ("Corrupt", reason.as_str()),
+        ArchiveTestFailureKind::Encrypted => ("Encrypted", ""),
+        ArchiveTestFailureKind::Unsupported(reason) => ("Unsupported", reason.as_str()),
+        ArchiveTestFailureKind::Unreadable(reason) => ("Unreadable", reason.as_str()),
+    };
+    let archive = crate::presentation::escape(&failure.archive);
+    let location = failure.member.as_ref().map_or_else(
+        || archive.clone(),
+        |member| format!("{} ({archive})", crate::presentation::escape(member)),
+    );
+    if diagnostic.is_empty() {
+        format!("{location}: {kind}")
+    } else {
+        format!(
+            "{location}: {kind} — {}",
+            crate::presentation::escape(diagnostic)
+        )
+    }
+}
 
 pub(crate) fn primary_job_command(job: &JobInfo) -> Option<Command> {
     if job.awaiting_resume && !job.state.is_terminal() {

@@ -109,6 +109,9 @@ pub(crate) fn processed_bytes(job: &JobInfo) -> Option<u64> {
 }
 
 pub(crate) fn overview(job: &JobInfo, observation: &Observation) -> Vec<String> {
+    if let Some(summary) = &observation.archive_test {
+        return crate::queue::archive_test_lines(summary, job.state);
+    }
     let unit = match observation.unit {
         WorkUnit::Bytes if processed_bytes(job).is_some() => "bytes",
         WorkUnit::Bytes => "items",

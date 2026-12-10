@@ -28,12 +28,15 @@ import { requiresPatternPrompt } from "../overlays/patternPrompt";
  * pattern dialog (UX-02). Their chords and palette rows carry no argument,
  * so — like mkdir/create — the shell must prompt before Execute.
  */
-export type ArgumentPromptKind = "name" | "pack" | "pattern" | "attributes" | "split" | "combine";
+export type ArgumentPromptKind = "name" | "pack" | "pattern" | "attributes" | "split" | "combine" | "unpack";
+
+export const UNPACK_COMMAND = "file.unpack";
 
 const PROMPT_KIND: Readonly<Record<string, ArgumentPromptKind>> = {
   "file.mkdir": "name",
   "file.create": "name",
   "file.pack": "pack",
+  [UNPACK_COMMAND]: "unpack",
   "file.change_attributes": "attributes",
   "file.split": "split",
   "file.combine": "combine",
@@ -47,7 +50,7 @@ export function argumentPromptKind(id: string): ArgumentPromptKind | null {
 
 /**
  * True when the resolved command id must collect its argument in a dialog
- * (name, pack, pattern, attributes, split or combine — see {@link argumentPromptKind}) before Execute.
+ * (see {@link argumentPromptKind}) before Execute.
  */
 export function requiresNamePrompt(id: string): boolean {
   return argumentPromptKind(id) != null;

@@ -65,6 +65,11 @@ mod find_ignore_line_jump_tests;
 #[path = "favorites_interchange_tests.rs"]
 mod favorites_interchange_tests;
 
+#[path = "archive_dialogs.rs"]
+mod archive_dialogs;
+#[cfg(test)]
+#[path = "archive_dialogs_tests.rs"]
+mod archive_dialogs_tests;
 #[path = "attributes_split.rs"]
 mod attributes_split;
 #[cfg(test)]
@@ -84,6 +89,7 @@ mod transfer_request;
 #[cfg(test)]
 #[path = "transfer_request_tests.rs"]
 mod transfer_request_tests;
+use archive_dialogs::{ArchiveTestDialog, UnpackDialog};
 use attributes_split::{ChangeAttributesDialog, CombineFilesDialog, SplitFileDialog};
 use multi_rename::MultiRenameScreen;
 use transfer_request::{TransferDialog, TransferWorker};
@@ -635,6 +641,8 @@ pub struct App {
     multi_rename: Option<MultiRenameScreen>,
     split_file_dialog: Option<SplitFileDialog>,
     combine_files_dialog: Option<CombineFilesDialog>,
+    unpack_dialog: Option<UnpackDialog>,
+    archive_test_dialog: Option<ArchiveTestDialog>,
     transfer_worker: Option<TransferWorker>,
     transfer_pick: Option<transfer_request::TransferPick>,
     favorite_transfer_pick: Option<transfer_request::FavoriteTransferPick>,
@@ -877,6 +885,8 @@ impl App {
             multi_rename: None,
             split_file_dialog: None,
             combine_files_dialog: None,
+            unpack_dialog: None,
+            archive_test_dialog: None,
             transfer_worker: None,
             transfer_pick: None,
             favorite_transfer_pick: None,
@@ -1075,6 +1085,8 @@ impl App {
         let observations_changed = self.observe_favorite_observations();
         let mut jobs = std::collections::HashMap::<JobId, u64>::new();
         let interests = self.visible_job_ids();
+        let archive_test = self.pending_archive_test_job();
+        let mut archive_test_changed = false;
         let mut saw_job = false;
         let mut saw_offscreen_job = false;
         let mut saw_listing = false;
@@ -1086,6 +1098,7 @@ impl App {
             match event {
                 ApiEvent::JobUpdated { job, generation } => {
                     saw_job = true;
+                    archive_test_changed |= archive_test == Some(job);
                     if interests.contains(&job) {
                         jobs.entry(job)
                             .and_modify(|seen| *seen = (*seen).max(generation))
@@ -1160,6 +1173,9 @@ impl App {
         }
         if dock_changed {
             self.refresh_dock_output();
+        }
+        if archive_test_changed {
+            self.refresh_archive_test();
         }
         if comparison_changed {
             self.refresh_comparison();
@@ -1393,6 +1409,8 @@ impl App {
             | UiMode::ChangeAttributes
             | UiMode::SplitFile
             | UiMode::CombineFiles
+            | UiMode::Unpack
+            | UiMode::ArchiveTest
             | UiMode::MultiRename
             | UiMode::NamePrompt { .. }
             | UiMode::Conflict { .. }
@@ -1493,6 +1511,8 @@ impl App {
                 "file.change_attributes" => return self.open_change_attributes_dialog(),
                 "file.split" => return self.open_split_file_dialog(),
                 "file.combine" => return self.open_combine_files_dialog(),
+                "file.unpack" => return self.open_unpack_dialog(),
+                "file.archive_test" => return self.open_archive_test(binding_chord),
                 "file.multi_rename.preview" => return self.open_multi_rename_screen(),
                 _ => {}
             }
@@ -3649,6 +3669,8 @@ impl App {
             UiMode::ChangeAttributes => return self.handle_change_attributes_key(event),
             UiMode::SplitFile => return self.handle_split_file_key(event),
             UiMode::CombineFiles => return self.handle_combine_files_key(event),
+            UiMode::Unpack => return self.handle_unpack_key(event),
+            UiMode::ArchiveTest => return self.handle_archive_test_key(event),
             UiMode::MultiRename => return self.handle_multi_rename_key(event),
             UiMode::NamePrompt { .. } => return self.handle_name_prompt_key(event),
             UiMode::Conflict { .. } => return self.handle_conflict_key(event),
@@ -8954,6 +8976,7 @@ impl App {
     fn draw_name_dialog(&mut self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
         self.draw_transfer_dialog(frame, area, theme);
         self.draw_attributes_split_dialog(frame, area, theme);
+        self.draw_archive_dialog(frame, area, theme);
         if self.draw_dynamic_missing(frame, area, theme) {
             return;
         }
@@ -12531,6 +12554,8 @@ impl App {
                 "Combine files | Enter Combine | Esc Cancel".into(),
                 theme.muted,
             ),
+            UiMode::Unpack => ("Unpack archives | Esc Cancel".into(), theme.muted),
+            UiMode::ArchiveTest => ("Test Archive | ↑/↓ Scroll | Esc Close".into(), theme.muted),
             UiMode::MultiRename => ("Multi-rename | F9 Apply | Esc Cancel".into(), theme.muted),
             UiMode::NamePrompt { .. } => ("Name dialog | Up/Down inspect".into(), theme.muted),
             UiMode::Conflict { job } => {

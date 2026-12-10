@@ -16,6 +16,10 @@ pub enum UiMode {
     SplitFile,
     /// Combine Files dialog (`file.combine`).
     CombineFiles,
+    /// Archive extraction options (`file.unpack`).
+    Unpack,
+    /// Progress and integrity results for one archive test job.
+    ArchiveTest,
     /// Multi-Rename screen (`file.multi_rename.preview`).
     MultiRename,
     /// Bounded name dialog; App retains the captured args, target and local error.

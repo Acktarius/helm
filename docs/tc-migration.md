@@ -59,7 +59,9 @@ helm-cli keymap list
 | Ctrl+Left / Right | Other panel path | Open cursor dir in other pane |
 | Ctrl+= (`Ctrl+Equal`) | Target = Source | Open active pane's folder in inactive pane (focus stays) |
 | Ctrl+H | (often custom) | Toggle hidden files |
-| Alt+F5 | Pack | Pack to other pane |
+| Alt+F5 | Pack | Create a `.zip`, `.tar`, `.tar.gz` / `.tgz`, or `.7z` in the other pane. RAR is available for browsing, unpacking, and testing in builds with `unrar`. |
+| Alt+F9 | Unpack | Extract selected archives, starting with the other pane as the destination. Choose whether to keep paths, use one folder per archive, or match members by wildcard. |
+| Alt+Shift+F9 | Test archives | Verify the selected archives and see any failures without extracting files. |
 | Ctrl+P → Change Attributes (`file.change_attributes`) | Files → Change Attributes | Capability-aware desktop & TUI dialog (tri-state Windows flags, POSIX octal mode, timestamps / `--reference`, recursive) and `helm-cli attributes` (alias `chmod-attr`) |
 | Ctrl+P → Split File (`file.split`) | Files → Split File | Desktop & TUI dialog and `helm-cli split`: `<name>.001`.. parts (≥ 64 KiB, ≤ 10,000 parts) with optional TC-compatible `.crc` or `.sha256` manifest |
 | Ctrl+P → Combine Files (`file.combine`) | Files → Combine Files | Desktop & TUI dialog and `helm-cli combine`: `.001` auto-discovery or selected parts, atomic publish, and default `.crc` / `.sha256` manifest verification |

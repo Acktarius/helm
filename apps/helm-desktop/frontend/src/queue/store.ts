@@ -197,7 +197,7 @@ export function createQueueStore(deps: {
   query: QueueQueryFn;
   dispatch?: QueueDispatchFn;
   /** Terminal query results can change pane selection without a listing event. */
-  onTerminalJob?: () => void;
+  onTerminalJob?: (job: JobInfo, readDetail: () => Promise<Observation>) => void | Promise<void>;
 }): QueueStore {
   const [jobs, setJobs] = createSignal<JobInfo[]>([]);
   const [undo, setUndo] = createSignal<UndoInfo>();
@@ -660,7 +660,10 @@ export function createQueueStore(deps: {
     // Another overlapping refresh may have overwritten the shared cache with
     // an older Running response. Keep this request's own terminal observation.
     const updated = await addressedJob;
-    if (updated != null && !isActiveJob(updated.state)) deps.onTerminalJob?.();
+    if (updated != null && !isActiveJob(updated.state)) {
+      // Read detail after observing terminal state so the report includes the last archive.
+      await deps.onTerminalJob?.(updated, () => loadTransferDetail(jobId));
+    }
     // Authoritative state has landed for this job: a plain pending mark is
     // now stale and clears. A refusal's error text is a fact worth keeping
     // on screen — it persists until the user tries the control again

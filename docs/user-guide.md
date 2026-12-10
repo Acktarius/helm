@@ -1293,7 +1293,9 @@ recall this session's recent patterns.
 | **Shift+Delete** | Permanent delete (desktop asks for confirmation by default) |
 | **Shift+F4** | Create a new empty file, with an optional **Open in editor** toggle (default controlled by Settings → Tools → **Open created file in editor**, off by default; launches the F4 editor only after a local file is created) |
 | **F4** | Open in your external editor (Settings → Tools, `VISUAL`, `EDITOR`, then Windows `notepad.exe`, macOS `open -e`, or Linux `xdg-open`) |
-| **Alt+F5** | Pack selection into a zip/tar/tar.gz in the other pane (desktop asks for the archive name and format) |
+| **Alt+F5** | Pack the selection into a ZIP, TAR, TAR.GZ/TGZ, or 7z archive in the other pane |
+| **Alt+F9** | Unpack selected archives into an editable destination |
+| **Alt+Shift+F9** | Test selected archives and show the result |
 | **Ctrl+Z** | Undo the latest safely reversible file job, regardless of pane focus; press again to undo older steps |
 | **Ctrl+Y** / **Ctrl+Shift+Z** | Redo the step you last undid |
 | **Alt+Shift+Enter** | Scan folder space usage recursively for the active local directory (or rescan the current subfolder in place) |
@@ -1903,11 +1905,36 @@ items are not removed blindly.
 
 ## Archives
 
-Archives behave like directories when the format supports it. **Enter** or
-**Ctrl+PgDn** on a `.zip`, `.tar`, `.tar.gz` / `.tgz`, or `.7z` enters it; copy
-in and out with the normal F5/F6 path. `.rar` needs a build with the optional
-`unrar` feature (off by default for licensing). Packing creates
-`.zip` / `.tar` / `.tar.gz` / `.tgz` only — not 7z/rar.
+Press **Enter** or **Ctrl+PgDn** to browse a `.zip`, `.tar`, `.tar.gz` /
+`.tgz`, or `.7z` archive. You can also unpack and test these formats. Browsing,
+unpacking, and testing `.rar` requires a build with the optional `unrar`
+feature, which is off by default. RAR creation is unavailable.
+
+- **Unpack (Alt+F9).** Select one or more archives or place the cursor on one.
+  The destination starts at the other pane's folder. Enable **Each archive in
+  its own subfolder** to extract `reports.tar.gz` into `reports/`. Keep
+  **Preserve paths** on to retain the archive's folders, or turn it off to
+  put files directly in the extraction folder. Enter a wildcard such as `*.pdf` to
+  extract only matching members, or leave it blank to extract everything.
+  Press **Enter** to start. Existing destination files go through the queue's
+  conflict prompt.
+- **Test Archive (Alt+Shift+F9).** Select archives or place the cursor on one.
+  Helm verifies archive data and checksums without extracting files. The
+  result shows how many members passed and why any checks failed, including
+  corruption, encryption, or an unreadable or unsupported archive. In the
+  terminal, use **F2**, **History**, and **Details (d)** to reopen a result.
+- **Pack (Alt+F5).** Select files or folders and choose an archive name ending
+  in `.zip`, `.tar`, `.tar.gz`, `.tgz`, or `.7z`. Helm creates the archive in
+  the other pane.
+
+```sh
+helm-cli unpack reports.zip photos.7z --dest output --each-subdir --filter '*.pdf'
+helm-cli archive-test reports.zip photos.7z --json
+```
+
+Create the destination directory before running `helm-cli unpack`. Pass
+`--flat` to discard the archive's folder structure. CLI unpack reports
+conflicts as failures by default. Use `--on-conflict` to choose another policy.
 
 ## Find, view, and rename
 

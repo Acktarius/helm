@@ -16,6 +16,6 @@
 
 ## 4. Desktop, TUI, and docs
 
-- [ ] 4.1 Regenerate desktop API types and add `Alt+F9` Unpack dialog (destination, each-to-subfolder, preserve paths, wildcard filter) and `Alt+Shift+F9` Test Archive result dialog; verify frontend tests, contrast gate, and `vite build`.
-- [ ] 4.2 Add TUI `Alt+F9` Unpack prompt and `Alt+Shift+F9` Test Archive summary view; verify `cargo test -p helm-tui`.
-- [ ] 4.3 Update `docs/tc-migration.md`, `docs/user-guide.md`, and `docs/roadmap.md`; verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.
+- [x] 4.1 Regenerate desktop API types and add `Alt+F9` Unpack dialog (destination, each-to-subfolder, preserve paths, wildcard filter) and `Alt+Shift+F9` Test Archive result dialog; verify frontend tests, contrast gate, and `vite build`.
+- [x] 4.2 Add TUI `Alt+F9` Unpack prompt and `Alt+Shift+F9` Test Archive summary view; verify `cargo test -p helm-tui`.
+- [x] 4.3 Update `docs/tc-migration.md`, `docs/user-guide.md`, and `docs/roadmap.md`; verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.

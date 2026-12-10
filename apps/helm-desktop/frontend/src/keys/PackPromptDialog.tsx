@@ -10,7 +10,7 @@
 import { displayPath } from "../nativePath";
 import { createSignal, For, onMount } from "solid-js";
 
-import { trapTabFocus } from "../overlays/focusTrap";
+import { handleArgumentPromptKey } from "./argumentPromptKeys";
 import { confirmedPackArgs, DEFAULT_PACK_FORMAT, PACK_FORMATS, packFormatOf, withPackFormat, type PackFormat } from "./packPrompt";
 
 export interface PackPromptProps {
@@ -49,21 +49,6 @@ export function PackPrompt(props: PackPromptProps) {
     setName(withPackFormat(name(), next));
   }
 
-  function onKeyDown(event: KeyboardEvent) {
-    event.stopPropagation();
-    if (event.isComposing || event.keyCode === 229) return;
-    trapTabFocus(container, event);
-    if (event.key === "Escape") {
-      event.preventDefault();
-      props.onCancel();
-      return;
-    }
-    if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) {
-      event.preventDefault();
-      submit();
-    }
-  }
-
   return (
     <div
       ref={container}
@@ -72,7 +57,7 @@ export function PackPrompt(props: PackPromptProps) {
       aria-modal="true"
       aria-label="Pack"
       data-testid="pack-prompt"
-      onKeyDown={onKeyDown}
+      onKeyDown={(event) => handleArgumentPromptKey(event, container, props.onCancel, submit)}
     >
       <header class="name-prompt__header">
         <h2 class="name-prompt__title">Pack</h2>

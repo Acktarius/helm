@@ -1,5 +1,8 @@
 // Fixture helpers should report their failed setup step in the test output.
-#![allow(clippy::expect_used, reason = "fixture helpers report failed setup steps")]
+#![allow(
+    clippy::expect_used,
+    reason = "fixture helpers report failed setup steps"
+)]
 
 use std::sync::{
     atomic::{AtomicU64, Ordering},

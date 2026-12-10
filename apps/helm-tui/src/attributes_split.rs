@@ -1012,7 +1012,7 @@ impl App {
     }
 }
 
-fn centered_modal(area: Rect, max_w: u16, max_h: u16) -> Rect {
+pub(super) fn centered_modal(area: Rect, max_w: u16, max_h: u16) -> Rect {
     let width = area.width.min(max_w);
     let height = area.height.min(max_h);
     Rect::new(
@@ -1023,7 +1023,7 @@ fn centered_modal(area: Rect, max_w: u16, max_h: u16) -> Rect {
     )
 }
 
-fn field_style(focused: bool, supported: bool, theme: &TuiTheme) -> Style {
+pub(super) fn field_style(focused: bool, supported: bool, theme: &TuiTheme) -> Style {
     if focused {
         theme.cursor
     } else if !supported {

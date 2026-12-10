@@ -104,6 +104,9 @@ import { routeFilenameSearch } from "./keys/filenameSearchRoute";
 import { previewSelectionCommand } from "./panel/selectionPreview";
 import { NamePrompt } from "./keys/NamePromptDialog";
 import { PackPrompt } from "./keys/PackPromptDialog";
+import { UnpackDialog } from "./keys/UnpackDialog";
+import { ArchiveTestResultDialog } from "./keys/ArchiveTestResultDialog";
+import { createArchiveTestResults } from "./keys/archiveTestResults";
 import { ChangeAttributesDialog } from "./keys/ChangeAttributesDialog";
 import { SplitFileDialog } from "./keys/SplitFileDialog";
 import { CombineFilesDialog } from "./keys/CombineFilesDialog";
@@ -118,6 +121,7 @@ import {
   confirmedNameArgs,
   newFolderPathProblem,
   requiresInlineRename,
+  UNPACK_COMMAND,
 } from "./keys/namePrompt";
 import { isCursorOrSelectionOnly, paneChromeIdentity, reordersActiveWindow } from "./refreshClass";
 import { createSingleFlightTrailingRequest } from "./listingRefreshGate";
@@ -1849,12 +1853,14 @@ function App(props: AppProps) {
     onError: (text) => setMessage(text),
     onDeleted: (id) => handleExecutedCommand(id),
   });
+  const archiveTests = createArchiveTestResults(setMessage);
   const queue = createQueueStore({
     query,
     dispatch,
-    onTerminalJob: () => {
+    onTerminalJob: (job, readDetail) => {
       refreshReconciledPanes();
       refreshLocalPaneCapacity();
+      return archiveTests.onTerminalJob(job, readDetail);
     },
   });
   // Featured jobs are the ones the band already fetches `TransferDetail` for.
@@ -5715,7 +5721,7 @@ function App(props: AppProps) {
     connectionsOpen: connectionsOpen(),
     fileToolOpen: fileToolPurpose() != null,
     contextMenuOpen: contextMenuIntent() != null || openTreeMenus() > 0,
-    transferDetailsOpen: queue.detailsJobId() != null,
+    transferDetailsOpen: queue.detailsJobId() != null || archiveTests.current() != null,
     transferRequestOpen: coreCommands.transfers.state() != null,
     conflictOpen: conflictQuestionOpen(focusedConflictJob()),
   });
@@ -6570,6 +6576,9 @@ function App(props: AppProps) {
           return <TransferRequestDialog requests={coreCommands.transfers} restoreFocus={() => focusPaneRows(side)} />;
         }}
       </Show>
+      <Show when={archiveTests.current()} keyed>
+        {(report) => <ArchiveTestResultDialog report={report} onClose={archiveTests.dismiss} />}
+      </Show>
       <Show when={namePromptId()}>
         {(id) => (
           <Switch
@@ -6594,6 +6603,13 @@ function App(props: AppProps) {
                 destination={packPromptDefaults().destination}
                 onConfirm={(name) => void submitNamedCommand(id(), name)}
                 onCancel={cancelPackPrompt}
+              />
+            </Match>
+            <Match when={argumentPromptKind(id()) === "unpack"}>
+              <UnpackDialog
+                initialDestination={activeOtherPaneFolder()}
+                onConfirm={(args) => void submitStructuredCommand(UNPACK_COMMAND, args)}
+                onCancel={() => setNamePromptId(null)}
               />
             </Match>
             <Match when={argumentPromptKind(id()) === "pattern"}>

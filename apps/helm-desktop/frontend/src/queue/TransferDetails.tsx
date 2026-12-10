@@ -14,6 +14,8 @@ import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { closeShellDialog } from "../overlays/dialog";
 import { Glyph } from "../overlays/Glyph";
 import { waitingRef } from "./bandText";
+import { ArchiveTestResult } from "../keys/ArchiveTestResultDialog";
+import { archiveTestReport } from "../keys/archiveTestResults";
 import { CollisionComparison } from "./CollisionComparison";
 import { FailureQuestion } from "./FailureQuestion";
 import { parseSpeedLimit, speedLimitText } from "../transferOptions";
@@ -276,6 +278,10 @@ export function TransferDetails(props: TransferDetailsProps) {
       </header>
 
       <div class="transfer-details__body">
+        <Show when={isTerminal() && archiveTestReport(props.observation)}>
+          {(report) => <ArchiveTestResult report={report()}
+            completed={props.job.state === "Completed" || props.job.state === "CompletedWithErrors"} />}
+        </Show>
         <FailureQuestion job={props.job} onResolve={props.onResolveFailure} />
         <Show when={props.job.parked_on}>{(facts) => <CollisionComparison collision={facts()} />}</Show>
         <Show when={presented().from || presented().to}>

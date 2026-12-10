@@ -16,11 +16,15 @@ pub(super) fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> 
     })?;
     registry.attach_handler(
         CommandId::new("file.archive_test"),
-        |ws, ArchiveTestArgs| {
-            let sources = archive_sources(ws)?;
-            ws.submit_job(JobRequest::TestArchive { sources })
-        },
+        |ws, ArchiveTestArgs| ws.test_archives().map(|_| ()),
     )
+}
+
+impl Workspace {
+    pub(crate) fn test_archives(&mut self) -> Result<helm_api::JobId> {
+        let sources = archive_sources(self)?;
+        self.submit_job_returning_id(JobRequest::TestArchive { sources }, ConflictPolicy::Ask)
+    }
 }
 
 fn archive_sources(ws: &mut Workspace) -> Result<Vec<VPath>> {
