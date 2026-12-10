@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
@@ -201,7 +202,9 @@ fn start(
     std::thread::Builder::new()
         .name("helm-tar-index".into())
         .spawn(move || {
-            let result = (|| {
+            // A third-party decoder or parent provider can unwind. Complete the
+            // build in that case too, so joined callers wake and a later call retries.
+            let result = catch_unwind(AssertUnwindSafe(|| {
                 let weak = Arc::downgrade(&build);
                 let live =
                     Arc::new(move || weak.upgrade().is_some_and(|build| build.has_waiters()));
@@ -224,7 +227,12 @@ fn start(
                     });
                 }
                 Ok(Arc::new(members))
-            })();
+            }))
+            .unwrap_or_else(|_| {
+                Err(VfsError::Io {
+                    message: format!("tar index worker stopped unexpectedly: {}", path.display()),
+                })
+            });
             *build.result.lock().unwrap_or_else(|err| err.into_inner()) = Some(result);
             build.ready.notify_all();
         })

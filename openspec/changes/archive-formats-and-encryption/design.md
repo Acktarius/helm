@@ -84,6 +84,10 @@ See `proposal.md` — Why. Relevant current state, checked in the code on 2026-1
      at the next chunk boundary and leaves no partial index. Progress (compressed bytes
      consumed out of the archive size, members found) is published as
      `ArchiveIndexStatus`.
+   - XZ index and member decoders check a 128 MiB memory budget before allocating
+     each block's decoder, including across concatenated streams. If an index
+     worker unwinds, all joined callers receive a typed I/O error and the next
+     request can retry.
    - *Rationale:* tar has no central directory. A header-only pass is the least work
      that gives a correct tree, and it keeps memory proportional to member count rather
      than archive size.
@@ -206,8 +210,8 @@ See `proposal.md` — Why. Relevant current state, checked in the code on 2026-1
 8. **Dependencies.** The ADR records the following:
    - `lzma-rust2` (xz read/write, pure Rust), `zstd` (C `zstd-sys`, already in the tree
      through `zip`) and `bzip2` (pure-Rust `libbz2-rs-sys` backend) become direct
-     `helm-vfs` dependencies at the versions `zip` 8 already resolves, so the tree gains
-     no crate.
+     `helm-vfs` dependencies. Zstandard and bzip2 reuse the versions `zip` 8 resolves.
+     XZ uses 0.26.0 for its per-block memory check (ADR-0189).
    - 7z AES uses the selected 7z crate's AES feature, and the ADR lists the transitive
      crates it adds (`aes`, `cbc`, `sha2` versions).
    - ISO: in-house, unless a crate meets the criteria in Decision 3.
@@ -222,7 +226,7 @@ See `proposal.md` — Why. Relevant current state, checked in the code on 2026-1
 - [Random member reads in compressed tar are O(offset)] → The forward cursor makes
   in-order access linear. The limit is documented, and Unpack is recommended for bulk
   extraction. Offset-ordered copy is DEFERRED.
-- [Decompression bombs during indexing] → Memory stays bounded by the index caps. Time is
+- [Decompression bombs during indexing] → Index and decoder memory have separate bounds. Time is
   bounded only by cancellation. This trade is stated in the user guide.
 - [ZipCrypto false accept] → The CRC check at end of member, plus staged publish, means
   wrong bytes never land at a destination. The viewer shows a typed error at the point

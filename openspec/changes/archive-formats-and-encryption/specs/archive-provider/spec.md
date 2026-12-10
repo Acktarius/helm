@@ -51,6 +51,10 @@
 - **WHEN** a 64 MiB member is read from a 1 GiB `.tar.gz` fixture through a counting source
 - **THEN** the provider's peak retained buffer stays within the index plus a fixed chunk budget, independent of archive size
 
+#### Scenario: An XZ block exceeds the decoder memory budget
+- **WHEN** any block in a `.tar.xz` needs more than 128 MiB of LZMA2 decoder memory, including in a concatenated stream
+- **THEN** the provider returns a typed error before allocating the block's decoder
+
 ### Requirement: Malformed archives never panic
 Parsing or listing a truncated, hostile, or corrupted archive MUST return a typed `VfsError` and MUST NOT panic. A fuzz corpus and `cargo-fuzz` targets for zip, tar, tar-xz, tar-zstd, tar-bzip2, and iso parsing SHALL exist so continuous fuzzing can exercise this obligation. Encrypted-archive parsing with a wrong or truncated password input MUST likewise return a typed error.
 
@@ -65,6 +69,10 @@ Parsing or listing a truncated, hostile, or corrupted archive MUST return a type
 #### Scenario: Truncated compressed tar index fails typed
 - **WHEN** the member index is built over a `.tar.xz` fixture truncated mid-stream
 - **THEN** the build returns a typed corrupt-archive error, no partial index is retained, and the process remains alive
+
+#### Scenario: The tar index worker unwinds
+- **WHEN** the tar index worker unwinds while calls are waiting for it
+- **THEN** all joined calls receive a typed I/O error, no partial index is published, and a later call can retry
 
 ### Requirement: SevenZ read-only archive provider
 `helm-vfs` SHALL provide a `VfsProvider` for 7z archives that lists members as a directory tree and streams member reads. `write`, `mkdir`, `delete`, and `rename` SHALL return `VfsError::Unsupported`. `watch` SHALL be false. AES-256 encrypted members and AES-256 encrypted headers SHALL be readable when the mount's password source supplies the correct password. Without one, the provider SHALL return `ArchivePasswordRequired` (scope `Headers` when the member list itself is encrypted, `Members` otherwise); a password that fails header or member verification SHALL return `ArchivePasswordRejected`. Unsupported 7z features SHALL return a typed refusal without panicking.

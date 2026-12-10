@@ -1,14 +1,16 @@
 //! Streaming tar input and decoded offsets.
 
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufReader, Read};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use flate2::read::MultiGzDecoder;
+use lzma_rust2::XzReader;
 
 use crate::{ArchiveKind, ReadHandle, Result, VPath, VfsError, VfsProvider};
 
 pub(super) const CHUNK: usize = 64 * 1024;
+const XZ_MEMORY_LIMIT_KIB: u32 = 128 * 1024;
 
 type Liveness = Arc<dyn Fn() -> bool + Send + Sync>;
 
@@ -36,7 +38,7 @@ impl Cursor {
         let reader: Box<dyn Read + Send> = match kind {
             ArchiveKind::Tar => Box::new(source),
             ArchiveKind::TarGz => Box::new(MultiGzDecoder::new(source)),
-            ArchiveKind::TarXz => Box::new(XzStreams::new(BufReader::new(source))),
+            ArchiveKind::TarXz => Box::new(xz_decoder(source, XZ_MEMORY_LIMIT_KIB)),
             ArchiveKind::TarZstd => {
                 let mut decoder = zstd::stream::read::Decoder::new(source)
                     .map_err(|err| super::tar::map_tar_io(&err, &path.display()))?;
@@ -71,6 +73,9 @@ impl Read for Cursor {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         check_live(&self.live)?;
         let len = buf.len().min(CHUNK);
+        if len == 0 {
+            return Ok(0);
+        }
         #[cfg(test)]
         {
             self.largest_read = self.largest_read.max(len);
@@ -81,56 +86,8 @@ impl Read for Cursor {
     }
 }
 
-// The library's multi-stream reader advances through empty streams recursively.
-// Advance iteratively so input with many concatenated empty streams stays bounded.
-struct XzStreams<R: BufRead>(Option<lzma_rust2::XzReader<R>>);
-
-impl<R: BufRead> XzStreams<R> {
-    fn new(input: R) -> Self {
-        Self(Some(lzma_rust2::XzReader::new(input, false)))
-    }
-}
-
-impl<R: BufRead> Read for XzStreams<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        while let Some(mut stream) = self.0.take() {
-            let count = stream.read(buf)?;
-            if count > 0 {
-                self.0 = Some(stream);
-                return Ok(count);
-            }
-            let mut input = stream.into_inner();
-            if next_xz_stream(&mut input)? {
-                self.0 = Some(lzma_rust2::XzReader::new(input, false));
-            }
-        }
-        Ok(0)
-    }
-}
-
-fn next_xz_stream(input: &mut impl BufRead) -> io::Result<bool> {
-    let mut padding = 0;
-    loop {
-        let bytes = input.fill_buf()?;
-        let zeros = bytes.iter().take_while(|&&byte| byte == 0).count();
-        let boundary = bytes.is_empty() || zeros < bytes.len();
-        let has_stream = !bytes.is_empty();
-        padding = (padding + zeros) % 4;
-        input.consume(zeros);
-        if boundary {
-            return if padding == 0 {
-                Ok(has_stream)
-            } else {
-                Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "invalid XZ stream padding",
-                ))
-            };
-        }
-    }
+fn xz_decoder<R: Read>(source: R, memory_limit_kib: u32) -> XzReader<BufReader<R>> {
+    XzReader::new_mem_limit(BufReader::new(source), true, memory_limit_kib)
 }
 
 struct Input {
@@ -164,5 +121,49 @@ fn check_live(live: &Option<Liveness>) -> io::Result<()> {
 pub(super) fn cancelled() -> VfsError {
     VfsError::Other {
         message: "archive indexing cancelled".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lzma_rust2::{XzOptions, XzWriter};
+    use std::io::Write;
+
+    fn stream(data: &[u8], dictionary: u32) -> Vec<u8> {
+        let mut options = XzOptions::with_preset(0);
+        options.lzma_options.dict_size = dictionary;
+        let mut writer = XzWriter::new(Vec::new(), options).unwrap();
+        writer.write_all(data).unwrap();
+        writer.finish().unwrap()
+    }
+
+    #[test]
+    fn tar_xz_limit_rejects_first_block_of_first_stream() {
+        let compressed = stream(b"first", 256 * 1024);
+        let error = xz_decoder(compressed.as_slice(), 128)
+            .read(&mut [0; 16])
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::OutOfMemory);
+    }
+
+    #[test]
+    fn tar_xz_limit_applies_after_concatenated_stream_padding() {
+        let mut compressed = stream(b"first", 32 * 1024);
+        compressed.extend([0; 4]);
+        compressed.extend(stream(b"second", 256 * 1024));
+
+        let mut within_limit = xz_decoder(compressed.as_slice(), 512);
+        let mut decoded = Vec::new();
+        within_limit.read_to_end(&mut decoded).unwrap();
+        assert_eq!(decoded, b"firstsecond");
+
+        // The limit includes decoder overhead in addition to the dictionary.
+        let mut bounded = xz_decoder(compressed.as_slice(), 192);
+        let mut first = [0; 5];
+        bounded.read_exact(&mut first).unwrap();
+        assert_eq!(&first, b"first");
+        let error = bounded.read(&mut [0; 16]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::OutOfMemory);
     }
 }
