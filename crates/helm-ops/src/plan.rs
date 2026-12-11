@@ -369,20 +369,9 @@ pub fn scan_until(
             }
             items.push(item);
         }
-        JobRequest::Mkdir { path } => {
-            let mut item = PlanItem::create_dir(path.clone());
-            if let Some(collision) = look_for_collision(provider, path) {
-                item = item.with_collision(collision);
-            }
-            items.push(item);
-        }
-        JobRequest::CreateFile { path } => {
-            let mut item = PlanItem::create_file(path.clone());
-            if let Some(collision) = look_for_collision(provider, path) {
-                item = item.with_collision(collision);
-            }
-            items.push(item);
-        }
+        JobRequest::Mkdir { .. }
+        | JobRequest::CreateFile { .. }
+        | JobRequest::PublishLocalFile { .. } => items.push(plan_single_write(provider, spec)?),
         request @ JobRequest::Unpack { .. } => return crate::unpack::scan(provider, request, stop),
         JobRequest::TestArchive { sources } => return crate::archive_test::scan(sources),
         JobRequest::Pack {
@@ -920,6 +909,28 @@ pub(crate) fn look_for_collision(provider: &dyn VfsProvider, path: &VPath) -> Op
         incoming: None,
         observed: None,
     })
+}
+
+fn plan_single_write(provider: &dyn VfsProvider, spec: &JobSpec) -> Result<PlanItem> {
+    let item = match &spec.request {
+        JobRequest::Mkdir { path } => PlanItem::create_dir(path.clone()),
+        JobRequest::CreateFile { path } => PlanItem::create_file(path.clone()),
+        JobRequest::PublishLocalFile {
+            source_os_path,
+            target,
+        } => {
+            return crate::publish_local::plan(source_os_path, target, spec.conflict_policy);
+        }
+        _ => {
+            return Err(OpsError::InvalidRequest {
+                message: "expected a single-target write".into(),
+            })
+        }
+    };
+    match look_for_collision(provider, item.target()) {
+        Some(collision) => Ok(item.with_collision(collision)),
+        None => Ok(item),
+    }
 }
 
 /// Multi-rename planning.

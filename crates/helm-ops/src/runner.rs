@@ -636,6 +636,7 @@ fn execute_item_inner(
         ItemAction::TrashRestore => execute_trash_restore(item, ctx),
         ItemAction::TrashPurge => execute_trash_purge(item, ctx),
         ItemAction::CreateFile => execute_create_file(item, ctx),
+        ItemAction::PublishLocalFile => crate::publish_local::execute(item, ctx),
         // A lone PackMember packs and publishes once. `run_plan` / the engine
         // batch consecutive members targeting the same archive so the dest is
         // published only after every member has been staged in memory.
@@ -1449,6 +1450,7 @@ fn capture_incoming(
             modified: None,
         }),
         ItemAction::CreateFile
+        | ItemAction::PublishLocalFile
         | ItemAction::PackMember
         | ItemAction::SplitPart
         | ItemAction::SplitManifest
@@ -1456,7 +1458,7 @@ fn capture_incoming(
             kind: Kind::File,
             size: match item.action() {
                 ItemAction::CreateFile => Some(0),
-                ItemAction::SplitPart => Some(item.bytes()),
+                ItemAction::SplitPart | ItemAction::PublishLocalFile => Some(item.bytes()),
                 _ => None,
             },
             modified: None,

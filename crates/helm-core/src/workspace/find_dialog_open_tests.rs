@@ -208,15 +208,24 @@ fn find_dialog_open_mounts_name_only_archive_hits_and_rolls_back_failed_seek() {
 }
 
 #[test]
-fn find_dialog_edit_on_unmounted_archive_hit_refuses_editor_path_unsupported() {
+fn find_dialog_edit_on_unmounted_read_only_archive_rolls_back_mount() {
+    use sevenz_rust::{SevenZArchiveEntry, SevenZWriter};
+    use std::io::Cursor;
+
     let root = tempfile::tempdir().unwrap();
-    let mut archive =
-        zip::ZipWriter::new(std::fs::File::create(root.path().join("a.zip")).unwrap());
+    let mut archive = SevenZWriter::new(Cursor::new(Vec::new())).unwrap();
+    archive.set_encrypt_header(false);
+    let mut entry = SevenZArchiveEntry::new();
+    entry.name = "README.md".into();
+    entry.has_stream = true;
     archive
-        .start_file("README.md", zip::write::SimpleFileOptions::default())
+        .push_archive_entry(entry, Some(Cursor::new(b"# Archive member\n")))
         .unwrap();
-    archive.write_all(b"# Archive member\n").unwrap();
-    archive.finish().unwrap();
+    std::fs::write(
+        root.path().join("a.7z"),
+        archive.finish().unwrap().into_inner(),
+    )
+    .unwrap();
 
     let mut ws = workspace(root.path());
     let fake_editor = std::sync::Arc::new(helm_platform::editor::FakeEditor::new());
@@ -226,7 +235,7 @@ fn find_dialog_edit_on_unmounted_archive_hit_refuses_editor_path_unsupported() {
         &mut ws,
         json!({"name": "README.md", "search_archives": true, "index": "off"}),
     );
-    let archive_root = VPath::parse("/a.zip").unwrap();
+    let archive_root = VPath::parse("/a.7z").unwrap();
     assert_eq!(
         ws.vfs_provider().metadata(&archive_root).unwrap().file_type,
         FileType::File
@@ -242,7 +251,7 @@ fn find_dialog_edit_on_unmounted_archive_hit_refuses_editor_path_unsupported() {
         )
         .expect_err("archive hit must be refused for external editor");
     assert!(
-        matches!(&err, CoreError::EditorPathUnsupported { path } if path.ends_with("/a.zip/README.md")),
+        matches!(&err, CoreError::EditorPathUnsupported { path } if path.ends_with("/a.7z/README.md")),
         "expected EditorPathUnsupported, got {err:?}"
     );
     let api_err: helm_api::ApiError = err.into();
@@ -265,7 +274,7 @@ fn find_dialog_edit_on_unmounted_archive_hit_refuses_editor_path_unsupported() {
         .dispatch(&mut ws, "file.edit", json!({}))
         .expect_err("fed archive hit must also return EditorPathUnsupported");
     assert!(
-        matches!(&err, CoreError::EditorPathUnsupported { path } if path.ends_with("/a.zip/README.md")),
+        matches!(&err, CoreError::EditorPathUnsupported { path } if path.ends_with("/a.7z/README.md")),
         "expected EditorPathUnsupported, got {err:?}"
     );
     assert!(fake_editor.launched().is_empty());
@@ -273,4 +282,67 @@ fn find_dialog_edit_on_unmounted_archive_hit_refuses_editor_path_unsupported() {
         ws.vfs_provider().metadata(&archive_root).unwrap().file_type,
         FileType::File
     );
+}
+
+#[test]
+fn find_dialog_edit_keeps_writable_zip_mounted_for_write_back() {
+    let root = tempfile::tempdir().unwrap();
+    let zip_path = root.path().join("a.zip");
+    let mut archive = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+    archive
+        .start_file("README.md", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    archive.write_all(b"original").unwrap();
+    archive.finish().unwrap();
+    let mut ws = workspace(root.path());
+    ws.set_edit_sessions_dir(root.path().join("sessions"))
+        .unwrap();
+    ws.set_editor_launcher(Arc::new(FakeEditor::new()));
+    let engine = Arc::new(helm_ops::Engine::new(
+        Arc::new(ws.mounted_provider()),
+        ws.job_event_sink(),
+    ));
+    ws.attach_engine(engine.clone());
+    let session = search(
+        &mut ws,
+        json!({"name":"README.md","search_archives":true,"index":"off"}),
+    );
+
+    build_registry()
+        .unwrap()
+        .dispatch(
+            &mut ws,
+            "file.edit",
+            json!({
+                "find_session": session, "find_hit": 0, "editor": "test-editor"
+            }),
+        )
+        .unwrap();
+    let record = ws.edit_sessions().pop().unwrap();
+    assert_eq!(std::fs::read(&record.temp_file).unwrap(), b"original");
+    std::fs::write(&record.temp_file, "edited").unwrap();
+    ws.reconcile_completed_operations();
+    let job = ws.sync_edit_session(&record.id, false).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !engine.job(job).unwrap().state.is_terminal() {
+        assert!(
+            Instant::now() < deadline,
+            "archive write-back did not settle"
+        );
+        std::thread::yield_now();
+    }
+    ws.reconcile_completed_operations();
+    assert_eq!(ws.edit_sessions()[0].state, crate::EditSessionState::Clean);
+    ws.close_edit_session(&record.id, false).unwrap();
+    assert!(!ws.is_archive_mounted(&VPath::parse("/a.zip").unwrap()));
+
+    use std::io::Read as _;
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(zip_path).unwrap()).unwrap();
+    let mut text = String::new();
+    archive
+        .by_name("README.md")
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    assert_eq!(text, "edited");
 }

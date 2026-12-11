@@ -72,6 +72,11 @@ shell = ""
 terminal = ""
 # When true, Shift+F4 (file.create) launches the external editor after clean local creation.
 open_created_file_in_editor = false
+# Ask before saving remote or archive edits back. "auto" saves back only if the
+# source has not changed; conflicts still need confirmation.
+remote_edit_sync_mode = "prompt"
+# Maximum size of one staged file, in bytes. Use a positive integer (default 64 MiB).
+remote_edit_max_bytes = 67108864
 
 [viewer]
 default_mode = "auto"

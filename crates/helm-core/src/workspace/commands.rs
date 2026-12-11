@@ -112,8 +112,9 @@ use crate::command::{
     phase2a_catalog, ChangeAttributesArgs, ClipboardCaptureArgs, ClipboardOfferLostArgs,
     CombineFilesArgs, CommandId, ConnectionsConnectArgs, ConnectionsCreateArgs,
     ConnectionsDeleteArgs, ConnectionsForgetArgs, ConnectionsRenameArgs, ConnectionsSaveArgs,
-    ConnectionsUpdateArgs, CursorToArgs, DeletePermanentArgs, FileActivateArgs, FileCreateArgs,
-    FileEditArgs, FileOpenSystemArgs, FindCloseResultsArgs, FindJumpArgs, FindStartArgs, JobIdArgs,
+    ConnectionsUpdateArgs, CursorToArgs, DeletePermanentArgs, EditSessionCloseArgs,
+    EditSessionDiscardArgs, EditSessionSyncArgs, FileActivateArgs, FileCreateArgs, FileEditArgs,
+    FileOpenSystemArgs, FindCloseResultsArgs, FindJumpArgs, FindStartArgs, JobIdArgs,
     LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
     LocationsOpenArgs, LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs,
     PaneArgs, PatternArgs, Registry, RenameArgs, RevealJobArgs, SelectContextPrepareArgs,
@@ -144,8 +145,24 @@ pub fn build_registry() -> Result<Registry<Workspace>> {
         registry.register_meta(meta)?;
     }
     attach_handlers(&mut registry)?;
+    attach_edit_session_handlers(&mut registry)?;
     super::managed::attach_handlers(&mut registry)?;
     Ok(registry)
+}
+
+fn attach_edit_session_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
+    registry.attach_handler::<EditSessionSyncArgs, _>(
+        CommandId::new("edit_session.sync"),
+        |ws, args| ws.sync_edit_session(&args.id, args.force).map(|_| ()),
+    )?;
+    registry.attach_handler::<EditSessionDiscardArgs, _>(
+        CommandId::new("edit_session.discard"),
+        |ws, args| ws.discard_edit_session(&args.id),
+    )?;
+    registry.attach_handler::<EditSessionCloseArgs, _>(
+        CommandId::new("edit_session.close"),
+        |ws, args| ws.close_edit_session(&args.id, args.force),
+    )
 }
 
 /// Paths a confirmation prompt shows before it switches to a summary.

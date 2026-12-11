@@ -26,9 +26,7 @@ impl Workspace {
     /// `file.edit`: open `path` (or the active cursor file) in the configured
     /// external editor.
     ///
-    /// Requires a local OS path via [`helm_vfs::VfsProvider::to_os_path`].
-    /// Directories and non-OS-mapped paths (remote/archive/`FakeVfs`) are
-    /// refused without spawning.
+    /// Writable non-local files open in a tracked private copy.
     pub fn edit_file(&mut self, path: Option<VPath>) -> Result<()> {
         self.edit_file_with_editor(path, None)
     }
@@ -92,7 +90,9 @@ impl Workspace {
             Vec::new()
         };
         let result = self.launch_editor_for_path(&path, editor_override, position);
-        self.rollback_archive_mounts(&mounted);
+        if result.is_err() {
+            self.rollback_archive_mounts(&mounted);
+        }
         result
     }
 
@@ -141,7 +141,7 @@ impl Workspace {
                     still_running.push_back((job_id, path));
                 }
                 Some(summary) if summary.state.is_clean_success() => {
-                    if let Err(err) = self.launch_editor_for_path(&path, None, None) {
+                    if let Err(err) = self.launch_created_file(&path) {
                         let seq = self.next_editor_notice_seq;
                         self.next_editor_notice_seq = self.next_editor_notice_seq.saturating_add(1);
                         self.last_create_editor_notice = Some(helm_api::EditorNoticeSnapshot {
@@ -163,8 +163,21 @@ impl Workspace {
             .is_some_and(|settings| settings.tools.open_created_file_in_editor)
     }
 
+    fn launch_created_file(&self, path: &VPath) -> Result<()> {
+        let os_path = self.vfs_provider().to_os_path(path).map_err(|error| {
+            if matches!(error, VfsError::Unsupported { .. }) {
+                CoreError::EditorPathUnsupported {
+                    path: path.display(),
+                }
+            } else {
+                error.into()
+            }
+        })?;
+        self.launch_editor_for_os_path(&os_path, None)
+    }
+
     fn launch_editor_for_path(
-        &self,
+        &mut self,
         path: &VPath,
         editor_override: Option<&str>,
         position: Option<(u64, Option<u64>)>,
@@ -181,9 +194,7 @@ impl Workspace {
         let os_path = match provider.to_os_path(path) {
             Ok(p) => p,
             Err(VfsError::Unsupported { .. }) => {
-                return Err(CoreError::EditorPathUnsupported {
-                    path: path.display(),
-                });
+                return self.open_edit_session(path, &meta, editor_override, position);
             }
             Err(err) => return Err(err.into()),
         };
@@ -199,7 +210,7 @@ impl Workspace {
         self.launch_editor_for_os_path_at(os_path, editor_override, None)
     }
 
-    fn launch_editor_for_os_path_at(
+    pub(super) fn launch_editor_for_os_path_at(
         &self,
         os_path: &std::path::Path,
         editor_override: Option<&str>,
@@ -290,6 +301,31 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
+
+    // Keep this test module on the exact Forge task filter.
+    mod edit_session {
+        use super::*;
+
+        #[test]
+        fn writable_non_local_file_opens_in_external_editor() {
+            let vfs = FakeVfs::builder()
+                .dir("/")
+                .file_with_content("/notes.txt", "original")
+                .build();
+            let mut ws = workspace(vfs, "/", "/");
+            let dir = tempfile::tempdir().unwrap();
+            ws.set_edit_sessions_dir(dir.path().join("sessions"))
+                .unwrap();
+            let fake = Arc::new(FakeEditor::new());
+            ws.set_editor_launcher(fake.clone());
+            ws.edit_file_with_editor(Some(vp("/notes.txt")), Some("test-editor"))
+                .expect("writable non-local file should open in the external editor");
+            let launched = fake.launched();
+            let path = PathBuf::from(&launched[0].args[0]);
+            assert_eq!(path.file_name().unwrap(), "notes.txt");
+            assert_eq!(std::fs::read(path).unwrap(), b"original");
+        }
+    }
 
     /// Env mutations are process-global; serialize tests that touch them.
     static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -797,11 +833,12 @@ mod tests {
         result
     }
 
-    /// FakeVfs has no `to_os_path` — `file.edit` must refuse with an action hint
+    /// Read-only FakeVfs has no `to_os_path` — `file.edit` must refuse with an action hint
     /// and must not call the launcher.
     #[test]
     fn file_edit_refuses_unsupported_os_path_with_action_hint() {
         let vfs = FakeVfs::builder()
+            .read_only()
             .dir("/")
             .file_with_content("/notes.txt", "hi\n")
             .build();
@@ -935,6 +972,7 @@ mod tests {
                 editor_rules: Vec::new(),
                 editor_line_args: None,
                 open_created_file_in_editor: false,
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -1290,6 +1328,7 @@ mod tests {
                 editor_rules: Vec::new(),
                 editor_line_args: None,
                 open_created_file_in_editor: false,
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -1429,6 +1468,7 @@ mod tests {
                 }],
                 editor_line_args: None,
                 open_created_file_in_editor: false,
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -1502,6 +1542,7 @@ mod tests {
                 editor_rules: validated,
                 editor_line_args: None,
                 open_created_file_in_editor: false,
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -1570,6 +1611,7 @@ mod tests {
                 editor_rules: Vec::new(),
                 editor_line_args: None,
                 open_created_file_in_editor: false,
+                ..Default::default()
             },
             ..Default::default()
         };

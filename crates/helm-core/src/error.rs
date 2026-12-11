@@ -744,9 +744,8 @@ pub enum CoreError {
         /// Whether this workspace can persist a `tools.editor` setting.
         has_settings_store: bool,
     },
-    /// `file.edit` targeted a path whose provider has no local OS mapping
-    /// (remote, archive, FakeVfs, …).
-    #[error("cannot open `{path}` in an external editor: no local OS path")]
+    /// `file.edit` can neither edit the path locally nor write it back.
+    #[error("cannot open `{path}` in an external editor: this path does not support editing")]
     EditorPathUnsupported {
         /// Display form of the refused VPath.
         path: String,
@@ -757,6 +756,9 @@ pub enum CoreError {
         /// Human-readable reason from the platform launcher.
         reason: String,
     },
+    /// An external edit copy could not be opened, synced or closed.
+    #[error(transparent)]
+    EditSession(#[from] crate::EditSessionError),
     /// `shell.open_terminal` ran with neither `HELM_TERMINAL` nor a usable
     /// platform default available.
     #[error("external terminal not configured: {hint}")]
@@ -1465,6 +1467,55 @@ fn classify_redo(
     }
 }
 
+fn classify_edit_session_error(
+    err: &CoreError,
+) -> (helm_api::ApiErrorKind, Option<String>, Option<&'static str>) {
+    use helm_api::ApiErrorKind as Kind;
+    match err {
+        CoreError::EditSession(error) => {
+            use crate::EditSessionError;
+            match error {
+                EditSessionError::Dirty { .. } => (
+                    Kind::InvalidArguments,
+                    None,
+                    Some("sync or discard local edits before closing"),
+                ),
+                EditSessionError::Busy { .. } => (
+                    Kind::InvalidArguments,
+                    None,
+                    Some("wait for the write-back job to finish"),
+                ),
+                EditSessionError::Unknown { .. } => (Kind::InvalidArguments, None, None),
+                EditSessionError::Conflict { path, .. } => (
+                    Kind::EditSessionConflict,
+                    Some(path.clone()),
+                    Some("review the source changes, then discard or explicitly overwrite"),
+                ),
+                EditSessionError::SourceUnavailable { .. } => (
+                    Kind::EditorPathUnsupported,
+                    None,
+                    Some("reopen the original connection or archive"),
+                ),
+                EditSessionError::SizeLimit { .. } => (
+                    Kind::InvalidArguments,
+                    None,
+                    Some("choose a smaller file or increase tools.remote_edit_max_bytes"),
+                ),
+                EditSessionError::Storage { .. } => (
+                    Kind::EditorLaunch,
+                    None,
+                    Some("check the private edit storage and try again"),
+                ),
+            }
+        }
+        _ => (
+            Kind::EditorLaunch,
+            None,
+            Some("check the editor program path and try again"),
+        ),
+    }
+}
+
 fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<&'static str>) {
     use crate::file_colors::FileColorError;
     use helm_api::ApiErrorKind as Kind;
@@ -2159,11 +2210,7 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some(path.clone()),
             Some("use a local path, or copy the file out first"),
         ),
-        CoreError::EditorLaunch { .. } => (
-            Kind::EditorLaunch,
-            None,
-            Some("check the editor program path and try again"),
-        ),
+        CoreError::EditorLaunch { .. } | CoreError::EditSession(_) => classify_edit_session_error(err),
         CoreError::TerminalNotConfigured { .. } => (
             Kind::TerminalNotConfigured,
             None,

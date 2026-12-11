@@ -122,7 +122,7 @@ impl Workspace {
             self.archive_password_retention == ArchivePasswordRetention::WhileOpen,
         );
         // Explicit registrations belong to their callers. On-demand archives
-        // are released once no tab, viewer or job needs them.
+        // are released once no tab, viewer, edit session or job needs them.
         let mut mounted = self.mounts.temporary_archive_mount_points();
         mounted.sort_by_key(|path| std::cmp::Reverse(path.segments().len()));
         for path in mounted {
@@ -135,6 +135,7 @@ impl Workspace {
     fn archive_mount_in_use(&self, path: &VPath) -> bool {
         self.any_tab_under_prefix(path)
             || self.archive_used_by_job(path)
+            || self.edit_sessions.uses_archive(path)
             || self
                 .viewer_session()
                 .is_some_and(|viewer| viewer.path().segments().starts_with(path.segments()))

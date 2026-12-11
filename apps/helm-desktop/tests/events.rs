@@ -151,6 +151,9 @@ fn opening_a_workspace_produces_listing_events() {
             Event::TrashUpdated { .. } => {
                 panic!("opening a workspace must not emit trash events")
             }
+            Event::EditSessionsChanged { .. } => {
+                panic!("opening a workspace must not emit edit-session events")
+            }
             Event::ProjectPlacesChanged { .. }
             | Event::DiffChanged { .. }
             | Event::SyncChanged { .. }
@@ -195,7 +198,8 @@ fn a_directory_change_produces_an_event_for_that_tab() {
             | Event::GitMarkersChanged { .. }
             | Event::SpaceUsageChanged { .. }
             | Event::FileColorsChanged { .. }
-            | Event::TrashUpdated { .. } => false,
+            | Event::TrashUpdated { .. }
+            | Event::EditSessionsChanged { .. } => false,
         })
     });
 
@@ -215,7 +219,8 @@ fn a_directory_change_produces_an_event_for_that_tab() {
             | Event::GitMarkersChanged { .. }
             | Event::SpaceUsageChanged { .. }
             | Event::FileColorsChanged { .. }
-            | Event::TrashUpdated { .. } => false,
+            | Event::TrashUpdated { .. }
+            | Event::EditSessionsChanged { .. } => false,
         }),
         "a change under the watched directory must invalidate that tab; saw {events:?}"
     );

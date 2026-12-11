@@ -1806,6 +1806,33 @@ impl<'de> Deserialize<'de> for FileEditArgs {
     }
 }
 
+/// Write an external editor copy back to its source (`edit_session.sync`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EditSessionSyncArgs {
+    /// Opaque edit session ID from `Query::EditSessions`.
+    pub id: String,
+    /// Publish even if the source changed since it was opened.
+    #[serde(default)]
+    pub force: bool,
+}
+
+/// Discard local edits without updating the source (`edit_session.discard`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EditSessionDiscardArgs {
+    /// Opaque edit session ID from `Query::EditSessions`.
+    pub id: String,
+}
+
+/// Remove a private editor copy (`edit_session.close`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EditSessionCloseArgs {
+    /// Opaque edit session ID from `Query::EditSessions`.
+    pub id: String,
+    /// Close even if the copy has unsynced edits.
+    #[serde(default)]
+    pub force: bool,
+}
+
 /// Open the OS default handler on a file (`file.open_system`).
 ///
 /// `path` omitted or empty → active pane cursor file. Same null/`{}`

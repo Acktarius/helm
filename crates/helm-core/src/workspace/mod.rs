@@ -73,6 +73,8 @@ mod cursor;
 mod directory_sync;
 mod dropped_favorites;
 mod edit;
+mod edit_session;
+pub use edit_session::{EditSessionError, EditSessionRecord, EditSessionState};
 mod events;
 #[cfg(test)]
 mod favorite_capture_tests;
@@ -616,6 +618,7 @@ pub struct Workspace {
     /// inject [`helm_platform::editor::FakeEditor`] via
     /// [`Self::set_editor_launcher`].
     editor_launcher: Arc<dyn helm_platform::editor::EditorLauncher>,
+    edit_sessions: edit_session::EditSessionManager,
     /// Bounded queue of `file.create` jobs awaiting clean publish before
     /// launching the external editor.
     pending_create_edits: std::collections::VecDeque<(helm_api::JobId, VPath)>,
@@ -1099,6 +1102,7 @@ impl Workspace {
             quick_view_password_error: None,
             quick_view_folder: None,
             editor_launcher: edit::default_editor_launcher(),
+            edit_sessions: edit_session::EditSessionManager::new(),
             pending_create_edits: std::collections::VecDeque::new(),
             last_create_editor_notice: None,
             next_editor_notice_seq: 1,

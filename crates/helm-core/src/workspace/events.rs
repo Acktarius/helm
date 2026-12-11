@@ -143,6 +143,10 @@ pub enum TaggedEvent {
     FileColorsChanged {
         revision: String,
     },
+    /// An editor copy may have changed. Re-query `Query::EditSessions`.
+    EditSessionsChanged {
+        generation: u64,
+    },
     /// Re-query the bounded tree window for this view.
     FolderTreeChanged {
         view: helm_api::FolderTreeView,
@@ -177,6 +181,7 @@ impl TaggedEvent {
             | Self::GitMarkersChanged { .. }
             | Self::SpaceUsageChanged { .. }
             | Self::FileColorsChanged { .. }
+            | Self::EditSessionsChanged { .. }
             | Self::FolderTreeChanged { .. } => None,
             Self::ProjectPlacesChanged { pane, .. } => Some(*pane),
         }
@@ -198,6 +203,7 @@ impl TaggedEvent {
             | Self::ProjectPlacesChanged { .. }
             | Self::SpaceUsageChanged { .. }
             | Self::FileColorsChanged { .. }
+            | Self::EditSessionsChanged { .. }
             | Self::FolderTreeChanged { .. } => None,
         }
     }
@@ -533,6 +539,7 @@ mod tests {
             | TaggedEvent::CmdlineRunUpdated { generation, .. }
             | TaggedEvent::GitMarkersChanged { generation, .. }
             | TaggedEvent::SpaceUsageChanged { generation }
+            | TaggedEvent::EditSessionsChanged { generation }
             | TaggedEvent::FolderTreeChanged { generation, .. }
             | TaggedEvent::TrashUpdated { generation, .. } => *generation,
             TaggedEvent::FileColorsChanged { .. } => panic!("the fixture only pumps listings"),

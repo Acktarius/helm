@@ -61,6 +61,7 @@ use super::args::{
     TabLockArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs,
     ViewSearchNavigateArgs, ViewSetModeArgs, ViewTargetArgs,
 };
+use super::args::{EditSessionCloseArgs, EditSessionDiscardArgs, EditSessionSyncArgs};
 use super::meta::{Category, CommandId, CommandMeta};
 use crate::workspace::{
     ConnectionAttemptBeginArgs, ConnectionAttemptCancelArgs, ConnectionAttemptKeychainArgs,
@@ -110,11 +111,40 @@ fn archive_commands() -> [CommandMeta; 3] {
     ]
 }
 
+fn edit_session_commands() -> Vec<CommandMeta> {
+    vec![
+        CommandMeta::new::<EditSessionSyncArgs>(
+            CommandId::new("edit_session.sync"),
+            "Sync edit session",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<EditSessionDiscardArgs>(
+            CommandId::new("edit_session.discard"),
+            "Discard edit session changes",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<EditSessionCloseArgs>(
+            CommandId::new("edit_session.close"),
+            "Close edit session",
+            Category::File,
+            None,
+        ),
+    ]
+}
+
+fn finish_catalog(mut commands: Vec<CommandMeta>) -> Vec<CommandMeta> {
+    commands.extend(super::tree::metadata());
+    commands.extend(edit_session_commands());
+    commands
+}
+
 fn build_phase2a_commands() -> Vec<CommandMeta> {
     let [pack, unpack, archive_test] = archive_commands();
     use crate::workspace::archive_commands::{FORGET, UNLOCK};
 
-    let mut commands = vec![
+    let commands = vec![
         CommandMeta::new::<helm_api::ArchiveUnlockArgs>(
             CommandId::new(UNLOCK),
             "Unlock Archive",
@@ -1478,8 +1508,7 @@ fn build_phase2a_commands() -> Vec<CommandMeta> {
             None,
         ),
     ];
-    commands.extend(super::tree::metadata());
-    commands
+    finish_catalog(commands)
 }
 
 #[cfg(test)]

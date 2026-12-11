@@ -84,6 +84,7 @@ pub struct FakeVfsBuilder {
     nodes: BTreeMap<Key, Node>,
     parallel_items: usize,
     staged_readback: bool,
+    read_only: bool,
     set_mtime: bool,
     set_windows_attrs: bool,
     set_posix_mode: bool,
@@ -103,10 +104,17 @@ impl FakeVfsBuilder {
             nodes,
             parallel_items: 1,
             staged_readback: true,
+            read_only: false,
             set_mtime: true,
             set_windows_attrs: true,
             set_posix_mode: true,
         }
+    }
+
+    /// Expose the fixture through a read-only provider.
+    pub fn read_only(mut self) -> Self {
+        self.read_only = true;
+        self
     }
 
     /// Declare a directory at an absolute path.
@@ -254,6 +262,7 @@ impl FakeVfsBuilder {
 
     pub fn build(self) -> FakeVfs {
         FakeVfs::from_nodes(self.nodes)
+            .with_read_only(self.read_only)
             .with_parallel_items(self.parallel_items)
             .with_staged_readback(self.staged_readback)
             .with_set_mtime(self.set_mtime)

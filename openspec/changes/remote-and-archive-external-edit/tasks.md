@@ -4,9 +4,9 @@
 
 ## 2. Core EditSession manager and API
 
-- [ ] 2.1 Add `tools.remote_edit_sync_mode` and `tools.remote_edit_max_bytes` to `helm-core` settings and `helm-api`, updating snapshots; verify `cargo test -p helm-api` and `cargo test -p helm-core settings`.
-- [ ] 2.2 Implement `EditSessionManager` in `helm-core` (materialize with size guard, editor-safe directory watch + SHA-256 change detection, remote/archive conflict check, `helm-ops` write-back, session reuse, safe close/discard) and wire `file.edit` for writable non-local targets; verify with `FakeVfs` (non-OS-path writable & read-only) + `FakeEditor` tests covering normal save, rename-save, remote conflict, offline failure, and read-only refusal.
-- [ ] 2.3 Register `edit_session.sync`, `edit_session.discard`, `edit_session.close`, and `Query::EditSessions`; update registry & API snapshots and verify `cargo test -p helm-core`.
+- [x] 2.1 Add `tools.remote_edit_sync_mode` and `tools.remote_edit_max_bytes` to `helm-core` settings and `helm-api`, updating snapshots; verify `cargo test -p helm-api` and `cargo test -p helm-core settings`.
+- [x] 2.2 Implement `EditSessionManager` in `helm-core` (materialize with size guard, editor-safe directory watch + SHA-256 change detection, remote/archive conflict check, `helm-ops` write-back, session reuse, safe close/discard) and wire `file.edit` for writable non-local targets; verify with `FakeVfs` (non-OS-path writable & read-only) + `FakeEditor` tests covering normal save, rename-save, remote conflict, offline failure, and read-only refusal.
+- [x] 2.3 Register `edit_session.sync`, `edit_session.discard`, `edit_session.close`, and `Query::EditSessions`; update registry & API snapshots and verify `cargo test -p helm-core`.
 
 ## 3. CLI, Desktop, TUI, and docs
 

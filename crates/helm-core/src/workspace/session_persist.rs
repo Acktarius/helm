@@ -465,6 +465,7 @@ impl Workspace {
             quick_view_password_error: None,
             quick_view_folder: None,
             editor_launcher: super::edit::default_editor_launcher(),
+            edit_sessions: super::edit_session::EditSessionManager::new(),
             pending_create_edits: std::collections::VecDeque::new(),
             last_create_editor_notice: None,
             next_editor_notice_seq: 1,

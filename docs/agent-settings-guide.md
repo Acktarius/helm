@@ -91,6 +91,14 @@ to leave the setting unset.
 The full list of fields, values and defaults is in [running-helm.md](running-helm.md)
 § Settings fields.
 
+## Remote and archive edits
+
+`tools.remote_edit_sync_mode` defaults to `prompt`: Helm asks before writing an
+edited copy back. `auto` saves back automatically only if the source has not
+changed. A conflict still requires confirmation. `tools.remote_edit_max_bytes`
+limits the size of one file opened for editing this way. It accepts a positive
+integer in bytes and defaults to `67108864` (64 MiB).
+
 ## Operations History retention
 
 `history.keep_days` accepts whole days from 0 to 3650 and defaults to 90.

@@ -2063,6 +2063,11 @@ enum RequestRecord {
     CreateFile {
         path: PathRecord,
     },
+    // Keep History's target, but never persist an editor's private local path
+    // or replay an overwrite without a fresh session conflict check.
+    PublishLocalFile {
+        target: PathRecord,
+    },
     Pack {
         sources: Vec<PathRecord>,
         destination: PathRecord,
@@ -2274,6 +2279,9 @@ impl RequestRecord {
             JobRequest::CreateFile { path } => Self::CreateFile {
                 path: PathRecord::of(path),
             },
+            JobRequest::PublishLocalFile { target, .. } => Self::PublishLocalFile {
+                target: PathRecord::of(target),
+            },
             JobRequest::Pack {
                 sources,
                 destination,
@@ -2416,6 +2424,10 @@ impl RequestRecord {
             },
             Self::CreateFile { path } => JobRequest::CreateFile {
                 path: path.to_vpath(),
+            },
+            Self::PublishLocalFile { target } => JobRequest::PublishLocalFile {
+                source_os_path: PathBuf::new(),
+                target: target.to_vpath(),
             },
             Self::Pack {
                 sources,
@@ -2610,6 +2622,7 @@ impl RequestRecord {
             | Self::Mkdir { .. }
             | Self::MkdirAll { .. }
             | Self::CreateFile { .. }
+            | Self::PublishLocalFile { .. }
             | Self::SplitFile { .. }
             | Self::CombineFiles {
                 source: CombineSourceRecord::Starter(_),
@@ -2662,6 +2675,7 @@ impl RequestRecord {
             Self::Mkdir { path } | Self::MkdirAll { path, .. } | Self::CreateFile { path } => {
                 path.exact
             }
+            Self::PublishLocalFile { .. } => false,
             Self::SplitFile {
                 source,
                 destination_dir,
@@ -6852,6 +6866,7 @@ fn rebuild(
         ItemAction::CreateDir => PlanItem::create_dir(target),
         ItemAction::EnsureDir => PlanItem::ensure_dir(target),
         ItemAction::CreateFile => PlanItem::create_file(target),
+        ItemAction::PublishLocalFile => PlanItem::publish_local_file(target, None, bytes),
         ItemAction::CopyFile => PlanItem::copy_file(
             source.map_or_else(empty_path, PathRecord::to_vpath),
             target,

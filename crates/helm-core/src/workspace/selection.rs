@@ -2319,6 +2319,7 @@ mod tests {
             | TaggedEvent::CmdlineRunUpdated { .. }
             | TaggedEvent::GitMarkersChanged { .. }
             | TaggedEvent::SpaceUsageChanged { .. }
+            | TaggedEvent::EditSessionsChanged { .. }
             | TaggedEvent::FileColorsChanged { .. }
             | TaggedEvent::FolderTreeChanged { .. }
             | TaggedEvent::TrashUpdated { .. } => false,
@@ -2338,6 +2339,7 @@ mod tests {
             | TaggedEvent::CmdlineRunUpdated { .. }
             | TaggedEvent::GitMarkersChanged { .. }
             | TaggedEvent::SpaceUsageChanged { .. }
+            | TaggedEvent::EditSessionsChanged { .. }
             | TaggedEvent::FileColorsChanged { .. }
             | TaggedEvent::FolderTreeChanged { .. }
             | TaggedEvent::TrashUpdated { .. } => None,

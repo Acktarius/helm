@@ -1115,9 +1115,9 @@ fn record_may_mutate_target(record: &JobRecord, target: MutationTarget<'_>) -> b
         JobRequest::MultiRename { pairs } => pairs.iter().any(|(from, to)| {
             entry_affects_target(from, target) || entry_affects_target(to, target)
         }),
-        JobRequest::Mkdir { path } | JobRequest::CreateFile { path } => {
-            entry_affects_target(path, target)
-        }
+        JobRequest::Mkdir { path }
+        | JobRequest::CreateFile { path }
+        | JobRequest::PublishLocalFile { target: path, .. } => entry_affects_target(path, target),
         JobRequest::MkdirAll { path, levels } => {
             let segs = path.segments();
             let count = (*levels as usize).clamp(1, segs.len().max(1));
@@ -2228,6 +2228,9 @@ fn request_route<'a, P: Default>(
         | JobRequest::CreateFile { path } => RouteSummary::Create {
             path: display(path, None),
         },
+        JobRequest::PublishLocalFile { target, .. } => RouteSummary::Modify {
+            targets: source_summary(std::slice::from_ref(target)),
+        },
         JobRequest::Undo { source_job_id } => RouteSummary::Undo {
             source_job: *source_job_id,
         },
@@ -2363,7 +2366,8 @@ fn first_destination(request: &JobRequest) -> Option<VPath> {
         | JobRequest::CombineFiles { destination, .. } => Some(destination.clone()),
         JobRequest::Mkdir { path }
         | JobRequest::MkdirAll { path, .. }
-        | JobRequest::CreateFile { path } => Some(path.clone()),
+        | JobRequest::CreateFile { path }
+        | JobRequest::PublishLocalFile { target: path, .. } => Some(path.clone()),
         JobRequest::ChangeAttributes { targets, .. } => targets.first().cloned(),
         JobRequest::TrashRestore {
             destination: crate::TrashRestoreDestination::Folder(dir),
@@ -2542,6 +2546,7 @@ fn work_unit(request: &JobRequest) -> WorkUnit {
         | JobRequest::Unpack { .. }
         | JobRequest::TestArchive { .. }
         | JobRequest::SplitFile { .. }
+        | JobRequest::PublishLocalFile { .. }
         | JobRequest::CombineFiles { .. } => WorkUnit::Bytes,
         JobRequest::Delete { .. }
         | JobRequest::Trash { .. }
@@ -3144,6 +3149,7 @@ impl<'a> RetryPlan<'a> {
                 target: path,
             },
             JobRequest::Pack { .. }
+            | JobRequest::PublishLocalFile { .. }
             | JobRequest::Unpack { .. }
             | JobRequest::TestArchive { .. }
             | JobRequest::SplitFile { .. }
@@ -3743,6 +3749,7 @@ fn undo_origin(request: &crate::JobRequest) -> Option<UndoOrigin> {
         crate::JobRequest::CombineFiles { .. } => Some(UndoOrigin::CombineFiles),
         crate::JobRequest::Undo { .. }
         | crate::JobRequest::Redo { .. }
+        | JobRequest::PublishLocalFile { .. }
         | JobRequest::TestArchive { .. } => None,
     }
 }
@@ -6181,7 +6188,8 @@ impl Engine {
                 }
                 JobRequest::Mkdir { path }
                 | JobRequest::MkdirAll { path, .. }
-                | JobRequest::CreateFile { path } => uses(path),
+                | JobRequest::CreateFile { path }
+                | JobRequest::PublishLocalFile { target: path, .. } => uses(path),
                 JobRequest::SplitFile {
                     source,
                     destination_dir,

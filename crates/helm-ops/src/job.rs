@@ -11,6 +11,7 @@ use helm_platform::trash::TrashItemRef;
 use crate::engine::WorkTotal;
 use helm_vfs::{FileType, VPath, VfsName};
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 /// Where a [`JobRequest::TrashRestore`] restores its items.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,6 +115,11 @@ pub enum JobRequest {
     /// [`helm_vfs::VfsProvider::write`] (task 1.2); until then the runner
     /// fails the item closed so a submitted job cannot silently succeed.
     CreateFile { path: VPath },
+    /// Atomically publish an editor's private local file to its VFS target.
+    PublishLocalFile {
+        source_os_path: PathBuf,
+        target: VPath,
+    },
     /// Pack sources into a new archive at `destination`.
     ///
     /// `destination`'s extension selects ZIP, 7z, or plain or compressed tar.
@@ -212,7 +218,9 @@ pub fn op_kind(request: &JobRequest) -> OpKind {
         | JobRequest::TestArchive { .. }
         | JobRequest::SplitFile { .. }
         | JobRequest::CombineFiles { .. } => OpKind::Archive,
-        JobRequest::Undo { .. } | JobRequest::Redo { .. } => OpKind::Other,
+        JobRequest::Undo { .. } | JobRequest::Redo { .. } | JobRequest::PublishLocalFile { .. } => {
+            OpKind::Other
+        }
     }
 }
 
@@ -256,6 +264,7 @@ impl JobRequest {
             Self::MultiRename { .. } => "multi-rename",
             Self::Mkdir { .. } | Self::MkdirAll { .. } => "mkdir",
             Self::CreateFile { .. } => "create-file",
+            Self::PublishLocalFile { .. } => "publish-local-file",
             Self::Pack { .. } => "pack",
             Self::Unpack { .. } => "unpack",
             Self::TestArchive { .. } => "test-archive",
@@ -481,6 +490,8 @@ pub enum ItemAction {
     /// exist under Fail policy. Eventual execute publishes via
     /// [`helm_vfs::VfsProvider::write`] (task 1.2).
     CreateFile,
+    /// Stream a private OS file to an atomically published VFS target.
+    PublishLocalFile,
     /// Include one source file as a member of a pack job's destination archive.
     ///
     /// `source` is the file to read; `target` is the destination archive path.
@@ -569,6 +580,7 @@ pub(crate) struct TrashPurgePayload {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ItemPayload {
+    LocalFile(PathBuf),
     Attributes(helm_vfs::SetAttributesRequest),
     SplitPart(crate::split_combine::SplitPartPayload),
     SplitManifest(crate::split_combine::SplitManifestPayload),
@@ -839,6 +851,21 @@ impl PlanItem {
             named_target: false,
             expected_source_kind: None,
             payload: None,
+        }
+    }
+
+    pub(crate) fn publish_local_file(target: VPath, local: Option<PathBuf>, bytes: u64) -> Self {
+        let mut item = Self::create_file(target);
+        item.action = ItemAction::PublishLocalFile;
+        item.bytes = bytes;
+        item.payload = local.map(|path| Box::new(ItemPayload::LocalFile(path)));
+        item
+    }
+
+    pub(crate) fn local_file(&self) -> Option<&Path> {
+        match self.payload.as_deref() {
+            Some(ItemPayload::LocalFile(path)) => Some(path),
+            _ => None,
         }
     }
 

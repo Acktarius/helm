@@ -5942,6 +5942,11 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
                 io::stdout().flush()?;
                 printed += 1;
             }
+            Some(Event::EditSessionsChanged { generation }) => {
+                println!("EditSessionsChanged generation={generation}");
+                io::stdout().flush()?;
+                printed += 1;
+            }
             Some(Event::SyncChanged { session }) => {
                 println!("SyncChanged session={session}");
             }
@@ -9920,6 +9925,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
                 terminal,
             },
             editor_line_args,
+            ..Default::default()
         }),
         preset,
         editor,

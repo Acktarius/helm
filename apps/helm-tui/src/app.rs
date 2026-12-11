@@ -1182,6 +1182,8 @@ impl App {
                     // reflect the latest scan state.
                     saw_listing = true;
                 }
+                // Edit sessions have their own query; no pane data changed.
+                ApiEvent::EditSessionsChanged { .. } => {}
                 // Invalidate the frame. Only trees in the next layout query rows.
                 ApiEvent::FolderTreeChanged { .. } => saw_listing = true,
             }
