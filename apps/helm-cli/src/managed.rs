@@ -94,6 +94,9 @@ pub struct ManagedArgs {
     command: Box<ManagedAction>,
 }
 
+// Clap registers this whole tree even for unrelated commands. Build larger
+// argument lists in separate frames so managed config registration fits
+// within the default 2 MiB Windows test-thread stack.
 #[derive(Subcommand, Debug)]
 enum ManagedAction {
     /// Show folders, their size, and how long to keep them.
@@ -133,17 +136,7 @@ enum ManagedAction {
         trash: bool,
     },
     /// Create a folder and write its folder note.
-    New {
-        kind: String,
-        #[arg(long)]
-        why: String,
-        #[arg(long)]
-        root: Option<String>,
-        #[arg(long)]
-        name: Option<String>,
-        #[arg(long)]
-        dry_run: bool,
-    },
+    New(NewFolderArgs),
     /// Keep a folder forever.
     Pin {
         path: String,
@@ -157,18 +150,7 @@ enum ManagedAction {
         dry_run: bool,
     },
     /// Write or update a folder note for an existing folder.
-    Adopt {
-        path: String,
-        #[arg(long)]
-        kind: String,
-        #[arg(long)]
-        why: Option<String>,
-        /// Replace an invalid or unreadable folder note.
-        #[arg(long)]
-        replace: bool,
-        #[arg(long)]
-        dry_run: bool,
-    },
+    Adopt(AdoptFolderArgs),
     /// Show, check or change managed folder settings.
     Config {
         #[command(subcommand)]
@@ -177,41 +159,11 @@ enum ManagedAction {
     /// Explain each setting and its allowed values.
     Describe,
     /// Create a temporary session folder and print environment assignments.
-    Env {
-        #[arg(long, value_enum)]
-        shell: SessionShell,
-        /// Worktree to use for tool paths.
-        #[arg(long)]
-        repo: Option<String>,
-        /// Name to record in the session's folder note.
-        #[arg(long)]
-        producer: Option<String>,
-        /// Process to record instead of this command's parent.
-        #[arg(long)]
-        pid: Option<u32>,
-        #[arg(long)]
-        dry_run: bool,
-    },
+    Env(SessionEnvArgs),
     /// Record the end of a session by id or folder path.
     Close { session: String },
     /// Run a command in its own managed session and stop leftover children on exit.
-    Exec {
-        /// Folder type for the session (default: tmp).
-        #[arg(long)]
-        kind: Option<String>,
-        /// Worktree to use for tool paths.
-        #[arg(long)]
-        repo: Option<String>,
-        /// Name to record in the session's folder note.
-        #[arg(long)]
-        producer: Option<String>,
-        /// Short reason to record in the session's folder note.
-        #[arg(long)]
-        why: Option<String>,
-        /// Command and arguments to run without a shell (pass after `--`).
-        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
-        argv: Vec<std::ffi::OsString>,
-    },
+    Exec(SessionExecArgs),
     /// Show which tools are available or change which tools get managed paths.
     Profiles {
         #[command(subcommand)]
@@ -239,6 +191,69 @@ enum ManagedAction {
     },
     /// Run the daily managed-folders check and write last-report.json.
     RunScheduled,
+}
+
+#[derive(Args, Debug)]
+struct NewFolderArgs {
+    kind: String,
+    #[arg(long)]
+    why: String,
+    #[arg(long)]
+    root: Option<String>,
+    #[arg(long)]
+    name: Option<String>,
+    #[arg(long)]
+    dry_run: bool,
+}
+
+#[derive(Args, Debug)]
+struct AdoptFolderArgs {
+    path: String,
+    #[arg(long)]
+    kind: String,
+    #[arg(long)]
+    why: Option<String>,
+    /// Replace an invalid or unreadable folder note.
+    #[arg(long)]
+    replace: bool,
+    #[arg(long)]
+    dry_run: bool,
+}
+
+#[derive(Args, Debug)]
+struct SessionEnvArgs {
+    #[arg(long, value_enum)]
+    shell: SessionShell,
+    /// Worktree to use for tool paths.
+    #[arg(long)]
+    repo: Option<String>,
+    /// Name to record in the session's folder note.
+    #[arg(long)]
+    producer: Option<String>,
+    /// Process to record instead of this command's parent.
+    #[arg(long)]
+    pid: Option<u32>,
+    #[arg(long)]
+    dry_run: bool,
+}
+
+#[derive(Args, Debug)]
+struct SessionExecArgs {
+    /// Folder type for the session (default: tmp).
+    #[arg(long)]
+    kind: Option<String>,
+    /// Worktree to use for tool paths.
+    #[arg(long)]
+    repo: Option<String>,
+    /// Name to record in the session's folder note.
+    #[arg(long)]
+    producer: Option<String>,
+    /// Short reason to record in the session's folder note.
+    #[arg(long)]
+    why: Option<String>,
+    /// Command and arguments to run without a shell (pass after `--`).
+    #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+    argv: Vec<std::ffi::OsString>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -572,13 +587,13 @@ pub fn run(args: ManagedArgs) -> Result<i32, CliError> {
         Some(dir) => ManagedStore::at(dir),
         None => ManagedStore::open_default().map_err(fail)?,
     };
-    if let ManagedAction::Exec {
+    if let ManagedAction::Exec(SessionExecArgs {
         kind,
         repo,
         producer,
         why,
         argv,
-    } = action
+    }) = action
     {
         let result = store
             .exec(
@@ -982,7 +997,7 @@ fn run_non_exec(store: ManagedStore, action: ManagedAction, json: bool) -> Resul
             return Ok(());
         }
         ManagedAction::Schedule { .. } => unreachable!("handled before opening ManagedStore"),
-        ManagedAction::Exec { .. } => return Ok(()),
+        ManagedAction::Exec(_) => return Ok(()),
         ManagedAction::RunScheduled => {
             let open_queue = |queue: &Path| {
                 let session = crate::QueueSession::open(Some(queue))
@@ -1024,13 +1039,13 @@ fn run_non_exec(store: ManagedStore, action: ManagedAction, json: bool) -> Resul
             }
             return Ok(());
         }
-        ManagedAction::Env {
+        ManagedAction::Env(SessionEnvArgs {
             shell,
             repo,
             producer,
             pid,
             dry_run,
-        } => {
+        }) => {
             let shell = if args.json {
                 ManagedSessionShell::Json
             } else {
@@ -1052,13 +1067,13 @@ fn run_non_exec(store: ManagedStore, action: ManagedAction, json: bool) -> Resul
             )
         }
         ManagedAction::Close { session } => (ManagedFolderCommand::Close { session }, false),
-        ManagedAction::New {
+        ManagedAction::New(NewFolderArgs {
             kind,
             why,
             root,
             name,
             dry_run,
-        } => (
+        }) => (
             ManagedFolderCommand::New {
                 kind,
                 why,
@@ -1069,13 +1084,13 @@ fn run_non_exec(store: ManagedStore, action: ManagedAction, json: bool) -> Resul
         ),
         ManagedAction::Pin { path, dry_run } => (ManagedFolderCommand::Pin { path }, dry_run),
         ManagedAction::Unpin { path, dry_run } => (ManagedFolderCommand::Unpin { path }, dry_run),
-        ManagedAction::Adopt {
+        ManagedAction::Adopt(AdoptFolderArgs {
             path,
             kind,
             why,
             replace,
             dry_run,
-        } => (
+        }) => (
             ManagedFolderCommand::Adopt {
                 path,
                 kind,
