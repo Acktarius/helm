@@ -31254,6 +31254,45 @@ record_recent_folders = false
     }
 
     #[test]
+    fn link_contract_shortcut_previews_both_paths_without_mutation() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let root = fixture();
+        let mut app = open_app(root.path());
+        move_active_cursor_to_name(&mut app, "alpha.txt");
+        assert_eq!(
+            app.handle_chord(Chord::from_str("Ctrl+Shift+F5").expect("link chord")),
+            FeedOutcome::NeedsName {
+                id: "file.create_link".into()
+            }
+        );
+        let mut terminal = Terminal::new(TestBackend::new(120, 36)).expect("terminal");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            terminal.draw(|frame| app.draw(frame)).expect("draw");
+            if app.name_dialog.as_ref().is_some_and(|d| d.links.is_some()) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "link options");
+            std::thread::yield_now();
+        }
+        let text = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(
+            text.contains("Link folder") && text.contains("alpha.txt"),
+            "{text}"
+        );
+        assert!(text.contains("symlink") && text.contains("hardlink") && text.contains("junction"));
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.name_dialog.is_none());
+        assert_eq!(std::fs::read(root.path().join("alpha.txt")).unwrap(), b"a");
+    }
+
+    #[test]
     fn f7_enters_name_prompt_without_executing() {
         let fixture = fixture();
         let mut app = open_app(fixture.path());

@@ -12945,6 +12945,10 @@ fn run_links(
     json: bool,
     queue: QueueOptions<'_>,
 ) -> Result<(), CliError> {
+    let folder = paths
+        .last()
+        .ok_or_else(|| CliError::Path("Missing link folder".into()))?;
+    let folder = std::path::absolute(folder).map_err(|e| CliError::Path(e.to_string()))?;
     let mut paths = paths
         .iter()
         .map(|p| {
@@ -12955,7 +12959,6 @@ fn run_links(
     let dest = paths
         .pop()
         .ok_or_else(|| CliError::Path("Missing link folder".into()))?;
-    let provider = helm_vfs::MountedProvider::platform_local();
     let policy = args.on_conflict.unwrap_or(ConflictPolicy::Fail);
     if matches!(
         policy,
@@ -12968,7 +12971,7 @@ fn run_links(
     let request = helm_core::links::request(paths.clone(), dest.clone(), &args)
         .map_err(|e| CliError::Msg(e.to_string()))?;
     if check {
-        let options = helm_core::links::link_options(&provider, &paths, &dest)
+        let options = helm_core::links::local_link_options(&paths, &dest)
             .map_err(|e| CliError::Msg(e.to_string()))?;
         if json {
             println!("{}", serde_json::json!(options));
@@ -12994,9 +12997,12 @@ fn run_links(
             .created_links(id)
             .into_iter()
             .map(|(target, kind, stored_target)| {
-                let path = helm_vfs::VfsProvider::project_os_path(&provider, &target)
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|_| target.display());
+                // Rename-beside may change the basename, never the chosen folder.
+                let path = target
+                    .segments()
+                    .last()
+                    .map(|name| folder.join(name.as_os_str()).display().to_string())
+                    .unwrap_or_else(|| target.display());
                 serde_json::json!({"path":path,"kind":kind,"stored_target":stored_target})
             })
             .collect();
@@ -13007,12 +13013,14 @@ fn run_links(
                     .into_iter()
                     .map(|f| {
                         let code = match &f.error {
-                            helm_vfs::VfsError::PrivilegeRequired { .. } => "PrivilegeRequired",
-                            helm_vfs::VfsError::AlreadyExists { .. } => "AlreadyExists",
-                            helm_vfs::VfsError::CrossDevice { .. } => "CrossDevice",
-                            helm_vfs::VfsError::Unsupported { .. } => "Unsupported",
-                            helm_vfs::VfsError::NotRegularFile { .. }
-                            | helm_vfs::VfsError::NotADirectory { .. } => "KindMismatch",
+                            VfsError::PrivilegeRequired { .. } => "PrivilegeRequired",
+                            VfsError::AlreadyExists { .. } => "AlreadyExists",
+                            VfsError::CrossDevice { .. } => "CrossDevice",
+                            VfsError::Unsupported { .. } => "Unsupported",
+                            VfsError::InvalidInput { .. } => "InvalidInput",
+                            VfsError::NotRegularFile { .. } | VfsError::NotADirectory { .. } => {
+                                "KindMismatch"
+                            }
                             _ => "Other",
                         };
                         serde_json::json!({"path":f.path,"code":code,"message":f.error.to_string()})

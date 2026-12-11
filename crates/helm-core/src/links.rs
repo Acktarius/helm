@@ -51,6 +51,15 @@ pub fn request(
     })
 }
 
+/// Read-only query for headless callers without an open workspace or queue.
+pub fn local_link_options(targets: &[VPath], destination: &VPath) -> Result<LinkOptions> {
+    link_options(
+        &helm_vfs::MountedProvider::platform_local(),
+        targets,
+        destination,
+    )
+}
+
 pub fn link_options(
     provider: &dyn VfsProvider,
     targets: &[VPath],

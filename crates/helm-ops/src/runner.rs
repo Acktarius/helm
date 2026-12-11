@@ -1000,7 +1000,7 @@ fn execute_link(
         match helm_vfs::relative_link_text(&link, source) {
             Ok(value) => Some(
                 if cfg!(windows) && ctx.provider.project_os_path(&link).is_ok() {
-                    value.replace('/', std::path::MAIN_SEPARATOR_STR)
+                    value.replace('/', "\\")
                 } else {
                     value
                 },
