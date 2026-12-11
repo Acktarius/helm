@@ -24,6 +24,7 @@ type NativeUncProviders = std::sync::Mutex<
 struct Mount {
     at: VPath,
     provider: Arc<dyn VfsProvider + Send + Sync>,
+    temporary_archive: bool,
 }
 
 /// Maps `VPath` prefixes to the [`VfsProvider`] that serves them.
@@ -61,7 +62,20 @@ impl MountTable {
     /// subtree, [`Self::resolve`] prefers the longer prefix regardless of
     /// registration order.
     pub fn mount(&mut self, at: VPath, provider: Arc<dyn VfsProvider + Send + Sync>) {
-        self.mounts.push(Mount { at, provider });
+        self.add(at, provider, false);
+    }
+
+    fn add(
+        &mut self,
+        at: VPath,
+        provider: Arc<dyn VfsProvider + Send + Sync>,
+        temporary_archive: bool,
+    ) {
+        self.mounts.push(Mount {
+            at,
+            provider,
+            temporary_archive,
+        });
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -70,8 +84,12 @@ impl MountTable {
     /// Only an exact mount-point match is removed — this is not a subtree wipe
     /// of nested mounts under `at`. Unknown `at` is a no-op.
     pub fn unmount(&mut self, at: &VPath) {
+        self.remove_mounts(|mount| &mount.at == at);
+    }
+
+    fn remove_mounts(&mut self, mut remove: impl FnMut(&Mount) -> bool) {
         let before = self.mounts.len();
-        self.mounts.retain(|mount| &mount.at != at);
+        self.mounts.retain(|mount| !remove(mount));
         if self.mounts.len() != before {
             self.revision = self.revision.wrapping_add(1);
         }
@@ -429,6 +447,39 @@ impl MountedProvider {
         self.with_table_mut(|table| table.mount(at, provider));
     }
 
+    /// Register an archive opened on demand whose lifetime the caller manages.
+    pub fn mount_temporary_archive(&self, at: VPath, provider: Arc<dyn VfsProvider + Send + Sync>) {
+        self.with_table_mut(|table| table.add(at, provider, true));
+    }
+
+    /// Archive mount points eligible for automatic cleanup when unused.
+    pub fn temporary_archive_mount_points(&self) -> Vec<VPath> {
+        self.with_table(|table| {
+            table
+                .mounts
+                .iter()
+                .filter(|mount| mount.temporary_archive)
+                .map(|mount| mount.at.clone())
+                .collect()
+        })
+    }
+
+    /// Remove only on-demand archive mounts at this point.
+    pub fn unmount_temporary_archive(&self, at: &VPath) {
+        self.with_table_mut(|table| {
+            table.remove_mounts(|mount| mount.temporary_archive && &mount.at == at);
+        });
+    }
+
+    /// Remove the archive providers at this point, preserving other providers.
+    pub fn unmount_archive(&self, at: &VPath) {
+        self.with_table_mut(|table| {
+            table.remove_mounts(|mount| {
+                &mount.at == at && mount.provider.kind() == crate::ProviderKind::Archive
+            });
+        });
+    }
+
     /// Remove the mount at exactly `at` on the shared table.
     pub fn unmount(&self, at: &VPath) {
         self.with_table_mut(|table| table.unmount(at));
@@ -438,14 +489,10 @@ impl MountedProvider {
     /// Native mount mappings and archives under sibling locations remain intact.
     pub fn unmount_archives_under(&self, root: &VPath) {
         self.with_table_mut(|table| {
-            let before = table.mounts.len();
-            table.mounts.retain(|mount| {
-                mount.provider.kind() != crate::ProviderKind::Archive
-                    || !mount.at.segments().starts_with(root.segments())
+            table.remove_mounts(|mount| {
+                mount.provider.kind() == crate::ProviderKind::Archive
+                    && mount.at.segments().starts_with(root.segments())
             });
-            if table.mounts.len() != before {
-                table.revision = table.revision.wrapping_add(1);
-            }
         });
     }
 

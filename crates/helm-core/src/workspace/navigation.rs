@@ -187,7 +187,8 @@ impl Workspace {
                     return Err(err);
                 }
             };
-            self.mounts.mount(prefix.clone(), provider);
+            self.mounts
+                .mount_temporary_archive(prefix.clone(), provider);
             newly_mounted.push(prefix);
         }
         Ok(newly_mounted)
@@ -212,7 +213,7 @@ impl Workspace {
     /// innermost first.
     pub(super) fn rollback_archive_mounts(&mut self, mounts: &[VPath]) {
         for mount in mounts.iter().rev() {
-            self.mounts.unmount(mount);
+            self.mounts.unmount_temporary_archive(mount);
         }
     }
 
@@ -235,11 +236,12 @@ impl Workspace {
         if already_mounted {
             return self.navigate_tab(side, index, archive_abs, HistoryMode::Push);
         }
-        self.mounts.mount(archive_abs.clone(), provider);
+        self.mounts
+            .mount_temporary_archive(archive_abs.clone(), provider);
         match self.navigate_tab(side, index, archive_abs.clone(), HistoryMode::Push) {
             Ok(()) => Ok(()),
             Err(err) => {
-                self.unmount_archive(&archive_abs);
+                self.unmount_temporary_archive(&archive_abs);
                 Err(err)
             }
         }
@@ -763,8 +765,8 @@ impl Workspace {
         let Some(target) = self.parent_target(&current) else {
             return Ok(());
         };
-        let leaving_exact_mount =
-            is_exact_mount_point(&self.mounts, &current) && !self.is_archive_mounted(&current);
+        let leaving_archive = self.is_archive_mounted(&current);
+        let leaving_exact_mount = !leaving_archive && is_exact_mount_point(&self.mounts, &current);
         self.arm_adjacent_visit();
         let result = self.navigate_tab(side, index, target, HistoryMode::Push);
         self.disarm_visit_origin();
@@ -782,7 +784,11 @@ impl Workspace {
                     .set_pending_cursor(PendingCursor::Name(name));
             }
         }
-        if leaving_exact_mount
+        if leaving_archive {
+            if self.is_archive_mounted(&current) && !self.archive_mount_in_use(&current) {
+                self.unmount_archive(&current);
+            }
+        } else if leaving_exact_mount
             && !current.segments().is_empty()
             && !self.any_tab_under_prefix(&current)
         {

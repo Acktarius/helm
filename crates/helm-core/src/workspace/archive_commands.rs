@@ -120,22 +120,39 @@ impl Workspace {
             |path| self.is_archive_mounted(path) || self.archive_used_by_job(path),
             self.archive_password_retention == ArchivePasswordRetention::WhileOpen,
         );
-        let mut mounted = self.mounts.archive_mount_points(&VPath::root());
+        // Explicit registrations belong to their callers. Only mounts opened
+        // on demand by the workspace are tied to tabs, viewers and jobs.
+        let mut mounted = self.mounts.temporary_archive_mount_points();
         mounted.sort_by_key(|path| std::cmp::Reverse(path.segments().len()));
         for path in mounted {
-            if !self.any_tab_under_prefix(&path)
-                && !self.archive_used_by_job(&path)
-                && !self
-                    .viewer_session()
-                    .is_some_and(|viewer| viewer.path().segments().starts_with(path.segments()))
-            {
-                self.unmount_archive(&path);
+            if !self.archive_mount_in_use(&path) {
+                self.unmount_temporary_archive(&path);
             }
         }
     }
 
+    pub(super) fn archive_mount_in_use(&self, path: &VPath) -> bool {
+        self.any_tab_under_prefix(path)
+            || self.archive_used_by_job(path)
+            || self
+                .viewer_session()
+                .is_some_and(|viewer| viewer.path().segments().starts_with(path.segments()))
+    }
+
     pub(super) fn unmount_archive(&mut self, path: &VPath) {
-        self.mounts.unmount(path);
+        self.mounts.unmount_archive(path);
+        self.finish_archive_unmount(path);
+    }
+
+    pub(super) fn unmount_temporary_archive(&mut self, path: &VPath) {
+        self.mounts.unmount_temporary_archive(path);
+        self.finish_archive_unmount(path);
+    }
+
+    fn finish_archive_unmount(&mut self, path: &VPath) {
+        if self.is_archive_mounted(path) {
+            return;
+        }
         if self.archive_password_retention == ArchivePasswordRetention::WhileOpen
             && !self.archive_used_by_job(path)
         {
@@ -223,9 +240,7 @@ impl Workspace {
         // The target may be a nested archive opened by a job or viewer. Its
         // ancestors were only needed to verify this command. Preserve passwords
         // granted for their first real use and leave the mount table as found.
-        for path in mounted.iter().rev() {
-            self.mounts.unmount(path);
-        }
+        self.rollback_archive_mounts(&mounted);
         result?;
         self.retry_quick_view_after_unlock(&archive);
         Ok(())
