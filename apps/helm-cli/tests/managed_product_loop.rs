@@ -842,3 +842,48 @@ fn enroll_create_copy_pin_and_adopt_through_cli() {
         serde_json::json!([])
     );
 }
+
+#[test]
+fn remove_missing_reviews_mapped_locations_and_preserves_existing_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    for id in ["first", "second", "live", "offline"] {
+        let path = dir
+            .path()
+            .join(if id == "offline" { "drive/offline" } else { id });
+        std::fs::create_dir_all(&path).unwrap();
+        json(managed(
+            &config,
+            &[
+                "config",
+                "add-root",
+                id,
+                "--mode",
+                "observe",
+                "--path",
+                path.to_str().unwrap(),
+            ],
+        ));
+        if id != "live" {
+            std::fs::remove_dir(path).unwrap();
+        }
+    }
+    std::fs::remove_dir(dir.path().join("drive")).unwrap();
+    let preview = json(managed(&config, &["config", "remove-missing", "--dry-run"]));
+    assert_eq!(preview["missingLocations"].as_object().unwrap().len(), 2);
+    assert_eq!(
+        json(managed(&config, &["config", "show"]))["effective"]["roots"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    let saved = json(managed(&config, &["config", "remove-missing"]));
+    assert_eq!(saved["missingLocations"], preview["missingLocations"]);
+    let settings = json(managed(&config, &["config", "show"]));
+    let roots = settings["effective"]["roots"].as_array().unwrap();
+    assert_eq!(roots.len(), 2);
+    assert!(roots.iter().any(|r| r["id"] == "offline"));
+    assert!(roots.iter().any(|r| r["id"] == "live"));
+    assert!(dir.path().join("live").is_dir());
+}

@@ -2724,6 +2724,12 @@ To change one location, find it by name or path and open **Details**.
 **Advanced settings** opens Automation, Tools & Shells and Protection.
 Settings search opens the matching controls directly.
 
+To clear old entries, choose **Remove missing locations**. Review the paths,
+then choose **Remove … from Settings**. This checks all locations, even when
+the list is filtered. Helm keeps locations used for sessions, locations with
+no path on this machine and those whose parent folder is unavailable.
+It never deletes files. To forget one location, open **Details → Stop managing**.
+
 For a different setup, select **Customize folder types, keep times and tools**
 before continuing. You can watch one type in an existing folder or choose which
 types to group into subfolders. **Auto-configure tools** connects Helm's bundled

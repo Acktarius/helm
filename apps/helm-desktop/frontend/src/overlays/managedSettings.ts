@@ -85,11 +85,12 @@ export async function loadManagedSettings(): Promise<{ snapshot?: ManagedSetting
   }
 }
 
-export async function editManagedSettings(edit: ManagedConfigEdit, dryRun: boolean): Promise<void> {
+export async function editManagedSettings(edit: ManagedConfigEdit, dryRun: boolean) {
   const reply = await dispatch({ EditManagedSettings: { edit, dry_run: dryRun } });
   if (!reply || !("ManagedSettingsChange" in reply) || reply.ManagedSettingsChange.dryRun !== dryRun) {
     throw new Error("Helm did not confirm the settings change. Reload the settings to check the saved value.");
   }
+  return reply.ManagedSettingsChange;
 }
 
 export async function setManagedSchedule(enabled: boolean): Promise<ManagedScheduleState> {

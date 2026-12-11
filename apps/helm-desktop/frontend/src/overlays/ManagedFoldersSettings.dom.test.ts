@@ -289,6 +289,39 @@ it("uses the inherited file source without offering to reset this location's dur
   expect(form.querySelector('[aria-label="Reset Keep for to default"]')).toBeNull();
 });
 
+it("reviews missing paths, cancels without writing and confirms the reviewed set once", async () => {
+  const missingLocations = { scratch: "/tmp/scratch", other: "/tmp/other" };
+  let removed = false;
+  query.mockImplementation(async () => ({ ManagedSettings: { ...defaults, values: removed ? [] : [
+    savedLocation, { ...savedLocation, key: "root.other.id", value: "other" },
+  ] } }));
+  dispatch.mockImplementation(async ({ EditManagedSettings: request }) => {
+    if (!request.dry_run) removed = true;
+    return { ManagedSettingsChange: { dryRun: request.dry_run, files: [], missingLocations } };
+  });
+  mount();
+  await vi.waitFor(() => node("managed-remove-missing").click());
+  await vi.waitFor(() => expect(node("managed-missing-review").textContent).toContain("/tmp/scratch"));
+  expect(node("managed-missing-review").textContent).toContain("/tmp/other");
+  expect(document.activeElement).toBe(node("managed-missing-cancel"));
+  node("managed-missing-cancel").click();
+  expect(removed).toBe(false);
+  node("managed-remove-missing").click();
+  await vi.waitFor(() => node("managed-missing-confirm").click());
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Removed 2 missing locations"));
+  expect(dispatch.mock.calls.filter(([cmd]) => !cmd.EditManagedSettings.dry_run)).toEqual([
+    [{ EditManagedSettings: { edit: { action: "remove-missing", reviewed: missingLocations }, dry_run: false } }],
+  ]);
+});
+
+it("reports an empty missing-location check without writing", async () => {
+  query.mockResolvedValue({ ManagedSettings: { ...defaults, values: [savedLocation] } });
+  mount();
+  await vi.waitFor(() => node("managed-remove-missing").click());
+  await vi.waitFor(() => expect(document.body.textContent).toContain("No missing locations to remove"));
+  expect(dispatch.mock.calls.map(([cmd]) => cmd.EditManagedSettings.dry_run)).toEqual([true]);
+});
+
 it("requires confirmation and a dry run before removing the saved location from Settings", async () => {
   let removed = false;
   query.mockImplementation(async () => ({ ManagedSettings: { ...defaults, values: removed ? [] : [savedLocation] } }));

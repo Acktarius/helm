@@ -806,6 +806,29 @@ impl Documents {
         })
     }
 
+    // Validation marks a mapped root dormant only on NotFound. Require a
+    // reachable parent as well so disconnected drives are never candidates.
+    pub(super) fn missing_locations(
+        &self,
+        dir: &Path,
+        config: &Config,
+    ) -> BTreeMap<String, String> {
+        let sessions = &config.sessions;
+        let reserved = [&sessions.root, &sessions.caches, &sessions.scratch];
+        config
+            .roots
+            .iter()
+            .filter_map(|root| {
+                if root.path.is_some() || reserved.iter().any(|id| id.as_ref() == Some(&root.id)) {
+                    return None;
+                }
+                let path = self.local.paths.get(&root.id)?;
+                canonical_folder(path.parent()?, &dir.join(LOCAL), &root.id).ok()?;
+                Some((root.id.clone(), path.to_str()?.to_owned()))
+            })
+            .collect()
+    }
+
     pub(super) fn edit(
         &mut self,
         dir: &Path,
@@ -920,6 +943,12 @@ impl Documents {
                     auto_purge: None,
                     low_free_space_bytes: None,
                 });
+            }
+            ManagedConfigEdit::RemoveMissing { reviewed } => {
+                self.portable
+                    .root
+                    .retain(|root| !reviewed.contains_key(&root.id));
+                self.local.paths.retain(|id, _| !reviewed.contains_key(id));
             }
             ManagedConfigEdit::RemoveRoot { id } => {
                 let index = self

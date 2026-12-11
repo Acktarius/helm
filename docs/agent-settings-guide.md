@@ -299,6 +299,12 @@ This fills unset session paths and turns on `sessions.auto_env`.
 Omit `--auto-configure-tools` to skip additional profiles and shell hooks. In Settings, **Details** opens one
 location and **Advanced settings** reveals automation, tools and protection.
 
+Use `helm-cli managed config remove-missing --dry-run --json` to list missing
+locations in `missingLocations`. The field is absent if none qualify. Run without
+`--dry-run` to remove the currently eligible settings entries. The CLI checks
+again on each invocation. No files are deleted. Locations used by sessions,
+unmapped locations and paths with unavailable parents are excluded.
+
 Run `helm-cli managed run-scheduled --json` to execute the scheduled check immediately and update `last-report.json`. Under default settings it writes `last-report.json` and changes nothing. Desktop and terminal show a calm startup notice from `last-report.json` when folders are ready to quarantine or a location's volume is below `low_free_space_bytes`. In Settings → Managed Folders, **Set aside expired folders automatically** and **Delete set-aside folders after N days** stay unavailable until **Check daily** is installed, and enabling either asks for confirmation.
 
 Use `managed config set policy.max_retain_days DAYS` to change the upper limit.

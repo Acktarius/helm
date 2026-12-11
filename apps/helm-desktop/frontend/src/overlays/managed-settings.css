@@ -666,6 +666,17 @@
 }
 
 /* ---- Inline confirmation card ---- */
+.managed-remove-missing {
+  margin-inline-start: auto;
+}
+
+.managed-missing-list {
+  margin: 0;
+  padding-inline-start: var(--space-5);
+  max-height: min(32vh, 18rem);
+  overflow-y: auto;
+}
+
 .managed-confirm {
   display: flex;
   flex-direction: column;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
@@ -148,6 +148,14 @@ export async function managedFixture(cli) {
 
     return {
       start, startMarker, root, move, keep, env, cleanup, noConfigYet, originalFiles, savedReport, assertPinned, quarantineReceipt,
+      async addMissingLocations() {
+        for (const id of ["watch-one", "watch-two"]) {
+          const folder = join(isolation, id);
+          await mkdir(folder);
+          await readManaged("config", "add-root", id, "--mode", "observe", "--path", folder);
+          await rmdir(folder);
+        }
+      },
       effectiveSettings: async () => (await readManaged("config", "show")).effective,
       configBytes: () => Promise.all(configFiles.map(file => readFile(file))),
     };
