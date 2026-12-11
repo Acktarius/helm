@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::ffi::OsString;
 
 use super::{
     directory_exists, hash_file_sha256, ignore_missing, open_regular, remove_private_session_dir,
@@ -18,6 +19,7 @@ pub struct OrphanScanReport {
 pub struct RecoverableOrphan {
     pub session_id: String,
     pub session_dir: PathBuf,
+    /// The canonical path when a valid manifest exists, even if it is missing.
     pub file_path: PathBuf,
     pub manifest: Option<EditSessionManifest>,
     pub current_sha256: Option<String>,
@@ -90,23 +92,42 @@ fn classify_with_manifest(
 ) -> Result<Option<RecoverableOrphan>, EditTempError> {
     let file_path = session_dir.join(&manifest.file_name);
     let current = match hash_file_sha256(&file_path) {
-        Ok(hash) => hash,
-        Err(EditTempError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(None)
-        }
+        Ok(hash) => Some(hash),
+        Err(EditTempError::Io(error)) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    if current == manifest.base_sha256 {
-        return Ok(None);
-    }
+    let reason = if current
+        .as_deref()
+        .is_some_and(|hash| hash != manifest.base_sha256)
+    {
+        "local file has unsynced changes".into()
+    } else {
+        let siblings = unexpected_siblings(session_dir, &manifest.file_name)?;
+        if siblings.is_empty() {
+            return Ok(None);
+        }
+        format!("unexpected sibling entries may contain unsynced editor data: {siblings:?}")
+    };
     Ok(Some(RecoverableOrphan {
         session_id: manifest.session_id.clone(),
         session_dir: session_dir.to_owned(),
         file_path,
         manifest: Some(manifest),
-        current_sha256: Some(current),
-        reason: "local file has unsynced changes".into(),
+        current_sha256: current,
+        reason,
     }))
+}
+
+fn unexpected_siblings(path: &Path, canonical_name: &str) -> io::Result<Vec<OsString>> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(path)? {
+        let name = entry?.file_name();
+        if name != MANIFEST && name != canonical_name {
+            names.push(name);
+        }
+    }
+    names.sort_unstable();
+    Ok(names)
 }
 
 fn recover_without_manifest(

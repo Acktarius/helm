@@ -5,7 +5,7 @@
     {
       "name": "cli-remote-and-archive-edit-loop",
       "cmd": "cargo test -p helm-cli --test integration --jobs 2 edit_sessions:: -- --test-threads=2",
-      "expect": "test result: ok\\.",
+      "expect": "test result: ok\\. [1-9][0-9]* passed; 0 failed;",
       "timeoutMs": 180000
     },
     {
@@ -17,7 +17,7 @@
     {
       "name": "tui-edit-session-indicator-and-prompt",
       "cmd": "cargo test -p helm-tui --lib --jobs 2 edit_session -- --test-threads=2",
-      "expect": "test result: ok\\.",
+      "expect": "test result: ok\\. [1-9][0-9]* passed; 0 failed;",
       "timeoutMs": 180000
     }
   ]

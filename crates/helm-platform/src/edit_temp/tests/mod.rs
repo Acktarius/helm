@@ -2,6 +2,8 @@ use super::*;
 use std::collections::HashSet;
 use tempfile::tempdir;
 
+mod orphan_siblings;
+
 const CONTENT: &[u8] = b"abc";
 const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 const SOURCE_MTIME: i128 = i64::MAX as i128 + 1;
