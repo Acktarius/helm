@@ -184,7 +184,7 @@ impl Workspace {
                 Ok(provider) => provider,
                 Err(err) => {
                     self.rollback_archive_mounts(&newly_mounted);
-                    return Err(err.into());
+                    return Err(err);
                 }
             };
             self.mounts.mount(prefix.clone(), provider);
