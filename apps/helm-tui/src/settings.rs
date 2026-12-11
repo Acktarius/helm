@@ -4,8 +4,9 @@ use std::path::Path;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use helm_api::{
-    CmdlineSettingsUpdate, Command, DensityChoice, FindIndexSetting, IconSizeChoice, KeymapPreset,
-    SettingsSnapshot, SortDirection, SortKey, ThemeChoice, ViewerDefaultMode,
+    ArchivePasswordRetention, CmdlineSettingsUpdate, Command, DensityChoice, FindIndexSetting,
+    IconSizeChoice, KeymapPreset, SettingsSnapshot, SortDirection, SortKey, ThemeChoice,
+    ViewerDefaultMode,
 };
 use ratatui::layout::Rect;
 use ratatui::widgets::Paragraph;
@@ -25,14 +26,16 @@ enum Section {
     Keymap,
     Tools,
     General,
+    Archives,
     Managed,
 }
 
-const SECTIONS: [Section; 5] = [
+const SECTIONS: [Section; 6] = [
     Section::Appearance,
     Section::Keymap,
     Section::Tools,
     Section::General,
+    Section::Archives,
     Section::Managed,
 ];
 
@@ -43,6 +46,7 @@ impl Section {
             Self::Keymap => "Keymap",
             Self::Tools => "Tools",
             Self::General => "General",
+            Self::Archives => "Archives",
             Self::Managed => "Managed Folders",
         }
     }
@@ -108,6 +112,7 @@ enum FieldId {
     Exclusion(usize),
     ClearSuggestions,
     IndexDefault,
+    ArchivePasswords,
     VerifyCopies,
     GlobalTransferLimit,
 }
@@ -116,6 +121,7 @@ enum FieldId {
 struct Edits {
     theme: Option<ThemeChoice>,
     index_default: Option<FindIndexSetting>,
+    archive_passwords: Option<ArchivePasswordRetention>,
     transfer: helm_api::TransferSettingsUpdate,
     preset: Option<KeymapPreset>,
     quick_search: Option<helm_api::QuickSearchMode>,
@@ -336,6 +342,10 @@ impl SettingsScreen {
                 self.edits.transfer.speed_limit = Some(None);
                 return SettingsAction::Save;
             }
+            KeyCode::Char('0') if self.focused_id() == Some(FieldId::ArchivePasswords) => {
+                self.edits.archive_passwords = Some(ArchivePasswordRetention::default());
+                return SettingsAction::Save;
+            }
             KeyCode::Char('0') if self.focused_id() == Some(FieldId::IndexDefault) => {
                 self.edits.index_default = Some(FindIndexSetting::Off);
                 return SettingsAction::Save;
@@ -496,6 +506,28 @@ impl SettingsScreen {
                 });
                 fields
             }
+            Section::Archives => {
+                let setting = self
+                    .edits
+                    .archive_passwords
+                    .unwrap_or(snapshot.archive.remember_passwords);
+                let (value, note) = match setting {
+                    ArchivePasswordRetention::WhileOpen => (
+                        "While the archive is open",
+                        "Helm keeps passwords in memory while an archive or job needs them.",
+                    ),
+                    ArchivePasswordRetention::UntilExit => (
+                        "Until Helm closes",
+                        "Helm keeps passwords in memory so you can reopen archives during this session.",
+                    ),
+                };
+                vec![Field {
+                    id: FieldId::ArchivePasswords,
+                    label: "Remember archive passwords",
+                    value: format!("[{value}]"),
+                    note,
+                }]
+            }
             Section::Managed => Vec::new(),
         }
     }
@@ -538,6 +570,20 @@ impl SettingsScreen {
             Some(FieldId::GlobalTransferLimit) => {
                 self.transfer_limit_draft = Some(String::new());
                 self.save_error = None;
+            }
+            Some(FieldId::ArchivePasswords) => {
+                let Some(snapshot) = &self.loaded else {
+                    return SettingsAction::Stay;
+                };
+                let current = self
+                    .edits
+                    .archive_passwords
+                    .unwrap_or(snapshot.archive.remember_passwords);
+                self.edits.archive_passwords = Some(match current {
+                    ArchivePasswordRetention::WhileOpen => ArchivePasswordRetention::UntilExit,
+                    ArchivePasswordRetention::UntilExit => ArchivePasswordRetention::WhileOpen,
+                });
+                return SettingsAction::Save;
             }
             Some(FieldId::IndexDefault) => {
                 if let Some(snapshot) = &self.loaded {
@@ -764,6 +810,10 @@ fn matches_query(field: &Field, query: &str) -> bool {
             ]
             .iter()
             .any(|word| word.contains(&query)))
+        || (field.id == FieldId::ArchivePasswords
+            && ["archive.remember_passwords", "zip", "7z"]
+                .iter()
+                .any(|word| word.contains(&query)))
         || (field.id == FieldId::IndexDefault
             && [
                 "everything",
@@ -1169,7 +1219,7 @@ fn sort_direction_id(direction: SortDirection) -> &'static str {
 fn field_line(field: &Field, selected: bool) -> String {
     let marker = if selected { '>' } else { ' ' };
     let note = if field.note.is_empty()
-        || field.id == FieldId::IndexDefault
+        || matches!(field.id, FieldId::IndexDefault | FieldId::ArchivePasswords)
         || is_transfer_field(field.id)
     {
         String::new()
@@ -1346,7 +1396,9 @@ impl SettingsScreen {
                     Role::Normal
                 },
             });
-            if field.id == FieldId::IndexDefault || transfer_field {
+            if matches!(field.id, FieldId::IndexDefault | FieldId::ArchivePasswords)
+                || transfer_field
+            {
                 rows.extend(
                     presentation::wrap(field.note, usize::from(width))
                         .into_iter()
@@ -1463,6 +1515,10 @@ impl SettingsScreen {
             column_widths: None,
             fn_bar_hidden: None,
             dock: Box::new(helm_api::SettingsUpdateExtras {
+                remember_passwords: self
+                    .edits
+                    .archive_passwords
+                    .map(|value| value.as_str().into()),
                 transfer: (self.edits.transfer.verify.is_some()
                     || self.edits.transfer.speed_limit.is_some())
                 .then(|| self.edits.transfer.clone()),
@@ -1570,6 +1626,7 @@ impl SettingsScreen {
             || self.edits.transfer.speed_limit.is_some()
             || self.edits.theme.is_some()
             || self.edits.index_default.is_some()
+            || self.edits.archive_passwords.is_some()
             || self.edits.preset.is_some()
             || self.edits.quick_search.is_some()
             || self.edits.editor.is_some()
@@ -1600,6 +1657,10 @@ impl SettingsScreen {
             .edits
             .index_default
             .is_some_and(|value| value != snapshot.find.use_system_index)
+            || self
+                .edits
+                .archive_passwords
+                .is_some_and(|value| value != snapshot.archive.remember_passwords)
         {
             return false;
         }

@@ -64,7 +64,7 @@
 
 ## 7. TUI (`apps/helm-tui`)
 
-- [ ] 7.1 Add the masked password prompt, the pack encryption fields, indexing progress text, the UDF notice, and the setting in the Settings screen, through the same core commands. Verify: `cargo test -p helm-tui` render/interaction tests, including masked input and inline rejection.
+- [x] 7.1 Add the masked password prompt, the pack encryption fields, indexing progress text, the UDF notice, and the setting in the Settings screen, through the same core commands. Verify: `cargo test -p helm-tui` render/interaction tests, including masked input and inline rejection.
 
 ## 8. Docs
 

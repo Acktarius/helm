@@ -3,7 +3,7 @@
 use super::*;
 use attributes_split::{centered_modal, field_style};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use helm_api::{UnpackArgs, VPathRepr};
+use helm_api::{ArchiveIndexStatus, PaneChromeSnapshot, ProviderKind, UnpackArgs, VPathRepr};
 
 const UNPACK: &str = "file.unpack";
 const TEST_ARCHIVE: &str = "file.archive_test";
@@ -180,11 +180,14 @@ impl App {
         }
     }
 
-    fn archive_test_result(&self, id: JobId) -> Result<Option<Vec<String>>, ApiError> {
+    fn archive_test_result(&mut self, id: JobId) -> Result<Option<Vec<String>>, ApiError> {
         let job = self
             .query_job(id)?
             .ok_or_else(|| api_internal(format!("Archive test #{id} is no longer available.")))?;
         if !job.state.is_terminal() {
+            if self.archive_password_dialog.is_none() {
+                self.open_job_archive_password(&job);
+            }
             return Ok(None);
         }
         let observation = self.query_transfer_detail(id)?;
@@ -212,6 +215,60 @@ impl App {
             };
         }
         FeedOutcome::Ignored
+    }
+
+    pub(super) fn archive_pane_notice(
+        &self,
+        pane: &PaneChromeSnapshot,
+        theme: &TuiTheme,
+    ) -> Option<(String, Style)> {
+        if pane.provider_kind != ProviderKind::Archive {
+            return None;
+        }
+        let status = self.shell.with_workspace(|ws, reg, km| {
+            std::iter::once(&pane.path)
+                .chain(pane.breadcrumbs.iter().rev().map(|crumb| &crumb.target))
+                .find_map(|archive| {
+                    let result = handle_query(
+                        Some(ws),
+                        reg,
+                        km,
+                        Query::ArchiveIndexStatus {
+                            archive: archive.clone(),
+                        },
+                    );
+                    match result {
+                        Ok(QueryResult::ArchiveIndexStatus(status))
+                            if status != ArchiveIndexStatus::NotIndexed =>
+                        {
+                            Some(status)
+                        }
+                        _ => None,
+                    }
+                })
+        })?;
+        match status {
+            ArchiveIndexStatus::Building {
+                compressed_read,
+                compressed_total,
+                members,
+            } => {
+                let percent = (100 * u128::from(compressed_read))
+                    .checked_div(u128::from(compressed_total))
+                    .unwrap_or_default();
+                Some((
+                    format!("Indexing archive… {percent}% · {members} members"),
+                    theme.muted,
+                ))
+            }
+            ArchiveIndexStatus::Ready {
+                udf_present: true, ..
+            } => Some((
+                "UDF present · Showing ISO 9660 files only".into(),
+                theme.warning,
+            )),
+            _ => None,
+        }
     }
 
     pub(super) fn draw_archive_dialog(&mut self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
@@ -306,7 +363,12 @@ fn draw_archive_test(
     );
 }
 
-fn archive_modal(frame: &mut Frame, area: Rect, theme: &TuiTheme, title: &'static str) -> Rect {
+pub(super) fn archive_modal(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &TuiTheme,
+    title: &'static str,
+) -> Rect {
     let block = Block::default()
         .borders(Borders::ALL)
         .title(title)

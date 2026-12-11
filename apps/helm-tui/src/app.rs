@@ -70,6 +70,13 @@ mod archive_dialogs;
 #[cfg(test)]
 #[path = "archive_dialogs_tests.rs"]
 mod archive_dialogs_tests;
+#[cfg(test)]
+#[path = "archive_encryption_tests.rs"]
+mod archive_encryption_tests;
+#[path = "archive_pack_dialog.rs"]
+mod archive_pack_dialog;
+#[path = "archive_passwords.rs"]
+mod archive_passwords;
 #[path = "attributes_split.rs"]
 mod attributes_split;
 #[cfg(test)]
@@ -90,6 +97,8 @@ mod transfer_request;
 #[path = "transfer_request_tests.rs"]
 mod transfer_request_tests;
 use archive_dialogs::{ArchiveTestDialog, UnpackDialog};
+use archive_pack_dialog::PackDialog;
+use archive_passwords::{ArchivePasswordDialog, ArchiveRetry};
 use attributes_split::{ChangeAttributesDialog, CombineFilesDialog, SplitFileDialog};
 use multi_rename::MultiRenameScreen;
 use transfer_request::{TransferDialog, TransferWorker};
@@ -643,6 +652,8 @@ pub struct App {
     combine_files_dialog: Option<CombineFilesDialog>,
     unpack_dialog: Option<UnpackDialog>,
     archive_test_dialog: Option<ArchiveTestDialog>,
+    archive_password_dialog: Option<ArchivePasswordDialog>,
+    pack_dialog: Option<PackDialog>,
     transfer_worker: Option<TransferWorker>,
     transfer_pick: Option<transfer_request::TransferPick>,
     favorite_transfer_pick: Option<transfer_request::FavoriteTransferPick>,
@@ -887,6 +898,8 @@ impl App {
             combine_files_dialog: None,
             unpack_dialog: None,
             archive_test_dialog: None,
+            archive_password_dialog: None,
+            pack_dialog: None,
             transfer_worker: None,
             transfer_pick: None,
             favorite_transfer_pick: None,
@@ -1380,6 +1393,9 @@ impl App {
 
     /// Feed one core chord through the keymap resolver.
     pub fn handle_chord(&mut self, chord: Chord) -> FeedOutcome {
+        if self.archive_password_dialog.is_some() || self.pack_dialog.is_some() {
+            return FeedOutcome::Ignored;
+        }
         match &self.mode {
             UiMode::Viewer => {
                 let sequence = vec![chord.to_string()];
@@ -1511,6 +1527,7 @@ impl App {
                 "file.change_attributes" => return self.open_change_attributes_dialog(),
                 "file.split" => return self.open_split_file_dialog(),
                 "file.combine" => return self.open_combine_files_dialog(),
+                "file.pack" => return self.open_pack_dialog(binding_chord),
                 "file.unpack" => return self.open_unpack_dialog(),
                 "file.archive_test" => return self.open_archive_test(binding_chord),
                 "file.multi_rename.preview" => return self.open_multi_rename_screen(),
@@ -3400,6 +3417,17 @@ impl App {
                 };
                 self.record_outcome(FeedOutcome::NeedsConfirmation { id: id.to_string() })
             }
+            Err(err)
+                if self.open_archive_password(
+                    &err,
+                    ArchiveRetry::Execute {
+                        id: id.into(),
+                        args,
+                    },
+                ) =>
+            {
+                FeedOutcome::Ignored
+            }
             Err(err) => self.record_outcome(FeedOutcome::Failed {
                 message: if matches!(id, "file.undo" | "file.redo") {
                     format_undo_redo_error(&err)
@@ -3484,6 +3512,12 @@ impl App {
 
         self.invalidate_pane_windows();
         self.command_dock.attached_status = None;
+        if self.archive_password_dialog.is_some() {
+            return self.handle_archive_password_key(event);
+        }
+        if self.pack_dialog.is_some() {
+            return self.handle_pack_key(event);
+        }
         if self.git_view.is_some() {
             return self.handle_git_key(event);
         }
@@ -7239,6 +7273,11 @@ impl App {
                 return FeedOutcome::Ignored;
             };
             return match self.query_job(id) {
+                Ok(Some(job)) if self.open_job_archive_password(&job) => {
+                    self.record_outcome(FeedOutcome::Executed {
+                        id: "job.review".into(),
+                    })
+                }
                 Ok(Some(job))
                     if job.state == JobState::AwaitingDecision
                         && (job.parked_on.is_some() || job.parked_failure.is_some()) =>
@@ -8343,6 +8382,15 @@ impl App {
             }
         };
         frame.render_widget(Block::default().style(theme.surface), area);
+
+        if let Some(dialog) = &self.archive_password_dialog {
+            dialog.draw(frame, area, &theme);
+            return;
+        }
+        if let Some(dialog) = &self.pack_dialog {
+            dialog.draw(frame, area, &theme);
+            return;
+        }
 
         if self.git_view.is_some() {
             self.draw_git_view(frame, area, &theme);
@@ -11470,10 +11518,12 @@ impl App {
                 layout.columns,
             );
         }
-        frame.render_widget(
-            Paragraph::new(pane_footer(pane, usize::from(area.width))).style(theme.muted),
-            layout.footer,
-        );
+        let (footer, footer_style) = pane
+            .chrome
+            .as_ref()
+            .and_then(|chrome| self.archive_pane_notice(chrome, theme))
+            .unwrap_or_else(|| (pane_footer(pane, usize::from(area.width)), theme.muted));
+        frame.render_widget(Paragraph::new(footer).style(footer_style), layout.footer);
 
         let dim_ignored = visible_pane_git(pane).is_some_and(|git| {
             git.markers.contains(&Some(helm_api::GitMarker::Ignored)) && self.dim_git_ignored()
@@ -13545,7 +13595,9 @@ impl App {
                     offsets,
                     content: QuickViewContent::Error(message.clone()),
                 });
-                self.last_error = Some(message);
+                if !self.open_archive_password(&err, ArchiveRetry::QuickView(offsets)) {
+                    self.last_error = Some(message);
+                }
             }
         }
     }

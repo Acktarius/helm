@@ -167,6 +167,11 @@ pub(crate) fn activity_queue(
                 crate::transfer::state_label(job)
             } else if job.awaiting_resume {
                 "Recovered: resume required".into()
+            } else if matches!(
+                job.decisions,
+                Some(helm_api::ParkedDecisions::ArchivePassword(_))
+            ) {
+                "WAITING: archive password (F2, then v)".into()
             } else if job.state == JobState::AwaitingDecision {
                 "WAITING: decision".into()
             } else {

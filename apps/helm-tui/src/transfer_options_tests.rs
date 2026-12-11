@@ -174,7 +174,7 @@ fn settings_search_and_reset_use_the_shared_store() {
     app.open_settings().unwrap();
     // Copy and move settings live in General; step to it by title, not by count.
     for _ in 0..8 {
-        if render(&mut app).contains("Settings [General]") {
+        if render(&mut app).contains("[General]") {
             break;
         }
         key(&mut app, KeyCode::Right);
