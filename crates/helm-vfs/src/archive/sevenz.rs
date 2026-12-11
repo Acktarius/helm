@@ -8,7 +8,10 @@ use sevenz_rust::{Archive, BlockDecoder, Error as SevenZError, Password};
 use zeroize::Zeroizing;
 
 use super::sevenz_aes::{check_coder, check_header};
-use super::{ArchiveEncryptionMethod, ArchiveKey, ArchivePasswordScope, ArchivePasswordSource};
+use super::{
+    ArchiveEncryptionMethod, ArchiveKey, ArchivePassword, ArchivePasswordScope,
+    ArchivePasswordSource,
+};
 
 use crate::error::{Result, VfsError};
 use crate::name::VfsName;
@@ -27,6 +30,7 @@ struct SevenZInner {
 
 struct SevenZPassword {
     key: ArchiveKey,
+    password: ArchivePassword,
     bytes: Zeroizing<Vec<u8>>,
 }
 
@@ -114,12 +118,16 @@ impl SevenZArchiveProvider {
         if bytes.is_empty() {
             return Err(required());
         }
-        Ok(SevenZPassword { key, bytes })
+        Ok(SevenZPassword {
+            key,
+            password,
+            bytes,
+        })
     }
 
     fn rejected(&self, password: &SevenZPassword) -> VfsError {
         if let Some((_, source)) = &self.passwords {
-            source.rejected(&password.key);
+            source.reject_if_current(&password.key, &password.password);
         }
         VfsError::ArchivePasswordRejected {
             archive: password.key.path.clone(),
@@ -143,6 +151,13 @@ impl SevenZArchiveProvider {
             }
             Err(err) => Err(map_sevenz_error(err)),
         }
+    }
+
+    /// Check the headers before publishing a mount. Encrypted members with
+    /// clear headers are still verified when read.
+    pub fn check_headers(&self) -> Result<()> {
+        let mut source = Cursor::new(Self::load_bytes(&self.inner)?);
+        self.open_archive(&mut source).map(|_| ())
     }
 
     fn load_members(&self) -> Result<Vec<SevenZMember>> {

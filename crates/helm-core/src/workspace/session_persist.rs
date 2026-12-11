@@ -405,6 +405,8 @@ impl Workspace {
             saved_search_store: None,
             recent_record_error: None,
             mounts,
+            archive_passwords: Arc::default(),
+            archive_password_retention: Default::default(),
             folder_tree: None,
             folder_tree_layout: super::FolderTreeLayout::Off,
             folder_tree_focus: None,
@@ -968,6 +970,7 @@ impl Workspace {
 
 impl Drop for Workspace {
     fn drop(&mut self) {
+        self.archive_passwords.clear();
         self.cancel_usage_on_drop();
         self.abandon_bounded_operations();
         self.stop_continuous_discovery();

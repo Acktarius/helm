@@ -157,7 +157,9 @@ mod transfer;
 mod trash;
 mod view;
 
-mod archive_commands;
+pub(crate) mod archive_commands;
+mod archive_passwords;
+pub use archive_passwords::ArchivePasswordRetention;
 pub mod cmdline;
 pub mod commands;
 
@@ -412,6 +414,8 @@ pub struct Workspace {
     /// Shared mounted facade — same interior table a frontend will pass to
     /// `Engine::open` via [`Self::mounted_provider`] / [`Self::vfs_provider`].
     mounts: MountedProvider,
+    archive_passwords: Arc<archive_passwords::ArchivePasswordStore>,
+    archive_password_retention: ArchivePasswordRetention,
     folder_tree: Option<crate::folder_tree::FolderTree>,
     folder_tree_layout: FolderTreeLayout,
     folder_tree_focus: Option<crate::folder_tree::TreeViewId>,
@@ -1034,6 +1038,8 @@ impl Workspace {
             saved_search_store: None,
             recent_record_error: None,
             mounts,
+            archive_passwords: Arc::default(),
+            archive_password_retention: ArchivePasswordRetention::default(),
             folder_tree: None,
             folder_tree_layout: FolderTreeLayout::Off,
             folder_tree_focus: None,

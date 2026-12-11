@@ -19,7 +19,7 @@ use crate::provider::{
     WriteHandle, WriteOptions, WriteSink,
 };
 use crate::vpath::VPath;
-use crate::{ArchiveKey, ArchivePasswordScope, ArchivePasswordSource};
+use crate::{ArchiveKey, ArchivePassword, ArchivePasswordScope, ArchivePasswordSource};
 
 /// Shared state for [`ZipArchiveProvider`] and in-flight write sinks.
 struct ZipInner {
@@ -120,9 +120,34 @@ impl ZipArchiveProvider {
             .ok_or_else(|| required(archive_path))?;
         let result = member.read(archive, index, &password, archive_path);
         if matches!(result, Err(VfsError::ArchivePasswordRejected { .. })) {
-            source.rejected(&key);
+            source.reject_if_current(&key, &password);
         }
         result
+    }
+
+    /// Check the first encrypted member's password verifier without decoding
+    /// the member. A later read still authenticates the data and checks CRC.
+    pub fn verify_password(&self, archive_path: &VPath, password: &ArchivePassword) -> Result<()> {
+        let bytes = Self::load_bytes(&self.inner)?;
+        let mut archive = ZipArchive::new(Cursor::new(bytes.as_slice()))
+            .map_err(|error| map_zip_error(&error, &archive_path.display()))?;
+        for index in 0..archive.len() {
+            let file = open_entry(&mut archive, index)?;
+            let encrypted = EncryptedZipMember::inspect(&file, &bytes, archive_path)?.is_some();
+            drop(file);
+            if encrypted {
+                archive
+                    .by_index_decrypt(index, password.expose_secret().as_bytes())
+                    .map_err(|error| match error {
+                        ZipError::InvalidPassword => VfsError::ArchivePasswordRejected {
+                            archive: archive_path.clone(),
+                        },
+                        _ => map_zip_error(&error, &archive_path.display()),
+                    })?;
+                break;
+            }
+        }
+        Ok(())
     }
 
     fn publish_bytes(inner: &ZipInner, bytes: &[u8]) -> Result<()> {

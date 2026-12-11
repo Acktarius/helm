@@ -67,7 +67,9 @@ type Handler<C> = Box<dyn Fn(&mut C, Value) -> Result<()> + Send + Sync>;
 type ArgCheck = Box<dyn Fn(&Value) -> Result<()> + Send + Sync>;
 
 fn argument_error(id: &str, error: serde_json::Error) -> CoreError {
-    let message = if matches!(
+    let message = if id == "archive.unlock" {
+        "Expected an archive path and password".into()
+    } else if matches!(
         id,
         "hotlist.import.preview"
             | "hotlist.import.apply"

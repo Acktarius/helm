@@ -24,6 +24,12 @@ pub trait ArchivePasswordSource: Send + Sync {
 
     /// Notify the source that this archive's password failed verification.
     fn rejected(&self, key: &ArchiveKey);
+
+    /// Reject the password used by this read. Stores can preserve a newer
+    /// password supplied while the read was in progress.
+    fn reject_if_current(&self, key: &ArchiveKey, _password: &ArchivePassword) {
+        self.rejected(key);
+    }
 }
 
 /// An owned password whose buffer is zeroized on drop.

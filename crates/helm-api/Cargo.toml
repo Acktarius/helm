@@ -6,6 +6,7 @@ description = "Helm frontend API types: commands, queries, events"
 autotests = false  # tests/*.rs are modules of tests/integration.rs (see AGENTS.md, "Tests")
 
 [dependencies]
+derive_more = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 schemars = { workspace = true }

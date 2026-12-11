@@ -1,14 +1,55 @@
-use helm_api::{ArchiveTestArgs, ConflictPolicy, UnpackArgs};
-use helm_ops::JobRequest;
-use helm_vfs::{VPath, VfsName};
+use std::sync::Arc;
 
-use super::{commands::parse_command_vpath, Workspace};
-use crate::command::{CommandId, NameArgs, Registry};
-use crate::error::Result;
+use helm_api::{ArchiveTestArgs, ConflictPolicy, UnpackArgs, VPathRepr};
+use helm_ops::JobRequest;
+use helm_vfs::{
+    open_archive_provider_with_password_source, sniff_archive, ArchiveKey, ArchiveKind,
+    ArchivePassword, ArchivePasswordSource, ProviderKind, SevenZArchiveProvider, VPath, VfsError,
+    VfsName, VfsProvider, ZipArchiveProvider,
+};
+
+use super::{commands::parse_command_vpath, ArchivePasswordRetention, Workspace};
+use crate::command::{CommandId, NameArgs, NoArgs, Registry};
+use crate::error::{CoreError, Result};
 
 const UNPACK: &str = "file.unpack";
+pub(crate) const UNLOCK: &str = "archive.unlock";
+pub(crate) const FORGET: &str = "archive.forget_passwords";
+
+#[derive(Debug, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct ArchiveUnlockArgs {
+    archive: VPathRepr,
+    #[serde(skip_serializing, deserialize_with = "read_password")]
+    #[schemars(with = "String")]
+    password: ArchivePassword,
+}
+
+fn read_password<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<ArchivePassword, D::Error> {
+    let password = <String as serde::Deserialize>::deserialize(deserializer)
+        .map_err(|_| serde::de::Error::custom("password must be a string"))?;
+    Ok(ArchivePassword::new(password))
+}
+
+/// The supplied password is visible only to this verification, never to a
+/// concurrent read of an existing mount.
+struct UnlockCandidate(ArchiveKey, ArchivePassword);
+
+impl ArchivePasswordSource for UnlockCandidate {
+    fn password_for(&self, key: &ArchiveKey) -> Option<ArchivePassword> {
+        (key == &self.0).then(|| ArchivePassword::new(self.1.expose_secret().to_owned()))
+    }
+
+    fn rejected(&self, _: &ArchiveKey) {}
+}
 
 pub(super) fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
+    registry.attach_handler(CommandId::new(UNLOCK), unlock)?;
+    registry.attach_handler(CommandId::new(FORGET), |ws, NoArgs| {
+        ws.archive_passwords.clear();
+        Ok(())
+    })?;
     registry.attach_handler(CommandId::new("file.pack"), pack)?;
     // A key binding supplies null. Explicit calls can supply an options object.
     registry.attach_handler(CommandId::new(UNPACK), |ws, args: Option<UnpackArgs>| {
@@ -21,10 +62,171 @@ pub(super) fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> 
 }
 
 impl Workspace {
+    /// Apply the session's archive password retention policy.
+    pub fn set_archive_password_retention(&mut self, retention: ArchivePasswordRetention) {
+        if self.archive_password_retention == retention {
+            return;
+        }
+        self.archive_password_retention = retention;
+        if retention == ArchivePasswordRetention::WhileOpen {
+            self.archive_passwords.retain(|key| {
+                self.is_archive_mounted(&key.path) || self.archive_used_by_job(&key.path)
+            });
+        }
+    }
+
+    pub(super) fn is_archive_mounted(&self, path: &VPath) -> bool {
+        self.mounts.resolve(path).is_ok_and(|(provider, relative)| {
+            relative.segments().is_empty() && provider.kind() == ProviderKind::Archive
+        })
+    }
+
+    fn archive_used_by_job(&self, path: &VPath) -> bool {
+        self.engine()
+            .is_some_and(|engine| engine.job_using_path(path).is_some())
+    }
+
+    pub(super) fn prune_unused_archive_mounts(&mut self) {
+        let mut mounted = self.mounts.archive_mount_points(&VPath::root());
+        mounted.sort_by_key(|path| std::cmp::Reverse(path.segments().len()));
+        for path in mounted {
+            if !self.any_tab_under_prefix(&path)
+                && !self.archive_used_by_job(&path)
+                && !self
+                    .viewer_session()
+                    .is_some_and(|viewer| viewer.path().segments().starts_with(path.segments()))
+            {
+                self.unmount_archive(&path);
+            }
+        }
+    }
+
+    pub(super) fn unmount_archive(&mut self, path: &VPath) {
+        self.mounts.unmount(path);
+        if self.archive_password_retention == ArchivePasswordRetention::WhileOpen
+            && !self.archive_used_by_job(path)
+        {
+            self.archive_passwords.forget(path);
+        }
+        if let Some(tree) = self.folder_tree.as_mut() {
+            tree.remove_mount(path);
+        }
+    }
+
+    /// Resolve the backing file even if an archive provider overlays it.
+    pub(super) fn archive_file(
+        &self,
+        archive: &VPath,
+    ) -> Result<(Arc<dyn VfsProvider + Send + Sync>, VPath)> {
+        let Some((leaf, ancestors)) = archive.segments().split_last() else {
+            return Err(VfsError::IsADirectory {
+                path: archive.display(),
+            }
+            .into());
+        };
+        let (parent, mut relative) = self
+            .mounts
+            .resolve(&VPath::from_segments(ancestors.to_vec()))?;
+        relative.push(leaf.clone());
+        Ok((parent, relative))
+    }
+
+    pub(super) fn archive_provider(
+        &self,
+        parent: Arc<dyn VfsProvider + Send + Sync>,
+        relative: VPath,
+        kind: ArchiveKind,
+        archive: &VPath,
+    ) -> Result<Arc<dyn VfsProvider + Send + Sync>> {
+        let passwords = self.archive_passwords.clone();
+        if kind == ArchiveKind::SevenZ {
+            let provider = SevenZArchiveProvider::new(parent, relative)
+                .with_password_source(archive.clone(), passwords);
+            provider.check_headers()?;
+            return Ok(Arc::new(provider));
+        }
+        Ok(open_archive_provider_with_password_source(
+            parent,
+            relative,
+            kind,
+            archive.clone(),
+            passwords,
+        )?)
+    }
+
     pub(crate) fn test_archives(&mut self) -> Result<helm_api::JobId> {
         let sources = archive_sources(self)?;
         self.submit_job_returning_id(JobRequest::TestArchive { sources }, ConflictPolicy::Ask)
     }
+}
+
+fn unlock(ws: &mut Workspace, args: ArchiveUnlockArgs) -> Result<()> {
+    let archive = parse_command_vpath(UNLOCK, &args.archive)?;
+    if args.password.expose_secret().is_empty() {
+        return Err(CoreError::InvalidArguments {
+            id: UNLOCK.into(),
+            message: "enter an archive password".into(),
+        });
+    }
+    let mounted = ws.ensure_archive_chain_mounted(&archive)?;
+    let result = verify_and_remember(ws, &archive, args.password);
+    // The target may be a nested archive opened by a job or viewer. Its
+    // ancestors were only needed to verify this command. Preserve passwords
+    // granted for their first real use and leave the mount table as found.
+    for path in mounted.iter().rev() {
+        ws.mounts.unmount(path);
+    }
+    result
+}
+
+fn verify_and_remember(ws: &Workspace, archive: &VPath, password: ArchivePassword) -> Result<()> {
+    let (parent, relative) = ws.archive_file(archive)?;
+    let metadata = parent.metadata(&relative)?;
+    let key = ArchiveKey {
+        path: archive.clone(),
+        size: metadata.size,
+        mtime: metadata.mtime,
+    };
+    let kind = sniff_archive(parent.as_ref(), &relative)?;
+    let verified = match kind {
+        ArchiveKind::Zip => ZipArchiveProvider::new(parent.clone(), relative.clone())
+            .verify_password(archive, &password),
+        ArchiveKind::SevenZ => {
+            let candidate = Arc::new(UnlockCandidate(
+                key.clone(),
+                ArchivePassword::new(password.expose_secret().to_owned()),
+            ));
+            SevenZArchiveProvider::new(parent.clone(), relative.clone())
+                .with_password_source(archive.clone(), candidate)
+                .check_headers()
+        }
+        _ => return Err(VfsError::Unsupported { op: UNLOCK }.into()),
+    };
+    remember_if_verified(ws, parent.as_ref(), &relative, key, password, verified)
+}
+
+fn remember_if_verified(
+    ws: &Workspace,
+    parent: &dyn VfsProvider,
+    relative: &VPath,
+    key: ArchiveKey,
+    password: ArchivePassword,
+    verified: helm_vfs::Result<()>,
+) -> Result<()> {
+    if matches!(verified, Err(VfsError::ArchivePasswordRejected { .. })) {
+        ws.archive_passwords.rejected(&key);
+    }
+    verified?;
+    let current = parent.metadata(relative)?;
+    if (current.size, current.mtime) != (key.size, key.mtime) {
+        ws.archive_passwords.forget(&key.path);
+        return Err(VfsError::InvalidInput {
+            message: format!("Archive changed while unlocking {}", key.path),
+        }
+        .into());
+    }
+    ws.archive_passwords.insert(key, password);
+    Ok(())
 }
 
 fn archive_sources(ws: &mut Workspace) -> Result<Vec<VPath>> {
@@ -61,4 +263,27 @@ fn unpack(ws: &mut Workspace, args: UnpackArgs) -> Result<()> {
         },
         args.conflict_policy.unwrap_or(ConflictPolicy::Ask),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn archive_password_stays_out_of_debug_and_typed_serialization() {
+        let password = "confidential-fixture-value";
+        let wire = serde_json::json!({"archive": "/locked.zip", "password": password});
+        let typed: super::ArchiveUnlockArgs = serde_json::from_value(wire.clone()).unwrap();
+        let command = helm_api::Command::Execute {
+            id: super::UNLOCK.into(),
+            args: wire,
+            binding_chord: None,
+        };
+        for debug in [format!("{typed:?}"), format!("{command:?}")] {
+            assert!(debug.contains("[REDACTED]"));
+            assert!(!debug.contains(password));
+        }
+        assert!(serde_json::to_value(typed)
+            .unwrap()
+            .get("password")
+            .is_none());
+    }
 }

@@ -112,7 +112,21 @@ fn archive_commands() -> [CommandMeta; 3] {
 
 fn build_phase2a_commands() -> Vec<CommandMeta> {
     let [pack, unpack, archive_test] = archive_commands();
+    use crate::workspace::archive_commands::{ArchiveUnlockArgs, FORGET, UNLOCK};
+
     let mut commands = vec![
+        CommandMeta::new::<ArchiveUnlockArgs>(
+            CommandId::new(UNLOCK),
+            "Unlock Archive",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new(FORGET),
+            "Forget Archive Passwords",
+            Category::File,
+            None,
+        ),
         // --- Panel ---------------------------------------------------
         CommandMeta::new::<NoArgs>(
             CommandId::new("panel.switch"),

@@ -5991,7 +5991,7 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
 }
 
 /// One line of a `helm-cli workspace` scripted session — see [`run_workspace`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(derive_more::Debug, Clone, PartialEq)]
 enum Directive {
     /// Finish an interactive session and run the same flush as EOF.
     Quit,
@@ -6057,12 +6057,14 @@ enum Directive {
     /// for listings to complete.
     Exec {
         id: String,
+        #[debug(skip)]
         args: serde_json::Value,
     },
     /// Like [`Self::Exec`], but does **not** wait for listings — used to
     /// probe Slow / mid-hang `query window` before first-batch timeout.
     ExecNoWait {
         id: String,
+        #[debug(skip)]
         args: serde_json::Value,
     },
     /// `exec-refused <command-id> [<json>]`: dispatch a command that the
@@ -6072,6 +6074,7 @@ enum Directive {
     /// accepted fails the script.
     ExecRefused {
         id: String,
+        #[debug(skip)]
         args: serde_json::Value,
     },
     /// `navigate <JSON-encoded VPathRepr string>`: dispatch typed navigation
@@ -6806,7 +6809,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                 serde_json::Value::Null
             } else {
                 serde_json::from_str(json_text).map_err(|e| {
-                    if matches!(id.as_str(), "hotlist.import.preview" | "hotlist.import.apply" | "hotlist.import.cancel" | "hotlist.export") {
+                    if matches!(id.as_str(), "archive.unlock" | "hotlist.import.preview" | "hotlist.import.apply" | "hotlist.import.cancel" | "hotlist.export") {
                         return CliError::Msg(format!("invalid JSON args for `{id}`: expected a valid JSON argument object"));
                     }
                     CliError::Msg(format!(

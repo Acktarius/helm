@@ -5,10 +5,7 @@
 //! command id to attach to).
 
 use helm_api::{FavoriteViewPreset, SortDirection as ApiSortDirection, SortKey as ApiSortKey};
-use helm_vfs::{
-    is_archive_extension, open_archive_provider, sniff_archive, MountedProvider, VPath, VfsName,
-    VfsProvider,
-};
+use helm_vfs::{is_archive_extension, sniff_archive, MountedProvider, VPath, VfsName, VfsProvider};
 
 use crate::command::PaneSide;
 use crate::dispatch::{to_core_sort_direction, to_core_sort_key};
@@ -132,12 +129,25 @@ impl Workspace {
     /// can roll them back if a subsequent navigation/operation fails. Already
     /// mounted archives and ordinary directories are untouched.
     pub(super) fn ensure_archive_chain_mounted(&mut self, path: &VPath) -> Result<Vec<VPath>> {
-        if self.mounts.metadata(path).is_ok() {
+        self.mount_archive_prefixes(path, false)
+    }
+
+    fn mount_archive_prefixes(&mut self, path: &VPath, include_target: bool) -> Result<Vec<VPath>> {
+        if self
+            .mounts
+            .metadata(path)
+            .is_ok_and(|metadata| !include_target || metadata.is_dir())
+        {
             return Ok(Vec::new());
         }
         let segments = path.segments();
+        let last = if include_target {
+            segments.len()
+        } else {
+            segments.len().saturating_sub(1)
+        };
         let mut newly_mounted = Vec::new();
-        for prefix_len in 1..segments.len() {
+        for prefix_len in 1..=last {
             let last_name = segments[prefix_len - 1].display();
             if !is_archive_extension(&last_name) {
                 continue;
@@ -170,7 +180,7 @@ impl Workspace {
                     return Err(err.into());
                 }
             };
-            let provider = match open_archive_provider(parent, relative, kind) {
+            let provider = match self.archive_provider(parent, relative, kind, &prefix) {
                 Ok(provider) => provider,
                 Err(err) => {
                     self.rollback_archive_mounts(&newly_mounted);
@@ -218,14 +228,18 @@ impl Workspace {
         index: usize,
         archive_abs: VPath,
     ) -> Result<()> {
-        let (parent, relative) = self.mounts.resolve(&archive_abs)?;
+        let already_mounted = self.is_archive_mounted(&archive_abs);
+        let (parent, relative) = self.archive_file(&archive_abs)?;
         let kind = sniff_archive(parent.as_ref(), &relative)?;
-        let provider = open_archive_provider(parent, relative, kind)?;
+        let provider = self.archive_provider(parent, relative, kind, &archive_abs)?;
+        if already_mounted {
+            return self.navigate_tab(side, index, archive_abs, HistoryMode::Push);
+        }
         self.mounts.mount(archive_abs.clone(), provider);
         match self.navigate_tab(side, index, archive_abs.clone(), HistoryMode::Push) {
             Ok(()) => Ok(()),
             Err(err) => {
-                self.mounts.unmount(&archive_abs);
+                self.unmount_archive(&archive_abs);
                 Err(err)
             }
         }
@@ -448,6 +462,7 @@ impl Workspace {
         // ids and its former ordered position both belong to the enumeration
         // this navigation just superseded.
         self.cancel_pending_cursor_continuity(tab_id);
+        self.prune_unused_archive_mounts();
         // Navigation clears the tab cursor; refresh (or clear) the quick-view
         // overlay so a prior file preview cannot outlive the cwd change.
         self.sync_folder_tree_follow();
@@ -494,7 +509,16 @@ impl Workspace {
                     None => VPath::parse(path.as_str())?,
                 };
                 let remote = remote.or_else(|| self.remote_identity_at(&target));
-                self.navigate_file_tab(side, index, target, mode, remote)
+                let mounted = if matches!(mode, HistoryMode::Back | HistoryMode::Forward) {
+                    self.mount_archive_prefixes(&target, true)?
+                } else {
+                    Vec::new()
+                };
+                let result = self.navigate_file_tab(side, index, target, mode, remote);
+                if result.is_err() {
+                    self.rollback_archive_mounts(&mounted);
+                }
+                result
             }
             helm_api::PaneRoute::Unavailable {
                 path,
@@ -739,7 +763,8 @@ impl Workspace {
         let Some(target) = self.parent_target(&current) else {
             return Ok(());
         };
-        let leaving_exact_mount = is_exact_mount_point(&self.mounts, &current);
+        let leaving_exact_mount =
+            is_exact_mount_point(&self.mounts, &current) && !self.is_archive_mounted(&current);
         self.arm_adjacent_visit();
         let result = self.navigate_tab(side, index, target, HistoryMode::Push);
         self.disarm_visit_origin();
@@ -770,7 +795,7 @@ impl Workspace {
     }
 
     /// True when any tab's path is `prefix` or a longer path under it.
-    fn any_tab_under_prefix(&self, prefix: &VPath) -> bool {
+    pub(super) fn any_tab_under_prefix(&self, prefix: &VPath) -> bool {
         let prefix_segs = prefix.segments();
         for side in [PaneSide::Left, PaneSide::Right] {
             for tab in self.column(side).tabs() {
@@ -2207,6 +2232,276 @@ mod tests {
             is_exact_mount(&ws, &vp("/data/bundle.7z")),
             "archive must be mounted at its absolute VPath"
         );
+    }
+
+    #[test]
+    fn archive_password_header_enter_refuses_without_mount_then_retries() {
+        let archive = vp("/data/locked.7z");
+        let vfs = FakeVfs::builder()
+            .dir("/data")
+            .file_with_content(
+                "/data/locked.7z",
+                include_bytes!("../../../helm-vfs/tests/fixtures/7z-encrypted-headers.7z")
+                    .as_slice(),
+            )
+            .build();
+        let mut ws = workspace(vfs, "/data", "/data");
+        cursor_to_row_named(&mut ws, PaneSide::Left, "locked.7z");
+        assert!(matches!(
+            ws.enter(),
+            Err(CoreError::Vfs(helm_vfs::VfsError::ArchivePasswordRequired {
+                archive: path, scope: helm_vfs::ArchivePasswordScope::Headers, ..
+            })) if path == archive
+        ));
+        assert!(!is_exact_mount(&ws, &archive));
+        let registry = crate::build_registry().unwrap();
+        let unlock = |ws: &mut Workspace, password: &str| {
+            registry.dispatch(
+                ws,
+                "archive.unlock",
+                serde_json::json!({"archive": "/data/locked.7z", "password": password}),
+            )
+        };
+        assert!(matches!(
+            unlock(&mut ws, "wrong"),
+            Err(CoreError::Vfs(
+                helm_vfs::VfsError::ArchivePasswordRejected { .. }
+            ))
+        ));
+        assert!(!is_exact_mount(&ws, &archive));
+        unlock(&mut ws, "helm-fixtur\u{e9}").unwrap();
+        ws.enter().unwrap();
+        wait_tab_complete(&ws, PaneSide::Left);
+        assert!(is_exact_mount(&ws, &archive));
+        assert!(ws
+            .active_tab()
+            .file()
+            .unwrap()
+            .session()
+            .query_window(0, 10)
+            .rows
+            .iter()
+            .any(|row| row.name == "a-secret.txt"));
+        ws.parent().unwrap();
+        wait_tab_complete(&ws, PaneSide::Left);
+        cursor_to_row_named(&mut ws, PaneSide::Left, "locked.7z");
+        assert!(matches!(
+            ws.enter(),
+            Err(CoreError::Vfs(
+                helm_vfs::VfsError::ArchivePasswordRequired { .. }
+            ))
+        ));
+        assert!(!is_exact_mount(&ws, &archive));
+    }
+
+    #[test]
+    fn archive_password_unlock_serves_nested_view_copy_and_forget() {
+        let zip = include_bytes!("../../../helm-vfs/tests/fixtures/zip-aes256.zip");
+        let outer = fixture_zip_with_member("locked.zip", zip);
+        let vfs = FakeVfs::builder()
+            .dir("/data")
+            .dir("/out")
+            .file_with_content("/data/outer.zip", outer)
+            .build();
+        let mut ws = workspace(vfs, "/data", "/out");
+        let engine = Arc::new(helm_ops::Engine::new(
+            ws.vfs_provider(),
+            ws.job_event_sink(),
+        ));
+        ws.attach_engine(engine.clone());
+        let registry = crate::build_registry().unwrap();
+        let unlock = |ws: &mut Workspace, password: &str| {
+            registry.dispatch(
+                ws,
+                "archive.unlock",
+                serde_json::json!({
+                    "archive": "/data/outer.zip/locked.zip",
+                    "password": password
+                }),
+            )
+        };
+        let outer_path = vp("/data/outer.zip");
+        let locked = vp("/data/outer.zip/locked.zip");
+        let member = vp("/data/outer.zip/locked.zip/member.txt");
+
+        assert!(matches!(
+            unlock(&mut ws, "wrong"),
+            Err(CoreError::Vfs(
+                helm_vfs::VfsError::ArchivePasswordRejected { .. }
+            ))
+        ));
+        assert!(!is_exact_mount(&ws, &outer_path));
+        ws.open_archive(PaneSide::Left, outer_path).unwrap();
+        ws.open_archive(PaneSide::Left, locked).unwrap();
+        wait_tab_complete(&ws, PaneSide::Left);
+        assert!(matches!(
+            ws.mounts.read(&member),
+            Err(helm_vfs::VfsError::ArchivePasswordRequired { .. })
+        ));
+        unlock(&mut ws, "helm-fixture").unwrap();
+        cursor_to_row_named(&mut ws, PaneSide::Left, "member.txt");
+        registry
+            .dispatch(&mut ws, "view.open", serde_json::Value::Null)
+            .unwrap();
+        assert_eq!(ws.viewer_session().unwrap().path(), &member);
+        registry
+            .dispatch(&mut ws, "file.copy", serde_json::Value::Null)
+            .unwrap();
+        let job = engine.jobs().into_iter().next().unwrap();
+        assert_eq!(
+            engine.wait_terminal(job.id),
+            Some(helm_ops::JobState::Completed)
+        );
+        let mut destination = ws.mounts.read(&vp("/out/member.txt")).unwrap();
+        let mut actual = [0; 128];
+        let size = destination.read(&mut actual).unwrap();
+        assert_eq!(&actual[..size], b"Helm ZIP interoperability fixture.\n");
+        assert_eq!(destination.read(&mut actual).unwrap(), 0);
+
+        registry
+            .dispatch(&mut ws, "archive.forget_passwords", serde_json::Value::Null)
+            .unwrap();
+        assert!(matches!(
+            ws.mounts.read(&member),
+            Err(helm_vfs::VfsError::ArchivePasswordRequired { archive, .. })
+                if archive == vp("/data/outer.zip/locked.zip")
+        ));
+    }
+
+    #[test]
+    fn archive_password_until_exit_survives_last_tab_and_while_open_clears_it() {
+        let zip = include_bytes!("../../../helm-vfs/tests/fixtures/zip-aes256.zip");
+        let vfs = FakeVfs::builder()
+            .dir("/data")
+            .file_with_content("/data/locked.zip", zip.as_slice())
+            .build();
+        let mut ws = workspace(vfs, "/data", "/data");
+        let archive = vp("/data/locked.zip");
+        let member = vp("/data/locked.zip/member.txt");
+        ws.set_archive_password_retention(super::super::ArchivePasswordRetention::UntilExit);
+        crate::build_registry()
+            .unwrap()
+            .dispatch(
+                &mut ws,
+                "archive.unlock",
+                serde_json::json!({"archive": "/data/locked.zip", "password": "helm-fixture"}),
+            )
+            .unwrap();
+        ws.open_archive(PaneSide::Left, archive.clone()).unwrap();
+        ws.open_archive(PaneSide::Right, archive.clone()).unwrap();
+        ws.parent().unwrap();
+        assert!(
+            ws.mounts.read(&member).is_ok(),
+            "right pane still holds the mount"
+        );
+        ws.navigate(PaneSide::Right, vp("/data")).unwrap();
+        assert!(!is_exact_mount(&ws, &archive));
+        ws.history_back_on(PaneSide::Right).unwrap();
+        assert!(is_exact_mount(&ws, &archive));
+        assert!(ws.mounts.read(&member).is_ok());
+        ws.navigate(PaneSide::Right, vp("/data")).unwrap();
+        ws.open_archive(PaneSide::Left, archive.clone()).unwrap();
+        assert!(ws.mounts.read(&member).is_ok());
+        ws.parent().unwrap();
+        ws.set_archive_password_retention(super::super::ArchivePasswordRetention::WhileOpen);
+        ws.open_archive(PaneSide::Left, archive).unwrap();
+        assert!(matches!(
+            ws.mounts.read(&member),
+            Err(helm_vfs::VfsError::ArchivePasswordRequired { .. })
+        ));
+    }
+
+    #[test]
+    fn archive_password_copy_job_keeps_mount_after_last_tab_leaves() {
+        let zip = include_bytes!("../../../helm-vfs/tests/fixtures/zip-aes256.zip");
+        let vfs = FakeVfs::builder()
+            .dir("/data")
+            .dir("/out")
+            .file_with_content("/data/locked.zip", zip.as_slice())
+            .file_with_content("/out/member.txt", b"existing")
+            .build();
+        let mut ws = workspace(vfs, "/data", "/out");
+        let engine = Arc::new(helm_ops::Engine::new(
+            ws.vfs_provider(),
+            ws.job_event_sink(),
+        ));
+        ws.attach_engine(engine.clone());
+        let registry = crate::build_registry().unwrap();
+        let path = vp("/data/locked.zip");
+        let member = vp("/data/locked.zip/member.txt");
+        registry
+            .dispatch(
+                &mut ws,
+                "archive.unlock",
+                serde_json::json!({
+                    "archive": "/data/locked.zip", "password": "helm-fixture"
+                }),
+            )
+            .unwrap();
+        ws.open_archive(PaneSide::Left, path.clone()).unwrap();
+        wait_tab_complete(&ws, PaneSide::Left);
+        cursor_to_row_named(&mut ws, PaneSide::Left, "member.txt");
+        registry
+            .dispatch(&mut ws, "file.copy", serde_json::Value::Null)
+            .unwrap();
+        let job = engine.jobs().into_iter().next().unwrap();
+        assert_eq!(
+            engine.wait(job.id),
+            Some(helm_ops::JobState::AwaitingDecision)
+        );
+        ws.parent().unwrap();
+        assert!(is_exact_mount(&ws, &path));
+        assert!(ws.mounts.read(&member).is_ok());
+
+        engine.cancel(job.id).unwrap();
+        assert_eq!(
+            engine.wait_terminal(job.id),
+            Some(helm_ops::JobState::Cancelled)
+        );
+        ws.reconcile_completed_operations();
+        assert!(!is_exact_mount(&ws, &path));
+        ws.open_archive(PaneSide::Left, path).unwrap();
+        assert!(matches!(
+            ws.mounts.read(&member),
+            Err(helm_vfs::VfsError::ArchivePasswordRequired { .. })
+        ));
+    }
+
+    #[test]
+    fn archive_password_mixed_sevenz_only_requires_password_for_encrypted_members() {
+        let bytes = include_bytes!("../../../helm-vfs/tests/fixtures/7z-mixed.7z");
+        let vfs = FakeVfs::builder()
+            .dir("/data")
+            .file_with_content("/data/mixed.7z", bytes.as_slice())
+            .build();
+        let mut ws = workspace(vfs, "/data", "/data");
+        let registry = crate::build_registry().unwrap();
+        let unlock = |ws: &mut Workspace, password: &str| {
+            registry.dispatch(
+                ws,
+                "archive.unlock",
+                serde_json::json!({
+                    "archive": "/data/mixed.7z", "password": password
+                }),
+            )
+        };
+
+        // Clear headers offer no verifier for the member's password.
+        unlock(&mut ws, "wrong").unwrap();
+        ws.open_archive(PaneSide::Left, vp("/data/mixed.7z"))
+            .unwrap();
+        assert!(ws.mounts.read(&vp("/data/mixed.7z/plain.txt")).is_ok());
+        let encrypted = vp("/data/mixed.7z/a-secret.txt");
+        assert!(matches!(
+            ws.mounts.read(&encrypted),
+            Err(helm_vfs::VfsError::ArchivePasswordRejected { .. })
+        ));
+        assert!(matches!(
+            ws.mounts.read(&encrypted),
+            Err(helm_vfs::VfsError::ArchivePasswordRequired { .. })
+        ));
+        unlock(&mut ws, "helm-fixtur\u{e9}").unwrap();
+        assert!(ws.mounts.read(&encrypted).is_ok());
     }
 
     /// workspace-session: bad magic → typed error, path unchanged, no mount.

@@ -875,7 +875,7 @@ pub enum Category {
 // fields). A command is built once per call and moved, never stored in bulk;
 // boxing it would change every constructor for no measurable gain.
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(derive_more::Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Command {
     /// Validate or save managed-folder settings through the same loader as the CLI.
     EditManagedSettings {
@@ -1039,6 +1039,14 @@ pub enum Command {
     /// type all surface as a typed [`ApiError`] rather than running
     /// anything. Omitting `args` is equivalent to `null` — the shape every
     /// no-argument command (`helm_core::NoArgs`) expects.
+    #[debug(
+        "Execute {{ id: {id:?}, args: {safe:?}, binding_chord: {binding_chord:?} }}",
+        safe = if id == "archive.unlock" {
+            &"[REDACTED]" as &dyn ::std::fmt::Debug
+        } else {
+            args
+        }
+    )]
     Execute {
         id: String,
         #[serde(default)]

@@ -471,6 +471,21 @@ impl MountedProvider {
         })
     }
 
+    /// Archive mounts at or below a namespace path.
+    pub fn archive_mount_points(&self, root: &VPath) -> Vec<VPath> {
+        self.with_table(|table| {
+            table
+                .mounts
+                .iter()
+                .filter(|mount| {
+                    mount.provider.kind() == crate::ProviderKind::Archive
+                        && mount.at.segments().starts_with(root.segments())
+                })
+                .map(|mount| mount.at.clone())
+                .collect()
+        })
+    }
+
     /// Find an explicit provider boundary between the chosen root and a descendant.
     pub fn descendant_mount_at(&self, root: &VPath, path: &VPath) -> Option<VPath> {
         self.with_table(|table| {

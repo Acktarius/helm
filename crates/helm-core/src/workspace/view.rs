@@ -169,6 +169,7 @@ impl Workspace {
             return Err(CoreError::NoViewerSession);
         }
         self.viewer_offset = 0;
+        self.prune_unused_archive_mounts();
         Ok(())
     }
 

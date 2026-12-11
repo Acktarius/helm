@@ -608,7 +608,9 @@ impl Workspace {
             self.bump_recovery_generation();
             self.publish_recovery_changed();
         }
-        self.mounts.unmount_archives_under(&root);
+        for archive in self.mounts.archive_mount_points(&root) {
+            self.unmount_archive(&archive);
+        }
         if target.is_none() {
             self.remote_locations.remove(id);
             self.remote_route_identities.remove(id);

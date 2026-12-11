@@ -60,6 +60,7 @@ impl Workspace {
         if let Err(error) = self.navigate_route_tab(side, index, closed.route, HistoryMode::Push) {
             let id = self.column(side).active().id();
             self.column_mut(side).close_tab(index)?;
+            self.prune_unused_archive_mounts();
             self.forget_tab_state(id);
             self.sync_folder_tree_follow();
             return Err(error);
@@ -381,6 +382,7 @@ impl Workspace {
                 .collect()
         };
         let closed = self.column_mut(side).close_others();
+        self.prune_unused_archive_mounts();
         for record in records {
             self.remember_closed_tab(record);
         }
