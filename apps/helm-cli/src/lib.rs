@@ -274,11 +274,7 @@ impl From<ApiError> for CliApiError {
     }
 }
 
-/// Process exit code for [`CliError::Skipped`] — distinct from every other
-/// `CliError`'s exit code (1, `CliError::exit_code`'s default) and from
-/// clap's own usage-error exit code (2). Lives here (not in the
-/// `dev-fixtures`-gated `soak` module) so `main.rs` can read it in every
-/// build.
+/// Exit code for a skipped soak run. Available to the CLI in every build.
 pub const EXIT_SOAK_SKIPPED: i32 = 3;
 
 impl CliError {
