@@ -226,7 +226,7 @@ fn leaving_the_archive_removes_cached_nodes_and_refuses_later_loads() {
     );
     let mut workspace = fixture(&vfs, "/parent");
     let mounts = workspace.mounted_provider();
-    mounts.mount(archive_root.clone(), archive.clone());
+    mounts.mount_temporary_archive(archive_root.clone(), archive.clone());
     workspace
         .navigate(PaneSide::Left, archive_root.clone())
         .unwrap();

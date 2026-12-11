@@ -12,7 +12,7 @@ use helm_core::{
     Keymap, ListingBudgets, PaneSide, Registry, Workspace,
 };
 use helm_testkit::{FakeVfs, FaultRule, HangGate, OpKind};
-use helm_vfs::{MountTable, ProviderKind, VPath};
+use helm_vfs::{FileType, MountTable, ProviderKind, VPath, VfsProvider};
 use serde_json::{json, Value};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -400,7 +400,7 @@ fn folder_tree_api_archive_unmount_removes_nodes_from_each_window() {
             .with_kind(ProviderKind::Archive),
     );
     let mounts = fixture.workspace.mounted_provider();
-    mounts.mount(archive_root.clone(), archive.clone());
+    mounts.mount_temporary_archive(archive_root.clone(), archive.clone());
     fixture
         .workspace
         .navigate(PaneSide::Left, archive_root.clone())
@@ -430,6 +430,10 @@ fn folder_tree_api_archive_unmount_removes_nodes_from_each_window() {
     }
     let archive_reads = archive.call_count(OpKind::List);
     fixture.workspace.parent().unwrap();
+    assert_eq!(
+        mounts.metadata(&archive_root).unwrap().file_type,
+        FileType::File
+    );
     for view in views {
         let window = fixture.settled(view, 100);
         assert!(window
