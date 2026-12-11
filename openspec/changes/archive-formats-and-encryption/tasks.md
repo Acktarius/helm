@@ -77,4 +77,7 @@
   - `docs/roadmap.md` change status.
 
   Verify: doc examples executed against the built `helm-cli` where they are commands, and `cargo fmt --check` plus `cargo clippy --workspace --all-targets -- -D warnings` clean.
-- [ ] 8.2 Final verification: `cargo test --workspace --exclude helm-cli`, then `cargo test -p helm-cli --lib` plus the archive e2e target (`--jobs 2`, `--test-threads=2`). Verify: green, with pre-existing failures listed separately from regressions.
+- [x] 8.2 Final verification: `cargo test --workspace --exclude helm-cli`, then `cargo test -p helm-cli --lib` plus the archive e2e target (`--jobs 2`, `--test-threads=2`). Verify: green, with pre-existing failures listed separately from regressions.
+  On native Windows the complete non-soak CLI run passed 248 library tests and 696 integration tests, with one existing ignore. The archive product loop verified extracted bytes and typed refusals. Workspace formatting and strict all-target Clippy passed. The full desktop package passed 5,112 tests, and Windows WebView2 exercised AES unlock, F3, Unpack, Retry, Skip and Cancel.
+
+  The unfiltered non-CLI workspace run recorded 7,166 passes and eight failures. Six archive-related failures passed their follow-up checks after corrections. Two failures also reproduced before the change: the operations pause/failure identity assertion and the terminal ignored-file colour preview expecting the old Git marker. Network-share ownership, recovered-job cleanup, nested external mounts and while-open password retention passed their regression tests. Linux and macOS UI runs and live fuzzing were not performed; the checked-in archive corpus was replayed on Windows.
