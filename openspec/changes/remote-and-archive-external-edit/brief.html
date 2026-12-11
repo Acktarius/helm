@@ -1,0 +1,95 @@
+<!-- forge-brief-specs-hash:22f92b798e8181d0 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Operator Brief — Remote &amp; Archive External Editing</title>
+<style>
+  body {
+    max-width: 48rem;
+    margin: 2rem auto;
+    padding: 0 1.25rem 3rem;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.6;
+    color: #1f2328;
+    background: #ffffff;
+  }
+  h1, h2 { line-height: 1.25; }
+  h1 { border-bottom: 1px solid #d0d7de; padding-bottom: 0.4rem; }
+  h2 { margin-top: 1.8rem; }
+  code { background: #f6f8fa; padding: 0.12rem 0.35rem; border-radius: 4px; font-size: 0.92em; }
+  ul { padding-left: 1.4rem; }
+  li { margin: 0.35rem 0; }
+  .callout { background: #f6f8fa; border-left: 3px solid #0969da; padding: 0.75rem 1rem; margin: 1rem 0; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+<h1>Remote &amp; Archive External Editing (F4)</h1>
+
+<h2>TL;DR</h2>
+<div class="callout">
+Pressing <code>F4</code> on a regular file over SFTP or inside a writable archive (<code>.zip</code>, <code>.tar</code>, <code>.tar.gz</code>) now downloads it into a private temporary copy, opens your chosen external editor, watches for saves, and writes changes back cleanly after checking for remote conflicts. Previously, Helm refused all non-local files and forced manual copy-out and copy-back.
+</div>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>Press <code>F4</code> on writable remote or archive files and edit them in your normal external editor (including per-extension editor rules and syntax highlighting via preserved filenames).</li>
+  <li>Private per-session temporary storage locked to your user account, protected by a default 64 MiB size cap so accidental <code>F4</code> presses on huge remote files fail fast without filling temp storage.</li>
+  <li>Automatic save detection (including editors that save by writing a temp file and renaming) with safe conflict checks so concurrent remote edits are never silently overwritten.</li>
+  <li>Choice of save-back behavior: prompt before uploading/re-packing by default (<code>prompt</code>), or upload automatically when the source is unchanged (<code>auto</code>).</li>
+  <li>Full visibility and control in CLI, Desktop, and TUI: inspect open edit sessions, sync changes back, discard local edits, or close and securely delete temp copies, plus startup cleanup of clean crash leftovers and recovery surfacing for dirty ones.</li>
+  <li>Read-only archives (<code>.7z</code>, <code>.rar</code>), read-only remotes, and directories remain safely refused with clear action hints.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>When you open a writable non-local file for editing, Helm streams it into a private per-session directory under your local app-data folder, records its SHA-256 content hash and source metadata, and launches your editor on that local file. Re-opening the same source reuses the existing session. A watcher monitors the session directory for changes; when you save, Helm checks whether the remote or archive source changed externally before publishing the updated bytes back through Helm's standard atomic write engine.</p>
+
+<pre class="mermaid">
+stateDiagram-v2
+    [*] --> Clean : F4 materialize + launch editor
+    Clean --> ModifiedPendingSync : local save detected (prompt mode)
+    Clean --> Syncing : local save detected (auto mode, source unchanged)
+    ModifiedPendingSync --> Syncing : user confirms sync
+    ModifiedPendingSync --> Clean : user discards local edits
+    Syncing --> Clean : atomic write-back succeeds
+    Syncing --> Conflict : remote/archive changed since download
+    Syncing --> SyncFailed : offline or write error (temp preserved)
+    Conflict --> Syncing : user forces overwrite
+    Conflict --> Clean : user discards local edits
+    SyncFailed --> Syncing : user retries sync
+    Clean --> [*] : close (deletes private temp dir)
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li><strong>F4 on writable non-local files:</strong> opens immediately in your external editor instead of returning an unsupported-path error.</li>
+  <li><strong>Settings → Tools:</strong> two new settings — <em>Remote edit sync mode</em> (<code>prompt</code> default, or <code>auto</code>) and <em>Remote edit size limit</em> (default 64 MiB).</li>
+  <li><strong>CLI:</strong> new workspace edit-session inspection and sync / discard / close commands.</li>
+  <li><strong>Desktop &amp; TUI:</strong> active edit-session status indicator and explicit confirmation prompts for pending save-backs and remote conflicts.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li><strong>Atomic-save editors:</strong> editors that replace files via write-and-rename change the file inode; Helm watches the private session parent directory and verifies content hashes to handle this cleanly.</li>
+  <li><strong>Dropped remote connections:</strong> if an SFTP connection drops during editing, write-back fails safely into <code>SyncFailed</code> while keeping your local temp copy intact so you can retry after reconnecting.</li>
+  <li><strong>Archive re-pack cost:</strong> saving back into a large <code>.zip</code> rewrites the archive; keeping <code>prompt</code> as the default avoids re-packing on every autosave.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Blocking on editor process exit (modern GUI editors reuse an existing window and return immediately).</li>
+  <li>In-place editing inside read-only archive formats (<code>.7z</code>, <code>.rar</code>).</li>
+  <li>Multi-file remote workspace mirroring or continuous bidirectional sync.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ul>
+  <li><strong>Group 1 — Platform private temp storage (1 task):</strong> user-private session temp directories (Unix <code>0700</code>/<code>0600</code>, Windows user-only DACL) and startup orphan scanner.</li>
+  <li><strong>Group 2 — Core edit-session manager &amp; API (3 tasks):</strong> Tools settings, session lifecycle / watcher / conflict check / write-back wired into <code>file.edit</code>, plus <code>edit_session.*</code> commands and <code>Query::EditSessions</code>.</li>
+  <li><strong>Group 3 — CLI, Desktop, TUI &amp; docs (4 tasks):</strong> CLI edit-session commands and end-to-end tests, Desktop status/dialog/settings UI, TUI indicator/prompt, user docs and ADR amending ADR-0044.</li>
+</ul>
+</body>
+</html>

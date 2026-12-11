@@ -1,6 +1,6 @@
 ## 1. Platform private temp storage
 
-- [ ] 1.1 Add private per-session temp directory creation (`0700`/`0600` Unix, user-only DACL Windows) and startup orphan scanner in `helm-platform`; verify unit tests confirm restrictive permissions and clean/dirty classification.
+- [x] 1.1 Add private per-session temp directory creation (`0700`/`0600` Unix, user-only DACL Windows) and startup orphan scanner in `helm-platform`; verify unit tests confirm restrictive permissions and clean/dirty classification.
 
 ## 2. Core EditSession manager and API
 

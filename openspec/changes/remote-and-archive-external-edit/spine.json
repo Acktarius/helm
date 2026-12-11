@@ -1,0 +1,42 @@
+{
+  "change": "remote-and-archive-external-edit",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "remote-edit-session",
+      "library": "crates/helm-platform/src/edit_temp/mod.rs; crates/helm-core/src/workspace/edit_session.rs",
+      "runtimeOwner": "Workspace::edit_file (file.edit), edit_session.sync / discard / close, Query::EditSessions, helm-cli edit-sessions",
+      "writes": "User-private session temp file & manifest; helm-ops atomic_publish write-back to remote/archive target",
+      "reads": "VfsProvider source metadata/content, ToolsSettings (remote_edit_sync_mode, remote_edit_max_bytes)",
+      "uiConsumer": "helm-cli edit-sessions, helm-desktop EditSession status/dialog, helm-tui EditSession indicator/prompt",
+      "evidence": "cargo test -p helm-cli --test integration --jobs 2 edit_sessions:: -- --test-threads=2"
+    },
+    {
+      "capability": "external-editor",
+      "library": "crates/helm-core/src/workspace/edit.rs",
+      "runtimeOwner": "file.edit command via Workspace::edit_file_at",
+      "writes": "Invokes EditorLauncher on local OS path or tracked EditSession temp copy; refuses read-only non-local & directories",
+      "reads": "VfsProvider::metadata / to_os_path / capabilities, ToolsSettings",
+      "uiConsumer": "helm-cli edit, helm-desktop F4, helm-tui F4",
+      "evidence": "cargo test -p helm-core --lib --jobs 2 workspace::edit:: -- --test-threads=2"
+    },
+    {
+      "capability": "settings-store",
+      "library": "crates/helm-core/src/settings.rs",
+      "runtimeOwner": "SettingsStore load/save/update via UpdateSettings and Query::Settings",
+      "writes": "settings.toml [tools] remote_edit_sync_mode and remote_edit_max_bytes",
+      "reads": "settings.toml",
+      "uiConsumer": "helm-cli settings, helm-desktop Settings -> Tools",
+      "evidence": "cargo test -p helm-core --lib --jobs 2 settings:: -- --test-threads=2"
+    },
+    {
+      "capability": "frontend-api",
+      "library": "crates/helm-api/src/lib.rs",
+      "runtimeOwner": "helm_core::handle_command, helm_core::handle_query, Tauri IPC bridge, CLI JSON output",
+      "writes": "EditSessionSnapshot, Query::EditSessions, edit_session.* commands/events, ToolsSettingsSnapshot",
+      "reads": "Workspace edit-session state and SettingsStore",
+      "uiConsumer": "apps/helm-cli, apps/helm-desktop, apps/helm-tui",
+      "evidence": "cargo test -p helm-api --jobs 2 -- --test-threads=2"
+    }
+  ]
+}
