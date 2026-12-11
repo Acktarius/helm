@@ -148,6 +148,7 @@ export async function managedFixture(cli) {
 
     return {
       start, startMarker, root, move, keep, env, cleanup, noConfigYet, originalFiles, savedReport, assertPinned, quarantineReceipt,
+      effectiveSettings: async () => (await readManaged("config", "show")).effective,
       configBytes: () => Promise.all(configFiles.map(file => readFile(file))),
     };
   } catch (error) {

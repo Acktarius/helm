@@ -444,6 +444,10 @@
   gap: var(--space-3);
 }
 
+.managed-cards[hidden] {
+  display: none;
+}
+
 .managed-card {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
@@ -458,7 +462,6 @@
   gap: var(--space-3);
   padding: var(--space-2) var(--space-3);
   background: var(--surface-sunken);
-  border-bottom: 1px solid var(--border-subtle);
 }
 
 .managed-card__identity {
@@ -525,16 +528,8 @@
   font-size: var(--text-xs);
 }
 
-.managed-collapse-btn {
-  flex: none;
-  padding: var(--space-1);
-  min-width: 28px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
 .managed-card__body {
+  border-top: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
 }

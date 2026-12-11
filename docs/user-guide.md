@@ -2714,12 +2714,21 @@ test output, and worktrees in one organized place. Helm starts with no managed
 locations. Open **Settings → Managed Folders** (or click **Tools → Managed
 Folders** in the toolbar) and choose **Add a managed location**.
 
-By default, the setup wizard creates one **unified location** for **All types**
-with per-type subfolders (`tmp/`, `scratch/`, `cache/`, `evidence/`,
-`worktree/`) and **Auto-configure tools** turned on. That wires Helm's bundled
+Choose an existing folder, select **Preview**, then **Save location**.
+Helm groups new folders by type and uses each type's usual keep time.
+Helm fills in missing session paths and enables managed folders for new Helm
+terminals and commands. Saving leaves existing files in place and skips
+external shell hooks and additional tool profiles.
+
+To change one location, find it by name or path and open **Details**.
+**Advanced settings** opens Automation, Tools & Shells and Protection.
+Settings search opens the matching controls directly.
+
+For a different setup, select **Customize folder types, keep times and tools**
+before continuing. You can watch one type in an existing folder or choose which
+types to group into subfolders. **Auto-configure tools** connects Helm's bundled
 tool profiles (`cargo`, `sccache`, `go`, `gradle`, `npm`, `pnpm`, `pip`, `uv`,
-`playwright`, plus advisory detection for `jest` and `vitest`) and enables
-automatic environment setup for terminals opened from Helm (`F9`) and the
+`playwright`, plus advisory detection for `jest` and `vitest`) for terminals opened from Helm (`F9`) and the
 Command Dock. You can also choose **Pin to Favorites** in the wizard, or open
 any active managed location and its **Quarantine** folder directly from the
 **Managed** group in the Locations menu (`Alt+F1` / `Alt+F2`).
@@ -2731,7 +2740,7 @@ environment, adds its hook to the profile of each installed shell and a
 session hook to Claude Code, and can optionally point `TEMP`/`TMP` at a pinned
 managed temp folder (off by default, because programs cannot write temp files
 if that drive is missing when you sign in). The wizard lists each item with a
-checkbox before saving. **Settings → Managed Folders → Tools & Shells → Tool
+checkbox before saving. **Settings → Managed Folders → Advanced settings → Tools & Shells → Tool
 wiring** shows what a newly started program sees, and offers **Repair wiring**
 (for locations created earlier, or after something changed), **Remove all
 wiring** (gives back the values that were there before), and **Check again**.

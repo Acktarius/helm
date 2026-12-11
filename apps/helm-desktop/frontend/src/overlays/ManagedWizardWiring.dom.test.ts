@@ -75,6 +75,7 @@ async function openPreview() {
     document.body,
   );
   byTestId<HTMLButtonElement>("managed-settings-add")!.click();
+  document.querySelector<HTMLInputElement>('[data-testid="managed-customize"]')!.click();
   const pathInput = byTestId<HTMLInputElement>("managed-location-path")!;
   pathInput.value = "S:\\work";
   pathInput.dispatchEvent(new Event("input", { bubbles: true }));
@@ -153,6 +154,7 @@ describe("Add-location wizard tool wiring", () => {
       document.body,
     );
     byTestId<HTMLButtonElement>("managed-settings-add")!.click();
+    document.querySelector<HTMLInputElement>('[data-testid="managed-customize"]')!.click();
     const pathInput = byTestId<HTMLInputElement>("managed-location-path")!;
     pathInput.value = "S:\\work";
     pathInput.dispatchEvent(new Event("input", { bubbles: true }));

@@ -69,10 +69,67 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("previews a folder in one step without requesting automatic tool setup", async () => {
+  mount();
+  await vi.waitFor(() => node("managed-settings-add").click());
+  input("managed-location-path", "/scratch");
+  await vi.waitFor(() => expect(node<HTMLButtonElement>("managed-location-next").disabled).toBe(false));
+  node("managed-location-next").click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain(proposed.path));
+  expect(dispatch.mock.calls.every(([command]) => command.EditManagedSettings.dry_run)).toBe(true);
+  node("managed-location-save").click();
+  await vi.waitFor(() => expect(dispatch.mock.lastCall![0].EditManagedSettings).toEqual({
+    dry_run: false, edit: { action: "add-location", draft: {
+      id: "scratch", path: "/scratch", mode: "allocate", kinds: ["all"], layout: "by-kind",
+    } },
+  }));
+});
+
+it("drops custom keep times and tool setup when switching back to quick setup", async () => {
+  mount();
+  await vi.waitFor(() => node("managed-settings-add").click());
+  input("managed-location-path", "/scratch");
+  node("managed-customize").click();
+  await vi.waitFor(() => expect(node<HTMLButtonElement>("managed-location-next").disabled).toBe(false));
+  node("managed-location-next").click();
+  node("managed-location-next").click();
+  input("managed-location-days", "12");
+  for (let i = 0; i < 2; i++) {
+    document.querySelector<HTMLButtonElement>(".managed-wizard__foot button")!.click();
+  }
+  node("managed-customize").click();
+  await vi.waitFor(() => expect(node<HTMLButtonElement>("managed-location-next").disabled).toBe(false));
+  node("managed-location-next").click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain(proposed.path));
+  expect(dispatch.mock.lastCall![0].EditManagedSettings.edit.draft).toEqual({
+    id: "scratch", path: "/scratch", mode: "allocate", kinds: ["all"], layout: "by-kind",
+  });
+});
+
+it("filters a long list by path and opens details only on request", async () => {
+  const values = Array.from({ length: 38 }, (_, i) => [
+    { ...savedLocation, key: `root.item${i}.id`, value: `item${i}` },
+    { ...savedLocation, key: `paths.item${i}`, descriptionId: "paths.<id>", value: `/build/cache-${i}` },
+  ]).flat();
+  query.mockResolvedValue({ ManagedSettings: { ...defaults, values } });
+  mount();
+  await vi.waitFor(() => expect(document.querySelectorAll(".managed-card")).toHaveLength(38));
+  expect(document.querySelector(".managed-card__body, .managed-tabs, .managed-stop-btn")).toBeNull();
+  input("managed-filter", "CACHE-23");
+  expect(document.querySelectorAll(".managed-card")).toHaveLength(1);
+  node("managed-details-item23").click();
+  expect(node("managed-location-stop-item23")).toBeDefined();
+  input("managed-filter", "");
+  node("managed-details-item2").click();
+  expect(document.querySelectorAll(".managed-card__body")).toHaveLength(1);
+  expect(node("managed-details-item23").getAttribute("aria-expanded")).toBe("false");
+});
+
 it("keeps the validated draft read-only until Save and retains it on a write failure", async () => {
   mount();
   await vi.waitFor(() => node("managed-settings-add").click());
   expect(document.activeElement).toBe(node("managed-location-path"));
+  node("managed-customize").click();
   input("managed-location-path", "/scratch");
   await vi.waitFor(() => expect(node<HTMLButtonElement>("managed-location-next").disabled).toBe(false));
   node("managed-location-next").click();
@@ -120,8 +177,6 @@ it("refreshes the same location draft when the user returns to Preview", async (
   input("managed-location-path", "/scratch");
   await vi.waitFor(() => expect(node<HTMLButtonElement>("managed-location-next").disabled).toBe(false));
   node("managed-location-next").click();
-  node("managed-location-next").click();
-  node("managed-location-next").click();
   await vi.waitFor(() => expect(document.body.textContent).toContain("0 folders found."));
 
   const back = [...document.querySelectorAll<HTMLButtonElement>(".managed-settings__wizard button")]
@@ -154,13 +209,14 @@ it("finds a keep setting by synonym and renders the supplying project file", asy
     source: { kind: "project", path: "/fixture/.helm/managed.toml" },
   }] } });
   mount();
-  await vi.waitFor(() => expect(document.body.textContent).toContain("/fixture/.helm/managed.toml"));
+  await vi.waitFor(() => expect(node("managed-details-scratch").getAttribute("aria-expanded")).toBe("false"));
   // "retention" also finds History's retention rows, listed first in General;
   // "expiry" is the keep setting's own synonym (managed/describe.rs).
   input("settings-search-input", "expiry");
   expect(node("settings-search-results").textContent).toContain(keep.label);
   node("settings-search-input").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   await vi.waitFor(() => expect(document.activeElement?.getAttribute("data-setting-id")).toBe("root.scratch.retain_days"));
+  expect(document.body.textContent).toContain("/fixture/.helm/managed.toml");
 });
 
 it("focuses the tool controls from the requested Settings target and reads back the switch after saving", async () => {
@@ -209,6 +265,7 @@ it("reviews the exact existing duration change without writing before the user s
   dispatch.mockImplementation(async ({ EditManagedSettings: request }) =>
     ({ ManagedSettingsChange: { dryRun: request.dry_run, files: [] } }));
   mount();
+  await vi.waitFor(() => node("managed-details-scratch").click());
   await vi.waitFor(() => keepField());
   keepField().value = "1";
   keepField().dispatchEvent(new Event("input", { bubbles: true }));
@@ -226,6 +283,7 @@ it("reviews the exact existing duration change without writing before the user s
 it("uses the inherited file source without offering to reset this location's duration", async () => {
   query.mockResolvedValue({ ManagedSettings: { ...defaults, values: [savedLocation, ownedKeep(false)] } });
   mount();
+  await vi.waitFor(() => node("managed-details-scratch").click());
   const form = await vi.waitFor(() => keepField().closest("form")!);
   expect(form.textContent).toContain("/fixture/managed.toml");
   expect(form.querySelector('[aria-label="Reset Keep for to default"]')).toBeNull();
@@ -239,6 +297,7 @@ it("requires confirmation and a dry run before removing the saved location from 
     return { ManagedSettingsChange: { dryRun: request.dry_run, files: [] } };
   });
   mount();
+  await vi.waitFor(() => node("managed-details-scratch").click());
   await vi.waitFor(() => node("managed-location-stop-scratch").click());
   expect(node("managed-location-stop-confirmation").textContent).toContain("files stay where they are");
   expect(dispatch).not.toHaveBeenCalled();
@@ -292,6 +351,7 @@ it("renders empty-state setup, formatted tool labels with counts, grouped defaul
   mount(undefined, "/projects/helm");
   await vi.waitFor(() => expect(document.body.textContent).toContain("No managed locations yet"));
 
+  node("managed-advanced").click();
   // Automation tab shows the compact Folder types table.
   node("managed-tab-automation").click();
   await vi.waitFor(() => expect(document.body.textContent).toContain("Folder types"));
@@ -372,6 +432,7 @@ it("formats low free space bytes, avoids literal N-day purge label, renders comp
   mount();
   await vi.waitFor(() => expect(document.querySelector('[data-testid="managed-location-card-main"]')).not.toBeNull());
 
+  node("managed-details-main").click();
   // Low free space formats 10 GiB cleanly as 10G and has an example placeholder.
   const spaceInput = document.querySelector<HTMLInputElement>('[data-setting-id="root.main.low_free_space_bytes"]')!;
   expect(spaceInput.value).toBe("10G");
@@ -451,7 +512,8 @@ it("auto-configures session folders, auto_env, and all tools in one click for an
   });
 
   mount();
-  await vi.waitFor(() => node("managed-tab-tools").click());
+  await vi.waitFor(() => node("managed-advanced").click());
+  node("managed-tab-tools").click();
   const btn = await vi.waitFor(() => node<HTMLButtonElement>("managed-auto-configure-btn"));
   expect(btn.disabled).toBe(false);
   expect(btn.textContent).toContain("Auto-configure for managed-data");

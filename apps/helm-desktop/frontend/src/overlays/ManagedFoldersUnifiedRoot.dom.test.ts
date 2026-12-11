@@ -145,6 +145,7 @@ describe("Group 4: quick access, unified root wizard, and Scan & Move", () => {
       document.body,
     );
 
+    document.querySelector<HTMLInputElement>('[data-testid="managed-customize"]')!.click();
     const pathInput = document.querySelector<HTMLInputElement>('[data-testid="managed-location-path"]')!;
     pathInput.value = "/dev/managed";
     pathInput.dispatchEvent(new Event("input", { bubbles: true }));
@@ -353,6 +354,7 @@ describe("Group 4: quick access, unified root wizard, and Scan & Move", () => {
     );
 
     document.querySelector<HTMLButtonElement>('[data-testid="managed-settings-add"]')!.click();
+    document.querySelector<HTMLInputElement>('[data-testid="managed-customize"]')!.click();
     const pathInput = document.querySelector<HTMLInputElement>('[data-testid="managed-location-path"]')!;
     pathInput.value = "S:\\work";
     pathInput.dispatchEvent(new Event("input", { bubbles: true }));
