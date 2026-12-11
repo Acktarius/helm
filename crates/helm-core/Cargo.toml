@@ -51,6 +51,8 @@ toml = "0.8"
 dunce = "1.0.5"
 
 [dev-dependencies]
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 helm-core = { path = ".", features = ["test-support"] }
 helm-testkit = { path = "../helm-testkit" }
 proptest = "1.6"
@@ -72,3 +74,8 @@ workspace = true
 [[test]]
 name = "integration"
 path = "tests/integration.rs"
+
+# A global tracing subscriber captures queue workers without affecting other tests.
+[[test]]
+name = "secret_hygiene"
+path = "tests/secret_hygiene.rs"
