@@ -148,7 +148,7 @@ pub(super) fn skip_transfer_source(
     Ok(false)
 }
 
-pub(super) struct PackSelection {
+pub(super) struct FilteredPackMembers {
     pub(super) members: Vec<PlanItem>,
     pub(super) skipped: Vec<usize>,
 }
@@ -157,14 +157,14 @@ pub(super) fn select_pack_members(
     shared: &Shared,
     id: u64,
     members: &[PlanItem],
-) -> helm_vfs::Result<Option<PackSelection>> {
+) -> helm_vfs::Result<Option<FilteredPackMembers>> {
     if lock(&shared.jobs)
         .get(&id)
         .is_none_or(|job| job.archive_passwords.skipped.is_empty())
     {
         return Ok(None);
     }
-    let mut selected = PackSelection {
+    let mut selected = FilteredPackMembers {
         members: Vec::new(),
         skipped: Vec::new(),
     };

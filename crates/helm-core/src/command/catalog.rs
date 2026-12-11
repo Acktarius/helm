@@ -1814,9 +1814,9 @@ mod tests {
         );
     }
 
-    /// archive-pack / command-registry: `file.pack` is discoverable with NameArgs.
+    /// archive-pack / command-registry: `file.pack` exposes its name and optional encryption inputs.
     #[test]
-    fn file_pack_is_enumerable_with_name_args_schema() {
+    fn file_pack_is_enumerable_with_pack_args_schema() {
         let registry = build_registry();
         let meta = registry
             .enumerate()
@@ -1826,11 +1826,11 @@ mod tests {
         assert_eq!(meta.title, "Pack to Other Pane");
         assert_eq!(meta.category, Category::File);
         assert_eq!(meta.default_binding, Some("Alt+F5"));
-        let name_args_schema =
-            schemars::gen::SchemaGenerator::default().into_root_schema_for::<NameArgs>();
+        let pack_args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<helm_api::PackArgs>();
         assert_eq!(
-            meta.args_schema, name_args_schema,
-            "file.pack must require a NameArgs name field"
+            meta.args_schema, pack_args_schema,
+            "file.pack must expose its typed packing arguments"
         );
     }
 
