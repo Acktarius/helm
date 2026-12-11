@@ -26,7 +26,7 @@
 
 - [x] 5.1 `helm-cli`: add `link` (`--kind`, `--relative`, `--name`, `--on-conflict`, `--queue`, `--wait`, `--json`, `--check`) and workspace `file.create_link`. Verify with `cargo test -p helm-cli` integration tests asserting the created link kind and target text on disk, the JSON fields, the non-zero exit on refusal, and that `--check` leaves the destination unchanged.
 - [x] 5.2 Desktop: regenerate API types and add the Create link dialog (kinds from `LinkOptions` with disabled reasons, target form, stored-target preview, name or count, Windows preselection), a file context-menu entry and palette discoverability. Verify with Vitest component tests, the contrast gate and `vite build`.
-- [ ] 5.3 TUI: add the Create link dialog with the same fields and reasons, reachable from `Ctrl+Shift+F5` and the command palette. Verify with `cargo test -p helm-tui`.
+- [x] 5.3 TUI: add the Create link dialog with the same fields and reasons, reachable from `Ctrl+Shift+F5` and the command palette. Verify with `cargo test -p helm-tui`.
 
 ## 6. Docs and decision record
 
@@ -37,4 +37,4 @@
 
 - [ ] 7.1 Through `helm-cli` on Linux: create absolute and relative symbolic links and a hard link, assert target text and node identity on disk, run `helm-cli undo` and assert that only the links are gone. Collide under `--on-conflict rename` and `fail`. Assert that `--check --json` reports `junction` unavailable. Record the outcome in the change.
 - [x] 7.2 Through `helm-cli` on Windows NTFS: create a junction and a hard link, undo both, and assert that the junction target tree is unchanged. Create a symbolic link and record whether it succeeded (Developer Mode on) or was refused with `PrivilegeRequired` (off). Record which case ran; a case not run is not claimed. macOS is not claimed unless run.
-- [ ] 7.3 Run `cargo clippy` for each touched crate with `-D warnings`, `cargo fmt --check`, and the non-soak workspace tests (`cargo test --workspace --exclude helm-cli`, then `cargo test -p helm-cli --lib` plus the link integration target).
+- [x] 7.3 Run `cargo clippy` for each touched crate with `-D warnings`, `cargo fmt --check`, and the non-soak workspace tests (`cargo test --workspace --exclude helm-cli`, then `cargo test -p helm-cli --lib` plus the link integration target).
