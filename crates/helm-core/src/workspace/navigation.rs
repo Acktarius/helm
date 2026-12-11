@@ -752,9 +752,9 @@ impl Workspace {
     /// "parent at the mount root leaves the tab at root and raises no
     /// error").
     ///
-    /// When leaving an exact mount root (archive enter), the mount is
-    /// unmounted after a successful navigate if no tab cwd remains under
-    /// that prefix (workspace-session: parent-out unmounts when unused).
+    /// The normal navigation path releases temporary archives once no tab,
+    /// viewer or job uses them. Explicit archive registrations stay mounted.
+    /// Other exact mounts are removed on parent-out when no tab uses them.
     ///
     /// The destination is [`Self::parent_target`], so the command and the
     /// parent entry cannot disagree.
@@ -765,8 +765,8 @@ impl Workspace {
         let Some(target) = self.parent_target(&current) else {
             return Ok(());
         };
-        let leaving_archive = self.is_archive_mounted(&current);
-        let leaving_exact_mount = !leaving_archive && is_exact_mount_point(&self.mounts, &current);
+        let leaving_non_archive_mount =
+            !self.is_archive_mounted(&current) && is_exact_mount_point(&self.mounts, &current);
         self.arm_adjacent_visit();
         let result = self.navigate_tab(side, index, target, HistoryMode::Push);
         self.disarm_visit_origin();
@@ -784,11 +784,7 @@ impl Workspace {
                     .set_pending_cursor(PendingCursor::Name(name));
             }
         }
-        if leaving_archive {
-            if self.is_archive_mounted(&current) && !self.archive_mount_in_use(&current) {
-                self.unmount_archive(&current);
-            }
-        } else if leaving_exact_mount
+        if leaving_non_archive_mount
             && !current.segments().is_empty()
             && !self.any_tab_under_prefix(&current)
         {
@@ -2733,6 +2729,146 @@ mod tests {
         )
         .unwrap();
         crate::handle_command(ws, registry, command).unwrap();
+    }
+
+    #[test]
+    fn archive_mount_ownership_releases_job_mount_and_while_open_password() {
+        use helm_api::{ArchivePasswordDecision, ArchivePasswordMethod, Command, ParkedDecisions};
+        use helm_vfs::{ArchiveEncryptionMethod, ArchivePasswordScope, VfsError};
+
+        let zip = include_bytes!("../../../helm-vfs/tests/fixtures/zip-aes256.zip");
+        let vfs = FakeVfs::builder()
+            .dir("/data")
+            .dir("/out")
+            .file_with_content("/data/locked.zip", zip.as_slice())
+            .build();
+        let mut ws = workspace(vfs, "/data", "/out");
+        let engine = Arc::new(helm_ops::Engine::new(
+            ws.vfs_provider(),
+            ws.job_event_sink(),
+        ));
+        ws.attach_engine(engine.clone());
+        let registry = crate::build_registry().unwrap();
+        let archive = vp("/data/locked.zip");
+        let member = vp("/data/locked.zip/member.txt");
+        assert!(!is_exact_mount(&ws, &archive));
+
+        let job = engine
+            .submit_deferred(helm_ops::JobSpec::new(
+                helm_ops::JobRequest::Copy {
+                    sources: vec![member.clone()],
+                    destination: vp("/out"),
+                },
+                helm_api::ConflictPolicy::Fail,
+            ))
+            .unwrap();
+        assert_eq!(engine.wait(job), Some(helm_ops::JobState::AwaitingDecision));
+        let parked = engine.job(job).unwrap();
+        assert!(matches!(
+            parked.decisions,
+            Some(ParkedDecisions::ArchivePassword(ref question))
+                if question.archive.as_str() == "/data/locked.zip"
+                    && question.method == ArchivePasswordMethod::ZipAes
+        ));
+        assert!(ws.is_archive_mounted(&archive));
+        registry
+            .dispatch(
+                &mut ws,
+                "archive.unlock",
+                serde_json::json!({"archive": "/data/locked.zip", "password": "helm-fixture"}),
+            )
+            .unwrap();
+        crate::handle_command(
+            &mut ws,
+            &registry,
+            Command::ResolveArchivePassword {
+                job,
+                decision: ArchivePasswordDecision::Retry,
+                expected_generation: Some(parked.generation),
+                password: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(engine.wait(job), Some(helm_ops::JobState::Completed));
+        ws.reconcile_completed_operations();
+
+        let copied = ws
+            .mounts
+            .read(&vp("/out/member.txt"))
+            .unwrap()
+            .read_to_end()
+            .unwrap();
+        assert_eq!(copied, b"Helm ZIP interoperability fixture.\n");
+
+        let left_mounted = ws.is_archive_mounted(&archive);
+        ws.open_archive(PaneSide::Left, archive.clone()).unwrap();
+        let password_required = matches!(
+            ws.mounts.read(&member),
+            Err(VfsError::ArchivePasswordRequired {
+                archive: requested,
+                method: ArchiveEncryptionMethod::ZipAes,
+                scope: ArchivePasswordScope::Members,
+            }) if requested == archive
+        );
+        assert_eq!(
+            (left_mounted, password_required),
+            (false, true),
+            "the unused job mount should close and reopening should require a password"
+        );
+    }
+
+    #[test]
+    fn archive_mount_ownership_keeps_explicit_nested_archive_after_parent_out() {
+        let inner = fixture_zip_with_member("readme.txt", b"registered archive");
+        let outer = fixture_zip_with_member("inner.zip", &inner);
+        let vfs = FakeVfs::builder()
+            .dir("/data")
+            .file_with_content("/data/outer.zip", outer)
+            .build();
+        let mut ws = workspace(vfs, "/data", "/data");
+        let outer = vp("/data/outer.zip");
+        let inner = vp("/data/outer.zip/inner.zip");
+        let registry = crate::build_registry().unwrap();
+        ws.open_archive(PaneSide::Left, outer.clone()).unwrap();
+
+        let (parent, relative) = ws.mounts.resolve(&inner).unwrap();
+        let registered: Arc<dyn VfsProvider + Send + Sync> =
+            Arc::new(helm_vfs::ZipArchiveProvider::new(parent, relative));
+        ws.mounted_provider()
+            .mount(inner.clone(), registered.clone());
+        ws.navigate(PaneSide::Left, inner.clone()).unwrap();
+        assert_eq!(
+            ws.column(PaneSide::Left).active().file().unwrap().path(),
+            &inner
+        );
+        registry
+            .dispatch(&mut ws, "nav.parent", serde_json::Value::Null)
+            .unwrap();
+        assert_eq!(
+            ws.column(PaneSide::Left).active().file().unwrap().path(),
+            &outer
+        );
+
+        let (provider, relative) = ws.mounts.resolve(&inner).unwrap();
+        assert_eq!(provider.kind(), helm_vfs::ProviderKind::Archive);
+        assert_eq!(
+            relative,
+            VPath::root(),
+            "the explicit inner mount must survive"
+        );
+        assert!(Arc::ptr_eq(&provider, &registered));
+        registry
+            .dispatch(&mut ws, "nav.parent", serde_json::Value::Null)
+            .unwrap();
+        assert!(!is_exact_mount(&ws, &outer));
+        assert!(ws.is_archive_mounted(&inner));
+        let bytes = ws
+            .mounts
+            .read(&vp("/data/outer.zip/inner.zip/readme.txt"))
+            .unwrap()
+            .read_to_end()
+            .unwrap();
+        assert_eq!(bytes, b"registered archive");
     }
 
     #[test]

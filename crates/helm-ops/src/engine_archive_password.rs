@@ -343,7 +343,7 @@ pub(super) fn restore_mounts(shared: &Shared, id: u64) -> helm_vfs::Result<()> {
                 )?,
                 None => helm_vfs::open_archive_provider(parent, relative, kind)?,
             };
-            mounts.mount(prefix, provider);
+            mounts.mount_temporary_archive(prefix, provider);
         }
     }
     Ok(())
