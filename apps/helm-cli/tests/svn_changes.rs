@@ -192,14 +192,17 @@ fn launches(control: &Path) -> Vec<String> {
     }
 }
 
-const PANE_SCAN: &str =
-    "status --xml --ignore-externals --no-ignore --non-interactive --no-auth-cache";
+const PANE_SCAN: &str = "status --xml --ignore-externals --non-interactive --no-auth-cache";
+const PANE_IMMEDIATES: &str =
+    "status --xml --ignore-externals --no-ignore --depth immediates --non-interactive --no-auth-cache";
 const PANE_INFO: &str = "info --xml --depth empty --non-interactive --no-auth-cache";
 
 fn dialog_launches(control: &Path) -> Vec<String> {
     launches(control)
         .into_iter()
-        .filter(|command| command != PANE_SCAN && command != PANE_INFO)
+        .filter(|command| {
+            command != PANE_SCAN && command != PANE_IMMEDIATES && command != PANE_INFO
+        })
         .collect()
 }
 
@@ -446,11 +449,14 @@ fn workspace_svn_changes_page_jump_server_check_and_toggle() {
     assert_eq!(wi["svn"]["markers"][index]["change"]["content"], "?");
     assert_eq!(wi["svn"]["branch"], "trunk");
     assert!(wi["svn"]["revision"].as_u64().is_some_and(|rev| rev > 0));
-    assert_eq!(wi["svn"]["repository_url"], trunk_url);
+    assert_eq!(wi["svn"]["repository_url"], format!("{trunk_url}/jump"));
 
     assert!(launches(&control)
         .iter()
         .any(|command| command == PANE_SCAN));
+    assert!(launches(&control)
+        .iter()
+        .any(|command| command == PANE_IMMEDIATES));
     assert!(launches(&control)
         .iter()
         .any(|command| command == PANE_INFO));

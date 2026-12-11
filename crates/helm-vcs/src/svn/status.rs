@@ -96,11 +96,7 @@ pub struct PaneStatus {
 /// Offline status for pane decorations. Each working copy owns its scan,
 /// including externals when opened as separate panes.
 pub fn pane_changes(root: &Path, cancel: &AtomicBool) -> Result<Vec<Change>, Error> {
-    let output = run(
-        root,
-        &["status", "--xml", "--ignore-externals", "--no-ignore"],
-        cancel,
-    )?;
+    let output = run(root, &["status", "--xml", "--ignore-externals"], cancel)?;
     let parsed = parse_status(&output.bytes, output.truncated, root, MAX_ROWS)?;
     if parsed.partial {
         return Err(invalid_data("SVN returned an incomplete working-copy scan"));
@@ -108,17 +104,107 @@ pub fn pane_changes(root: &Path, cancel: &AtomicBool) -> Result<Vec<Change>, Err
     Ok(parsed.changes)
 }
 
-/// Offline working-copy metadata and row changes for pane decorations.
-pub fn pane_status(root: &Path, cancel: &AtomicBool) -> Result<PaneStatus, Error> {
-    let output = run(root, &["info", "--xml", "--depth", "empty"], cancel)?;
-    let info = parse_repository_info(&output.bytes)?;
-    let changes = pane_changes(root, cancel)?;
+/// Offline working-copy metadata and row changes for a single displayed folder.
+///
+/// Queries `svn info --xml --depth empty` and immediate children (with
+/// `--no-ignore`, so ignored entries in the visible folder still show `I`
+/// without recursing into giant ignored trees), then runs a recursive status
+/// without `--no-ignore` for subfolder descendant rollups. If the recursive
+/// scan times out or truncates on a huge directory, falls back to the
+/// immediate markers instead of failing the pane.
+pub fn pane_status(directory: &Path, cancel: &AtomicBool) -> Result<PaneStatus, Error> {
+    let info = pane_repository_info(directory, cancel)?;
+    let immediate_output = run(
+        directory,
+        &[
+            "status",
+            "--xml",
+            "--ignore-externals",
+            "--no-ignore",
+            "--depth",
+            "immediates",
+        ],
+        cancel,
+    )?;
+    let immediates = parse_status(
+        &immediate_output.bytes,
+        immediate_output.truncated,
+        directory,
+        MAX_ROWS,
+    )?;
+    let self_untracked_or_ignored = immediates.changes.iter().any(|row| {
+        row.path == Path::new(".") && matches!(row.item.as_str(), "unversioned" | "ignored")
+    });
+    if self_untracked_or_ignored {
+        return Ok(PaneStatus {
+            repository_url: info.url,
+            branch: info.branch,
+            revision: info.revision,
+            changes: immediates.changes,
+        });
+    }
+
+    let recursive = match run(
+        directory,
+        &["status", "--xml", "--ignore-externals"],
+        cancel,
+    ) {
+        Ok(output) => parse_status(&output.bytes, output.truncated, directory, MAX_ROWS)
+            .ok()
+            .map(|parsed| parsed.changes),
+        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::TimedOut => None,
+        Err(error) => return Err(error),
+    };
+    let changes = match recursive {
+        Some(rows) => merge_pane_changes(rows, immediates.changes),
+        None => immediates.changes,
+    };
     Ok(PaneStatus {
         repository_url: info.url,
         branch: info.branch,
         revision: info.revision,
         changes,
     })
+}
+
+fn pane_repository_info(directory: &Path, cancel: &AtomicBool) -> Result<RepositoryInfo, Error> {
+    let args = ["info", "--xml", "--depth", "empty"];
+    match run(directory, &args, cancel) {
+        Ok(output) => parse_repository_info(&output.bytes),
+        Err(Error::Command(message))
+            if message.contains("W155010:") || message.contains("E200009:") =>
+        {
+            let wc_root = directory
+                .ancestors()
+                .skip(1)
+                .find(|path| path.join(".svn").join("wc.db").is_file())
+                .ok_or(Error::Command(message))?;
+            let output = run(wc_root, &args, cancel)?;
+            let mut info = parse_repository_info(&output.bytes)?;
+            if info.branch.is_none() {
+                if let Ok(rel) = directory.strip_prefix(wc_root) {
+                    let rel_str = rel.to_string_lossy().replace('\\', "/");
+                    info.branch = normalize_svn_branch(&rel_str);
+                }
+            }
+            Ok(info)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) fn merge_pane_changes(
+    mut recursive: Vec<Change>,
+    immediates: Vec<Change>,
+) -> Vec<Change> {
+    let seen: std::collections::HashSet<PathBuf> =
+        recursive.iter().map(|row| row.path.clone()).collect();
+    for row in immediates {
+        if !seen.contains(&row.path) {
+            recursive.push(row);
+        }
+    }
+    recursive
 }
 
 pub fn scan(root: &Path, cancel: &AtomicBool) -> Result<Status, Error> {
@@ -218,7 +304,15 @@ fn normalize_svn_branch(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    Some(percent_decode_utf8(trimmed))
+    let decoded = percent_decode_utf8(trimmed);
+    let mut parts = decoded.split('/');
+    match (parts.next(), parts.next()) {
+        (Some("trunk"), _) => Some("trunk".into()),
+        (Some(kind @ ("branches" | "tags")), Some(name)) if !name.is_empty() => {
+            Some(format!("{kind}/{name}"))
+        }
+        _ => Some(decoded),
+    }
 }
 
 fn percent_decode_utf8(input: &str) -> String {

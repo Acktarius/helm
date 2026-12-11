@@ -875,8 +875,10 @@ fn discover(
         };
         if let Some(root) = svn_root {
             if !matches!(&git_root, Ok(Some(g)) if g.starts_with(root)) {
-                let root = root.to_owned();
-                return Ok((Some((PaneVcs::Svn, root)), path));
+                // Scope SVN pane scans to the displayed folder rather than the
+                // working-copy root so deep folders inside large monorepo
+                // checkouts don't scan unrelated projects and time out.
+                return Ok((Some((PaneVcs::Svn, path.clone())), path));
             }
         }
         git_root.map(|root| (root.map(|root| (PaneVcs::Git, root)), path))

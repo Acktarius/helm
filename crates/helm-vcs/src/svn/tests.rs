@@ -243,4 +243,64 @@ fn parse_repository_info_extracts_branch_revision_and_root_fallback() {
     let info = status::parse_repository_info(fallback).unwrap();
     assert_eq!(info.branch.as_deref(), Some("tags/v1.0"));
     assert_eq!(info.revision, 19);
+
+    let nested_trunk = br#"<?xml version="1.0" encoding="UTF-8"?>
+<info>
+<entry kind="dir" path="." revision="12345">
+<url>https://svn.example.com/repo/trunk/lib/src/app/demos/basic</url>
+<relative-url>^/trunk/lib/src/app/demos/basic</relative-url>
+</entry>
+</info>"#;
+    let info = status::parse_repository_info(nested_trunk).unwrap();
+    assert_eq!(info.branch.as_deref(), Some("trunk"));
+    assert_eq!(info.revision, 12345);
+
+    let nested_branch = br#"<?xml version="1.0" encoding="UTF-8"?>
+<info>
+<entry kind="dir" path="." revision="90">
+<url>https://svn.example.com/repo/branches/release-2.0/src/app</url>
+<relative-url>^/branches/release-2.0/src/app</relative-url>
+</entry>
+</info>"#;
+    let info = status::parse_repository_info(nested_branch).unwrap();
+    assert_eq!(info.branch.as_deref(), Some("branches/release-2.0"));
+}
+
+#[test]
+fn merge_pane_changes_keeps_immediate_ignored_entries_without_duplicates() {
+    let make = |path: &str, item: &str| Change {
+        path: PathBuf::from(path),
+        working_copy_root: PathBuf::from("."),
+        item: item.into(),
+        props: "none".into(),
+        tree_conflicted: false,
+        switched: false,
+        external: false,
+        wc_locked: false,
+        local_lock: false,
+        revision: None,
+        repository: None,
+    };
+    let merged = status::merge_pane_changes(
+        vec![
+            make("modified.txt", "modified"),
+            make("sub/child.txt", "added"),
+        ],
+        vec![
+            make("modified.txt", "modified"),
+            make("ignored.bin", "ignored"),
+        ],
+    );
+    let pairs: Vec<_> = merged
+        .iter()
+        .map(|row| (row.path.to_str().unwrap(), row.item.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            ("modified.txt", "modified"),
+            ("sub/child.txt", "added"),
+            ("ignored.bin", "ignored"),
+        ]
+    );
 }

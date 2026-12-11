@@ -27,14 +27,34 @@ pub(super) struct SvnPaneIndex {
     pub(super) repository_url: String,
     pub(super) branch: Option<String>,
     pub(super) revision: u64,
+    pub(super) inherited: Option<EntryMarker>,
     pub(super) markers: MarkerIndex,
 }
 
 pub(super) fn svn_index(root: &Path, cancel: &AtomicBool) -> io::Result<SvnPaneIndex> {
     let status = svn::pane_status(root, cancel).map_err(io::Error::other)?;
+    let inherited = status.changes.iter().find_map(|row| {
+        if row.path != Path::new(".") {
+            return None;
+        }
+        match row.item.as_str() {
+            "unversioned" => Some(EntryMarker::Change {
+                markers: *b"? ",
+                conflict: false,
+            }),
+            "ignored" => Some(EntryMarker::Change {
+                markers: *b"I ",
+                conflict: false,
+            }),
+            _ => None,
+        }
+    });
     let markers = MarkerIndex::from_paths(
         root,
         status.changes.iter().filter_map(|row| {
+            if row.path == Path::new(".") {
+                return None;
+            }
             let mut content = letter(&row.item);
             if content == b' ' {
                 content = if row.external {
@@ -59,6 +79,7 @@ pub(super) fn svn_index(root: &Path, cancel: &AtomicBool) -> io::Result<SvnPaneI
         repository_url: status.repository_url,
         branch: status.branch,
         revision: status.revision,
+        inherited,
         markers,
     })
 }
@@ -91,10 +112,13 @@ pub(super) fn svn_window(
         .iter()
         .zip(names)
         .map(|(row, name)| {
-            match index?
+            let entry = index?;
+            let os_name = name.as_ref()?.as_os_str();
+            let found = entry
                 .markers
-                .lookup_svn(path, name.as_ref()?.as_os_str(), row.is_dir)?
-            {
+                .lookup_svn(path, os_name, row.is_dir)
+                .or(entry.inherited)?;
+            match found {
                 EntryMarker::Folder {
                     changed_descendants,
                 } => Some(SvnMarker::Folder {
