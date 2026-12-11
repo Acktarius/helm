@@ -75,6 +75,7 @@ describe("Pack dialog", () => {
     root.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
     expect(root.textContent).toMatch(/Windows Explorer.*AES/i);
     const [password, confirm] = root.querySelectorAll<HTMLInputElement>('input[type="password"]');
+    expect([password!.autocomplete, confirm!.autocomplete]).toEqual(["off", "off"]);
     type(password!, "synthetic");
     type(confirm!, "different");
     key("Enter");

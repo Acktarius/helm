@@ -17,7 +17,7 @@ import { INDEX_SETTING_HELP, INDEX_SETTING_LABEL } from "./findIndex";
 import { FOLDER_TREE_HELP, FOLDER_TREE_LABEL } from "./folderTreeSetting";
 
 export const ARCHIVE_RETENTION_LABEL = "Remember archive passwords";
-export const ARCHIVE_RETENTION_HELP = "Helm keeps archive passwords only in memory. Choose when Helm forgets them.";
+export const ARCHIVE_RETENTION_HELP = "Passwords are kept only in memory and are never saved to disk.";
 
 export interface SettingsSearchEntry {
   /** Stable control target id. The destination control carries data-setting-id={id}. */

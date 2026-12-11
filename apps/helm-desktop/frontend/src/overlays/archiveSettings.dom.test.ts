@@ -20,6 +20,7 @@ it("finds the retention control by archive terms and writes the selected value a
     .mockResolvedValueOnce({ archive: { remember_passwords: "while_open" } } as never);
   dispose = render(() => createComponent(ArchiveSettingsSection, {}), document.body);
   await vi.waitFor(() => expect(document.querySelector("select")?.value).toBe("while_open"));
+  expect(document.body.textContent).toContain("Passwords are kept only in memory and are never saved to disk.");
   const select = document.querySelector("select")!;
   select.value = "until_exit";
   select.dispatchEvent(new Event("change", { bubbles: true }));

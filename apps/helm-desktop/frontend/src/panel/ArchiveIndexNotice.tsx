@@ -39,7 +39,7 @@ export function ArchiveIndexNotice(props: { targets: readonly string[]; read?: t
       </div>
     )}</Show>
     <Show when={hasUdf()}>
-      <p class="panel__archive-notice" role="status" data-testid="archive-udf-notice">This image contains UDF. Helm shows only the ISO 9660 files.</p>
+      <p class="panel__archive-notice" role="status" data-testid="archive-udf-notice">This image also has a UDF file system that Helm does not read; some files may be missing.</p>
     </Show>
   </>;
 }

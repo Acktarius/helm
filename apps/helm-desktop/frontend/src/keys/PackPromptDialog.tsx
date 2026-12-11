@@ -149,11 +149,11 @@ export function PackPrompt(props: PackPromptProps) {
         <Show when={encrypt()}>
           <label class="name-prompt__field">
             <span class="name-prompt__label">Password</span>
-            <input ref={password} class="name-prompt__input" type="password" autocomplete="new-password" disabled={busy()} />
+            <input ref={password} class="name-prompt__input" type="password" autocomplete="off" disabled={busy()} />
           </label>
           <label class="name-prompt__field">
             <span class="name-prompt__label">Confirm password</span>
-            <input ref={confirmation} class="name-prompt__input" type="password" autocomplete="new-password" disabled={busy()} />
+            <input ref={confirmation} class="name-prompt__input" type="password" autocomplete="off" disabled={busy()} />
           </label>
           <Show when={format().id === "7z"} fallback={<p class="name-prompt__label">Windows Explorer cannot open ZIP files encrypted with AES.</p>}>
             <label class="name-prompt__label">
