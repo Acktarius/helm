@@ -1,3 +1,4 @@
+import { ArchiveIndexNotice } from "./ArchiveIndexNotice";
 import { crumbLabel, displayPath, pathHost } from "../nativePath";
 import { fileSourceOf, registerFileSource, registerVisibleFileWindow } from "./fileSource";
 /**
@@ -411,6 +412,13 @@ export function FilePanel(props: FilePanelProps) {
   const showLeftGitBadge = () => hasGitGutter() && badgePosition() === "left";
   const showRightGitColumn = () => hasGitGutter() && badgePosition() === "right";
   const chrome = projectionState.chrome;
+  const archiveTargets = createMemo(() => {
+    const snapshot = chrome();
+    if (snapshot?.provider_kind !== "Archive") return [];
+    return snapshot.breadcrumbs.slice().reverse()
+      .filter(crumb => /\.(?:tar(?:\.(?:gz|xz|zst|bz2))?|tgz|txz|tzst|tbz2|iso)$/i.test(crumb.label))
+      .map(crumb => crumb.target);
+  }, [], { equals: (a, b) => a.length === b.length && a.every((path, index) => path === b[index]) });
   const savedFolder = () => chrome()?.saved_folder;
   const savedName = () => { const saved = savedFolder(); return saved?.kind === "saved" ? saved.name : null; };
   const favoritesLabel = () => `Favorites for ${props.side} pane` + (savedName() != null
@@ -1712,6 +1720,7 @@ export function FilePanel(props: FilePanelProps) {
           </p>
         )}
       </Show>
+      <ArchiveIndexNotice targets={archiveTargets()} listingBusy={listingBusy} />
       <div class="panel__path-filter">
       <Show when={chrome()}>
         {(snapshot) => {

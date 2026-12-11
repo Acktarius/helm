@@ -15,6 +15,7 @@ export const FOOTER_IDLE_COPY: Record<SettingsSectionId, string> = {
   keymap: "Changes apply immediately.",
   tools: "Save text fields with Enter or their Save button.",
   vcs: "Changes apply immediately.",
+  archives: "Changes apply immediately.",
   general: "Changes apply immediately.",
   managed: "Review and save a location to start tracking its folders.",
 };

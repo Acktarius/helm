@@ -6,7 +6,7 @@ const format = (id: string) => PACK_FORMATS.find((candidate) => candidate.id ===
 
 describe("pack dialog (UX-02)", () => {
   it("offers exactly the formats helm-vfs can pack", () => {
-    expect(PACK_FORMATS.map((candidate) => candidate.extension)).toEqual([".zip", ".tar.gz", ".tar"]);
+    expect(PACK_FORMATS.map((candidate) => candidate.extension)).toEqual([".zip", ".tar.gz", ".tar", ".tar.xz", ".tar.zst", ".tar.bz2", ".7z"]);
     expect(DEFAULT_PACK_FORMAT.extension).toBe(".zip");
   });
 
@@ -27,13 +27,17 @@ describe("pack dialog (UX-02)", () => {
     expect(packFormatOf("x.TGZ")?.id).toBe("tar.gz");
     expect(packFormatOf("x.tar.gz")?.id).toBe("tar.gz");
     expect(packFormatOf("x.tar")?.id).toBe("tar");
-    expect(packFormatOf("x.7z")).toBeNull();
+    expect(packFormatOf("x.7z")?.id).toBe("7z");
+    expect(packFormatOf("x.txz")?.id).toBe("tar.xz");
+    expect(packFormatOf("x.tzst")?.id).toBe("tar.zst");
+    expect(packFormatOf("x.tbz2")?.id).toBe("tar.bz2");
+    expect(packFormatOf("x.iso")).toBeNull();
     expect(withPackFormat("docs.zip", format("tar.gz"))).toBe("docs.tar.gz");
     expect(withPackFormat("docs.tar.gz", format("tar"))).toBe("docs.tar");
     expect(withPackFormat("docs", format("zip"))).toBe("docs.zip");
   });
 
-  it("confirms a name for NameArgs, adding the picked extension when it has none", () => {
+  it("confirms a name for PackArgs, adding the picked extension when it has none", () => {
     expect(confirmedPackArgs("  out.zip ", format("zip"))).toEqual({ name: "out.zip" });
     expect(confirmedPackArgs("out", format("tar.gz"))).toEqual({ name: "out.tar.gz" });
     expect(confirmedPackArgs("out.v2", format("zip"))).toEqual({ name: "out.v2.zip" });

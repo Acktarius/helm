@@ -16,6 +16,9 @@ import { GLOBAL_LIMIT_HELP, GLOBAL_LIMIT_LABEL, VERIFY_HELP, VERIFY_LABEL } from
 import { INDEX_SETTING_HELP, INDEX_SETTING_LABEL } from "./findIndex";
 import { FOLDER_TREE_HELP, FOLDER_TREE_LABEL } from "./folderTreeSetting";
 
+export const ARCHIVE_RETENTION_LABEL = "Remember archive passwords";
+export const ARCHIVE_RETENTION_HELP = "Helm keeps archive passwords only in memory. Choose when Helm forgets them.";
+
 export interface SettingsSearchEntry {
   /** Stable control target id. The destination control carries data-setting-id={id}. */
   id: string;
@@ -239,6 +242,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     label: "Ask before sending to the trash",
     description: "Safety prompt before files go to the trash.",
     keywords: ["safety", "recycle"],
+  },
+  {
+    id: "archive.remember_passwords",
+    section: "archives",
+    label: ARCHIVE_RETENTION_LABEL,
+    description: ARCHIVE_RETENTION_HELP,
+    keywords: ["password", "archive", "zip", "7z", "retention", "encryption"],
   },
   {
     id: "history.keep_days",

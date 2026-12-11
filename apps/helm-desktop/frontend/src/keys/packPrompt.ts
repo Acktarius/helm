@@ -1,15 +1,16 @@
 /**
  * Pack dialog decisions (`file.pack`, Alt+F5 — UX-02).
  *
- * Core's `file.pack` takes `NameArgs { name }` only: it packs the chosen set
+ * Core's `file.pack` packs the chosen set
  * (marks, else the cursor row) into `<other pane folder>/<name>`, and the
  * name's extension picks the format (`pack_kind_from_name` in `helm-vfs`).
- * So the dialog collects one name; the destination is shown, not chosen, and
+ * The destination comes from the other pane, and
  * the format picker only rewrites the extension.
  */
 
 export interface PackFormat {
-  id: "zip" | "tar.gz" | "tar";
+  id: "zip" | "tar.gz" | "tar" | "tar.xz" | "tar.zst" | "tar.bz2" | "7z";
+  alias?: string;
   label: string;
   extension: string;
 }
@@ -19,7 +20,13 @@ const TAR_GZ: PackFormat = { id: "tar.gz", label: "TAR.GZ (.tar.gz)", extension:
 const TAR: PackFormat = { id: "tar", label: "TAR (.tar)", extension: ".tar" };
 
 /** Exactly the destinations `helm-vfs` can encode — nothing else is offered. */
-export const PACK_FORMATS: readonly PackFormat[] = [ZIP, TAR_GZ, TAR];
+export const PACK_FORMATS: readonly PackFormat[] = [
+  ZIP, { ...TAR_GZ, alias: ".tgz" }, TAR,
+  { id: "tar.xz", label: "TAR.XZ (.tar.xz)", extension: ".tar.xz", alias: ".txz" },
+  { id: "tar.zst", label: "TAR.ZST (.tar.zst)", extension: ".tar.zst", alias: ".tzst" },
+  { id: "tar.bz2", label: "TAR.BZ2 (.tar.bz2)", extension: ".tar.bz2", alias: ".tbz2" },
+  { id: "7z", label: "7-Zip (.7z)", extension: ".7z" },
+];
 
 /** The format picked when the name has none. */
 export const DEFAULT_PACK_FORMAT = ZIP;
@@ -27,18 +34,15 @@ export const DEFAULT_PACK_FORMAT = ZIP;
 /** The format `name` already ends in (`.tgz` counts as tar.gz), or null. */
 export function packFormatOf(name: string): PackFormat | null {
   const lower = name.toLowerCase();
-  if (lower.endsWith(".tar.gz") || lower.endsWith(".tgz")) return TAR_GZ;
-  if (lower.endsWith(".tar")) return TAR;
-  if (lower.endsWith(".zip")) return ZIP;
-  return null;
+  return PACK_FORMATS.find(({ extension, alias }) => lower.endsWith(extension) || (alias && lower.endsWith(alias))) ?? null;
 }
 
-function stripPackExtension(name: string): string {
+export function stripPackExtension(name: string): string {
   const lower = name.toLowerCase();
-  for (const suffix of [".tar.gz", ".tgz", ".tar", ".zip"]) {
-    if (lower.endsWith(suffix)) return name.slice(0, name.length - suffix.length);
-  }
-  return name;
+  const format = packFormatOf(name);
+  if (!format) return name;
+  const suffix = format.alias && lower.endsWith(format.alias) ? format.alias : format.extension;
+  return name.slice(0, -suffix.length);
 }
 
 /** Replace (or add) the archive extension so the name matches `format`. */

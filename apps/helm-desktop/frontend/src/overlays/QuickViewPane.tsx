@@ -1,5 +1,6 @@
 /** Ctrl+Q follows the active pane. Expanded reading keeps the same mounted
  * preview and uses the dialog top layer to make the covered panes inert. */
+import type { WithArchivePassword } from "../keys/archivePasswords";
 import { Glyph } from "./Glyph";
 import { claimsBrowserAccelerator } from "../keys/keyboardRoute";
 import { isMaximizeShortcut } from "./viewerChrome";
@@ -39,6 +40,7 @@ function readingAnchor(scroller: HTMLElement | null) {
 export interface QuickViewProps {
   /** Injected controller (tests). When omitted, builds a quick-view one. */
   controller?: FilePreviewController;
+  withArchivePassword?: WithArchivePassword;
   /** Bump after cursor moves / executed commands; mount always loads once. */
   revision?: number;
   onControllerReady?: (controller: FilePreviewController | null) => void;
@@ -50,6 +52,7 @@ export function QuickView(props: QuickViewProps) {
     props.controller ??
     createFilePreviewController({
       query,
+      withArchivePassword: props.withArchivePassword,
       source: "quick-view",
       execute: (id, args) => execute(id, args as Record<string, unknown>),
       settings: {

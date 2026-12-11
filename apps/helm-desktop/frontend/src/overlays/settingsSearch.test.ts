@@ -83,6 +83,7 @@ const CONTRACT_CONTROLS: readonly {
     label: "Ask before a permanent (non-trash) delete",
   },
   { id: "general.confirm-trash", section: "general", label: "Ask before sending to the trash" },
+  { id: "archive.remember_passwords", section: "archives", label: "Remember archive passwords" },
   { id: "history.keep_days", section: "general", label: "Keep history for" },
   { id: "history.keep_jobs", section: "general", label: "Keep at most" },
   { id: "vcs.git", section: "vcs", label: "Git integration" },

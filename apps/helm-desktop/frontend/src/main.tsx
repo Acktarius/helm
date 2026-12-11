@@ -103,6 +103,9 @@ import { applyFilenameSearchMode, filenameSearchInput, filenameSearchMode, quick
 import { routeFilenameSearch } from "./keys/filenameSearchRoute";
 import { previewSelectionCommand } from "./panel/selectionPreview";
 import { NamePrompt } from "./keys/NamePromptDialog";
+import { ArchivePasswordDialog } from "./keys/ArchivePasswordDialog";
+import { answerArchiveJob, archivePasswordGate, type WithArchivePassword } from "./keys/archivePasswords";
+import type { PackArgs } from "./generated/api";
 import { PackPrompt } from "./keys/PackPromptDialog";
 import { UnpackDialog } from "./keys/UnpackDialog";
 import { ArchiveTestResultDialog } from "./keys/ArchiveTestResultDialog";
@@ -575,6 +578,7 @@ function Pane(props: {
   };
   /** Ctrl+Q: replace listing with quick-view in the inactive pane. */
   showQuickView: boolean;
+  withQuickViewArchivePassword: WithArchivePassword;
   quickViewRevision: number;
   onQuickViewControllerReady: (controller: FilePreviewController | null) => void;
   onQuickViewBarClosed: () => void;
@@ -932,6 +936,7 @@ function Pane(props: {
           >
             <QuickView
               revision={props.quickViewRevision}
+              withArchivePassword={props.withQuickViewArchivePassword}
               onControllerReady={props.onQuickViewControllerReady}
               onBarClosed={props.onQuickViewBarClosed}
             />
@@ -1810,7 +1815,11 @@ function App(props: AppProps) {
       return next(id);
     };
   }
+  const archivePasswords = archivePasswordGate(execute);
+  const executeWithArchivePassword: typeof execute = (id, args, chord) =>
+    archivePasswords.run(() => execute(id, args, chord));
   const resolver = new ChordResolver({
+    execute: executeWithArchivePassword,
     captureShellAction: captureShellAction,
     onFolderOpenProgress: (result, args) => {
       setFavoriteChordProgress(result ? { result, args } : undefined);
@@ -1875,6 +1884,22 @@ function App(props: AppProps) {
     if (id == null) return null;
     return queue.jobs().find((j) => j.id === id) ?? null;
   };
+
+  const observedArchiveJob = createMemo(focusedConflictJob, null, {
+    equals: (a, b) => a?.id === b?.id && a?.generation === b?.generation,
+  });
+  const archiveJobPrompt = createMemo(() => {
+    const job = observedArchiveJob();
+    if (job?.state !== "AwaitingDecision" || !job.decisions || !("ArchivePassword" in job.decisions)) return null;
+    const question = job.decisions.ArchivePassword;
+    return {
+      archive: question.archive,
+      skip: question.purpose === "Read",
+      create: question.purpose === "Create",
+      rejected: question.purpose === "Read" && question.attempt > 1,
+      answer: answerArchiveJob(execute, dispatch, job, question),
+    };
+  });
 
   const setStale = (tab: number, next: (n: number) => number) =>
     setRevisions(tab, (current) => next(current ?? 0));
@@ -3752,8 +3777,6 @@ function App(props: AppProps) {
       return;
     }
     if ("pattern" in args) recordPattern(args.pattern);
-    const pack = commandId === "file.pack" ? contextPackPrompt : undefined;
-    if (pack != null) contextPackPrompt = undefined;
     setNamePromptId(null);
     // A prompt opened from a folder menu creates in that captured folder only.
     const folderPrompt = folderNamePrompt;
@@ -3762,22 +3785,27 @@ function App(props: AppProps) {
       return;
     }
     try {
-      if (pack == null) {
-        await execute(commandId, args);
-      } else {
-        const scope = pack.intent.scope;
-        if (scope == null || !contextMenuIdentityIsCurrent(pack.intent)) {
-          setMessage("The Pack target changed. Open the menu on the file again.");
-          return;
-        }
-        await coreCommands.executeContextPack(scope.token, args);
-      }
+      await execute(commandId, args);
       handleExecutedCommand(commandId);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
-    } finally {
-      pack?.finish();
     }
+  }
+
+  async function submitPackCommand(name: string, protection?: Omit<PackArgs, "name">) {
+    const args = { name, ...protection };
+    const pack = contextPackPrompt;
+    if (pack) {
+      const scope = pack.intent.scope;
+      if (!scope || !contextMenuIdentityIsCurrent(pack.intent)) {
+        throw new Error("The Pack target changed. Open the menu on the file again.");
+      }
+      await coreCommands.executeContextPack(scope.token, args);
+    } else {
+      await execute("file.pack", args);
+    }
+    cancelPackPrompt();
+    handleExecutedCommand("file.pack");
   }
 
   function cancelPackPrompt() {
@@ -5132,7 +5160,7 @@ function App(props: AppProps) {
    */
   const routeShellActivation = createShellCommandActivator({
     // A palette or chrome pick of a place command shows its outcome like the picker does.
-    execute: async (id, args) => { const result = await execute(id, args); void placeFeedback.fromResult(result); return result; },
+    execute: async (id, args) => { const result = await executeWithArchivePassword(id, args); void placeFeedback.fromResult(result); return result; },
     activeTab: activeTabId,
     confirmDelete: confirmDeleteGate,
     onExecuted: handleExecutedCommand,
@@ -5685,7 +5713,7 @@ function App(props: AppProps) {
       return;
     }
     try {
-      await execute("file.activate", {
+      await executeWithArchivePassword("file.activate", {
         index: target.index,
         source_id: target.source_id,
         generation: target.generation,
@@ -5706,7 +5734,7 @@ function App(props: AppProps) {
   const overlayChordState = () => ({
     confirmDeleteOpen: confirmDeleteGate.pending() !== null,
     introOpen: introOpen(),
-    namePromptOpen: namePromptId() != null,
+    namePromptOpen: namePromptId() != null || archivePasswords.prompt() != null || archiveJobPrompt() != null,
     paletteOpen: paletteOpen(),
     helpOpen: helpOpen(),
     hotlistOpen: hotlistOpen(),
@@ -6399,6 +6427,7 @@ function App(props: AppProps) {
                     ws().active_side,
                   )}
                   quickViewRevision={quickViewRevision()}
+                  withQuickViewArchivePassword={archivePasswords.run}
                   onQuickViewControllerReady={(controller) => (quickViewController = controller)}
                   onQuickViewBarClosed={() => focusPaneRows(resolveActiveSide())}
                   onEditSearch={editFindSearch}
@@ -6482,6 +6511,7 @@ function App(props: AppProps) {
                     ws().active_side,
                   )}
                   quickViewRevision={quickViewRevision()}
+                  withQuickViewArchivePassword={archivePasswords.run}
                   onQuickViewControllerReady={(controller) => (quickViewController = controller)}
                   onQuickViewBarClosed={() => focusPaneRows(resolveActiveSide())}
                   onEditSearch={editFindSearch}
@@ -6543,9 +6573,12 @@ function App(props: AppProps) {
         )}
       </Show>
       <QueueConflictCard
-        job={focusedConflictJob()}
+        job={archiveJobPrompt() ? null : focusedConflictJob()}
         queue={queue}
       />
+      <Show when={archivePasswords.prompt() ?? archiveJobPrompt()} keyed>
+        {prompt => <ArchivePasswordDialog {...prompt} />}
+      </Show>
       {/* One suspended inline rename. Visible, keyboard-reachable controls —
           "Resume rename" and "Discard" — because a parked draft must never be
           either committed or silently dropped. The banner sits above the name
@@ -6607,7 +6640,7 @@ function App(props: AppProps) {
               <PackPrompt
                 initialName={packPromptDefaults().name}
                 destination={packPromptDefaults().destination}
-                onConfirm={(name) => void submitNamedCommand(id(), name)}
+                onConfirm={submitPackCommand}
                 onCancel={cancelPackPrompt}
               />
             </Match>

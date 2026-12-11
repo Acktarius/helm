@@ -36,6 +36,7 @@ import type {
   ViewGotoLineArgs,
   ViewPdfPageArgs,
 } from "../generated/api";
+import { ArchivePasswordCancelled, type WithArchivePassword } from "../keys/archivePasswords";
 import { needsRefetch, windowFor, type Viewport, type WindowRequest } from "../panel/window";
 
 export type PreviewQueryFn = (q: Query) => Promise<QueryResult>;
@@ -505,6 +506,7 @@ function clearSearchPresentation(state: FilePreviewSnapshot): FilePreviewSnapsho
 
 export function createFilePreviewController(deps: {
   query: PreviewQueryFn;
+  withArchivePassword?: WithArchivePassword;
   execute?: PreviewExecuteFn;
   settings?: PreviewSettingsOperations;
   source: PreviewSourceKind;
@@ -521,6 +523,14 @@ export function createFilePreviewController(deps: {
   let state = emptySnapshot(false);
   const listeners = new Set<() => void>();
   let generation = 0;
+  let archiveRequest: AbortController | undefined;
+  let archivePasswordCancelled = false;
+
+  function retireArchivePrompt() {
+    archiveRequest?.abort();
+    archiveRequest = undefined;
+    archivePasswordCancelled = false;
+  }
   // All fetch work is serialized through one promise chain — `fetchActive`
   // is a hint for the coalescing check, but the CHAIN is what guarantees
   // "at most one fetch outstanding" (review F5: a shared boolean had no
@@ -606,7 +616,10 @@ export function createFilePreviewController(deps: {
 
   async function fetchOnce(request: WindowRequest, gen: number): Promise<void> {
     try {
-      const result = await deps.query(windowQuery(request));
+      const read = () => deps.query(windowQuery(request));
+      const result = archiveRequest && deps.withArchivePassword
+        ? await deps.withArchivePassword(read, archiveRequest.signal)
+        : await read();
       if (gen !== generation) return;
       if (!("View" in result)) {
         throw new Error(`expected a View result, got ${Object.keys(result)[0]}`);
@@ -642,6 +655,11 @@ export function createFilePreviewController(deps: {
       commit(newNavigation ? { ...snapshot, modeExplicit: true } : snapshot);
     } catch (err) {
       if (gen !== generation) return;
+      if (err instanceof ArchivePasswordCancelled) {
+        archivePasswordCancelled = true;
+        commit({ ...emptySnapshot(state.wrap), error: err.message });
+        return;
+      }
       if (missingSessionKind(err)) {
         erroredRequest = null;
         const folder = await folderSummary();
@@ -695,7 +713,7 @@ export function createFilePreviewController(deps: {
         let request: WindowRequest | null = first;
         while (request != null && gen === generation) {
           await fetchOnce(request, gen);
-          if (gen !== generation) return;
+          if (gen !== generation || archivePasswordCancelled) return;
           if (navigationRequest != null) {
             request = navigationRequest;
             navigationRequest = null;
@@ -722,6 +740,8 @@ export function createFilePreviewController(deps: {
 
   async function attach(explicit = false): Promise<void> {
     const gen = ++generation;
+    retireArchivePrompt();
+    if (deps.source === "quick-view" && deps.withArchivePassword) archiveRequest = new AbortController();
     cancelPoll();
     queuedViewport = null;
     erroredRequest = null;
@@ -749,6 +769,7 @@ export function createFilePreviewController(deps: {
     // old generation now; the debounce delays only the replacement fetch.
     cancelPoll();
     generation += 1;
+    retireArchivePrompt();
     queuedViewport = null;
     lastNavigationRevision = -1;
     lastNavigationPath = null;
@@ -769,7 +790,7 @@ export function createFilePreviewController(deps: {
     // review F8: a transient failure must be recoverable by the next
     // scroll — but only a DIFFERENT window than the one that errored may
     // retry, or a persistent failure loops through repaint→ensureWindow.
-    if (state.missing || state.imageInfo != null) return;
+    if (archivePasswordCancelled || state.missing || state.imageInfo != null) return;
     if (fetchActive) {
       queuedViewport = viewport;
       return;
@@ -961,6 +982,7 @@ export function createFilePreviewController(deps: {
       }
       cancelPoll();
       generation += 1;
+      retireArchivePrompt();
     },
   };
 }

@@ -7,7 +7,7 @@
  * what lets the section arithmetic be unit-tested without a DOM or a bridge.
  */
 
-export type SettingsSectionId = "appearance" | "file-colors" | "keymap" | "tools" | "vcs" | "general" | "managed";
+export type SettingsSectionId = "appearance" | "file-colors" | "keymap" | "tools" | "vcs" | "general" | "managed" | "archives";
 
 export interface SettingsSection {
   id: SettingsSectionId;
@@ -23,6 +23,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { id: "tools", label: "Tools" },
   { id: "vcs", label: "Version control" },
   { id: "general", label: "General" },
+  { id: "archives", label: "Archives" },
   { id: "managed", label: "Managed Folders" },
 ];
 

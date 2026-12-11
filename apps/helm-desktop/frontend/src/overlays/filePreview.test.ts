@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { CoreError } from "../coreError";
+import { archivePasswordGate } from "../keys/archivePasswords";
 
 import type {
   Query,
@@ -1097,5 +1099,62 @@ describe("review remediation coverage", () => {
     }
     await second;
     expect(maxInFlight, "the chain must keep fetches strictly serial").toBe(1);
+  });
+});
+
+
+describe("encrypted Quick View", () => {
+  const archive = "/locked.zip";
+  const required = new CoreError({ kind: { archive_password_required: { archive, method: "ZipAes", scope: "Members" } }, reason: "Password required" });
+  const view = (path: string) => ({ View: textView({ path, lines: [], indexed_lines: 200, exhausted: true }) });
+
+  it("retries the same bounded Quick View request once after unlocking", async () => {
+    const execute = vi.fn().mockResolvedValue(null);
+    const gate = archivePasswordGate(execute);
+    const query = vi.fn().mockRejectedValueOnce(required).mockResolvedValue(view(`${archive}/member.txt`));
+    const controller = createFilePreviewController({ source: "quick-view", query, withArchivePassword: gate.run });
+    const attach = controller.attach();
+    await vi.waitFor(() => expect(gate.prompt()?.archive).toBe(archive));
+    await gate.prompt()!.answer("Retry", "quick-view-fixture");
+    await attach;
+    expect(execute).toHaveBeenCalledWith("archive.unlock", { archive, password: "quick-view-fixture" });
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query.mock.calls[0]).toEqual(query.mock.calls[1]);
+    expect(controller.snapshot().path).toBe(`${archive}/member.txt`);
+    controller.dispose();
+  });
+
+  it("clears the prompt and retry when Quick View follows the next cursor target", async () => {
+    const execute = vi.fn().mockResolvedValue(null);
+    const gate = archivePasswordGate(execute);
+    const query = vi.fn().mockRejectedValueOnce(required).mockResolvedValue(view("/next.txt"));
+    const controller = createFilePreviewController({ source: "quick-view", query, withArchivePassword: gate.run, debounceMs: 1 });
+    const attach = controller.attach();
+    await vi.waitFor(() => expect(gate.prompt()?.archive).toBe(archive));
+    const expiredPrompt = gate.prompt()!;
+    controller.attachDebounced();
+    expect(gate.prompt()).toBeNull();
+    await expiredPrompt.answer("Retry", "quick-view-fixture");
+    await attach;
+    await vi.waitFor(() => expect(controller.snapshot().path).toBe("/next.txt"));
+    expect(execute).not.toHaveBeenCalled();
+    expect(query).toHaveBeenCalledTimes(2);
+    controller.dispose();
+  });
+
+  it("does not ask again on a viewport change after cancelling the same target", async () => {
+    const gate = archivePasswordGate(vi.fn());
+    const query = vi.fn().mockResolvedValueOnce(view("/previous.txt")).mockRejectedValue(required);
+    const controller = createFilePreviewController({ source: "quick-view", query, withArchivePassword: gate.run });
+    await controller.attach();
+    const attach = controller.attach();
+    await vi.waitFor(() => expect(gate.prompt()?.archive).toBe(archive));
+    await gate.prompt()!.answer("Cancel");
+    await attach;
+    controller.ensureWindow({ scrollTopPx: 1900, heightPx: 100, rowHeightPx: 10 });
+    await Promise.resolve();
+    expect(gate.prompt()).toBeNull();
+    expect(query).toHaveBeenCalledTimes(2);
+    controller.dispose();
   });
 });

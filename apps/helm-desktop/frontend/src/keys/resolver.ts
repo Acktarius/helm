@@ -38,6 +38,7 @@ export type ExecutedPane = "left" | "right";
 
 /** Optional collaborators a `ChordResolver` consults at execute time. */
 export interface ChordResolverOptions {
+  execute?: typeof execute;
   /** Capture rendered identity synchronously, before asynchronous chord resolution. */
   captureShellAction?: () => (id: string) => Promise<boolean>;
   onFolderOpenProgress?: (progress: FolderOpenResult | null, args: HotlistGoArgs) => void;
@@ -171,7 +172,10 @@ export class ChordResolver {
    */
   #lastConfirmationReason: string | null = null;
 
+  readonly #execute: typeof execute;
+
   constructor(options: ChordResolverOptions = {}) {
+    this.#execute = options.execute ?? execute;
     this.#captureShellAction = options.captureShellAction;
     this.#onFolderOpenProgress = options.onFolderOpenProgress;
     this.#onPlaceResult = options.onPlaceResult;
@@ -554,7 +558,7 @@ export class ChordResolver {
         settlePreview = typeof offered === "function" ? offered as (accepted: boolean) => void : undefined;
       }
       const captured = favoriteArgs ? await executeFavoriteActivation(favoriteArgs, bindingChord) : undefined;
-      const response = captured ? captured.response : await execute(id, args, bindingChord);
+      const response = captured ? captured.response : await this.#execute(id, args, bindingChord);
       settlePreview?.(true);
       settlePreview = undefined;
       // Dispatch owns the short queue turn; provider/connection polling stays

@@ -22,8 +22,8 @@
 import { requiresPatternPrompt } from "../overlays/patternPrompt";
 
 /**
- * Which argument dialog a prompted command opens. `file.pack` (`NameArgs`)
- * gets the Pack dialog (archive name + format, destination = other pane);
+ * Which argument dialog a prompted command opens. `file.pack` (`PackArgs`)
+ * gets the Pack dialog (archive name, format and optional encryption);
  * `select.pattern` / `select.pattern_deselect` (`PatternArgs`) get the
  * pattern dialog (UX-02). Their chords and palette rows carry no argument,
  * so — like mkdir/create — the shell must prompt before Execute.

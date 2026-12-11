@@ -19,6 +19,7 @@ describe("SETTINGS_SECTIONS", () => {
       "tools",
       "vcs",
       "general",
+      "archives",
       "managed",
     ]);
     expect(SETTINGS_SECTIONS.map((section) => section.label)).toEqual([
@@ -28,6 +29,7 @@ describe("SETTINGS_SECTIONS", () => {
       "Tools",
       "Version control",
       "General",
+      "Archives",
       "Managed Folders",
     ]);
   });

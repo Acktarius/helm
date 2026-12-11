@@ -14,7 +14,7 @@ describe("argument prompt wiring", () => {
   });
 
   it("renders the Pack and pattern dialogs by prompt kind and submits through one path", () => {
-    expect(main).toMatch(/argumentPromptKind\(id\(\)\) === "pack"[\s\S]*?<PackPrompt[\s\S]*?submitNamedCommand\(id\(\), name\)/);
+    expect(main).toMatch(/argumentPromptKind\(id\(\)\) === "pack"[\s\S]*?<PackPrompt[\s\S]*?onConfirm=\{submitPackCommand\}/);
     expect(main).toMatch(/argumentPromptKind\(id\(\)\) === "pattern"[\s\S]*?<PatternPrompt[\s\S]*?submitNamedCommand\(id\(\), pattern\)/);
     expect(main).toContain('if ("pattern" in args) recordPattern(args.pattern);');
   });

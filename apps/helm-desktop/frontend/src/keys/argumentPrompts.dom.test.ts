@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 
+import { CoreError } from "../coreError";
 import { PackPrompt } from "./PackPromptDialog";
 import { PatternPrompt } from "../overlays/PatternPromptDialog";
 import { recordPattern, resetPatternHistory } from "../overlays/patternPrompt";
@@ -67,6 +68,54 @@ describe("Pack dialog", () => {
     expect(enter.defaultPrevented).toBe(true);
     expect(callbacks.onConfirm).toHaveBeenCalledWith("out.tar.gz");
     expect(leaked).not.toHaveBeenCalled();
+  });
+
+  it("checks matching masked ZIP passwords and sends AES only after confirmation", async () => {
+    const { root, callbacks } = mount();
+    root.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+    expect(root.textContent).toMatch(/Windows Explorer.*AES/i);
+    const [password, confirm] = root.querySelectorAll<HTMLInputElement>('input[type="password"]');
+    type(password!, "synthetic");
+    type(confirm!, "different");
+    key("Enter");
+    expect(root.querySelector('[role="alert"]')!.textContent).toMatch(/match/i);
+    expect(callbacks.onConfirm).not.toHaveBeenCalled();
+    type(confirm!, "synthetic");
+    key("Enter");
+    expect(callbacks.onConfirm).toHaveBeenCalledWith("report.zip", {
+      encryption: { method: "aes256", encrypt_names: false }, password: "synthetic",
+    });
+  });
+
+  it("offers hidden names for 7z and shows its typed capability refusal inline", async () => {
+    const { root, format, callbacks } = mount();
+    callbacks.onConfirm.mockRejectedValue(new CoreError({ kind: { archive_encryption_unsupported: { method: "7z AES creation" } }, reason: "Unsupported" }));
+    format.value = "7z";
+    format.dispatchEvent(new Event("change", { bubbles: true }));
+    root.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+    root.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[1]!.click();
+    const [password, confirm] = root.querySelectorAll<HTMLInputElement>('input[type="password"]');
+    type(password!, "synthetic");
+    type(confirm!, "synthetic");
+    key("Enter");
+    await vi.waitFor(() => expect(root.querySelector('[role="alert"]')?.textContent).toMatch(/7z encryption.*unavailable/i));
+    expect(password!.value).toBe("");
+    expect(callbacks.onConfirm).toHaveBeenCalledWith("report.7z", {
+      encryption: { method: "aes256", encrypt_names: true }, password: "synthetic",
+    });
+  });
+
+  it("clears encryption fields when switching to a tar format", () => {
+    const { root, name, format, callbacks } = mount();
+    root.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+    expect(root.querySelectorAll('input[type="password"]')).toHaveLength(2);
+    format.value = "tar.xz";
+    format.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(root.querySelector('input[type="password"]')).toBeNull();
+    expect(root.querySelector('input[type="checkbox"]')).toBeNull();
+    name.focus();
+    key("Enter");
+    expect(callbacks.onConfirm).toHaveBeenCalledWith("report.tar.xz");
   });
 
   it("Esc cancels without packing and an empty name never confirms", () => {

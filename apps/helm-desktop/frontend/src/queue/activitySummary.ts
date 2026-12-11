@@ -107,7 +107,7 @@ export function stateNote(job: JobInfo): string | undefined {
     case "Paused":
       return "Paused";
     case "AwaitingDecision":
-      return "Waiting on a conflict";
+      return job.decisions && "ArchivePassword" in job.decisions ? "Waiting for archive password" : "Waiting on a conflict";
     case "CompletedWithErrors":
       if (job.failure_count === 0) return `Finished · ${job.skipped} skipped`;
       return job.failure_count === 1 ? "Finished with 1 error" : `Finished with ${job.failure_count} errors`;
