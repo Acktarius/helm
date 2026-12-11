@@ -47,7 +47,7 @@
 
 ## 6. Desktop (`apps/helm-desktop`)
 
-- [ ] 6.1 Regenerate API types. Add:
+- [x] 6.1 Regenerate API types. Add:
   - the masked password dialog (archive name, in-memory note, inline rejection, Cancel, and Skip encrypted files for parked jobs), dispatching `archive.unlock` and then re-dispatching the original request;
   - pack dialog encryption fields (confirmation match, "Also hide file names" for `.7z` only, the Explorer AES note);
   - the "Indexing archive… N%" pane loading text driven by `ArchiveIndexStatus`;
@@ -55,7 +55,12 @@
   - Settings → Archives "Remember archive passwords" (While the archive is open / Until Helm closes), with its explanation sentence, search synonyms (password, archive, zip, 7z) and Reset to default.
 
   Verify: Vitest component tests for each flow, the contrast gate, and `vite build`.
-- [ ] 6.2 Desktop product check over CDP on Windows: enter an AES zip, answer the prompt, view a member, and run an encrypted unpack. Verify: a recorded run with the parked-job prompt resolved. Report Linux/macOS as not covered unless they were run.
+
+  Forge verified the same frontend regression command against the old and updated desktop implementations. The focused suites, contrast, row motion, API type generation, TypeScript and Vite production build passed. Quick View unlock, retry and cancellation were tested with mocked core responses.
+
+- [x] 6.2 Desktop product check over CDP on Windows: enter an AES zip, answer the prompt, view a member, and run an encrypted unpack. Verify: a recorded run with the parked-job prompt resolved. Report Linux/macOS as not covered unless they were run.
+
+  The Windows WebView2 drive reproduced the missing AES member on the pre-change binary. On the updated binary, the masked F3 prompt showed an inline rejection, then retried the same member successfully. Unpack parked and completed with all 35 fixture bytes matching. Separate jobs settled through Skip and Cancel. Forge recorded both runs and saved four captures. Native coverage was Windows only.
 
 ## 7. TUI (`apps/helm-tui`)
 
