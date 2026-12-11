@@ -5,6 +5,7 @@ import {
   type ChosenSetMark,
   type ConfirmDeleteRequest,
 } from "./keys/confirmDelete";
+import type { WithArchivePassword } from "./keys/archivePasswords";
 import { requiresInlineRename, requiresNamePrompt } from "./keys/namePrompt";
 import type { ChosenScope } from "./generated/api";
 import { captureFolderContext, requiresHotlistPicker, showProjectPlacesFile } from "./overlays/hotlist";
@@ -17,6 +18,7 @@ interface ShellConfirmDeleteGate {
 
 export interface ShellCommandRouteDependencies {
   execute: (id: string, args?: Record<string, unknown>) => Promise<unknown>;
+  withArchivePassword?: WithArchivePassword;
   activeTab: () => number | null;
   confirmDelete: ShellConfirmDeleteGate;
   onExecuted: (id: string) => unknown;
@@ -79,8 +81,13 @@ export async function routeShellCommand(
     if (id === "hotlist.project_show_file") {
       const context = await captureFolderContext();
       await showProjectPlacesFile(context.source);
-    } else if (capture != null) await dependencies.execute(id, { capture });
-    else await dependencies.execute(id);
+    } else {
+      const execute = () => capture != null
+        ? dependencies.execute(id, { capture })
+        : dependencies.execute(id);
+      if (dependencies.withArchivePassword) await dependencies.withArchivePassword(execute);
+      else await execute();
+    }
     await dependencies.onExecuted(id);
     return { kind: "executed" };
   } catch (err) {

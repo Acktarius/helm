@@ -4,6 +4,8 @@ import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import { ArchivePasswordDialog } from "./ArchivePasswordDialog";
 import { CoreError } from "../coreError";
+import { createShellCommandActivator } from "../shellCommandRoute";
+import type { ChosenScope } from "../generated/api";
 import { archivePasswordGate, answerArchiveJob } from "./archivePasswords";
 
 let dispose: (() => void) | undefined;
@@ -83,4 +85,43 @@ it("keeps the original request available when rejection is only found during the
   expect(gate.prompt()).toBe(prompt);
   await prompt.answer("Retry", "right-fixture");
   await expect(pending).resolves.toBe("view opened");
+});
+
+it("retries shell activation with the same captured target after unlocking", async () => {
+  const unlock = vi.fn().mockResolvedValue(null);
+  const gate = archivePasswordGate(unlock);
+  const execute = vi.fn().mockRejectedValueOnce(required).mockResolvedValue(null);
+  const onExecuted = vi.fn();
+  const onFailed = vi.fn();
+  const capture: ChosenScope = {
+    pane: "left",
+    tab: 4,
+    source: { kind: "directory", epoch: 1, generation: 2, selection_revision: 3, source_id: 4 },
+  };
+  const activate = createShellCommandActivator({
+    execute,
+    withArchivePassword: gate.run,
+    activeTab: () => 4,
+    confirmDelete: {
+      mark: () => ({ tab: 4, executions: 0, invalidations: 0 }),
+      request: vi.fn(),
+    },
+    onExecuted,
+    onNeedsName: vi.fn(),
+    onNeedsRename: vi.fn(),
+    onNeedsHotlist: vi.fn(),
+    onFailed,
+  });
+  const result = activate("file.activate", capture);
+  await vi.waitFor(() => expect(gate.prompt()?.archive).toBe(archive));
+  expect(onExecuted).not.toHaveBeenCalled();
+  await gate.prompt()!.answer("Retry", "right-fixture");
+  await expect(result).resolves.toEqual({ kind: "executed" });
+  expect(unlock).toHaveBeenCalledWith("archive.unlock", { archive, password: "right-fixture" });
+  expect(execute.mock.calls).toEqual([
+    ["file.activate", { capture }],
+    ["file.activate", { capture }],
+  ]);
+  expect(onExecuted.mock.calls).toEqual([["file.activate"]]);
+  expect(onFailed).not.toHaveBeenCalled();
 });

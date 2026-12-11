@@ -1819,8 +1819,8 @@ function App(props: AppProps) {
   const executeWithArchivePassword: typeof execute = (id, args, chord) =>
     archivePasswords.run(() => execute(id, args, chord));
   const resolver = new ChordResolver({
-    execute: executeWithArchivePassword,
     captureShellAction: captureShellAction,
+    execute: executeWithArchivePassword,
     onFolderOpenProgress: (result, args) => {
       setFavoriteChordProgress(result ? { result, args } : undefined);
     },
@@ -5160,7 +5160,8 @@ function App(props: AppProps) {
    */
   const routeShellActivation = createShellCommandActivator({
     // A palette or chrome pick of a place command shows its outcome like the picker does.
-    execute: async (id, args) => { const result = await executeWithArchivePassword(id, args); void placeFeedback.fromResult(result); return result; },
+    execute: async (id, args) => { const result = await execute(id, args); void placeFeedback.fromResult(result); return result; },
+    withArchivePassword: archivePasswords.run,
     activeTab: activeTabId,
     confirmDelete: confirmDeleteGate,
     onExecuted: handleExecutedCommand,
@@ -5713,13 +5714,13 @@ function App(props: AppProps) {
       return;
     }
     try {
-      await executeWithArchivePassword("file.activate", {
+      await archivePasswords.run(() => execute("file.activate", {
         index: target.index,
         source_id: target.source_id,
         generation: target.generation,
         pane: target.pane,
         tab: target.tab,
-      });
+      }));
       handleExecutedCommand("file.activate");
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
