@@ -3,7 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-12-10
 - **Area**: helm-vfs
-- **Related**: [Archive formats and encryption](../../openspec/changes/archive-formats-and-encryption/),
+- **Related**: [Archive formats and encryption](../../openspec/changes/archive/2026-12-11-archive-formats-and-encryption/),
   [ADR-0188](0188-reuse-archive-codecs-and-own-bounded-iso-reads.md)
 
 ## Context

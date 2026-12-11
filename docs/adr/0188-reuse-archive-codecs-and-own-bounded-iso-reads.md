@@ -3,7 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-12-10
 - **Area**: helm-vfs
-- **Related**: [Archive formats and encryption](../../openspec/changes/archive-formats-and-encryption/),
+- **Related**: [Archive formats and encryption](../../openspec/changes/archive/2026-12-11-archive-formats-and-encryption/),
   [ADR-0187](0187-unpack-and-archive-test-are-engine-jobs-with-strict-containment.md)
 
 ## Context
@@ -93,4 +93,4 @@ cost of implementing and testing ISO parsing itself.
 ## References
 
 - [ZIP 8.6.0 feature graph](https://docs.rs/crate/zip/8.6.0/features)
-- [ISO provider design](../../openspec/changes/archive-formats-and-encryption/design.md)
+- [ISO provider design](../../openspec/changes/archive/2026-12-11-archive-formats-and-encryption/design.md)
