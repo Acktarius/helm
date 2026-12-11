@@ -15,6 +15,8 @@ pub(crate) struct Question {
     pub(crate) method: ArchivePasswordMethod,
     pub(crate) purpose: ArchivePasswordPurpose,
     pub(crate) attempt: u64,
+    // Live refusal, including the scope for header- versus member encryption.
+    pub(crate) refusal: Option<VfsError>,
 }
 
 impl Question {
@@ -36,6 +38,7 @@ impl Question {
             method,
             purpose: ArchivePasswordPurpose::Read,
             attempt: 1,
+            refusal: Some(error.clone()),
         })
     }
 
@@ -45,6 +48,7 @@ impl Question {
             method: ArchivePasswordMethod::ZipAes,
             purpose: ArchivePasswordPurpose::Create,
             attempt: 1,
+            refusal: None,
         }
     }
 
@@ -380,6 +384,18 @@ impl Engine {
         }
         record.pack_password = Some(Arc::new(password));
         Ok(())
+    }
+
+    /// The typed error that parked a live read job. Recovered questions carry
+    /// only the path and method until a retry produces a fresh refusal.
+    pub fn archive_password_refusal(&self, id: JobId) -> Option<VfsError> {
+        lock(&self.shared.jobs)
+            .get(&id.get())?
+            .archive_passwords
+            .question
+            .as_ref()?
+            .refusal
+            .clone()
     }
 
     /// Resolve the current archive question after unlocking or supplying a

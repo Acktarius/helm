@@ -198,6 +198,8 @@ pub enum CliError {
     Api(#[from] CliApiError),
     #[error("{0}")]
     Json(String),
+    #[error("{payload}")]
+    JsonApi { payload: String, exit_code: i32 },
     /// The retry was submitted, but its job did not settle cleanly.
     #[error("{error}")]
     RetryJob {
@@ -283,23 +285,35 @@ impl CliError {
     fn api_output(error: ApiError, json: bool) -> Self {
         if json {
             return match serde_json::to_string(&error) {
-                Ok(payload) => Self::Json(payload),
+                Ok(payload) => Self::JsonApi {
+                    payload,
+                    exit_code: api_exit_code(&error.kind),
+                },
                 Err(error) => Self::Msg(error.to_string()),
             };
         }
         Self::Api(error.into())
     }
 
-    /// The process exit code `main.rs` should use for this error. Every
-    /// existing error path keeps the historical exit code (1); only
-    /// [`CliError::Skipped`] differs, so a soak scenario's SKIPPED outcome
-    /// is distinguishable from FAIL by exit code alone without changing
-    /// what any other command exits with.
+    /// The process exit code `main.rs` should use for this error.
     pub fn exit_code(&self) -> i32 {
         match self {
-            CliError::Skipped(_) => EXIT_SOAK_SKIPPED,
+            Self::Skipped(_) => EXIT_SOAK_SKIPPED,
+            Self::Api(error) => api_exit_code(&error.kind),
+            Self::JsonApi { exit_code, .. } => *exit_code,
             _ => 1,
         }
+    }
+}
+
+fn api_exit_code(kind: &ApiErrorKind) -> i32 {
+    match kind {
+        ApiErrorKind::ArchivePasswordRequired { .. } => 4,
+        ApiErrorKind::ArchivePasswordRejected { .. } => 5,
+        ApiErrorKind::ArchiveIndexLimit { .. } => 6,
+        ApiErrorKind::ArchiveNeedsLocalFile { .. } => 7,
+        ApiErrorKind::ArchiveEncryptionUnsupported { .. } => 8,
+        _ => 1,
     }
 }
 
@@ -1237,6 +1251,8 @@ pub enum Commands {
     Redo(QueueLocation),
     /// Extract one or more archives into a directory and wait.
     Unpack(archive_cli::UnpackArgs),
+    /// Create an archive from files or directories.
+    Pack(archive_cli::PackArgs),
     /// Check archive integrity without extracting files.
     ArchiveTest(archive_cli::ArchiveArgs),
     /// Run one shell line or navigate the headless pane.
@@ -1606,6 +1622,9 @@ Stdin grammar:
   query favorites-quick-menu <left|right>
   query selection-summary <left|right>
   query selection|cursor|path|listing-status <left|right>
+  query archive-index <path>   # status for a mounted archive VPath
+  exec archive.unlock {\"archive\":\"VPATH\",\"password\":\"...\"}   # stdin only
+  exec archive.forget_passwords
   query locations
   query location-capabilities [VPath]
   query network-shares
@@ -3055,6 +3074,7 @@ fn run_main_inner() -> Result<i32, CliError> {
         Commands::Undo(args) => undo_cli::print_undo(&args),
         Commands::Redo(at) => undo_cli::print_redo(&at.queue),
         Commands::Unpack(args) => archive_cli::unpack(args),
+        Commands::Pack(args) => archive_cli::pack(args),
         Commands::ArchiveTest(args) => archive_cli::test_archives(args),
         Commands::Attributes(args) => {
             let out = run_attributes(args)?;
@@ -6137,6 +6157,9 @@ enum Directive {
     QueryListingStatus {
         pane: PaneSide,
     },
+    QueryArchiveIndex {
+        archive: VPathRepr,
+    },
     /// `query locations`: print each Location via [`Query::Locations`]
     /// (ids/labels/kinds/roots/availability/raw capacity). Does **not** go through
     /// `locations.list`'s command handler, which discards the `Vec`.
@@ -6868,6 +6891,19 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                         _ => unreachable!("matched a no-pane query"),
                     })
                 }
+                "archive-index" => {
+                    let path = it.next().unwrap_or("").trim();
+                    let archive = if path.is_empty() {
+                        return Err(CliError::Msg("query archive-index requires a VPath".into()));
+                    } else if path.starts_with('"') {
+                        serde_json::from_str(path).map_err(|error| {
+                            CliError::Msg(format!("query archive-index expects a JSON string or bare VPath: {error}"))
+                        })?
+                    } else {
+                        VPathRepr::from(path)
+                    };
+                    Ok(Directive::QueryArchiveIndex { archive })
+                }
                 "location-capabilities" => {
                     let arg = it.next().unwrap_or("").trim();
                     let path = if arg.is_empty() {
@@ -7030,7 +7066,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `tree`, `project-places`, `pane-chrome`, `favorites-quick-menu`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `network-catalogue`, `discovery-status`, `discovered-locations`, `connections`, `connection-record`, `connection-attempt`, `connection-attempts`, `connection-attempt-subscribe`, `hotlist`, `saved-searches`, `saved-search`, `recent-searches`, `recent-search`, `find`, `find-status`, `find-results`, `find-preview`, `view`, `quick-view`, `tab-history`, or `session`)"
+                    "unknown query `{other}` (expected `archive-index`, `export`, `properties-route`, `destination`, `window`, `tree`, `project-places`, `pane-chrome`, `favorites-quick-menu`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `network-catalogue`, `discovery-status`, `discovered-locations`, `connections`, `connection-record`, `connection-attempt`, `connection-attempts`, `connection-attempt-subscribe`, `hotlist`, `saved-searches`, `saved-search`, `recent-searches`, `recent-search`, `find`, `find-status`, `find-results`, `find-preview`, `view`, `quick-view`, `tab-history`, or `session`)"
                 ))),
             }
         }
@@ -8749,6 +8785,19 @@ pub fn run_workspace_with_queue(
                     unreachable!("Query::FolderTree answers FolderTree")
                 };
                 print!("{}", json_record("tree", &window)?);
+            }
+            Directive::QueryArchiveIndex { archive } => {
+                let result = handle_query(
+                    Some(&mut ws),
+                    &ctx.registry,
+                    &ctx.keymap,
+                    Query::ArchiveIndexStatus { archive },
+                )
+                .map_err(|error| CliError::Api(error.into()))?;
+                let QueryResult::ArchiveIndexStatus(status) = result else {
+                    unreachable!("archive index query returned {result:?}");
+                };
+                print!("{}", json_record("archive-index", &status)?);
             }
             Directive::QueryListingStatus { pane } => {
                 let window = window_for_pane(&mut ws, &ctx, pane)?;
@@ -11852,6 +11901,11 @@ impl QueueSession {
         require_final_event: bool,
     ) -> Result<(), CliError> {
         let info = self.wait_for_settled(id, events, require_final_event)?;
+        self.settled_outcome(&info)
+    }
+
+    fn settled_outcome(&mut self, info: &JobInfo) -> Result<(), CliError> {
+        let id = info.id;
         if info.is_clean_outcome() {
             if info.skipped > 0 {
                 // Zero exit, but never silently: the caller asked for the

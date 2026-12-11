@@ -129,3 +129,287 @@ fn workspace_unlocks_header_encrypted_archive_and_copies_member() {
         assert!(!text.contains(secret) && !text.contains(wrong));
     }
 }
+
+#[test]
+fn standalone_archive_commands_accept_passwords_only_on_stdin() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = root.path().join("locked.7z");
+    fs::write(
+        &fixture,
+        include_bytes!("../../../crates/helm-vfs/tests/fixtures/7z-encrypted-headers.7z"),
+    )
+    .unwrap();
+
+    let test = |flags: &[&str], input: &[u8]| {
+        archive_command(
+            root.path(),
+            &["archive-test", "locked.7z", "--json"],
+            flags,
+            input,
+        )
+    };
+    let missing = test(&[], b"");
+    assert_archive_error(&missing, 4, "archive_password_required");
+    let error: serde_json::Value = serde_json::from_slice(&missing.stderr).unwrap();
+    assert_eq!(
+        error["kind"]["archive_password_required"]["scope"],
+        "Headers"
+    );
+    assert_archive_error(
+        &test(&["--password-stdin"], b"fixture-only-invalid\n"),
+        5,
+        "archive_password_rejected",
+    );
+    let success = test(
+        &["--password-stdin"],
+        "helm-fixtur\u{e9}\r\nignored\n".as_bytes(),
+    );
+    assert!(success.status.success(), "{success:?}");
+    let report: helm_api::ArchiveTestSummary = serde_json::from_slice(&success.stdout).unwrap();
+    assert_eq!((report.checked, report.ok), (2, 2));
+    assert!(report.failures.is_empty());
+
+    for input in [
+        vec![b'\n'],
+        format!("{}\r\n", "x".repeat(1025)).into_bytes(),
+    ] {
+        assert_eq!(test(&["--password-stdin"], &input).status.code(), Some(1));
+    }
+    fs::write(
+        root.path().join("locked.zip"),
+        include_bytes!("../../../crates/helm-vfs/tests/fixtures/zip-aes256.zip"),
+    )
+    .unwrap();
+    let longest = format!("{}\r\n", "x".repeat(1024));
+    assert_archive_error(
+        &archive_command(
+            root.path(),
+            &["archive-test", "locked.zip", "--json"],
+            &["--password-stdin"],
+            longest.as_bytes(),
+        ),
+        5,
+        "archive_password_rejected",
+    );
+
+    fs::write(root.path().join("payload.txt"), b"pack this\n").unwrap();
+    let refused = archive_command(
+        root.path(),
+        &["pack", "payload.txt", "--dest", "refused.7z", "--json"],
+        &["--encrypt", "aes256", "--encrypt-names", "--password-stdin"],
+        b"fixture-only-invalid\n",
+    );
+    assert_archive_error(&refused, 8, "archive_encryption_unsupported");
+    assert!(!root.path().join("refused.7z").exists());
+    let plain = archive_command(
+        root.path(),
+        &["pack", "payload.txt", "--dest", "plain.7z"],
+        &[],
+        b"",
+    );
+    assert!(plain.status.success(), "{plain:?}");
+    fs::create_dir(root.path().join("plain-out")).unwrap();
+    let unpacked = archive_command(
+        root.path(),
+        &["unpack", "plain.7z", "--dest", "plain-out"],
+        &[],
+        b"",
+    );
+    assert!(unpacked.status.success(), "{unpacked:?}");
+    assert_eq!(
+        fs::read(root.path().join("plain-out/payload.txt")).unwrap(),
+        b"pack this\n"
+    );
+}
+
+fn archive_command(
+    cwd: &std::path::Path,
+    args: &[&str],
+    flags: &[&str],
+    input: &[u8],
+) -> std::process::Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_helm-cli"))
+        .current_dir(cwd)
+        .args(args)
+        .args(flags)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    let result = child.wait_with_output().unwrap();
+    for stream in [&result.stdout, &result.stderr] {
+        let text = String::from_utf8_lossy(stream);
+        for secret in ["helm-fixture", "helm-fixtur\u{e9}", "fixture-only-invalid"] {
+            assert!(
+                !text.contains(secret),
+                "archive command output exposed a password"
+            );
+        }
+    }
+    result
+}
+
+fn assert_archive_error(output: &std::process::Output, exit: i32, kind: &str) {
+    assert_eq!(output.status.code(), Some(exit), "{output:?}");
+    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert!(error["kind"].get(kind).is_some(), "{error}");
+}
+
+#[test]
+fn mount_compressed_tar_fixtures_and_copy_member_bytes() {
+    for (name, fixture) in [
+        (
+            "fixture.tar.xz",
+            include_bytes!("../../../crates/helm-vfs/tests/fixtures/compressed-tar/nested.tar.xz")
+                .as_slice(),
+        ),
+        (
+            "fixture.tar.zst",
+            include_bytes!("../../../crates/helm-vfs/tests/fixtures/compressed-tar/nested.tar.zst")
+                .as_slice(),
+        ),
+        (
+            "fixture.tar.bz2",
+            include_bytes!("../../../crates/helm-vfs/tests/fixtures/compressed-tar/nested.tar.bz2")
+                .as_slice(),
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let archive = root.path().join(name);
+        fs::write(&archive, fixture).unwrap();
+        let path =
+            serde_json::to_string(&helm_vfs::VPath::from_os_path(&archive).unwrap().to_string())
+                .unwrap();
+        let output = workspace(root.path(), &format!(
+            "query archive-index {path}\nexec cursor.down\nexec nav.enter\nquery archive-index {path}\nquery window left\nexec cursor.down\nexec nav.enter\nquery window left\nexec cursor.down\nexec file.copy\nwait\n"
+        ));
+        assert!(output.status.success(), "{name}: {output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut statuses = stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix("archive-index: "));
+        assert_eq!(statuses.next(), Some("\"NotIndexed\""));
+        let ready: helm_api::ArchiveIndexStatus =
+            serde_json::from_str(statuses.next().unwrap()).unwrap();
+        assert!(
+            matches!(ready, helm_api::ArchiveIndexStatus::Ready { members, udf_present: false } if members > 0)
+        );
+        assert!(
+            stdout.lines().any(|line| line.starts_with("nested\t")),
+            "{stdout}"
+        );
+        assert!(
+            stdout.lines().any(|line| line.starts_with("inside.txt\t")),
+            "{stdout}"
+        );
+        assert_eq!(
+            fs::read(root.path().join("inside.txt")).unwrap(),
+            b"archive member payload\n"
+        );
+    }
+}
+
+#[test]
+fn pack_compressed_tar_variants_and_read_back_members() {
+    for extension in ["tar.xz", "tar.zst", "tar.bz2"] {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("payload.txt"), b"packed tar member\n").unwrap();
+        fs::create_dir(root.path().join("out")).unwrap();
+        let dest = format!("out/packed.{extension}");
+        let packed = archive_command(
+            root.path(),
+            &["pack", "payload.txt", "--dest", &dest, "--json"],
+            &[],
+            b"",
+        );
+        assert!(packed.status.success(), "{packed:?}");
+        let output = workspace(root.path().join("out").as_path(), "exec cursor.down\nexec nav.enter\nquery window left\nexec cursor.down\nexec file.copy\nwait\n");
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .any(|line| line.starts_with("payload.txt\t")));
+        assert_eq!(
+            fs::read(root.path().join("out/payload.txt")).unwrap(),
+            b"packed tar member\n"
+        );
+    }
+}
+
+#[test]
+fn unpack_reference_aes_zip_and_read_back_new_encrypted_zip() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("reference.zip"),
+        include_bytes!("../../../crates/helm-vfs/tests/fixtures/zip-aes256.zip"),
+    )
+    .unwrap();
+    fs::create_dir(root.path().join("out")).unwrap();
+    let unpack = |name, flags: &[&str], input: &[u8]| {
+        archive_command(
+            root.path(),
+            &["unpack", name, "--dest", "out", "--json"],
+            flags,
+            input,
+        )
+    };
+    let success = unpack("reference.zip", &["--password-stdin"], b"helm-fixture\n");
+    assert!(success.status.success(), "{success:?}");
+    assert_eq!(
+        fs::read(root.path().join("out/member.txt")).unwrap(),
+        b"Helm ZIP interoperability fixture.\n"
+    );
+
+    fs::write(root.path().join("payload.txt"), b"encrypted pack member\n").unwrap();
+    let packed = archive_command(
+        root.path(),
+        &["pack", "payload.txt", "--dest", "packed.zip", "--json"],
+        &["--encrypt", "aes256", "--password-stdin"],
+        b"fixture-only-invalid\n",
+    );
+    assert!(packed.status.success(), "{packed:?}");
+    let locked = unpack("packed.zip", &[], b"");
+    assert_archive_error(&locked, 4, "archive_password_required");
+    assert!(!root.path().join("out/payload.txt").exists());
+    let wrong = unpack("packed.zip", &["--password-stdin"], b"helm-fixture\n");
+    assert_archive_error(&wrong, 5, "archive_password_rejected");
+    assert!(!root.path().join("out/payload.txt").exists());
+    let success = unpack(
+        "packed.zip",
+        &["--password-stdin"],
+        b"fixture-only-invalid\n",
+    );
+    assert!(success.status.success(), "{success:?}");
+    assert_eq!(
+        fs::read(root.path().join("out/payload.txt")).unwrap(),
+        b"encrypted pack member\n"
+    );
+}
+
+fn workspace(root: &std::path::Path, input: &str) -> std::process::Output {
+    let stores = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_helm-cli"))
+        .args(["workspace", "--root"])
+        .arg(root)
+        .arg("--session-store")
+        .arg(stores.path().join("session.toml"))
+        .arg("--connections-store")
+        .arg(stores.path().join("connections.toml"))
+        .arg("--settings-store")
+        .arg(stores.path().join("settings.toml"))
+        .arg("--hotlist-store")
+        .arg(stores.path().join("hotlist.toml"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}

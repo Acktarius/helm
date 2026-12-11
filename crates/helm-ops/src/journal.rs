@@ -5394,6 +5394,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                     entry.exact &= archive.exact;
                     entry.archive_passwords.apply(
                         crate::engine::archive_password::Question {
+                            refusal: None,
                             path: archive.to_vpath(),
                             method,
                             purpose,

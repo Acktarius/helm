@@ -12,6 +12,10 @@ fn main() {
             eprintln!("{payload}");
             std::process::exit(1);
         }
+        Err(helm_cli::CliError::JsonApi { payload, exit_code }) => {
+            eprintln!("{payload}");
+            std::process::exit(exit_code);
+        }
         Err(err) => {
             eprintln!(
                 "{}",

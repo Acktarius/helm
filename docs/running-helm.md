@@ -380,8 +380,9 @@ binary. It simulates a process that gave up partway, **not** an I/O error from t
 | --- | --- |
 | `helm-cli copy [--queue DIR] [--wait] [--on-conflict P] <SRC>... <DEST-DIR>` | Copy paths into a directory, as a job |
 | `helm-cli move [--queue DIR] [--wait] [--on-conflict P] <SRC>... <DEST-DIR>` | Move paths into a directory, as a job |
-| `helm-cli unpack <ARCHIVE>... --dest DIR [--each-subdir] [--flat] [--filter GLOB] [--on-conflict P] [--queue DIR] [--json]` | Extract archives and wait for the outcome |
-| `helm-cli archive-test <ARCHIVE>... [--queue DIR] [--json]` | Verify archive integrity without extracting files |
+| `helm-cli pack <SOURCE>... --dest ARCHIVE [--encrypt aes256 --password-stdin] [--encrypt-names] [--on-conflict P] [--queue DIR] [--json]` | Create an archive from files or directories and wait for the outcome |
+| `helm-cli unpack <ARCHIVE>... --dest DIR [--each-subdir] [--flat] [--filter GLOB] [--on-conflict P] [--queue DIR] [--password-stdin] [--json]` | Extract archives and wait for the outcome |
+| `helm-cli archive-test <ARCHIVE>... [--queue DIR] [--password-stdin] [--json]` | Verify archive integrity without extracting files |
 | `helm-cli queue list --queue DIR` | One line per job, with state and progress |
 | `helm-cli queue history --queue DIR [--status GROUP] [--type KIND]... [--path TEXT] [--offset N] [--limit N] [--json]` | A page of finished jobs, newest first, with retry availability |
 | `helm-cli queue retry <JOB> --queue DIR [--dry-run] [--json]` | Retry a finished job's recorded failed items and wait for the new job |
@@ -402,6 +403,36 @@ queue directory if you want to undo the extraction later with `undo --queue DIR`
 `archive-test --json` prints the bounded integrity report with member counts and
 typed failures. It exits with status 1 when a check fails and leaves undo history
 available.
+
+`pack` creates a new archive at the exact `--dest` path. The destination extension
+selects ZIP, 7z, TAR, or TAR compressed with gzip, xz, Zstandard, or bzip2.
+Use `--encrypt aes256 --password-stdin` to create a WinZip AES-256 ZIP.
+`--encrypt-names` requests encrypted file names. Helm currently refuses ZIP
+name encryption, encrypted 7z creation, and TAR encryption before writing.
+
+`--password-stdin` reads one UTF-8 line of 1 to 1024 bytes. Helm strips LF or
+CRLF and preserves other characters. Supply the password through stdin from
+the person using Helm. The archive commands accept no password value from
+arguments or the environment. With `--json`, typed refusals print an API error
+object to stderr with the `kind` and its fields.
+
+| Exit | Result or JSON kind |
+| --- | --- |
+| 0 | Success |
+| 1 | Other operation or input failure, including a failed integrity check |
+| 2 | Invalid command-line usage |
+| 4 | archive_password_required |
+| 5 | archive_password_rejected |
+| 6 | archive_index_limit |
+| 7 | archive_needs_local_file |
+| 8 | archive_encryption_unsupported |
+
+Inside a workspace script, send `exec archive.unlock` with the JSON fields
+archive (an absolute Helm VPath) and password on stdin. Then retry the
+operation that needed the password. `exec archive.forget_passwords` clears
+the session's remembered archive passwords. `query archive-index <path>`
+accepts a bare or JSON-quoted Helm VPath and prints an `archive-index:` JSON
+record with the current status.
 
 For `copy` and `move`, pass `--filter '*.txt | *.bak node_modules/'` to select
 text files, skip backups and prune `node_modules`. Quote patterns with spaces

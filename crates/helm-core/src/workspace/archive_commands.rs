@@ -32,7 +32,7 @@ impl ArchivePasswordSource for UnlockCandidate {
 }
 
 pub(super) fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
-    registry.attach_handler(CommandId::new(UNLOCK), unlock)?;
+    registry.attach_handler(CommandId::new(UNLOCK), Workspace::unlock_archive)?;
     registry.attach_handler(CommandId::new(FORGET), |ws, NoArgs| {
         ws.archive_passwords.clear();
         Ok(())
@@ -191,25 +191,27 @@ impl Workspace {
         let sources = archive_sources(self)?;
         self.submit_job_returning_id(JobRequest::TestArchive { sources }, ConflictPolicy::Ask)
     }
-}
 
-fn unlock(ws: &mut Workspace, args: ArchiveUnlockArgs) -> Result<()> {
-    let archive = parse_command_vpath(UNLOCK, &args.archive)?;
-    if args.password.expose_secret().is_empty() {
-        return Err(CoreError::InvalidArguments {
-            id: UNLOCK.into(),
-            message: "enter an archive password".into(),
-        });
+    /// Verify and remember a password supplied through a typed input. Registered
+    /// as archive.unlock and also available to in-process callers.
+    pub fn unlock_archive(&mut self, args: ArchiveUnlockArgs) -> Result<()> {
+        let archive = parse_command_vpath(UNLOCK, &args.archive)?;
+        if args.password.expose_secret().is_empty() {
+            return Err(CoreError::InvalidArguments {
+                id: UNLOCK.into(),
+                message: "enter an archive password".into(),
+            });
+        }
+        let mounted = self.ensure_archive_chain_mounted(&archive)?;
+        let result = verify_and_remember(self, &archive, into_vfs_password(args.password));
+        // The target may be a nested archive opened by a job or viewer. Its
+        // ancestors were only needed to verify this command. Preserve passwords
+        // granted for their first real use and leave the mount table as found.
+        for path in mounted.iter().rev() {
+            self.mounts.unmount(path);
+        }
+        result
     }
-    let mounted = ws.ensure_archive_chain_mounted(&archive)?;
-    let result = verify_and_remember(ws, &archive, into_vfs_password(args.password));
-    // The target may be a nested archive opened by a job or viewer. Its
-    // ancestors were only needed to verify this command. Preserve passwords
-    // granted for their first real use and leave the mount table as found.
-    for path in mounted.iter().rev() {
-        ws.mounts.unmount(path);
-    }
-    result
 }
 
 fn verify_and_remember(ws: &Workspace, archive: &VPath, password: ArchivePassword) -> Result<()> {

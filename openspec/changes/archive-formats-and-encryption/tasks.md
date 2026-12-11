@@ -1,7 +1,7 @@
 ## 0. Preconditions and decision record
 
-- [ ] 0.1 Confirm `archive-unpack-and-7z-pack` is archived (its `archive-unpack` capability, `.7z` pack, and `helm-cli unpack` / `archive-test` / `pack` exist). Rebase the MODIFIED pack requirement text on the archived spec if it changed. Verify: `openspec validate archive-formats-and-encryption --strict` passes against the synced specs.
-  - The archived prerequisite supplies `helm-cli unpack`, `helm-cli archive-test`, and `.7z` pack through `helm-cli workspace` and `exec file.pack`. The standalone `helm-cli pack` command is missing. Task 5.1 needs that entry point for its flags. The MODIFIED pack requirement already incorporates the synced `.7z` scenario.
+- [x] 0.1 Confirm `archive-unpack-and-7z-pack` is archived (its `archive-unpack` capability, `.7z` pack, and `helm-cli unpack` / `archive-test` / `pack` exist). Rebase the MODIFIED pack requirement text on the archived spec if it changed. Verify: `openspec validate archive-formats-and-encryption --strict` passes against the synced specs.
+  - The archived prerequisite supplies `helm-cli unpack`, `helm-cli archive-test`, and workspace `.7z` pack. The delta retains the synced `.7z` scenario. Task 5.1 verified standalone `pack` by creating an unencrypted `.7z` and extracting the original bytes with standalone `unpack`. Strict validation of the active change passed.
 - [x] 0.2 Write the ADR (next free number) for direct `lzma-rust2` / `zstd` / `bzip2` use (versions already resolved through `zip` 8, so no new crate in `Cargo.lock`), the 7z crate's AES feature (list its transitive additions), the ISO choice (in-house versus `cdfs` / `hadris-iso` / `iso9660`, judged on licence, maintenance, Joliet, multi-extent and fuzz behaviour), and `zeroize` as a direct dependency. Update the `docs/tech-stack.md` archive row and `docs/adr/README.md`. Verify: `cargo tree -p helm-vfs -d` shows no new duplicate crate versions beyond those the ADR lists, and `cargo deny check` (if configured) passes.
 
 ## 1. Compressed tar browse and index (`helm-vfs`)
@@ -34,8 +34,8 @@
 
 ## 5. helm-cli (product loop, P2)
 
-- [ ] 5.1 Add `--password-stdin` to `unpack`, `archive-test` and `pack`, `--encrypt aes256` / `--encrypt-names` to `pack`, the workspace directives `exec archive.unlock` / `exec archive.forget_passwords` / `query archive-index <path>`, typed `--json` error kinds, and documented exit codes. Do not add any argv or environment password input. Verify: `cargo test -p helm-cli` integration tests.
-- [ ] 5.2 E2E via `helm-cli` asserting domain side effects:
+- [x] 5.1 Add `--password-stdin` to `unpack`, `archive-test` and `pack`, `--encrypt aes256` / `--encrypt-names` to `pack`, the workspace directives `exec archive.unlock` / `exec archive.forget_passwords` / `query archive-index <path>`, typed `--json` error kinds, and documented exit codes. Do not add any argv or environment password input. Verify: `cargo test -p helm-cli` integration tests.
+- [x] 5.2 E2E via `helm-cli` asserting domain side effects:
   - enter and list `.tar.xz`, `.tar.zst`, `.tar.bz2` and `.iso` fixtures in a workspace session and read a member's bytes;
   - pack each compressed tar kind and re-list it;
   - unpack an AES zip with `--password-stdin` and compare bytes;
@@ -43,7 +43,7 @@
   - pack an AES zip and read it back;
   - assert that no output contains the fixture password.
 
-  Verify: `cargo test -p helm-cli --test <archive e2e target>` (non-soak).
+  Verified on Windows with `cargo test -p helm-cli --jobs 2 --test integration archive_formats_encryption_e2e:: -- --test-threads=2` (6 tests). The Forge group run also passed the 8 existing `unpack_cli` tests. `forge e2e run` passed using the current `e2e.json`, which requires at least one passing test.
 
 ## 6. Desktop (`apps/helm-desktop`)
 
