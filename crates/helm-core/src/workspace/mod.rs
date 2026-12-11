@@ -159,7 +159,7 @@ mod view;
 
 pub(crate) mod archive_commands;
 mod archive_passwords;
-pub use archive_passwords::ArchivePasswordRetention;
+pub use helm_api::ArchivePasswordRetention;
 pub mod cmdline;
 pub mod commands;
 

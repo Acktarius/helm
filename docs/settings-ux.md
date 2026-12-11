@@ -58,6 +58,14 @@ does, change it safely and undo it. An LLM agent can do the same for them throug
 | purge | Delete permanently |
 | profile | Tool (Cargo, Jest, uv, …) |
 | observe / allocate | Watch existing folders / Create folders here |
+| `archive.remember_passwords` | Remember archive passwords |
+| `while_open` / `until_exit` | While the archive is open / Until Helm exits |
+
+Describe **While the archive is open** as the default. Helm keeps the password
+in memory while an open archive or a job still needs it. Choosing this option
+drops unused archive passwords immediately in the current workspace.
+**Until Helm exits** also keeps passwords in memory for reopening archives in
+the same session. Helm saves only the selected preference.
 
 ## Quick check of existing settings (2026-12-03)
 

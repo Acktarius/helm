@@ -2280,6 +2280,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some(theme.clone()),
             Some("use one of: system, dark, light, night-helm"),
         ),
+        CoreError::SettingsInvalidChoice { key, .. } if key == "archive.remember_passwords" => (
+            Kind::SettingsInvalidChoice,
+            Some(key.clone()),
+            Some("Set archive.remember_passwords to while_open or until_exit."),
+        ),
         CoreError::SettingsInvalidChoice { key, .. } => (
             Kind::SettingsInvalidChoice,
             Some(key.clone()),

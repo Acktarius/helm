@@ -1,6 +1,6 @@
 use super::Workspace;
 use crate::{CoreError, Result, Settings};
-use helm_api::{Command, HistorySettingsUpdate, QueryResult};
+use helm_api::{ArchivePasswordRetention, Command, HistorySettingsUpdate, QueryResult};
 use helm_ops::{Engine, RetentionError, RetentionPolicy};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -122,6 +122,10 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
         }
     }
     apply_ops(&mut settings.ops, dock.ops);
+    if let Some(retention) = dock.remember_passwords {
+        settings.archive.remember_passwords =
+            crate::settings::parse_archive_password_retention(&retention)?;
+    }
     if let Some(visible) = dock.cmdline.command_dock {
         settings.ui.command_dock = visible;
     }
@@ -266,6 +270,7 @@ fn apply_ops(ops: &mut crate::OpsSettings, update: Option<helm_api::OpsSettingsU
 pub(super) struct PublishedSettings {
     pub sequence: u64,
     pub settings: Arc<Settings>,
+    archive_tightening: u64,
 }
 #[derive(Default)]
 pub(super) struct SettingsPublications {
@@ -286,6 +291,17 @@ impl SettingsPublications {
             .current
             .as_ref()
             .map_or(1, |published| published.sequence.wrapping_add(1));
+        // A later save may be published before the workspace handles this one.
+        // Keep the tightening so its password eviction still runs.
+        let archive_tightening = state.current.as_ref().map_or(0, |previous| {
+            if previous.settings.archive.remember_passwords == ArchivePasswordRetention::UntilExit
+                && settings.archive.remember_passwords == ArchivePasswordRetention::WhileOpen
+            {
+                sequence
+            } else {
+                previous.archive_tightening
+            }
+        });
         if let Some(engine) = state.engine.upgrade() {
             // The store validated this value with the same rule as the engine.
             let _ = engine.set_global_speed_limit(settings.transfer.speed_limit);
@@ -293,6 +309,7 @@ impl SettingsPublications {
         state.current = Some(PublishedSettings {
             sequence,
             settings: Arc::new(settings),
+            archive_tightening,
         });
         sequence
     }
@@ -617,17 +634,20 @@ impl Workspace {
             request,
         }))
     }
-    pub(super) fn apply_published_settings(&self) {
+    pub(super) fn apply_published_settings(&mut self) {
         let Some(published) = self.favorite_health.settings_publications.latest() else {
             return;
         };
-        if published.sequence
-            > self
-                .favorite_health
-                .settings_publications
-                .consumed
-                .load(Ordering::Acquire)
-        {
+        let consumed = self
+            .favorite_health
+            .settings_publications
+            .consumed
+            .load(Ordering::Acquire);
+        if published.sequence > consumed {
+            self.apply_archive_password_retention(
+                published.settings.archive.remember_passwords,
+                published.archive_tightening > consumed,
+            );
             self.cmdline
                 .configure_shell(published.settings.tools.shell.as_deref());
             self.set_record_recent_folders(published.settings.navigation.record_recent_folders);

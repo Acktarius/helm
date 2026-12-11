@@ -104,6 +104,11 @@ record_recent_searches = false
 # drives. Results may miss files changed since the index last updated.
 use_system_index = "off"
 
+[archive]
+# Keep passwords in memory while an archive is open or a job still uses it.
+# Use "until_exit" to keep them available when reopening an archive in this session.
+remember_passwords = "while_open"
+
 [history]
 # Days to keep finished jobs in the queue's History tab (0 to 3650).
 # 0 keeps them regardless of age; keep_jobs still applies.

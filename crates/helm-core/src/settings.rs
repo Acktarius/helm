@@ -46,6 +46,8 @@
 //! [find]
 //! record_recent_searches = false  # opt-in recent find criteria history
 //! use_system_index = "off"       # off | auto
+//! [archive]
+//! remember_passwords = "while_open" # while_open | until_exit
 //! [ops]
 //! undo_max_steps = 20            # undo steps kept, 1..=1000
 //! undo_backup_max_mb = 512       # MiB of replaced-file backups, 1..=1048576
@@ -797,10 +799,26 @@ pub struct FindSettings {
     pub use_system_index: UseSystemIndex,
 }
 
+pub(crate) fn parse_archive_password_retention(
+    raw: &str,
+) -> Result<helm_api::ArchivePasswordRetention, SettingsError> {
+    use helm_api::ArchivePasswordRetention::{UntilExit, WhileOpen};
+    [WhileOpen, UntilExit]
+        .into_iter()
+        .find(|choice| choice.as_str() == raw)
+        .ok_or_else(|| SettingsError::InvalidChoice {
+            key: "archive.remember_passwords".to_owned(),
+            value: raw.to_owned(),
+            expected: "while_open or until_exit".to_owned(),
+        })
+}
+
 /// Typed user settings (schema v1). `version` is a schema constant
 /// ([`SCHEMA_VERSION`]), not runtime state: saving always writes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
+    /// How long archive passwords stay in session memory.
+    pub archive: helm_api::ArchiveSettings,
     /// Copy and move defaults.
     pub transfer: TransferSettings,
     /// Independently enabled version control integrations.
@@ -1080,6 +1098,7 @@ impl SettingsStore {
         }
 
         let doc = RawSettingsDocOut {
+            archive: settings.archive,
             history: settings.history,
             ops: settings.ops,
             transfer: settings.transfer,
@@ -1177,6 +1196,8 @@ impl SettingsStore {
 
 #[derive(Debug, Deserialize)]
 struct RawSettingsDoc {
+    #[serde(default)]
+    archive: RawArchiveSettings,
     #[serde(default)]
     transfer: RawTransferSettings,
     #[serde(default)]
@@ -1386,10 +1407,16 @@ struct RawNavigationSettings {
     project_places: Option<bool>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct RawArchiveSettings {
+    remember_passwords: Option<toml::Value>,
+}
+
 /// Serialization writes every field — the file is meant to be hand-edited,
 /// so defaults are spelled out, never omitted.
 #[derive(Debug, Serialize)]
 struct RawSettingsDocOut<'a> {
+    archive: helm_api::ArchiveSettings,
     #[serde(skip_serializing_if = "transfer_settings_are_default")]
     transfer: TransferSettings,
     vcs: &'a VcsSettings,
@@ -1650,6 +1677,13 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         .transpose()?;
     validate_transfer_speed_limit(speed_limit)?;
     let settings = Settings {
+        archive: helm_api::ArchiveSettings {
+            remember_passwords: match doc.archive.remember_passwords {
+                Some(toml::Value::String(raw)) => parse_archive_password_retention(&raw)?,
+                Some(raw) => parse_archive_password_retention(&raw.to_string())?,
+                None => helm_api::ArchivePasswordRetention::default(),
+            },
+        },
         history: doc.history.try_into()?,
         ops: doc.ops.try_into()?,
         transfer: TransferSettings {

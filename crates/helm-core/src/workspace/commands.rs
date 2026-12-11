@@ -2398,7 +2398,7 @@ impl Workspace {
         reason = "The boxed index setting passes through to the size-bounded UpdateSettings command"
     )]
     pub(crate) fn update_settings(
-        &self,
+        &mut self,
         quick_search: Option<helm_api::QuickSearchMode>,
         theme: Option<String>,
         first_run_seen: Option<bool>,
@@ -2433,10 +2433,10 @@ impl Workspace {
         project_places: Option<bool>,
         dock: Box<helm_api::SettingsUpdateExtras>,
     ) -> Result<Option<crate::suggestions::TransitionReport>> {
-        let _settings_guard =
-            self.favorite_health.settings_gate.try_lock().map_err(|_| {
-                CoreError::SettingsIo("another settings update is in progress".into())
-            })?;
+        let settings_gate = self.favorite_health.settings_gate.clone();
+        let _settings_guard = settings_gate
+            .try_lock()
+            .map_err(|_| CoreError::SettingsIo("another settings update is in progress".into()))?;
         let store = crate::dispatch::settings_store(self)?;
         let mut settings = store.load().map_err(CoreError::from)?;
         let previous_navigation = settings.navigation.clone();
@@ -2542,7 +2542,7 @@ impl Workspace {
     /// it through [`Self::update_settings`]. A workspace with no settings
     /// store fails closed with [`CoreError::SettingsIo`], exactly as
     /// [`helm_api::Command::UpdateSettings`] does.
-    pub(crate) fn cycle_theme(&self) -> Result<()> {
+    pub(crate) fn cycle_theme(&mut self) -> Result<()> {
         let current = crate::dispatch::settings_store(self)?
             .load()
             .map_err(CoreError::from)?
@@ -2590,7 +2590,7 @@ impl Workspace {
     /// (`transfer.verify`) through [`Self::update_settings`] — the palette's
     /// route to that toggle (`docs/settings-ux.md` rule 9). Transfers already
     /// built keep the choice they were submitted with.
-    pub(crate) fn toggle_transfer_verify(&self) -> Result<()> {
+    pub(crate) fn toggle_transfer_verify(&mut self) -> Result<()> {
         let current = crate::dispatch::settings_store(self)?
             .load()
             .map_err(CoreError::from)?

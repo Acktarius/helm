@@ -2369,24 +2369,39 @@ mod tests {
     }
 
     #[test]
-    fn archive_password_until_exit_survives_last_tab_and_while_open_clears_it() {
+    fn archive_password_settings_forget_unheld_credentials_on_update() {
         let zip = include_bytes!("../../../helm-vfs/tests/fixtures/zip-aes256.zip");
         let vfs = FakeVfs::builder()
             .dir("/data")
             .file_with_content("/data/locked.zip", zip.as_slice())
+            .file_with_content("/data/held.zip", zip.as_slice())
             .build();
-        let mut ws = workspace(vfs, "/data", "/data");
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::SettingsStore::at(dir.path().join("settings.toml"));
+        std::fs::write(
+            store.path(),
+            "version = 1\n[archive]\nremember_passwords = \"until_exit\"\n",
+        )
+        .unwrap();
+        let mut ws = Workspace::new_with_settings(
+            mounts(vfs),
+            vp("/data"),
+            vp("/data"),
+            Some(store.clone()),
+        )
+        .unwrap();
         let archive = vp("/data/locked.zip");
         let member = vp("/data/locked.zip/member.txt");
-        ws.set_archive_password_retention(super::super::ArchivePasswordRetention::UntilExit);
-        crate::build_registry()
-            .unwrap()
-            .dispatch(
-                &mut ws,
-                "archive.unlock",
-                serde_json::json!({"archive": "/data/locked.zip", "password": "helm-fixture"}),
-            )
-            .unwrap();
+        let registry = crate::build_registry().unwrap();
+        for path in ["/data/locked.zip", "/data/held.zip"] {
+            registry
+                .dispatch(
+                    &mut ws,
+                    "archive.unlock",
+                    serde_json::json!({"archive": path, "password": "helm-fixture"}),
+                )
+                .unwrap();
+        }
         ws.open_archive(PaneSide::Left, archive.clone()).unwrap();
         ws.open_archive(PaneSide::Right, archive.clone()).unwrap();
         ws.parent().unwrap();
@@ -2403,16 +2418,45 @@ mod tests {
         ws.open_archive(PaneSide::Left, archive.clone()).unwrap();
         assert!(ws.mounts.read(&member).is_ok());
         ws.parent().unwrap();
-        ws.set_archive_password_retention(super::super::ArchivePasswordRetention::WhileOpen);
+        ws.open_archive(PaneSide::Right, vp("/data/held.zip"))
+            .unwrap();
+        update_archive_password_settings(&mut ws, &registry, "while_open");
         ws.open_archive(PaneSide::Left, archive).unwrap();
         assert!(matches!(
             ws.mounts.read(&member),
             Err(helm_vfs::VfsError::ArchivePasswordRequired { .. })
         ));
+        let held = vp("/data/held.zip/member.txt");
+        assert!(
+            ws.mounts.read(&held).is_ok(),
+            "an open archive keeps its password"
+        );
+        ws.navigate(PaneSide::Right, vp("/data")).unwrap();
+        ws.open_archive(PaneSide::Right, vp("/data/held.zip"))
+            .unwrap();
+        assert!(matches!(
+            ws.mounts.read(&held),
+            Err(helm_vfs::VfsError::ArchivePasswordRequired { .. })
+        ));
+        assert!(!std::fs::read_to_string(store.path())
+            .unwrap()
+            .contains("helm-fixture"));
+    }
+
+    fn update_archive_password_settings(
+        ws: &mut Workspace,
+        registry: &crate::command::Registry<Workspace>,
+        value: &str,
+    ) {
+        let command = serde_json::from_value(
+            serde_json::json!({"UpdateSettings": {"remember_passwords": value}}),
+        )
+        .unwrap();
+        crate::handle_command(ws, registry, command).unwrap();
     }
 
     #[test]
-    fn archive_password_copy_job_keeps_mount_after_last_tab_leaves() {
+    fn archive_password_settings_keep_job_hold_after_last_tab_leaves() {
         let zip = include_bytes!("../../../helm-vfs/tests/fixtures/zip-aes256.zip");
         let vfs = FakeVfs::builder()
             .dir("/data")
@@ -2421,12 +2465,19 @@ mod tests {
             .file_with_content("/out/member.txt", b"existing")
             .build();
         let mut ws = workspace(vfs, "/data", "/out");
+        let dir = tempfile::tempdir().unwrap();
+        ws.set_settings_store(crate::SettingsStore::at(dir.path().join("settings.toml")));
         let engine = Arc::new(helm_ops::Engine::new(
             ws.vfs_provider(),
             ws.job_event_sink(),
         ));
         ws.attach_engine(engine.clone());
         let registry = crate::build_registry().unwrap();
+        update_archive_password_settings(&mut ws, &registry, "until_exit");
+        assert_eq!(
+            ws.archive_password_retention,
+            super::super::ArchivePasswordRetention::UntilExit
+        );
         let path = vp("/data/locked.zip");
         let member = vp("/data/locked.zip/member.txt");
         registry
@@ -2450,6 +2501,7 @@ mod tests {
             Some(helm_ops::JobState::AwaitingDecision)
         );
         ws.parent().unwrap();
+        update_archive_password_settings(&mut ws, &registry, "while_open");
         assert!(is_exact_mount(&ws, &path));
         assert!(ws.mounts.read(&member).is_ok());
 
@@ -2465,6 +2517,48 @@ mod tests {
             ws.mounts.read(&member),
             Err(helm_vfs::VfsError::ArchivePasswordRequired { .. })
         ));
+    }
+
+    #[test]
+    fn archive_password_settings_apply_tightening_even_if_another_save_finishes_first() {
+        let zip = include_bytes!("../../../helm-vfs/tests/fixtures/zip-aes256.zip");
+        let vfs = FakeVfs::builder()
+            .dir("/data")
+            .file_with_content("/data/locked.zip", zip.as_slice())
+            .build();
+        let mut ws = workspace(vfs, "/data", "/data");
+        let dir = tempfile::tempdir().unwrap();
+        ws.set_settings_store(crate::SettingsStore::at(dir.path().join("settings.toml")));
+        let registry = crate::build_registry().unwrap();
+        update_archive_password_settings(&mut ws, &registry, "until_exit");
+        registry
+            .dispatch(
+                &mut ws,
+                "archive.unlock",
+                serde_json::json!({"archive": "/data/locked.zip", "password": "helm-fixture"}),
+            )
+            .unwrap();
+        let command = serde_json::from_value(
+            serde_json::json!({"UpdateSettings": {"remember_passwords": "while_open"}}),
+        )
+        .unwrap();
+        let saved = ws
+            .prepare_favorite_health_settings(&command)
+            .unwrap()
+            .unwrap()
+            .perform();
+        update_archive_password_settings(&mut ws, &registry, "until_exit");
+        ws.finish_favorite_health_settings(saved).unwrap();
+        ws.open_archive(PaneSide::Left, vp("/data/locked.zip"))
+            .unwrap();
+        assert!(matches!(
+            ws.mounts.read(&vp("/data/locked.zip/member.txt")),
+            Err(helm_vfs::VfsError::ArchivePasswordRequired { .. })
+        ));
+        assert_eq!(
+            ws.archive_password_retention,
+            super::super::ArchivePasswordRetention::UntilExit
+        );
     }
 
     #[test]

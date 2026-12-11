@@ -2351,6 +2351,7 @@ pub enum SettingsAction {
         /// `panel.sort_direction`, `safety.confirm_permanent_delete`,
         /// `find.record_recent_searches` (turning it off clears the
         /// recent-searches history), `find.use_system_index` (off or auto),
+        /// `archive.remember_passwords` (while_open or until_exit),
         /// `history.keep_days` (0 through 3650), `history.keep_jobs` (10 through 100000),
         /// `ops.undo_max_steps` (undo steps kept, 1 through 1000), or
         /// `ops.undo_backup_max_mb` (MiB of replaced-file backups undo keeps,
@@ -9406,7 +9407,8 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
          navigation.folder_suggestions={} navigation.suggest_network_folders={} \
          navigation.suggest_removable_folders={} navigation.suggestion_exclusions={:?} \
          navigation.project_places={} history.keep_days={} history.keep_jobs={} \
-         ops.undo_max_steps={} ops.undo_backup_max_mb={} vcs.git={} vcs.git_dim_ignored={} vcs.badge_position={} vcs.svn={}\n",
+         ops.undo_max_steps={} ops.undo_backup_max_mb={} archive.remember_passwords={} \
+         vcs.git={} vcs.git_dim_ignored={} vcs.badge_position={} vcs.svn={}\n",
         theme_choice_str(snapshot.ui.theme),
         snapshot.ui.first_run_seen,
         snapshot.ui.pane_split_percent,
@@ -9458,6 +9460,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.history.keep_jobs,
         snapshot.ops.undo_max_steps,
         snapshot.ops.undo_backup_max_mb,
+        snapshot.archive.remember_passwords.as_str(),
         git_enabled,
         git_dim_ignored,
         vcs_badge_position.as_str(),
@@ -9501,7 +9504,7 @@ const SETTINGS_FIELD_NAMES: &str =
      keymap.preset, keymap.quick_search, tools.editor, tools.shell, tools.terminal, tools.editor_rules, tools.editor_line_args, tools.open_created_file_in_editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, safety.confirm_trash, \
-     find.record_recent_searches, find.use_system_index, favorites.record_health, navigation.record_recent_folders, \
+     find.record_recent_searches, find.use_system_index, archive.remember_passwords, favorites.record_health, navigation.record_recent_folders, \
      navigation.folder_suggestions, navigation.suggest_network_folders, \
      navigation.suggest_removable_folders, navigation.suggestion_exclusions, \
      navigation.project_places, transfer.verify, transfer.speed_limit, history.keep_days, history.keep_jobs, ops.undo_max_steps, ops.undo_backup_max_mb, vcs.git, vcs.git_dim_ignored, vcs.badge_position, vcs.svn";
@@ -9705,6 +9708,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
     let mut selection_opacity = None;
     let mut record_recent_searches = None;
     let mut use_system_index = None;
+    let mut remember_passwords = None;
     let mut record_health = None;
     let mut record_recent_folders = None;
     let mut folder_suggestions = None;
@@ -9813,6 +9817,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
             record_recent_searches = Some(parse_settings_bool(field, value)?)
         }
         "find.use_system_index" => use_system_index = Some(Box::new(value.to_owned())),
+        "archive.remember_passwords" => remember_passwords = Some(value.to_owned()),
         "favorites.record_health" => record_health = Some(parse_settings_bool(field, value)?),
         "navigation.record_recent_folders" => {
             record_recent_folders = Some(parse_settings_bool(field, value)?)
@@ -9855,6 +9860,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         column_widths,
         fn_bar_hidden,
         dock: Box::new(helm_api::SettingsUpdateExtras {
+            remember_passwords,
             transfer: (transfer != helm_api::TransferSettingsUpdate::default()).then_some(transfer),
             ops: None,
             cmdline: helm_api::CmdlineSettingsUpdate {

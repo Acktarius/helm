@@ -7,16 +7,6 @@ use helm_vfs::{ArchiveKey, ArchivePassword, ArchivePasswordSource, VPath};
 
 const CAPACITY: usize = 64;
 
-/// How long a workspace remembers archive passwords.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub enum ArchivePasswordRetention {
-    /// Forget a password when the archive is no longer mounted or used by a job.
-    #[default]
-    WhileOpen,
-    /// Keep a password in session memory across mounts.
-    UntilExit,
-}
-
 #[derive(Default)]
 pub(super) struct ArchivePasswordStore {
     entries: Mutex<VecDeque<(ArchiveKey, ArchivePassword)>>,

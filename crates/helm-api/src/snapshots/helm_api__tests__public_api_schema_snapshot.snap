@@ -2878,6 +2878,39 @@ expression: rendered
         }
       }
     },
+    "ArchivePasswordRetention": {
+      "description": "How long a workspace remembers archive passwords in memory.",
+      "oneOf": [
+        {
+          "description": "Forget a password when the archive is no longer mounted or used by a job.",
+          "type": "string",
+          "enum": [
+            "while_open"
+          ]
+        },
+        {
+          "description": "Keep a password in session memory across mounts.",
+          "type": "string",
+          "enum": [
+            "until_exit"
+          ]
+        }
+      ]
+    },
+    "ArchiveSettings": {
+      "description": "The `[archive]` settings section.",
+      "type": "object",
+      "properties": {
+        "remember_passwords": {
+          "default": "while_open",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ArchivePasswordRetention"
+            }
+          ]
+        }
+      }
+    },
     "ArchiveTestArgs": {
       "description": "`file.archive_test` verifies the active selection or cursor entry.",
       "type": "null"
@@ -5816,6 +5849,13 @@ expression: rendered
                   "default": null,
                   "type": [
                     "boolean",
+                    "null"
+                  ]
+                },
+                "remember_passwords": {
+                  "description": "Archive password retention. Core validates the input and names the allowed choices.",
+                  "type": [
+                    "string",
                     "null"
                   ]
                 },
@@ -31646,6 +31686,17 @@ expression: rendered
         "viewer"
       ],
       "properties": {
+        "archive": {
+          "description": "Session-only archive password retention. Older snapshots use the default.",
+          "default": {
+            "remember_passwords": "while_open"
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/ArchiveSettings"
+            }
+          ]
+        },
         "favorites": {
           "default": {
             "record_health": true

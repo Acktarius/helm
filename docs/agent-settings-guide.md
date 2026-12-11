@@ -16,8 +16,10 @@ set up or change Helm for them. Developers adding settings keep this guide curre
    trash confirmation, enable anything that moves or deletes files on its own, schedule
    unattended work, or change where Helm stores data. Never weaken a safety setting
    just to make a task easier.
-4. **Never handle secrets.** Passwords and keys stay in the OS keychain. Helm commands
-   take no password arguments; do not put secrets in any Helm file.
+4. **Never handle secrets.** Let the person enter passwords and keys themselves.
+   Connection credentials belong in the OS keychain. The person supplies any
+   archive password sent to `--password-stdin`. Keep secrets out of command
+   arguments, chat, logs, and Helm files.
 5. **Explain in the person's words.** Say "Rows get taller" rather than
    `ui.density=comfortable`. Use the vocabulary in [settings-ux.md](settings-ux.md).
 6. **Verify after writing.** Read the setting back (`helm-cli settings`, `keymap
@@ -58,6 +60,7 @@ Store commands accept a path override such as `--store PATH` or
 | "Show a folder tree beside my panes" | Preview with `helm-cli settings set ui.folder_tree shared --dry-run --json`, then apply with `helm-cli settings set ui.folder_tree shared --json` when approved. Use `per_pane` for one tree beside each pane or `off` to hide the panels. In desktop, use **Settings → Appearance → Folder tree**. **Reset to default** selects **Off**. **Cycle Folder Tree Layout** in Commands also saves the choice. See [Folder tree](user-guide.md#folder-tree). |
 | "Show hidden files" | `helm-cli settings set panel.show_hidden true` (new tabs; `Ctrl+H` toggles the current one) |
 | "Make archives orange" | Run `helm-cli colors add --name Archives --color orange --extensions zip,7z --dry-run --json`. After approval, drop `--dry-run` and verify with `helm-cli colors preview <DIR> --json`. Undo with `helm-cli colors remove archives`. |
+| "Remember archive passwords until I quit" | Preview with `helm-cli settings set archive.remember_passwords until_exit --dry-run --json`. Verify with `helm-cli settings get archive.remember_passwords --json`. Reset with `while_open` (the default). In a running workspace, switching back immediately drops passwords for archives with no open mount or active job. A CLI write sets the preference for the next launch. Passwords stay in memory for the session. |
 | "Sort by newest first" | `settings set panel.sort_key mtime` and `settings set panel.sort_direction desc` |
 | "Open files in VS Code" | `helm-cli settings set tools.editor code` (one executable, no shell syntax) |
 | "Open Find hits at their match in VS Code" | `helm-cli settings set tools.editor_line_args '["--goto","{path}:{line}:{column}"]' --json --dry-run` |

@@ -30,6 +30,54 @@ fn success(output: Output) -> Value {
 }
 
 #[test]
+fn archive_password_settings_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("settings.toml");
+    let original = b"version = 1\n# Legacy file without archive settings.\n";
+    fs::write(&store, original).unwrap();
+    let field = "archive.remember_passwords";
+    let get = || success(settings(&store, &["get", field, "--json"]));
+    assert_eq!(get()["value"], "while_open");
+
+    let preview = success(settings(
+        &store,
+        &["set", field, "until_exit", "--dry-run", "--json"],
+    ));
+    assert_eq!(
+        preview,
+        json!({"field": field, "before": "while_open", "value": "until_exit", "dry_run": true})
+    );
+    assert_eq!(fs::read(&store).unwrap(), original);
+
+    let written = success(settings(&store, &["set", field, "until_exit", "--json"]));
+    assert_eq!(written["value"], "until_exit");
+    assert_eq!(get()["value"], "until_exit");
+    let shown = settings(&store, &["show"]);
+    assert!(shown.status.success());
+    assert!(
+        String::from_utf8_lossy(&shown.stdout).contains("archive.remember_passwords=until_exit")
+    );
+    let saved = fs::read(&store).unwrap();
+    let saved_doc: toml::Value = toml::from_str(std::str::from_utf8(&saved).unwrap()).unwrap();
+    assert_eq!(saved_doc["version"].as_integer(), Some(1));
+    assert_eq!(
+        saved_doc["archive"].as_table().unwrap().len(),
+        1,
+        "only the preference belongs in the archive section"
+    );
+
+    let rejected = settings(&store, &["set", field, "forever", "--json"]);
+    assert_eq!(rejected.status.code(), Some(1));
+    let error: Value = serde_json::from_slice(&rejected.stderr).unwrap();
+    assert_eq!(error["kind"], "SettingsInvalidChoice");
+    assert_eq!(error["target"], field);
+    let fix = error["action"].as_str().unwrap();
+    assert!(fix.contains("while_open") && fix.contains("until_exit"));
+    assert_eq!(fs::read(&store).unwrap(), saved);
+    assert_eq!(get()["value"], "until_exit");
+}
+
+#[test]
 fn preview_reports_the_change_without_touching_the_store() {
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("settings.toml");

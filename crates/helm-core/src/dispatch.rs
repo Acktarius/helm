@@ -2600,6 +2600,7 @@ impl crate::Settings {
 /// types the snapshot side carries.
 fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSnapshot {
     helm_api::SettingsSnapshot {
+        archive: settings.archive,
         history: helm_api::HistorySettingsSnapshot {
             keep_days: settings.history.keep_days,
             keep_jobs: settings.history.keep_jobs,
@@ -8632,6 +8633,7 @@ mod dispatch_tests {
         confirm_trash: bool,
     ) -> helm_api::SettingsSnapshot {
         helm_api::SettingsSnapshot {
+            archive: Default::default(),
             history: Default::default(),
             ops: Default::default(),
             transfer: Some(helm_api::TransferSettingsSnapshot::default()),

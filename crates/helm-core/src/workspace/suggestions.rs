@@ -586,7 +586,7 @@ impl Workspace {
     }
 
     fn save_suggestion_exclusion(
-        &self,
+        &mut self,
         current: &[String],
         pattern: &str,
     ) -> crate::Result<Option<crate::suggestions::TransitionReport>> {

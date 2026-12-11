@@ -8163,6 +8163,9 @@ pub struct EditorRuleSnapshot {
 /// Boxed fields of `UpdateSettings`, flattened into the command on the wire.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SettingsUpdateExtras {
+    /// Archive password retention. Core validates the input and names the allowed choices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remember_passwords: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transfer: Option<TransferSettingsUpdate>,
     /// `[ops]` undo stack limits. Lowering one drops the oldest undo steps
@@ -8386,6 +8389,37 @@ pub struct SettingsSnapshot {
     /// Undo stack limits. Older snapshots deserialize with the shipped defaults.
     #[serde(default)]
     pub ops: OpsSettingsSnapshot,
+    /// Session-only archive password retention. Older snapshots use the default.
+    #[serde(default)]
+    pub archive: ArchiveSettings,
+}
+
+/// The `[archive]` settings section.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ArchiveSettings {
+    pub remember_passwords: ArchivePasswordRetention,
+}
+
+/// How long a workspace remembers archive passwords in memory.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchivePasswordRetention {
+    /// Forget a password when the archive is no longer mounted or used by a job.
+    #[default]
+    WhileOpen,
+    /// Keep a password in session memory across mounts.
+    UntilExit,
+}
+
+impl ArchivePasswordRetention {
+    /// The spelling used in settings files and the CLI.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::WhileOpen => "while_open",
+            Self::UntilExit => "until_exit",
+        }
+    }
 }
 
 /// The `[ops]` settings section: how much file-operation undo Helm keeps.
@@ -11601,6 +11635,7 @@ quick_search: None,
             }),
             query_result_job_queued: QueryResult::JobQueued(JobId::new(5)),
             query_result_settings: QueryResult::Settings(SettingsSnapshot {
+                archive: ArchiveSettings::default(),
                 history: Default::default(),
                 ops: Default::default(),
                 transfer: None,
@@ -12953,6 +12988,7 @@ quick_search: None,
     #[test]
     fn settings_query_result_round_trips_theme_and_first_run() {
         let result = QueryResult::Settings(SettingsSnapshot {
+            archive: ArchiveSettings::default(),
             history: Default::default(),
             ops: Default::default(),
             transfer: None,
@@ -13044,6 +13080,9 @@ quick_search: None,
     #[test]
     fn settings_snapshot_new_sections_round_trip() {
         let snapshot = SettingsSnapshot {
+            archive: ArchiveSettings {
+                remember_passwords: ArchivePasswordRetention::UntilExit,
+            },
             history: Default::default(),
             ops: Default::default(),
             transfer: None,

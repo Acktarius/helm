@@ -64,15 +64,23 @@ pub(super) fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> 
 impl Workspace {
     /// Apply the session's archive password retention policy.
     pub fn set_archive_password_retention(&mut self, retention: ArchivePasswordRetention) {
-        if self.archive_password_retention == retention {
-            return;
-        }
-        self.archive_password_retention = retention;
-        if retention == ArchivePasswordRetention::WhileOpen {
+        self.apply_archive_password_retention(retention, false);
+    }
+
+    pub(super) fn apply_archive_password_retention(
+        &mut self,
+        retention: ArchivePasswordRetention,
+        tightened: bool,
+    ) {
+        if tightened
+            || (retention == ArchivePasswordRetention::WhileOpen
+                && self.archive_password_retention != retention)
+        {
             self.archive_passwords.retain(|key| {
                 self.is_archive_mounted(&key.path) || self.archive_used_by_job(&key.path)
             });
         }
+        self.archive_password_retention = retention;
     }
 
     pub(super) fn is_archive_mounted(&self, path: &VPath) -> bool {
