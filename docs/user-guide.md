@@ -2069,6 +2069,8 @@ to cancel active comparison work.
     `helm-cli find --search-archives [--max-archive-depth N]`), Helm inspects
     ZIP, 7z, TAR and compressed TAR archives, plus RAR in builds with `unrar`,
     for name, metadata and content matches without mounting them during the search.
+    Search reads XZ-, Zstandard- and bzip2-compressed TAR files at the top level.
+    It skips these three formats when they appear inside another archive.
     Jumping to a match, opening it in **F3** or Quick view, or copying it from fed
     results mounts the archive chain on demand.
   - *Size & modified date* — minimum and maximum size (for example `500K`,

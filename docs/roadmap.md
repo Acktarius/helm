@@ -255,10 +255,9 @@ competitor gaps are tracked as separate OpenSpec changes:
 [file-color-rules](../openspec/changes/file-color-rules/proposal.md) and
 [cloud-storage-access](../openspec/changes/cloud-storage-access/proposal.md).
 
-[Archive formats and encryption](../openspec/changes/archive-formats-and-encryption/proposal.md)
-has passed its Windows headless product checks for compressed TAR, ISO browsing, and
-encrypted ZIP and 7z workflows. Desktop and terminal verification and the final
-workspace checks are tracked in the [active change](../openspec/changes/archive-formats-and-encryption/tasks.md).
+Windows CLI checks cover compressed TAR, ISO browsing, encrypted ZIP and 7z reads,
+and AES-256 ZIP creation. Native desktop checks cover unlocking and unpacking.
+Terminal interaction tests cover password prompts, Quick View, and retention settings.
 [ADR-0188](adr/0188-reuse-archive-codecs-and-own-bounded-iso-reads.md) records why encrypted 7z creation remains deferred.
 
 [Folder tree](../openspec/changes/archive/2026-12-05-folder-tree/proposal.md) is
