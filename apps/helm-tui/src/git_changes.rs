@@ -288,6 +288,29 @@ pub(super) fn pane_git_summary(git: &GitWindow) -> String {
     parts.join(" · ")
 }
 
+pub(super) fn pane_svn_summary(svn: &helm_api::SvnWindow) -> String {
+    let mut parts = vec![match svn.state {
+        GitScanState::Pending => "SVN pending".into(),
+        GitScanState::Current => "SVN current".into(),
+        GitScanState::Refreshing => "SVN refreshing".into(),
+        GitScanState::Stale => "SVN stale".into(),
+        GitScanState::Unavailable => match &svn.reason {
+            Some(reason) => format!("SVN unavailable ({reason})"),
+            None => "SVN unavailable".into(),
+        },
+    }];
+    if let Some(branch) = &svn.branch {
+        parts.push(branch.clone());
+    }
+    if let Some(revision) = svn.revision {
+        parts.push(format!("r{revision}"));
+    }
+    if svn.state == GitScanState::Stale {
+        parts.push("markers may be out of date".into());
+    }
+    parts.join(" · ")
+}
+
 pub(super) fn pane_git_marker(marker: GitMarker) -> String {
     match marker {
         GitMarker::Change {

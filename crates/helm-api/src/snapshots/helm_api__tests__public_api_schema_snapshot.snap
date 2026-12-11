@@ -32855,6 +32855,13 @@ expression: rendered
         "state"
       ],
       "properties": {
+        "branch": {
+          "description": "Repository-relative working-copy path (e.g. `\"trunk\"` or `\"branches/v2\"`), read locally from `svn info --xml`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "markers": {
           "type": "array",
           "items": {
@@ -32873,6 +32880,22 @@ expression: rendered
             "string",
             "null"
           ]
+        },
+        "repository_url": {
+          "description": "Repository URL for the working-copy root, for tooltips and diagnostics.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "description": "Working-copy root revision read locally from `svn info --xml`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
         },
         "state": {
           "$ref": "#/definitions/GitScanState"

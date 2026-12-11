@@ -1,4 +1,4 @@
-import type { GitMarker, GitWindow, SvnMarker } from "../generated/api";
+import type { GitMarker, GitWindow, SvnMarker, SvnWindow } from "../generated/api";
 
 /** Git porcelain v2 status letters, in words. `.` means no change on that side. */
 const MARKER_WORDS: Record<string, string> = {
@@ -54,4 +54,79 @@ export function gitHeader(git: GitWindow): string {
   const branch = git.branch ?? (git.detached_commit ? `detached ${git.detached_commit.slice(0, 7)}` : null);
   const divergence = git.ahead_behind ? `↑${git.ahead_behind.ahead} ↓${git.ahead_behind.behind}` : null;
   return [`Git ${state}`, branch, divergence].filter(Boolean).join(" · ");
+}
+
+export function svnHeader(svn: SvnWindow): string {
+  const state = svn.state === "stale" ? "stale (markers may be out of date)"
+    : svn.state === "unavailable" && svn.reason ? `unavailable (${svn.reason})`
+    : svn.state;
+  const revision = svn.revision != null ? `r${svn.revision}` : null;
+  return [`SVN ${state}`, svn.branch ?? null, revision, svn.repository_url ?? null].filter(Boolean).join(" · ");
+}
+
+export interface VcsFooterStatus {
+  provider: "Git" | "SVN";
+  label: string;
+  detail: string | null;
+  tone: "current" | "refreshing" | "stale" | "unavailable";
+  title: string;
+  ariaLabel: string;
+}
+
+export function vcsFooterStatus(
+  git: GitWindow | null | undefined,
+  svn: SvnWindow | null | undefined,
+): VcsFooterStatus | null {
+  if (svn) {
+    if (svn.state === "pending") return null;
+    const summary = svnHeader(svn);
+    if (svn.state === "unavailable") {
+      return {
+        provider: "SVN",
+        label: "SVN",
+        detail: "unavailable",
+        tone: "unavailable",
+        title: summary,
+        ariaLabel: summary,
+      };
+    }
+    const revision = svn.revision != null ? `r${svn.revision}` : null;
+    const stateNote = svn.state === "refreshing" ? "refreshing" : svn.state === "stale" ? "stale" : null;
+    return {
+      provider: "SVN",
+      label: svn.branch ? `SVN · ${svn.branch}` : "SVN",
+      detail: [revision, stateNote].filter(Boolean).join(" · ") || null,
+      tone: svn.state,
+      title: summary,
+      ariaLabel: summary,
+    };
+  }
+  if (!git || git.state === "pending") return null;
+  const summary = gitHeader(git);
+  if (git.state === "unavailable") {
+    return {
+      provider: "Git",
+      label: "Git",
+      detail: "unavailable",
+      tone: "unavailable",
+      title: summary,
+      ariaLabel: summary,
+    };
+  }
+  const branch = git.branch ?? (git.detached_commit ? `detached ${git.detached_commit.slice(0, 7)}` : "Git");
+  const divergence = git.ahead_behind
+    ? [
+      git.ahead_behind.ahead > 0 ? `↑${git.ahead_behind.ahead}` : null,
+      git.ahead_behind.behind > 0 ? `↓${git.ahead_behind.behind}` : null,
+    ].filter(Boolean).join(" ") || null
+    : null;
+  const stateNote = git.state === "refreshing" ? "refreshing" : git.state === "stale" ? "stale" : null;
+  return {
+    provider: "Git",
+    label: branch,
+    detail: [divergence, stateNote].filter(Boolean).join(" · ") || null,
+    tone: git.state,
+    title: summary,
+    ariaLabel: summary,
+  };
 }

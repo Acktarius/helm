@@ -20,7 +20,7 @@ use super::TaggedEvent;
 mod git_rescan_tests;
 
 mod svn_pane;
-use svn_pane::{svn_index, svn_window};
+use svn_pane::{svn_index, svn_window, SvnPaneIndex};
 
 const DISCOVERY_LIMIT: usize = 32;
 const WATCH_TICK: Duration = Duration::from_millis(50);
@@ -69,7 +69,7 @@ struct Checked {
 
 struct Cache {
     scans: Scans,
-    svn_scans: Scans<helm_vcs::MarkerIndex>,
+    svn_scans: Scans<SvnPaneIndex>,
     directories: VecDeque<(PathBuf, Directory)>,
     checked: HashMap<PathBuf, Checked>,
     tabs: HashMap<TabId, PathBuf>,
@@ -88,6 +88,94 @@ impl Cache {
 
     fn tab_directory(&self, tab: TabId) -> Option<&Directory> {
         self.directory(self.tabs.get(&tab)?)
+    }
+
+    fn provisional_directory(
+        &self,
+        visible_path: &Path,
+        git: bool,
+        svn: bool,
+    ) -> Option<Directory> {
+        let mut best_ancestor: Option<(usize, Directory)> = None;
+        for (cached_visible, entry) in &self.directories {
+            let (is_git, root, cached_path, git_dir) = match entry {
+                Directory::Worktree {
+                    root,
+                    path,
+                    git_dir,
+                } if git => (true, root, path, git_dir.clone()),
+                Directory::Svn { root, path } if svn => (false, root, path, None),
+                _ => continue,
+            };
+            if let Ok(rel) = visible_path.strip_prefix(cached_visible) {
+                if !rel.as_os_str().is_empty() {
+                    let depth = cached_visible.components().count();
+                    let next_path = cached_path.join(rel);
+                    let provisional = if is_git {
+                        Directory::Worktree {
+                            root: root.clone(),
+                            path: next_path,
+                            git_dir,
+                        }
+                    } else {
+                        Directory::Svn {
+                            root: root.clone(),
+                            path: next_path,
+                        }
+                    };
+                    if best_ancestor.as_ref().is_none_or(|(d, _)| depth > *d) {
+                        best_ancestor = Some((depth, provisional));
+                    }
+                }
+            }
+        }
+        if let Some((_, directory)) = best_ancestor {
+            return Some(directory);
+        }
+
+        for (cached_visible, entry) in &self.directories {
+            let (is_git, root, cached_path, git_dir) = match entry {
+                Directory::Worktree {
+                    root,
+                    path,
+                    git_dir,
+                } if git => (true, root, path, git_dir.clone()),
+                Directory::Svn { root, path } if svn => (false, root, path, None),
+                _ => continue,
+            };
+            if let Ok(rel) = cached_visible.strip_prefix(visible_path) {
+                let steps = rel.components().count();
+                if steps == 0 {
+                    continue;
+                }
+                let mut candidate = cached_path.as_path();
+                for _ in 0..steps {
+                    let Some(parent) = candidate.parent() else {
+                        candidate = Path::new("");
+                        break;
+                    };
+                    candidate = parent;
+                }
+                if !candidate.as_os_str().is_empty()
+                    && candidate.starts_with(root)
+                    && candidate.join(rel) == *cached_path
+                {
+                    return Some(if is_git {
+                        Directory::Worktree {
+                            root: root.clone(),
+                            path: candidate.to_path_buf(),
+                            git_dir,
+                        }
+                    } else {
+                        Directory::Svn {
+                            root: root.clone(),
+                            path: candidate.to_path_buf(),
+                        }
+                    });
+                }
+            }
+        }
+        None
     }
 
     fn visible_worktrees(&self) -> impl Iterator<Item = (&PathBuf, &Option<PathBuf>)> {
@@ -358,6 +446,7 @@ impl GitMarkers {
                     Err(error) => Directory::Unavailable(error.to_string()),
                 }
             };
+        let visible_path = path.clone();
         cache.directories.push_back((path, entry.clone()));
         if cache.directories.len() > DISCOVERY_LIMIT {
             if let Some((_, Directory::Worktree { path, .. })) = cache.directories.pop_front() {
@@ -370,7 +459,38 @@ impl GitMarkers {
         }
         let window = match entry {
             Directory::Pending(_) => {
-                return empty_pane_window(git, GitScanState::Pending, None, rows.len())
+                if let Some(provisional) = cache.provisional_directory(&visible_path, git, svn) {
+                    match provisional {
+                        Directory::Worktree { root, path, .. }
+                            if !matches!(cache.scans.state(&root), ScanState::Pending) =>
+                        {
+                            return (
+                                Some(Box::new(scan_window(
+                                    cache.scans.state(&root),
+                                    &path,
+                                    rows,
+                                    names,
+                                ))),
+                                None,
+                            );
+                        }
+                        Directory::Svn { root, path }
+                            if !matches!(cache.svn_scans.state(&root), ScanState::Pending) =>
+                        {
+                            return (
+                                None,
+                                Some(Box::new(svn_window(
+                                    cache.svn_scans.state(&root),
+                                    &path,
+                                    rows,
+                                    names,
+                                ))),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                return empty_pane_window(git, GitScanState::Pending, None, rows.len());
             }
             Directory::OutsideWorktree => return (None, None),
             Directory::Svn { root, path } => {
@@ -495,6 +615,9 @@ fn empty_pane_window(
             None,
             Some(Box::new(helm_api::SvnWindow {
                 state,
+                branch: None,
+                revision: None,
+                repository_url: None,
                 reason,
                 markers: vec![None; len],
             })),

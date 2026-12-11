@@ -205,3 +205,75 @@ fn ignored_markers_stay_visible_during_recheck_and_unchanged_recheck_does_not_no
         "unchanged ignore re-check must not emit a redundant GitMarkersChanged"
     );
 }
+
+#[test]
+fn uncached_subfolder_reuses_cached_repo_status_while_discovery_runs() {
+    let (events, _invalidations) = mpsc::channel();
+    let mut markers = GitMarkers::new(events);
+    let (completed, ready) = mpsc::channel();
+    let root = PathBuf::from("fixture-repo");
+    let visible_root = PathBuf::from("visible-repo");
+    let tab = TabId::new(1);
+    {
+        let mut cache = markers.shared.lock();
+        cache.scans = Scans::new(|_, _| {
+            let mut status = helm_vcs::Status {
+                branch: Some("main".into()),
+                ahead_behind: Some((1, 0)),
+                ..helm_vcs::Status::default()
+            };
+            status.marker_index = Some(helm_vcs::MarkerIndex::from_paths(
+                Path::new("fixture-repo"),
+                [(Path::new("sub/file.rs"), *b".M", false)],
+            ));
+            Ok(status)
+        })
+        .with_waker(Arc::new(move || {
+            let _ = completed.send(());
+        }));
+        cache.directories.push_back((
+            visible_root.clone(),
+            Directory::Worktree {
+                root: root.clone(),
+                path: root.clone(),
+                git_dir: None,
+            },
+        ));
+        cache.scans.request(&root, false);
+    }
+    ready.recv_timeout(Duration::from_secs(5)).expect("scan");
+    markers.shared.lock().scans.settle();
+
+    let rows = vec![Row {
+        name: "file.rs".into(),
+        size: 12,
+        is_dir: false,
+        is_symlink: false,
+        is_hidden: false,
+        mtime: None,
+        match_line: None,
+        match_column: None,
+        file_color: None,
+        selected: false,
+        pending_cut: false,
+        dir_size_computed: false,
+        is_parent: false,
+        entry_token: None,
+    }];
+    let names = vec![Some(VfsName::from("file.rs"))];
+    // Enter an uncached subfolder: should immediately report Current + branch + marker
+    // rather than Pending while background discovery verifies the folder.
+    let (git, svn) = markers.window(tab, visible_root.join("sub"), &rows, &names, true, false);
+    assert!(svn.is_none());
+    let git = git.expect("provisional git window");
+    assert_eq!(git.state, GitScanState::Current);
+    assert_eq!(git.branch.as_deref(), Some("main"));
+    assert_eq!(
+        git.markers,
+        vec![Some(GitMarker::Change {
+            index: '.',
+            worktree: 'M',
+            conflicted: false,
+        })]
+    );
+}

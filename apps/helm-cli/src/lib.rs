@@ -4541,6 +4541,12 @@ fn format_svn_window(window: &WindowResult, svn: &helm_api::SvnWindow) -> String
     if let Some(reason) = &svn.reason {
         let _ = write!(out, " ({})", escape_cli_controls(reason));
     }
+    if let Some(branch) = &svn.branch {
+        let _ = write!(out, " · {}", escape_cli_controls(branch));
+    }
+    if let Some(revision) = svn.revision {
+        let _ = write!(out, " · r{revision}");
+    }
     out.push('\n');
     for (row, marker) in window
         .rows

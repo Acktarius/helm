@@ -35,7 +35,7 @@ import { closeFindResults, fetchPanelWindow } from "./paneChromeController";
 import { FindResultsStrip, findResultsHeading, matchCount } from "./FindResultsStrip";
 import { FedHitLocation, FedHitName } from "./FedHitName";
 import { matchPosition } from "../overlays/find";
-import { describeGitMarker, describeSvnMarker, gitHeader, gitMarkerAt } from "./gitMarkers";
+import { describeGitMarker, describeSvnMarker, gitMarkerAt, vcsFooterStatus, type VcsFooterStatus } from "./gitMarkers";
 import { createFindResultsExit } from "./findResultsExit";
 import {
   FED_FILTER_REASON,
@@ -235,6 +235,8 @@ export interface FilePanelProps {
   gitRevision?: number;
   gitDimIgnored?: boolean;
   gitBadgePosition?: VcsBadgePosition;
+  onOpenGitChanges?: () => void;
+  onOpenSvnChanges?: () => void;
   /**
    * UX-23: a column-edge drag in the header. `preview` fires on every move,
    * `complete` once on release; the shell applies the widths to both panes
@@ -372,7 +374,6 @@ export function FilePanel(props: FilePanelProps) {
   };
   const git = () => badgeWindow()?.git;
   const svn = () => badgeWindow()?.svn;
-  const vcsName = () => svn() ? "SVN" : "Git";
   // A Git invalidation carries decorations only. Its reply can race a cursor
   // move or a directory change, so never publish the listing from this read.
   let appliedBadges: { tab: number; revision: number } | undefined;
@@ -396,18 +397,33 @@ export function FilePanel(props: FilePanelProps) {
     const revision = props.gitRevision;
     if (window_() && revision && (props.tab !== appliedBadges?.tab || revision !== appliedBadges.revision)) refreshBadges();
   });
-  const gitHeaderText = createMemo(() => {
+  // Hold the previous VCS gutter and footer while background discovery is
+  // `pending` on the same tab so entering an uncached subfolder never flickers
+  // the right-side column or status pill.
+  const stableVcs = createMemo<{
+    tab: number;
+    hasGutter: boolean;
+    footer: VcsFooterStatus | null;
+    provider: "Git" | "SVN";
+  }>((prev) => {
+    const tab = props.tab;
+    const sameTab = prev != null && prev.tab === tab;
     const status = git();
     const workingCopy = svn();
-    if (workingCopy && workingCopy.state !== "pending") {
-      return ["SVN", workingCopy.state, workingCopy.reason].filter(Boolean).join(" ");
+    const active = workingCopy ?? status;
+    if (active != null && active.state === "pending") {
+      return sameTab ? prev : { tab, hasGutter: false, footer: null, provider: workingCopy ? "SVN" : "Git" };
     }
-    return status && status.state !== "pending" ? gitHeader(status) : null;
+    return {
+      tab,
+      hasGutter: active != null && active.state !== "unavailable",
+      footer: vcsFooterStatus(status, workingCopy),
+      provider: workingCopy ? "SVN" : "Git",
+    };
   });
-  const hasGitGutter = createMemo(() => {
-    const status = svn() ?? git();
-    return status != null && status.state !== "pending" && status.state !== "unavailable";
-  });
+  const vcsName = () => stableVcs().provider;
+  const vcsFooter = () => stableVcs().footer;
+  const hasGitGutter = () => stableVcs().hasGutter;
   const badgePosition = () => props.gitBadgePosition ?? "right";
   const showLeftGitBadge = () => hasGitGutter() && badgePosition() === "left";
   const showRightGitColumn = () => hasGitGutter() && badgePosition() === "right";
@@ -1940,15 +1956,11 @@ export function FilePanel(props: FilePanelProps) {
               class="panel__sort-button"
               data-testid={paneSortTestId(props.side, header.key)}
               aria-label={header.accessibleName}
-              aria-describedby={header.key === "Name" && gitHeaderText() ? `pane-${props.side}-git-status` : undefined}
               aria-pressed={header.pressed}
               onClick={() => void sortByHeader(header.key)}
             >
               <span>{header.visibleLabel}</span>
               <span class="panel__sort-direction" aria-hidden="true">{header.visibleIndicator}</span>
-              <Show when={header.key === "Name" && gitHeaderText()}>{status => (
-                <span class="panel__git-status" id={`pane-${props.side}-git-status`} title={status()}>{status()}</span>
-              )}</Show>
               <Show when={RESIZABLE[header.key]}>
                 {(column) => (
                   <span
@@ -2485,9 +2497,41 @@ export function FilePanel(props: FilePanelProps) {
         {props.folderTree}
       </div>
       <footer class="panel__footer" data-testid={paneFooterTestId(props.side)}>
-        <span class="panel__footer-summary" data-testid={`pane-${props.side}-summary`}>
-          {selectionSummary()}
-        </span>
+        <div class="panel__footer-left">
+          <span class="panel__footer-summary" data-testid={`pane-${props.side}-summary`}>
+            {selectionSummary()}
+          </span>
+          <Show when={vcsFooter()}>{status => {
+            const onOpen = () => status().provider === "SVN" ? props.onOpenSvnChanges : props.onOpenGitChanges;
+            const title = () => onOpen() ? `${status().title} — Open ${status().provider} Changes` : status().title;
+            return (
+              <button
+                type="button"
+                class="panel__vcs-status"
+                classList={{
+                  "panel__vcs-status--refreshing": status().tone === "refreshing",
+                  "panel__vcs-status--stale": status().tone === "stale",
+                  "panel__vcs-status--unavailable": status().tone === "unavailable",
+                }}
+                id={`pane-${props.side}-vcs-status`}
+                data-testid={`pane-${props.side}-vcs-status`}
+                data-vcs-provider={status().provider}
+                title={title()}
+                aria-label={title()}
+                disabled={!onOpen()}
+                onClick={() => onOpen()?.()}
+              >
+                <svg class="panel__vcs-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                  <path d={phosphorPaths.gitBranch} />
+                </svg>
+                <span class="panel__vcs-label">{status().label}</span>
+                <Show when={status().detail}>{detail => (
+                  <span class="panel__vcs-detail">{detail()}</span>
+                )}</Show>
+              </button>
+            );
+          }}</Show>
+        </div>
         <Show when={usageFooter()}>
           {(summary) => (
             <span

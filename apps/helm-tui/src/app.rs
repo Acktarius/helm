@@ -14219,7 +14219,7 @@ fn pane_path_with_git(pane: &PaneRender, cells: usize) -> String {
     let status = if let Some(git) = &window.git {
         git_changes::pane_git_summary(git)
     } else if let Some(svn) = &window.svn {
-        format!("SVN {}", svn.state.label())
+        git_changes::pane_svn_summary(svn)
     } else {
         return pane_path(pane, cells);
     };

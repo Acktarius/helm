@@ -191,3 +191,56 @@ fn server_check_distinguishes_authentication_missing_tools_and_server_errors() {
         Err(Error::MissingExecutable)
     ));
 }
+
+#[test]
+fn parse_repository_info_extracts_branch_revision_and_root_fallback() {
+    let trunk = br#"<?xml version="1.0" encoding="UTF-8"?>
+<info>
+<entry kind="dir" path="." revision="1482">
+<url>https://svn.example.com/repo/trunk</url>
+<relative-url>^/trunk</relative-url>
+<repository>
+<root>https://svn.example.com/repo</root>
+</repository>
+</entry>
+</info>"#;
+    let info = status::parse_repository_info(trunk).unwrap();
+    assert_eq!(info.url, "https://svn.example.com/repo/trunk");
+    assert_eq!(info.branch.as_deref(), Some("trunk"));
+    assert_eq!(info.revision, 1482);
+
+    let encoded = br#"<?xml version="1.0" encoding="UTF-8"?>
+<info>
+<entry kind="dir" path="." revision="77">
+<url>https://svn.example.com/repo/branches/my%20feature</url>
+<relative-url>^/branches/my%20feature</relative-url>
+</entry>
+</info>"#;
+    let info = status::parse_repository_info(encoded).unwrap();
+    assert_eq!(info.branch.as_deref(), Some("branches/my feature"));
+    assert_eq!(info.revision, 77);
+
+    let root_only = br#"<?xml version="1.0" encoding="UTF-8"?>
+<info>
+<entry kind="dir" path="." revision="5">
+<url>https://svn.example.com/repo</url>
+<relative-url>^/</relative-url>
+</entry>
+</info>"#;
+    let info = status::parse_repository_info(root_only).unwrap();
+    assert_eq!(info.branch, None);
+    assert_eq!(info.revision, 5);
+
+    let fallback = br#"<?xml version="1.0" encoding="UTF-8"?>
+<info>
+<entry kind="dir" path="." revision="19">
+<url>https://svn.example.com/repo/tags/v1.0</url>
+<repository>
+<root>https://svn.example.com/repo</root>
+</repository>
+</entry>
+</info>"#;
+    let info = status::parse_repository_info(fallback).unwrap();
+    assert_eq!(info.branch.as_deref(), Some("tags/v1.0"));
+    assert_eq!(info.revision, 19);
+}

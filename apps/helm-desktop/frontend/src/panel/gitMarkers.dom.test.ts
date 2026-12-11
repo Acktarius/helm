@@ -57,7 +57,11 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function mount(tab = 3, initialPosition: "right" | "left" = "right") {
+function mount(
+  tab = 3,
+  initialPosition: "right" | "left" = "right",
+  callbacks: { onOpenGitChanges?: () => void; onOpenSvnChanges?: () => void } = {},
+) {
   const [revision, setRevision] = createSignal(0);
   const [gitRevision, setGitRevision] = createSignal(0);
   const [dim, setDim] = createSignal(false);
@@ -69,6 +73,8 @@ function mount(tab = 3, initialPosition: "right" | "left" = "right") {
     get gitRevision() { return gitRevision(); },
     get gitDimIgnored() { return dim(); },
     get gitBadgePosition() { return badgePosition(); },
+    onOpenGitChanges: callbacks.onOpenGitChanges,
+    onOpenSvnChanges: callbacks.onOpenSvnChanges,
     commandGateway: new CoreCommandGateway(async () => null),
     refreshWorkspace: vi.fn(), onDriveMenu: vi.fn(), onFavorites: vi.fn(), onRowClick: vi.fn(),
     onRowToggle: vi.fn(), onRowActivate: vi.fn(), onContextMenu: vi.fn(), onBackgroundClick: vi.fn(),
@@ -120,35 +126,87 @@ it.each(["right", "left"] as const)("shows SVN markers and accessible meanings i
   expect(badges[2]?.querySelector('[data-vcs-mark="N"]')).toBeTruthy();
 });
 
-it("shows scan state, branch or detached commit, and suppresses pending and unavailable markers", async () => {
+it("shows scan state, branch or detached commit in the pane footer, and suppresses pending and unavailable markers", async () => {
+  const onOpenGitChanges = vi.fn();
   current = { ...git, state: "pending" };
-  const panel = mount();
+  const panel = mount(3, "right", { onOpenGitChanges });
   await settle();
-  const header = () => panel.host.querySelector(".panel__git-status")?.textContent;
+  const statusEl = () => panel.host.querySelector<HTMLButtonElement>(".panel__footer .panel__vcs-status");
   const markers = () => panel.host.querySelectorAll(".row__git-marker");
-  expect(header()).toBeUndefined();
+  expect(statusEl()).toBeNull();
+  expect(panel.host.querySelector(".panel__sort .panel__vcs-status")).toBeNull();
   expect(panel.host.querySelector(".panel__sort-label--vcs")).toBeNull();
   expect(markers()).toHaveLength(0);
+
+  current = { ...git, state: "current", ahead_behind: { ahead: 0, behind: 0 } };
+  panel.refresh();
+  await settle();
+  expect(statusEl()?.querySelector(".panel__vcs-label")?.textContent).toBe(git.branch);
+  expect(statusEl()?.querySelector(".panel__vcs-detail")).toBeNull();
+  expect(statusEl()?.getAttribute("title")).toContain("↑0 ↓0");
+  statusEl()?.click();
+  expect(onOpenGitChanges).toHaveBeenCalledOnce();
+
   current = { ...git, state: "refreshing" };
   panel.refresh();
   await settle();
-  expect(header()).toContain(git.branch);
-  expect(header()).toContain(`↑${ahead} ↓${behind}`);
-  expect(header()).toContain("refreshing");
-  expect(panel.host.querySelector(".panel__sort .panel__git-status")).not.toBeNull();
+  expect(statusEl()?.textContent).toContain(git.branch);
+  expect(statusEl()?.textContent).toContain(`↑${ahead} ↓${behind}`);
+  expect(statusEl()?.textContent).toContain("refreshing");
+  expect(panel.host.querySelector(".panel__sort .panel__vcs-status")).toBeNull();
+
   const commit = "abd1234567890";
   current = { ...git, state: "stale", branch: null, detached_commit: commit };
   panel.refresh();
   await settle();
-  expect(header()).toContain(`detached ${commit.slice(0, 7)}`);
-  expect(header()).toContain("stale");
+  expect(statusEl()?.textContent).toContain(`detached ${commit.slice(0, 7)}`);
+  expect(statusEl()?.textContent).toContain("stale");
   expect(markers()).toHaveLength(rows.length);
+
   const reason = "Git not installed";
   current = { ...git, state: "unavailable", reason };
   panel.refresh();
   await settle();
-  expect(header()).toContain(`unavailable (${reason})`);
+  expect(statusEl()?.textContent).toContain("unavailable");
+  expect(statusEl()?.getAttribute("title")).toContain(`unavailable (${reason})`);
   expect(markers()).toHaveLength(0);
+});
+
+it("keeps the right VCS column and footer pill stable while pending discovery runs on the same tab", async () => {
+  const panel = mount(3, "right");
+  await settle();
+  const panelEl = panel.host.querySelector(".panel")!;
+  expect(panelEl.classList.contains("panel--git-col")).toBe(true);
+  expect(panel.host.querySelector(".panel__footer .panel__vcs-status")?.textContent).toContain(git.branch);
+
+  // Entering an uncached folder reports `pending` first: column and pill stay mounted.
+  current = { ...git, state: "pending", branch: null, ahead_behind: null, markers: [] };
+  panel.refresh();
+  await settle();
+  expect(panelEl.classList.contains("panel--git-col")).toBe(true);
+  expect(panel.host.querySelector('[data-testid="pane-left-vcs-header"]')?.textContent).toBe("Git");
+  expect(panel.host.querySelector(".panel__footer .panel__vcs-status")?.textContent).toContain(git.branch);
+});
+
+it("renders SVN branch and revision in the pane footer and opens SVN Changes on click", async () => {
+  const onOpenSvnChanges = vi.fn();
+  svn = {
+    state: "current",
+    branch: "trunk",
+    revision: 1482,
+    repository_url: "https://svn.example.com/repo/trunk",
+    markers: [null, null, null, null],
+  };
+  const panel = mount(3, "right", { onOpenSvnChanges });
+  await settle();
+  const pill = panel.host.querySelector<HTMLButtonElement>(".panel__footer .panel__vcs-status")!;
+  expect(pill).not.toBeNull();
+  expect(pill.getAttribute("data-vcs-provider")).toBe("SVN");
+  expect(pill.querySelector(".panel__vcs-label")?.textContent).toBe("SVN · trunk");
+  expect(pill.querySelector(".panel__vcs-detail")?.textContent).toBe("r1482");
+  expect(pill.getAttribute("title")).toContain("https://svn.example.com/repo/trunk");
+  pill.click();
+  expect(onOpenSvnChanges).toHaveBeenCalledOnce();
 });
 
 it("updates cold Git badges without replacing the focused listing or its cursor", async () => {
@@ -165,7 +223,7 @@ it("updates cold Git badges without replacing the focused listing or its cursor"
   } });
   panel.refreshGit();
   await settle();
-  expect(panel.host.querySelector(".panel__git-status")?.textContent).toContain(git.branch);
+  expect(panel.host.querySelector(".panel__footer .panel__vcs-status")?.textContent).toContain(git.branch);
   expect(boundary.query.mock.calls.map(([q]) => Object.keys(q))).toEqual([["ListWindow"]]);
   expect(list.getAttribute("aria-activedescendant")).toBe(cursor);
   expect(document.activeElement).toBe(list);

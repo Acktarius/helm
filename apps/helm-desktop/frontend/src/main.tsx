@@ -538,6 +538,8 @@ function Pane(props: {
   gitRevisionOf: (tab: number) => number;
   gitDimIgnored: boolean;
   gitBadgePosition: "right" | "left";
+  onOpenGitChanges?: () => void;
+  onOpenSvnChanges?: () => void;
   capacityRevision: number;
   capacityPending: boolean;
   /** Drive-menu button in the pane chrome — opens this pane's locations dropdown. */
@@ -899,6 +901,8 @@ function Pane(props: {
                 revision={props.revisionOf(fileTab().tab)}
                 gitDimIgnored={props.gitDimIgnored}
                 gitBadgePosition={props.gitBadgePosition}
+                onOpenGitChanges={props.onOpenGitChanges}
+                onOpenSvnChanges={props.onOpenSvnChanges}
                 capacityRevision={props.capacityRevision}
                 capacityPending={props.capacityPending}
                 side={props.pane.side}
@@ -999,17 +1003,17 @@ function App(props: AppProps) {
   const [managedInitialSection, setManagedInitialSection] = createSignal<"folders" | "scan">("folders");
   const [managedReclaimableCount, setManagedReclaimableCount] = createSignal(0);
 
-  async function openGitChanges() {
+  async function openGitChanges(pane?: PaneSide) {
     try {
-      await coreCommands.dispatch({ OpenGitChanges: { pane: resolveActiveSide() } });
+      await coreCommands.dispatch({ OpenGitChanges: { pane: pane ?? resolveActiveSide() } });
       setGitChangesOpen(true);
     } catch (error) {
       setMessage(String(error));
     }
   }
-  async function openSvnChanges() {
+  async function openSvnChanges(pane?: PaneSide) {
     try {
-      await coreCommands.dispatch({ OpenSvnChanges: { pane: resolveActiveSide() } });
+      await coreCommands.dispatch({ OpenSvnChanges: { pane: pane ?? resolveActiveSide() } });
       setSvnChangesOpen(true);
     } catch (error) {
       setMessage(String(error));
@@ -6407,6 +6411,8 @@ function App(props: AppProps) {
                   gitRevisionOf={(tab) => gitRevisions[tab] ?? 0}
                   gitDimIgnored={gitSettings()?.enabled === true && gitSettings()?.dim_ignored === true}
                   gitBadgePosition={gitSettings()?.badge_position ?? "right"}
+                  onOpenGitChanges={gitSettings()?.enabled ? () => void openGitChanges("left") : undefined}
+                  onOpenSvnChanges={svnSettings()?.enabled ? () => void openSvnChanges("left") : undefined}
                   capacityRevision={paneCapacityRevision()}
                   capacityPending={paneCapacityPending()}
                   onDriveMenu={() => void driveMenuFor("left")}
@@ -6491,6 +6497,8 @@ function App(props: AppProps) {
                   gitRevisionOf={(tab) => gitRevisions[tab] ?? 0}
                   gitDimIgnored={gitSettings()?.enabled === true && gitSettings()?.dim_ignored === true}
                   gitBadgePosition={gitSettings()?.badge_position ?? "right"}
+                  onOpenGitChanges={gitSettings()?.enabled ? () => void openGitChanges("right") : undefined}
+                  onOpenSvnChanges={svnSettings()?.enabled ? () => void openSvnChanges("right") : undefined}
                   capacityRevision={paneCapacityRevision()}
                   capacityPending={paneCapacityPending()}
                   onDriveMenu={() => void driveMenuFor("right")}

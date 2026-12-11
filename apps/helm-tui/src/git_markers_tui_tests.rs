@@ -237,6 +237,9 @@ fn svn_pane_shows_a_blue_new_folder_and_neutral_descendant_count() {
     window.rows[3].is_dir = true;
     window.svn = Some(Box::new(helm_api::SvnWindow {
         state: GitScanState::Current,
+        branch: Some("trunk".into()),
+        revision: Some(42),
+        repository_url: Some("https://svn.example.com/repo/trunk".into()),
         reason: None,
         markers: vec![
             None,
@@ -252,6 +255,11 @@ fn svn_pane_shows_a_blue_new_folder_and_neutral_descendant_count() {
         ],
     }));
     let buffer = paint(&app, &pane, &theme, 90);
+    let path_line = line(&buffer, 1);
+    assert!(
+        path_line.contains("SVN current · trunk · r42"),
+        "expected SVN branch and revision in pane path header: {path_line}"
+    );
     let body = calculate_pane_layout(buffer.area, false).body;
     let y = body.y + 2;
     let x = (0..buffer.area.width)

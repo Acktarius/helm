@@ -5887,6 +5887,16 @@ pub struct UsageWindow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SvnWindow {
     pub state: GitScanState,
+    /// Repository-relative working-copy path (e.g. `"trunk"` or `"branches/v2"`),
+    /// read locally from `svn info --xml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Working-copy root revision read locally from `svn info --xml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    /// Repository URL for the working-copy root, for tooltips and diagnostics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     pub markers: Vec<Option<SvnMarker>>,

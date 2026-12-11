@@ -85,6 +85,14 @@ pub(super) fn server_check_with(
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneStatus {
+    pub repository_url: String,
+    pub branch: Option<String>,
+    pub revision: u64,
+    pub changes: Vec<Change>,
+}
+
 /// Offline status for pane decorations. Each working copy owns its scan,
 /// including externals when opened as separate panes.
 pub fn pane_changes(root: &Path, cancel: &AtomicBool) -> Result<Vec<Change>, Error> {
@@ -100,8 +108,21 @@ pub fn pane_changes(root: &Path, cancel: &AtomicBool) -> Result<Vec<Change>, Err
     Ok(parsed.changes)
 }
 
+/// Offline working-copy metadata and row changes for pane decorations.
+pub fn pane_status(root: &Path, cancel: &AtomicBool) -> Result<PaneStatus, Error> {
+    let output = run(root, &["info", "--xml", "--depth", "empty"], cancel)?;
+    let info = parse_repository_info(&output.bytes)?;
+    let changes = pane_changes(root, cancel)?;
+    Ok(PaneStatus {
+        repository_url: info.url,
+        branch: info.branch,
+        revision: info.revision,
+        changes,
+    })
+}
+
 pub fn scan(root: &Path, cancel: &AtomicBool) -> Result<Status, Error> {
-    let (repository_url, root_revision) = repository_info(root, cancel)?;
+    let info = repository_info(root, cancel)?;
     let output = run(root, &["status", "--xml"], cancel)?;
     let parsed = parse_status(&output.bytes, output.truncated, root, MAX_ROWS)?;
     let (min, max) = parsed
@@ -109,38 +130,123 @@ pub fn scan(root: &Path, cancel: &AtomicBool) -> Result<Status, Error> {
         .iter()
         .filter(|row| row.working_copy_root == root && !row.external)
         .filter_map(|row| row.revision)
-        .fold((root_revision, root_revision), |(min, max), revision| {
+        .fold((info.revision, info.revision), |(min, max), revision| {
             (min.min(revision), max.max(revision))
         });
     Ok(Status {
         working_copy_root: root.to_owned(),
-        repository_url,
+        repository_url: info.url,
         revision_range: min..=max,
         changes: parsed.changes,
         partial: parsed.partial,
     })
 }
 
-fn repository_info(root: &Path, cancel: &AtomicBool) -> Result<(String, u64), Error> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RepositoryInfo {
+    pub url: String,
+    pub branch: Option<String>,
+    pub revision: u64,
+}
+
+fn repository_info(root: &Path, cancel: &AtomicBool) -> Result<RepositoryInfo, Error> {
     let output = run(root, &["info", "--xml"], cancel)?;
-    let mut reader = Reader::from_reader(output.bytes.as_slice());
+    parse_repository_info(&output.bytes)
+}
+
+pub(super) fn parse_repository_info(bytes: &[u8]) -> Result<RepositoryInfo, Error> {
+    let mut reader = Reader::from_reader(bytes);
     let mut revision = None;
+    let mut url = None;
+    let mut relative_url = None;
+    let mut repository_root = None;
+    let mut in_repository = false;
     loop {
         match reader.read_event().map_err(invalid_data)? {
-            Event::Start(element) if element.name() == QName(b"entry") => {
+            Event::Start(element) if element.name() == QName(b"entry") && revision.is_none() => {
                 revision = attribute(&element, b"revision")?
                     .map(|value| value.parse())
                     .transpose()
                     .map_err(invalid_data)?;
             }
-            Event::Start(element) if element.name() == QName(b"url") => {
-                let url = read_xml_text(&mut reader, element.name())?;
-                let revision = revision.ok_or_else(|| invalid_data("SVN info has no revision"))?;
-                return Ok((url, revision));
+            Event::Start(element) if element.name() == QName(b"url") && url.is_none() => {
+                url = Some(read_xml_text(&mut reader, element.name())?);
             }
-            Event::Eof => return Err(invalid_data("SVN info has no URL")),
+            Event::Start(element)
+                if element.name() == QName(b"relative-url") && relative_url.is_none() =>
+            {
+                relative_url = Some(read_xml_text(&mut reader, element.name())?);
+            }
+            Event::Start(element) if element.name() == QName(b"repository") => {
+                in_repository = true;
+            }
+            Event::End(element) if element.name() == QName(b"repository") => {
+                in_repository = false;
+            }
+            Event::Start(element)
+                if in_repository
+                    && element.name() == QName(b"root")
+                    && repository_root.is_none() =>
+            {
+                repository_root = Some(read_xml_text(&mut reader, element.name())?);
+            }
+            Event::End(element) if element.name() == QName(b"entry") => break,
+            Event::Eof => break,
             _ => {}
         }
+    }
+    let url = url.ok_or_else(|| invalid_data("SVN info has no URL"))?;
+    let revision = revision.ok_or_else(|| invalid_data("SVN info has no revision"))?;
+    let branch = relative_url
+        .as_deref()
+        .and_then(normalize_svn_branch)
+        .or_else(|| {
+            repository_root
+                .as_deref()
+                .and_then(|root| url.strip_prefix(root))
+                .and_then(normalize_svn_branch)
+        });
+    Ok(RepositoryInfo {
+        url,
+        branch,
+        revision,
+    })
+}
+
+fn normalize_svn_branch(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_start_matches('^').trim_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(percent_decode_utf8(trimmed))
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let (Some(high), Some(low)) =
+                (hex_nibble(bytes[index + 1]), hex_nibble(bytes[index + 2]))
+            {
+                decoded.push((high << 4) | low);
+                index += 3;
+                continue;
+            }
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8(decoded).unwrap_or_else(|_| input.to_owned())
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
     }
 }
 

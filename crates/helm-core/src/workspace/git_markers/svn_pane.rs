@@ -22,11 +22,19 @@ fn letter(state: &str) -> u8 {
     }
 }
 
-pub(super) fn svn_index(root: &Path, cancel: &AtomicBool) -> io::Result<MarkerIndex> {
-    let changes = svn::pane_changes(root, cancel).map_err(io::Error::other)?;
-    Ok(MarkerIndex::from_paths(
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct SvnPaneIndex {
+    pub(super) repository_url: String,
+    pub(super) branch: Option<String>,
+    pub(super) revision: u64,
+    pub(super) markers: MarkerIndex,
+}
+
+pub(super) fn svn_index(root: &Path, cancel: &AtomicBool) -> io::Result<SvnPaneIndex> {
+    let status = svn::pane_status(root, cancel).map_err(io::Error::other)?;
+    let markers = MarkerIndex::from_paths(
         root,
-        changes.iter().filter_map(|row| {
+        status.changes.iter().filter_map(|row| {
             let mut content = letter(&row.item);
             if content == b' ' {
                 content = if row.external {
@@ -46,11 +54,17 @@ pub(super) fn svn_index(root: &Path, cancel: &AtomicBool) -> io::Result<MarkerIn
                 row.tree_conflicted,
             ))
         }),
-    ))
+    );
+    Ok(SvnPaneIndex {
+        repository_url: status.repository_url,
+        branch: status.branch,
+        revision: status.revision,
+        markers,
+    })
 }
 
 pub(super) fn svn_window(
-    scan: ScanState<'_, MarkerIndex>,
+    scan: ScanState<'_, SvnPaneIndex>,
     path: &Path,
     rows: &[Row],
     names: &[Option<VfsName>],
@@ -77,7 +91,10 @@ pub(super) fn svn_window(
         .iter()
         .zip(names)
         .map(|(row, name)| {
-            match index?.lookup_svn(path, name.as_ref()?.as_os_str(), row.is_dir)? {
+            match index?
+                .markers
+                .lookup_svn(path, name.as_ref()?.as_os_str(), row.is_dir)?
+            {
                 EntryMarker::Folder {
                     changed_descendants,
                 } => Some(SvnMarker::Folder {
@@ -93,6 +110,9 @@ pub(super) fn svn_window(
         .collect();
     SvnWindow {
         state,
+        branch: index.and_then(|entry| entry.branch.clone()),
+        revision: index.map(|entry| entry.revision),
+        repository_url: index.map(|entry| entry.repository_url.clone()),
         reason: reason.map(str::to_owned),
         markers,
     }
