@@ -13,6 +13,10 @@ pub enum VfsError {
     #[error("verify_unreadable: cannot read staged bytes for {path}: {message}")]
     VerifyUnreadable { path: String, message: String },
 
+    /// A conditional replacement found that the original file changed or went away.
+    #[error("the source {path} changed or was removed before publication")]
+    SourceChanged { path: String },
+
     /// Reading encrypted headers or members requires a password.
     #[error("Password required for {archive} ({method}, {scope})")]
     ArchivePasswordRequired {

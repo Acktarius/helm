@@ -31,8 +31,8 @@ use helm_vfs::{FileType, ListOptions, VPath, VfsName, VfsProvider};
 
 use crate::error::{OpsError, Result};
 use crate::job::{
-    Collision, FilterCounts, JobRequest, JobSpec, MoveLeafKind, Plan, PlanItem, ScanError,
-    TransferFilter, TrashRestoreDestination,
+    Collision, FilterCounts, JobRequest, JobSpec, LocalFilePayload, MoveLeafKind, Plan, PlanItem,
+    ScanError, TransferFilter, TrashRestoreDestination,
 };
 
 pub(crate) fn validate_transfer_children(
@@ -918,8 +918,18 @@ fn plan_single_write(provider: &dyn VfsProvider, spec: &JobSpec) -> Result<PlanI
         JobRequest::PublishLocalFile {
             source_os_path,
             target,
+            expected_source_sha256,
+            max_source_bytes,
         } => {
-            return crate::publish_local::plan(source_os_path, target, spec.conflict_policy);
+            return crate::publish_local::plan(
+                LocalFilePayload {
+                    path: source_os_path.clone(),
+                    expected_source_sha256: expected_source_sha256.clone(),
+                    max_source_bytes: *max_source_bytes,
+                },
+                target,
+                spec.conflict_policy,
+            );
         }
         _ => {
             return Err(OpsError::InvalidRequest {

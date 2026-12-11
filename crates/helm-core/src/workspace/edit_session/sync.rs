@@ -93,14 +93,11 @@ impl Workspace {
                 Ok(job)
             }
             Err(error) => {
-                session.fail(error.to_string());
-                if matches!(
+                let conflict = matches!(
                     error,
                     CoreError::EditSession(EditSessionError::Conflict { .. })
-                ) {
-                    session.record.state = EditSessionState::Conflict;
-                    session.record.conflict = true;
-                }
+                );
+                session.fail(error.to_string(), conflict);
                 Err(error)
             }
         }
@@ -110,25 +107,29 @@ impl Workspace {
         self.mount_original_edit_archive(id, &source)?;
         let session = self.edit_sessions.get(id)?;
         self.check_edit_route(session, &source)?;
-        let provider = self.vfs_provider();
-        if !force {
-            check_source(
-                provider.as_ref(),
-                session,
-                &source,
-                self.editor_tools().remote_edit_max_bytes,
-            )?;
-        }
-        let engine = self.engine().ok_or(CoreError::NoEngine)?;
+        let limit = self.editor_tools().remote_edit_max_bytes;
         let reader = helm_platform::fs_no_follow::open_regular_file(&session.record.temp_file)
             .map_err(|error| edit_io(io::Error::other(error)))?;
-        let snapshot =
-            Snapshot::create(session, reader, u64::MAX).map_err(EditSessionError::from)?;
-        let job = engine
+        let snapshot = Snapshot::create(session, reader, limit).map_err(EditSessionError::from)?;
+        let expected_source_sha256 = if force {
+            None
+        } else {
+            Some(check_source(
+                self.vfs_provider().as_ref(),
+                session,
+                &source,
+                limit,
+            )?)
+        };
+        let job = self
+            .engine()
+            .ok_or(CoreError::NoEngine)?
             .submit(JobSpec::new(
                 JobRequest::PublishLocalFile {
                     source_os_path: snapshot.path().to_owned(),
                     target: source,
+                    expected_source_sha256,
+                    max_source_bytes: Some(limit),
                 },
                 ConflictPolicy::Overwrite,
             ))
@@ -176,7 +177,8 @@ impl Workspace {
         if summary.is_some_and(|job| job.state.is_clean_success()) {
             finish_write(provider.as_ref(), session, pending);
         } else {
-            session.fail(job_failure(&engine, pending.job));
+            let (message, conflict) = job_failure(&engine, pending.job);
+            session.fail(message, conflict);
         }
     }
 }
@@ -186,7 +188,7 @@ fn check_source(
     session: &Session,
     source: &VPath,
     limit: u64,
-) -> Result<()> {
+) -> Result<String> {
     let conflict = || EditSessionError::Conflict {
         id: session.record.id.clone(),
         path: source.display(),
@@ -215,7 +217,7 @@ fn check_source(
     if bytes != meta.size || format!("{:x}", sha.finalize()) != manifest.base_sha256 {
         return Err(conflict().into());
     }
-    Ok(())
+    Ok(manifest.base_sha256.clone())
 }
 
 fn finish_write(provider: &dyn VfsProvider, session: &mut Session, pending: Pending) {
@@ -231,7 +233,7 @@ fn finish_write(provider: &dyn VfsProvider, session: &mut Session, pending: Pend
         snapshot.file.bytes_written,
         meta.as_ref().and_then(mtime_nanos),
     ) {
-        session.fail(error.to_string());
+        session.fail(error.to_string(), false);
         return;
     }
     drop(snapshot);
@@ -239,18 +241,22 @@ fn finish_write(provider: &dyn VfsProvider, session: &mut Session, pending: Pend
     session.refresh(true);
 }
 
-fn job_failure(engine: &Engine, job: JobId) -> String {
+fn job_failure(engine: &Engine, job: JobId) -> (String, bool) {
     engine
         .failures(job, 0, 1)
         .and_then(|window| window.failures.into_iter().next())
         .map_or_else(
             || {
-                engine.job(job).map_or_else(
+                let message = engine.job(job).map_or_else(
                     || "write-back job is no longer available".into(),
                     |summary| format!("write-back ended as {:?}", summary.state),
-                )
+                );
+                (message, false)
             },
-            |failure| failure.error.to_string(),
+            |failure| {
+                let conflict = matches!(failure.error, VfsError::SourceChanged { .. });
+                (failure.error.to_string(), conflict)
+            },
         )
 }
 

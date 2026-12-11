@@ -2428,6 +2428,8 @@ impl RequestRecord {
             Self::PublishLocalFile { target } => JobRequest::PublishLocalFile {
                 source_os_path: PathBuf::new(),
                 target: target.to_vpath(),
+                expected_source_sha256: None,
+                max_source_bytes: None,
             },
             Self::Pack {
                 sources,

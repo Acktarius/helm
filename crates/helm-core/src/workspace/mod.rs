@@ -1151,6 +1151,7 @@ impl Workspace {
                 .publish(settings);
             workspace.apply_published_settings();
         }
+        workspace.init_edit_sessions_from_settings();
         workspace.note_project_places(PaneSide::Left);
         workspace.note_project_places(PaneSide::Right);
         Ok(workspace)
@@ -1237,6 +1238,7 @@ impl Workspace {
             self.apply_published_settings();
         }
         self.cmdline.attach_history(&store);
+        self.init_edit_sessions_from_store_parent(store.path());
         self.settings_store = Some(store);
     }
 

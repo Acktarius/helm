@@ -5,6 +5,7 @@ use helm_vfs::{MountTable, WriteOptions};
 use std::sync::Arc;
 
 mod edit_session_api;
+mod review_regressions;
 
 struct Fixture {
     ws: Workspace,

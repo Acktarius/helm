@@ -232,6 +232,7 @@ fn err_variant(err: &VfsError) -> &'static str {
         VfsError::ArchiveNeedsLocalFile { .. } => "ArchiveNeedsLocalFile",
         VfsError::HostKeyUntrusted { .. } => "HostKeyUntrusted",
         VfsError::HostKeyMismatch { .. } => "HostKeyMismatch",
+        VfsError::SourceChanged { .. } => "SourceChanged",
         VfsError::VerifyMismatch { .. } => "VerifyMismatch",
         VfsError::VerifyUnreadable { .. } => "VerifyUnreadable",
     }

@@ -211,10 +211,14 @@ impl Session {
         };
     }
 
-    fn fail(&mut self, message: String) {
+    fn fail(&mut self, message: String, conflict: bool) {
         self.record.dirty = true;
-        self.record.conflict = false;
-        self.record.state = EditSessionState::SyncFailed;
+        self.record.conflict = conflict;
+        self.record.state = if conflict {
+            EditSessionState::Conflict
+        } else {
+            EditSessionState::SyncFailed
+        };
         self.record.last_error = Some(message);
     }
 }

@@ -11,7 +11,7 @@ use helm_platform::trash::TrashItemRef;
 use crate::engine::WorkTotal;
 use helm_vfs::{FileType, VPath, VfsName};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Where a [`JobRequest::TrashRestore`] restores its items.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +119,10 @@ pub enum JobRequest {
     PublishLocalFile {
         source_os_path: PathBuf,
         target: VPath,
+        /// Refuse to replace a target that no longer has these source bytes.
+        expected_source_sha256: Option<String>,
+        /// Bound the read used to check the original source before publication.
+        max_source_bytes: Option<u64>,
     },
     /// Pack sources into a new archive at `destination`.
     ///
@@ -579,8 +583,15 @@ pub(crate) struct TrashPurgePayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LocalFilePayload {
+    pub path: PathBuf,
+    pub expected_source_sha256: Option<String>,
+    pub max_source_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ItemPayload {
-    LocalFile(PathBuf),
+    LocalFile(LocalFilePayload),
     Attributes(helm_vfs::SetAttributesRequest),
     SplitPart(crate::split_combine::SplitPartPayload),
     SplitManifest(crate::split_combine::SplitManifestPayload),
@@ -854,17 +865,21 @@ impl PlanItem {
         }
     }
 
-    pub(crate) fn publish_local_file(target: VPath, local: Option<PathBuf>, bytes: u64) -> Self {
+    pub(crate) fn publish_local_file(
+        target: VPath,
+        local: Option<LocalFilePayload>,
+        bytes: u64,
+    ) -> Self {
         let mut item = Self::create_file(target);
         item.action = ItemAction::PublishLocalFile;
         item.bytes = bytes;
-        item.payload = local.map(|path| Box::new(ItemPayload::LocalFile(path)));
+        item.payload = local.map(|local| Box::new(ItemPayload::LocalFile(local)));
         item
     }
 
-    pub(crate) fn local_file(&self) -> Option<&Path> {
+    pub(crate) fn local_file(&self) -> Option<&LocalFilePayload> {
         match self.payload.as_deref() {
-            Some(ItemPayload::LocalFile(path)) => Some(path),
+            Some(ItemPayload::LocalFile(local)) => Some(local),
             _ => None,
         }
     }

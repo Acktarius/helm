@@ -1,24 +1,25 @@
 use std::fs::File;
 use std::io::{self, Read};
-use std::path::Path;
 
 use helm_platform::fs_no_follow::open_regular_file;
-use helm_vfs::{VPath, VfsError, WriteHandle, WriteOptions};
+use helm_vfs::{FileType, VPath, VfsError, WriteHandle, WriteOptions};
+use sha2::{Digest, Sha256};
 
+use crate::job::LocalFilePayload;
 use crate::runner::{Executed, ItemContext, ItemMutation, PROGRESS_STEP};
 use crate::{ConflictPolicy, OpsError, PlanItem};
 
 pub(crate) fn plan(
-    source: &Path,
+    local: LocalFilePayload,
     target: &VPath,
     policy: ConflictPolicy,
 ) -> crate::Result<PlanItem> {
-    if policy != ConflictPolicy::Overwrite || !source.is_absolute() {
+    if policy != ConflictPolicy::Overwrite || !local.path.is_absolute() {
         return Err(OpsError::InvalidRequest {
             message: "publishing an edit requires an absolute local path and Overwrite".into(),
         });
     }
-    let bytes = open_regular_file(source)
+    let bytes = open_regular_file(&local.path)
         .and_then(|file| file.metadata().map_err(Into::into))
         .map_err(|error| OpsError::InvalidRequest {
             message: format!("cannot open the local edit for publishing: {error}"),
@@ -26,7 +27,7 @@ pub(crate) fn plan(
         .len();
     Ok(PlanItem::publish_local_file(
         target.clone(),
-        Some(source.to_owned()),
+        Some(local),
         bytes,
     ))
 }
@@ -55,36 +56,60 @@ fn publish(item: &PlanItem, ctx: &ItemContext<'_>) -> Result<Option<u64>, VfsErr
             op: "publish_local_file",
         });
     }
-    let source = open_source(item)?;
-    let writer = ctx.provider.write(
-        target,
-        WriteOptions {
-            no_replace: false,
-            staging_tag: ctx.staging_tag.clone(),
-            require_proof: false,
-        },
-    )?;
-    stream(source, writer, ctx)
+    let local = item.local_file().ok_or(VfsError::Unsupported {
+        op: "resume_edit_session_publish",
+    })?;
+    let source = open_regular_file(&local.path).map_err(io_error)?;
+    let expected = local.expected_source_sha256.as_deref();
+    let mut writer = ctx
+        .provider
+        .write(
+            target,
+            WriteOptions {
+                no_replace: false,
+                staging_tag: ctx.staging_tag.clone(),
+                require_proof: false,
+            },
+        )
+        .map_err(|error| {
+            if expected.is_some() {
+                source_check_error(target, error)
+            } else {
+                error
+            }
+        })?;
+    let mut buffer = vec![0; 64 * 1024];
+    let Some(bytes) = stream(source, &mut writer, ctx, &mut buffer)? else {
+        return Ok(None);
+    };
+    // The target may have changed while queued or while the write was
+    // staging. Any error here drops the handle without publishing.
+    if let Some(expected) = expected {
+        if !check_source(target, expected, local.max_source_bytes, ctx, &mut buffer)? {
+            return Ok(None);
+        }
+    }
+    if ctx.control.interrupted() {
+        return Ok(None);
+    }
+    writer.finish()?;
+    Ok(Some(bytes))
 }
 
 fn stream(
     mut source: File,
-    mut writer: WriteHandle,
+    writer: &mut WriteHandle,
     ctx: &ItemContext<'_>,
+    buffer: &mut [u8],
 ) -> Result<Option<u64>, VfsError> {
-    let mut buffer = vec![0; 64 * 1024];
     let mut bytes = 0;
     let mut announced = 0;
     while !ctx.control.interrupted() {
-        let read = match source.read(&mut buffer) {
+        let read = match source.read(buffer) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             result => result.map_err(io_error)?,
         };
         if read == 0 {
-            if ctx.control.interrupted() {
-                return Ok(None);
-            }
-            writer.finish()?;
             return Ok(Some(bytes));
         }
         writer.write_all(&buffer[..read])?;
@@ -99,11 +124,50 @@ fn stream(
     Ok(None)
 }
 
-fn open_source(item: &PlanItem) -> Result<File, VfsError> {
-    let path = item.local_file().ok_or(VfsError::Unsupported {
-        op: "resume_edit_session_publish",
-    })?;
-    open_regular_file(path).map_err(io_error)
+fn check_source(
+    target: &VPath,
+    expected: &str,
+    max_bytes: Option<u64>,
+    ctx: &ItemContext<'_>,
+    buffer: &mut [u8],
+) -> Result<bool, VfsError> {
+    let check_error = |error| source_check_error(target, error);
+    let changed = || VfsError::SourceChanged {
+        path: target.display(),
+    };
+    let meta = ctx.provider.metadata(target).map_err(check_error)?;
+    if meta.file_type != FileType::File || max_bytes.is_some_and(|max| meta.size > max) {
+        return Err(changed());
+    }
+    let mut reader = ctx.provider.read(target).map_err(check_error)?;
+    let mut remaining = meta.size;
+    let mut hash = Sha256::new();
+    while !ctx.control.interrupted() {
+        let chunk = remaining.saturating_add(1).min(buffer.len() as u64) as usize;
+        let read = reader.read(&mut buffer[..chunk]).map_err(check_error)?;
+        if read == 0 {
+            if remaining == 0 && format!("{:x}", hash.finalize()).eq_ignore_ascii_case(expected) {
+                return Ok(true);
+            }
+            return Err(changed());
+        }
+        remaining = remaining.checked_sub(read as u64).ok_or_else(changed)?;
+        hash.update(&buffer[..read]);
+    }
+    Ok(false)
+}
+
+fn source_check_error(target: &VPath, error: VfsError) -> VfsError {
+    match error {
+        VfsError::NotFound { .. }
+        | VfsError::NotADirectory { .. }
+        | VfsError::IsADirectory { .. }
+        | VfsError::LinkRefused { .. }
+        | VfsError::NotRegularFile { .. } => VfsError::SourceChanged {
+            path: target.display(),
+        },
+        other => other,
+    }
 }
 
 fn io_error(error: impl std::fmt::Display) -> VfsError {

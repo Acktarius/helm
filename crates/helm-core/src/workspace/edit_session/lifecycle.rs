@@ -7,6 +7,20 @@ use super::sync::{edit_io, Snapshot, VfsReader};
 use super::*;
 
 impl Workspace {
+    pub(in crate::workspace) fn init_edit_sessions_from_settings(&mut self) {
+        if let Some(path) = self.settings_store().map(|store| store.path().to_owned()) {
+            self.init_edit_sessions_from_store_parent(&path);
+        }
+    }
+
+    pub(in crate::workspace) fn init_edit_sessions_from_store_parent(&mut self, store: &Path) {
+        if self.edit_sessions.base_dir.is_none() {
+            if let Some(parent) = store.parent() {
+                let _ = self.set_edit_sessions_dir(parent.join("edit-sessions"));
+            }
+        }
+    }
+
     /// Select private edit storage and register any unsynced crash leftovers.
     pub fn set_edit_sessions_dir(&mut self, dir: PathBuf) -> Result<OrphanScanReport> {
         let dir = std::path::absolute(dir).map_err(edit_io)?;
@@ -27,8 +41,8 @@ impl Workspace {
         Ok(report)
     }
 
-    /// Discard local edits; when the original cannot be read, remove the
-    /// modified copy instead. A running upload must settle first.
+    /// Discard local edits; remove the copy if the source is missing or its
+    /// original route is unavailable. Other read failures preserve the copy.
     pub fn discard_edit_session(&mut self, id: &str) -> Result<()> {
         self.update_edit_session(id, |ws| ws.discard_edit_session_inner(id))
     }
@@ -47,24 +61,45 @@ impl Workspace {
         let Some(path) = session.record.source_path.as_ref() else {
             return Ok(None);
         };
-        if self.check_edit_route(session, path).is_err() {
-            return Ok(None);
+        match self.check_edit_route(session, path) {
+            Err(CoreError::EditSession(EditSessionError::SourceUnavailable { .. })) => {
+                return Ok(None);
+            }
+            other => other?,
         }
         let provider = self.vfs_provider();
         let limit = self.editor_tools().remote_edit_max_bytes;
-        let Ok(meta) = provider.metadata(path) else {
-            return Ok(None);
+        let meta = match provider.metadata(path) {
+            Err(VfsError::NotFound { .. }) => return Ok(None),
+            other => other?,
         };
-        if meta.file_type != FileType::File || meta.size > limit {
-            return Ok(None);
+        if meta.file_type != FileType::File {
+            return Err(VfsError::NotRegularFile {
+                path: path.display(),
+            }
+            .into());
         }
-        let Ok(reader) = provider.read(path) else {
-            return Ok(None);
+        if meta.size > limit {
+            return Err(EditSessionError::SizeLimit {
+                limit,
+                observed: meta.size,
+            }
+            .into());
+        }
+        let reader = match provider.read(path) {
+            Err(VfsError::NotFound { .. }) => return Ok(None),
+            other => other?,
         };
         match Snapshot::create(session, VfsReader(reader), limit) {
             Ok(snapshot) => Ok(Some((snapshot, meta))),
-            Err(EditTempError::SizeLimitExceeded { .. }) => Ok(None),
-            Err(EditTempError::Io(error)) if is_vfs_read_error(&error) => Ok(None),
+            Err(EditTempError::Io(error)) => match error
+                .get_ref()
+                .and_then(|source| source.downcast_ref::<VfsError>())
+            {
+                Some(VfsError::NotFound { .. }) => Ok(None),
+                Some(error) => Err(error.clone().into()),
+                None => Err(edit_io(error)),
+            },
             Err(error) => Err(EditSessionError::from(error).into()),
         }
     }
@@ -189,12 +224,6 @@ impl Session {
 
 pub(super) fn copy_is_absent(path: &Path) -> bool {
     fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
-}
-
-fn is_vfs_read_error(error: &io::Error) -> bool {
-    error
-        .get_ref()
-        .is_some_and(|source| source.is::<VfsError>())
 }
 
 fn recovered(orphan: &RecoverableOrphan, notifier: ChangeNotifier) -> Session {
