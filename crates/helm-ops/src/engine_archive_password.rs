@@ -390,6 +390,17 @@ impl Engine {
         decision: ArchivePasswordDecision,
         expected_generation: Option<u64>,
     ) -> Result<()> {
+        self.resolve_archive_password_with_input(id, decision, expected_generation, None)
+    }
+
+    /// Answer a question and install a creation password in the same decision.
+    pub fn resolve_archive_password_with_input(
+        &self,
+        id: JobId,
+        decision: ArchivePasswordDecision,
+        expected_generation: Option<u64>,
+        password: Option<ArchivePassword>,
+    ) -> Result<()> {
         let guard = lock(&self.shared.decision_lock);
         let question = {
             let jobs = lock(&self.shared.jobs);
@@ -413,6 +424,16 @@ impl Engine {
                     message: "encrypted archive creation requires a password".into(),
                 });
             }
+            if let Some(password) = &password {
+                if decision != ArchivePasswordDecision::Retry
+                    || question.purpose != ArchivePasswordPurpose::Create
+                    || password.expose_secret().is_empty()
+                {
+                    return Err(OpsError::InvalidRequest {
+                        message: "only a creation retry can supply a nonempty password".into(),
+                    });
+                }
+            }
             question.clone()
         };
         if decision == ArchivePasswordDecision::Cancel {
@@ -426,6 +447,9 @@ impl Engine {
             let record = jobs
                 .get_mut(&id.get())
                 .ok_or_else(|| Self::unknown_job(id))?;
+            if let Some(password) = password {
+                record.pack_password = Some(Arc::new(password));
+            }
             record.archive_passwords.apply(question, Some(decision));
             record.state = JobState::Queued;
             record.awaiting_resume = false;
@@ -479,5 +503,28 @@ mod tests {
         );
         assert!(vfs.metadata(&target).is_err());
         assert_eq!(vfs.call_count(OpKind::Write), 0);
+
+        let generation = engine.job(id).unwrap().generation;
+        let password = || ArchivePassword::new("recovered-pack-secret".into());
+        assert!(engine
+            .resolve_archive_password_with_input(
+                id,
+                ArchivePasswordDecision::Retry,
+                Some(generation - 1),
+                Some(password()),
+            )
+            .is_err());
+        assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+        assert_eq!(vfs.call_count(OpKind::Write), 0);
+        engine
+            .resolve_archive_password_with_input(
+                id,
+                ArchivePasswordDecision::Retry,
+                Some(generation),
+                Some(password()),
+            )
+            .unwrap();
+        assert_eq!(engine.wait(id), Some(JobState::Completed));
+        assert!(vfs.metadata(&target).unwrap().size > 0);
     }
 }

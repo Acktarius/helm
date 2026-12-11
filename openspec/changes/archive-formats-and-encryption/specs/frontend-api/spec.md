@@ -5,8 +5,8 @@
 - `ApiErrorKind` variants `ArchivePasswordRequired { archive, scope, method }`, `ArchivePasswordRejected { archive }`, `ArchiveEncryptionUnsupported { method }`, `ArchiveIndexLimit { limit }`, and `ArchiveNeedsLocalFile { size, cap }`;
 - registered commands `archive.unlock` (arguments `archive`, write-only `password`) and `archive.forget_passwords` (no arguments, palette-visible, no default key binding);
 - a `Query::ArchiveIndexStatus { archive }` result of `Building { compressed_read, compressed_total, members }`, `Ready { members, udf_present }`, `Failed { kind }`, or `NotIndexed`;
-- `file.pack` / Pack job arguments gaining optional `encryption { method, encrypt_names }` and a write-only `password`;
-- a parked-question variant `ArchivePassword { archive, method, attempt, purpose }` with answers `Retry`, `SkipEncrypted`, and `Cancel`.
+- `file.pack` and `JobSubmission::Pack` arguments accepting optional `encryption { method: "aes256", encrypt_names }` and a write-only `password`;
+- a parked-question variant `ArchivePassword { archive, method, attempt, purpose }` with answers `Retry`, `SkipEncrypted`, and `Cancel`, submitted through `Command::ResolveArchivePassword` with the job id and optional observed generation. A read retry follows `archive.unlock`. A creation retry accepts a write-only replacement password.
 
 Write-only password fields SHALL deserialize but MUST NOT appear in any serialized response, event, or snapshot output. Generated desktop types SHALL stay aligned with the schema.
 

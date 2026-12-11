@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
-use helm_api::{ArchiveTestArgs, ConflictPolicy, UnpackArgs, VPathRepr};
-use helm_ops::JobRequest;
+use helm_api::{
+    ArchiveIndexStatus, ArchivePasswordInput, ArchiveTestArgs, ArchiveUnlockArgs, ConflictPolicy,
+    PackArgs, PackEncryption, PackEncryptionMethod, UnpackArgs, VPathRepr,
+};
+use helm_ops::{Engine, JobRequest, JobSpec, OpsError};
 use helm_vfs::{
     open_archive_provider_with_password_source, sniff_archive, ArchiveKey, ArchiveKind,
     ArchivePassword, ArchivePasswordSource, ProviderKind, SevenZArchiveProvider, VPath, VfsError,
@@ -9,28 +12,12 @@ use helm_vfs::{
 };
 
 use super::{commands::parse_command_vpath, ArchivePasswordRetention, Workspace};
-use crate::command::{CommandId, NameArgs, NoArgs, Registry};
+use crate::command::{CommandId, NoArgs, Registry};
 use crate::error::{CoreError, Result};
 
 const UNPACK: &str = "file.unpack";
 pub(crate) const UNLOCK: &str = "archive.unlock";
 pub(crate) const FORGET: &str = "archive.forget_passwords";
-
-#[derive(Debug, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
-pub(crate) struct ArchiveUnlockArgs {
-    archive: VPathRepr,
-    #[serde(skip_serializing, deserialize_with = "read_password")]
-    #[schemars(with = "String")]
-    password: ArchivePassword,
-}
-
-fn read_password<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> std::result::Result<ArchivePassword, D::Error> {
-    let password = <String as serde::Deserialize>::deserialize(deserializer)
-        .map_err(|_| serde::de::Error::custom("password must be a string"))?;
-    Ok(ArchivePassword::new(password))
-}
 
 /// The supplied password is visible only to this verification, never to a
 /// concurrent read of an existing mount.
@@ -81,6 +68,40 @@ impl Workspace {
             });
         }
         self.archive_password_retention = retention;
+    }
+
+    pub(crate) fn archive_index_status(&self, archive: VPathRepr) -> Result<ArchiveIndexStatus> {
+        let path = parse_command_vpath("ArchiveIndexStatus", &archive)?;
+        let Some(status) = self
+            .mounts
+            .resolve(&path)
+            .ok()
+            .and_then(|(provider, relative)| {
+                if relative.segments().is_empty() && provider.kind() == ProviderKind::Archive {
+                    provider.archive_index_status()
+                } else {
+                    None
+                }
+            })
+        else {
+            return Ok(ArchiveIndexStatus::NotIndexed);
+        };
+        Ok(if let Some(error) = status.failure {
+            ArchiveIndexStatus::Failed {
+                kind: crate::error::vfs_error_kind(&error),
+            }
+        } else if status.building {
+            ArchiveIndexStatus::Building {
+                compressed_read: status.compressed_bytes.min(status.archive_size),
+                compressed_total: status.archive_size,
+                members: status.members_found,
+            }
+        } else {
+            ArchiveIndexStatus::Ready {
+                members: status.members_found,
+                udf_present: status.udf_present,
+            }
+        })
     }
 
     pub(super) fn is_archive_mounted(&self, path: &VPath) -> bool {
@@ -181,7 +202,7 @@ fn unlock(ws: &mut Workspace, args: ArchiveUnlockArgs) -> Result<()> {
         });
     }
     let mounted = ws.ensure_archive_chain_mounted(&archive)?;
-    let result = verify_and_remember(ws, &archive, args.password);
+    let result = verify_and_remember(ws, &archive, into_vfs_password(args.password));
     // The target may be a nested archive opened by a job or viewer. Its
     // ancestors were only needed to verify this command. Preserve passwords
     // granted for their first real use and leave the mount table as found.
@@ -252,14 +273,53 @@ fn archive_sources(ws: &mut Workspace) -> Result<Vec<VPath>> {
     Ok(sources)
 }
 
-fn pack(ws: &mut Workspace, args: NameArgs) -> Result<()> {
+fn pack(ws: &mut Workspace, args: PackArgs) -> Result<()> {
     let sources = archive_sources(ws)?;
     let mut destination = ws.other_pane_path()?;
     destination.push(VfsName::from(args.name.as_str()));
-    ws.submit_job(JobRequest::Pack {
+    let request = JobRequest::Pack {
         sources,
         destination,
-    })
+    };
+    let capture = ws.plan_operation_capture(&request);
+    let engine = ws.engine().ok_or(CoreError::NoEngine)?;
+    let job = submit_pack(
+        engine,
+        JobSpec::new(request, ConflictPolicy::Ask),
+        args.encryption,
+        args.password,
+    )
+    .map_err(crate::dispatch::from_ops)?;
+    ws.record_operation_capture(job, capture);
+    Ok(())
+}
+
+pub(crate) fn into_vfs_password(password: ArchivePasswordInput) -> ArchivePassword {
+    ArchivePassword::new(password.expose_secret().to_owned())
+}
+
+pub(crate) fn submit_pack(
+    engine: &Engine,
+    spec: JobSpec,
+    encryption: Option<PackEncryption>,
+    password: Option<ArchivePasswordInput>,
+) -> helm_ops::Result<helm_api::JobId> {
+    match (encryption, password) {
+        (None, None) => engine.submit(spec),
+        (Some(encryption), Some(password)) => match encryption.method {
+            PackEncryptionMethod::Aes256 => engine.submit_encrypted_pack(
+                spec,
+                encryption.encrypt_names,
+                into_vfs_password(password),
+            ),
+        },
+        (Some(_), None) => Err(OpsError::InvalidRequest {
+            message: "enter an archive password".into(),
+        }),
+        (None, Some(_)) => Err(OpsError::InvalidRequest {
+            message: "choose encryption to use a pack password".into(),
+        }),
+    }
 }
 
 fn unpack(ws: &mut Workspace, args: UnpackArgs) -> Result<()> {
@@ -282,6 +342,69 @@ fn unpack(ws: &mut Workspace, args: UnpackArgs) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn archive_api_errors_keep_their_structured_fields() {
+        use helm_api::{ApiError, ApiErrorKind as Kind, ArchivePasswordMethod as Method};
+        use helm_vfs::{ArchiveEncryptionMethod, ArchivePasswordScope, VPath, VfsError};
+
+        let archive = VPath::parse("/locked.zip").unwrap();
+        for (error, expected) in [
+            (
+                VfsError::ArchivePasswordRequired {
+                    archive: archive.clone(),
+                    method: ArchiveEncryptionMethod::ZipAes,
+                    scope: ArchivePasswordScope::Members,
+                },
+                Kind::ArchivePasswordRequired {
+                    archive: "/locked.zip".into(),
+                    method: Method::ZipAes,
+                    scope: helm_api::ArchivePasswordScope::Members,
+                },
+            ),
+            (
+                VfsError::ArchivePasswordRejected {
+                    archive,
+                    method: ArchiveEncryptionMethod::ZipAes,
+                },
+                Kind::ArchivePasswordRejected {
+                    archive: "/locked.zip".into(),
+                },
+            ),
+            (
+                VfsError::ArchiveEncryptionUnsupported {
+                    method: "encryption fixture",
+                },
+                Kind::ArchiveEncryptionUnsupported {
+                    method: "encryption fixture".into(),
+                },
+            ),
+            (
+                VfsError::ArchiveIndexLimit {
+                    limit: "member count",
+                    max: 40,
+                },
+                Kind::ArchiveIndexLimit {
+                    limit: "member count".into(),
+                },
+            ),
+            (
+                VfsError::ArchiveNeedsLocalFile {
+                    size: 400,
+                    cap: 300,
+                },
+                Kind::ArchiveNeedsLocalFile {
+                    size: 400,
+                    cap: 300,
+                },
+            ),
+        ] {
+            let actual = ApiError::from(crate::CoreError::Vfs(error));
+            assert_eq!(actual.kind, expected);
+            let wire = serde_json::to_value(actual).unwrap();
+            assert!(!wire.to_string().contains("\"password\""));
+        }
+    }
+
     #[test]
     fn archive_password_stays_out_of_debug_and_typed_serialization() {
         let password = "confidential-fixture-value";

@@ -825,13 +825,31 @@ fn handle_command_core(
                 }
                 _ => helm_ops::TransferOptions::default(),
             };
+            let mut submission = submission;
+            let pack = if let JobSubmission::Pack {
+                encryption,
+                password,
+                ..
+            } = &mut submission
+            {
+                Some((*encryption, password.take()))
+            } else {
+                None
+            };
             let request = to_job_request(submission)?;
             // Same capture seam as `Command::ImportFiles` above.
             let capture = workspace.plan_operation_capture(&request);
             let spec = helm_ops::JobSpec::new(request, conflict)
                 .with_error_policy(error)
                 .with_transfer_options(options);
-            let id = engine(workspace)?.clone().submit(spec).map_err(from_ops)?;
+            let engine = engine(workspace)?;
+            let id = match pack {
+                Some((encryption, password)) => crate::workspace::archive_commands::submit_pack(
+                    engine, spec, encryption, password,
+                ),
+                None => engine.submit(spec),
+            }
+            .map_err(from_ops)?;
             workspace.record_operation_capture(id, capture);
             Ok(Some(QueryResult::JobQueued(id)))
         }
@@ -863,6 +881,22 @@ fn handle_command_core(
             workspace
                 .finish_transfer_confirmation(outcome, interpretation)
                 .map(|result| Some(QueryResult::TransferConfirmation(result)))
+        }
+        Command::ResolveArchivePassword {
+            job,
+            decision,
+            expected_generation,
+            password,
+        } => {
+            engine(workspace)?
+                .resolve_archive_password_with_input(
+                    job,
+                    decision,
+                    expected_generation,
+                    password.map(crate::workspace::archive_commands::into_vfs_password),
+                )
+                .map_err(from_ops)?;
+            Ok(None)
         }
         Command::ResolveConflictNamed(resolution) => {
             engine(workspace)?
@@ -2152,6 +2186,12 @@ fn handle_query_core(
         Query::FindExtensionGroups => Ok(QueryResult::FindExtensionGroups(
             crate::find::extension_group_table()?.clone(),
         )),
+        Query::ArchiveIndexStatus { archive } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::ArchiveIndexStatus(
+                workspace.archive_index_status(archive)?,
+            ))
+        }
         Query::FindIndexStatus { roots, refresh } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::FindIndexStatus(
@@ -2981,7 +3021,21 @@ pub fn commands_snapshot<C>(
             // keys), but this crate denies `unwrap`/`expect` in production
             // regardless — `Value::Null` is the harmless degenerate
             // fallback, never reached in exercised code.
-            args_schema: serde_json::to_value(&meta.args_schema).unwrap_or(serde_json::Value::Null),
+            args_schema: {
+                let mut schema =
+                    serde_json::to_value(&meta.args_schema).unwrap_or(serde_json::Value::Null);
+                if matches!(meta.id.as_str(), "archive.unlock" | "file.pack") {
+                    // The input schema is in helm-api. Discovery carries only
+                    // the fields a generic frontend can safely inspect.
+                    if let Some(properties) = schema["properties"].as_object_mut() {
+                        properties.remove("password");
+                    }
+                    if let Some(required) = schema["required"].as_array_mut() {
+                        required.retain(|name| name != "password");
+                    }
+                }
+                schema
+            },
             binding_args_schema: meta
                 .binding_args_schema
                 .as_ref()
@@ -4011,6 +4065,14 @@ fn to_job_request(submission: JobSubmission) -> Result<helm_ops::JobRequest> {
             destination,
             ..
         } => to_transfer_request(&sources, &destination, moving),
+        JobSubmission::Pack {
+            sources,
+            destination,
+            ..
+        } => Ok(JobRequest::Pack {
+            sources: to_vpaths(&sources)?,
+            destination: VPath::parse(destination.as_str())?,
+        }),
         JobSubmission::Unpack {
             sources,
             destination,

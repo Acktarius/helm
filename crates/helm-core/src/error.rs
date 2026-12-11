@@ -1535,9 +1535,16 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some("verify the server identity; do not overwrite a changed host key"),
         ),
         CoreError::Vfs(inner) => (
-            Kind::Vfs,
+            vfs_error_kind(inner),
             vfs_target(inner),
-            Some("check the path and permissions, then retry"),
+            Some(match inner {
+                VfsError::ArchivePasswordRequired { .. } => "enter the archive password",
+                VfsError::ArchivePasswordRejected { .. } => "check the password and try again",
+                VfsError::ArchiveEncryptionUnsupported { .. } => "choose a supported encryption method and archive format",
+                VfsError::ArchiveIndexLimit { .. } => "use an archive within the indexing limits",
+                VfsError::ArchiveNeedsLocalFile { .. } => "copy the image to a local folder first",
+                _ => "check the path and permissions, then retry",
+            }),
         ),
         CoreError::Path(_) => (
             Kind::InvalidPath,
@@ -2381,6 +2388,46 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             None,
             Some("open the OS trash in your system file manager"),
         ),
+    }
+}
+
+pub(crate) fn vfs_error_kind(error: &VfsError) -> helm_api::ApiErrorKind {
+    use helm_api::{
+        ApiErrorKind as Kind, ArchivePasswordMethod as Method, ArchivePasswordScope as Scope,
+    };
+    use helm_vfs::{ArchiveEncryptionMethod, ArchivePasswordScope};
+
+    match error {
+        VfsError::ArchivePasswordRequired {
+            archive,
+            scope,
+            method,
+        } => Kind::ArchivePasswordRequired {
+            archive: archive.to_string().into(),
+            scope: match scope {
+                ArchivePasswordScope::Headers => Scope::Headers,
+                ArchivePasswordScope::Members => Scope::Members,
+            },
+            method: match method {
+                ArchiveEncryptionMethod::ZipCrypto => Method::ZipCrypto,
+                ArchiveEncryptionMethod::ZipAes => Method::ZipAes,
+                ArchiveEncryptionMethod::SevenZAes => Method::SevenZAes,
+            },
+        },
+        VfsError::ArchivePasswordRejected { archive, .. } => Kind::ArchivePasswordRejected {
+            archive: archive.to_string().into(),
+        },
+        VfsError::ArchiveEncryptionUnsupported { method } => Kind::ArchiveEncryptionUnsupported {
+            method: (*method).into(),
+        },
+        VfsError::ArchiveIndexLimit { limit, .. } => Kind::ArchiveIndexLimit {
+            limit: (*limit).into(),
+        },
+        VfsError::ArchiveNeedsLocalFile { size, cap } => Kind::ArchiveNeedsLocalFile {
+            size: *size,
+            cap: *cap,
+        },
+        _ => Kind::Vfs,
     }
 }
 

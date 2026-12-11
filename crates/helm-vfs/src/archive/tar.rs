@@ -261,6 +261,11 @@ impl VfsProvider for TarArchiveProvider {
     }
 
     fn metadata(&self, path: &VPath) -> Result<Metadata> {
+        // Navigation checks the archive root before starting its listing
+        // worker. The synthetic root needs no scan of the member headers.
+        if path.segments().is_empty() {
+            return Ok(tar_index::entry_metadata(true, false, 0, None));
+        }
         let (index, _) = self.inner.cache.get(
             &self.inner.parent,
             &self.inner.archive_path,

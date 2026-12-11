@@ -89,7 +89,7 @@ pub fn phase2a_catalog() -> &'static [CommandMeta] {
 
 fn archive_commands() -> [CommandMeta; 3] {
     [
-        CommandMeta::new::<NameArgs>(
+        CommandMeta::new::<helm_api::PackArgs>(
             CommandId::new("file.pack"),
             "Pack to Other Pane",
             Category::File,
@@ -112,10 +112,10 @@ fn archive_commands() -> [CommandMeta; 3] {
 
 fn build_phase2a_commands() -> Vec<CommandMeta> {
     let [pack, unpack, archive_test] = archive_commands();
-    use crate::workspace::archive_commands::{ArchiveUnlockArgs, FORGET, UNLOCK};
+    use crate::workspace::archive_commands::{FORGET, UNLOCK};
 
     let mut commands = vec![
-        CommandMeta::new::<ArchiveUnlockArgs>(
+        CommandMeta::new::<helm_api::ArchiveUnlockArgs>(
             CommandId::new(UNLOCK),
             "Unlock Archive",
             Category::File,

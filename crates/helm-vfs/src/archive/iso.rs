@@ -65,6 +65,7 @@ impl VfsProvider for IsoArchiveProvider {
             members_found: 0,
             building: false,
             udf_present: self.volume.udf_present,
+            failure: None,
         })
     }
 

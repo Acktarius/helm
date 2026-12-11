@@ -14,6 +14,10 @@
 //! readable; queues using the new enum value require matching updated clients.
 //! This extends API v2 / crate 0.2.0 without a new negotiation constant.
 //!
+//! Archive unlock, encrypted pack and mounted index observations extend API v2
+//! / crate 0.2.0. Legacy pack inputs still work. New variants require the paired
+//! core and generated desktop bindings. Archive passwords are input-only.
+//!
 //! # Favorites interchange compatibility (favorites-import-export)
 //!
 //! Bounded import preview, apply, cancellation and export extend API v2 /
@@ -1041,23 +1045,35 @@ pub enum Command {
     /// no-argument command (`helm_core::NoArgs`) expects.
     #[debug(
         "Execute {{ id: {id:?}, args: {safe:?}, binding_chord: {binding_chord:?} }}",
-        safe = if id == "archive.unlock" {
+        safe = if matches!(id.as_str(), "archive.unlock" | "file.pack") {
             &"[REDACTED]" as &dyn ::std::fmt::Debug
         } else {
             args
         }
     )]
+    #[serde(serialize_with = "serialize_execute")]
     Execute {
         id: String,
         #[serde(default)]
         args: serde_json::Value,
         /// Actual resolved shortcut, used only for diagnostics. It does not
         /// select the command, its arguments, or the active pane/tab.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default)]
         binding_chord: Option<String>,
     },
 
     // ------------------------------------------------------------- jobs ---
+    /// Answer the current archive question. For a read retry, unlock the
+    /// archive first. A creation retry can supply the replacement password.
+    ResolveArchivePassword {
+        job: JobId,
+        decision: ArchivePasswordDecision,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_generation: Option<u64>,
+        #[serde(default, skip_serializing)]
+        #[schemars(with = "Option<String>")]
+        password: Option<ArchivePasswordInput>,
+    },
     /// Queue a file operation. The response names the job; the work happens
     /// on a worker and is followed through [`Query::Job`].
     SubmitJob {
@@ -1462,6 +1478,36 @@ pub enum Command {
     /// Open the OS trash in the system file manager (e.g. Finder on macOS)
     /// without reading or enumerating trash directories.
     OpenOsTrash,
+}
+
+// Execute retains its open JSON input for the registry. Omit the credential
+// from the outbound form even before the registry has decoded the arguments.
+fn serialize_execute<S: serde::Serializer>(
+    id: &str,
+    args: &serde_json::Value,
+    binding_chord: &Option<String>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeStruct;
+
+    let mut fields =
+        serializer.serialize_struct("Execute", 2 + usize::from(binding_chord.is_some()))?;
+    fields.serialize_field("id", id)?;
+    match args
+        .as_object()
+        .filter(|_| matches!(id, "archive.unlock" | "file.pack"))
+    {
+        Some(args) => {
+            let safe: std::collections::BTreeMap<_, _> =
+                args.iter().filter(|(key, _)| *key != "password").collect();
+            fields.serialize_field("args", &safe)?;
+        }
+        None => fields.serialize_field("args", args)?,
+    }
+    if let Some(chord) = binding_chord {
+        fields.serialize_field("binding_chord", chord)?;
+    }
+    fields.end()
 }
 
 /// Hard limits for explicit file handoffs; larger batches must be split.
@@ -2513,6 +2559,10 @@ pub enum Query {
     /// schema version plus every group's id, label and extensions — what a
     /// frontend lists and shows as help. Needs no workspace.
     FindExtensionGroups,
+    /// Observe the mounted provider's index without starting a build.
+    ArchiveIndexStatus {
+        archive: VPathRepr,
+    },
     /// Probe the system name index and check coverage for up to
     /// [`FIND_MAX_ROOTS`] folders.
     FindIndexStatus {
@@ -3080,6 +3130,8 @@ pub enum QueryResult {
     Find(FindResult),
     /// Answers [`Query::FindStatus`] — find status and counts, no rows.
     FindStatus(FindStatus),
+    /// Answers [`Query::ArchiveIndexStatus`].
+    ArchiveIndexStatus(ArchiveIndexStatus),
     /// Answers [`Query::FindIndexStatus`].
     FindIndexStatus(FindIndexStatus),
     /// Answers [`Query::FindExtensionGroups`] — the versioned group table.
@@ -6870,6 +6922,94 @@ pub struct FailureDecisions {
     pub abort: DecisionAvailability,
 }
 
+/// Password accepted from the transport and redacted in Debug output.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ArchivePasswordInput(zeroize::Zeroizing<String>);
+
+impl ArchivePasswordInput {
+    pub fn new(password: String) -> Self {
+        Self(zeroize::Zeroizing::new(password))
+    }
+
+    pub fn expose_secret(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl std::fmt::Debug for ArchivePasswordInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+impl<'de> Deserialize<'de> for ArchivePasswordInput {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer)
+            .map(Self::new)
+            .map_err(|_| serde::de::Error::custom("password must be a string"))
+    }
+}
+
+/// Arguments for the registered `archive.unlock` command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArchiveUnlockArgs {
+    pub archive: VPathRepr,
+    #[serde(skip_serializing)]
+    #[schemars(with = "String")]
+    pub password: ArchivePasswordInput,
+}
+
+/// Arguments for `file.pack`. The chosen files are packed to the other pane.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PackArgs {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encryption: Option<PackEncryption>,
+    #[serde(default, skip_serializing)]
+    #[schemars(with = "Option<String>")]
+    pub password: Option<ArchivePasswordInput>,
+}
+
+/// Encryption requested when creating a ZIP or 7z archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PackEncryption {
+    pub method: PackEncryptionMethod,
+    #[serde(default)]
+    pub encrypt_names: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PackEncryptionMethod {
+    Aes256,
+}
+
+/// Index observation for a mounted archive. ISO providers browse directory
+/// records on demand and report zero indexed members.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ArchiveIndexStatus {
+    Building {
+        compressed_read: u64,
+        compressed_total: u64,
+        members: usize,
+    },
+    Ready {
+        members: usize,
+        udf_present: bool,
+    },
+    Failed {
+        kind: ApiErrorKind,
+    },
+    NotIndexed,
+}
+
+/// Which records in the archive require a password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum ArchivePasswordScope {
+    Headers,
+    Members,
+}
+
 /// Why the operation needs an archive password.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum ArchivePasswordPurpose {
@@ -6878,7 +7018,7 @@ pub enum ArchivePasswordPurpose {
 }
 
 /// The archive's encryption method.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum ArchivePasswordMethod {
     ZipCrypto,
     ZipAes,
@@ -7135,6 +7275,16 @@ pub enum JobSubmission {
         destination: VPathRepr,
         #[serde(default, skip_serializing_if = "TransferOptions::is_default")]
         options: TransferOptions,
+    },
+    /// Pack sources to an exact archive path.
+    Pack {
+        sources: Vec<VPathRepr>,
+        destination: VPathRepr,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        encryption: Option<PackEncryption>,
+        #[serde(default, skip_serializing)]
+        #[schemars(with = "Option<String>")]
+        password: Option<ArchivePasswordInput>,
     },
     /// Extract archives named by explicit paths.
     Unpack {
@@ -8689,6 +8839,29 @@ pub enum TransferFilterProblem {
 /// every failure into one stringly-typed variant.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum ApiErrorKind {
+    #[serde(rename = "archive_password_required")]
+    ArchivePasswordRequired {
+        archive: VPathRepr,
+        scope: ArchivePasswordScope,
+        method: ArchivePasswordMethod,
+    },
+    #[serde(rename = "archive_password_rejected")]
+    ArchivePasswordRejected {
+        archive: VPathRepr,
+    },
+    #[serde(rename = "archive_encryption_unsupported")]
+    ArchiveEncryptionUnsupported {
+        method: String,
+    },
+    #[serde(rename = "archive_index_limit")]
+    ArchiveIndexLimit {
+        limit: String,
+    },
+    #[serde(rename = "archive_needs_local_file")]
+    ArchiveNeedsLocalFile {
+        size: u64,
+        cap: u64,
+    },
     InvalidTransferPattern {
         field: String,
         index: usize,
@@ -9297,6 +9470,10 @@ pub struct PublicApiSurface {
     pub folder_tree_commands: FolderTreeCommandContracts,
     pub compare_files_args: CompareFilesArgs,
     pub change_attributes_args: ChangeAttributesArgs,
+    /// Request schemas for registered archive commands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_unlock_args: Option<ArchiveUnlockArgs>,
+    pub pack_args: PackArgs,
     pub unpack_args: UnpackArgs,
     pub archive_test_args: ArchiveTestArgs,
     pub split_file_args: SplitFileArgs,
@@ -10704,6 +10881,12 @@ mod tests {
                 },
             },
             compare_files_args: CompareFilesArgs::default(),
+            archive_unlock_args: None,
+            pack_args: PackArgs {
+                name: "fixture.zip".into(),
+                encryption: None,
+                password: None,
+            },
             unpack_args: UnpackArgs {
                 dest: Some(VPathRepr::from("/out")),
                 each_to_separate_subdir: true,
@@ -13531,6 +13714,103 @@ quick_search: None,
             serde_json::from_value::<FindSkipReason>(wire).expect("reason"),
             reason
         );
+    }
+
+    #[test]
+    fn archive_api_contracts() {
+        let schema = serde_json::to_value(schemars::schema_for!(PublicApiSurface)).unwrap();
+        let definitions = &schema["definitions"];
+        for name in ["ArchiveUnlockArgs", "PackArgs"] {
+            assert_eq!(
+                definitions[name]["properties"]["password"]["writeOnly"], true,
+                "{name}"
+            );
+        }
+        let query = serde_json::from_value::<Query>(json!({
+            "ArchiveIndexStatus": {"archive": "/fixture.tar.zst"}
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(query).unwrap(),
+            json!({
+                "ArchiveIndexStatus": {"archive": "/fixture.tar.zst"}
+            })
+        );
+        let command = serde_json::from_value::<Command>(json!({
+            "Execute": {"id": "file.pack", "args": {"name": "out.zip", "password": "fixture-secret"}}
+        })).unwrap();
+        assert!(!format!("{command:?}").contains("fixture-secret"));
+        assert!(serde_json::to_value(command).unwrap()["Execute"]["args"]
+            .get("password")
+            .is_none());
+
+        let unlock: ArchiveUnlockArgs = serde_json::from_value(json!({
+            "archive": "/fixture.zip", "password": "fixture-secret"
+        }))
+        .unwrap();
+        assert_eq!(unlock.password.expose_secret(), "fixture-secret");
+        let pack: PackArgs = serde_json::from_value(json!({
+            "name": "out.zip", "encryption": {"method": "aes256"}, "password": "fixture-secret"
+        }))
+        .unwrap();
+        assert_eq!(
+            pack.password.as_ref().unwrap().expose_secret(),
+            "fixture-secret"
+        );
+        let legacy: PackArgs = serde_json::from_value(json!({"name": "legacy.zip"})).unwrap();
+        assert_eq!(
+            serde_json::to_value(legacy).unwrap(),
+            json!({"name": "legacy.zip"})
+        );
+        let answer: Command = serde_json::from_value(json!({
+            "ResolveArchivePassword": {"job": 42, "decision": "Retry", "password": "fixture-secret"}
+        }))
+        .unwrap();
+        for debug in [
+            format!("{unlock:?}"),
+            format!("{pack:?}"),
+            format!("{answer:?}"),
+        ] {
+            assert!(debug.contains("[REDACTED]"));
+            assert!(!debug.contains("fixture-secret"));
+        }
+        for output in [
+            serde_json::to_value(unlock).unwrap(),
+            serde_json::to_value(pack).unwrap(),
+            serde_json::to_value(answer).unwrap(),
+        ] {
+            assert_no_archive_password(&output);
+        }
+    }
+
+    fn assert_no_archive_password(value: &Value) {
+        match value {
+            Value::Object(object) => {
+                assert!(
+                    !object.contains_key("password"),
+                    "unexpected password field"
+                );
+                for child in object.values() {
+                    assert_no_archive_password(child);
+                }
+            }
+            Value::Array(children) => children.iter().for_each(assert_no_archive_password),
+            Value::String(value) => assert!(!value.contains("fixture-secret")),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn archive_api_all_output_schemas_exclude_password() {
+        // Each root schema includes its reachable definitions. Generate them
+        // separately so write-only input declarations cannot hide a leak.
+        for schema in [
+            schemars::schema_for!(QueryResult),
+            schemars::schema_for!(Event),
+            schemars::schema_for!(ApiError),
+        ] {
+            assert_no_archive_password(&serde_json::to_value(schema).unwrap());
+        }
     }
 
     #[test]

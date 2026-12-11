@@ -46,7 +46,7 @@ describe("file outcome state — Expired is never Waiting or Copied", () => {
   });
 
   it("Settled Succeeded is Copied for a copy job, Skipped/Failed stay truthful", () => {
-    const settled = (result: "Succeeded" | "Skipped" | "Failed"): FileOutcomeRow => ({
+    const settled = (result: "Succeeded" | "Skipped" | "SkippedEncrypted" | "Failed"): FileOutcomeRow => ({
       Settled: {
         path: "/a",
         result,
@@ -56,6 +56,7 @@ describe("file outcome state — Expired is never Waiting or Copied", () => {
     });
     expect(fileOutcomeState(settled("Succeeded"), { verb: "copy" })).toBe("Copied");
     expect(fileOutcomeState(settled("Skipped"), { verb: "copy" })).toBe("Skipped");
+    expect(fileOutcomeState(settled("SkippedEncrypted"), { verb: "copy" })).toBe("Skipped");
     expect(fileOutcomeState(settled("Failed"), { verb: "copy" })).toBe("Failed");
   });
 });

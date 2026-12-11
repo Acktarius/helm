@@ -25,6 +25,7 @@ expression: rendered
     "find_alias_expectation",
     "folder_tree_commands",
     "job_submission",
+    "pack_args",
     "path",
     "project_places_contracts",
     "provider_kind",
@@ -115,6 +116,17 @@ expression: rendered
     "archive_test_args": {
       "$ref": "#/definitions/ArchiveTestArgs"
     },
+    "archive_unlock_args": {
+      "description": "Request schemas for registered archive commands.",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/ArchiveUnlockArgs"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "change_attributes_args": {
       "$ref": "#/definitions/ChangeAttributesArgs"
     },
@@ -167,6 +179,9 @@ expression: rendered
     },
     "job_submission": {
       "$ref": "#/definitions/JobSubmission"
+    },
+    "pack_args": {
+      "$ref": "#/definitions/PackArgs"
     },
     "path": {
       "type": "string"
@@ -1027,6 +1042,122 @@ expression: rendered
             "FolderTargetStale",
             "TransferCaptureBusy"
           ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "archive_password_required"
+          ],
+          "properties": {
+            "archive_password_required": {
+              "type": "object",
+              "required": [
+                "archive",
+                "method",
+                "scope"
+              ],
+              "properties": {
+                "archive": {
+                  "type": "string"
+                },
+                "method": {
+                  "$ref": "#/definitions/ArchivePasswordMethod"
+                },
+                "scope": {
+                  "$ref": "#/definitions/ArchivePasswordScope"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "archive_password_rejected"
+          ],
+          "properties": {
+            "archive_password_rejected": {
+              "type": "object",
+              "required": [
+                "archive"
+              ],
+              "properties": {
+                "archive": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "archive_encryption_unsupported"
+          ],
+          "properties": {
+            "archive_encryption_unsupported": {
+              "type": "object",
+              "required": [
+                "method"
+              ],
+              "properties": {
+                "method": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "archive_index_limit"
+          ],
+          "properties": {
+            "archive_index_limit": {
+              "type": "object",
+              "required": [
+                "limit"
+              ],
+              "properties": {
+                "limit": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "archive_needs_local_file"
+          ],
+          "properties": {
+            "archive_needs_local_file": {
+              "type": "object",
+              "required": [
+                "cap",
+                "size"
+              ],
+              "properties": {
+                "cap": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "size": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         },
         {
           "type": "object",
@@ -2878,6 +3009,149 @@ expression: rendered
         }
       }
     },
+    "ArchiveIndexStatus": {
+      "description": "Index observation for a mounted archive. ISO providers browse directory records on demand and report zero indexed members.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "NotIndexed"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "Building"
+          ],
+          "properties": {
+            "Building": {
+              "type": "object",
+              "required": [
+                "compressed_read",
+                "compressed_total",
+                "members"
+              ],
+              "properties": {
+                "compressed_read": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "compressed_total": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "members": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Ready"
+          ],
+          "properties": {
+            "Ready": {
+              "type": "object",
+              "required": [
+                "members",
+                "udf_present"
+              ],
+              "properties": {
+                "members": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                },
+                "udf_present": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Failed"
+          ],
+          "properties": {
+            "Failed": {
+              "type": "object",
+              "required": [
+                "kind"
+              ],
+              "properties": {
+                "kind": {
+                  "$ref": "#/definitions/ApiErrorKind"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ArchivePasswordDecision": {
+      "description": "Answer to an archive password request.",
+      "type": "string",
+      "enum": [
+        "Retry",
+        "SkipEncrypted",
+        "Cancel"
+      ]
+    },
+    "ArchivePasswordMethod": {
+      "description": "The archive's encryption method.",
+      "type": "string",
+      "enum": [
+        "ZipCrypto",
+        "ZipAes",
+        "SevenZAes"
+      ]
+    },
+    "ArchivePasswordPurpose": {
+      "description": "Why the operation needs an archive password.",
+      "type": "string",
+      "enum": [
+        "Read",
+        "Create"
+      ]
+    },
+    "ArchivePasswordQuestion": {
+      "description": "An unanswered archive password request. Contains no password.",
+      "type": "object",
+      "required": [
+        "archive",
+        "attempt",
+        "method",
+        "purpose"
+      ],
+      "properties": {
+        "archive": {
+          "type": "string"
+        },
+        "attempt": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "method": {
+          "$ref": "#/definitions/ArchivePasswordMethod"
+        },
+        "purpose": {
+          "$ref": "#/definitions/ArchivePasswordPurpose"
+        }
+      }
+    },
     "ArchivePasswordRetention": {
       "description": "How long a workspace remembers archive passwords in memory.",
       "oneOf": [
@@ -2895,6 +3169,14 @@ expression: rendered
             "until_exit"
           ]
         }
+      ]
+    },
+    "ArchivePasswordScope": {
+      "description": "Which records in the archive require a password.",
+      "type": "string",
+      "enum": [
+        "Headers",
+        "Members"
       ]
     },
     "ArchiveSettings": {
@@ -3020,6 +3302,23 @@ expression: rendered
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        }
+      }
+    },
+    "ArchiveUnlockArgs": {
+      "description": "Arguments for the registered `archive.unlock` command.",
+      "type": "object",
+      "required": [
+        "archive",
+        "password"
+      ],
+      "properties": {
+        "archive": {
+          "type": "string"
+        },
+        "password": {
+          "writeOnly": true,
+          "type": "string"
         }
       }
     },
@@ -5154,6 +5453,7 @@ expression: rendered
                 },
                 "binding_chord": {
                   "description": "Actual resolved shortcut, used only for diagnostics. It does not select the command, its arguments, or the active pane/tab.",
+                  "default": null,
                   "type": [
                     "string",
                     "null"
@@ -5161,6 +5461,48 @@ expression: rendered
                 },
                 "id": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answer the current archive question. For a read retry, unlock the archive first. A creation retry can supply the replacement password.",
+          "type": "object",
+          "required": [
+            "ResolveArchivePassword"
+          ],
+          "properties": {
+            "ResolveArchivePassword": {
+              "type": "object",
+              "required": [
+                "decision",
+                "job"
+              ],
+              "properties": {
+                "decision": {
+                  "$ref": "#/definitions/ArchivePasswordDecision"
+                },
+                "expected_generation": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "password": {
+                  "writeOnly": true,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               }
             }
@@ -12788,6 +13130,7 @@ expression: rendered
       "enum": [
         "Succeeded",
         "Skipped",
+        "SkippedEncrypted",
         "Failed",
         "verified",
         "verify_failed"
@@ -19904,6 +20247,51 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Pack sources to an exact archive path.",
+          "type": "object",
+          "required": [
+            "Pack"
+          ],
+          "properties": {
+            "Pack": {
+              "type": "object",
+              "required": [
+                "destination",
+                "sources"
+              ],
+              "properties": {
+                "destination": {
+                  "type": "string"
+                },
+                "encryption": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/PackEncryption"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "password": {
+                  "writeOnly": true,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "sources": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Extract archives named by explicit paths.",
           "type": "object",
           "required": [
@@ -23792,6 +24180,57 @@ expression: rendered
         }
       }
     },
+    "PackArgs": {
+      "description": "Arguments for `file.pack`. The chosen files are packed to the other pane.",
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "encryption": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PackEncryption"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "password": {
+          "writeOnly": true,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "PackEncryption": {
+      "description": "Encryption requested when creating a ZIP or 7z archive.",
+      "type": "object",
+      "required": [
+        "method"
+      ],
+      "properties": {
+        "encrypt_names": {
+          "default": false,
+          "type": "boolean"
+        },
+        "method": {
+          "$ref": "#/definitions/PackEncryptionMethod"
+        }
+      }
+    },
+    "PackEncryptionMethod": {
+      "type": "string",
+      "enum": [
+        "aes256"
+      ]
+    },
     "PairOpenMode": {
       "description": "How a pair activation reaches its two panes.",
       "oneOf": [
@@ -24262,6 +24701,18 @@ expression: rendered
           "properties": {
             "Failure": {
               "$ref": "#/definitions/FailureDecisions"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "ArchivePassword"
+          ],
+          "properties": {
+            "ArchivePassword": {
+              "$ref": "#/definitions/ArchivePasswordQuestion"
             }
           },
           "additionalProperties": false
@@ -27349,6 +27800,27 @@ expression: rendered
           ]
         },
         {
+          "description": "Observe the mounted provider's index without starting a build.",
+          "type": "object",
+          "required": [
+            "ArchiveIndexStatus"
+          ],
+          "properties": {
+            "ArchiveIndexStatus": {
+              "type": "object",
+              "required": [
+                "archive"
+              ],
+              "properties": {
+                "archive": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Probe the system name index and check coverage for up to [`FIND_MAX_ROOTS`] folders.",
           "type": "object",
           "required": [
@@ -29480,6 +29952,19 @@ expression: rendered
           "properties": {
             "FindStatus": {
               "$ref": "#/definitions/FindStatus"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::ArchiveIndexStatus`].",
+          "type": "object",
+          "required": [
+            "ArchiveIndexStatus"
+          ],
+          "properties": {
+            "ArchiveIndexStatus": {
+              "$ref": "#/definitions/ArchiveIndexStatus"
             }
           },
           "additionalProperties": false

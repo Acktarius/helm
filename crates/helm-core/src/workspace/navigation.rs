@@ -2235,6 +2235,234 @@ mod tests {
     }
 
     #[test]
+    fn archive_api_mounted_index_reports_live_tar_progress_and_iso_udf() {
+        use helm_api::{ArchiveIndexStatus as Status, Query, QueryResult};
+        use helm_testkit::{FaultRule, OpKind};
+
+        let tar = include_bytes!("../../../helm-vfs/tests/fixtures/compressed-tar/nested.tar.zst");
+        let iso = include_bytes!("../../../helm-vfs/fuzz/corpus/iso_list/udf_bridge");
+        let vfs = FakeVfs::builder()
+            .file_with_content("/sample.tar.zst", tar.as_slice())
+            .file_with_content("/sample.iso", iso.as_slice())
+            .file_with_content("/broken.tar.zst", tar[..4].to_vec())
+            .build();
+        let vfs = Arc::new(vfs);
+        let mut mounted = helm_vfs::MountTable::new();
+        mounted.mount(vp("/"), vfs.clone());
+        let mut ws = Workspace::new(mounted, vp("/"), vp("/")).unwrap();
+        wait_tab_complete(&ws, PaneSide::Left);
+        wait_tab_complete(&ws, PaneSide::Right);
+        let registry = crate::build_registry().unwrap();
+        let keymap = crate::keymap::default_keymap().unwrap();
+        let query = |ws: &mut Workspace, archive: &str| {
+            let result = crate::handle_query(
+                Some(ws),
+                &registry,
+                &keymap,
+                Query::ArchiveIndexStatus {
+                    archive: archive.into(),
+                },
+            )
+            .unwrap();
+            let QueryResult::ArchiveIndexStatus(status) = result else {
+                panic!("expected archive index status, got {result:?}");
+            };
+            status
+        };
+        assert_eq!(query(&mut ws, "/sample.tar.zst"), Status::NotIndexed);
+
+        // Hold the worker first at the source open and then at its final
+        // backing-file identity check. Both observations are still Building.
+        let (open_rule, open_gate) = FaultRule::hang(OpKind::Read);
+        let (finish_rule, finish_gate) = FaultRule::hang(OpKind::Metadata);
+        let path = vp("/sample.tar.zst");
+        vfs.schedule(open_rule.on_path(&path).after_calls(1));
+        vfs.schedule(finish_rule.on_path(&path).after_calls(1));
+        let (starting, progressed) = std::thread::scope(|scope| {
+            let (done, watchdog) = std::sync::mpsc::channel();
+            let open = open_gate.clone();
+            let finish = finish_gate.clone();
+            scope.spawn(move || {
+                // Release even if navigation regresses to waiting on the index.
+                let _ = watchdog.recv_timeout(Duration::from_secs(5));
+                open.release();
+                finish.release();
+            });
+            ws.open_archive(PaneSide::Left, path).unwrap();
+            assert!(
+                open_gate.wait_until_entered(Duration::from_secs(5)),
+                "the indexing source never opened"
+            );
+            let starting = query(&mut ws, "/sample.tar.zst");
+            open_gate.release();
+            assert!(
+                finish_gate.wait_until_entered(Duration::from_secs(5)),
+                "the index never reached its final identity check"
+            );
+            let progressed = query(&mut ws, "/sample.tar.zst");
+            done.send(()).unwrap();
+            (starting, progressed)
+        });
+        assert_eq!(
+            starting,
+            Status::Building {
+                compressed_read: 0,
+                compressed_total: tar.len() as u64,
+                members: 0,
+            }
+        );
+        assert!(
+            matches!(progressed, Status::Building { compressed_read, compressed_total, members: 1 }
+            if compressed_read > 0 && compressed_read <= compressed_total && compressed_total == tar.len() as u64)
+        );
+
+        wait_tab_complete(&ws, PaneSide::Left);
+        assert!(matches!(
+            query(&mut ws, "/sample.tar.zst"),
+            Status::Ready {
+                members: 1,
+                udf_present: false
+            }
+        ));
+        assert_eq!(query(&mut ws, "/sample.tar.zst/child"), Status::NotIndexed);
+
+        ws.open_archive(PaneSide::Right, vp("/sample.iso")).unwrap();
+        assert_eq!(
+            query(&mut ws, "/sample.iso"),
+            Status::Ready {
+                members: 0,
+                udf_present: true
+            }
+        );
+
+        ws.open_archive(PaneSide::Left, vp("/broken.tar.zst"))
+            .unwrap();
+        wait_tab_complete(&ws, PaneSide::Left);
+        assert!(matches!(
+            query(&mut ws, "/broken.tar.zst"),
+            Status::Failed { .. }
+        ));
+    }
+
+    #[test]
+    fn archive_api_pack_uses_encryption_through_both_dispatch_paths() {
+        use helm_api::{Command, QueryResult};
+
+        let vfs = FakeVfs::builder()
+            .dir("/in")
+            .dir("/out")
+            .file_with_content("/in/member.txt", b"pack round trip".as_slice())
+            .build();
+        let mut ws = workspace(vfs, "/in", "/out");
+        cursor_to_row_named(&mut ws, PaneSide::Left, "member.txt");
+        let engine = Arc::new(helm_ops::Engine::new(
+            ws.vfs_provider(),
+            ws.job_event_sink(),
+        ));
+        ws.attach_engine(engine.clone());
+        let registry = crate::build_registry().unwrap();
+        let events = ws.subscribe();
+        let keymap = crate::keymap::default_keymap().unwrap();
+        let commands = crate::handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            helm_api::Query::Commands { query: None },
+        )
+        .unwrap();
+        let QueryResult::Commands(commands) = commands else {
+            panic!("expected command discovery")
+        };
+        let forget = commands
+            .iter()
+            .find(|command| command.id == "archive.forget_passwords")
+            .unwrap();
+        assert!(forget.bindings.is_empty() && !forget.requires_arguments && !forget.internal);
+        for id in ["archive.unlock", "file.pack"] {
+            let command = commands.iter().find(|command| command.id == id).unwrap();
+            assert!(!serde_json::to_string(command)
+                .unwrap()
+                .contains("\"password\""));
+        }
+        let password = "pack-test-secret";
+        let encryption = serde_json::json!({"method": "aes256", "encrypt_names": false});
+        let execute = |id: &str, args| Command::Execute {
+            id: id.into(),
+            args,
+            binding_chord: None,
+        };
+        let submit: Command = serde_json::from_value(serde_json::json!({
+            "SubmitJob": { "submission": { "Pack": { "sources": ["/in/member.txt"],
+                "destination": "/out/direct.zip", "encryption": encryption, "password": password }},
+                "conflict": "Fail", "error": "Ask" }
+        }))
+        .unwrap();
+        let Some(QueryResult::JobQueued(direct)) =
+            crate::handle_command(&mut ws, &registry, submit).unwrap()
+        else {
+            panic!("expected the submitted pack job");
+        };
+        crate::handle_command(
+            &mut ws,
+            &registry,
+            execute(
+                "file.pack",
+                serde_json::json!({
+                    "name": "chosen.zip", "encryption": encryption, "password": password
+                }),
+            ),
+        )
+        .unwrap();
+        let chosen = engine
+            .jobs()
+            .into_iter()
+            .find(|job| job.id != direct)
+            .unwrap()
+            .id;
+        for (job, path) in [(direct, "/out/direct.zip"), (chosen, "/out/chosen.zip")] {
+            assert_eq!(engine.wait(job), Some(helm_ops::JobState::Completed));
+            ws.open_archive(PaneSide::Right, vp(path)).unwrap();
+            let member = vp(&format!("{path}/member.txt"));
+            assert!(matches!(
+                ws.mounts.read(&member),
+                Err(helm_vfs::VfsError::ArchivePasswordRequired { .. })
+            ));
+            crate::handle_command(
+                &mut ws,
+                &registry,
+                execute(
+                    "archive.unlock",
+                    serde_json::json!({
+                        "archive": path, "password": password
+                    }),
+                ),
+            )
+            .unwrap();
+            assert_eq!(
+                ws.mounts.read(&member).unwrap().read_to_end().unwrap(),
+                b"pack round trip"
+            );
+            let reply = crate::handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                helm_api::Query::Job { job },
+            )
+            .unwrap();
+            let wire = serde_json::to_string(&reply).unwrap();
+            assert!(!wire.contains("\"password\"") && !wire.contains(password));
+        }
+        let event = loop {
+            let event = crate::to_api_event(events.recv_timeout(Duration::from_secs(5)).unwrap());
+            if let Some(helm_api::Event::JobUpdated { .. }) = &event {
+                break event;
+            }
+        };
+        let wire = serde_json::to_string(&event).unwrap();
+        assert!(!wire.contains("\"password\"") && !wire.contains(password));
+    }
+
+    #[test]
     fn archive_password_header_enter_refuses_without_mount_then_retries() {
         let archive = vp("/data/locked.7z");
         let vfs = FakeVfs::builder()
@@ -2358,13 +2586,38 @@ mod tests {
             .dispatch(&mut ws, "view.open", serde_json::Value::Null)
             .unwrap();
         assert_eq!(ws.viewer_session().unwrap().path(), &member);
-        engine
-            .resolve_archive_password(
-                job.id,
-                helm_api::ArchivePasswordDecision::Retry,
-                Some(parked.generation),
-            )
-            .unwrap();
+        let keymap = crate::keymap::default_keymap().unwrap();
+        let reply = crate::handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            helm_api::Query::Job { job: job.id },
+        )
+        .unwrap();
+        let wire = serde_json::to_value(reply).unwrap();
+        assert_eq!(
+            wire["Job"]["decisions"]["ArchivePassword"],
+            serde_json::json!({
+                "archive": "/data/outer.zip/locked.zip",
+                "method": "ZipAes",
+                "purpose": "Read",
+                "attempt": 1
+            })
+        );
+        let output = wire.to_string();
+        assert!(!output.contains("\"password\""));
+        assert!(!output.contains("helm-fixture"));
+        crate::handle_command(
+            &mut ws,
+            &registry,
+            helm_api::Command::ResolveArchivePassword {
+                job: job.id,
+                decision: helm_api::ArchivePasswordDecision::Retry,
+                expected_generation: Some(parked.generation),
+                password: None,
+            },
+        )
+        .unwrap();
         assert_eq!(engine.wait(job.id), Some(helm_ops::JobState::Completed));
         let mut destination = ws.mounts.read(&vp("/out/member.txt")).unwrap();
         let mut actual = [0; 128];

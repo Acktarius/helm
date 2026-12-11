@@ -68,6 +68,7 @@ function fileOutcomeKind(row: FileOutcomeRow, opts: { currentPath?: string }): F
     case "Succeeded":
       return "succeeded";
     case "Skipped":
+    case "SkippedEncrypted":
       return "skipped";
     case "Failed":
       return "failed";

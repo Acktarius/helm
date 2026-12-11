@@ -10,6 +10,7 @@ derive_more = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 schemars = { workspace = true }
+zeroize = "1.9"
 
 [dev-dependencies]
 insta = { workspace = true }

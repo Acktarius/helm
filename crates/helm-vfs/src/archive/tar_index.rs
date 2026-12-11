@@ -16,13 +16,14 @@ use crate::{
 };
 
 /// Browse status of a mounted archive, including index progress when applicable.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArchiveIndexStatus {
     pub compressed_bytes: u64,
     pub archive_size: u64,
     pub members_found: usize,
     pub building: bool,
     pub udf_present: bool,
+    pub failure: Option<VfsError>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -169,17 +170,17 @@ impl Cache {
     pub fn status(&self) -> Option<ArchiveIndexStatus> {
         let slot = self.current.lock().unwrap_or_else(|err| err.into_inner());
         let build = slot.as_ref()?;
-        let building = build
-            .result
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .is_none();
+        let result = build.result.lock().unwrap_or_else(|err| err.into_inner());
         Some(ArchiveIndexStatus {
             compressed_bytes: build.compressed.load(Ordering::Relaxed),
             archive_size: build.identity.size,
             members_found: build.found.load(Ordering::Relaxed),
-            building,
+            building: result.is_none(),
             udf_present: false,
+            failure: result
+                .as_ref()
+                .and_then(|result| result.as_ref().err())
+                .cloned(),
         })
     }
 }
@@ -306,7 +307,12 @@ pub(super) fn entries(index: &[Member], path: &VPath, key: &str) -> Result<Vec<D
         .collect())
 }
 
-fn entry_metadata(directory: bool, is_hidden: bool, size: u64, mtime: Option<i64>) -> Metadata {
+pub(super) fn entry_metadata(
+    directory: bool,
+    is_hidden: bool,
+    size: u64,
+    mtime: Option<i64>,
+) -> Metadata {
     Metadata {
         attributes: Default::default(),
         object_identity: None,
