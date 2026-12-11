@@ -27,6 +27,9 @@ Stdin grammar:
   query favorites-quick-menu <left|right>
   query selection-summary <left|right>
   query selection|cursor|path|listing-status <left|right>
+  query archive-index <path>   # status for a mounted archive VPath
+  exec archive.unlock {"archive":"VPATH","password":"..."}   # stdin only
+  exec archive.forget_passwords
   query locations
   query location-capabilities [VPath]
   query network-shares
