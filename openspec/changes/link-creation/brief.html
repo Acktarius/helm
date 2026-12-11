@@ -1,0 +1,27 @@
+<!-- forge-brief-specs-hash:cfeaa23ddaa41a0e -->
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Create links in Helm</title>
+<style>body{max-width:46rem;margin:3rem auto;padding:0 1rem;font:17px/1.5 system-ui;color:#17283b;background:white}h2{font-size:1.2rem;margin-top:1.7rem}kbd,code{background:#edf3fa;padding:.12rem .25rem}li{margin:.35rem 0}header{border-bottom:2px solid #287066}</style>
+<header><h1>Create links in Helm</h1>
+<p>Keep one copy of a file or folder and reach it from another location. Select the originals in one pane and create links in the other.</p></header>
+<h2>What you get</h2>
+<ul><li>Symbolic links can use an absolute path or a relative path that travels with a project.</li>
+<li>A hard link adds a name for the same file on one volume. Editing the file through either name changes the same data.</li>
+<li>Windows junctions point to local folders. Windows may require Developer Mode for symbolic links.</li></ul>
+<h2>How it works</h2>
+<p>Helm checks which choices the destination supports. One queued job handles the selection, reports individual failures and lets you cancel the remaining work. An existing name always stays intact.</p>
+<pre class="mermaid">flowchart LR
+  A[Select targets] --> B[Check choices]
+  B --> C[Confirm link names]
+  C --> D[Create links]
+  D --> E[Undo when safe]</pre>
+<h2>What changes for you</h2>
+<p>Press <kbd>Ctrl+Shift+F5</kbd> or choose Create link in the command palette. Review the destination, link kind and target before confirming. For scripts, run <code>helm-cli link --check --json TARGET DEST-DIR</code> to preview the choices.</p>
+<h2>Risks and open questions</h2>
+<p>Undo requires proof that each name still identifies the created link. It protects the last name of a hard-linked file. Remote links lack this proof. Remote symbolic links remain disabled until their target order has been tested with OpenSSH.</p>
+<h2>Out of scope</h2><p>Windows shell shortcuts, overwriting existing names, elevation prompts and links between separate connections.</p>
+<h2>Work overview</h2>
+<ul><li>File system rules and shared tests (3 tasks)</li><li>Local and remote support (4)</li><li>Queue and undo (2)</li><li>Commands and availability checks (3)</li><li>CLI, desktop and terminal controls (3)</li><li>Guides and design record (2)</li><li>On-disk verification and regression tests (3)</li></ul>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>if(window.mermaid)mermaid.initialize({startOnLoad:true})</script></html>

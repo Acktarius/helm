@@ -2050,6 +2050,11 @@ enum RequestRecord {
         from: PathRecord,
         to: PathRecord,
     },
+    CreateLinks {
+        pairs: Vec<(PathRecord, PathRecord)>,
+        kind: helm_vfs::LinkKind,
+        relative: bool,
+    },
     MultiRename {
         pairs: Vec<(PathRecord, PathRecord)>,
     },
@@ -2258,6 +2263,18 @@ impl RequestRecord {
                     .map(|(from, to)| (PathRecord::of(from), PathRecord::of(to)))
                     .collect(),
             },
+            JobRequest::CreateLinks {
+                pairs,
+                kind,
+                relative,
+            } => Self::CreateLinks {
+                kind: *kind,
+                relative: *relative,
+                pairs: pairs
+                    .iter()
+                    .map(|(from, to)| (PathRecord::of(from), PathRecord::of(to)))
+                    .collect(),
+            },
             JobRequest::MultiRename { pairs } => Self::MultiRename {
                 pairs: pairs
                     .iter()
@@ -2396,6 +2413,18 @@ impl RequestRecord {
             },
             Self::TransferPairs { op, pairs } => JobRequest::TransferPairs {
                 op: *op,
+                pairs: pairs
+                    .iter()
+                    .map(|(from, to)| (from.to_vpath(), to.to_vpath()))
+                    .collect(),
+            },
+            Self::CreateLinks {
+                pairs,
+                kind,
+                relative,
+            } => JobRequest::CreateLinks {
+                kind: *kind,
+                relative: *relative,
                 pairs: pairs
                     .iter()
                     .map(|(from, to)| (from.to_vpath(), to.to_vpath()))
@@ -2586,6 +2615,18 @@ impl RequestRecord {
                 },
                 pairs.len() as u64,
             ),
+            Self::CreateLinks {
+                pairs,
+                kind,
+                relative,
+            } => (
+                Self::CreateLinks {
+                    pairs: pairs.iter().take(1).cloned().collect(),
+                    kind: *kind,
+                    relative: *relative,
+                },
+                pairs.len() as u64,
+            ),
             Self::MultiRename { pairs } => (
                 Self::MultiRename {
                     pairs: pairs.iter().take(1).cloned().collect(),
@@ -2656,7 +2697,9 @@ impl RequestRecord {
                 source.exact && target.exact
             }
             Self::Rename { from, to } => from.exact && to.exact,
-            Self::MultiRename { pairs } | Self::TransferPairs { pairs, .. } => {
+            Self::CreateLinks { pairs, .. }
+            | Self::MultiRename { pairs }
+            | Self::TransferPairs { pairs, .. } => {
                 pairs.iter().all(|(from, to)| from.exact && to.exact)
             }
             Self::Mkdir { path } | Self::MkdirAll { path, .. } | Self::CreateFile { path } => {
@@ -5588,7 +5631,27 @@ fn fold(records: Vec<Record>) -> Recovered {
                         entry.exact = false;
                     }
                     state.verified_copies.remove(&index);
-                    state.in_flight.push((index, target.to_vpath(), tag));
+                    let path = target.to_vpath();
+                    if let Some(item) = entry.items.get(index) {
+                        if matches!(item.action(), crate::ItemAction::CreateLink { .. })
+                            && item.target() != &path
+                        {
+                            // Rename-beside emits a second Started before publication.
+                            // Replay that sibling, never choose yet another suffix.
+                            if item.target().segments().split_last().map(|(_, p)| p)
+                                == path.segments().split_last().map(|(_, p)| p)
+                            {
+                                crate::job::apply_named_target(
+                                    &mut entry.items,
+                                    index,
+                                    path.clone(),
+                                );
+                            } else {
+                                entry.exact = false;
+                            }
+                        }
+                    }
+                    state.in_flight.push((index, path, tag));
                     state.in_flight_items.insert(index);
                 }
             }
@@ -6851,6 +6914,12 @@ fn rebuild(
     let item = match action {
         ItemAction::CreateDir => PlanItem::create_dir(target),
         ItemAction::EnsureDir => PlanItem::ensure_dir(target),
+        ItemAction::CreateLink { kind, relative } => PlanItem::create_link(
+            source.map_or_else(empty_path, PathRecord::to_vpath),
+            target,
+            kind,
+            relative,
+        ),
         ItemAction::CreateFile => PlanItem::create_file(target),
         ItemAction::CopyFile => PlanItem::copy_file(
             source.map_or_else(empty_path, PathRecord::to_vpath),

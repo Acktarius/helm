@@ -376,6 +376,34 @@ pub fn scan_until(
             }
             items.push(item);
         }
+        JobRequest::CreateLinks {
+            pairs,
+            kind,
+            relative,
+        } => {
+            for (source, target) in pairs {
+                if stop() {
+                    break;
+                }
+                if !valid_link_route(provider, target, source, *kind, *relative) {
+                    return Err(helm_vfs::VfsError::InvalidInput {
+                        message:
+                            "Choose a target and link folder on the same computer or connection."
+                                .into(),
+                    }
+                    .into());
+                }
+                if !provider.capabilities_at(target)?.supports_link(*kind) {
+                    return Err(helm_vfs::VfsError::Unsupported { op: "create_link" }.into());
+                }
+                let mut item =
+                    PlanItem::create_link(source.clone(), target.clone(), *kind, *relative);
+                if let Some(collision) = look_for_collision(provider, target) {
+                    item = item.with_collision(collision);
+                }
+                items.push(item);
+            }
+        }
         JobRequest::CreateFile { path } => {
             let mut item = PlanItem::create_file(path.clone());
             if let Some(collision) = look_for_collision(provider, path) {
@@ -1787,4 +1815,18 @@ pub(crate) fn expand_move_leaf(
         .with_expected_source_kind(Some(kind))
         .guarded();
     vec![copy, remove]
+}
+
+/// Known cross-volume failures belong to the individual item. All other
+/// cross-provider requests are refused before any item can run.
+pub(crate) fn valid_link_route(
+    provider: &dyn VfsProvider,
+    link: &VPath,
+    source: &VPath,
+    kind: helm_vfs::LinkKind,
+    relative: bool,
+) -> bool {
+    provider.same_link_provider(link, source)
+        || ((kind == helm_vfs::LinkKind::Hardlink || (cfg!(windows) && relative))
+            && provider.different_link_volumes(link, source))
 }

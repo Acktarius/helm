@@ -81,6 +81,7 @@ mod hotlist_persistence;
 mod keymap_admin;
 mod keymap_resolve;
 mod layering;
+mod link_creation;
 mod ls_fixture;
 mod ls_local;
 mod managed_agent_wiring;

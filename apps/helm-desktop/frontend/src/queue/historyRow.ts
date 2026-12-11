@@ -62,6 +62,7 @@ const ICONS: Record<OpKind, PhosphorIconName> = {
   "delete-and-trash": "emptyQueue",
   rename: "wrench",
   "new-folder": "folderPlus",
+  "create-links": "arrowRight",
   attributes: "wrench",
   archive: "provArchive",
   other: "file",
@@ -77,6 +78,7 @@ const DONE_WORD: Record<string, string> = {
   "multi-rename": "renamed",
   mkdir: "created",
   "create-file": "created",
+  "create-links": "linked",
   "change-attributes": "changed",
   pack: "packed",
   "split-file": "written",
@@ -144,6 +146,8 @@ function title(job: JobInfo): string {
       return `Renamed ${items}`;
     case "mkdir":
       return `Created folder ${name}`;
+    case "create-links":
+      return `Linked ${single ? name : items}${into}`;
     case "create-file":
       return `Created file ${name}`;
     case "change-attributes":

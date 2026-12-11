@@ -316,7 +316,15 @@ pub(crate) fn discard_staged(dest: &Path, dest_vpath: &VPath, tag: &StagingTag) 
         if !name_has_prefix(&entry.file_name(), &prefix) {
             continue;
         }
-        match fs::remove_file(entry.path()) {
+        #[cfg(windows)]
+        let removal = if entry.file_name().to_string_lossy().ends_with(".junction") {
+            helm_platform::links::discard_junction(&entry.path())
+        } else {
+            fs::remove_file(entry.path())
+        };
+        #[cfg(not(windows))]
+        let removal = fs::remove_file(entry.path());
+        match removal {
             Ok(()) => {}
             // Someone else removed it between the scan and the unlink, which
             // is the outcome we wanted anyway.
@@ -1085,4 +1093,32 @@ mod precheck_tests {
             "a replacing write checks parent and destination at open and publish"
         );
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn link_contract_recovery_discards_only_tagged_junctions() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("tree");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("child"), b"keep").unwrap();
+    let tag = StagingTag::new("recover-link").unwrap();
+    let stage = dir
+        .path()
+        .join(format!("{}.junction", staging_basename(Some(&tag))));
+    helm_platform::dir_link::create_windows_junction(&stage, &target, false).unwrap();
+    let dest = dir.path().join("link");
+    let path = VPath::parse("/link").unwrap();
+    discard_staged(&dest, &path, &StagingTag::new("another").unwrap()).unwrap();
+    assert!(stage.exists());
+    discard_staged(&dest, &path, &tag).unwrap();
+    assert!(fs::symlink_metadata(&stage).is_err());
+    assert_eq!(fs::read(target.join("child")).unwrap(), b"keep");
+    fs::create_dir(&stage).unwrap();
+    discard_staged(&dest, &path, &tag).unwrap();
+    assert!(!stage.exists());
+    fs::create_dir(&stage).unwrap();
+    fs::write(stage.join("unrelated"), b"keep").unwrap();
+    assert!(discard_staged(&dest, &path, &tag).is_err());
+    assert!(stage.is_dir());
 }

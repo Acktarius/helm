@@ -485,7 +485,8 @@ pub(super) fn note_realized(record: &mut JobRecord, index: usize, realized: &Rea
 /// whose plan is not known yet may touch anything.
 pub(super) fn reverse_job_touches(record: &JobRecord, touches: impl Fn(&VPath) -> bool) -> bool {
     let item_touches = |item: &ReversePlanItem| match item {
-        ReversePlanItem::RemoveCreated { target, .. }
+        ReversePlanItem::RemoveLink { target, .. }
+        | ReversePlanItem::RemoveCreated { target, .. }
         | ReversePlanItem::CreateDirectory { target } => touches(target.path()),
         ReversePlanItem::Relocate {
             source,

@@ -1112,6 +1112,9 @@ fn record_may_mutate_target(record: &JobRecord, target: MutationTarget<'_>) -> b
             entry_affects_target(to, target)
                 || (*op == helm_api::TransferOperation::Move && entry_affects_target(from, target))
         }),
+        JobRequest::CreateLinks { pairs, .. } => {
+            pairs.iter().any(|(_, to)| entry_affects_target(to, target))
+        }
         JobRequest::MultiRename { pairs } => pairs.iter().any(|(from, to)| {
             entry_affects_target(from, target) || entry_affects_target(to, target)
         }),
@@ -1349,6 +1352,7 @@ struct JobRecord {
     awaiting_resume: bool,
     undo_facts: JobUndoFacts,
     entry_observations: Vec<(helm_vfs::VPath, helm_vfs::ObjectIdentity)>,
+    link_results: Vec<(VPath, helm_vfs::LinkKind, Option<String>)>,
     /// The plan index each of `undo_facts.effects` came from, entry for
     /// entry. Effects are kept ordered by it — reverse execution walks them
     /// backwards and relies on a directory's creation preceding everything
@@ -2100,7 +2104,7 @@ fn request_route<'a, P: Default>(
                 destination: display(target, None),
             }
         }
-        JobRequest::TransferPairs { pairs, .. } => {
+        JobRequest::CreateLinks { pairs, .. } | JobRequest::TransferPairs { pairs, .. } => {
             let (representative, destination) = pairs
                 .first()
                 .map(|(source, target)| {
@@ -2354,9 +2358,9 @@ fn first_destination(request: &JobRequest) -> Option<VPath> {
         JobRequest::CopyTo { target, .. } | JobRequest::MoveTo { target, .. } => {
             Some(target.clone())
         }
-        JobRequest::TransferPairs { pairs, .. } | JobRequest::MultiRename { pairs } => {
-            pairs.first().map(|(_, target)| target.clone())
-        }
+        JobRequest::TransferPairs { pairs, .. }
+        | JobRequest::CreateLinks { pairs, .. }
+        | JobRequest::MultiRename { pairs } => pairs.first().map(|(_, target)| target.clone()),
         JobRequest::Rename { to, .. } => Some(to.clone()),
         JobRequest::Pack { destination, .. }
         | JobRequest::Unpack { destination, .. }
@@ -2551,6 +2555,7 @@ fn work_unit(request: &JobRequest) -> WorkUnit {
         | JobRequest::MultiRename { .. }
         | JobRequest::Mkdir { .. }
         | JobRequest::MkdirAll { .. }
+        | JobRequest::CreateLinks { .. }
         | JobRequest::CreateFile { .. }
         | JobRequest::ChangeAttributes { .. }
         | JobRequest::Undo { .. }
@@ -2839,6 +2844,7 @@ impl JobRecord {
             // out of order — merges into item order (`record_undo_facts`).
             undo_effect_items: job.undo_effect_items,
             entry_observations: Vec::new(),
+            link_results: Vec::new(),
             undo_facts: JobUndoFacts {
                 effects: job.undo_effects,
                 unavailable_reasons: job.undo_unavailable_reasons,
@@ -2992,6 +2998,7 @@ fn retry_availability(record: &JobRecord) -> RetryAvailability {
 }
 
 enum RetryKind<'a> {
+    Links(helm_vfs::LinkKind, bool),
     Transfer(TransferOperation),
     Delete {
         recursive: bool,
@@ -3143,6 +3150,7 @@ impl<'a> RetryPlan<'a> {
                 source: None,
                 target: path,
             },
+            JobRequest::CreateLinks { kind, relative, .. } => RetryKind::Links(*kind, *relative),
             JobRequest::Pack { .. }
             | JobRequest::Unpack { .. }
             | JobRequest::TestArchive { .. }
@@ -3177,7 +3185,9 @@ impl<'a> RetryPlan<'a> {
             .filter_map(|item| {
                 let target = item.target.as_ref()?;
                 match self.kind {
-                    RetryKind::Transfer(_) => Some((Some(item.source.as_ref()?), target)),
+                    RetryKind::Transfer(_) | RetryKind::Links(..) => {
+                        Some((Some(item.source.as_ref()?), target))
+                    }
                     // Rebuilt from the original pairs by `rename_steps`.
                     RetryKind::MultiRename(_) => None,
                     RetryKind::Single { source, target } => Some((source, target)),
@@ -3195,6 +3205,11 @@ impl<'a> RetryPlan<'a> {
                 .collect()
         };
         Rebuilt::Request(match self.kind {
+            RetryKind::Links(kind, relative) => JobRequest::CreateLinks {
+                pairs: pairs(),
+                kind,
+                relative,
+            },
             RetryKind::Transfer(op) => JobRequest::TransferPairs { op, pairs: pairs() },
             RetryKind::Delete { recursive } => JobRequest::Delete {
                 targets: targets(),
@@ -3557,6 +3572,16 @@ fn take_entry_observations(
 ) -> Vec<String> {
     let mut recreated_parents = Vec::new();
     mutations.retain(|mutation| match mutation {
+        ItemMutation::LinkCreated {
+            target,
+            kind,
+            created,
+        } => {
+            record
+                .link_results
+                .push((target.clone(), *kind, created.stored_target.clone()));
+            true
+        }
         ItemMutation::ObservedEntry { target, identity } => {
             if record.entry_observations.len() < 16 {
                 record.entry_observations.push((target.clone(), *identity));
@@ -3616,7 +3641,8 @@ fn bind_item_mutations<'identity>(
             Ok(identity) => identity.clone(),
             Err(issue) => {
                 let path = match &mutation {
-                    ItemMutation::Created { target, .. }
+                    ItemMutation::LinkCreated { target, .. }
+                    | ItemMutation::Created { target, .. }
                     | ItemMutation::Replaced { target, .. } => target,
                     ItemMutation::Relocated { to, .. }
                     | ItemMutation::ManagedRelocated { to, .. } => to,
@@ -3639,6 +3665,20 @@ fn bind_item_mutations<'identity>(
         };
         let effect = match mutation {
             ItemMutation::ObservedEntry { .. } | ItemMutation::RecreatedParents { .. } => continue,
+            ItemMutation::LinkCreated {
+                target, created, ..
+            } => {
+                let Some(guard) = created.guard else {
+                    facts.unavailable_reasons.push(
+                        "The provider cannot verify this link for Undo. Delete the link to remove it.".into()
+                    );
+                    continue;
+                };
+                crate::UndoEffect::LinkCreated {
+                    target: EffectPath::new(identity, target),
+                    guard,
+                }
+            }
             ItemMutation::Created { target, proof } => crate::UndoEffect::Created {
                 target: EffectPath::new(identity, target),
                 proof,
@@ -3735,6 +3775,7 @@ fn undo_origin(request: &crate::JobRequest) -> Option<UndoOrigin> {
         crate::JobRequest::Mkdir { .. } | crate::JobRequest::MkdirAll { .. } => {
             Some(UndoOrigin::Mkdir)
         }
+        crate::JobRequest::CreateLinks { .. } => Some(UndoOrigin::CreateLinks),
         crate::JobRequest::CreateFile { .. } => Some(UndoOrigin::CreateFile),
         crate::JobRequest::Pack { .. } => Some(UndoOrigin::Pack),
         crate::JobRequest::Unpack { .. } => Some(UndoOrigin::Unpack),
@@ -3869,6 +3910,7 @@ fn reverse_job_record(
         awaiting_resume,
         undo_facts: JobUndoFacts::default(),
         entry_observations: Vec::new(),
+        link_results: Vec::new(),
         undo_effect_items: Vec::new(),
         reverse_items: Some(items),
         order_group: active_group(JobState::Queued, awaiting_resume),
@@ -3916,7 +3958,8 @@ fn reverse_preflight_target(
     };
     let item = plan.items().get(item_index)?;
     let path = match item {
-        ReversePlanItem::RemoveCreated { target, .. }
+        ReversePlanItem::RemoveLink { target, .. }
+        | ReversePlanItem::RemoveCreated { target, .. }
         | ReversePlanItem::RestoreReplaced { target, .. }
         | ReversePlanItem::CreateDirectory { target } => target.path(),
         ReversePlanItem::Relocate {
@@ -3937,7 +3980,8 @@ fn reverse_preflight_target(
 
 fn reverse_plan_matches_provider(plan: &ReversePlan, identity: &ProviderIdentity) -> bool {
     plan.items().iter().all(|item| match item {
-        ReversePlanItem::RemoveCreated { target, .. }
+        ReversePlanItem::RemoveLink { target, .. }
+        | ReversePlanItem::RemoveCreated { target, .. }
         | ReversePlanItem::CreateDirectory { target } => target.provider() == identity,
         ReversePlanItem::Relocate {
             source,
@@ -4964,6 +5008,39 @@ impl Engine {
     }
 
     fn validate_transfer_options(&self, spec: &JobSpec) -> Result<()> {
+        if let JobRequest::CreateLinks {
+            pairs,
+            kind,
+            relative,
+        } = &spec.request
+        {
+            for (source, link) in pairs {
+                if !crate::plan::valid_link_route(
+                    self.shared.provider.as_ref(),
+                    link,
+                    source,
+                    *kind,
+                    *relative,
+                ) {
+                    return Err(OpsError::InvalidRequest {
+                        message:
+                            "Choose a target and link folder on the same computer or connection."
+                                .into(),
+                    });
+                }
+            }
+            if pairs.is_empty()
+                || (*relative && *kind != helm_vfs::LinkKind::Symlink)
+                || matches!(
+                    spec.conflict_policy,
+                    helm_api::ConflictPolicy::Overwrite | helm_api::ConflictPolicy::OverwriteOlder
+                )
+            {
+                return Err(OpsError::InvalidRequest {
+                    message: "Links require targets, never overwrite, and only symbolic links can be relative.".into(),
+                });
+            }
+        }
         let options = &spec.transfer_options;
         let Some(destination) = spec.request.transfer_destination() else {
             if *options == crate::TransferOptions::default() {
@@ -5311,6 +5388,7 @@ impl Engine {
             awaiting_resume: false,
             undo_facts: JobUndoFacts::default(),
             entry_observations: Vec::new(),
+            link_results: Vec::new(),
             undo_effect_items: Vec::new(),
             reverse_items: None,
             order_group: ActiveGroup::Queued,
@@ -5828,6 +5906,14 @@ impl Engine {
     }
 
     /// One job's state, in a bounded payload.
+    /// Published link names for this run, including providers without Undo.
+    pub fn created_links(&self, id: JobId) -> Vec<(VPath, helm_vfs::LinkKind, Option<String>)> {
+        lock(&self.shared.jobs)
+            .get(&id.get())
+            .map(|r| r.link_results.clone())
+            .unwrap_or_default()
+    }
+
     /// Bounded runtime observation for a completed named mutation; never undo authority.
     pub fn observed_entry(
         &self,
@@ -6176,7 +6262,9 @@ impl Engine {
                     source: from,
                     target: to,
                 } => overlaps(from) || overlaps(to),
-                JobRequest::MultiRename { pairs } | JobRequest::TransferPairs { pairs, .. } => {
+                JobRequest::CreateLinks { pairs, .. }
+                | JobRequest::MultiRename { pairs }
+                | JobRequest::TransferPairs { pairs, .. } => {
                     pairs.iter().any(|(a, b)| overlaps(a) || overlaps(b))
                 }
                 JobRequest::Mkdir { path }
@@ -7000,6 +7088,7 @@ fn conflict_availability(
         item.action(),
         ItemAction::CopyFile
             | ItemAction::MoveEntry
+            | ItemAction::CreateLink { .. }
             | ItemAction::CreateFile
             | ItemAction::CreateDir
             | ItemAction::EnsureDir
@@ -7010,6 +7099,14 @@ fn conflict_availability(
             | ItemAction::TrashRestore
     ) {
         return unavailable("this operation has no destination collision answer");
+    }
+    if matches!(item.action(), ItemAction::CreateLink { .. })
+        && matches!(
+            decision,
+            Some(ConflictDecision::Overwrite | ConflictDecision::OverwriteOlder)
+        )
+    {
+        return unavailable("Creating links never overwrites an existing entry");
     }
     if item.action() == ItemAction::TrashRestore {
         if matches!(
@@ -8227,13 +8324,15 @@ fn run_item(
             &ctx,
             recovered_in_flight,
             streams.unwrap_or(&mut engine_unpack::ItemStreams::default()),
-            verify.then_some(crate::runner::VerificationHooks {
-                progress: &report_verification,
-                checkpoint: &checkpoint_verification,
-                move_source,
-                retry_target: verify_retry_target.as_ref(),
-                start_alternative: &start_alternative,
-            }),
+            (verify || matches!(item.action(), crate::ItemAction::CreateLink { .. })).then_some(
+                crate::runner::VerificationHooks {
+                    progress: &report_verification,
+                    checkpoint: &checkpoint_verification,
+                    move_source,
+                    retry_target: verify_retry_target.as_ref(),
+                    start_alternative: &start_alternative,
+                },
+            ),
         )?
     };
     if move_source && matches!(outcome, Executed::Done { .. }) {
@@ -9634,7 +9733,8 @@ fn batch_step(
 
 fn reverse_item_paths(item: &ReversePlanItem) -> (Option<VPath>, VPath) {
     match item {
-        ReversePlanItem::RemoveCreated { target, .. }
+        ReversePlanItem::RemoveLink { target, .. }
+        | ReversePlanItem::RemoveCreated { target, .. }
         | ReversePlanItem::RestoreReplaced { target, .. }
         | ReversePlanItem::CreateDirectory { target } => (None, target.path().clone()),
         ReversePlanItem::Relocate {

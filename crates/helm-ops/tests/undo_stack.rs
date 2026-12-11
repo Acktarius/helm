@@ -722,3 +722,294 @@ fn a_crash_after_the_size_limit_barrier_still_discards_its_backup_on_reopen() {
     );
     assert!(engine.pending_backup_cleanups().is_empty());
 }
+
+#[test]
+fn link_contract_durable_node_only_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("links");
+    let fs = Arc::new(
+        FakeVfs::builder()
+            .file("/source", 3)
+            .dir("/tree")
+            .file("/tree/child", 5)
+            .build(),
+    );
+    for (kind, source) in [
+        (helm_vfs::LinkKind::Symlink, "/source"),
+        (helm_vfs::LinkKind::Junction, "/tree"),
+        (helm_vfs::LinkKind::Hardlink, "/source"),
+    ] {
+        let engine = open(&fs, &journal);
+        let request = JobRequest::CreateLinks {
+            pairs: vec![(path(source), path("/link"))],
+            kind,
+            relative: false,
+        };
+        for policy in [ConflictPolicy::Overwrite, ConflictPolicy::OverwriteOlder] {
+            assert!(engine
+                .submit(JobSpec::new(request.clone(), policy))
+                .is_err());
+        }
+        run(&engine, request, ConflictPolicy::Fail);
+        assert!(fs.metadata_no_follow(&path("/link")).is_ok());
+        drop(engine);
+        let engine = open(&fs, &journal);
+        let undo = engine.submit_undo().unwrap();
+        assert_eq!(engine.wait(undo), Some(JobState::Completed));
+        assert!(fs.metadata_no_follow(&path("/link")).is_err());
+        assert_eq!(fs.metadata(&path("/tree/child")).unwrap().size, 5);
+        assert_eq!(fs.metadata(&path("/source")).unwrap().size, 3);
+    }
+}
+
+#[test]
+fn link_contract_collision_cancels_the_remaining_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let fs = parked_fixture();
+    let engine = open(&fs, &dir.path().join("links"));
+    let request = JobRequest::CreateLinks {
+        pairs: ["/out/first", "/out/source.txt", "/out/last"]
+            .map(|to| (path("/source.txt"), path(to)))
+            .to_vec(),
+        kind: helm_vfs::LinkKind::Hardlink,
+        relative: false,
+    };
+    let job = engine
+        .submit(JobSpec::new(request, ConflictPolicy::Ask))
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::AwaitingDecision));
+    let generation = engine.job(job).unwrap().generation;
+    assert!(engine
+        .resolve_conflict_observed(job, ConflictDecision::Overwrite, false, Some(generation))
+        .is_err());
+    engine.cancel(job).unwrap();
+    assert_eq!(engine.wait_terminal(job), Some(JobState::Cancelled));
+    assert_eq!(read(&fs, "/out/first"), b"new");
+    assert_eq!(read(&fs, "/out/source.txt"), b"old");
+    assert!(fs.metadata_no_follow(&path("/out/last")).is_err());
+    assert_eq!(fs.call_count(helm_testkit::OpKind::CreateLink), 1);
+}
+
+#[test]
+fn link_contract_mixed_batch_does_not_copy_incompatible_items() {
+    let dir = tempfile::tempdir().unwrap();
+    let fs = Arc::new(
+        FakeVfs::builder()
+            .dir("/dest")
+            .dir("/tree")
+            .file("/other", 3)
+            .file("/ok", 5)
+            .build()
+            .with_volume(&path("/other"), 2),
+    );
+    let engine = open(&fs, &dir.path().join("links"));
+    let request = JobRequest::CreateLinks {
+        pairs: ["ok", "tree", "other"]
+            .map(|name| (path(&format!("/{name}")), path(&format!("/dest/{name}"))))
+            .to_vec(),
+        kind: helm_vfs::LinkKind::Hardlink,
+        relative: false,
+    };
+    let job = engine
+        .submit(JobSpec::new(request, ConflictPolicy::Fail))
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
+    assert_eq!(read(&fs, "/dest/ok").len(), 5);
+    for skipped in ["/dest/tree", "/dest/other"] {
+        assert!(fs.metadata_no_follow(&path(skipped)).is_err());
+    }
+}
+
+#[test]
+fn link_contract_no_guard_preserves_results_and_blocks_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let fs = Arc::new(
+        FakeVfs::builder()
+            .file("/source", 1)
+            .build()
+            .without_link_guards(),
+    );
+    let journal = dir.path().join("links");
+    let engine = open(&fs, &journal);
+    let kind = helm_vfs::LinkKind::Symlink;
+    let job = run(
+        &engine,
+        JobRequest::CreateLinks {
+            pairs: vec![(path("/source"), path("/alias"))],
+            kind,
+            relative: false,
+        },
+        ConflictPolicy::Fail,
+    );
+    assert_eq!(
+        engine.created_links(job),
+        vec![(path("/alias"), kind, Some("/source".into()))]
+    );
+    drop(engine);
+    let engine = open(&fs, &journal);
+    assert_eq!(stack(&engine), vec![(job, false)]);
+    assert!(engine.submit_undo().is_err());
+    assert!(fs.metadata_no_follow(&path("/alias")).is_ok());
+}
+
+#[test]
+fn link_contract_privilege_failure_does_not_repeat_a_successful_item() {
+    use helm_testkit::{FaultRule, OpKind};
+    let dir = tempfile::tempdir().unwrap();
+    let fs = parked_fixture();
+    let engine = open(&fs, &dir.path().join("links"));
+    let failure = helm_vfs::VfsError::PrivilegeRequired {
+        path: "/out/b".into(),
+    };
+    fs.schedule(FaultRule::fail(OpKind::CreateLink, failure.clone()).on_path(&path("/out/b")));
+    let spec = JobSpec::new(
+        JobRequest::CreateLinks {
+            pairs: ["/out/a", "/out/b"]
+                .map(|to| (path("/source.txt"), path(to)))
+                .to_vec(),
+            kind: helm_vfs::LinkKind::Symlink,
+            relative: true,
+        },
+        ConflictPolicy::Fail,
+    );
+    let job = engine.submit(spec).unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
+    assert_eq!(
+        engine.failures(job, 0, 10).unwrap().failures[0].error,
+        failure
+    );
+    assert!(fs.metadata_no_follow(&path("/out/b")).is_err());
+    let helm_api::RetryOutcome::DryRun { items, .. } = engine.retry_failed(job, true).unwrap()
+    else {
+        panic!("expected retry preview")
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].target.as_str(), "/out/b");
+}
+
+#[test]
+fn link_contract_reverse_recovery_skips_the_completed_link() {
+    use helm_testkit::{FaultRule, OpKind};
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("links");
+    let fs = parked_fixture();
+    let engine = open(&fs, &journal);
+    run(
+        &engine,
+        JobRequest::CreateLinks {
+            pairs: ["/out/a", "/out/b"]
+                .map(|to| (path("/source.txt"), path(to)))
+                .to_vec(),
+            kind: helm_vfs::LinkKind::Hardlink,
+            relative: false,
+        },
+        ConflictPolicy::Fail,
+    );
+    let (rule, gate) = FaultRule::hang(OpKind::RemoveLink);
+    fs.schedule(rule);
+    let reverse = engine.submit_undo().unwrap();
+    assert!(gate.wait_until_entered(std::time::Duration::from_secs(30)));
+    engine.pause(reverse).unwrap();
+    gate.release();
+    assert_eq!(engine.wait(reverse), Some(JobState::Paused));
+    assert_eq!(fs.call_count(OpKind::RemoveLink), 1);
+    drop(engine);
+    let reopened = open(&fs, &journal);
+    assert_eq!(reopened.job(reverse).unwrap().progress.items_done, 1);
+    reopened.resume_recovered_job(reverse).unwrap();
+    assert_eq!(reopened.wait(reverse), Some(JobState::Completed));
+    assert_eq!(fs.call_count(OpKind::RemoveLink), 2);
+    assert_eq!(read(&fs, "/source.txt"), b"new");
+}
+
+#[test]
+fn link_contract_last_name_survives_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let fs = parked_fixture();
+    let engine = open(&fs, &dir.path().join("links"));
+    run(
+        &engine,
+        JobRequest::CreateLinks {
+            pairs: vec![(path("/source.txt"), path("/out/link"))],
+            kind: helm_vfs::LinkKind::Hardlink,
+            relative: false,
+        },
+        ConflictPolicy::Fail,
+    );
+    fs.delete(&path("/source.txt"), helm_vfs::DeleteMode::Single)
+        .unwrap();
+    let reverse = engine.submit_undo().unwrap();
+    assert_ne!(engine.wait(reverse), Some(JobState::Completed));
+    assert!(matches!(
+        engine.failures(reverse, 0, 1).unwrap().failures[0].error,
+        helm_vfs::VfsError::StaleLink { .. }
+    ));
+    assert_eq!(read(&fs, "/out/link"), b"new");
+}
+
+#[test]
+fn link_contract_occupant_arriving_after_scan_is_never_replaced() {
+    use helm_testkit::{FaultRule, OpKind};
+    let dir = tempfile::tempdir().unwrap();
+    let fs = parked_fixture();
+    let engine = open(&fs, &dir.path().join("links"));
+    let (rule, gate) = FaultRule::hang(OpKind::CreateLink);
+    fs.schedule(rule);
+    let link = path("/out/link");
+    let job = engine
+        .submit(JobSpec::new(
+            JobRequest::CreateLinks {
+                pairs: vec![(path("/source.txt"), link.clone())],
+                kind: helm_vfs::LinkKind::Hardlink,
+                relative: false,
+            },
+            ConflictPolicy::Fail,
+        ))
+        .unwrap();
+    assert!(gate.wait_until_entered(std::time::Duration::from_secs(30)));
+    let mut writer = fs.write(&link, helm_vfs::WriteOptions::default()).unwrap();
+    writer.write_all(b"arrived").unwrap();
+    writer.finish().unwrap();
+    gate.release();
+    assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
+    assert!(matches!(
+        engine.failures(job, 0, 1).unwrap().failures[0].error,
+        helm_vfs::VfsError::AlreadyExists { .. }
+    ));
+    assert_eq!(read(&fs, "/out/link"), b"arrived");
+}
+
+#[test]
+fn link_contract_interrupted_rename_never_publishes_a_second_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("links");
+    let fs = parked_fixture();
+    let engine = open(&fs, &journal);
+    let job = run(
+        &engine,
+        JobRequest::CreateLinks {
+            pairs: vec![(path("/source.txt"), path("/out/source.txt"))],
+            kind: helm_vfs::LinkKind::Hardlink,
+            relative: false,
+        },
+        ConflictPolicy::Rename,
+    );
+    let alias = engine.created_links(job)[0].0.clone();
+    assert_ne!(alias, path("/out/source.txt"));
+    drop(engine);
+    let text = std::fs::read_to_string(&journal).unwrap();
+    let start = text.rfind(r#"{"Started":"#).unwrap();
+    let end = start + text[start..].find(char::from(10)).unwrap() + 1;
+    std::fs::write(&journal, &text[..end]).unwrap();
+    let reopened = open(&fs, &journal);
+    reopened.resume_recovered_job(job).unwrap();
+    assert_eq!(reopened.wait(job), Some(JobState::CompletedWithErrors));
+    assert_eq!(fs.call_count(helm_testkit::OpKind::CreateLink), 1);
+    let failures = reopened.failures(job, 0, 1).unwrap();
+    assert!(failures.failures[0]
+        .error
+        .to_string()
+        .contains(&alias.display()));
+    assert_eq!(read(&fs, "/out/source.txt"), b"old");
+    assert_eq!(read(&fs, &alias.display()), b"new");
+}

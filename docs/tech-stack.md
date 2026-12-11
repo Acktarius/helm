@@ -125,3 +125,10 @@ Workspaces or crates out of step with the baseline land here with a one-line act
 
 The lock means: the answer to "what should I use for X?" is this file. The answer to
 "can I introduce Y?" is "record a decision first."
+
+## Filesystem links
+
+Windows junctions use the existing `windows` 0.61 features `Win32_System_IO`
+and `Win32_System_Ioctl` for mount-point reparse data. Symbolic and hard links
+use the Rust standard library. The provider owns platform errors and guarded
+node removal.

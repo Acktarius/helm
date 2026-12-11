@@ -259,6 +259,9 @@ fn query_location_capabilities_reports_provider_flags_for_active_tab_explicit_pa
         QueryResult::LocationCapabilities(LocationCapabilities {
             set_mtime: true,
             set_windows_attrs: false,
+            create_symlink: true,
+            create_hardlink: true,
+            create_junction: true,
             set_posix_mode: true,
         })
     );
@@ -308,6 +311,9 @@ fn query_location_capabilities_reports_provider_flags_for_active_tab_explicit_pa
         QueryResult::LocationCapabilities(LocationCapabilities {
             set_mtime: false,
             set_windows_attrs: false,
+            create_symlink: false,
+            create_hardlink: false,
+            create_junction: false,
             set_posix_mode: false,
         })
     );
@@ -784,5 +790,51 @@ fn combine_multi_select_orders_four_digit_parts_by_numeric_index() {
         read_bytes(panel.vfs.as_ref(), "/right/movie.bin"),
         expected,
         "multi-select combine must order .999 before .1000 by numeric part index"
+    );
+}
+
+#[test]
+fn link_contract_workspace_windows_do_no_link_work_and_command_uses_other_panel() {
+    use helm_testkit::OpKind;
+    let mut panel = Panel::open_default();
+    // Workspace opening validates the two starting directories once each.
+    let baseline = panel.vfs.call_count(OpKind::Metadata);
+    assert_eq!(baseline, 2);
+    panel.focus(PaneSide::Left, "alpha.txt");
+    assert_eq!(panel.vfs.call_count(OpKind::Metadata), baseline);
+    for op in [
+        OpKind::CreateLink,
+        OpKind::RemoveLink,
+        OpKind::MetadataNoFollow,
+    ] {
+        assert_eq!(panel.vfs.call_count(op), 0, "{op:?}");
+    }
+    let options = panel.ask(Query::LinkOptions);
+    let QueryResult::LinkOptions(first) = options else {
+        panic!("missing options")
+    };
+    assert!(
+        matches!(panel.ask(Query::LinkOptions), QueryResult::LinkOptions(second) if second == first)
+    );
+    assert_eq!(panel.vfs.call_count(OpKind::CreateLink), 0);
+    for args in [
+        json!({"name":"../escape"}),
+        json!({"kind":"hardlink","target_form":"relative"}),
+    ] {
+        assert!(panel.exec("file.create_link", args).is_err());
+    }
+    assert!(panel.settle_jobs().is_empty());
+    panel
+        .exec(
+            "file.create_link",
+            json!({"kind":"hardlink","name":"alias"}),
+        )
+        .unwrap();
+    let jobs = panel.settle_jobs();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].state, JobState::Completed);
+    assert_eq!(
+        read_bytes(panel.vfs.as_ref(), "/right/alias"),
+        b"alpha-body"
     );
 }

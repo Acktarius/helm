@@ -135,6 +135,11 @@ pub struct FakeVfs {
     set_mtime: bool,
     set_windows_attrs: bool,
     set_posix_mode: bool,
+    create_symlink: bool,
+    create_hardlink: bool,
+    create_junction: bool,
+    link_guards: bool,
+    volumes: BTreeMap<Vec<helm_vfs::VfsName>, u64>,
 }
 
 impl Default for FakeVfs {
@@ -144,6 +149,30 @@ impl Default for FakeVfs {
 }
 
 impl FakeVfs {
+    /// Model a connection that can publish links but cannot prove node identity.
+    pub fn without_link_guards(mut self) -> Self {
+        self.link_guards = false;
+        self
+    }
+
+    pub fn with_link_kinds(mut self, symlink: bool, hardlink: bool, junction: bool) -> Self {
+        self.create_symlink = symlink;
+        self.create_hardlink = hardlink;
+        self.create_junction = junction;
+        self
+    }
+    pub fn with_volume(mut self, path: &VPath, volume: u64) -> Self {
+        self.volumes.insert(path.segments().to_vec(), volume);
+        self
+    }
+    fn volume(&self, path: &VPath) -> u64 {
+        let parts = path.segments();
+        (0..=parts.len())
+            .rev()
+            .find_map(|i| self.volumes.get(&parts[..i]).copied())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn snapshot_paths(&self) -> Vec<VPath> {
         lock_or_recover(&self.tree)
             .paths()
@@ -184,6 +213,11 @@ impl FakeVfs {
             set_mtime: true,
             set_windows_attrs: true,
             set_posix_mode: true,
+            create_symlink: true,
+            create_hardlink: true,
+            create_junction: true,
+            volumes: BTreeMap::new(),
+            link_guards: true,
         }
     }
 
@@ -527,6 +561,37 @@ impl helm_vfs::SyncDirectory for SyncBinding<'_> {
 }
 
 impl VfsProvider for FakeVfs {
+    fn different_link_volumes(&self, link: &VPath, target: &VPath) -> bool {
+        self.volume(link) != self.volume(target)
+    }
+
+    fn create_link(
+        &self,
+        link: &VPath,
+        kind: helm_vfs::LinkKind,
+        target: &helm_vfs::LinkTarget,
+    ) -> VfsResult<helm_vfs::LinkCreated> {
+        if !self.capabilities().supports_link(kind) {
+            return Err(VfsError::Unsupported { op: "create_link" });
+        }
+        self.check(OpKind::CreateLink, link)?;
+        if kind == helm_vfs::LinkKind::Hardlink && self.volume(link) != self.volume(&target.path) {
+            return Err(VfsError::CrossDevice {
+                from: target.path.display(),
+                to: link.display(),
+            });
+        }
+        let mut created = lock_or_recover(&self.tree).create_link(link, kind, target)?;
+        if !self.link_guards {
+            created.guard = None;
+        }
+        Ok(created)
+    }
+    fn remove_link_guarded(&self, link: &VPath, guard: &helm_vfs::LinkGuard) -> VfsResult<()> {
+        self.check(OpKind::RemoveLink, link)?;
+        lock_or_recover(&self.tree).remove_link_guarded(link, guard)
+    }
+
     fn bind_sync_directory(
         &self,
         root: &VPath,
@@ -599,6 +664,9 @@ impl VfsProvider for FakeVfs {
             undo_backup: true,
             set_mtime: self.set_mtime,
             set_windows_attrs: self.set_windows_attrs,
+            create_symlink: self.create_symlink,
+            create_hardlink: self.create_hardlink,
+            create_junction: self.create_junction,
             set_posix_mode: self.set_posix_mode,
         }
     }

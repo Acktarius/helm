@@ -2368,7 +2368,20 @@ fn resolve_fs_path(real: PathBuf) -> io::Result<PathBuf> {
     Ok(real)
 }
 
+mod links;
 impl VfsProvider for LocalProvider {
+    fn create_link(
+        &self,
+        link: &VPath,
+        kind: crate::LinkKind,
+        target: &crate::LinkTarget,
+    ) -> Result<crate::LinkCreated> {
+        self.create_local_link(link, kind, target)
+    }
+    fn remove_link_guarded(&self, link: &VPath, guard: &crate::LinkGuard) -> Result<()> {
+        self.remove_local_link(link, guard)
+    }
+
     fn check_sync_boundary(&self, root: &VPath, path: &VPath) -> Result<()> {
         #[cfg(any(target_os = "linux", windows))]
         return sync::check_boundary(self, root, path);
@@ -2475,6 +2488,9 @@ impl VfsProvider for LocalProvider {
                 && helm_platform::rename_no_replace_supported(),
             set_mtime: helm_platform::file_attrs::supports_timestamps(),
             set_windows_attrs: helm_platform::file_attrs::supports_windows_attrs(),
+            create_symlink: true,
+            create_hardlink: true,
+            create_junction: cfg!(windows),
             set_posix_mode: helm_platform::file_attrs::supports_posix_mode(),
         }
     }

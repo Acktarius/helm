@@ -20,6 +20,7 @@ file.clipboard_cut -> Ctrl+X
 file.clipboard_paste -> Ctrl+V
 file.copy -> F5
 file.create -> Shift+F4
+file.create_link -> Ctrl+Shift+F5
 file.delete_permanent -> Shift+Delete
 file.delete_permanent -> Shift+F8
 file.edit -> F4

@@ -760,6 +760,7 @@ fn build_phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             None,
         ),
+        CommandMeta::new::<helm_api::CreateLinkArgs>(CommandId::new("file.create_link"),"Create link",Category::File,Some("Ctrl+Shift+F5")),
         CommandMeta::new::<FileCreateArgs>(
             CommandId::new("file.create"),
             "New File",

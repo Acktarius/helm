@@ -1376,6 +1376,9 @@ impl Workspace {
         Some(helm_api::LocationCapabilities {
             set_mtime: caps.set_mtime,
             set_windows_attrs: caps.set_windows_attrs,
+            create_symlink: caps.create_symlink,
+            create_hardlink: caps.create_hardlink,
+            create_junction: caps.create_junction,
             set_posix_mode: caps.set_posix_mode,
         })
     }

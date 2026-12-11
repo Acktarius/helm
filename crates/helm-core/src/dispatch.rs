@@ -1809,6 +1809,14 @@ fn handle_query_core(
             workspace.take_open_completions();
             Ok(QueryResult::Locations(locations_snapshot(workspace)))
         }
+        Query::LinkOptions => {
+            let ws = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::LinkOptions(crate::links::link_options(
+                ws.vfs_provider().as_ref(),
+                &ws.chosen_paths()?,
+                &ws.other_pane_path()?,
+            )?))
+        }
         Query::LocationCapabilities { path } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             let target = match path {
@@ -1820,6 +1828,9 @@ fn handle_query_core(
                 helm_api::LocationCapabilities {
                     set_mtime: caps.set_mtime,
                     set_windows_attrs: caps.set_windows_attrs,
+                    create_symlink: caps.create_symlink,
+                    create_hardlink: caps.create_hardlink,
+                    create_junction: caps.create_junction,
                     set_posix_mode: caps.set_posix_mode,
                 },
             ))
@@ -4114,6 +4125,18 @@ fn to_job_request(submission: JobSubmission) -> Result<helm_ops::JobRequest> {
         JobSubmission::Mkdir { path } => Ok(JobRequest::Mkdir {
             path: VPath::parse(path.as_str())?,
         }),
+        JobSubmission::CreateLinks {
+            targets,
+            destination,
+            args,
+        } => crate::links::request(
+            targets
+                .iter()
+                .map(|p| VPath::parse(p.as_str()))
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+            VPath::parse(destination.as_str())?,
+            &args,
+        ),
         JobSubmission::CreateFile { path } => Ok(JobRequest::CreateFile {
             path: VPath::parse(path.as_str())?,
         }),
@@ -4323,7 +4346,20 @@ fn to_api_trash_failure_kind(kind: helm_ops::TrashItemFailureKind) -> helm_api::
 }
 
 fn to_api_item_failure_kind(error: &helm_vfs::VfsError) -> Option<helm_api::ItemFailureKind> {
+    use helm_api::ItemFailureKind;
+    use helm_vfs::VfsError;
     match error {
+        VfsError::PrivilegeRequired { .. } => Some(ItemFailureKind::PrivilegeRequired),
+        VfsError::StaleLink { .. } => Some(ItemFailureKind::StaleLink),
+        VfsError::CrossDevice { .. } => Some(ItemFailureKind::CrossVolume),
+        VfsError::NotRegularFile { .. } | VfsError::NotADirectory { .. } => {
+            Some(ItemFailureKind::KindMismatch)
+        }
+        VfsError::Unsupported { op }
+            if op.starts_with("create_link") || *op == "create_junction" =>
+        {
+            Some(ItemFailureKind::LinkUnsupported)
+        }
         helm_vfs::VfsError::VerifyMismatch { .. } => {
             Some(helm_api::ItemFailureKind::VerifyMismatch)
         }

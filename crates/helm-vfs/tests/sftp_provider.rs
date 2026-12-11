@@ -1086,3 +1086,12 @@ fn sftp_mid_read_disconnect_resumes_from_offset() {
         "full content after mid-read resume must equal fixture prefix||suffix"
     );
 }
+
+#[test]
+fn link_contract_fixture_has_no_hardlink_extension() {
+    use helm_vfs::VfsProvider;
+    let server = helm_vfs::sftp_fixture::FixtureServer::start(&[]);
+    let provider = server.connect_provider();
+    assert!(!provider.capabilities().create_hardlink);
+    assert!(!provider.capabilities().create_symlink);
+}

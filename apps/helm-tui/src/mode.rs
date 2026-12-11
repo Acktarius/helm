@@ -104,7 +104,10 @@ pub enum JobPanelView {
 
 /// Commands whose chord bindings omit `{ name }` — prompt first, never fake success.
 pub fn requires_name_prompt(command_id: &str) -> bool {
-    matches!(command_id, "file.mkdir" | "file.create" | "file.rename")
+    matches!(
+        command_id,
+        "file.mkdir" | "file.create" | "file.create_link" | "file.rename"
+    )
 }
 
 /// Trim and validate a prompted name for `Execute` args.
@@ -121,6 +124,7 @@ pub fn name_prompt_label(command_id: &str) -> &'static str {
     match command_id {
         "file.mkdir" => "New folder",
         "file.create" => "New file",
+        "file.create_link" => "Create link",
         _ => "Rename",
     }
 }
@@ -156,6 +160,12 @@ pub fn confirm_trash_prompt(target: &str, reason: &str) -> String {
 #[cfg(test)]
 mod mode_tests {
     use super::*;
+
+    #[test]
+    fn link_contract_prompts_for_links() {
+        assert!(requires_name_prompt("file.create_link"));
+        assert_eq!(name_prompt_label("file.create_link"), "Create link");
+    }
 
     #[test]
     fn confirmed_name_args_trims_and_rejects_empty() {

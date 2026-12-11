@@ -7,6 +7,10 @@ use crate::{ArchiveEncryptionMethod, ArchivePasswordScope, VPath};
 /// Errors from [`crate::VfsProvider`] operations.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum VfsError {
+    #[error("Creating a symbolic link at {path} requires Developer Mode or the Create symbolic links privilege. Try a hard link for files or a junction for folders.")]
+    PrivilegeRequired { path: String },
+    #[error("Cannot undo {path}: the link changed or is the last name for the file.")]
+    StaleLink { path: String },
     #[error("verify_mismatch: staged bytes do not match the source for {path}")]
     VerifyMismatch { path: String },
 

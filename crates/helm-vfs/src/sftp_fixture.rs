@@ -545,6 +545,9 @@ impl russh::server::Handler for FixtureSshSession {
 }
 
 struct FsSftp {
+    // Protocol-only links keep the draft-order fixture independent of host
+    // privileges. Never resolve a supplied target on the test machine.
+    links: HashMap<String, String>,
     root: PathBuf,
     next_id: AtomicU16,
     files: HashMap<String, fs::File>,
@@ -561,6 +564,7 @@ impl FsSftp {
     fn new(root: PathBuf, posix_modes: Arc<StdMutex<HashMap<PathBuf, u32>>>) -> Self {
         Self {
             root,
+            links: HashMap::new(),
             next_id: AtomicU16::new(1),
             files: HashMap::new(),
             dirs: HashMap::new(),
@@ -887,6 +891,28 @@ impl russh_sftp::server::Handler for FsSftp {
         file.seek(SeekFrom::Start(offset)).map_err(map_io)?;
         file.write_all(&data).map_err(map_io)?;
         Ok(Self::ok(id))
+    }
+
+    async fn symlink(
+        &mut self,
+        id: u32,
+        linkpath: String,
+        targetpath: String,
+    ) -> Result<Status, Self::Error> {
+        let path = self.resolve_no_follow(&linkpath)?;
+        if fs::symlink_metadata(path).is_ok() || self.links.contains_key(&linkpath) {
+            return Err(StatusCode::Failure);
+        }
+        self.links.insert(linkpath, targetpath);
+        Ok(Self::ok(id))
+    }
+
+    async fn readlink(&mut self, id: u32, path: String) -> Result<Name, Self::Error> {
+        let text = self.links.get(&path).ok_or(StatusCode::NoSuchFile)?;
+        Ok(Name {
+            id,
+            files: vec![File::dummy(text.clone())],
+        })
     }
 
     async fn mkdir(

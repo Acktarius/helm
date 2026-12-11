@@ -296,6 +296,9 @@ fn collision_fact_lines(conflict: &helm_api::JobConflict) -> Vec<String> {
 }
 
 struct NameDialog {
+    link_check: Option<std::sync::mpsc::Receiver<Result<helm_api::LinkOptions, ApiError>>>,
+    links: Option<helm_api::LinkOptions>,
+
     args: serde_json::Value,
     folder: helm_api::FolderTarget,
     route_generation: u64,
@@ -6710,17 +6713,75 @@ impl App {
                 self.mode = UiMode::Normal;
                 FeedOutcome::NameCancelled
             }
+            KeyCode::Tab | KeyCode::F(2) if command_id == "file.create_link" => {
+                let Some(dialog) = self.name_dialog.as_mut() else {
+                    return FeedOutcome::Ignored;
+                };
+                if let Some(data) = &dialog.links {
+                    let kinds = [
+                        ("symlink", &data.symlink),
+                        ("hardlink", &data.hardlink),
+                        ("junction", &data.junction),
+                    ];
+                    if event.code == KeyCode::Tab {
+                        let current = kinds
+                            .iter()
+                            .position(|(key, _)| dialog.args["kind"] == *key)
+                            .unwrap_or_default();
+                        for i in 1..=3 {
+                            let (key, availability) = kinds[(current + i) % 3];
+                            if matches!(availability, helm_api::LinkAvailability::Available) {
+                                dialog.args["kind"] = serde_json::json!(key);
+                                dialog.args["target_form"] = serde_json::Value::Null;
+                                break;
+                            }
+                        }
+                    } else if dialog.args["kind"] == "symlink"
+                        && (data.count > 1 || data.relative.is_some())
+                    {
+                        dialog.args["target_form"] =
+                            serde_json::json!(if dialog.args["target_form"] == "relative" {
+                                "absolute"
+                            } else {
+                                "relative"
+                            });
+                    }
+                }
+                FeedOutcome::Ignored
+            }
             KeyCode::Tab if command_id == "file.create" => {
                 self.name_prompt_open_in_editor = !self.name_prompt_open_in_editor;
                 FeedOutcome::Ignored
             }
             KeyCode::Enter => {
-                let Some(name_args) = confirmed_name_args(&self.name_prompt_input) else {
+                let multiple = self
+                    .name_dialog
+                    .as_ref()
+                    .and_then(|d| d.links.as_ref())
+                    .is_some_and(|d| d.count > 1);
+                let name_args = if multiple {
+                    serde_json::json!({"name":null})
+                } else if let Some(args) = confirmed_name_args(&self.name_prompt_input) {
+                    args
+                } else {
                     return FeedOutcome::Ignored;
                 };
                 let Some(dialog) = self.name_dialog.as_ref() else {
                     return FeedOutcome::Ignored;
                 };
+                if command_id == "file.create_link" {
+                    let Some(data) = &dialog.links else {
+                        return FeedOutcome::Ignored;
+                    };
+                    let choice = match dialog.args["kind"].as_str() {
+                        Some("junction") => &data.junction,
+                        Some("hardlink") => &data.hardlink,
+                        _ => &data.symlink,
+                    };
+                    if !matches!(choice, helm_api::LinkAvailability::Available) {
+                        return FeedOutcome::Ignored;
+                    }
+                }
                 let mut args = dialog.args.clone();
                 args["name"] = name_args["name"].clone();
                 if command_id == "file.create" {
@@ -6942,7 +7003,22 @@ impl App {
             } else {
                 folder.path.as_str().to_owned()
             };
+            let link_check = if id == "file.create_link" {
+                let inspect = ws.capture_link_options().map_err(ApiError::from)?;
+                let (send, recv) = std::sync::mpsc::channel();
+                std::thread::Builder::new()
+                    .name("link-options".into())
+                    .spawn(move || {
+                        let _ = send.send(inspect().map_err(ApiError::from));
+                    })
+                    .map_err(|e| api_internal(e.to_string()))?;
+                Some(recv)
+            } else {
+                None
+            };
             Ok(NameDialog {
+                link_check,
+                links: None,
                 args,
                 folder,
                 route_generation,
@@ -9037,6 +9113,18 @@ impl App {
         let Some(dialog) = self.name_dialog.as_mut() else {
             return;
         };
+        if let Some(Ok(answer)) = dialog.link_check.as_ref().map(|r| r.try_recv()) {
+            dialog.link_check = None;
+            match answer {
+                Ok(data) => {
+                    dialog.target = data.destination.clone();
+                    dialog.args["kind"] = serde_json::json!(data.preferred);
+                    self.name_prompt_input = data.name.clone().unwrap_or_default();
+                    dialog.links = Some(data);
+                }
+                Err(error) => dialog.error = Some(error),
+            }
+        }
         if area.width < 24 || area.height < 6 {
             frame.render_widget(Clear, area);
             frame.render_widget(Block::default().style(theme.surface), area);
@@ -9069,11 +9157,70 @@ impl App {
             Rect::new(outer.x, outer.y, width, 1),
         );
         let body = Rect::new(outer.x, outer.y + 1, width, height - 3);
-        let mut lines =
-            presentation::wrap(&format!("Target: {}", dialog.target), usize::from(width))
-                .into_iter()
-                .map(|line| Line::styled(line, theme.primary))
-                .collect::<Vec<_>>();
+        let mut lines = presentation::wrap(
+            &format!(
+                "{}: {}",
+                if dialog.links.is_some() {
+                    "Link folder"
+                } else {
+                    "Target"
+                },
+                dialog.target
+            ),
+            usize::from(width),
+        )
+        .into_iter()
+        .map(|line| Line::styled(line, theme.primary))
+        .collect::<Vec<_>>();
+        if dialog.link_check.is_some() {
+            lines.push(Line::styled("Checking...", theme.primary));
+        }
+        if let Some(data) = &dialog.links {
+            for (key, availability) in [
+                ("symlink", &data.symlink),
+                ("hardlink", &data.hardlink),
+                ("junction", &data.junction),
+            ] {
+                let selected = dialog.args["kind"] == key;
+                let reason = match availability {
+                    helm_api::LinkAvailability::Unavailable { reason } => format!(" - {reason}"),
+                    helm_api::LinkAvailability::Partial { incompatible_count } => {
+                        format!(" - {incompatible_count} incompatible, change the selection")
+                    }
+                    _ => String::new(),
+                };
+                let line = format!("{} {key}{reason}", if selected { "(*)" } else { "( )" });
+                lines.extend(
+                    presentation::wrap(&line, usize::from(width))
+                        .into_iter()
+                        .map(|line| Line::styled(line, theme.primary)),
+                );
+            }
+            if dialog.args["kind"] != "symlink" {
+                if let Some(target) = &data.absolute {
+                    lines.extend(
+                        presentation::wrap(&format!("Target: {target}"), usize::from(width))
+                            .into_iter()
+                            .map(|line| Line::styled(line, theme.primary)),
+                    );
+                }
+            } else {
+                let (label, value) = if dialog.args["target_form"] == "relative" {
+                    ("Relative", &data.relative)
+                } else {
+                    ("Absolute", &data.absolute)
+                };
+                let preview = format!(
+                    "{label} target: {}",
+                    value.as_deref().unwrap_or("one per item")
+                );
+                lines.extend(
+                    presentation::wrap(&preview, usize::from(width))
+                        .into_iter()
+                        .map(|line| Line::styled(line, theme.primary)),
+                );
+            }
+        }
         if command_id == "file.create" {
             let mark = if self.name_prompt_open_in_editor {
                 "x"
@@ -9117,10 +9264,19 @@ impl App {
             )
         );
         frame.render_widget(
-            Paragraph::new(input).style(theme.warning),
+            Paragraph::new(
+                if let Some(data) = dialog.links.as_ref().filter(|d| d.count > 1) {
+                    format!("{} links", data.count)
+                } else {
+                    input
+                },
+            )
+            .style(theme.warning),
             Rect::new(outer.x, outer.bottom() - 2, width, 1),
         );
-        let footer = if command_id == "file.create" {
+        let footer = if command_id == "file.create_link" {
+            "Enter Create | Tab Kind | F2 Target form | Esc Cancel"
+        } else if command_id == "file.create" {
             "Enter Save | Tab Toggle editor | Esc Cancel"
         } else {
             "Enter Save | Esc Cancel"
@@ -12492,6 +12648,12 @@ impl App {
                                 " (original_volume_unavailable)"
                             }
                             Some(helm_api::ItemFailureKind::Refused) => " (refused)",
+                            Some(helm_api::ItemFailureKind::PrivilegeRequired) =>
+                                " (privilege required)",
+                            Some(helm_api::ItemFailureKind::StaleLink) => " (link changed)",
+                            Some(helm_api::ItemFailureKind::KindMismatch) => " (wrong item type)",
+                            Some(helm_api::ItemFailureKind::LinkUnsupported) =>
+                                " (links unsupported)",
                             None => "",
                         }
                     )))

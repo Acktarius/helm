@@ -177,6 +177,7 @@ describe("historyRowPresentation — operation icon by type", () => {
     ["delete-and-trash", "emptyQueue"],
     ["rename", "wrench"],
     ["new-folder", "folderPlus"],
+    ["create-links", "arrowRight"],
     ["attributes", "wrench"],
     ["archive", "provArchive"],
     ["other", "file"],

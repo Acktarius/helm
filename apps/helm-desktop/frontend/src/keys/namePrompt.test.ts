@@ -9,6 +9,9 @@ import {
 } from "./namePrompt";
 
 describe("name prompt gate", () => {
+  it("opens the link dialog before submitting a link job", () => {
+    expect(argumentPromptKind("file.create_link")).toBe("link");
+  });
   it("requires a dialog name before dispatching mkdir and create", () => {
     expect(requiresNamePrompt("file.mkdir")).toBe(true);
     expect(requiresNamePrompt("file.create")).toBe(true);

@@ -127,7 +127,7 @@ pub fn create_dir_link(link: &Path, target: &Path) -> Result<(), DirLinkError> {
 
     #[cfg(windows)]
     {
-        create_windows_junction(link, target)
+        create_windows_junction(link, target, true)
     }
     #[cfg(unix)]
     {
@@ -223,7 +223,11 @@ pub fn remove_dir_link(link: &Path) -> Result<(), DirLinkError> {
 }
 
 #[cfg(windows)]
-fn create_windows_junction(link: &Path, target: &Path) -> Result<(), DirLinkError> {
+pub fn create_windows_junction(
+    link: &Path,
+    target: &Path,
+    canonicalize: bool,
+) -> Result<(), DirLinkError> {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
@@ -239,7 +243,12 @@ fn create_windows_junction(link: &Path, target: &Path) -> Result<(), DirLinkErro
     const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
     const MAXIMUM_REPARSE_DATA_BUFFER_SIZE: usize = 16 * 1024;
 
-    let canonical = dunce::canonicalize(target).map_err(|source| DirLinkError::Io {
+    let canonical = if canonicalize {
+        dunce::canonicalize(target)
+    } else {
+        std::path::absolute(target).map(|p| dunce::simplified(&p).to_owned())
+    }
+    .map_err(|source| DirLinkError::Io {
         path: target.into(),
         operation: "canonicalize junction target",
         source,
@@ -250,6 +259,24 @@ fn create_windows_junction(link: &Path, target: &Path) -> Result<(), DirLinkErro
             path: target.display().to_string(),
             reason: "NTFS directory junctions require a local drive target, not a UNC path".into(),
         });
+    }
+    if !canonicalize {
+        use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+        let root: Vec<u16> = canonical
+            .as_os_str()
+            .encode_wide()
+            .take(3)
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: root is a nul-terminated drive root, alive for this call.
+        if unsafe { GetDriveTypeW(windows::core::PCWSTR(root.as_ptr())) }
+            == crate::drives::WINDOWS_DRIVE_REMOTE
+        {
+            return Err(DirLinkError::Unsupported {
+                path: target.display().to_string(),
+                reason: "Choose a local folder instead of a mapped network drive.".into(),
+            });
+        }
     }
     let print_units: Vec<u16> = canonical.as_os_str().encode_wide().collect();
     let mut sub_units: Vec<u16> = r"\??\".encode_utf16().collect();

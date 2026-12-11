@@ -58,6 +58,7 @@ export const HISTORY_TYPE_OPTIONS: readonly { label: string; kind?: OpKind }[] =
   { label: "Delete & Trash", kind: "delete-and-trash" },
   { label: "Rename", kind: "rename" },
   { label: "New folder", kind: "new-folder" },
+  { label: "Create links", kind: "create-links" },
   { label: "Attributes", kind: "attributes" },
   { label: "Archive", kind: "archive" },
   { label: "Other", kind: "other" },

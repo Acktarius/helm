@@ -46,12 +46,12 @@ pub use provider::{
     unsupported, Capabilities, CheckVerdict, CheckedWrite, CheckedWriteError, DeleteMode, DirEntry,
     EntryAttributes, FastCopyMechanism, FastCopyOptions, FastCopyProgress, FastCopyReport,
     FileType, GuardedBackupRestoreOutcome, GuardedDeleteOutcome, GuardedRelocationOutcome,
-    ListOptions, ListingStream, Metadata, MutationProof, ObjectIdentity, ProviderKind,
-    ProviderRecoveryOutcome, ProviderRecoveryRef, ProviderRecoveryStage, ReadCancellation,
-    ReadHandle, ReadSource, RenameOptions, RenamePublication, SetAttributesRequest, StagedCheck,
-    StagingTag, SyncDirectory, TargetKind, TryRecvResult, UndoBackupTag, VfsProvider, WatchEvent,
-    WatchEventKind, WatchGuard, WatchSender, WatchStream, WriteHandle, WriteOptions,
-    WritePublication, WriteSink, WATCH_CHANNEL_CAPACITY,
+    LinkCreated, LinkGuard, LinkKind, LinkTarget, ListOptions, ListingStream, Metadata,
+    MutationProof, ObjectIdentity, ProviderKind, ProviderRecoveryOutcome, ProviderRecoveryRef,
+    ProviderRecoveryStage, ReadCancellation, ReadHandle, ReadSource, RenameOptions,
+    RenamePublication, SetAttributesRequest, StagedCheck, StagingTag, SyncDirectory, TargetKind,
+    TryRecvResult, UndoBackupTag, VfsProvider, WatchEvent, WatchEventKind, WatchGuard, WatchSender,
+    WatchStream, WriteHandle, WriteOptions, WritePublication, WriteSink, WATCH_CHANNEL_CAPACITY,
 };
 pub use sftp::SftpProvider;
 pub use sftp_conn::{
@@ -59,7 +59,7 @@ pub use sftp_conn::{
     resolve_insecure_accept_any_host_key, sftp_key_needs_passphrase, verify_sftp_host, SftpAuth,
     SftpConnectOptions, SftpConnection, SftpReconnectPolicy,
 };
-pub use vpath::{VPath, VPathError};
+pub use vpath::{relative_link_text, VPath, VPathError};
 
 #[cfg(test)]
 mod provider_tests {
@@ -87,7 +87,43 @@ mod provider_tests {
         let caps = provider.capabilities();
         let proof = MutationProof::new(0, [0; MutationProof::TOKEN_LEN]);
         let backup_tag = UndoBackupTag::new("capability-check").expect("valid backup tag");
+        let target = LinkTarget {
+            path: path.clone(),
+            relative: None,
+            staging_tag: StagingTag::new("test").unwrap(),
+        };
+        let guard = LinkGuard {
+            kind: LinkKind::Symlink,
+            identity: [0; 4],
+            stored_target: None,
+        };
         vec![
+            (
+                "create_link",
+                caps.create_symlink,
+                provider
+                    .create_link(path, LinkKind::Symlink, &target)
+                    .map(|_| ()),
+            ),
+            (
+                "create_link",
+                caps.create_hardlink,
+                provider
+                    .create_link(path, LinkKind::Hardlink, &target)
+                    .map(|_| ()),
+            ),
+            (
+                "create_link",
+                caps.create_junction,
+                provider
+                    .create_link(path, LinkKind::Junction, &target)
+                    .map(|_| ()),
+            ),
+            (
+                "remove_link_guarded",
+                caps.strong_mutation_proof && caps.create_symlink,
+                provider.remove_link_guarded(path, &guard),
+            ),
             (
                 "list",
                 caps.list,

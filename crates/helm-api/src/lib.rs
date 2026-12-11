@@ -1946,6 +1946,7 @@ pub enum SvnChangesPage {
 /// Synchronous-feeling reads with bounded payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Query {
+    LinkOptions,
     /// An offset into the current report, optionally limited to one group.
     ManagedReportWindow {
         group: Option<ManagedFolderGroup>,
@@ -2907,6 +2908,7 @@ impl Query {
 /// type to serialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum QueryResult {
+    LinkOptions(LinkOptions),
     FileColorRules(FileColorRulesResult),
     FileColorPreview(Box<FileColorPreviewResult>),
     /// Answers [`Command::SetFileColorRules`].
@@ -6485,9 +6487,63 @@ pub struct SmbIdentity {
     pub share: String,
 }
 
-/// Provider attribute-mutation capabilities at a location or path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkKind {
+    #[default]
+    Symlink,
+    Hardlink,
+    Junction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkTargetForm {
+    Absolute,
+    Relative,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateLinkArgs {
+    #[serde(default)]
+    pub kind: LinkKind,
+    pub target_form: Option<LinkTargetForm>,
+    pub name: Option<String>,
+    pub on_conflict: Option<ConflictPolicy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum LinkAvailability {
+    Available,
+    Unavailable { reason: String },
+    Partial { incompatible_count: u32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkOptions {
+    pub symlink: LinkAvailability,
+    pub hardlink: LinkAvailability,
+    pub junction: LinkAvailability,
+    pub checked_items: u32,
+    pub count: u64,
+    pub destination: String,
+    pub name: Option<String>,
+    pub absolute: Option<String>,
+    pub relative: Option<String>,
+    pub preferred: LinkKind,
+}
+
+/// Provider capabilities at a location or path.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LocationCapabilities {
+    #[serde(default)]
+    pub create_symlink: bool,
+    #[serde(default)]
+    pub create_hardlink: bool,
+    #[serde(default)]
+    pub create_junction: bool,
     /// Whether modification and access timestamps (`mtime` / `atime`) can be changed.
     pub set_mtime: bool,
     /// Whether Windows file attribute flags (`read_only`, `hidden`, `archive`) can be changed.
@@ -7274,6 +7330,11 @@ pub struct TransferCounts {
 /// *directory* to move into; a rename's is the new path itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum JobSubmission {
+    CreateLinks {
+        targets: Vec<VPathRepr>,
+        destination: VPathRepr,
+        args: CreateLinkArgs,
+    },
     Copy {
         sources: Vec<VPathRepr>,
         destination: VPathRepr,
@@ -7461,6 +7522,7 @@ pub enum OpKind {
     DeleteAndTrash,
     Rename,
     NewFolder,
+    CreateLinks,
     Attributes,
     Archive,
     Other,
@@ -7601,6 +7663,10 @@ pub struct JobError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemFailureKind {
+    PrivilegeRequired,
+    StaleLink,
+    KindMismatch,
+    LinkUnsupported,
     VerifyMismatch,
     VerifyUnreadable,
     MissingOrSpent,
@@ -10194,6 +10260,9 @@ mod tests {
                 capabilities: Some(LocationCapabilities {
                     set_mtime: true,
                     set_windows_attrs: false,
+                    create_symlink: false,
+                    create_hardlink: false,
+                    create_junction: false,
                     set_posix_mode: true,
                 }),
             },
@@ -11678,6 +11747,9 @@ quick_search: None,
                 capabilities: Some(LocationCapabilities {
                     set_mtime: true,
                     set_windows_attrs: false,
+                    create_symlink: false,
+                    create_hardlink: false,
+                    create_junction: false,
                     set_posix_mode: true,
                 }),
             }]),
@@ -11685,6 +11757,9 @@ quick_search: None,
                 LocationCapabilities {
                     set_mtime: true,
                     set_windows_attrs: true,
+                    create_symlink: false,
+                    create_hardlink: false,
+                    create_junction: false,
                     set_posix_mode: false,
                 },
             ),

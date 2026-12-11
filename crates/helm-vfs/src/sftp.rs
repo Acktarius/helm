@@ -46,6 +46,38 @@ pub struct SftpProvider {
     remote_root: String,
 }
 
+async fn send_symlink(
+    session: &SftpSession,
+    openssh: bool,
+    dest: &str,
+    text: &str,
+) -> std::result::Result<(), russh_sftp::client::error::Error> {
+    if openssh {
+        session.symlink(text, dest).await
+    } else {
+        session.symlink(dest, text).await
+    }
+}
+
+#[test]
+fn link_contract_draft_sftp_roundtrips_relative_text() {
+    let server = crate::sftp_fixture::FixtureServer::start(&[]);
+    let provider = server.connect_provider();
+    assert!(!provider.capabilities().create_symlink);
+    provider.conn.runtime().block_on(async {
+        let guard = provider.conn.lock().await.unwrap();
+        let state = SftpConnection::session_ref(&guard).unwrap();
+        assert!(!state.openssh);
+        send_symlink(&state.sftp, state.openssh, "/alias", "../shared/data")
+            .await
+            .unwrap();
+        assert_eq!(
+            state.sftp.read_link("/alias").await.unwrap(),
+            "../shared/data"
+        );
+    });
+}
+
 impl SftpProvider {
     /// Connect, authenticate with a password, and open the SFTP subsystem.
     ///
@@ -233,6 +265,13 @@ impl VfsProvider for SftpProvider {
             undo_backup: false,
             set_mtime: true,
             set_windows_attrs: false,
+            // Keep symlinks off until both orders have been exercised against OpenSSH.
+            create_symlink: false,
+            create_hardlink: self
+                .conn
+                .hardlink
+                .load(std::sync::atomic::Ordering::Acquire),
+            create_junction: false,
             set_posix_mode: true,
         }
     }
@@ -567,6 +606,67 @@ impl VfsProvider for SftpProvider {
                 }
                 Ok(())
             })
+        })
+    }
+
+    fn create_link(
+        &self,
+        link: &VPath,
+        kind: crate::LinkKind,
+        target: &crate::LinkTarget,
+    ) -> Result<crate::LinkCreated> {
+        if !self.capabilities().supports_link(kind) {
+            return Err(VfsError::Unsupported { op: "create_link" });
+        }
+        refuse_staging_path(link)?;
+        let dest = self.remote_path(link)?;
+        let source = self.remote_path(&target.path)?;
+        self.conn.runtime().block_on(async {
+            let guard = self.conn.lock().await?;
+            let state = SftpConnection::session_ref(&guard)?;
+            let session = &state.sftp;
+            let meta = session
+                .symlink_metadata(&source)
+                .await
+                .map_err(|e| Self::map_sftp_err(e, &target.path))?;
+            if session.symlink_metadata(&dest).await.is_ok() {
+                return Err(VfsError::AlreadyExists {
+                    path: link.display(),
+                });
+            }
+            let reply = match kind {
+                crate::LinkKind::Hardlink => {
+                    if !matches!(meta.file_type(), russh_sftp::protocol::FileType::File) {
+                        return Err(VfsError::NotRegularFile {
+                            path: target.path.display(),
+                        });
+                    }
+                    session.hardlink(&source, &dest).await
+                }
+                crate::LinkKind::Symlink => {
+                    let text = target.relative.as_ref().unwrap_or(&source);
+                    send_symlink(session, state.openssh, &dest, text)
+                        .await
+                        .map(|_| true)
+                }
+                crate::LinkKind::Junction => {
+                    return Err(VfsError::Unsupported { op: "create_link" })
+                }
+            };
+            match reply {
+                Ok(true) => Ok(crate::LinkCreated {
+                    guard: None,
+                    stored_target: (kind == crate::LinkKind::Symlink)
+                        .then(|| target.relative.clone().unwrap_or(source)),
+                }),
+                Ok(false) => Err(VfsError::Unsupported { op: "create_link" }),
+                Err(_) if session.symlink_metadata(&dest).await.is_ok() => {
+                    Err(VfsError::AlreadyExists {
+                        path: link.display(),
+                    })
+                }
+                Err(e) => Err(Self::map_sftp_err(e, link)),
+            }
         })
     }
 

@@ -233,6 +233,8 @@ fn err_variant(err: &VfsError) -> &'static str {
         VfsError::HostKeyUntrusted { .. } => "HostKeyUntrusted",
         VfsError::HostKeyMismatch { .. } => "HostKeyMismatch",
         VfsError::VerifyMismatch { .. } => "VerifyMismatch",
+        VfsError::PrivilegeRequired { .. } => "PrivilegeRequired",
+        VfsError::StaleLink { .. } => "StaleLink",
         VfsError::VerifyUnreadable { .. } => "VerifyUnreadable",
     }
 }
@@ -2775,8 +2777,121 @@ fn set_attributes_updates_mtime_and_preserves_contents(
 
 // ------------------------------------------------------------- the table ---
 
+fn link_contract(provider: &dyn VfsProvider, _: &Expectations) -> CaseResult {
+    use helm_vfs::{LinkKind, LinkTarget};
+    let caps = provider.capabilities();
+    let file = vp("/original")?;
+    let folder = vp("/tree")?;
+    let child = vp("/tree/child")?;
+    let link = vp("/link")?;
+    let tag = StagingTag::new("conformance").map_err(|e| e.to_string())?;
+    if !caps.create_symlink && !caps.create_hardlink && !caps.create_junction {
+        let target = LinkTarget {
+            path: file,
+            relative: None,
+            staging_tag: tag,
+        };
+        for kind in [LinkKind::Symlink, LinkKind::Hardlink, LinkKind::Junction] {
+            if !matches!(
+                provider.create_link(&link, kind, &target),
+                Err(VfsError::Unsupported { .. })
+            ) {
+                fail!("disabled link kind {kind:?} must return Unsupported");
+            }
+        }
+        return Ok(());
+    }
+    write_file(provider, &file, b"keep")?;
+    mkdir(provider, &folder)?;
+    write_file(provider, &child, b"unchanged")?;
+    for kind in [LinkKind::Symlink, LinkKind::Junction, LinkKind::Hardlink] {
+        let target = LinkTarget {
+            path: if kind == LinkKind::Hardlink {
+                file.clone()
+            } else {
+                folder.clone()
+            },
+            relative: None,
+            staging_tag: tag.clone(),
+        };
+        let result = provider.create_link(&link, kind, &target);
+        if !caps.supports_link(kind) {
+            if !matches!(result, Err(VfsError::Unsupported { .. })) {
+                fail!("unsupported {kind:?}: {result:?}");
+            }
+            continue;
+        }
+        if cfg!(windows)
+            && kind == LinkKind::Symlink
+            && matches!(result, Err(VfsError::PrivilegeRequired { .. }))
+        {
+            if !matches!(
+                provider.metadata_no_follow(&link),
+                Err(VfsError::NotFound { .. })
+            ) {
+                fail!("privilege refusal left a link");
+            }
+            continue;
+        }
+        let created = result.map_err(|e| e.to_string())?;
+        if !matches!(
+            provider.create_link(&link, kind, &target),
+            Err(VfsError::AlreadyExists { .. })
+        ) {
+            fail!("replaced occupied link");
+        }
+        let Some(guard) = created.guard else {
+            provider
+                .delete(&link, DeleteMode::Single)
+                .map_err(|e| e.to_string())?;
+            continue;
+        };
+        if kind == LinkKind::Hardlink {
+            provider
+                .delete(&file, DeleteMode::Single)
+                .map_err(|e| e.to_string())?;
+            if !matches!(
+                provider.remove_link_guarded(&link, &guard),
+                Err(VfsError::StaleLink { .. })
+            ) || read_file(provider, &link)? != b"keep"
+            {
+                fail!("lost the last file name");
+            }
+        } else {
+            provider
+                .remove_link_guarded(&link, &guard)
+                .map_err(|e| e.to_string())?;
+            if read_file(provider, &child)? != b"unchanged" {
+                fail!("modified target tree");
+            }
+            mkdir(provider, &link)?;
+            if provider.remove_link_guarded(&link, &guard).is_ok()
+                || !metadata(provider, &link)?.is_dir()
+            {
+                fail!("removed replacement");
+            }
+            provider
+                .delete(&link, DeleteMode::Single)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 /// Every case, in execution order.
 pub(super) const CASES: &[Case] = &[
+    Case {
+        name: "link_contract",
+        requirement: REQ_CAPABILITIES,
+        requires: &[
+            Capability::Write,
+            Capability::Read,
+            Capability::Mkdir,
+            Capability::Delete,
+            Capability::Metadata,
+        ],
+        run: link_contract,
+    },
     Case {
         name: "capability_flags_are_obligations",
         requirement: REQ_CAPABILITIES,

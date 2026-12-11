@@ -356,6 +356,9 @@ fn intersect_capabilities(
         undo_backup: a.undo_backup && b.undo_backup,
         set_mtime: a.set_mtime && b.set_mtime,
         set_windows_attrs: a.set_windows_attrs && b.set_windows_attrs,
+        create_symlink: a.create_symlink && b.create_symlink,
+        create_hardlink: a.create_hardlink && b.create_hardlink,
+        create_junction: a.create_junction && b.create_junction,
         set_posix_mode: a.set_posix_mode && b.set_posix_mode,
     }
 }
@@ -652,6 +655,53 @@ impl MountedProvider {
 }
 
 impl VfsProvider for MountedProvider {
+    fn different_link_volumes(&self, link: &VPath, target: &VPath) -> bool {
+        let (Ok((a, x)), Ok((b, y))) = (self.route(link), self.route(target)) else {
+            return false;
+        };
+        if Arc::ptr_eq(&a, &b) {
+            return a.different_link_volumes(&x, &y);
+        }
+        #[cfg(windows)]
+        if let (Ok(dest), Ok(source)) = (a.project_os_path(&x), b.project_os_path(&y)) {
+            return dest.components().next() != source.components().next();
+        }
+        false
+    }
+
+    fn same_link_provider(&self, link: &VPath, target: &VPath) -> bool {
+        matches!((self.route(link), self.route(target)), (Ok((a, x)), Ok((b, y))) if Arc::ptr_eq(&a, &b) && a.same_link_provider(&x, &y))
+    }
+
+    fn create_link(
+        &self,
+        link: &VPath,
+        kind: crate::LinkKind,
+        target: &crate::LinkTarget,
+    ) -> Result<crate::LinkCreated> {
+        let (a, relative) = self.route(link)?;
+        let (b, path) = self.route(&target.path)?;
+        if !Arc::ptr_eq(&a, &b) {
+            return Err(VfsError::InvalidInput {
+                message: "Choose a target and link folder on the same computer or connection."
+                    .into(),
+            });
+        }
+        a.create_link(
+            &relative,
+            kind,
+            &crate::LinkTarget {
+                path,
+                ..target.clone()
+            },
+        )
+    }
+
+    fn remove_link_guarded(&self, link: &VPath, guard: &crate::LinkGuard) -> Result<()> {
+        let (provider, relative) = self.route(link)?;
+        provider.remove_link_guarded(&relative, guard)
+    }
+
     fn transfer_scope(&self, path: &VPath) -> u64 {
         use std::hash::{Hash, Hasher};
         let (revision, resolved) =
@@ -1225,6 +1275,9 @@ mod tests {
             undo_backup: false,
             set_mtime: false,
             set_windows_attrs: false,
+            create_symlink: false,
+            create_hardlink: false,
+            create_junction: false,
             set_posix_mode: false,
         }
     }
@@ -1250,6 +1303,9 @@ mod tests {
             undo_backup: false,
             set_mtime: false,
             set_windows_attrs: false,
+            create_symlink: false,
+            create_hardlink: false,
+            create_junction: false,
             set_posix_mode: false,
         }
     }
@@ -2046,4 +2102,108 @@ mod tests {
             b"occupant"
         );
     }
+}
+
+#[test]
+fn link_contract_intersects_each_kind() {
+    let local = crate::LocalProvider::new(std::env::temp_dir()).capabilities();
+    assert!(local.create_symlink && local.create_hardlink);
+    assert_eq!(local.create_junction, cfg!(windows));
+    let limited = intersect_capabilities(local, crate::Capabilities::default());
+    assert!(!limited.create_symlink && !limited.create_hardlink && !limited.create_junction);
+}
+
+#[test]
+fn link_contract_local_roundtrip() {
+    use crate::{LinkKind, LinkTarget, StagingTag};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    std::fs::write(root.join("source"), b"keep").unwrap();
+    std::fs::create_dir(root.join("tree")).unwrap();
+    std::fs::write(root.join("tree/child"), b"keep").unwrap();
+    let provider = crate::LocalProvider::new(root.to_owned());
+    let link = VPath::parse("/new").unwrap();
+    for kind in [LinkKind::Symlink, LinkKind::Junction, LinkKind::Hardlink] {
+        let target = LinkTarget {
+            path: VPath::parse(if kind == LinkKind::Junction {
+                "/tree"
+            } else {
+                "/source"
+            })
+            .unwrap(),
+            relative: (kind == LinkKind::Symlink).then(|| "source".into()),
+            staging_tag: StagingTag::new("test").unwrap(),
+        };
+        let created = provider.create_link(&link, kind, &target);
+        if kind == LinkKind::Junction && !cfg!(windows) {
+            assert!(matches!(created, Err(VfsError::Unsupported { .. })));
+            continue;
+        }
+        if cfg!(windows)
+            && kind == LinkKind::Symlink
+            && matches!(created, Err(VfsError::PrivilegeRequired { .. }))
+        {
+            assert!(std::fs::symlink_metadata(root.join("new")).is_err());
+            continue;
+        }
+        if !cfg!(any(windows, target_os = "linux")) {
+            assert!(created.unwrap().guard.is_none());
+            std::fs::remove_file(root.join("new")).unwrap();
+            continue;
+        }
+        let guard = created.unwrap().guard.unwrap();
+        assert!(matches!(
+            provider.create_link(&link, kind, &target),
+            Err(VfsError::AlreadyExists { .. })
+        ));
+        if kind == LinkKind::Hardlink {
+            std::fs::remove_file(root.join("source")).unwrap();
+            assert!(matches!(
+                provider.remove_link_guarded(&link, &guard),
+                Err(VfsError::StaleLink { .. })
+            ));
+            assert_eq!(std::fs::read(root.join("new")).unwrap(), b"keep");
+        } else {
+            provider.remove_link_guarded(&link, &guard).unwrap();
+            assert_eq!(std::fs::read(root.join("tree/child")).unwrap(), b"keep");
+            std::fs::create_dir(root.join("new")).unwrap();
+            assert!(provider.remove_link_guarded(&link, &guard).is_err());
+            std::fs::remove_dir(root.join("new")).unwrap();
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn link_contract_junction_cannot_point_to_its_own_ancestor() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("tree/sub")).unwrap();
+    std::fs::create_dir(dir.path().join("trees")).unwrap();
+    let provider = crate::LocalProvider::new(dir.path().to_owned());
+    let target = crate::LinkTarget {
+        path: VPath::parse("/tree").unwrap(),
+        relative: None,
+        staging_tag: crate::StagingTag::new("loop").unwrap(),
+    };
+    let create = |path| {
+        provider.create_link(
+            &VPath::parse(path).unwrap(),
+            crate::LinkKind::Junction,
+            &target,
+        )
+    };
+    assert!(matches!(
+        create("/TREE/sub/link"),
+        Err(VfsError::InvalidInput { .. })
+    ));
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("tree/sub"))
+            .unwrap()
+            .count(),
+        0
+    );
+    let guard = create("/trees/link").unwrap().guard.unwrap();
+    provider
+        .remove_link_guarded(&VPath::parse("/trees/link").unwrap(), &guard)
+        .unwrap();
 }

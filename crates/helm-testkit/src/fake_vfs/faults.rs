@@ -92,6 +92,8 @@ pub enum OpKind {
     /// Opening a reader for a staged write, before it can publish.
     StagedReadback,
     Mkdir,
+    CreateLink,
+    RemoveLink,
     Delete,
     /// Moving an existing destination into an exact journal-owned backup.
     StashUndoBackup,
@@ -125,6 +127,8 @@ impl fmt::Display for OpKind {
             Self::Write => "write",
             Self::WriteChunk => "write_chunk",
             Self::StagedReadback => "staged_readback",
+            Self::CreateLink => "create_link",
+            Self::RemoveLink => "remove_link",
             Self::Mkdir => "mkdir",
             Self::Delete => "delete",
             Self::StashUndoBackup => "stash_undo_backup",

@@ -32,7 +32,10 @@ impl FavoriteFailureEvidence {
         match error {
             VfsError::NotFound { .. } => Self::NotFound,
             VfsError::NotADirectory { .. } => Self::NotADirectory,
-            VfsError::AccessDenied { .. } => Self::AccessDenied,
+            VfsError::PrivilegeRequired { .. } | VfsError::AccessDenied { .. } => {
+                Self::AccessDenied
+            }
+            VfsError::StaleLink { .. } => Self::Unclassified,
             VfsError::NoMount { .. } => Self::NoMount,
             VfsError::Unsupported { .. } | VfsError::LinkRefused { .. } => Self::Unsupported,
             VfsError::AuthenticationFailed { .. } => Self::AuthenticationFailed,

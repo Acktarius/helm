@@ -2824,3 +2824,29 @@ in its folder note.
 
 When something fails mid-copy, read the job panel: it names the file, the error,
 and what you can do next.
+
+## Create a link
+
+Mark the targets, or place the cursor on one item. Open the destination folder
+in the other pane. Press **Ctrl+Shift+F5** or choose **Create link** from the
+command palette. The desktop file menu also offers this action. In the terminal,
+use Tab to choose the kind and F2 to switch target form. A single link can have
+a new name. Multiple links keep their target names. Existing entries are never
+overwritten.
+
+- A **symbolic link** stores a path. An absolute path continues to point to
+  the same place when the link moves. A relative path travels with a tree
+  whose layout stays the same. Helm computes it from the displayed folders
+  without resolving intermediate links. Check the preview before submitting.
+- A **hard link** gives a regular file another name on the same volume.
+  Edits to the file are visible through both names. Replacing a name with
+  another file breaks that relationship.
+- A **junction** points to a local folder on Windows. It works without
+  Developer Mode. If Windows refuses symbolic links, enable Developer Mode
+  or use a junction for a folder or a hard link for a file.
+
+Keep targets and destination on the same provider. SFTP hard links require
+the server extension. Remote symbolic links remain disabled pending OpenSSH
+verification. Undo removes only the recorded link. It refuses a changed link
+or the last name of a hard-linked file. Without reliable identity, including
+on SFTP, remove the link manually.

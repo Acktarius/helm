@@ -71,6 +71,9 @@ impl VfsProvider for ThreadRecordingProvider {
             read_bounded_no_follow: false,
             set_mtime: false,
             set_windows_attrs: false,
+            create_symlink: false,
+            create_hardlink: false,
+            create_junction: false,
             set_posix_mode: false,
             ..self.inner.capabilities()
         }

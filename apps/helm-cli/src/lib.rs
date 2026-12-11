@@ -1875,6 +1875,25 @@ poll query group-status or cancel with folders.cancel using that same intent."
         #[command(flatten)]
         queue: QueueArgs,
     },
+    /// Create links to existing targets in a destination folder.
+    Link {
+        #[arg(long,default_value="symlink", value_parser=["symlink","hardlink","junction"])]
+        kind: String,
+        #[arg(long)]
+        relative: bool,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long,value_enum,default_value_t=CliConflictPolicy::Fail)]
+        on_conflict: CliConflictPolicy,
+        #[arg(long)]
+        check: bool,
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        queue: QueueArgs,
+        #[arg(required=true,num_args=2..,value_name="TARGET... DEST-DIR")]
+        paths: Vec<PathBuf>,
+    },
     /// Create one empty file. The parent must already exist.
     ///
     /// Named `new-file` (with `create` alias, not `touch`): this refuses an
@@ -2984,6 +3003,28 @@ fn run_main_inner() -> Result<i32, CliError> {
             let bytes = run_read(&path)?;
             io::stdout().write_all(&bytes)?;
             Ok(())
+        }
+        Commands::Link {
+            kind,
+            relative,
+            name,
+            on_conflict,
+            check,
+            json,
+            queue,
+            paths,
+        } => {
+            let args = helm_api::CreateLinkArgs {
+                kind: match kind.as_str() {
+                    "hardlink" => helm_api::LinkKind::Hardlink,
+                    "junction" => helm_api::LinkKind::Junction,
+                    _ => helm_api::LinkKind::Symlink,
+                },
+                target_form: relative.then_some(helm_api::LinkTargetForm::Relative),
+                name,
+                on_conflict: Some(on_conflict.into()),
+            };
+            run_links(paths, args, check, json, queue.options())
         }
         Commands::Mkdir { path, queue } => {
             let out = run_mkdir_queued(&path, queue.options())?;
@@ -12897,6 +12938,102 @@ fn detail_line(observation: &Observation) -> String {
     )
 }
 
+fn run_links(
+    paths: Vec<PathBuf>,
+    args: helm_api::CreateLinkArgs,
+    check: bool,
+    json: bool,
+    queue: QueueOptions<'_>,
+) -> Result<(), CliError> {
+    let mut paths = paths
+        .iter()
+        .map(|p| {
+            let absolute = std::path::absolute(p).map_err(|e| CliError::Path(e.to_string()))?;
+            VPath::from_os_path(&absolute).map_err(|e| CliError::Path(e.to_string()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let dest = paths
+        .pop()
+        .ok_or_else(|| CliError::Path("Missing link folder".into()))?;
+    let provider = helm_vfs::MountedProvider::platform_local();
+    let policy = args.on_conflict.unwrap_or(ConflictPolicy::Fail);
+    if matches!(
+        policy,
+        ConflictPolicy::Overwrite | ConflictPolicy::OverwriteOlder
+    ) {
+        return Err(CliError::Msg(
+            "Links never overwrite existing entries.".into(),
+        ));
+    }
+    let request = helm_core::links::request(paths.clone(), dest.clone(), &args)
+        .map_err(|e| CliError::Msg(e.to_string()))?;
+    if check {
+        let options = helm_core::links::link_options(&provider, &paths, &dest)
+            .map_err(|e| CliError::Msg(e.to_string()))?;
+        if json {
+            println!("{}", serde_json::json!(options));
+        } else {
+            println!(
+                "Symbolic link: {:?}\nHard link: {:?}\nJunction: {:?}",
+                options.symlink, options.hardlink, options.junction
+            );
+        }
+        return Ok(());
+    }
+    let mut session = QueueSession::open(queue.location)?;
+    let wait = queue.waits();
+    let id = session.submit_ops_request(request, policy, false)?;
+    let outcome = if wait { session.settle(id) } else { Ok(()) };
+    let info = session.job(id)?;
+    if json {
+        let engine = session
+            .ws
+            .engine()
+            .ok_or_else(|| CliError::Msg("Missing operation engine".into()))?;
+        let items: Vec<_> = engine
+            .created_links(id)
+            .into_iter()
+            .map(|(target, kind, stored_target)| {
+                let path = helm_vfs::VfsProvider::project_os_path(&provider, &target)
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|_| target.display());
+                serde_json::json!({"path":path,"kind":kind,"stored_target":stored_target})
+            })
+            .collect();
+        let failures = engine
+            .failures(id, 0, 1024)
+            .map(|w| {
+                w.failures
+                    .into_iter()
+                    .map(|f| {
+                        let code = match &f.error {
+                            helm_vfs::VfsError::PrivilegeRequired { .. } => "PrivilegeRequired",
+                            helm_vfs::VfsError::AlreadyExists { .. } => "AlreadyExists",
+                            helm_vfs::VfsError::CrossDevice { .. } => "CrossDevice",
+                            helm_vfs::VfsError::Unsupported { .. } => "Unsupported",
+                            helm_vfs::VfsError::NotRegularFile { .. }
+                            | helm_vfs::VfsError::NotADirectory { .. } => "KindMismatch",
+                            _ => "Other",
+                        };
+                        serde_json::json!({"path":f.path,"code":code,"message":f.error.to_string()})
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        println!(
+            "{}",
+            serde_json::json!({"job_id":id.get(),"state":info.state,"items":items,"failures":failures})
+        );
+    } else {
+        print!("{}", queued_line(id, wait));
+    }
+    outcome?;
+    if wait && info.state != helm_api::JobState::Completed {
+        return Err(CliError::Msg(format!("Link job ended {:?}", info.state)));
+    }
+    Ok(())
+}
+
 /// The wire form of an OS path, whether or not it exists yet.
 ///
 /// Absolute in VPath space (Windows drive segment included), because that is
@@ -13215,6 +13352,7 @@ fn format_queue_history(window: &QueueWindow) -> String {
             Some(OpKind::DeleteAndTrash) => "delete-and-trash",
             Some(OpKind::Rename) => "rename",
             Some(OpKind::NewFolder) => "new-folder",
+            Some(OpKind::CreateLinks) => "create-links",
             Some(OpKind::Attributes) => "attributes",
             Some(OpKind::Archive) => "archive",
             Some(OpKind::Other) => "other",

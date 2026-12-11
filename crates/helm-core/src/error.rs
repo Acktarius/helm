@@ -2443,6 +2443,8 @@ pub(crate) fn vfs_target(err: &VfsError) -> Option<String> {
         | VfsError::NotADirectory { path }
         | VfsError::IsADirectory { path }
         | VfsError::LinkRefused { path }
+        | VfsError::PrivilegeRequired { path }
+        | VfsError::StaleLink { path }
         | VfsError::PathTraversal { path }
         | VfsError::NotRegularFile { path }
         | VfsError::VerifyMismatch { path }

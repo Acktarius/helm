@@ -161,6 +161,8 @@ pub mod fs_no_follow;
 pub mod known_folders;
 pub mod launcher;
 pub mod legacy_text;
+#[cfg(windows)]
+pub mod links;
 pub mod local_time;
 pub mod managed_exec;
 pub mod name_index;

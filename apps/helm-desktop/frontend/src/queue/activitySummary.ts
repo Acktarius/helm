@@ -27,6 +27,7 @@ export const VERB_GERUND: Record<string, string> = {
   "multi-rename": "Renaming",
   mkdir: "Creating folder",
   "create-file": "Creating file",
+  "create-links": "Creating links",
   pack: "Packing",
   undo: "Undoing",
 };

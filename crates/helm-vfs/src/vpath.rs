@@ -204,6 +204,28 @@ impl fmt::Display for VPath {
     }
 }
 
+/// Lexical path from the link parent. Do not canonicalize intermediate links.
+pub fn relative_link_text(link: &VPath, source: &VPath) -> crate::Result<String> {
+    let invalid = || crate::VfsError::InvalidInput {
+        message: "Cannot express this relative target. Choose an absolute symbolic link.".into(),
+    };
+    let (_, parent) = link.segments().split_last().ok_or_else(invalid)?;
+    let target = source.segments();
+    let shared = parent
+        .iter()
+        .zip(target)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut parts = vec![".."; parent.len() - shared];
+    for segment in &target[shared..] {
+        parts.push(segment.as_os_str().to_str().ok_or_else(invalid)?);
+    }
+    if parts.is_empty() {
+        return Ok(".".into());
+    }
+    Ok(parts.join("/"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -38,6 +38,7 @@ const CORE_VERBS = [
   "multi-rename",
   "mkdir",
   "create-file",
+  "create-links",
   "pack",
   "undo",
 ];

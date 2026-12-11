@@ -156,6 +156,8 @@ impl Default for SftpReconnectPolicy {
 
 /// Live SSH + SFTP session pair. The SSH handle must outlive the SFTP channel.
 pub(crate) struct SftpSessionState {
+    pub(crate) openssh: bool,
+    hardlink: bool,
     /// Kept alive so the SFTP channel's SSH session is not torn down.
     pub(crate) _ssh: russh::client::Handle<HostKeyHandler>,
     pub(crate) sftp: Arc<SftpSession>,
@@ -529,6 +531,7 @@ struct TestHooks {
 
 /// Shared remote-connection handle used by [`crate::SftpProvider`].
 pub struct SftpConnection {
+    pub(crate) hardlink: AtomicBool,
     opts: SftpConnectOptions,
     policy: SftpReconnectPolicy,
     rt: tokio::runtime::Runtime,
@@ -584,6 +587,7 @@ impl SftpConnection {
             opts,
             policy,
             rt,
+            hardlink: AtomicBool::new(state.hardlink),
             state: Mutex::new(Some(state)),
             retry: StdMutex::new(None),
             local_attempts_minted: AtomicU64::new(0),
@@ -674,6 +678,7 @@ impl SftpConnection {
             opts,
             policy,
             rt,
+            hardlink: AtomicBool::new(false),
             state: Mutex::new(None),
             retry: StdMutex::new(None),
             local_attempts_minted: AtomicU64::new(0),
@@ -1011,6 +1016,7 @@ impl SftpConnection {
                     )
                     .await;
                     let mut live = self.state.lock().await;
+                    self.hardlink.store(new_state.hardlink, Ordering::Release);
                     *live = Some(new_state);
                     self.lost_provider.store(false, Ordering::SeqCst);
                     return RetryOutcome::Reconnected;
@@ -1055,6 +1061,8 @@ impl SftpConnection {
 
 /// SSH client handler that verifies (or optionally learns) the server host key.
 pub(crate) struct HostKeyHandler {
+    links: Arc<LinkFeatures>,
+    version: Option<Vec<u8>>,
     host: String,
     port: u16,
     insecure_accept_any: bool,
@@ -1087,7 +1095,65 @@ fn host_key_fingerprint(key: &PublicKey) -> String {
         .to_string()
 }
 
+#[derive(Default)]
+struct LinkFeatures {
+    openssh: AtomicBool,
+    hardlink: AtomicBool,
+}
+
+// SftpSession keeps its negotiated extension map private. This connection has
+// one subsystem channel. Observe just its first (possibly fragmented) VERSION
+// packet using the same decoder, without opening a second SSH session.
+fn observe_version(buffer: &mut Option<Vec<u8>>, data: &[u8], features: &LinkFeatures) {
+    use russh_sftp::protocol::Packet;
+    let Some(frame) = buffer.as_mut() else { return };
+    if frame.len() + data.len() > 65536 {
+        *buffer = None;
+        return;
+    }
+    frame.extend_from_slice(data);
+    let Some(header) = frame.first_chunk::<4>() else {
+        return;
+    };
+    let size = u32::from_be_bytes(*header) as usize;
+    if frame.len() - 4 < size {
+        return;
+    }
+    let mut packet = frame[4..4 + size].to_vec().into();
+    if let Ok(Packet::Version(reply)) = Packet::try_from(&mut packet) {
+        features.hardlink.store(
+            reply
+                .extensions
+                .get("hardlink@openssh.com")
+                .is_some_and(|v| v == "1"),
+            Ordering::Release,
+        );
+    }
+    *buffer = None;
+}
+
 impl russh::client::Handler for HostKeyHandler {
+    async fn kex_done(
+        &mut self,
+        _: Option<&[u8]>,
+        _: &russh::Names,
+        session: &mut russh::client::Session,
+    ) -> std::result::Result<(), Self::Error> {
+        self.links.openssh.store(
+            session.remote_sshid().starts_with(b"SSH-2.0-OpenSSH_"),
+            Ordering::Release,
+        );
+        Ok(())
+    }
+    async fn data(
+        &mut self,
+        _: russh::ChannelId,
+        data: &[u8],
+        _: &mut russh::client::Session,
+    ) -> std::result::Result<(), Self::Error> {
+        observe_version(&mut self.version, data, &self.links);
+        Ok(())
+    }
     type Error = russh::Error;
 
     async fn check_server_key(
@@ -1181,7 +1247,7 @@ pub fn verify_sftp_host(opts: &SftpConnectOptions) -> Result<()> {
             message: format!("failed to create SFTP runtime: {err}"),
         })?;
     rt.block_on(async {
-        let ssh = ssh_handshake(opts).await?;
+        let ssh = ssh_handshake(opts, Arc::default()).await?;
         let _ = ssh
             .disconnect(russh::Disconnect::ByApplication, "", "en")
             .await;
@@ -1190,13 +1256,18 @@ pub fn verify_sftp_host(opts: &SftpConnectOptions) -> Result<()> {
 }
 
 /// TCP connect, key exchange and the host-key decision; no authentication.
-async fn ssh_handshake(opts: &SftpConnectOptions) -> Result<russh::client::Handle<HostKeyHandler>> {
+async fn ssh_handshake(
+    opts: &SftpConnectOptions,
+    links: Arc<LinkFeatures>,
+) -> Result<russh::client::Handle<HostKeyHandler>> {
     let insecure_accept_any =
         resolve_insecure_accept_any_host_key(opts.insecure_accept_any_host_key)?;
     let host = opts.host.clone();
     let port = opts.port;
     let refusal = Arc::new(StdMutex::new(None));
     let handler = HostKeyHandler {
+        links,
+        version: Some(Vec::new()),
         host: host.clone(),
         port,
         insecure_accept_any,
@@ -1214,7 +1285,8 @@ async fn ssh_handshake(opts: &SftpConnectOptions) -> Result<russh::client::Handl
 }
 
 async fn connect_sftp(opts: SftpConnectOptions) -> Result<SftpSessionState> {
-    let mut ssh = ssh_handshake(&opts).await?;
+    let links = Arc::<LinkFeatures>::default();
+    let mut ssh = ssh_handshake(&opts, links.clone()).await?;
     let host = opts.host.clone();
     let port = opts.port;
 
@@ -1273,6 +1345,8 @@ async fn connect_sftp(opts: SftpConnectOptions) -> Result<SftpSessionState> {
         })?;
 
     Ok(SftpSessionState {
+        openssh: links.openssh.load(Ordering::Acquire),
+        hardlink: links.hardlink.load(Ordering::Acquire),
         _ssh: ssh,
         sftp: Arc::new(sftp),
     })
@@ -1476,6 +1550,21 @@ fn is_reconnectable_io_message(message: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn link_contract_parses_only_negotiated_hardlink_extension() {
+        let flags = super::LinkFeatures::default();
+        let mut frame = Some(Vec::new());
+        let mut data = vec![2, 0, 0, 0, 3];
+        for value in ["hardlink@openssh.com", "1"] {
+            data.extend_from_slice(&(value.len() as u32).to_be_bytes());
+            data.extend_from_slice(value.as_bytes());
+        }
+        super::observe_version(&mut frame, &(data.len() as u32).to_be_bytes(), &flags);
+        assert!(!flags.hardlink.load(std::sync::atomic::Ordering::Acquire));
+        super::observe_version(&mut frame, &data, &flags);
+        assert!(flags.hardlink.load(std::sync::atomic::Ordering::Acquire));
+    }
+
     use std::net::{Ipv4Addr, SocketAddr, TcpListener};
     use std::time::Duration;
 

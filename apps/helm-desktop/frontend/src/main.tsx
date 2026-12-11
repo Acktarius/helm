@@ -102,6 +102,7 @@ import { claimsBrowserAccelerator, CommandKeyHold, routeKeyDown } from "./keys/k
 import { applyFilenameSearchMode, filenameSearchInput, filenameSearchMode, quickFilterSeedInput } from "./keys/quickSearchInput";
 import { routeFilenameSearch } from "./keys/filenameSearchRoute";
 import { previewSelectionCommand } from "./panel/selectionPreview";
+import { LinkPrompt } from "./keys/LinkPrompt";
 import { NamePrompt } from "./keys/NamePromptDialog";
 import { ArchivePasswordDialog } from "./keys/ArchivePasswordDialog";
 import { answerArchiveJob, archivePasswordGate, type WithArchivePassword } from "./keys/archivePasswords";
@@ -6645,6 +6646,21 @@ function App(props: AppProps) {
               />
             }
           >
+            <Match when={argumentPromptKind(id()) === "link"}>
+              <LinkPrompt
+                load={async () => {
+                  const result = await query("LinkOptions");
+                  if (!("LinkOptions" in result)) throw new Error("Unable to check link options.");
+                  return result.LinkOptions;
+                }}
+                submit={async args => {
+                  await execute("file.create_link", args);
+                  setNamePromptId(null);
+                  handleExecutedCommand("file.create_link");
+                }}
+                cancel={() => setNamePromptId(null)}
+              />
+            </Match>
             <Match when={argumentPromptKind(id()) === "pack"}>
               <PackPrompt
                 initialName={packPromptDefaults().name}

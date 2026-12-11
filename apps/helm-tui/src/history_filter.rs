@@ -10,12 +10,13 @@ use crate::presentation;
 
 /// The operation types `t` cycles through, after "All types", in the spec's
 /// order, with the desktop type menu's labels.
-const KINDS: [(OpKind, &str); 8] = [
+const KINDS: [(OpKind, &str); 9] = [
     (OpKind::Copy, "Copy"),
     (OpKind::Move, "Move"),
     (OpKind::DeleteAndTrash, "Delete & Trash"),
     (OpKind::Rename, "Rename"),
     (OpKind::NewFolder, "New folder"),
+    (OpKind::CreateLinks, "Create links"),
     (OpKind::Attributes, "Attributes"),
     (OpKind::Archive, "Archive"),
     (OpKind::Other, "Other"),
@@ -222,7 +223,7 @@ mod tests {
         );
 
         let mut kinds = Vec::new();
-        for _ in 0..9 {
+        for _ in 0..=KINDS.len() {
             filter.cycle_kind();
             kinds.push(filter.kind);
         }
@@ -234,6 +235,7 @@ mod tests {
                 Some(OpKind::DeleteAndTrash),
                 Some(OpKind::Rename),
                 Some(OpKind::NewFolder),
+                Some(OpKind::CreateLinks),
                 Some(OpKind::Attributes),
                 Some(OpKind::Archive),
                 Some(OpKind::Other),

@@ -249,7 +249,7 @@ A December 2026 review compared Helm's specs, in-flight changes and this roadmap
 with competitor documentation (Total Commander, Directory Opus, XYplorer, Finder,
 Explorer, Dolphin, yazi, Beyond Compare, WizTree, OffShoot and others). Its
 competitor gaps are tracked as separate OpenSpec changes:
-[link-creation](../openspec/changes/link-creation/proposal.md),
+[link creation](../openspec/changes/link-creation/proposal.md) (local symbolic links, hard links and Windows junctions, with guarded Undo),
 [trash-browse-and-restore](../openspec/changes/trash-browse-and-restore/proposal.md),
 [elevated-operation-retry](../openspec/changes/elevated-operation-retry/proposal.md),
 [file-color-rules](../openspec/changes/file-color-rules/proposal.md) and
