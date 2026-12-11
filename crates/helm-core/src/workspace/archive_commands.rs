@@ -249,7 +249,7 @@ fn remember_if_verified(
     verified: helm_vfs::Result<()>,
 ) -> Result<()> {
     if matches!(verified, Err(VfsError::ArchivePasswordRejected { .. })) {
-        ws.archive_passwords.rejected(&key);
+        ws.archive_passwords.reject_if_current(&key, &password);
     }
     verified?;
     let current = parent.metadata(relative)?;

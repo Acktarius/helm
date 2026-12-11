@@ -2582,6 +2582,13 @@ mod tests {
         );
         assert!(ws.mounts.metadata(&vp("/out/member.txt")).is_err());
         unlock(&mut ws, "helm-fixture").unwrap();
+        // A typo on a second unlock must preserve the password used by the parked copy.
+        assert!(matches!(
+            unlock(&mut ws, "wrong"),
+            Err(CoreError::Vfs(
+                helm_vfs::VfsError::ArchivePasswordRejected { .. }
+            ))
+        ));
         registry
             .dispatch(&mut ws, "view.open", serde_json::Value::Null)
             .unwrap();
