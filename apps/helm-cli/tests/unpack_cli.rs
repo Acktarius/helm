@@ -76,6 +76,60 @@ fn names(path: &Path) -> BTreeSet<PathBuf> {
 }
 
 #[test]
+fn encrypted_pack_without_stdin_refuses_before_submitting_or_overwriting() {
+    let fixture = Fixture::new();
+    let source = fixture.root.path().join("source.txt");
+    fs::write(&source, b"source").expect("source");
+    for (name, encrypt_names, exit) in [
+        ("locked.zip", false, 4),
+        ("names.zip", true, 8),
+        ("locked.7z", false, 8),
+        ("locked.tar.gz", false, 8),
+    ] {
+        let destination = fixture.dest.join(name);
+        fs::write(&destination, b"existing bytes").expect("existing destination");
+        let mut command = fixture.command("pack");
+        command.arg(&source).arg("--dest").arg(&destination).args([
+            "--encrypt",
+            "aes256",
+            "--on-conflict",
+            "overwrite",
+            "--json",
+        ]);
+        if encrypt_names {
+            command.arg("--encrypt-names");
+        }
+        let output = run(&mut command);
+        assert_eq!(output.status.code(), Some(exit), "{output:?}");
+        let error: ApiError = serde_json::from_slice(&output.stderr).expect("typed pack refusal");
+        assert!(
+            matches!(
+                (exit, error.kind),
+                (
+                    4,
+                    ApiErrorKind::ArchivePasswordRequired {
+                        scope: helm_api::ArchivePasswordScope::Members,
+                        method: helm_api::ArchivePasswordMethod::ZipAes,
+                        ..
+                    }
+                ) | (8, ApiErrorKind::ArchiveEncryptionUnsupported { .. })
+            ),
+            "{name}: {output:?}"
+        );
+        assert_eq!(
+            fs::read(&destination).expect("unchanged destination"),
+            b"existing bytes"
+        );
+    }
+
+    let jobs = run(Command::new(env!("CARGO_BIN_EXE_helm-cli"))
+        .args(["queue", "list", "--queue"])
+        .arg(&fixture.queue));
+    success(&jobs);
+    assert!(jobs.stdout.is_empty(), "{jobs:?}");
+}
+
+#[test]
 fn unpack_each_subdir_extracts_member_bytes() {
     let fixture = Fixture::new();
     fs::create_dir(fixture.root.path().join("sources")).expect("second source directory");

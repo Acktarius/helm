@@ -97,19 +97,6 @@ pub(super) fn pack(args: PackArgs) -> Result<(), CliError> {
         encrypt_names: args.encrypt_names,
     });
     let password = args.password_stdin.then(read_password).transpose()?;
-    if encryption.is_some() && password.is_none() {
-        let kind = helm_vfs::pack_kind_from_name(destination.as_str())
-            .ok_or_else(|| CliError::Msg("unsupported pack extension".into()))?;
-        helm_vfs::validate_pack_encryption(kind, args.encrypt_names)
-            .map_err(|error| error_output(vfs_refusal(error), output.json))?;
-        let error = VfsError::ArchivePasswordRequired {
-            archive: helm_vfs::VPath::parse(destination.as_str())
-                .map_err(|error| CliError::Path(error.to_string()))?,
-            scope: helm_vfs::ArchivePasswordScope::Members,
-            method: helm_vfs::ArchiveEncryptionMethod::ZipAes,
-        };
-        return Err(error_output(vfs_refusal(error), output.json));
-    }
     let submission = JobSubmission::Pack {
         sources: wire_paths(&args.sources)?,
         destination,

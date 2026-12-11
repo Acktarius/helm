@@ -6,9 +6,10 @@ use helm_api::{
 };
 use helm_ops::{Engine, JobRequest, JobSpec, OpsError};
 use helm_vfs::{
-    open_archive_provider_with_password_source, sniff_archive, ArchiveKey, ArchiveKind,
-    ArchivePassword, ArchivePasswordSource, ProviderKind, SevenZArchiveProvider, VPath, VfsError,
-    VfsName, VfsProvider, ZipArchiveProvider,
+    open_archive_provider_with_password_source, pack_kind_from_name, sniff_archive,
+    validate_pack_encryption, ArchiveEncryptionMethod, ArchiveKey, ArchiveKind, ArchivePassword,
+    ArchivePasswordScope, ArchivePasswordSource, ProviderKind, SevenZArchiveProvider, VPath,
+    VfsError, VfsName, VfsProvider, ZipArchiveProvider,
 };
 
 use super::{commands::parse_command_vpath, ArchivePasswordRetention, Workspace};
@@ -348,9 +349,27 @@ pub(crate) fn submit_pack(
                 into_vfs_password(password),
             ),
         },
-        (Some(_), None) => Err(OpsError::InvalidRequest {
-            message: "enter an archive password".into(),
-        }),
+        (Some(encryption), None) => {
+            let JobRequest::Pack { destination, .. } = &spec.request else {
+                return Err(OpsError::InvalidRequest {
+                    message: "encryption requires a pack job".into(),
+                });
+            };
+            let kind = destination
+                .segments()
+                .last()
+                .and_then(|name| pack_kind_from_name(&name.display()))
+                .ok_or_else(|| OpsError::InvalidRequest {
+                    message: "unsupported pack extension".into(),
+                })?;
+            validate_pack_encryption(kind, encryption.encrypt_names)?;
+            Err(VfsError::ArchivePasswordRequired {
+                archive: destination.clone(),
+                scope: ArchivePasswordScope::Members,
+                method: ArchiveEncryptionMethod::ZipAes,
+            }
+            .into())
+        }
         (None, Some(_)) => Err(OpsError::InvalidRequest {
             message: "choose encryption to use a pack password".into(),
         }),
