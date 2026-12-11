@@ -35,23 +35,10 @@ impl Cursor {
             compressed,
             live: live.clone(),
         };
-        let reader: Box<dyn Read + Send> = match kind {
-            ArchiveKind::Tar => Box::new(source),
-            ArchiveKind::TarGz => Box::new(MultiGzDecoder::new(source)),
-            ArchiveKind::TarXz => Box::new(xz_decoder(source, XZ_MEMORY_LIMIT_KIB)),
-            ArchiveKind::TarZstd => {
-                let mut decoder = zstd::stream::read::Decoder::new(source)
-                    .map_err(|err| super::tar::map_tar_io(&err, &path.display()))?;
-                decoder
-                    .window_log_max(27)
-                    .map_err(|err| super::tar::map_tar_io(&err, &path.display()))?;
-                Box::new(decoder)
-            }
-            ArchiveKind::TarBzip2 => Box::new(bzip2::read::MultiBzDecoder::new(source)),
-            _ => return Err(VfsError::Unsupported { op: "tar decoder" }),
-        };
+        let reader = decode(source, kind)
+            .map_err(|error| super::tar::map_tar_io(&error, &path.display()))?;
         Ok(Self {
-            reader,
+            reader: Box::new(reader),
             position: 0,
             #[cfg(test)]
             largest_read: 0,
@@ -84,6 +71,42 @@ impl Read for Cursor {
         self.position += read as u64;
         Ok(read)
     }
+}
+
+// A single enum keeps the decoder Send whenever its input is Send.
+enum Decoder<R: Read> {
+    Tar(R),
+    Gzip(Box<MultiGzDecoder<R>>),
+    Xz(Box<XzReader<BufReader<R>>>),
+    Zstd(zstd::stream::read::Decoder<'static, BufReader<R>>),
+    Bzip2(bzip2::read::MultiBzDecoder<R>),
+}
+
+impl<R: Read> Read for Decoder<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Tar(reader) => reader.read(buf),
+            Self::Gzip(reader) => reader.read(buf),
+            Self::Xz(reader) => reader.read(buf),
+            Self::Zstd(reader) => reader.read(buf),
+            Self::Bzip2(reader) => reader.read(buf),
+        }
+    }
+}
+
+pub(super) fn decode<R: Read>(source: R, kind: ArchiveKind) -> io::Result<impl Read> {
+    Ok(match kind {
+        ArchiveKind::Tar => Decoder::Tar(source),
+        ArchiveKind::TarGz => Decoder::Gzip(Box::new(MultiGzDecoder::new(source))),
+        ArchiveKind::TarXz => Decoder::Xz(Box::new(xz_decoder(source, XZ_MEMORY_LIMIT_KIB))),
+        ArchiveKind::TarZstd => {
+            let mut decoder = zstd::stream::read::Decoder::new(source)?;
+            decoder.window_log_max(27)?;
+            Decoder::Zstd(decoder)
+        }
+        ArchiveKind::TarBzip2 => Decoder::Bzip2(bzip2::read::MultiBzDecoder::new(source)),
+        _ => return Err(io::Error::other("expected a tar archive")),
+    })
 }
 
 fn xz_decoder<R: Read>(source: R, memory_limit_kib: u32) -> XzReader<BufReader<R>> {

@@ -710,6 +710,7 @@ pub struct FileOutcomes {
 pub enum FileOutcomeResult {
     Succeeded,
     Skipped,
+    SkippedEncrypted,
     Failed,
     /// Published after successful staged read-back.
     Verified,
@@ -1132,7 +1133,7 @@ fn record_may_mutate_target(record: &JobRecord, target: MutationTarget<'_>) -> b
         || record.items.iter().any(|item| {
             !matches!(
                 item.action(),
-                ItemAction::TrashPurge | ItemAction::TestArchive
+                ItemAction::TrashPurge | ItemAction::TestArchive | ItemAction::SkipEncryptedArchive
             ) && (entry_affects_target(item.target(), target)
                 || (item.action() == ItemAction::MoveEntry
                     && item
@@ -1260,6 +1261,8 @@ fn require_independent_relocations(items: &[PlanItem]) -> Result<()> {
 
 struct JobRecord {
     archive_test: Option<crate::archive_test::ArchiveTestCheckpoint>,
+    archive_passwords: archive_password::ArchiveDecisions,
+    pack_password: Option<Arc<helm_vfs::ArchivePassword>>,
     reviewed: Option<ReviewedItem>,
     /// This finished job already fed a stack (or never will again): arming
     /// happens once per job, so an evicted or spent entry cannot come back.
@@ -2734,9 +2737,10 @@ impl JobRecord {
         let state = if job.state.is_terminal() {
             job.state
         } else if job.exact {
-            if !job.pending_failures.values().any(|f| f.retry_requested)
-                && (job.parked.is_some()
-                    || job.pending_failures.values().any(|f| !f.retry_requested))
+            if job.archive_passwords.question.is_some()
+                || (!job.pending_failures.values().any(|f| f.retry_requested)
+                    && (job.parked.is_some()
+                        || job.pending_failures.values().any(|f| !f.retry_requested)))
             {
                 JobState::AwaitingDecision
             } else {
@@ -2766,6 +2770,8 @@ impl JobRecord {
         };
         Self {
             archive_test: job.archive_test,
+            archive_passwords: job.archive_passwords,
+            pack_password: None,
             reviewed: None,
             // A job already finished in the journal was armed before the
             // restart, or never will be: only open's reviewed rename re-arms.
@@ -2779,6 +2785,7 @@ impl JobRecord {
                 error_policy: job.error,
                 retry_of: job.retry_of,
                 transfer_options: job.transfer_options,
+                pack_encryption: job.pack_encryption,
             }),
             retry_ids: BTreeSet::new(),
             filter_counts: job.filter_counts,
@@ -2929,6 +2936,8 @@ impl JobRecord {
             parked_on: self.parked_on.clone(),
             decisions: if self.state != JobState::AwaitingDecision {
                 None
+            } else if let Some(question) = &self.archive_passwords.question {
+                Some(ParkedDecisions::ArchivePassword(question.dto()))
             } else if let Some(failure) =
                 self.pending_failures.values().find(|f| !f.retry_requested)
             {
@@ -2941,14 +2950,15 @@ impl JobRecord {
                     .ok()
                     .map(|(index, _)| ParkedDecisions::Collision(conflict_decisions(self, index)))
             },
-            parked_failure: (self.state == JobState::AwaitingDecision)
-                .then(|| {
-                    self.pending_failures
-                        .values()
-                        .find(|f| !f.retry_requested)
-                        .map(|failure| failure.queried(&self.items))
-                })
-                .flatten(),
+            parked_failure: (self.state == JobState::AwaitingDecision
+                && self.archive_passwords.question.is_none())
+            .then(|| {
+                self.pending_failures
+                    .values()
+                    .find(|f| !f.retry_requested)
+                    .map(|failure| failure.queried(&self.items))
+            })
+            .flatten(),
             pending_failure_count: self.pending_failures.len() as u64,
             awaiting_resume: self.awaiting_resume,
             finish_time: self.finish_time,
@@ -3249,6 +3259,8 @@ struct HistoryRemoval {
 }
 
 struct Shared {
+    archive_mounts: Mutex<Option<helm_vfs::MountedProvider>>,
+    archive_password_source: Mutex<Option<Arc<dyn helm_vfs::ArchivePasswordSource>>>,
     provider: Arc<dyn VfsProvider + Send + Sync>,
     provider_identity: Option<ProviderIdentity>,
     /// Whether the provider minted an identity when this engine was opened.
@@ -3807,6 +3819,8 @@ fn reverse_job_record(
 ) -> JobRecord {
     JobRecord {
         archive_test: None,
+        archive_passwords: Default::default(),
+        pack_password: None,
         reviewed: None,
         undo_armed: false,
         needs_scan: false,
@@ -4081,6 +4095,8 @@ impl Shared {
             self.order_generation.fetch_add(1, Ordering::Relaxed);
         }
         if group == ActiveGroup::Terminal && record.terminal_sequence.is_none() {
+            record.pack_password.take();
+            record.archive_passwords = Default::default();
             record.terminal_sequence = Some(self.next_terminal_seq.fetch_add(1, Ordering::Release));
             record.finish_time = Some(self.clock.wall_now());
             record.elapsed_at_terminal = record.elapsed_at_terminal.or_else(|| {
@@ -4355,6 +4371,8 @@ impl Engine {
         let require_live_provider_identity = provider.stable_undo_identity().is_some();
         Self {
             shared: Arc::new(Shared {
+                archive_password_source: Mutex::new(None),
+                archive_mounts: Mutex::new(None),
                 provider,
                 provider_identity: None,
                 require_live_provider_identity,
@@ -4501,6 +4519,8 @@ impl Engine {
 
         let engine = Self {
             shared: Arc::new(Shared {
+                archive_password_source: Mutex::new(None),
+                archive_mounts: Mutex::new(None),
                 provider,
                 provider_identity,
                 require_live_provider_identity,
@@ -4910,6 +4930,7 @@ impl Engine {
             conflict_policy,
             error_policy,
             retry_of: Some(original),
+            pack_encryption: None,
             // Verify, speed limit and filters are not carried over: a retry
             // names each failed item exactly, often across several folders.
             transfer_options: crate::TransferOptions::default(),
@@ -5129,6 +5150,48 @@ impl Engine {
         prepared: Option<(JobId, crate::journal::PreparedSubmissionRecord)>,
         reviewed: Option<ReviewedPlan>,
     ) -> Result<JobId> {
+        self.submit_inner_with_pack_password(spec, needs_scan, prepared, reviewed, None)
+    }
+
+    /// Submit an AES-256 pack with a write-only in-memory password.
+    pub fn submit_encrypted_pack(
+        &self,
+        mut spec: JobSpec,
+        encrypt_names: bool,
+        password: helm_vfs::ArchivePassword,
+    ) -> Result<JobId> {
+        if password.expose_secret().is_empty() {
+            return Err(OpsError::InvalidRequest {
+                message: "enter an archive password".into(),
+            });
+        }
+        spec.pack_encryption = Some(encrypt_names);
+        self.submit_inner_with_pack_password(spec, false, None, None, Some(Arc::new(password)))
+    }
+
+    fn submit_inner_with_pack_password(
+        &self,
+        spec: JobSpec,
+        mut needs_scan: bool,
+        prepared: Option<(JobId, crate::journal::PreparedSubmissionRecord)>,
+        reviewed: Option<ReviewedPlan>,
+        pack_password: Option<Arc<helm_vfs::ArchivePassword>>,
+    ) -> Result<JobId> {
+        if let Some(encrypt_names) = spec.pack_encryption {
+            let JobRequest::Pack { destination, .. } = &spec.request else {
+                return Err(OpsError::InvalidRequest {
+                    message: "encryption requires a pack job".into(),
+                });
+            };
+            let kind = destination
+                .segments()
+                .last()
+                .and_then(|name| helm_vfs::pack_kind_from_name(&name.display()))
+                .ok_or_else(|| OpsError::InvalidRequest {
+                    message: "unsupported pack extension".into(),
+                })?;
+            helm_vfs::validate_pack_encryption(kind, encrypt_names)?;
+        }
         if prepared.is_none() {
             self.validate_transfer_options(&spec)?;
         }
@@ -5157,11 +5220,37 @@ impl Engine {
         } else if needs_scan {
             (crate::Plan::default(), None, ReviewedSubmission::default())
         } else {
-            (
-                crate::plan::scan(&*self.shared.provider, &spec)?,
-                None,
-                ReviewedSubmission::default(),
-            )
+            let scanned = if matches!(spec.request, JobRequest::Unpack { .. }) {
+                let source = lock(&self.shared.archive_password_source).clone();
+                crate::unpack::scan_with_access(
+                    &*self.shared.provider,
+                    &spec.request,
+                    &|| false,
+                    &|_| helm_vfs::ArchiveAccess {
+                        source: source.clone(),
+                        skip_encrypted: false,
+                    },
+                )
+            } else {
+                crate::plan::scan(&*self.shared.provider, &spec)
+            };
+            let plan = match scanned {
+                Err(OpsError::Vfs(error)) if archive_password::Question::read(&error).is_some() => {
+                    needs_scan = true;
+                    crate::Plan::default()
+                }
+                Ok(plan)
+                    if plan
+                        .scan_errors()
+                        .iter()
+                        .any(|entry| archive_password::Question::read(&entry.error).is_some()) =>
+                {
+                    needs_scan = true;
+                    crate::Plan::default()
+                }
+                other => other?,
+            };
+            (plan, None, ReviewedSubmission::default())
         };
         let id = prepared.as_ref().map_or_else(
             || self.shared.next_id.fetch_add(1, Ordering::Relaxed),
@@ -5172,6 +5261,8 @@ impl Engine {
             scan_pending_failures(&plan, spec.error_policy);
         let record = JobRecord {
             archive_test: None,
+            archive_passwords: Default::default(),
+            pack_password,
             reviewed,
             undo_armed: false,
             pending_failures,
@@ -5553,6 +5644,7 @@ impl Engine {
             let record = jobs.get(&id.get()).ok_or_else(|| Self::unknown_job(id))?;
             if record.state != JobState::AwaitingDecision
                 || record.parked_on.is_some()
+                || record.archive_passwords.question.is_some()
                 || expected_generation.is_some_and(|expected| expected != record.generation)
             {
                 return Err(OpsError::InvalidRequest {
@@ -5682,7 +5774,14 @@ impl Engine {
     /// terminal, and a terminal state that only ever existed in memory is not
     /// one.
     pub fn cancel(&self, id: JobId) -> Result<()> {
-        let decision_guard = lock(&self.shared.decision_lock);
+        self.cancel_under_decision_lock(id, lock(&self.shared.decision_lock))
+    }
+
+    fn cancel_under_decision_lock(
+        &self,
+        id: JobId,
+        decision_guard: std::sync::MutexGuard<'_, ()>,
+    ) -> Result<()> {
         {
             let mut jobs = lock(&self.shared.jobs);
             let record = jobs
@@ -7141,9 +7240,14 @@ fn prepare_deferred_plan(shared: &Arc<Shared>, id: u64) -> bool {
     };
     // Pause/cancel land mid-walk: scanning a large tree takes minutes, and the
     // partial plan a stopped scan returns is discarded below.
-    let scanned = crate::plan::scan_until(&*shared.provider, &spec, &|| {
-        control.state() != ControlState::Run
-    });
+    let stop = || control.state() != ControlState::Run;
+    let scanned = if matches!(spec.request, JobRequest::Unpack { .. }) {
+        crate::unpack::scan_with_access(&*shared.provider, &spec.request, &stop, &|path| {
+            archive_password::access(shared, id, path)
+        })
+    } else {
+        crate::plan::scan_until(&*shared.provider, &spec, &stop)
+    };
     // Cancellation wins over a scan error and cannot be lost while storage
     // was blocked. Paused/abandoned jobs retain pending intent for resumption.
     let running = lock(&shared.jobs)
@@ -7153,14 +7257,37 @@ fn prepare_deferred_plan(shared: &Arc<Shared>, id: u64) -> bool {
         finish(shared, id);
         return false;
     }
-    let plan = match scanned {
+    let skipped = |error: &VfsError| archive_password::error_is_skipped(shared, id, error);
+    let question = match &scanned {
+        Err(OpsError::Vfs(error)) if !skipped(error) => archive_password::Question::read(error),
+        Ok(plan) => plan
+            .scan_errors()
+            .iter()
+            .filter(|entry| !skipped(&entry.error))
+            .find_map(|entry| archive_password::Question::read(&entry.error)),
+        _ => None,
+    };
+    if let Some(question) = question {
+        if let Err(error) = archive_password::park(shared, id, question, 0) {
+            fail_job(shared, id, &error);
+        }
+        return false;
+    }
+    let mut plan = match scanned {
         Ok(plan) => plan,
+        Err(OpsError::Vfs(error)) if skipped(&error) => {
+            let item = archive_password::Question::read(&error)
+                .map(|question| PlanItem::skip_encrypted_archive(question.path));
+            crate::Plan::new(item.into_iter().collect(), Vec::new())
+        }
+
         Err(error) => {
             let _ = journal_terminal(shared, id, JobState::Failed);
             fail_job(shared, id, &error);
             return false;
         }
     };
+    plan.record_encrypted_scan_skips(skipped);
     let written = {
         let jobs = lock(&shared.jobs);
         let Some(record) = jobs.get(&id) else {
@@ -7208,6 +7335,23 @@ fn prepare_deferred_plan(shared: &Arc<Shared>, id: u64) -> bool {
 
 /// One job's worker.
 fn run_job(shared: Arc<Shared>, id: u64) {
+    if let Some(question) = archive_password::require_create_password(&shared, id) {
+        if let Err(error) = archive_password::park(&shared, id, question, 0) {
+            fail_job(&shared, id, &error);
+        }
+        return;
+    }
+    if let Err(error) = archive_password::restore_mounts(&shared, id) {
+        if let Some(question) = archive_password::Question::read(&error) {
+            if let Err(error) = archive_password::park(&shared, id, question, 0) {
+                fail_job(&shared, id, &error);
+            }
+        } else {
+            let _ = journal_terminal(&shared, id, JobState::Failed);
+            fail_job(&shared, id, &error.into());
+        }
+        return;
+    }
     if !prepare_deferred_plan(&shared, id) {
         return;
     }
@@ -7672,6 +7816,21 @@ fn run_item(
     streams: Option<&mut engine_unpack::ItemStreams>,
 ) -> Result<(Executed, u64)> {
     let item = &members[0];
+    let is_pack_member = item.action() == crate::ItemAction::PackMember;
+    let pack_selection = if is_pack_member {
+        match archive_password::select_pack_members(shared, id, members) {
+            Ok(Some(selection)) if selection.members.is_empty() => {
+                return Ok((Executed::SkippedEncrypted, 0))
+            }
+            Ok(selection) => selection,
+            Err(error) => return Ok((Executed::Failed(error), 0)),
+        }
+    } else {
+        None
+    };
+    let execution_members = pack_selection
+        .as_ref()
+        .map_or(members, |selection| selection.members.as_slice());
     let recovered_source = lock(&shared.jobs).get(&id).and_then(|record| {
         (item.action() == crate::ItemAction::Remove
             && item.is_guarded()
@@ -7747,9 +7906,9 @@ fn run_item(
     // a trash item's `0` is a sentinel for a size the scan never kept, and
     // reporting it here would tell the details dialog a real file is empty —
     // the same lie `FileOutcomeRow` refuses one field over.
-    let current_item_total = if item.action() == crate::ItemAction::PackMember {
+    let current_item_total = if is_pack_member {
         WorkTotal::Known(
-            members
+            execution_members
                 .iter()
                 .fold(0u64, |sum, member| sum.saturating_add(member.bytes())),
         )
@@ -7796,7 +7955,6 @@ fn run_item(
     // key off for a pack batch (see the `set_finalizing` comment below).
     // `false` for every other action, so the extra comparison below is always
     // skipped for the hot copy path.
-    let is_pack_member = item.action() == crate::ItemAction::PackMember;
     let announced = Arc::new(Mutex::new(0u64));
     let sink = {
         let shared = Arc::clone(shared);
@@ -8032,9 +8190,35 @@ fn run_item(
         // sets it, and it is cleared here whatever the outcome — including a
         // batch that never reaches full reads (skip, failure, interruption),
         // where `sink` never sets it at all.
-        let result = execute_pack_members(members, &ctx);
+        let (encrypt_names, password) =
+            lock(&shared.jobs).get(&id).map_or((None, None), |record| {
+                (record.spec.pack_encryption, record.pack_password.clone())
+            });
+        let result = match (encrypt_names, password.as_deref()) {
+            (Some(encrypt_names), Some(password)) => {
+                crate::runner::execute_pack_members_with_encryption(
+                    execution_members,
+                    &ctx,
+                    Some(helm_vfs::PackEncryption {
+                        password,
+                        encrypt_names,
+                    }),
+                )
+            }
+            (Some(_), None) => Executed::Interrupted,
+            (None, _) => execute_pack_members(execution_members, &ctx),
+        };
         set_finalizing(shared, id, false);
-        result
+        match (result, pack_selection) {
+            (Executed::Done { bytes, mutations }, Some(selection)) => {
+                Executed::PackedWithEncryptedSkips {
+                    bytes,
+                    mutations,
+                    skipped: selection.skipped,
+                }
+            }
+            (result, _) => result,
+        }
     } else {
         execute_queued_item(
             (shared, id, index),
@@ -8063,9 +8247,9 @@ fn run_item(
     }
     if let Some(message) = lock(&checkpoint_failure).take() {
         let mut mutations = match outcome {
-            Executed::Done { mutations, .. } | Executed::FailedWithMutations { mutations, .. } => {
-                mutations
-            }
+            Executed::Done { mutations, .. }
+            | Executed::PackedWithEncryptedSkips { mutations, .. }
+            | Executed::FailedWithMutations { mutations, .. } => mutations,
             _ => Vec::new(),
         };
         if let Some(record) = lock(&shared.jobs).get_mut(&id) {
@@ -8116,6 +8300,14 @@ fn execute_queued_item(
     streams: &mut engine_unpack::ItemStreams,
     verify: Option<crate::runner::VerificationHooks<'_>>,
 ) -> Result<Executed> {
+    if item.action() == crate::ItemAction::SkipEncryptedArchive {
+        return Ok(Executed::SkippedEncrypted);
+    }
+    match archive_password::skip_transfer_source(shared, id, item) {
+        Ok(true) => return Ok(Executed::SkippedEncrypted),
+        Err(error) => return Ok(Executed::Failed(error)),
+        Ok(false) => {}
+    }
     if item.action() == crate::ItemAction::TestArchive {
         return engine_archive_test::execute(shared, id, index, item, ctx);
     }
@@ -8329,6 +8521,14 @@ fn checkpoint_item(
         !matches!(failure.identity,
         FailureIdentity::Item { index: at, .. } if at == index && failure.retry_requested)
     });
+    let (outcome, encrypted_skips) = match outcome {
+        Executed::PackedWithEncryptedSkips {
+            bytes,
+            mutations,
+            skipped,
+        } => (Executed::Done { bytes, mutations }, skipped),
+        outcome => (outcome, Vec::new()),
+    };
     let (outcome, verify_retry_target) = match outcome {
         Executed::RetryableVerifyBeside {
             error,
@@ -8407,15 +8607,24 @@ fn checkpoint_item(
             settled.recreated_parents = take_entry_observations(record, &mut mutations);
             let facts = bind_item_mutations(|| validated_provider_identity(shared), mutations);
             record_undo_facts(record, index, &facts);
-            settled
-                .finished
-                .push((index, ItemOutcome::Done, bytes, facts));
-            for offset in 1..batch_len {
+            let mut facts = facts;
+            let file_count = (batch_len as u64).saturating_sub(encrypted_skips.len() as u64);
+            for (offset, member) in members.iter().enumerate() {
+                let outcome = if encrypted_skips.binary_search(&offset).is_ok() {
+                    record.skipped = record.skipped.saturating_add(1);
+                    record.progress.bytes_skipped = record
+                        .progress
+                        .bytes_skipped
+                        .map(|sum| sum.saturating_add(member.bytes()));
+                    ItemOutcome::SkippedEncrypted
+                } else {
+                    ItemOutcome::Done
+                };
                 settled.finished.push((
                     index + offset,
-                    ItemOutcome::Done,
-                    0,
-                    JobUndoFacts::default(),
+                    outcome,
+                    if offset == 0 { bytes } else { 0 },
+                    std::mem::take(&mut facts),
                 ));
             }
             settle_index(record, index, batch_len);
@@ -8445,7 +8654,7 @@ fn checkpoint_item(
                     .measured_bytes
                     .saturating_add(bytes.saturating_sub(announced_bytes));
                 if count_as_file {
-                    record.measured_files = record.measured_files.saturating_add(batch_len as u64);
+                    record.measured_files = record.measured_files.saturating_add(file_count);
                 }
                 push_timing_sample(
                     &mut record.samples,
@@ -8482,24 +8691,32 @@ fn checkpoint_item(
                     WorkTotal::Unknown
                 };
                 for (offset, member) in members.iter().enumerate() {
+                    let skipped = encrypted_skips.binary_search(&offset).is_ok();
                     push_file_outcome_row(
                         shared,
                         record,
                         index + offset,
                         member.target().display(),
-                        if verified {
+                        if skipped {
+                            FileOutcomeResult::SkippedEncrypted
+                        } else if verified {
                             FileOutcomeResult::Verified
                         } else {
                             FileOutcomeResult::Succeeded
                         },
-                        transferred,
+                        if skipped {
+                            WorkTotal::Known(0)
+                        } else {
+                            transferred
+                        },
                         member.known_bytes(),
                     );
                 }
-                record.files_succeeded = record.files_succeeded.saturating_add(batch_len as u64);
+                record.files_succeeded = record.files_succeeded.saturating_add(file_count);
             }
         }
-        Executed::Skipped => {
+        Executed::Skipped | Executed::SkippedEncrypted => {
+            let encrypted = matches!(outcome, Executed::SkippedEncrypted);
             let planned = members
                 .iter()
                 .try_fold(0u64, |sum, member| match member.known_bytes() {
@@ -8514,7 +8731,11 @@ fn checkpoint_item(
             for offset in 0..batch_len {
                 settled.finished.push((
                     index + offset,
-                    ItemOutcome::Skipped,
+                    if encrypted {
+                        ItemOutcome::SkippedEncrypted
+                    } else {
+                        ItemOutcome::Skipped
+                    },
                     0,
                     JobUndoFacts::default(),
                 ));
@@ -8530,7 +8751,11 @@ fn checkpoint_item(
                         record,
                         index + offset,
                         member.target().display(),
-                        FileOutcomeResult::Skipped,
+                        if encrypted {
+                            FileOutcomeResult::SkippedEncrypted
+                        } else {
+                            FileOutcomeResult::Skipped
+                        },
                         // Never attempted — a real zero, not a guess (see
                         // `FileOutcomeRow::Settled`'s own doc comment).
                         WorkTotal::Known(0),
@@ -8695,7 +8920,9 @@ fn checkpoint_item(
         // the start, which is what an item-boundary checkpoint means. For a
         // pack batch that means the whole archive encode runs again — never a
         // half-published dest.
-        Executed::Interrupted | Executed::RetryableVerifyBeside { .. } => {}
+        Executed::Interrupted
+        | Executed::RetryableVerifyBeside { .. }
+        | Executed::PackedWithEncryptedSkips { .. } => {}
     }
     // This item has settled (or, for `Interrupted`, will redo from scratch
     // either way) — whatever `current_item` said about it is no longer an
@@ -9048,6 +9275,21 @@ fn serial_step(
                 return false;
             }
         }
+    };
+
+    let outcome = if let Some(question) = archive_password::outcome_question(&outcome) {
+        if archive_password::access(shared, id, &question.path).skip_encrypted {
+            Executed::SkippedEncrypted
+        } else {
+            // Release the current decoder and any replay spool before the answer is visible.
+            *streams = engine_unpack::ItemStreams::default();
+            if let Err(error) = archive_password::park(shared, id, question, announced_bytes) {
+                fail_job(shared, id, &error);
+            }
+            return false;
+        }
+    } else {
+        outcome
     };
 
     let Some((settled, event)) =
@@ -9759,7 +10001,10 @@ fn start_next(shared: &Arc<Shared>) {
 /// resumed job computes the same tag for the same item, and group 6 can
 /// journal it before the write begins rather than reading it back afterwards.
 fn staging_tag_for_item(job: u64, index: usize, item: &PlanItem) -> Option<StagingTag> {
-    if item.action() == crate::ItemAction::TestArchive {
+    if matches!(
+        item.action(),
+        crate::ItemAction::TestArchive | crate::ItemAction::SkipEncryptedArchive
+    ) {
         return None;
     }
     staging_tag_for(job, index)
@@ -10199,6 +10444,8 @@ mod samples_capacity_tests {
     fn a_recovered_jobs_sample_ring_is_pre_sized() {
         let record = JobRecord::recovered(crate::journal::RecoveredJob {
             archive_test: None,
+            archive_passwords: Default::default(),
+            pack_encryption: None,
             pending_failures: BTreeMap::new(),
             pending_scan_paths: Vec::new(),
             deferred_scan: false,
@@ -10701,6 +10948,9 @@ mod decision_durability_tests {
 
 #[path = "engine_redo.rs"]
 mod engine_redo;
+
+#[path = "engine_archive_password.rs"]
+pub(crate) mod archive_password;
 
 #[path = "engine_archive_test.rs"]
 mod engine_archive_test;

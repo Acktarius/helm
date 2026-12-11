@@ -64,6 +64,7 @@ pub(crate) mod outcome_store {
     enum OutcomeResultRecord {
         Succeeded,
         Skipped,
+        SkippedEncrypted,
         Failed,
         Verified,
         VerifyFailed,
@@ -74,6 +75,7 @@ pub(crate) mod outcome_store {
             match value {
                 FileOutcomeResult::Succeeded => Self::Succeeded,
                 FileOutcomeResult::Skipped => Self::Skipped,
+                FileOutcomeResult::SkippedEncrypted => Self::SkippedEncrypted,
                 FileOutcomeResult::Failed => Self::Failed,
                 FileOutcomeResult::Verified => Self::Verified,
                 FileOutcomeResult::VerifyFailed => Self::VerifyFailed,
@@ -86,6 +88,7 @@ pub(crate) mod outcome_store {
             match value {
                 OutcomeResultRecord::Succeeded => Self::Succeeded,
                 OutcomeResultRecord::Skipped => Self::Skipped,
+                OutcomeResultRecord::SkippedEncrypted => Self::SkippedEncrypted,
                 OutcomeResultRecord::Failed => Self::Failed,
                 OutcomeResultRecord::Verified => Self::Verified,
                 OutcomeResultRecord::VerifyFailed => Self::VerifyFailed,
@@ -938,7 +941,8 @@ use journal_redo::RedoChange;
 /// A journal whose version this build does not understand is refused rather
 /// than guessed at: acting on a half-understood record is how a recovery
 /// deletes the wrong file.
-const FORMAT_VERSION: u32 = ARCHIVE_JOBS_FORMAT_VERSION;
+const FORMAT_VERSION: u32 = ARCHIVE_PASSWORD_FORMAT_VERSION;
+const ARCHIVE_PASSWORD_FORMAT_VERSION: u32 = 17;
 const ARCHIVE_JOBS_FORMAT_VERSION: u32 = 16;
 /// Format 15: undo records have stack semantics, plus [`Record::UndoEvicted`].
 /// Declared lazily before the first record whose meaning differs from the
@@ -1330,6 +1334,14 @@ enum Record {
         decision: ConflictDecision,
         apply_to_all: bool,
     },
+    ArchivePassword {
+        job: u64,
+        archive: PathRecord,
+        method: helm_api::ArchivePasswordMethod,
+        purpose: helm_api::ArchivePasswordPurpose,
+        attempt: u64,
+        decision: Option<helm_api::ArchivePasswordDecision>,
+    },
     /// The actual unanswered collision, durable before it becomes answerable.
     Parked {
         version: u16,
@@ -1638,9 +1650,42 @@ impl Record {
         )
     }
 
+    fn requires_archive_password_format(&self) -> bool {
+        matches!(
+            self,
+            Self::ArchivePassword { .. }
+                | Self::Item {
+                    action: ItemAction::SkipEncryptedArchive,
+                    ..
+                }
+                | Self::Finished {
+                    outcome: ItemOutcome::SkippedEncrypted,
+                    ..
+                }
+        ) || matches!(
+            self,
+            Self::Submitted {
+                request: RequestRecord::Pack {
+                    encryption: Some(_),
+                    ..
+                },
+                ..
+            } | Self::Retired {
+                request: RequestRecord::Pack {
+                    encryption: Some(_),
+                    ..
+                },
+                ..
+            }
+        )
+    }
+
     /// Minimum header format for this record in a compacted journal.
     /// Native path overlays in any payload additionally require format 6.
     fn compacted_format(&self) -> u32 {
+        if self.requires_archive_password_format() {
+            return ARCHIVE_PASSWORD_FORMAT_VERSION;
+        }
         if self.requires_archive_jobs_format() {
             return ARCHIVE_JOBS_FORMAT_VERSION;
         }
@@ -1848,6 +1893,7 @@ impl Record {
 pub enum ItemOutcome {
     Done,
     Skipped,
+    SkippedEncrypted,
     Failed,
 }
 
@@ -2020,6 +2066,8 @@ enum RequestRecord {
     Pack {
         sources: Vec<PathRecord>,
         destination: PathRecord,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        encryption: Option<bool>,
     },
     Unpack(UnpackRecord),
     TestArchive {
@@ -2083,6 +2131,21 @@ impl UnpackRecord {
 }
 
 impl RequestRecord {
+    fn for_spec(spec: &JobSpec) -> Self {
+        let mut request = Self::of(&spec.request);
+        if let Self::Pack { encryption, .. } = &mut request {
+            *encryption = spec.pack_encryption;
+        }
+        request
+    }
+
+    fn pack_encryption(&self) -> Option<bool> {
+        match self {
+            Self::Pack { encryption, .. } => *encryption,
+            _ => None,
+        }
+    }
+
     fn pack_or_unpack_record(
         request: &JobRequest,
         sources: Vec<PathRecord>,
@@ -2098,6 +2161,7 @@ impl RequestRecord {
             return Self::Pack {
                 sources,
                 destination,
+                encryption: None,
             };
         };
         Self::Unpack(UnpackRecord {
@@ -2356,6 +2420,7 @@ impl RequestRecord {
             Self::Pack {
                 sources,
                 destination,
+                ..
             } => JobRequest::Pack {
                 sources: many(sources),
                 destination: destination.to_vpath(),
@@ -2460,10 +2525,12 @@ impl RequestRecord {
             Self::Pack {
                 sources,
                 destination,
+                encryption,
             } => (
                 Self::Pack {
                     sources: first(sources),
                     destination: destination.clone(),
+                    encryption: *encryption,
                 },
                 sources.len() as u64,
             ),
@@ -2573,6 +2640,7 @@ impl RequestRecord {
             | Self::Pack {
                 sources,
                 destination,
+                ..
             } => all(sources) && destination.exact,
             Self::Unpack(request) => all(&request.sources) && request.destination.exact,
             Self::TestArchive { sources } => all(sources),
@@ -3383,7 +3451,7 @@ impl Journal {
             preserve_reviewed_relocations: false,
             queue_incarnation: None,
             job: job.get(),
-            request: RequestRecord::of(&spec.request),
+            request: RequestRecord::for_spec(spec),
             conflict: spec.conflict_policy,
             error: spec.error_policy,
             retry_of: spec.retry_of,
@@ -3419,7 +3487,7 @@ impl Journal {
             preserve_reviewed_relocations: review.preserve_relocations,
             queue_incarnation: incarnation,
             job: job.get(),
-            request: RequestRecord::of(&spec.request),
+            request: RequestRecord::for_spec(spec),
             conflict: spec.conflict_policy,
             error: spec.error_policy,
             retry_of: spec.retry_of,
@@ -3467,7 +3535,7 @@ impl Journal {
             preserve_reviewed_relocations: false,
             queue_incarnation: None,
             job: job.get(),
-            request: RequestRecord::of(&spec.request),
+            request: RequestRecord::for_spec(spec),
             conflict: spec.conflict_policy,
             error: spec.error_policy,
             retry_of: spec.retry_of,
@@ -3504,6 +3572,23 @@ impl Journal {
         self.append(&Record::JobSpeedLimit {
             job: job.get(),
             limit,
+        })
+    }
+
+    pub(crate) fn archive_password(
+        &mut self,
+        job: JobId,
+        question: &crate::engine::archive_password::Question,
+        decision: Option<helm_api::ArchivePasswordDecision>,
+    ) -> Result<()> {
+        self.declare_format(ARCHIVE_PASSWORD_FORMAT_VERSION)?;
+        self.append(&Record::ArchivePassword {
+            job: job.get(),
+            archive: PathRecord::of(&question.path),
+            method: question.method,
+            purpose: question.purpose,
+            attempt: question.attempt,
+            decision,
         })
     }
 
@@ -3641,6 +3726,9 @@ impl Journal {
     }
 
     fn declare_submission(&mut self, spec: &crate::JobSpec) -> Result<()> {
+        if spec.pack_encryption.is_some() {
+            return self.declare_format(ARCHIVE_PASSWORD_FORMAT_VERSION);
+        }
         if matches!(
             spec.request,
             JobRequest::Unpack { .. } | JobRequest::TestArchive { .. }
@@ -4387,6 +4475,8 @@ pub enum RecoveredUndo {
 /// One job as the journal remembers it.
 #[derive(Debug)]
 pub struct RecoveredJob {
+    pub(crate) pack_encryption: Option<bool>,
+    pub(crate) archive_passwords: crate::engine::archive_password::ArchiveDecisions,
     pub(crate) archive_test: Option<crate::archive_test::ArchiveTestCheckpoint>,
     pub pending_failures: BTreeMap<crate::FailureIdentity, crate::PendingFailure>,
     /// Exact paths of pending scan failures, indexed by scan ordinal.
@@ -4667,6 +4757,16 @@ fn read_records_through(path: &Path, limit: Option<u64>, max_format: u32) -> Res
                 message: format!(
                     "queue journal at {} contains a trash inventory item without its required payload",
                     path.display()
+                ),
+            });
+        }
+        if format_version < ARCHIVE_PASSWORD_FORMAT_VERSION
+            && record.requires_archive_password_format()
+        {
+            return Err(OpsError::Journal {
+                message: format!(
+                    "queue journal at {} contains an archive password record before format 17 transition",
+                    path.display(),
                 ),
             });
         }
@@ -5072,10 +5172,16 @@ fn fold(records: Vec<Record>) -> Recovered {
                     preserved_relocations.remove(&job);
                 }
                 progress.insert(job, ItemProgress::default());
+                let archive_passwords = jobs
+                    .remove(&job)
+                    .map(|previous| previous.archive_passwords)
+                    .unwrap_or_default();
                 jobs.insert(
                     job,
                     RecoveredJob {
                         archive_test: None,
+                        pack_encryption: request.pack_encryption(),
+                        archive_passwords,
                         pending_failures: BTreeMap::new(),
                         pending_scan_paths: Vec::new(),
                         deferred_scan,
@@ -5167,6 +5273,8 @@ fn fold(records: Vec<Record>) -> Recovered {
                     job,
                     RecoveredJob {
                         archive_test: None,
+                        pack_encryption: request.pack_encryption(),
+                        archive_passwords: Default::default(),
                         pending_failures: BTreeMap::new(),
                         pending_scan_paths: Vec::new(),
                         deferred_scan: false,
@@ -5269,6 +5377,35 @@ fn fold(records: Vec<Record>) -> Recovered {
             Record::ReverseItem { job, item, .. } => {
                 if let Some(entry) = jobs.get_mut(&job) {
                     entry.reverse_items.push(item);
+                }
+            }
+            Record::ArchivePassword {
+                job,
+                archive,
+                method,
+                purpose,
+                attempt,
+                decision,
+            } => {
+                if let Some(entry) = jobs
+                    .get_mut(&job)
+                    .filter(|entry| !entry.state.is_terminal())
+                {
+                    entry.exact &= archive.exact;
+                    entry.archive_passwords.apply(
+                        crate::engine::archive_password::Question {
+                            path: archive.to_vpath(),
+                            method,
+                            purpose,
+                            attempt,
+                        },
+                        decision,
+                    );
+                    entry.state = if decision.is_none() {
+                        JobState::AwaitingDecision
+                    } else {
+                        JobState::Queued
+                    };
                 }
             }
             Record::ArchiveTestReport { job, checkpoint } => {
@@ -5536,7 +5673,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                                 entry.last_successful_copy = Some(index);
                             }
                         }
-                        ItemOutcome::Skipped => {
+                        ItemOutcome::Skipped | ItemOutcome::SkippedEncrypted => {
                             entry.skipped += 1;
                             entry.bytes_skipped = entry.bytes_skipped.and_then(|sum| {
                                 entry
@@ -5901,6 +6038,7 @@ impl Record {
             | Self::FailureResolved { job, .. }
             | Self::FailedItems { job, .. }
             | Self::ArchiveTestReport { job, .. }
+            | Self::ArchivePassword { job, .. }
             | Self::Terminal { job, .. }
             | Self::Retired { job, .. }
             | Self::IssuesAcknowledged { job, .. } => Some(*job),
@@ -6135,6 +6273,23 @@ fn compacted(
         }
     }
 
+    // A replacement plan supersedes old items, but a prior password decision
+    // can still govern that plan (for example skipping encrypted headers).
+    let archive_decisions_before_plan: BTreeMap<u64, Vec<&Record>> = records
+        .iter()
+        .enumerate()
+        .filter_map(|(index, record)| match record {
+            Record::ArchivePassword { job, .. }
+                if last_submitted.get(job).is_some_and(|last| index < *last) =>
+            {
+                Some((*job, record))
+            }
+            _ => None,
+        })
+        .fold(BTreeMap::new(), |mut by_job, (job, record)| {
+            by_job.entry(job).or_default().push(record);
+            by_job
+        });
     let live_record =
         |job: u64, index: usize| last_submitted.get(&job).is_none_or(|&first| index >= first);
     let checkpoints: BTreeMap<_, _> = records
@@ -6282,6 +6437,11 @@ fn compacted(
                     }
                 }
                 out.push(record);
+                if last_submitted.get(&job) == Some(&at) {
+                    if let Some(decisions) = archive_decisions_before_plan.get(&job) {
+                        out.extend(decisions.iter().map(|record| (*record).clone()));
+                    }
+                }
             }
             Some(job) => {
                 if retained.contains(&job) {
@@ -6747,6 +6907,7 @@ fn rebuild(
             bytes,
         ),
         ItemAction::TestArchive => PlanItem::test_archive(target),
+        ItemAction::SkipEncryptedArchive => PlanItem::skip_encrypted_archive(target),
         ItemAction::SetAttributes => {
             let item =
                 PlanItem::set_attributes(target, attributes.unwrap_or_default().to_request());
@@ -6978,7 +7139,7 @@ mod tests {
                         preserve_reviewed_relocations: false,
                         queue_incarnation: None,
                         job: 17,
-                        request: RequestRecord::of(&spec.request),
+                        request: RequestRecord::for_spec(&spec),
                         conflict: spec.conflict_policy,
                         error,
                         retry_of: None,
@@ -7036,7 +7197,7 @@ mod tests {
                     preserve_reviewed_relocations: false,
                     queue_incarnation: None,
                     job: 17,
-                    request: RequestRecord::of(&spec.request),
+                    request: RequestRecord::for_spec(&spec),
                     conflict: spec.conflict_policy,
                     error: spec.error_policy,
                     retry_of: None,

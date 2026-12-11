@@ -295,6 +295,7 @@ fn assert_rejected(err: VfsError, key: &ArchiveKey, source: &PasswordSource) {
         err,
         VfsError::ArchivePasswordRejected {
             archive: key.path.clone(),
+            method: ArchiveEncryptionMethod::SevenZAes,
         }
     );
     assert_eq!(

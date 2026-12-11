@@ -410,6 +410,8 @@ pub struct JobSpec {
     /// The original job whose failures this submission retries.
     pub retry_of: Option<JobId>,
     pub transfer_options: TransferOptions,
+    /// AES-256 pack intent. The value indicates whether to encrypt names.
+    pub pack_encryption: Option<bool>,
 }
 
 impl JobSpec {
@@ -421,6 +423,7 @@ impl JobSpec {
             error_policy: ErrorPolicy::default(),
             retry_of: None,
             transfer_options: TransferOptions::default(),
+            pack_encryption: None,
         }
     }
 
@@ -487,6 +490,8 @@ pub enum ItemAction {
     PackMember,
     /// Stream one archive's members through integrity checks.
     TestArchive,
+    /// Report a locked archive whose members could not be enumerated.
+    SkipEncryptedArchive,
     /// Apply a tri-state [`helm_vfs::SetAttributesRequest`] patch to `target`.
     SetAttributes,
     /// Stream one planned byte range (`offset..offset + length`) from `source`
@@ -859,6 +864,12 @@ impl PlanItem {
         item
     }
 
+    pub(crate) fn skip_encrypted_archive(path: VPath) -> Self {
+        let mut item = Self::create_file(path);
+        item.action = ItemAction::SkipEncryptedArchive;
+        item
+    }
+
     /// Apply a tri-state attribute patch to `target`.
     pub fn set_attributes(target: VPath, attributes: helm_vfs::SetAttributesRequest) -> Self {
         Self {
@@ -1125,6 +1136,7 @@ impl PlanItem {
             | ItemAction::TrashRestore
             | ItemAction::TrashPurge
             | ItemAction::TestArchive
+            | ItemAction::SkipEncryptedArchive
             | ItemAction::SetAttributes => WorkTotal::Unknown,
             _ => WorkTotal::Known(self.bytes),
         }
@@ -1240,6 +1252,21 @@ impl Plan {
     pub(crate) fn with_filter_counts(mut self, counts: FilterCounts) -> Self {
         self.filter_counts = Some(counts);
         self
+    }
+
+    pub(crate) fn record_encrypted_scan_skips(
+        &mut self,
+        skipped: impl Fn(&helm_vfs::VfsError) -> bool,
+    ) {
+        self.scan_errors.retain(|entry| {
+            if skipped(&entry.error) {
+                self.items
+                    .push(PlanItem::skip_encrypted_archive(entry.path.clone()));
+                false
+            } else {
+                true
+            }
+        });
     }
 
     pub fn filter_counts(&self) -> Option<FilterCounts> {

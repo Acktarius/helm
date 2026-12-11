@@ -47,6 +47,9 @@ pub fn sniff_archive_bytes(name: &str, prefix: &[u8]) -> Option<ArchiveKind> {
 /// it. Wrong magic or a non-allowlisted extension yields
 /// [`VfsError::InvalidInput`] — never a panic.
 pub fn sniff_archive(provider: &dyn VfsProvider, path: &VPath) -> Result<ArchiveKind> {
+    if let Some((parent, relative)) = provider.archive_backing_file(path) {
+        return sniff_archive(parent.as_ref(), &relative);
+    }
     let file_name = path
         .segments()
         .last()

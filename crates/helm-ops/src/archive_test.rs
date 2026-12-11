@@ -1,6 +1,6 @@
 use helm_vfs::{
-    is_archive_extension, sniff_archive, verify_archive, ArchiveVerifyError, ArchiveVerifyFailure,
-    VPath, VfsError,
+    is_archive_extension, sniff_archive, verify_archive_with_access, ArchiveAccess,
+    ArchiveVerifyError, ArchiveVerifyFailure, VPath, VfsError,
 };
 use serde::{Deserialize, Serialize};
 
@@ -101,17 +101,25 @@ pub(crate) fn verify(
     archive: &VPath,
     ctx: &ItemContext<'_>,
     mut summary: ArchiveTestSummary,
-) -> Option<ArchiveTestCheckpoint> {
+    access: Option<&ArchiveAccess>,
+    skip_error: &dyn Fn(&VfsError) -> bool,
+) -> helm_vfs::Result<Option<ArchiveTestCheckpoint>> {
     let previous_failures = summary.failed();
     let mut bytes = 0u64;
     let poll = || ctx.control.interrupted();
     if poll() {
-        return None;
+        return Ok(None);
     }
     let result = sniff_archive(ctx.provider, archive)
-        .map_err(|error| classify_sniff(archive, error).into())
+        .map_err(|error| {
+            if is_password_error(&error) {
+                ArchiveVerifyError::Vfs(error)
+            } else {
+                classify_sniff(archive, error).into()
+            }
+        })
         .and_then(|kind| {
-            verify_archive(
+            verify_archive_with_access(
                 ctx.provider,
                 archive,
                 kind,
@@ -129,20 +137,39 @@ pub(crate) fn verify(
                         Err(failure) => summary.failure(archive, Some(name), failure),
                     }
                 },
+                access,
             )
         });
     match result {
-        Err(ArchiveVerifyError::Cancelled) => return None,
+        Err(ArchiveVerifyError::Cancelled) => return Ok(None),
+        Err(ArchiveVerifyError::Vfs(error)) if skip_error(&error) => {
+            summary.failure(archive, None, ArchiveVerifyFailure::Encrypted);
+        }
+        Err(ArchiveVerifyError::Vfs(error)) if is_password_error(&error) => return Err(error),
+        Err(ArchiveVerifyError::Vfs(error)) => {
+            summary.failure(
+                archive,
+                None,
+                ArchiveVerifyFailure::Unreadable(error.to_string()),
+            );
+        }
         Err(ArchiveVerifyError::Failure(failure)) => summary.failure(archive, None, failure),
         Ok(()) => {}
     }
     let failed = summary.failed() > previous_failures;
-    (!poll()).then_some(ArchiveTestCheckpoint {
+    Ok((!poll()).then_some(ArchiveTestCheckpoint {
         index,
         summary,
         bytes,
         failed,
-    })
+    }))
+}
+
+fn is_password_error(error: &VfsError) -> bool {
+    matches!(
+        error,
+        VfsError::ArchivePasswordRequired { .. } | VfsError::ArchivePasswordRejected { .. }
+    )
 }
 
 fn classify_sniff(archive: &VPath, error: VfsError) -> ArchiveVerifyFailure {

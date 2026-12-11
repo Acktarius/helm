@@ -133,14 +133,16 @@ impl ZipArchiveProvider {
             .map_err(|error| map_zip_error(&error, &archive_path.display()))?;
         for index in 0..archive.len() {
             let file = open_entry(&mut archive, index)?;
-            let encrypted = EncryptedZipMember::inspect(&file, &bytes, archive_path)?.is_some();
+            let encrypted = EncryptedZipMember::inspect(&file, &bytes, archive_path)?
+                .map(|member| member.method());
             drop(file);
-            if encrypted {
+            if let Some(method) = encrypted {
                 archive
                     .by_index_decrypt(index, password.expose_secret().as_bytes())
                     .map_err(|error| match error {
                         ZipError::InvalidPassword => VfsError::ArchivePasswordRejected {
                             archive: archive_path.clone(),
+                            method,
                         },
                         _ => map_zip_error(&error, &archive_path.display()),
                     })?;
@@ -248,6 +250,15 @@ impl VfsProvider for ZipArchiveProvider {
         let mut archive = Self::open_archive(bytes)?;
         let key = Self::member_key(path);
         lookup_metadata(&mut archive, path, &key)
+    }
+
+    fn archive_member_encrypted(&self, path: &VPath, _: &VPath) -> Result<bool> {
+        let mut archive = Self::open_archive(Self::load_bytes(&self.inner)?)?;
+        let key = Self::member_key(path);
+        let Some(index) = entry_index(&mut archive, &key) else {
+            return Ok(false);
+        };
+        open_entry(&mut archive, index).map(|file| file.encrypted())
     }
 
     fn read(&self, path: &VPath) -> Result<ReadHandle> {

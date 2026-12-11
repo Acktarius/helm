@@ -1438,6 +1438,8 @@ impl Workspace {
     /// `helm-cli`'s queue subcommands and the workspace's `file.*` commands
     /// are two callers of one queue.
     pub fn attach_engine(&mut self, engine: std::sync::Arc<helm_ops::Engine>) {
+        engine.set_archive_password_source(self.archive_passwords.clone());
+        engine.set_archive_mounts(self.mounted_provider());
         self.favorite_health
             .settings_publications
             .attach_engine(&engine);

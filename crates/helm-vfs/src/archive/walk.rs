@@ -10,8 +10,8 @@ use crate::{
 };
 
 use super::{
-    inspect_archive_from_provider, ArchiveInspectLimits, ArchiveKind, ArchiveMemberInfo,
-    ArchiveVisitor, MemberAction,
+    inspect_archive_with_access, ArchiveAccess, ArchiveInspectLimits, ArchiveKind,
+    ArchiveMemberInfo, ArchiveVisitor, MemberAction,
 };
 
 #[cfg(feature = "unrar")]
@@ -43,6 +43,18 @@ impl ArchiveWalk {
         stop: impl Fn() -> bool + Send + 'static,
         admit: fn(&str, bool) -> bool,
     ) -> Result<Self> {
+        Self::open_with_access(provider, path, kind, limits, stop, admit, None)
+    }
+
+    pub fn open_with_access(
+        provider: Arc<dyn VfsProvider + Send + Sync>,
+        path: VPath,
+        kind: ArchiveKind,
+        limits: ArchiveInspectLimits,
+        stop: impl Fn() -> bool + Send + 'static,
+        admit: fn(&str, bool) -> bool,
+        access: Option<ArchiveAccess>,
+    ) -> Result<Self> {
         let (output, events) = mpsc::sync_channel(0);
         let worker = thread::Builder::new()
             .name("helm-archive-walk".into())
@@ -53,7 +65,7 @@ impl ArchiveWalk {
                     stop: &stop,
                     admit,
                 };
-                let result = visitor.walk(provider.as_ref(), &path, kind, limits);
+                let result = visitor.walk(provider.as_ref(), &path, kind, limits, access.as_ref());
                 let _ = visitor.output.send(Event::End(result));
             })
             .map_err(io_error)?;
@@ -128,6 +140,20 @@ impl ArchiveVisitor for Walker<'_> {
         }
     }
 
+    fn member_error(&mut self, info: &ArchiveMemberInfo, error: VfsError) -> bool {
+        self.output
+            .send(Event::Member(WalkMember {
+                info: info.clone(),
+                cache: Arc::new(Mutex::new(Replay {
+                    request: None,
+                    file: tempfile::spooled_tempfile(self.chunk_size),
+                    length: 0,
+                    end: Some(Err(error)),
+                })),
+            }))
+            .is_ok()
+    }
+
     fn read_member(&mut self, info: &ArchiveMemberInfo, stream: &mut dyn Read) -> bool {
         let Some(requests) = self.start_member(info.clone()) else {
             return false;
@@ -158,15 +184,18 @@ impl Walker<'_> {
         path: &VPath,
         kind: ArchiveKind,
         limits: ArchiveInspectLimits,
+        access: Option<&ArchiveAccess>,
     ) -> Result<()> {
         #[cfg(feature = "unrar")]
         if kind == ArchiveKind::Rar {
             return rar_walk::walk(provider, path, limits, self);
         }
         let stop = self.stop;
-        let outcome = inspect_archive_from_provider(provider, path, kind, limits, stop, self);
+        let outcome = inspect_archive_with_access(provider, path, kind, limits, stop, self, access);
         if outcome.cancelled || stop() {
             Err(interrupted())
+        } else if let Some(error) = outcome.error {
+            Err(error)
         } else if outcome.truncated {
             Err(VfsError::InvalidInput {
                 message: outcome
@@ -320,6 +349,11 @@ fn disconnected() -> VfsError {
 fn member_read_error(error: io::Error, stop: &dyn Fn() -> bool) -> VfsError {
     if stop() {
         interrupted()
+    } else if let Some(typed) = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<VfsError>())
+    {
+        typed.clone()
     } else if error.kind() == io::ErrorKind::InvalidData {
         VfsError::InvalidInput {
             message: error.to_string(),

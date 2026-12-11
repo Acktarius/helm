@@ -24,7 +24,7 @@ use helm_platform::trash::{
     TrashRestoreOutcome, TrashRestoreTarget,
 };
 use helm_vfs::{
-    member_names_for_sources, pack_and_publish_with_proof, pack_kind_from_name, DeleteMode,
+    member_names_for_sources, pack_and_publish_with_options, pack_kind_from_name, DeleteMode,
     FastCopyOptions, FastCopyProgress, FileType, GuardedBackupRestoreOutcome, MutationProof,
     PackInput, RenameOptions, StagingTag, UndoBackupTag, VPath, VfsError, VfsProvider,
     WriteOptions,
@@ -369,9 +369,16 @@ pub enum Executed {
         bytes: u64,
         mutations: Vec<ItemMutation>,
     },
+    /// One pack published the readable members of its batch.
+    PackedWithEncryptedSkips {
+        bytes: u64,
+        mutations: Vec<ItemMutation>,
+        skipped: Vec<usize>,
+    },
     /// Nothing was done, deliberately, because the policy said to leave the
     /// destination alone.
     Skipped,
+    SkippedEncrypted,
     /// The work could not be done.
     Failed(VfsError),
     /// The work failed with a typed trash-operation failure classification.
@@ -633,11 +640,20 @@ fn execute_item_inner(
         // batch consecutive members targeting the same archive so the dest is
         // published only after every member has been staged in memory.
         ItemAction::PackMember => execute_pack_members(std::slice::from_ref(item), ctx),
+        ItemAction::SkipEncryptedArchive => Executed::SkippedEncrypted,
         ItemAction::TestArchive => {
-            crate::archive_test::verify(0, item.target(), ctx, Default::default())
-                .map_or(Executed::Interrupted, |result| {
-                    result.outcome(item.target())
-                })
+            match crate::archive_test::verify(
+                0,
+                item.target(),
+                ctx,
+                Default::default(),
+                None,
+                &|_| false,
+            ) {
+                Ok(Some(report)) => report.outcome(item.target()),
+                Ok(None) => Executed::Interrupted,
+                Err(error) => Executed::Failed(error),
+            }
         }
         ItemAction::SetAttributes => execute_set_attributes(item, ctx),
         ItemAction::SplitPart => {
@@ -728,14 +744,26 @@ pub(crate) fn already_removed(item: &PlanItem, ctx: &ItemContext<'_>) -> Option<
 /// after the full archive blob is ready — cancel/fail before that leaves the
 /// dest absent or with its pre-job bytes (provider staging abandon).
 pub(crate) fn execute_pack_members(items: &[PlanItem], ctx: &ItemContext<'_>) -> Executed {
-    let outcome = execute_pack_members_inner(items, ctx);
+    execute_pack_members_with_encryption(items, ctx, None)
+}
+
+pub(crate) fn execute_pack_members_with_encryption(
+    items: &[PlanItem],
+    ctx: &ItemContext<'_>,
+    encryption: Option<helm_vfs::PackEncryption<'_>>,
+) -> Executed {
+    let outcome = execute_pack_members_inner(items, ctx, encryption);
     match items.first() {
         Some(item) => capture_incoming(outcome, item, ctx.provider),
         None => outcome,
     }
 }
 
-fn execute_pack_members_inner(items: &[PlanItem], ctx: &ItemContext<'_>) -> Executed {
+fn execute_pack_members_inner(
+    items: &[PlanItem],
+    ctx: &ItemContext<'_>,
+    encryption: Option<helm_vfs::PackEncryption<'_>>,
+) -> Executed {
     if items.is_empty() {
         return Executed::Failed(VfsError::InvalidInput {
             message: "pack batch has no members".to_owned(),
@@ -789,6 +817,11 @@ fn execute_pack_members_inner(items: &[PlanItem], ctx: &ItemContext<'_>) -> Exec
         });
     };
 
+    if let Some(encryption) = encryption {
+        if let Err(error) = helm_vfs::validate_pack_encryption(kind, encryption.encrypt_names) {
+            return Executed::Failed(error);
+        }
+    }
     let mut sources: Vec<&VPath> = Vec::with_capacity(items.len());
     for item in items {
         let Some(source) = item.source() else {
@@ -817,20 +850,23 @@ fn execute_pack_members_inner(items: &[PlanItem], ctx: &ItemContext<'_>) -> Exec
     } else {
         false
     };
-    match pack_and_publish_with_proof(
+    match pack_and_publish_with_options(
         ctx.provider,
         &inputs,
         &target,
         kind,
         &interrupt,
         ctx.progress,
-        WriteOptions {
-            staging_tag: ctx.staging_tag.clone(),
-            // The archive's proof becomes its undo fact (`published_mutation`).
-            require_proof: true,
-            // Naming an archive grants no overwrite permission, including
-            // when an occupant arrives after encoding began.
-            no_replace: items[0].has_named_target() && !overwrite,
+        helm_vfs::PackOptions {
+            encryption,
+            write: WriteOptions {
+                staging_tag: ctx.staging_tag.clone(),
+                // The archive's proof becomes its undo fact (`published_mutation`).
+                require_proof: true,
+                // Naming an archive grants no overwrite permission, including
+                // when an occupant arrives after encoding began.
+                no_replace: items[0].has_named_target() && !overwrite,
+            },
         },
     ) {
         Ok(publication) => {
@@ -1431,6 +1467,7 @@ fn capture_incoming(
         | ItemAction::TrashRestore
         | ItemAction::TrashPurge
         | ItemAction::TestArchive
+        | ItemAction::SkipEncryptedArchive
         | ItemAction::SetAttributes => None,
     }
     .map(Box::new);
@@ -2958,7 +2995,7 @@ pub fn run_plan(items: &[PlanItem], ctx: &ItemContext<'_>) -> RunReport {
                     report.mutations.extend(mutations);
                     index = end;
                 }
-                Executed::Skipped => {
+                Executed::Skipped | Executed::SkippedEncrypted => {
                     report.skipped = report.skipped.saturating_add(batch.len() as u64);
                     index = end;
                 }
@@ -2985,6 +3022,20 @@ pub fn run_plan(items: &[PlanItem], ctx: &ItemContext<'_>) -> RunReport {
                     report.parked = Some((queue[index].target().clone(), collision));
                     return report;
                 }
+                Executed::PackedWithEncryptedSkips {
+                    bytes,
+                    mutations,
+                    skipped,
+                } => {
+                    let skipped = skipped.len() as u64;
+                    report.done = report
+                        .done
+                        .saturating_add((batch.len() as u64).saturating_sub(skipped));
+                    report.skipped = report.skipped.saturating_add(skipped);
+                    report.bytes = report.bytes.saturating_add(bytes);
+                    report.mutations.extend(mutations);
+                    index = end;
+                }
                 Executed::Expanded(_) => {
                     report.failures.push((
                         queue[index].target().clone(),
@@ -3005,13 +3056,16 @@ pub fn run_plan(items: &[PlanItem], ctx: &ItemContext<'_>) -> RunReport {
             &mut split_stream,
             None,
         )) {
-            Executed::Done { bytes, mutations } => {
+            Executed::Done { bytes, mutations }
+            | Executed::PackedWithEncryptedSkips {
+                bytes, mutations, ..
+            } => {
                 report.done += 1;
                 report.bytes = report.bytes.saturating_add(bytes);
                 report.mutations.extend(mutations);
                 index += 1;
             }
-            Executed::Skipped => {
+            Executed::Skipped | Executed::SkippedEncrypted => {
                 report.skipped += 1;
                 index += 1;
             }

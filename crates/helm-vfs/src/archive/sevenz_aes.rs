@@ -1,5 +1,7 @@
 //! Check AES coder parameters before passing a password to sevenz-rust.
 
+use std::io::{Read, Seek, SeekFrom};
+
 use sevenz_rust::SevenZMethod;
 
 use crate::{Result, VfsError};
@@ -33,7 +35,33 @@ pub(super) fn check_coder(id: &[u8], properties: &[u8]) -> Result<bool> {
 /// sevenz-rust does not expose the encoded-header folder before decoding it.
 /// Read just the clear-text coder descriptors after it reports PasswordRequired.
 pub(super) fn check_header(bytes: &[u8]) -> Result<()> {
-    let mut fields = header_coders(bytes).ok_or_else(invalid_header)?;
+    check_header_source(&mut std::io::Cursor::new(bytes))
+}
+
+pub(super) fn check_header_source(reader: &mut (impl Read + Seek)) -> Result<()> {
+    reader
+        .seek(SeekFrom::Start(12))
+        .map_err(|_| invalid_header())?;
+    let mut fields = [0; 16];
+    reader
+        .read_exact(&mut fields)
+        .map_err(|_| invalid_header())?;
+    let offset = u64::from_le_bytes(fields[..8].try_into().map_err(|_| invalid_header())?);
+    let len = u64::from_le_bytes(fields[8..].try_into().map_err(|_| invalid_header())?);
+    // Bound the bytes used solely to validate the coder descriptors.
+    if len > 16 * 1024 * 1024 {
+        return Err(invalid_header());
+    }
+    reader
+        .seek(SeekFrom::Start(
+            32u64.checked_add(offset).ok_or_else(invalid_header)?,
+        ))
+        .map_err(|_| invalid_header())?;
+    let mut encoded = vec![0; len as usize];
+    reader
+        .read_exact(&mut encoded)
+        .map_err(|_| invalid_header())?;
+    let mut fields = header_coders(&encoded).ok_or_else(invalid_header)?;
     let count = fields.number().ok_or_else(invalid_header)?;
     for _ in 0..count {
         let flags = fields.byte().ok_or_else(invalid_header)?;
@@ -62,12 +90,7 @@ fn invalid_header() -> VfsError {
 }
 
 fn header_coders(bytes: &[u8]) -> Option<Fields<'_>> {
-    let offset = usize::try_from(u64::from_le_bytes(bytes.get(12..20)?.try_into().ok()?)).ok()?;
-    let size = usize::try_from(u64::from_le_bytes(bytes.get(20..28)?.try_into().ok()?)).ok()?;
-    let start = 32usize.checked_add(offset)?;
-    let encoded = bytes
-        .get(start..start.checked_add(size)?)?
-        .strip_prefix(&[0x17, 0x06])?;
+    let encoded = bytes.strip_prefix(&[0x17, 0x06])?;
     let mut fields = Fields(encoded); // EncodedHeader, PackInfo
     fields.number()?; // Pack position
     let packs = fields.number()?;

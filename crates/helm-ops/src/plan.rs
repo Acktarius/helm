@@ -143,6 +143,7 @@ pub fn scan_until(
                     conflict_policy: spec.conflict_policy,
                     error_policy: spec.error_policy,
                     retry_of: spec.retry_of,
+                    pack_encryption: None,
                     transfer_options: spec.transfer_options.clone(),
                 },
                 stop,

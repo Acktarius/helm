@@ -691,6 +691,30 @@ impl VfsProvider for MountedProvider {
         }
     }
 
+    fn archive_backing_file(
+        &self,
+        path: &VPath,
+    ) -> Option<(Arc<dyn VfsProvider + Send + Sync>, VPath)> {
+        let (archive, relative) = self.resolve(path).ok()?;
+        if archive.kind() != crate::ProviderKind::Archive || !relative.segments().is_empty() {
+            return None;
+        }
+        let (leaf, ancestors) = path.segments().split_last()?;
+        let (parent, mut relative) = self
+            .resolve(&VPath::from_segments(ancestors.to_vec()))
+            .ok()?;
+        relative.push(leaf.clone());
+        Some((parent, relative))
+    }
+
+    fn archive_member_encrypted(&self, path: &VPath, archive: &VPath) -> Result<bool> {
+        let (provider, relative) = self.resolve(path)?;
+        if path.segments().strip_suffix(relative.segments()) != Some(archive.segments()) {
+            return Ok(false);
+        }
+        provider.archive_member_encrypted(&relative, archive)
+    }
+
     fn capabilities(&self) -> crate::provider::Capabilities {
         // Conservative aggregate: never claim a flag any registered mount lacks.
         // Clone provider Arcs under a short read lock, then query flags after

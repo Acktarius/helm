@@ -7,21 +7,23 @@
 //! `.tar`, `.tar.gz`/`.tgz`, `.7z`, and feature-gated `.rar`.
 
 use std::cell::RefCell;
-use std::io::{self, Cursor, Read, Seek};
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::rc::Rc;
 
 use flate2::read::GzDecoder;
-use sevenz_rust::{Password, SevenZMethod, SevenZReader};
+use sevenz_rust::{Archive as SevenZArchive, BlockDecoder, Password, SevenZMethod, SevenZReader};
 use tar::Archive as TarArchive;
-use zip::read::ZipReadOptions;
 use zip::result::ZipError;
 use zip::ZipArchive;
 
+use super::password::{sevenz_secret, zip_method, BulkPassword};
 use super::sniff::ArchiveKind;
 use super::zip::member_mtime as zip_member_mtime;
+use super::{ArchiveAccess, ArchiveEncryptionMethod, ArchivePassword, ArchivePasswordScope};
 use crate::name::VfsName;
 use crate::provider::{ReadHandle, VfsProvider};
 use crate::vpath::VPath;
+use crate::VfsError;
 
 /// Safety budgets for inspecting one archive container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +102,11 @@ pub trait ArchiveVisitor {
 
     /// Decide whether to skip, read, or stop for `info` before decompressing it.
     fn decide(&mut self, info: &ArchiveMemberInfo) -> MemberAction;
+    /// Deliver an unreadable member without losing its place in stream order.
+    fn member_error(&mut self, _info: &ArchiveMemberInfo, _error: VfsError) -> bool {
+        false
+    }
+
     /// Consume a member's bounded, cancellable byte stream. Return `false` to stop.
     fn read_member(&mut self, info: &ArchiveMemberInfo, stream: &mut dyn Read) -> bool;
 }
@@ -117,6 +124,7 @@ pub struct ArchiveInspectOutcome {
     pub corrupt: bool,
     /// Diagnostic reason for the first problem encountered, if any.
     pub message: Option<String>,
+    pub error: Option<VfsError>,
 }
 
 impl ArchiveInspectOutcome {
@@ -283,6 +291,27 @@ pub fn inspect_archive_from_provider(
     is_cancelled: &dyn Fn() -> bool,
     visitor: &mut dyn ArchiveVisitor,
 ) -> ArchiveInspectOutcome {
+    inspect_archive_with_access(provider, path, kind, limits, is_cancelled, visitor, None)
+}
+
+/// Inspect an archive with a job's password access and typed member errors.
+pub fn inspect_archive_with_access(
+    provider: &dyn VfsProvider,
+    path: &VPath,
+    kind: ArchiveKind,
+    limits: ArchiveInspectLimits,
+    is_cancelled: &dyn Fn() -> bool,
+    visitor: &mut dyn ArchiveVisitor,
+    access: Option<&ArchiveAccess>,
+) -> ArchiveInspectOutcome {
+    let absolute = path;
+    let backing = provider.archive_backing_file(path);
+    let (provider, path) = backing
+        .as_ref()
+        .map_or((provider, path), |(parent, relative)| {
+            (parent.as_ref() as &dyn VfsProvider, relative)
+        });
+    let password = access.map(|access| access.for_archive(provider, path, absolute));
     if is_cancelled() {
         return ArchiveInspectOutcome {
             cancelled: true,
@@ -291,7 +320,11 @@ pub fn inspect_archive_from_provider(
     }
 
     match kind {
-        ArchiveKind::Tar | ArchiveKind::TarGz => {
+        ArchiveKind::Tar
+        | ArchiveKind::TarGz
+        | ArchiveKind::TarXz
+        | ArchiveKind::TarZstd
+        | ArchiveKind::TarBzip2 => {
             let handle = match provider.read(path) {
                 Ok(h) => h,
                 Err(err) => {
@@ -300,19 +333,19 @@ pub fn inspect_archive_from_provider(
                     return out;
                 }
             };
-            inspect_tar_stream(
-                handle,
-                matches!(kind, ArchiveKind::TarGz),
-                limits,
-                is_cancelled,
-                visitor,
-            )
+            inspect_tar_stream(handle, kind, limits, is_cancelled, visitor)
         }
         ArchiveKind::Zip => {
             if let Ok(os_path) = provider.to_os_path(path) {
                 match std::fs::File::open(&os_path) {
                     Ok(file) => {
-                        return inspect_zip_seek(file, limits, is_cancelled, visitor);
+                        return inspect_zip_seek(
+                            file,
+                            limits,
+                            is_cancelled,
+                            visitor,
+                            password.as_ref(),
+                        );
                     }
                     Err(err) => {
                         let mut out = ArchiveInspectOutcome::default();
@@ -322,9 +355,13 @@ pub fn inspect_archive_from_provider(
                 }
             }
             match read_bounded_from_provider(provider, path, limits, is_cancelled) {
-                BoundedRead::Bytes(bytes) => {
-                    inspect_zip_seek(Cursor::new(bytes), limits, is_cancelled, visitor)
-                }
+                BoundedRead::Bytes(bytes) => inspect_zip_seek(
+                    Cursor::new(bytes),
+                    limits,
+                    is_cancelled,
+                    visitor,
+                    password.as_ref(),
+                ),
                 BoundedRead::Outcome(out) => out,
             }
         }
@@ -333,7 +370,14 @@ pub fn inspect_archive_from_provider(
                 match std::fs::File::open(&os_path) {
                     Ok(file) => {
                         let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-                        return inspect_sevenz_seek(file, len, limits, is_cancelled, visitor);
+                        return inspect_sevenz_source(
+                            file,
+                            len,
+                            limits,
+                            is_cancelled,
+                            visitor,
+                            password.as_ref(),
+                        );
                     }
                     Err(err) => {
                         let mut out = ArchiveInspectOutcome::default();
@@ -345,12 +389,19 @@ pub fn inspect_archive_from_provider(
             match read_bounded_from_provider(provider, path, limits, is_cancelled) {
                 BoundedRead::Bytes(bytes) => {
                     let len = bytes.len() as u64;
-                    inspect_sevenz_seek(Cursor::new(bytes), len, limits, is_cancelled, visitor)
+                    inspect_sevenz_source(
+                        Cursor::new(bytes),
+                        len,
+                        limits,
+                        is_cancelled,
+                        visitor,
+                        password.as_ref(),
+                    )
                 }
                 BoundedRead::Outcome(out) => out,
             }
         }
-        ArchiveKind::TarXz | ArchiveKind::TarZstd | ArchiveKind::TarBzip2 | ArchiveKind::Iso => {
+        ArchiveKind::Iso => {
             let mut out = ArchiveInspectOutcome::default();
             out.mark_corrupt("archive format is unsupported by sequential inspection");
             out
@@ -390,7 +441,9 @@ pub fn inspect_archive_bytes(
         };
     }
     match kind {
-        ArchiveKind::Zip => inspect_zip_seek(Cursor::new(bytes), limits, is_cancelled, visitor),
+        ArchiveKind::Zip => {
+            inspect_zip_seek(Cursor::new(bytes), limits, is_cancelled, visitor, None)
+        }
         ArchiveKind::Tar | ArchiveKind::TarGz => {
             let budget = Rc::new(RefCell::new(BudgetState::default()));
             let compressed_len = bytes.len() as u64;
@@ -544,6 +597,7 @@ fn inspect_zip_seek<R: Read + Seek>(
     limits: ArchiveInspectLimits,
     is_cancelled: &dyn Fn() -> bool,
     visitor: &mut dyn ArchiveVisitor,
+    access: Option<&BulkPassword<'_>>,
 ) -> ArchiveInspectOutcome {
     let mut outcome = ArchiveInspectOutcome::default();
     let mut archive = match ZipArchive::new(reader) {
@@ -561,9 +615,7 @@ fn inspect_zip_seek<R: Read + Seek>(
             break;
         }
         // First inspect metadata without demanding a password.
-        let (info, compressed_size) = match archive
-            .by_index_with_options(i, ZipReadOptions::new().ignore_encryption_flag(true))
-        {
+        let (info, compressed_size, method) = match archive.by_index_raw(i) {
             Ok(entry) => {
                 let raw_name = entry.name().to_owned();
                 if !visitor.admit_stored_member(&raw_name, entry.is_symlink()) {
@@ -592,6 +644,7 @@ fn inspect_zip_seek<R: Read + Seek>(
                         encrypted,
                     },
                     compressed,
+                    zip_method(&entry),
                 )
             }
             Err(err) => {
@@ -600,7 +653,7 @@ fn inspect_zip_seek<R: Read + Seek>(
             }
         };
 
-        if info.encrypted {
+        if info.encrypted && access.is_none() {
             outcome.mark_encrypted(format!(
                 "encrypted zip member `{}` cannot be inspected without a password",
                 info.relative_path
@@ -620,15 +673,69 @@ fn inspect_zip_seek<R: Read + Seek>(
                 if info.is_dir {
                     continue;
                 }
-                let entry = match archive.by_index(i) {
+                let credentials = if let Some(access) = access.filter(|_| info.encrypted) {
+                    match access.get(ArchivePasswordScope::Members, method) {
+                        Ok(password) => Some((access, password)),
+                        Err(error) => {
+                            if !visitor.member_error(&info, error) {
+                                break;
+                            }
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+                if let Some((access, password)) = &credentials {
+                    let failure = match super::zip_password::authenticate(
+                        &mut archive,
+                        i,
+                        password,
+                        is_cancelled,
+                    ) {
+                        Ok(true) => None,
+                        Ok(false) => Some(access.reject(password, method)),
+                        Err(_) if is_cancelled() => {
+                            outcome.cancelled = true;
+                            break;
+                        }
+                        Err(error) => Some(archive_io(error)),
+                    };
+                    if let Some(error) = failure {
+                        if !visitor.member_error(&info, error) {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                let opened = match &credentials {
+                    Some((_, password)) => {
+                        archive.by_index_decrypt(i, password.expose_secret().as_bytes())
+                    }
+                    None => archive.by_index(i),
+                };
+                let entry = match opened {
                     Ok(e) => e,
+                    Err(ZipError::InvalidPassword) if credentials.is_some() => {
+                        if let Some((access, password)) = &credentials {
+                            if !visitor.member_error(&info, access.reject(password, method)) {
+                                break;
+                            }
+                        }
+                        continue;
+                    }
                     Err(err) => {
                         classify_zip_error(&err, &mut outcome);
                         continue;
                     }
                 };
                 let mut bounded = BudgetCancelRead {
-                    inner: entry,
+                    inner: PasswordRead {
+                        inner: entry,
+                        credentials: credentials
+                            .as_ref()
+                            .map(|(access, password)| (*access, password, method)),
+                    },
                     budget: Rc::clone(&budget),
                     member_uncompressed: 0,
                     ratio_basis: RatioBasis::Member(compressed_size),
@@ -658,6 +765,28 @@ fn inspect_zip_seek<R: Read + Seek>(
     outcome
 }
 
+struct PasswordRead<'a, R> {
+    inner: R,
+    credentials: Option<(
+        &'a BulkPassword<'a>,
+        &'a ArchivePassword,
+        ArchiveEncryptionMethod,
+    )>,
+}
+
+impl<R: Read> Read for PasswordRead<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buf).map_err(|error| {
+            if let Some((access, password, method)) = self.credentials {
+                if error.get_ref().is_none_or(|inner| !inner.is::<VfsError>()) {
+                    return io::Error::other(access.reject(password, method));
+                }
+            }
+            error
+        })
+    }
+}
+
 fn classify_zip_error(err: &ZipError, outcome: &mut ArchiveInspectOutcome) {
     match err {
         ZipError::UnsupportedArchive(msg) if *msg == ZipError::PASSWORD_REQUIRED => {
@@ -672,7 +801,7 @@ fn classify_zip_error(err: &ZipError, outcome: &mut ArchiveInspectOutcome) {
 
 fn inspect_tar_stream(
     handle: ReadHandle,
-    gzip: bool,
+    kind: ArchiveKind,
     limits: ArchiveInspectLimits,
     is_cancelled: &dyn Fn() -> bool,
     visitor: &mut dyn ArchiveVisitor,
@@ -684,28 +813,23 @@ fn inspect_tar_stream(
         is_cancelled,
         chunk_size: limits.chunk_size,
     };
-    if gzip {
-        let gz = GzDecoder::new(source);
-        let bounded = BudgetCancelRead {
-            inner: gz,
-            budget: Rc::clone(&budget),
-            member_uncompressed: 0,
-            ratio_basis: RatioBasis::Stream,
-            limits,
-            is_cancelled,
-        };
-        inspect_tar_reader(bounded, budget, limits, is_cancelled, visitor)
-    } else {
-        let bounded = BudgetCancelRead {
-            inner: source,
-            budget: Rc::clone(&budget),
-            member_uncompressed: 0,
-            ratio_basis: RatioBasis::Stream,
-            limits,
-            is_cancelled,
-        };
-        inspect_tar_reader(bounded, budget, limits, is_cancelled, visitor)
-    }
+    let decoder = match super::tar_stream::decode(source, kind) {
+        Ok(reader) => reader,
+        Err(error) => {
+            let mut outcome = ArchiveInspectOutcome::default();
+            finish_tar_error(&budget, &error, &mut outcome);
+            return outcome;
+        }
+    };
+    let bounded = BudgetCancelRead {
+        inner: decoder,
+        budget: Rc::clone(&budget),
+        member_uncompressed: 0,
+        ratio_basis: RatioBasis::Stream,
+        limits,
+        is_cancelled,
+    };
+    inspect_tar_reader(bounded, budget, limits, is_cancelled, visitor)
 }
 
 fn inspect_tar_reader<R: Read>(
@@ -847,6 +971,196 @@ fn sevenz_mtime(entry: &sevenz_rust::SevenZArchiveEntry) -> Option<i64> {
     i64::try_from(raw / 10_000_000)
         .ok()
         .map(|secs| secs - FILETIME_TO_UNIX_SECS)
+}
+
+fn inspect_sevenz_source<R: Read + Seek>(
+    mut reader: R,
+    len: u64,
+    limits: ArchiveInspectLimits,
+    stop: &dyn Fn() -> bool,
+    visitor: &mut dyn ArchiveVisitor,
+    access: Option<&BulkPassword<'_>>,
+) -> ArchiveInspectOutcome {
+    let Some(access) = access else {
+        return inspect_sevenz_seek(reader, len, limits, stop, visitor);
+    };
+    let mut outcome = ArchiveInspectOutcome::default();
+    if let Err(error) = inspect_sevenz_job(&mut reader, len, limits, stop, visitor, access) {
+        if stop() {
+            outcome.cancelled = true;
+        } else {
+            outcome.error = Some(error);
+        }
+    }
+    outcome
+}
+
+fn inspect_sevenz_job<R: Read + Seek>(
+    reader: &mut R,
+    len: u64,
+    limits: ArchiveInspectLimits,
+    stop: &dyn Fn() -> bool,
+    visitor: &mut dyn ArchiveVisitor,
+    access: &BulkPassword<'_>,
+) -> crate::Result<()> {
+    let method = ArchiveEncryptionMethod::SevenZAes;
+    let archive = match SevenZArchive::read(reader, len, &[]) {
+        Err(sevenz_rust::Error::PasswordRequired) => {
+            let password = access.get(ArchivePasswordScope::Headers, method)?;
+            super::sevenz_aes::check_header_source(reader)?;
+            reader.seek(SeekFrom::Start(0)).map_err(archive_io)?;
+            SevenZArchive::read(reader, len, &sevenz_secret(&password))
+                .map_err(|error| sevenz_job_error(error, access, Some(&password)))?
+        }
+        other => other.map_err(|error| sevenz_job_error(error, access, None))?,
+    };
+    if !visitor.stream_all_members() {
+        for entry in sevenz_headers(&archive, true) {
+            if stop() {
+                break;
+            }
+            if let Some(info) = sevenz_stream_info(entry, visitor) {
+                if visitor.decide(&info) == MemberAction::Stop {
+                    break;
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    let budget = Rc::new(RefCell::new(BudgetState::default()));
+    for (index, folder) in archive.folders.iter().enumerate() {
+        if stop() {
+            return Ok(());
+        }
+        let start = archive.stream_map.folder_first_file_index[index];
+        let entries = archive
+            .files
+            .get(start..start.saturating_add(folder.num_unpack_sub_streams))
+            .ok_or_else(|| VfsError::InvalidInput {
+                message: "invalid 7z member range".into(),
+            })?;
+        let mut encrypted = false;
+        for coder in &folder.coders {
+            encrypted |=
+                super::sevenz_aes::check_coder(coder.decompression_method_id(), &coder.properties)?;
+        }
+        let password = if encrypted {
+            match access.get(ArchivePasswordScope::Members, method) {
+                Ok(password) => Some(password),
+                Err(error) => {
+                    for entry in entries {
+                        if let Some(info) = sevenz_stream_info(entry, visitor) {
+                            match visitor.decide(&info) {
+                                MemberAction::Stop => return Ok(()),
+                                MemberAction::ReadContent
+                                    if !visitor.member_error(&info, error.clone()) =>
+                                {
+                                    return Ok(())
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        let secret = password.as_ref().map(sevenz_secret);
+        let mut stopped = false;
+        BlockDecoder::new(
+            index,
+            &archive,
+            secret.as_ref().map_or(&[], |value| value.as_slice()),
+            reader,
+        )
+        .for_each_entries(&mut |entry, stream| {
+            if stop() {
+                stopped = true;
+                return Ok(false);
+            }
+            let mut bounded = BudgetCancelRead {
+                inner: PasswordRead {
+                    inner: stream,
+                    credentials: password.as_ref().map(|password| (access, password, method)),
+                },
+                budget: Rc::clone(&budget),
+                member_uncompressed: 0,
+                ratio_basis: RatioBasis::Archive(len),
+                limits,
+                is_cancelled: stop,
+            };
+            if let Some(info) = sevenz_stream_info(entry, visitor) {
+                stopped = match visitor.decide(&info) {
+                    MemberAction::Stop => true,
+                    MemberAction::ReadContent => !visitor.read_member(&info, &mut bounded),
+                    MemberAction::Skip => false,
+                };
+            }
+            if !stopped {
+                io::copy(&mut bounded, &mut io::sink()).map_err(sevenz_rust::Error::io)?;
+            }
+            Ok(!stopped)
+        })
+        .map_err(|error| sevenz_job_error(error, access, password.as_ref()))?;
+        if stopped {
+            return Ok(());
+        }
+    }
+    for (entry, folder) in archive
+        .files
+        .iter()
+        .zip(&archive.stream_map.file_folder_index)
+    {
+        if stop() {
+            break;
+        }
+        if folder.is_none() {
+            if let Some(info) = sevenz_stream_info(entry, visitor) {
+                if visitor.decide(&info) == MemberAction::ReadContent
+                    && !visitor.read_member(&info, &mut io::empty())
+                {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn archive_io(error: io::Error) -> VfsError {
+    VfsError::Io {
+        message: error.to_string(),
+    }
+}
+
+fn sevenz_job_error(
+    error: sevenz_rust::Error,
+    access: &BulkPassword<'_>,
+    password: Option<&ArchivePassword>,
+) -> VfsError {
+    use sevenz_rust::Error;
+    if let Error::Io(ref io, _) = error {
+        if let Some(typed) = io
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<VfsError>())
+        {
+            return typed.clone();
+        }
+    }
+    if let Some(password) = password {
+        if matches!(
+            error,
+            Error::Io(..) | Error::MaybeBadPassword(_) | Error::ChecksumVerificationFailed
+        ) {
+            return access.reject(password, ArchiveEncryptionMethod::SevenZAes);
+        }
+    }
+    VfsError::Io {
+        message: error.to_string(),
+    }
 }
 
 fn inspect_sevenz_seek<R: Read + Seek>(

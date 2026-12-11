@@ -95,6 +95,10 @@ impl Workspace {
     }
 
     pub(super) fn prune_unused_archive_mounts(&mut self) {
+        self.archive_passwords.release_finished_jobs(
+            |path| self.is_archive_mounted(path) || self.archive_used_by_job(path),
+            self.archive_password_retention == ArchivePasswordRetention::WhileOpen,
+        );
         let mut mounted = self.mounts.archive_mount_points(&VPath::root());
         mounted.sort_by_key(|path| std::cmp::Reverse(path.segments().len()));
         for path in mounted {
@@ -232,6 +236,9 @@ fn remember_if_verified(
             message: format!("Archive changed while unlocking {}", key.path),
         }
         .into());
+    }
+    if ws.archive_used_by_job(&key.path) {
+        ws.archive_passwords.hold_for_job(key.path.clone());
     }
     ws.archive_passwords.insert(key, password);
     Ok(())

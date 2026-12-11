@@ -6870,12 +6870,45 @@ pub struct FailureDecisions {
     pub abort: DecisionAvailability,
 }
 
+/// Why the operation needs an archive password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ArchivePasswordPurpose {
+    Read,
+    Create,
+}
+
+/// The archive's encryption method.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ArchivePasswordMethod {
+    ZipCrypto,
+    ZipAes,
+    SevenZAes,
+}
+
+/// An unanswered archive password request. Contains no password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArchivePasswordQuestion {
+    pub archive: VPathRepr,
+    pub method: ArchivePasswordMethod,
+    pub attempt: u64,
+    pub purpose: ArchivePasswordPurpose,
+}
+
+/// Answer to an archive password request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ArchivePasswordDecision {
+    Retry,
+    SkipEncrypted,
+    Cancel,
+}
+
 /// The question kind determines its answer set; an unchosen available answer
 /// is distinct from an unavailable answer and from the absence of a question.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum ParkedDecisions {
     Collision(ConflictDecisions),
     Failure(FailureDecisions),
+    ArchivePassword(ArchivePasswordQuestion),
 }
 
 /// Resolve one parked collision with a caller-supplied destination name.
@@ -7777,6 +7810,7 @@ pub struct Observation {
 pub enum FileOutcomeResult {
     Succeeded,
     Skipped,
+    SkippedEncrypted,
     Failed,
     #[serde(rename = "verified")]
     Verified,

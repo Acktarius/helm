@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use helm_vfs::{
-    inspect_archive_from_provider, sniff_archive, ArchiveInspectLimits, ArchiveKind,
+    inspect_archive_with_access, sniff_archive, ArchiveAccess, ArchiveInspectLimits, ArchiveKind,
     ArchiveMemberInfo, ArchiveVisitor, ArchiveWalk, FileType, MemberAction, MountTable,
     MountedProvider, VPath, VfsError, VfsName, VfsProvider, WalkMember,
 };
@@ -16,6 +16,15 @@ pub(crate) fn scan(
     provider: &dyn VfsProvider,
     request: &JobRequest,
     stop: &dyn Fn() -> bool,
+) -> Result<Plan> {
+    scan_with_access(provider, request, stop, &|_| ArchiveAccess::default())
+}
+
+pub(crate) fn scan_with_access(
+    provider: &dyn VfsProvider,
+    request: &JobRequest,
+    stop: &dyn Fn() -> bool,
+    access: &dyn Fn(&VPath) -> ArchiveAccess,
 ) -> Result<Plan> {
     let JobRequest::Unpack {
         sources,
@@ -45,7 +54,14 @@ pub(crate) fn scan(
         if !archives.insert(source) {
             continue;
         }
-        let kind = sniff_archive(provider, source)?;
+        let kind = match sniff_archive(provider, source) {
+            Ok(kind) => kind,
+            Err(error) if skipped_password(&error, access) => {
+                items.push(PlanItem::skip_encrypted_archive(source.clone()));
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
         let root = extraction_root(destination, source, *each_to_separate_subdir)?;
         let mut planner = ArchivePlanner {
             provider,
@@ -58,9 +74,22 @@ pub(crate) fn scan(
             errors: &mut errors,
             directories: &mut directories,
         };
-        planner.scan(kind, stop);
+        if let Err(error) = planner.scan(kind, stop, &access(source)) {
+            if !skipped_password(&error, access) {
+                return Err(error.into());
+            }
+            items.push(PlanItem::skip_encrypted_archive(source.clone()));
+        }
     }
     Ok(Plan::new(items, errors))
+}
+
+fn skipped_password(error: &VfsError, access: &dyn Fn(&VPath) -> ArchiveAccess) -> bool {
+    match error {
+        VfsError::ArchivePasswordRequired { archive, .. }
+        | VfsError::ArchivePasswordRejected { archive, .. } => access(archive).skip_encrypted,
+        _ => false,
+    }
 }
 
 struct ArchivePlanner<'a> {
@@ -76,16 +105,32 @@ struct ArchivePlanner<'a> {
 }
 
 impl ArchivePlanner<'_> {
-    fn scan(&mut self, kind: ArchiveKind, stop: &dyn Fn() -> bool) {
+    fn scan(
+        &mut self,
+        kind: ArchiveKind,
+        stop: &dyn Fn() -> bool,
+        access: &ArchiveAccess,
+    ) -> helm_vfs::Result<()> {
         let start = self.items.len();
-        let outcome = inspect_archive_from_provider(
+        let outcome = inspect_archive_with_access(
             self.provider,
             self.archive,
             kind,
             unpack_limits(),
             stop,
             self,
+            Some(access),
         );
+        if let Some(error) = outcome.error {
+            if matches!(
+                error,
+                VfsError::ArchivePasswordRequired { .. } | VfsError::ArchivePasswordRejected { .. }
+            ) {
+                return Err(error);
+            }
+            self.refuse(error);
+            return Ok(());
+        }
         if outcome.truncated {
             for item in self.items.drain(start..) {
                 if item.action() == crate::ItemAction::EnsureDir {
@@ -93,11 +138,12 @@ impl ArchivePlanner<'_> {
                 }
             }
             self.refuse(limit_error(outcome.message));
-            return;
+            return Ok(());
         }
         if let Some(message) = outcome.message {
             self.refuse(VfsError::Io { message });
         }
+        Ok(())
     }
 
     fn refuse(&mut self, error: VfsError) {
@@ -329,15 +375,17 @@ pub(crate) fn open_walk(
     provider: &Arc<dyn VfsProvider + Send + Sync>,
     archive: &VPath,
     control: crate::runner::Control,
+    access: ArchiveAccess,
 ) -> helm_vfs::Result<ArchiveWalk> {
     let kind = sniff_archive(provider.as_ref(), archive)?;
-    ArchiveWalk::open(
+    ArchiveWalk::open_with_access(
         Arc::clone(provider),
         archive.clone(),
         kind,
         unpack_limits(),
         move || control.interrupted(),
         |name, is_link| !is_link && safe_member_name(name),
+        Some(access),
     )
 }
 

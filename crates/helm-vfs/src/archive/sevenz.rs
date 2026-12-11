@@ -131,6 +131,7 @@ impl SevenZArchiveProvider {
         }
         VfsError::ArchivePasswordRejected {
             archive: password.key.path.clone(),
+            method: ArchiveEncryptionMethod::SevenZAes,
         }
     }
 
@@ -290,6 +291,28 @@ impl VfsProvider for SevenZArchiveProvider {
         let members = self.load_members()?;
         let key = Self::member_key(path);
         lookup_metadata(&members, path, &key)
+    }
+
+    fn archive_member_encrypted(&self, path: &VPath, _: &VPath) -> Result<bool> {
+        let mut source = Cursor::new(Self::load_bytes(&self.inner)?);
+        let (archive, _) = self.open_archive(&mut source)?;
+        let key = Self::member_key(path);
+        let Some(index) = archive
+            .files
+            .iter()
+            .position(|entry| !entry.is_directory() && normalize_member_name(entry.name()) == key)
+        else {
+            return Ok(false);
+        };
+        let Some(folder) = archive.stream_map.file_folder_index[index] else {
+            return Ok(false);
+        };
+        for coder in &archive.folders[folder].coders {
+            if check_coder(coder.decompression_method_id(), &coder.properties)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn read(&self, path: &VPath) -> Result<ReadHandle> {

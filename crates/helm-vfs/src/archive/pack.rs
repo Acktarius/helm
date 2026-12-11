@@ -223,8 +223,13 @@ fn validate_pack(
             message: "archive password must not be empty".to_owned(),
         });
     }
+    validate_pack_encryption(kind, encryption.encrypt_names)
+}
+
+/// Check whether an encryption request can be executed before touching the destination.
+pub fn validate_pack_encryption(kind: ArchiveKind, encrypt_names: bool) -> Result<()> {
     let method = match kind {
-        ArchiveKind::Zip if !encryption.encrypt_names => return Ok(()),
+        ArchiveKind::Zip if !encrypt_names => return Ok(()),
         ArchiveKind::Zip => "ZIP file name encryption",
         // sevenz-rust can silently emit a plain header for small archives.
         ArchiveKind::SevenZ => "7z AES creation",

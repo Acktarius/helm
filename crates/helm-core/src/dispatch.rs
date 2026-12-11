@@ -4525,6 +4525,7 @@ fn to_api_file_outcome_result(result: helm_ops::FileOutcomeResult) -> ApiFileOut
         helm_ops::FileOutcomeResult::Succeeded => ApiFileOutcomeResult::Succeeded,
         helm_ops::FileOutcomeResult::Verified => ApiFileOutcomeResult::Verified,
         helm_ops::FileOutcomeResult::Skipped => ApiFileOutcomeResult::Skipped,
+        helm_ops::FileOutcomeResult::SkippedEncrypted => ApiFileOutcomeResult::SkippedEncrypted,
         helm_ops::FileOutcomeResult::Failed => ApiFileOutcomeResult::Failed,
         helm_ops::FileOutcomeResult::VerifyFailed => ApiFileOutcomeResult::VerifyFailed,
     }

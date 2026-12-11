@@ -1753,6 +1753,21 @@ pub trait VfsProvider {
         ProviderKind::Unknown
     }
 
+    /// The file underneath an exact archive mount, when this provider routes
+    /// an archive path to its member tree.
+    fn archive_backing_file(
+        &self,
+        _path: &VPath,
+    ) -> Option<(std::sync::Arc<dyn VfsProvider + Send + Sync>, VPath)> {
+        None
+    }
+
+    /// Find out whether this member belongs to the given archive and needs
+    /// decryption. Normal providers have no encrypted members.
+    fn archive_member_encrypted(&self, _path: &VPath, _archive: &VPath) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Process-local fingerprint for transfer-rate intervals. Static leaf
     /// providers need no override. Routers include their serving provider and
     /// routing revision, without filesystem I/O. Never a mutation/Undo proof.

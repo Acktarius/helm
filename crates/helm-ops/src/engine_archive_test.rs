@@ -41,8 +41,20 @@ pub(super) fn execute(
         return Ok(report.outcome(item.target()));
     }
     let summary = checkpoint.map(|report| report.summary).unwrap_or_default();
-    let Some(report) = archive_test::verify(index, item.target(), ctx, summary) else {
-        return Ok(Executed::Interrupted);
+    let access = super::archive_password::access(shared, id, item.target());
+    let skip_error =
+        |error: &helm_vfs::VfsError| super::archive_password::error_is_skipped(shared, id, error);
+    let report = match archive_test::verify(
+        index,
+        item.target(),
+        ctx,
+        summary,
+        Some(&access),
+        &skip_error,
+    ) {
+        Ok(Some(report)) => report,
+        Ok(None) => return Ok(Executed::Interrupted),
+        Err(error) => return Ok(Executed::Failed(error)),
     };
     journal_write(shared, |journal| {
         journal.archive_test_report(JobId::new(id), &report)

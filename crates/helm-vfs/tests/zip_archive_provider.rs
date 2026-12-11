@@ -410,11 +410,8 @@ fn assert_rejected(fixture: &[u8], password: &'static str, member: &VPath) {
         .read(member)
         .expect_err("unverified member must not yield a read handle");
     assert!(!format!("{err} {err:?}").contains(password));
-    assert_eq!(
-        err,
-        VfsError::ArchivePasswordRejected {
-            archive: key.path.clone()
-        }
+    assert!(
+        matches!(err, VfsError::ArchivePasswordRejected { archive, .. } if archive == key.path)
     );
     assert_eq!(*source.rejections.lock().unwrap(), [key]);
 }

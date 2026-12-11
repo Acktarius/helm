@@ -1,6 +1,6 @@
 //! Passwords shared by archive mounts in one workspace.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Mutex;
 
 use helm_vfs::{ArchiveKey, ArchivePassword, ArchivePasswordSource, VPath};
@@ -10,6 +10,7 @@ const CAPACITY: usize = 64;
 #[derive(Default)]
 pub(super) struct ArchivePasswordStore {
     entries: Mutex<VecDeque<(ArchiveKey, ArchivePassword)>>,
+    job_paths: Mutex<HashSet<VPath>>,
 }
 
 impl ArchivePasswordStore {
@@ -23,6 +24,29 @@ impl ArchivePasswordStore {
             entries.pop_front();
         }
         entries.push_back((key, password));
+    }
+
+    pub(super) fn hold_for_job(&self, path: VPath) {
+        self.job_paths
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(path);
+    }
+
+    pub(super) fn release_finished_jobs(&self, mut held: impl FnMut(&VPath) -> bool, forget: bool) {
+        let paths = std::mem::take(
+            &mut *self
+                .job_paths
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for path in paths {
+            if held(&path) {
+                self.hold_for_job(path);
+            } else if forget {
+                self.forget(&path);
+            }
+        }
     }
 
     pub(super) fn forget(&self, path: &VPath) {
@@ -57,6 +81,12 @@ impl ArchivePasswordSource for ArchivePasswordStore {
         }
         let password = ArchivePassword::new(entry.1.expose_secret().to_owned());
         entries.push_back(entry);
+        Some(password)
+    }
+
+    fn password_for_job(&self, key: &ArchiveKey) -> Option<ArchivePassword> {
+        let password = self.password_for(key)?;
+        self.hold_for_job(key.path.clone());
         Some(password)
     }
 

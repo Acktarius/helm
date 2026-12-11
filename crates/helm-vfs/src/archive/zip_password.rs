@@ -1,6 +1,6 @@
 //! Password and integrity checks for a single ZIP member.
 
-use std::io::{Cursor, Read};
+use std::io::{self, Cursor, Read, Seek};
 
 use hmac::{KeyInit, Mac, SimpleHmac};
 use sha1::Sha1;
@@ -89,6 +89,7 @@ impl<'a> EncryptedZipMember<'a> {
     ) -> Result<Vec<u8>> {
         let rejected = || VfsError::ArchivePasswordRejected {
             archive: path.clone(),
+            method: self.method(),
         };
         let password = password.expose_secret().as_bytes();
         let mut file = archive
@@ -118,24 +119,91 @@ impl<'a> EncryptedZipMember<'a> {
     }
 }
 
+/// Authenticate the ciphertext before handing a borrowed decrypted stream to
+/// the caller. Some ZIP decoders reach output EOF before consuming the AES tag.
+pub(super) fn authenticate<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    index: usize,
+    password: &ArchivePassword,
+    stop: &dyn Fn() -> bool,
+) -> io::Result<bool> {
+    let mut entry = archive.by_index_raw(index).map_err(io::Error::other)?;
+    if EncryptedZipMember::unsupported_flags(&entry) {
+        return Err(io::Error::other(VfsError::ArchiveEncryptionUnsupported {
+            method: "PKWARE strong encryption",
+        }));
+    }
+    let Some((mode, _, _)) = entry.get_metadata().aes_mode else {
+        return Ok(true);
+    };
+    let key_len = match mode {
+        AesMode::Aes128 => 16,
+        AesMode::Aes192 => 24,
+        AesMode::Aes256 => 32,
+    };
+    let size = entry.compressed_size();
+    verify_aes_stream(
+        &mut entry,
+        size,
+        key_len,
+        password.expose_secret().as_bytes(),
+        stop,
+    )
+}
+
 fn verify_aes_tag(payload: &[u8], key_len: usize, password: &[u8]) -> bool {
-    let (salt, rest) = payload.split_at(key_len / 2);
-    let (_, ciphertext_and_tag) = rest.split_at(AES_VERIFIER_LEN);
-    let (ciphertext, tag) = ciphertext_and_tag.split_at(ciphertext_and_tag.len() - AES_TAG_LEN);
+    verify_aes_stream(
+        &mut &*payload,
+        payload.len() as u64,
+        key_len,
+        password,
+        &|| false,
+    )
+    .unwrap_or(false)
+}
+
+fn verify_aes_stream(
+    reader: &mut dyn Read,
+    size: u64,
+    key_len: usize,
+    password: &[u8],
+    stop: &dyn Fn() -> bool,
+) -> io::Result<bool> {
+    let salt_len = key_len / 2;
+    let Some(mut remaining) = size.checked_sub((salt_len + AES_VERIFIER_LEN + AES_TAG_LEN) as u64)
+    else {
+        return Ok(false);
+    };
+    let mut salt = [0; 16];
+    let mut verifier = [0; AES_VERIFIER_LEN];
+    reader.read_exact(&mut salt[..salt_len])?;
+    reader.read_exact(&mut verifier)?;
     let mut keys = Zeroizing::new([0; 2 * 32 + AES_VERIFIER_LEN]);
     if pbkdf2::pbkdf2::<SimpleHmac<Sha1>>(
         password,
-        salt,
+        &salt[..salt_len],
         1_000,
         &mut keys[..2 * key_len + AES_VERIFIER_LEN],
     )
     .is_err()
+        || keys[2 * key_len..2 * key_len + AES_VERIFIER_LEN] != verifier
     {
-        return false;
+        return Ok(false);
     }
     let Ok(mut mac) = SimpleHmac::<Sha1>::new_from_slice(&keys[key_len..2 * key_len]) else {
-        return false;
+        return Ok(false);
     };
-    mac.update(ciphertext);
-    mac.verify_truncated_left(tag).is_ok()
+    let mut chunk = [0; 64 * 1024];
+    while remaining != 0 {
+        if stop() {
+            return Err(io::Error::from(io::ErrorKind::Interrupted));
+        }
+        let count = remaining.min(chunk.len() as u64) as usize;
+        reader.read_exact(&mut chunk[..count])?;
+        mac.update(&chunk[..count]);
+        remaining -= count as u64;
+    }
+    let mut tag = [0; AES_TAG_LEN];
+    reader.read_exact(&mut tag)?;
+    Ok(mac.verify_truncated_left(&tag).is_ok())
 }

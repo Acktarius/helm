@@ -2,15 +2,16 @@
 
 use std::cell::Cell;
 use std::fs::File;
-use std::io::{self, Cursor, Read, Seek};
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
-use flate2::read::MultiGzDecoder;
-use sevenz_rust::{Archive as SevenZArchive, BlockDecoder, SevenZMethod};
+use sevenz_rust::{Archive as SevenZArchive, BlockDecoder};
 use zip::{result::ZipError, ZipArchive};
 
 use crate::{ReadHandle, VPath, VfsError, VfsProvider};
 
+use super::password::{sevenz_secret, zip_method, BulkPassword};
 use super::sniff::ArchiveKind;
+use super::{ArchiveAccess, ArchiveEncryptionMethod, ArchivePasswordScope};
 
 const CHUNK_SIZE: usize = 64 * 1024;
 
@@ -34,6 +35,8 @@ pub enum ArchiveVerifyError {
     Cancelled,
     #[error(transparent)]
     Failure(#[from] ArchiveVerifyFailure),
+    #[error(transparent)]
+    Vfs(#[from] VfsError),
 }
 
 type MemberResult = Result<(), ArchiveVerifyFailure>;
@@ -59,6 +62,26 @@ pub fn verify_archive(
     progress: &mut dyn FnMut(u64),
     member: &mut dyn FnMut(&str, MemberResult),
 ) -> Result<(), ArchiveVerifyError> {
+    verify_archive_with_access(provider, path, kind, is_cancelled, progress, member, None)
+}
+
+/// Verify members with the job's session credentials and skip policy.
+pub fn verify_archive_with_access(
+    provider: &dyn VfsProvider,
+    path: &VPath,
+    kind: ArchiveKind,
+    is_cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(u64),
+    member: &mut dyn FnMut(&str, MemberResult),
+    access: Option<&ArchiveAccess>,
+) -> Result<(), ArchiveVerifyError> {
+    let absolute = path;
+    let backing = provider.archive_backing_file(path);
+    let (provider, path) = backing
+        .as_ref()
+        .map_or((provider, path), |(parent, relative)| {
+            (parent.as_ref() as &dyn VfsProvider, relative)
+        });
     let cancelled = Cell::new(false);
     let poll = || {
         if !cancelled.get() && is_cancelled() {
@@ -70,14 +93,17 @@ pub fn verify_archive(
         poll: &poll,
         progress,
         member,
+        password: access.map(|access| access.for_archive(provider, path, absolute)),
     };
     verify.check()?;
     let result = match kind {
         ArchiveKind::Zip => verify_zip_source(provider, path, &mut verify),
-        ArchiveKind::Tar | ArchiveKind::TarGz => {
-            verify_tar_source(provider, path, kind, &mut verify)
-        }
-        ArchiveKind::TarXz | ArchiveKind::TarZstd | ArchiveKind::TarBzip2 | ArchiveKind::Iso => {
+        ArchiveKind::Tar
+        | ArchiveKind::TarGz
+        | ArchiveKind::TarXz
+        | ArchiveKind::TarZstd
+        | ArchiveKind::TarBzip2 => verify_tar_source(provider, path, kind, &mut verify),
+        ArchiveKind::Iso => {
             Err(ArchiveVerifyFailure::Unsupported("archive format integrity testing".into()).into())
         }
         ArchiveKind::SevenZ => verify_sevenz_source(provider, path, &mut verify),
@@ -95,6 +121,7 @@ struct Verifier<'a> {
     poll: &'a dyn Fn() -> bool,
     progress: &'a mut dyn FnMut(u64),
     member: &'a mut dyn FnMut(&str, MemberResult),
+    password: Option<BulkPassword<'a>>,
 }
 
 impl Verifier<'_> {
@@ -141,7 +168,7 @@ impl Verifier<'_> {
         let status = match result {
             Ok(()) => Ok(()),
             Err(ArchiveVerifyError::Failure(failure)) => Err(failure),
-            Err(ArchiveVerifyError::Cancelled) => return Err(ArchiveVerifyError::Cancelled),
+            Err(error) => return Err(error),
         };
         let verified = status.is_ok();
         (self.member)(name, status);
@@ -226,16 +253,70 @@ fn verify_zip(
     for index in 0..archive.len() {
         verify.check()?;
         let name = archive.name_for_index(index).unwrap_or_default().to_owned();
-        let outcome = match archive.by_index(index) {
-            Ok(mut entry) => {
-                let size = entry.size();
-                verify.drain(&mut entry, Some(size))
+        let method = if verify.password.is_some() {
+            match archive.by_index_raw(index) {
+                Ok(file) if file.encrypted() => Some(zip_method(&file)),
+                _ => None,
             }
-            Err(err) => Err(zip_failure(err).into()),
+        } else {
+            None
+        };
+        let outcome = match (method, verify.password.as_ref()) {
+            (Some(method), Some(access)) if !access.skip() => {
+                let password = access.get(ArchivePasswordScope::Members, method)?;
+                match super::zip_password::authenticate(&mut archive, index, &password, verify.poll)
+                {
+                    Ok(true) => {}
+                    Ok(false) => return Err(reject_password(verify, &password, method)),
+                    Err(_) if (verify.poll)() => return Err(ArchiveVerifyError::Cancelled),
+                    Err(error) => {
+                        verify.report(&name, Err(stream_failure(error).into()))?;
+                        continue;
+                    }
+                }
+                let result =
+                    match archive.by_index_decrypt(index, password.expose_secret().as_bytes()) {
+                        Ok(mut entry) => {
+                            let size = entry.size();
+                            verify.drain(&mut entry, Some(size))
+                        }
+                        Err(ZipError::InvalidPassword) => {
+                            return Err(reject_password(verify, &password, method));
+                        }
+                        Err(error) => Err(zip_failure(error).into()),
+                    };
+                if matches!(
+                    result,
+                    Err(ArchiveVerifyError::Failure(ArchiveVerifyFailure::Corrupt(
+                        _
+                    )))
+                ) {
+                    return Err(reject_password(verify, &password, method));
+                }
+                result
+            }
+            _ => match archive.by_index(index) {
+                Ok(mut entry) => {
+                    let size = entry.size();
+                    verify.drain(&mut entry, Some(size))
+                }
+                Err(err) => Err(zip_failure(err).into()),
+            },
         };
         verify.report(&name, outcome)?;
     }
     Ok(())
+}
+
+fn reject_password(
+    verify: &Verifier<'_>,
+    password: &super::ArchivePassword,
+    method: ArchiveEncryptionMethod,
+) -> ArchiveVerifyError {
+    verify.password.as_ref().map_or_else(
+        || ArchiveVerifyFailure::Encrypted.into(),
+        |access| access.reject(password, method).into(),
+    )
 }
 
 fn zip_failure(err: ZipError) -> ArchiveVerifyFailure {
@@ -256,11 +337,8 @@ fn verify_tar_source(
     verify: &mut Verifier<'_>,
 ) -> Result<(), ArchiveVerifyError> {
     let reader = open_source(provider, path, verify.poll)?;
-    if kind == ArchiveKind::TarGz {
-        verify_tar(MultiGzDecoder::new(reader), verify)
-    } else {
-        verify_tar(reader, verify)
-    }
+    let decoder = super::tar_stream::decode(reader, kind).map_err(stream_failure)?;
+    verify_tar(decoder, verify)
 }
 
 fn verify_tar(reader: impl Read, verify: &mut Verifier<'_>) -> Result<(), ArchiveVerifyError> {
@@ -308,7 +386,33 @@ fn verify_sevenz(
     verify: &mut Verifier<'_>,
 ) -> Result<(), ArchiveVerifyError> {
     verify.check()?;
-    let mut archive = SevenZArchive::read(&mut reader, len, &[]).map_err(sevenz_failure)?;
+    let method = ArchiveEncryptionMethod::SevenZAes;
+    let mut archive = match SevenZArchive::read(&mut reader, len, &[]) {
+        Err(sevenz_rust::Error::PasswordRequired)
+            if verify
+                .password
+                .as_ref()
+                .is_some_and(|access| !access.skip()) =>
+        {
+            let Some(access) = verify.password.as_ref() else {
+                return Err(ArchiveVerifyFailure::Encrypted.into());
+            };
+            let password = access.get(ArchivePasswordScope::Headers, method)?;
+            super::sevenz_aes::check_header_source(&mut reader)?;
+            reader.seek(SeekFrom::Start(0)).map_err(stream_failure)?;
+            SevenZArchive::read(&mut reader, len, &sevenz_secret(&password)).map_err(|error| {
+                match sevenz_failure(error) {
+                    ArchiveVerifyFailure::Encrypted
+                    | ArchiveVerifyFailure::Corrupt(_)
+                    | ArchiveVerifyFailure::Unreadable(_) => {
+                        access.reject(&password, method).into()
+                    }
+                    other => ArchiveVerifyError::from(other),
+                }
+            })?
+        }
+        other => other.map_err(sevenz_failure)?,
+    };
     separate_sevenz_empty_entries(&mut archive, verify)?;
     for (index, folder) in archive.folders.iter().enumerate() {
         verify.check()?;
@@ -318,12 +422,25 @@ fn verify_sevenz(
             .files
             .get(start..start.saturating_add(count))
             .ok_or_else(|| ArchiveVerifyFailure::Corrupt("invalid 7z member range".to_owned()))?;
-        let decoder = BlockDecoder::new(index, &archive, &[], &mut reader);
-        let encrypted = folder
-            .coders
-            .iter()
-            .any(|coder| coder.decompression_method_id() == SevenZMethod::ID_AES256SHA256);
-        verify_sevenz_block(decoder, entries, encrypted, verify)?;
+        let mut encrypted = false;
+        for coder in &folder.coders {
+            encrypted |=
+                super::sevenz_aes::check_coder(coder.decompression_method_id(), &coder.properties)?;
+        }
+        let password = match verify.password.as_ref() {
+            Some(access) if encrypted && !access.skip() => {
+                Some(access.get(ArchivePasswordScope::Members, method)?)
+            }
+            _ => None,
+        };
+        let secret = password.as_ref().map(sevenz_secret);
+        let decoder = BlockDecoder::new(
+            index,
+            &archive,
+            secret.as_ref().map_or(&[], |secret| secret.as_slice()),
+            &mut reader,
+        );
+        verify_sevenz_block(decoder, entries, encrypted, password.as_ref(), verify)?;
     }
     Ok(())
 }
@@ -358,14 +475,20 @@ fn verify_sevenz_block<R: Read + Seek>(
     decoder: BlockDecoder<'_, R>,
     entries: &[sevenz_rust::SevenZArchiveEntry],
     encrypted: bool,
+    password: Option<&super::ArchivePassword>,
     verify: &mut Verifier<'_>,
 ) -> Result<(), ArchiveVerifyError> {
     let mut reported = 0;
-    let failure = if encrypted {
+    let mut rejected = false;
+    let failure = if encrypted && password.is_none() {
         ArchiveVerifyFailure::Encrypted
     } else {
         let decoded = decoder.for_each_entries(&mut |entry, stream| {
             let outcome = verify.drain(stream, Some(entry.size()));
+            if password.is_some() && matches!(outcome, Err(ArchiveVerifyError::Failure(_))) {
+                rejected = true;
+                return Ok(false);
+            }
             let Ok(verified) = verify.report(entry.name(), outcome) else {
                 return Ok(false);
             };
@@ -373,6 +496,15 @@ fn verify_sevenz_block<R: Read + Seek>(
             Ok(verified)
         });
         verify.check()?;
+        if let Some(password) = password {
+            if rejected || decoded.is_err() {
+                return Err(reject_password(
+                    verify,
+                    password,
+                    ArchiveEncryptionMethod::SevenZAes,
+                ));
+            }
+        }
         match decoded {
             Ok(true) => return Ok(()),
             Ok(false) => ArchiveVerifyFailure::Unreadable(

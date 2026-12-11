@@ -83,7 +83,8 @@ fn password_errors_display_the_archive_and_encryption_details() {
     }
     assert_eq!(
         VfsError::ArchivePasswordRejected {
-            archive: archive.clone()
+            archive: archive.clone(),
+            method: ArchiveEncryptionMethod::ZipAes,
         }
         .to_string(),
         format!("Password rejected for {archive}")

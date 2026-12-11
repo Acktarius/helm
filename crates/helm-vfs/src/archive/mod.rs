@@ -22,16 +22,16 @@ mod zip;
 mod zip_password;
 
 pub use inspect::{
-    inspect_archive_bytes, inspect_archive_from_provider, ArchiveInspectLimits,
-    ArchiveInspectOutcome, ArchiveMemberInfo, ArchiveVisitor, MemberAction,
+    inspect_archive_bytes, inspect_archive_from_provider, inspect_archive_with_access,
+    ArchiveInspectLimits, ArchiveInspectOutcome, ArchiveMemberInfo, ArchiveVisitor, MemberAction,
 };
 pub use pack::{
     member_names_for_sources, pack_and_publish, pack_and_publish_with_options,
-    pack_and_publish_with_proof, pack_kind_from_name, PackEncryption, PackInput, PackOptions,
-    PackPublication,
+    pack_and_publish_with_proof, pack_kind_from_name, validate_pack_encryption, PackEncryption,
+    PackInput, PackOptions, PackPublication,
 };
 pub use password::{
-    ArchiveEncryptionMethod, ArchiveKey, ArchivePassword, ArchivePasswordScope,
+    ArchiveAccess, ArchiveEncryptionMethod, ArchiveKey, ArchivePassword, ArchivePasswordScope,
     ArchivePasswordSource,
 };
 #[cfg(feature = "unrar")]
@@ -40,7 +40,9 @@ pub use sevenz::SevenZArchiveProvider;
 pub use sniff::{is_archive_extension, sniff_archive, sniff_archive_bytes, ArchiveKind};
 pub use tar::TarArchiveProvider;
 pub use tar_index::ArchiveIndexStatus;
-pub use verify::{verify_archive, ArchiveVerifyError, ArchiveVerifyFailure};
+pub use verify::{
+    verify_archive, verify_archive_with_access, ArchiveVerifyError, ArchiveVerifyFailure,
+};
 pub use walk::{ArchiveWalk, WalkMember};
 pub use zip::ZipArchiveProvider;
 

@@ -3,6 +3,7 @@
 use std::fmt;
 
 use zeroize::Zeroizing;
+use zip::HasZipMetadata;
 
 use crate::VPath;
 
@@ -21,6 +22,12 @@ pub struct ArchiveKey {
 pub trait ArchivePasswordSource: Send + Sync {
     /// Obtain an owned password for this version of the archive.
     fn password_for(&self, key: &ArchiveKey) -> Option<ArchivePassword>;
+
+    /// Look up a password for bulk work, allowing the session store to keep
+    /// it alive until the job using that archive finishes.
+    fn password_for_job(&self, key: &ArchiveKey) -> Option<ArchivePassword> {
+        self.password_for(key)
+    }
 
     /// Notify the source that this archive's password failed verification.
     fn rejected(&self, key: &ArchiveKey);
@@ -93,4 +100,92 @@ impl fmt::Display for ArchiveEncryptionMethod {
             Self::SevenZAes => "7z AES",
         })
     }
+}
+
+/// Credentials for one bulk archive read. Skip mode deliberately avoids using
+/// a password that another job may supply after this job chose to skip.
+#[derive(Clone, Default)]
+pub struct ArchiveAccess {
+    pub source: Option<std::sync::Arc<dyn ArchivePasswordSource>>,
+    pub skip_encrypted: bool,
+}
+
+impl ArchiveAccess {
+    pub(super) fn for_archive<'a>(
+        &'a self,
+        provider: &dyn crate::VfsProvider,
+        relative: &VPath,
+        absolute: &VPath,
+    ) -> BulkPassword<'a> {
+        BulkPassword {
+            access: self,
+            path: absolute.clone(),
+            key: provider.metadata(relative).ok().map(|metadata| ArchiveKey {
+                path: absolute.clone(),
+                size: metadata.size,
+                mtime: metadata.mtime,
+            }),
+        }
+    }
+}
+
+pub(super) struct BulkPassword<'a> {
+    access: &'a ArchiveAccess,
+    path: VPath,
+    key: Option<ArchiveKey>,
+}
+
+impl BulkPassword<'_> {
+    pub(super) fn get(
+        &self,
+        scope: ArchivePasswordScope,
+        method: ArchiveEncryptionMethod,
+    ) -> crate::Result<ArchivePassword> {
+        if let Some(password) = self
+            .key
+            .as_ref()
+            .filter(|_| !self.access.skip_encrypted)
+            .and_then(|key| self.access.source.as_ref()?.password_for_job(key))
+            .filter(|password| !password.expose_secret().is_empty())
+        {
+            return Ok(password);
+        }
+        Err(crate::VfsError::ArchivePasswordRequired {
+            archive: self.path.clone(),
+            scope,
+            method,
+        })
+    }
+
+    pub(super) fn reject(
+        &self,
+        password: &ArchivePassword,
+        method: ArchiveEncryptionMethod,
+    ) -> crate::VfsError {
+        if let (Some(key), Some(source)) = (&self.key, &self.access.source) {
+            source.reject_if_current(key, password);
+        }
+        crate::VfsError::ArchivePasswordRejected {
+            archive: self.path.clone(),
+            method,
+        }
+    }
+
+    pub(super) fn skip(&self) -> bool {
+        self.access.skip_encrypted
+    }
+}
+
+pub(super) fn zip_method<R: std::io::Read>(
+    file: &zip::read::ZipFile<'_, R>,
+) -> ArchiveEncryptionMethod {
+    if file.get_metadata().aes_mode.is_some() {
+        ArchiveEncryptionMethod::ZipAes
+    } else {
+        ArchiveEncryptionMethod::ZipCrypto
+    }
+}
+
+pub(super) fn sevenz_secret(password: &ArchivePassword) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(sevenz_rust::Password::from(password.expose_secret()).to_vec())
 }

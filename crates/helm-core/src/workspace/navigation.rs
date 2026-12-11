@@ -2338,20 +2338,34 @@ mod tests {
             ws.mounts.read(&member),
             Err(helm_vfs::VfsError::ArchivePasswordRequired { .. })
         ));
-        unlock(&mut ws, "helm-fixture").unwrap();
         cursor_to_row_named(&mut ws, PaneSide::Left, "member.txt");
-        registry
-            .dispatch(&mut ws, "view.open", serde_json::Value::Null)
-            .unwrap();
-        assert_eq!(ws.viewer_session().unwrap().path(), &member);
         registry
             .dispatch(&mut ws, "file.copy", serde_json::Value::Null)
             .unwrap();
         let job = engine.jobs().into_iter().next().unwrap();
         assert_eq!(
-            engine.wait_terminal(job.id),
-            Some(helm_ops::JobState::Completed)
+            engine.wait(job.id),
+            Some(helm_ops::JobState::AwaitingDecision)
         );
+        let parked = engine.job(job.id).unwrap();
+        assert!(
+            matches!(parked.decisions, Some(helm_api::ParkedDecisions::ArchivePassword(ref question))
+            if question.archive.as_str() == "/data/outer.zip/locked.zip")
+        );
+        assert!(ws.mounts.metadata(&vp("/out/member.txt")).is_err());
+        unlock(&mut ws, "helm-fixture").unwrap();
+        registry
+            .dispatch(&mut ws, "view.open", serde_json::Value::Null)
+            .unwrap();
+        assert_eq!(ws.viewer_session().unwrap().path(), &member);
+        engine
+            .resolve_archive_password(
+                job.id,
+                helm_api::ArchivePasswordDecision::Retry,
+                Some(parked.generation),
+            )
+            .unwrap();
+        assert_eq!(engine.wait(job.id), Some(helm_ops::JobState::Completed));
         let mut destination = ws.mounts.read(&vp("/out/member.txt")).unwrap();
         let mut actual = [0; 128];
         let size = destination.read(&mut actual).unwrap();

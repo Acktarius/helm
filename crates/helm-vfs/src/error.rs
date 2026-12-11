@@ -23,7 +23,10 @@ pub enum VfsError {
 
     /// The supplied password failed verification.
     #[error("Password rejected for {archive}")]
-    ArchivePasswordRejected { archive: VPath },
+    ArchivePasswordRejected {
+        archive: VPath,
+        method: ArchiveEncryptionMethod,
+    },
 
     /// Helm cannot use this archive encryption method.
     #[error("Unsupported archive encryption: {method}")]

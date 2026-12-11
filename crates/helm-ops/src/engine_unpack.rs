@@ -64,7 +64,7 @@ impl ItemStreams {
         else {
             return Ok(None);
         };
-        let stream = self.select_stream(shared, archive, index, ctx.control.clone())?;
+        let stream = self.select_stream(shared, id, archive, index, ctx.control.clone())?;
         let drained = |bytes| report_drained(shared, id, bytes);
         for earlier in replay_prefix(shared, id, stream, index) {
             stream.find(&earlier, drained)?;
@@ -82,6 +82,7 @@ impl ItemStreams {
     fn select_stream(
         &mut self,
         shared: &Shared,
+        id: u64,
         archive: &helm_vfs::VPath,
         index: usize,
         control: Control,
@@ -97,7 +98,12 @@ impl ItemStreams {
             Some(stream) => Ok(stream),
             empty => Ok(empty.insert(UnpackStream {
                 archive: archive.clone(),
-                walk: unpack::open_walk(&shared.provider, archive, control)?,
+                walk: unpack::open_walk(
+                    &shared.provider,
+                    archive,
+                    control,
+                    super::archive_password::access(shared, id, archive),
+                )?,
                 next_index: 0,
             })),
         }
