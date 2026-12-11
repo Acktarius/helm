@@ -58,7 +58,7 @@ See the [user guide](user-guide.md) for behavior and limits.
 | Navigation and interface | Dual panes, tabs, TC-style selection, hotlist/history, quick filter, fuzzy command palette, configurable keys, themes, mouse controls, internal drag-and-drop, and OS drag-out / external drops | Remote and archive recents are not kept across restarts; OS drag is verified by real gestures on Linux only — Windows and macOS compile and are unit-tested, with no runtime verification |
 | File operations | Copy, move, rename, create, trash/permanent delete, in-Helm Trash browsing and no-overwrite restore/purge/empty (Windows fixed volumes, Linux freedesktop local volumes, macOS Finder handoff), queue progress, conflicts, pause/resume/cancel, and durable recovery machinery | Current real-machine and failure-path acceptance remains a release responsibility (Trash native loop verified on Windows CLI and WebView2 desktop; Linux and macOS native runs remain host-dependent) |
 | Undo | A durable workspace-global undo list through `file.undo` (last 20 steps by default, bounded by `ops.undo_max_steps` and `ops.undo_backup_max_mb`), redo through `file.redo` (Ctrl+Y / Ctrl+Shift+Z) for moves, renames and new folders, permanent delete as an explicit barrier, and supported overwrite restoration | Redo cannot recreate what undo removed (copies, new files, archives, overwrites, trash); provider proofs and exact trash receipts govern availability |
-| Archives | Browse, unpack, test, and pack ZIP, TAR, TAR.GZ/TGZ, and 7z. Browse and unpack RAR with the optional `unrar` feature | RAR testing and creation are unavailable. The `unrar` feature is off by default |
+| Archives | Browse, unpack, test and pack ZIP, 7z and TAR, including TAR compressed with gzip, xz, Zstandard and bzip2. Browse and copy files out of ISO 9660 images. Browse and unpack RAR with the optional `unrar` feature. Read encrypted ZIP and 7z, and create AES-256 ZIP | Encrypted 7z creation, UDF and Rock Ridge support remain open. ISO and RAR integrity tests and creation are unavailable. See the [archive guide](user-guide.md#archives). |
 | Search and preview | Name/content find, regex name matching, results in a pane, F3/Ctrl+Q text, hex, image, Markdown, and CSV/TSV previews, desktop PDF pages, and single-line literal or regex search | Office files use a document summary. PDF text search is deferred |
 | Batch rename | Live preview, literal replacement, counters, case conversion, and supported global undo | Regex replacement, name/extension templates, reusable presets, and editor-driven bulk rename remain candidates |
 | Networking | Built-in SFTP and credential/host-key handling, saved connections, discovery, local-first restore with retained unavailable remotes, exact SMB identity, persistent server browsing, and per-share controls | SMB credentials/mounts remain OS-owned; discovery cannot guarantee every server is reachable or discoverable; SFTP retry vs explicit SMB remount; no SMB offset-resume promise |
@@ -250,11 +250,16 @@ with competitor documentation (Total Commander, Directory Opus, XYplorer, Finder
 Explorer, Dolphin, yazi, Beyond Compare, WizTree, OffShoot and others). Its
 competitor gaps are tracked as separate OpenSpec changes:
 [link-creation](../openspec/changes/link-creation/proposal.md),
-[archive-formats-and-encryption](../openspec/changes/archive-formats-and-encryption/proposal.md),
 [trash-browse-and-restore](../openspec/changes/trash-browse-and-restore/proposal.md),
 [elevated-operation-retry](../openspec/changes/elevated-operation-retry/proposal.md),
 [file-color-rules](../openspec/changes/file-color-rules/proposal.md) and
 [cloud-storage-access](../openspec/changes/cloud-storage-access/proposal.md).
+
+[Archive formats and encryption](../openspec/changes/archive-formats-and-encryption/proposal.md)
+has passed its Windows headless product checks for compressed TAR, ISO browsing, and
+encrypted ZIP and 7z workflows. Desktop and terminal verification and the final
+workspace checks are tracked in the [active change](../openspec/changes/archive-formats-and-encryption/tasks.md).
+[ADR-0188](adr/0188-reuse-archive-codecs-and-own-bounded-iso-reads.md) records why encrypted 7z creation remains deferred.
 
 [Folder tree](../openspec/changes/archive/2026-12-05-folder-tree/proposal.md) is
 done (ADR-0172); see the [user guide](user-guide.md#folder-tree). It includes shared, per-pane, in-pane and temporary

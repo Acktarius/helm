@@ -59,7 +59,7 @@ helm-cli keymap list
 | Ctrl+Left / Right | Other panel path | Open cursor dir in other pane |
 | Ctrl+= (`Ctrl+Equal`) | Target = Source | Open active pane's folder in inactive pane (focus stays) |
 | Ctrl+H | (often custom) | Toggle hidden files |
-| Alt+F5 | Pack | Create a `.zip`, `.tar`, `.tar.gz` / `.tgz`, or `.7z` in the other pane. RAR is available for browsing and unpacking in builds with `unrar`; testing a RAR reports it as unsupported. |
+| Alt+F5 | Pack | Create a ZIP, 7z, TAR, or TAR compressed with gzip, xz, Zstandard or bzip2 in the other pane. |
 | Alt+F9 | Unpack | Extract selected archives, starting with the other pane as the destination. Choose whether to keep paths, use one folder per archive, or match members by wildcard. |
 | Alt+Shift+F9 | Test archives | Verify the selected archives and see any failures without extracting files. |
 | Ctrl+P → Change Attributes (`file.change_attributes`) | Files → Change Attributes | Capability-aware desktop & TUI dialog (tri-state Windows flags, POSIX octal mode, timestamps / `--reference`, recursive) and `helm-cli attributes` (alias `chmod-attr`) |
@@ -324,6 +324,28 @@ rebind or the vanilla-TC preset where noted.
 | **Esc** in the desktop Find dialog | Closes the search dialog (and ends the search) | **Hides** the dialog; the search, its criteria and results stay, and the status bar offers Reopen / Stop | Leaving the dialog must not throw away a running search or its results. Close, the header **×** and a repeated **Alt+F7** behave the same. **Discard search…** in the dialog ends a search for good, after asking. The terminal UI keeps Esc = cancel |
 
 **Close find results** (`find.close_results`) has no default chord. Use the **Close results** button on a pane showing find results, or **Commands** (Ctrl+P → *Close Find Results*); it returns that tab to its own folder and keeps the search. Bind it in your keymap if you want a key.
+
+### Archives
+
+For Total Commander's **Encrypt** checkbox, use **Encrypt with a password**
+in Helm's **Pack** dialog. Select ZIP and enter the password twice to create
+an AES-256 ZIP. ZIP file names stay visible. Helm can open existing encrypted
+7z archives, including ones whose file names are hidden. Creation of encrypted
+7z archives is currently unavailable.
+
+Helm asks for a password when you enter a 7z with encrypted headers or try to
+read a protected file in a ZIP or 7z. A wrong password keeps the masked prompt
+open so you can retry. In a waiting job, you can skip encrypted files or cancel.
+By default, Helm forgets the password when the last tab closes the archive and
+the last job using it finishes. [Archive guide](user-guide.md#password-protected-archives)
+
+If your Total Commander setup uses packer plugins for xz, bzip2 or ISO, Helm
+can open the corresponding TAR archives and ISO 9660 images directly. Helm
+also browses and packs Zstandard-compressed TAR. See the [Total Commander
+plugin list](https://www.ghisler.com/plugins.htm) and Helm's [format
+table](user-guide.md#archives).
+
+### Find and undo
 
 Total Commander can use Everything for fast name searches on Windows. In Helm,
 **Alt+F7** starts with **Search folders** by default. To use a running

@@ -1905,11 +1905,16 @@ items are not removed blindly.
 
 ## Archives
 
-Press **Enter** or **Ctrl+PgDn** to browse a `.zip`, `.tar`, `.tar.gz` /
-`.tgz`, or `.7z` archive. You can also unpack and test these formats. Browsing
-and unpacking `.rar` requires a build with the optional `unrar` feature, which
-is off by default. Testing a `.rar` reports it as unsupported, and RAR creation
-is unavailable.
+Press **Enter** or **Ctrl+PgDn** to browse an archive like a folder.
+
+| Format | Browse | Unpack | Test | Pack |
+| --- | --- | --- | --- | --- |
+| ZIP (`.zip`) | Yes | Yes | Yes | Yes |
+| 7z (`.7z`) | Read-only | Yes | Yes | Yes |
+| TAR (`.tar`), gzip (`.tar.gz` / `.tgz`) | Yes | Yes | Yes | Yes |
+| TAR with xz (`.tar.xz` / `.txz`), Zstandard (`.tar.zst` / `.tzst`), or bzip2 (`.tar.bz2` / `.tbz2`) | Read-only | Yes | Yes | Yes |
+| ISO 9660 and Joliet (`.iso`) | Read-only | Unavailable | Unavailable | Unavailable |
+| RAR (`.rar`) | Read-only with the `unrar` build feature, off by default | With `unrar` | Unavailable | Unavailable |
 
 - **Unpack (Alt+F9).** Select one or more archives or place the cursor on one.
   The destination starts at the other pane's folder. Enable **Each archive in
@@ -1924,9 +1929,12 @@ is unavailable.
   result shows how many members passed and why any checks failed, including
   corruption, encryption, or an unreadable or unsupported archive. In the
   terminal, use **F2**, **History**, and **Details (d)** to reopen a result.
-- **Pack (Alt+F5).** Select files or folders and choose an archive name ending
-  in `.zip`, `.tar`, `.tar.gz`, `.tgz`, or `.7z`. Helm creates the archive in
-  the other pane.
+- **Pack (Alt+F5).** Select files or folders and choose a format from the
+  Pack column above. Helm creates the archive in the other pane. To encrypt
+  the files in a ZIP, select **Encrypt with a password** and enter the
+  password twice. The ZIP uses AES-256 and its file names stay visible.
+  Use Helm or 7-Zip to extract it. Windows Explorer's built-in ZIP support
+  cannot open AES-encrypted ZIP files. Helm currently creates plain 7z archives.
 
 ```sh
 helm-cli unpack reports.zip photos.7z --dest output --each-subdir --filter '*.pdf'
@@ -1936,6 +1944,55 @@ helm-cli archive-test reports.zip photos.7z --json
 Create the destination directory before running `helm-cli unpack`. Pass
 `--flat` to discard the archive's folder structure. CLI unpack reports
 conflicts as failures by default. Use `--on-conflict` to choose another policy.
+See the [CLI archive examples](running-helm.md#archive-passwords-on-the-command-line)
+for password input.
+
+### Large TAR archives and disc images
+
+On first open, Helm reads through a TAR archive once to build its member
+index. Large compressed archives may take a while and show **Indexing
+archive…** with progress. Navigate away or close the tab to cancel indexing
+when no other tab or operation is waiting for it. Helm keeps the index while
+the archive is mounted. It refuses to open a partial index if the archive
+exceeds 1,000,000 members or 256 MiB of index data. XZ also has a separate
+128 MiB decoder memory limit.
+
+Reading a file late in a compressed TAR can require decompressing everything
+up to that file. Helm reuses its position when it can read forward. Use
+**Unpack** for bulk extraction.
+
+Helm shows the ISO 9660 tree and uses Joliet names when available. It ignores
+Rock Ridge extensions and cannot browse UDF-only images. If an image contains
+both ISO 9660 and UDF, Helm shows a notice and lists the ISO 9660 files.
+To extract files, enter the image and copy them out with **F5**. A directory
+is limited to 65,536 records. For images over 128 MiB on a server or inside
+another archive, copy the image to a local folder and open it there.
+
+### Password-protected archives
+
+ZIP files and 7z archives with plain headers let you see file names before
+entering a password. Helm asks when you open or copy encrypted contents.
+A 7z archive with encrypted headers asks as soon as you try to enter it.
+Helm reads ZIP files encrypted with ZipCrypto or WinZip AES and 7z archives
+encrypted with AES-256. A non-ASCII ZipCrypto password from an older tool
+may be rejected if that tool used a legacy code page.
+
+The password prompt masks what you type and stays open if Helm rejects the
+password. When a job is waiting to read an archive, **Skip encrypted files**
+skips the files that need this password. If the names are encrypted too, Helm
+skips the whole archive. **Cancel** stops the waiting operation.
+Restarting Helm clears passwords, so a resumed job may ask again.
+
+Under **Settings → Archives → Remember archive passwords**, **While the
+archive is open** keeps the password until the last tab leaves the archive
+and all jobs using it finish. **Until Helm closes** also remembers it when
+you reopen the archive in the same session. Switching back to the default
+immediately clears unused passwords. Use **Forget Archive Passwords** in
+**Commands** to clear the remembered passwords at any time.
+
+Helm keeps archive passwords in memory and never saves them to disk or the
+OS keychain. The operating system can still capture program memory in swap
+or a crash dump.
 
 ## Find, view, and rename
 
@@ -2010,11 +2067,10 @@ to cancel active comparison work.
     or left out, and **Search archives** (off by default) with **Max archive
     depth** (`1`–`8`, default `2`). When enabled (or via
     `helm-cli find --search-archives [--max-archive-depth N]`), Helm inspects
-    supported archives (`.zip`, `.tar`, `.tar.gz`/`.tgz`, `.7z`, and `.rar`
-    when built with `unrar`) for name, metadata and content matches without
-    mounting them during the search; jumping to a match, previewing/viewing it
-    (**F3**/Quick view), or copying from fed results mounts the archive chain on
-    demand.
+    ZIP, 7z, TAR and compressed TAR archives, plus RAR in builds with `unrar`,
+    for name, metadata and content matches without mounting them during the search.
+    Jumping to a match, opening it in **F3** or Quick view, or copying it from fed
+    results mounts the archive chain on demand.
   - *Size & modified date* — minimum and maximum size (for example `500K`,
     `10M`; both ends inclusive), and **Modified**: any time, the last 24
     hours / 7 / 30 / 365 days, **Within the last…** or **Older than…** a number

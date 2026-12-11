@@ -19,10 +19,10 @@
 > Desktop rows support plain, modifier, and double-click navigation/selection;
 > native tab label activation is separate from close, and the accessible pane
 > splitter resizes within 25–75% and persists its completed value.
-> **Alt+F5** packs the selection (or cursor entry) into a new `.zip` / `.tar` /
-> `.tar.gz` / `.tgz` / `.7z` in the other pane (`file.pack`); **Alt+F9** unpacks and
-> **Alt+Shift+F9** tests the chosen archives (`file.unpack`, `file.archive_test`). Archives enter like directories
-> (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`; `.rar` with `--features unrar`).
+> **Alt+F5** packs the selection (or cursor entry) into a new ZIP, 7z or TAR
+> archive in the other pane (`file.pack`). **Alt+F9** unpacks and **Alt+Shift+F9**
+> tests the chosen archives (`file.unpack`, `file.archive_test`). Open supported
+> archives like directories. See the [format table](user-guide.md#archives).
 > **`helm-tui`** ships the redesigned terminal, archived 2026-10-11 (ADR-0121): dual
 > panes, jobs, dialogs, Find, the viewer, quick view, locations, connections, Settings,
 > Help, and Commands. Commands is the palette (`Ctrl+P`, title `Commands`, query line
@@ -401,38 +401,72 @@ binary. It simulates a process that gave up partway, **not** an I/O error from t
 choose another policy with `--on-conflict`. Use `--queue DIR` with an existing
 queue directory if you want to undo the extraction later with `undo --queue DIR`.
 `archive-test --json` prints the bounded integrity report with member counts and
-typed failures. It exits with status 1 when a check fails and leaves undo history
-available.
+typed failures. A failed integrity report exits with status 1. Typed archive
+refusals use the exit codes below. Testing preserves undo history.
 
 `pack` creates a new archive at the exact `--dest` path. The destination extension
-selects ZIP, 7z, TAR, or TAR compressed with gzip, xz, Zstandard, or bzip2.
+selects the format from the [Pack column](user-guide.md#archives).
+
+#### Archive passwords on the command line
+
 Use `--encrypt aes256 --password-stdin` to create a WinZip AES-256 ZIP.
 `--encrypt-names` requests encrypted file names. Helm currently refuses ZIP
-name encryption, encrypted 7z creation, and TAR encryption before writing.
+name encryption, encrypted 7z creation and TAR encryption before writing.
+For `unpack` and `archive-test`, `--password-stdin` supplies a single password
+for the invocation.
 
 `--password-stdin` reads one UTF-8 line of 1 to 1024 bytes. Helm strips LF or
 CRLF and preserves other characters. Supply the password through stdin from
 the person using Helm. The archive commands accept no password value from
 arguments or the environment. With `--json`, typed refusals print an API error
-object to stderr with the `kind` and its fields.
+object to stderr. Its `kind` holds the typed name and associated fields.
+
+In a scratch directory with a `report.txt` file and an empty `out` directory,
+run these PowerShell examples with the synthetic password shown.
+
+```powershell
+'fixture-only' | helm-cli pack report.txt --dest protected.zip --encrypt aes256 --password-stdin --json
+helm-cli archive-test protected.zip --json
+'fixture-only' | helm-cli archive-test protected.zip --password-stdin --json
+'fixture-only' | helm-cli unpack protected.zip --dest out --password-stdin --json
+helm-cli pack report.txt --dest reports.tar.zst --json
+```
+
+The second command exits 4 and reports `archive_password_required`. The next
+two succeed with the password, and `out/report.txt` contains the original bytes.
 
 | Exit | Result or JSON kind |
 | --- | --- |
 | 0 | Success |
 | 1 | Other operation or input failure, including a failed integrity check |
 | 2 | Invalid command-line usage |
-| 4 | archive_password_required |
-| 5 | archive_password_rejected |
-| 6 | archive_index_limit |
-| 7 | archive_needs_local_file |
-| 8 | archive_encryption_unsupported |
+| 4 | `archive_password_required` |
+| 5 | `archive_password_rejected` |
+| 6 | `archive_index_limit` |
+| 7 | `archive_needs_local_file` |
+| 8 | `archive_encryption_unsupported` |
 
-Inside a workspace script, send `exec archive.unlock` with the JSON fields
-archive (an absolute Helm VPath) and password on stdin. Then retry the
-operation that needed the password. `exec archive.forget_passwords` clears
-the session's remembered archive passwords. `query archive-index <path>`
-accepts a bare or JSON-quoted Helm VPath and prints an `archive-index:` JSON
-record with the current status.
+Inside a workspace script, send `exec archive.unlock` with an absolute Helm
+VPath and the password on stdin. Replace the path below with the path to your
+fixture. Retry the original operation after unlocking, then clear remembered
+passwords when finished.
+
+```text
+exec archive.unlock {"archive":"/C/demo/protected.zip","password":"fixture-only"}
+exec archive.forget_passwords
+```
+
+To inspect the TAR member index, run this directive before and after entering
+`reports.tar.zst` in the workspace. It accepts a bare or JSON-quoted Helm VPath
+and prints an `archive-index:` JSON record. Before mounting, the status is
+`NotIndexed`. Once the index is available, `Ready` includes the member count.
+An ISO's `Ready` status also indicates whether it contains UDF.
+
+```text
+query archive-index "/C/demo/reports.tar.zst"
+```
+
+#### Copy and move options
 
 For `copy` and `move`, pass `--filter '*.txt | *.bak node_modules/'` to select
 text files, skip backups and prune `node_modules`. Quote patterns with spaces
@@ -3781,13 +3815,13 @@ HELM_DESKTOP_BIN=../../../target/release/helm-desktop \
 
 ### Entering an archive
 
-`nav.enter` / `Ctrl+PgDn` also opens allowlisted archives (`.zip`, `.tar`, `.tar.gz`,
-`.tgz`, `.7z`, and optionally `.rar`) when the cursor is on the archive file: core sniffs
-magic bytes, mounts a format provider at that path, and navigates into the archive root.
-Members list and copy like ordinary directory entries. Zip/tar are read-write
-(rewrite-on-commit); 7z is read-only. `nav.parent` from the archive root returns to the
-parent directory and unmounts the archive when no other tab still uses that mount. Wrong
-magic fails with a typed error and leaves no mount behind.
+`nav.enter` / `Ctrl+PgDn` opens a [supported archive](user-guide.md#archives)
+under the cursor. Core checks its format signature, mounts it at that path and
+enters the archive root. Members list and copy like directory entries. ZIP,
+plain TAR and gzip-compressed TAR support rewriting the archive when an edit
+commits. The other formats mount read-only. `nav.parent` returns to the parent
+directory and unmounts the archive when no other tab uses it. A format mismatch
+returns a typed error and leaves no mount behind.
 
 **Rar / R5 (`unrar` feature).** RARLab's UnRAR library is freeware (not FOSS). Helm keeps it
 behind a default-off Cargo feature so default and CI builds never link it:
@@ -3809,10 +3843,10 @@ typed refusal. With it enabled, rar mounts are read-only (list/read; mutations
 
 `file.pack` / `Alt+F5` builds a **new** archive from the chosen paths (selection, or the
 cursor entry when nothing is selected) into the **other** pane's directory. The destination
-filename is a `{"name":"…"}` argument; its extension selects the format among `.zip`,
-`.tar`, `.tar.gz`, `.tgz`, and `.7z`. Unsupported extensions (including `.rar`) fail before
-any work. Sources stay where they were — pack does not delete them. An existing destination
-honours the job conflict policy (keystrokes use `ask`).
+filename comes from a `{"name":"…"}` argument. Its extension selects the format
+from the [Pack column](user-guide.md#archives). Unsupported extensions fail before any
+write. Sources stay where they were. An existing destination honours the job conflict
+policy (keystrokes use `ask`).
 
 ```bash
 mkdir -p /tmp/helm-pack-demo/inbox /tmp/helm-pack-demo/outbox
@@ -3904,7 +3938,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `ui.help_open` | `F1` | UI entry-point no-op; frontends open Keyboard Help after successful execution |
 | `locations.list` | — | Refresh/list OS Locations (optional `{"refresh":true}`); CLI surfaces results via `query locations` |
 | `locations.open` | — | `{"id":"loc:…","pane":"left"\|"right"}` — navigate pane to that Location root |
-| `nav.enter` | `Ctrl+PgDn` | Enter the directory under the cursor, or mount+enter an allowlisted archive (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`; `.rar` only with `--features unrar`) after magic sniff. Navigation-only: a regular file is a no-op |
+| `nav.enter` | `Ctrl+PgDn` | Enter the directory under the cursor or mount and enter a [supported archive](user-guide.md#archives) after checking its format signature. A regular file is a no-op |
 | `nav.parent` | `Backspace` `Ctrl+PgUp` | Parent directory; leaving an unused archive mount root unmounts it |
 | `nav.root` | `Ctrl+\` | Mount root |
 | `nav.refresh` | `Ctrl+R` | Re-read the directory; known rows stay visible until the replacement read completes |
@@ -3937,9 +3971,11 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `select.context_prepare` | — (pointer/menu) | Capture the marked batch, or the pointed row alone when unmarked; prints `context-scope: <json>` from `helm-cli workspace exec`. Pair with `select.context_validate`. `{"folder":true}` captures the current folder instead (no index, marks untouched; the scope carries `folder`), which stays valid until the tab, path or listing changes |
 | `select.context_release` | — (menu closed) | `{"token":N}`; end the matching menu scope after dismissal or action. Marks and cursor stay in place. A stale or unknown token changes nothing |
 | `shell.open_terminal` | `F9` | Open a platform terminal with cwd = active pane path (local OS only); override with `HELM_TERMINAL` || `file.copy` / `file.move` | `F5` / `F6` | Submit the chosen paths to the other pane, as a job. Optional `{"destination":{"pane":…,"tab":N,"path":"…","source_id":N?,"row":{"index":N,"generation":N,"entry_token":"…"?}?}}` is a captured drop target (the same shape as `ImportFiles.destination`): a real child directory row targets that child; no row, or a file or symlink row, targets that pane's folder; the `..` row, a changed tab/folder/listing, a replaced row or the active pane itself refuses with no job |
-| `file.pack` | `Alt+F5` | `{"name":"…"}`; pack chosen paths into a new archive in the other pane (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`) |
+| `file.pack` | `Alt+F5` | `{"name":"…"}` selects the [format](user-guide.md#archives) by extension. Packs chosen paths into a new archive in the other pane. For AES-256 ZIP, supply `encryption` with method `aes256` and `encrypt_names: false`, plus the write-only `password` through stdin. |
+| `archive.unlock` | Unbound | `{"archive":"…","password":"…"}` on workspace stdin. Verify and remember a password for the absolute archive VPath. Retry the original command afterward. |
+| `archive.forget_passwords` | Unbound | Clear remembered archive passwords in the current workspace. |
 | `file.unpack` | `Alt+F9` | `{"dest":"…"?,"each_to_separate_subdir":bool?,"preserve_paths":bool?,"filter":"…"?,"conflict_policy":…?}`; extract the chosen archives as one job, into the other pane's directory unless `dest` is given. Member paths stay inside the destination; a non-archive source refuses the whole batch before any write. Undoable |
-| `file.archive_test` | `Alt+Shift+F9` | Verify the chosen archives without extracting; answers `JobQueued`. The bounded report (members checked, typed failures) is on the job's transfer detail. Leaves undo and redo untouched; RAR reports unsupported |
+| `file.archive_test` | `Alt+Shift+F9` | Verify the chosen archives without extracting; answers `JobQueued`. The bounded report (members checked, typed failures) is on the job's transfer detail. Preserves undo and redo. ISO and RAR report unsupported |
 | `file.rename` | `Shift+F6`, `F2` (desktop; the terminal variant keeps `F2` for Jobs) | `{"name":"…","index":N?,"generation":N?,"source_id":N?,"pane":…?,"tab":N?,"entry_token":"…"?,"find_capture":…?}`; Directory row identity selects the captured native row under one validation lock. Optional `find_capture` addresses a captured fed Find hit in its own parent even after cursor movement. Omitted identity keeps historical cursor-source/active-tab-destination behavior. Desktop uses inline Directory identity; TUI dialogs supply the displayed source capture. `file.multi_rename.*` keeps its preview dialog |
 | `file.copy_path` | unbound by default; `Ctrl+P` under the `vanilla-tc` preset (see § Keymap customization) | Resolve the cursor entry's path (`Query::CursorPath` reads the same resolution); refuses if nothing is under the cursor. Palette-reachable; rebindable like any other command. Phase 7 — registers the command `ARCHITECTURE.md` §7.2 promises exists, but does not close it: the handler resolves and discards the path, no frontend consumes `Query::CursorPath` to write it anywhere, and no chord is bound by default because binding one would be a keystroke to nothing |
 | `file.mkdir` | `F7` | `{"name":"…"}` — a name or a relative path (`a/b/c` or `a\b\c`) creating every missing folder in one job; absolute, `.`/`..` and empty segments refuse with `InvalidPath` |
@@ -4018,8 +4054,8 @@ without spawning. `file.open_system` still means association-open only.
 pack in Phase 4), and they do not all read the same thing. `file.copy` and `file.move` act on
 the *chosen paths* — everything selected, or the entry under the cursor when nothing is — and
 take the **other** pane's directory as the destination. `file.pack` uses the same chosen-path
-rule and other-pane destination, but the archive filename comes from a `{"name":"…"}` argument
-(extension selects `.zip` / `.tar` / `.tar.gz` / `.tgz`). `file.trash` and `file.delete_permanent`
+rule and other-pane destination. Its `{"name":"…"}` argument selects the archive
+format by extension. `file.trash` and `file.delete_permanent`
 take the same chosen paths and have no destination at all. `file.multi_rename.preview` and
 `file.multi_rename.apply` also act on the chosen paths (rules in the JSON argument).
 `file.rename`, `file.mkdir` and
