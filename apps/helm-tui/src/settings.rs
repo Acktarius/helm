@@ -19,6 +19,8 @@ use crate::theme::TuiTheme;
 const SAMPLE_CURSOR: &str = "> Sample report.txt";
 const SAMPLE_SELECTED: &str = "* Sample notes.txt";
 const SAMPLE_PLAIN: &str = "  Sample plans";
+pub(crate) const ARCHIVE_PASSWORD_RETENTION_NOTE: &str =
+    "Passwords are kept only in memory and are never saved to disk.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -511,21 +513,15 @@ impl SettingsScreen {
                     .edits
                     .archive_passwords
                     .unwrap_or(snapshot.archive.remember_passwords);
-                let (value, note) = match setting {
-                    ArchivePasswordRetention::WhileOpen => (
-                        "While the archive is open",
-                        "Helm keeps passwords in memory while an archive or job needs them.",
-                    ),
-                    ArchivePasswordRetention::UntilExit => (
-                        "Until Helm closes",
-                        "Helm keeps passwords in memory so you can reopen archives during this session.",
-                    ),
+                let value = match setting {
+                    ArchivePasswordRetention::WhileOpen => "While the archive is open",
+                    ArchivePasswordRetention::UntilExit => "Until Helm closes",
                 };
                 vec![Field {
                     id: FieldId::ArchivePasswords,
                     label: "Remember archive passwords",
                     value: format!("[{value}]"),
-                    note,
+                    note: ARCHIVE_PASSWORD_RETENTION_NOTE,
                 }]
             }
             Section::Managed => Vec::new(),

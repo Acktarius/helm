@@ -192,6 +192,22 @@ impl Workspace {
         self.submit_job_returning_id(JobRequest::TestArchive { sources }, ConflictPolicy::Ask)
     }
 
+    /// Execute the registered pack operation for an in-process caller that
+    /// already has typed arguments. Apply the same dispatch checks before
+    /// resolving selections and submitting to the queue.
+    pub fn execute_archive_pack(
+        &mut self,
+        args: PackArgs,
+        binding_chord: Option<&str>,
+    ) -> Result<()> {
+        crate::normalize_binding_chord(binding_chord)?;
+        if self.focused_folder_tree().is_some() {
+            return Err(CoreError::FileCommandInFolderTree);
+        }
+        self.poll_cmdline_refresh();
+        pack(self, args)
+    }
+
     /// Verify and remember a password supplied through a typed input. Registered
     /// as archive.unlock and also available to in-process callers.
     pub fn unlock_archive(&mut self, args: ArchiveUnlockArgs) -> Result<()> {

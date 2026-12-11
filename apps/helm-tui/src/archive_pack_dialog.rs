@@ -5,7 +5,7 @@ use archive_dialogs::archive_modal;
 use archive_passwords::ArchiveSecret;
 use attributes_split::{centered_modal, field_style};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use helm_api::{PackEncryption, PackEncryptionMethod};
+use helm_api::{PackArgs, PackEncryption, PackEncryptionMethod};
 use helm_vfs::ArchiveKind;
 
 const PACK: &str = "file.pack";
@@ -97,13 +97,17 @@ impl PackDialog {
         }
     }
 
-    fn args(&self) -> Result<serde_json::Value, &'static str> {
+    fn args(&self) -> Result<PackArgs, &'static str> {
         let name = self.name.trim();
         if name.is_empty() {
             return Err("Enter an archive name with its extension.");
         }
         if !self.encrypt {
-            return Ok(serde_json::json!({ "name": name }));
+            return Ok(PackArgs {
+                name: name.into(),
+                encryption: None,
+                password: None,
+            });
         }
         let password = self.password.text();
         if password.is_empty() {
@@ -113,14 +117,14 @@ impl PackDialog {
             return Err("Passwords do not match.");
         }
 
-        Ok(serde_json::json!({
-            "name": name,
-            "encryption": PackEncryption {
+        Ok(PackArgs {
+            name: name.into(),
+            encryption: Some(PackEncryption {
                 method: PackEncryptionMethod::Aes256,
                 encrypt_names: self.hide_names,
-            },
-            "password": password,
-        }))
+            }),
+            password: self.password.cloned_input(),
+        })
     }
 
     pub(super) fn draw(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
@@ -214,8 +218,11 @@ impl App {
                 return FeedOutcome::Ignored;
             }
         };
-        let binding = dialog.binding_chord.clone();
-        match self.dispatch_execute_with_origin(PACK, args, binding) {
+        let result = self.shell.with_workspace_mut(|ws, _| {
+            ws.execute_archive_pack(args, dialog.binding_chord.as_deref())
+                .map_err(ApiError::from)
+        });
+        match result {
             Ok(()) => {
                 self.pack_dialog = None;
                 self.record_outcome(FeedOutcome::Executed { id: PACK.into() })

@@ -220,6 +220,7 @@ impl App {
     pub(super) fn archive_pane_notice(
         &self,
         pane: &PaneChromeSnapshot,
+        width: u16,
         theme: &TuiTheme,
     ) -> Option<(String, Style)> {
         if pane.provider_kind != ProviderKind::Archive {
@@ -263,10 +264,19 @@ impl App {
             }
             ArchiveIndexStatus::Ready {
                 udf_present: true, ..
-            } => Some((
-                "UDF present · Showing ISO 9660 files only".into(),
-                theme.warning,
-            )),
+            } => {
+                const FULL: &str = "This image also has a UDF file system that Helm does not read; some files may be missing";
+                const SHORT: &str = "Helm skips the UDF file system. Some files may be missing.";
+                let width = usize::from(width);
+                let notice = if width >= FULL.len() {
+                    FULL
+                } else if width >= SHORT.len() {
+                    SHORT
+                } else {
+                    "Helm skips UDF. Files may be missing."
+                };
+                Some((notice.into(), theme.warning))
+            }
             _ => None,
         }
     }

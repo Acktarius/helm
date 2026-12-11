@@ -6,13 +6,17 @@ use attributes_split::{centered_modal, field_style};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use helm_api::{
     ApiErrorKind, ArchivePasswordDecision, ArchivePasswordInput, ArchivePasswordPurpose,
-    ArchivePasswordQuestion, ParkedDecisions, VPathRepr,
+    ArchivePasswordQuestion, ArchiveUnlockArgs, ParkedDecisions, VPathRepr,
 };
 
 #[derive(Default)]
 pub(super) struct ArchiveSecret(Option<ArchivePasswordInput>);
 
 impl ArchiveSecret {
+    pub(super) fn cloned_input(&self) -> Option<ArchivePasswordInput> {
+        self.0.clone()
+    }
+
     pub(super) fn text(&self) -> &str {
         self.0
             .as_ref()
@@ -53,7 +57,10 @@ pub(super) enum ArchiveRetry {
         id: String,
         args: serde_json::Value,
     },
-    QuickView(ViewerOffsets),
+    QuickView {
+        offsets: ViewerOffsets,
+        target: VPathRepr,
+    },
     Job {
         id: JobId,
         generation: u64,
@@ -95,7 +102,10 @@ impl ArchivePasswordDialog {
         let name = archive.rsplit('/').next().unwrap_or(archive);
         let mut lines = vec![
             Line::styled(presentation::escape(name), theme.primary),
-            Line::styled("Helm keeps the password only in memory.", theme.muted),
+            Line::styled(
+                crate::settings::ARCHIVE_PASSWORD_RETENTION_NOTE,
+                theme.muted,
+            ),
             Line::styled(
                 format!("Password: {}", self.input.mask()),
                 field_style(!self.skip_focused, true, theme),
@@ -198,7 +208,7 @@ impl App {
         let Some(mut dialog) = self.archive_password_dialog.take() else {
             return FeedOutcome::Ignored;
         };
-        let password = dialog.input.0.take();
+        let mut password = dialog.input.0.take();
         if decision == ArchivePasswordDecision::Retry
             && password
                 .as_ref()
@@ -217,7 +227,7 @@ impl App {
             } => {
                 let unlock = match (decision, question.purpose) {
                     (ArchivePasswordDecision::Retry, ArchivePasswordPurpose::Read) => {
-                        self.unlock_archive(&dialog.archive, password.as_ref())
+                        self.unlock_archive(&dialog.archive, password.take())
                     }
                     _ => Ok(()),
                 };
@@ -235,8 +245,13 @@ impl App {
                     Ok(())
                 })
             }
-            _ if decision == ArchivePasswordDecision::Cancel => return FeedOutcome::Ignored,
-            _ => self.unlock_archive(&dialog.archive, password.as_ref()),
+            retry if decision == ArchivePasswordDecision::Cancel => {
+                if let ArchiveRetry::QuickView { target, .. } = retry {
+                    self.quick_view_password_dismissal = Some(target.clone());
+                }
+                return FeedOutcome::Ignored;
+            }
+            _ => self.unlock_archive(&dialog.archive, password),
         };
 
         if let Err(error) = answer {
@@ -255,7 +270,7 @@ impl App {
 
         match dialog.retry {
             ArchiveRetry::Execute { id, args } => self.execute_or_confirm(&id, args),
-            ArchiveRetry::QuickView(offsets) => {
+            ArchiveRetry::QuickView { offsets, .. } => {
                 self.sync_quick_view(offsets);
                 FeedOutcome::Ignored
             }
@@ -266,15 +281,18 @@ impl App {
     }
 
     fn unlock_archive(
-        &mut self,
+        &self,
         archive: &VPathRepr,
-        password: Option<&ArchivePasswordInput>,
+        password: Option<ArchivePasswordInput>,
     ) -> Result<(), ApiError> {
         let password =
             password.ok_or_else(|| api_internal("Enter the archive password.".into()))?;
-        self.dispatch_execute(
-            "archive.unlock",
-            serde_json::json!({"archive": archive, "password": password.expose_secret()}),
-        )
+        self.shell.with_workspace_mut(|ws, _| {
+            ws.unlock_archive(ArchiveUnlockArgs {
+                archive: archive.clone(),
+                password,
+            })
+            .map_err(ApiError::from)
+        })
     }
 }

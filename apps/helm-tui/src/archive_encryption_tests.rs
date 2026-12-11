@@ -118,8 +118,9 @@ fn clear_headers_open_before_the_member_prompts_and_retries() {
         .unwrap();
     key(&mut app, KeyCode::F(3));
     let screen = wait_screen(&mut app, "Archive password");
+    assert!(screen.contains("clear.zip"), "{screen}");
     assert!(
-        screen.contains("clear.zip") && screen.contains("only in memory"),
+        screen.contains("Passwords are kept only in memory and are never saved to disk."),
         "{screen}"
     );
     type_text(&mut app, WRONG);
@@ -251,6 +252,13 @@ fn iso_bridge_warns_about_udf_in_the_pane() {
     let (_dir, mut app) = fixture("bridge.iso", UDF);
     key(&mut app, KeyCode::Enter);
     wait_screen(&mut app, "UDF");
+    let wide = draw_at(&mut app, 200, 36);
+    assert!(wide.contains("This image also has a UDF file system that Helm does not read; some files may be missing"), "{wide}");
+    let normal = draw(&mut app);
+    assert!(
+        normal.contains("UDF file system") && normal.contains("files may be missing"),
+        "{normal}"
+    );
 }
 
 #[test]
@@ -261,12 +269,13 @@ fn archive_password_retention_can_be_changed_in_settings() {
         key(&mut app, KeyCode::Right);
     }
     wait_screen(&mut app, "Remember archive passwords");
-    let screen = draw_at(&mut app, 70, 24);
+    let screen = draw(&mut app);
     assert!(
-        screen.contains("Helm keeps passwords in memory"),
+        screen.contains("Passwords are kept only in memory and are never saved to disk."),
         "{screen}"
     );
-    assert!(screen.contains("0 Reset to default"), "{screen}");
+    let narrow = draw_at(&mut app, 70, 24);
+    assert!(narrow.contains("0 Reset to default"), "{narrow}");
     key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Enter);
     modified(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
@@ -359,6 +368,63 @@ fn quick_view_unlocks_in_place_without_toggling_off() {
     type_text(&mut app, ZIP_PASSWORD);
     key(&mut app, KeyCode::Enter);
     wait_screen(&mut app, "Helm ZIP interoperability fixture.");
+}
+
+#[test]
+fn quick_view_escape_stays_dismissed_after_refresh_and_successful_command() {
+    let (_dir, mut app) = fixture("quick.zip", ZIP);
+    key(&mut app, KeyCode::Enter);
+    wait_screen(&mut app, "member.txt");
+    key(&mut app, KeyCode::End);
+    modified(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
+    wait_screen(&mut app, "Archive password");
+
+    key(&mut app, KeyCode::Esc);
+    assert!(app.archive_password_dialog.is_none());
+    // A taller frame refreshes the real Quick View query for the same cursor.
+    draw_at(&mut app, 120, 40);
+    assert!(
+        !draw_at(&mut app, 120, 40).contains("Archive password"),
+        "refresh reopened the prompt"
+    );
+    let outcome = app.handle_key(KeyEvent::from(KeyCode::End));
+    assert!(matches!(outcome, FeedOutcome::Executed { ref id } if id == "cursor.last"));
+    assert!(
+        !draw_at(&mut app, 120, 40).contains("Archive password"),
+        "a successful command reopened the prompt"
+    );
+
+    key(&mut app, KeyCode::F(3));
+    wait_screen(&mut app, "Archive password");
+    type_text(&mut app, ZIP_PASSWORD);
+    key(&mut app, KeyCode::Enter);
+    wait_screen(&mut app, "Helm ZIP interoperability fixture.");
+}
+
+#[test]
+fn quick_view_escape_resets_on_cursor_move_and_toggle() {
+    let (_dir, mut app) = fixture("mixed.7z", MIXED);
+    key(&mut app, KeyCode::Enter);
+    wait_screen(&mut app, "plain.txt");
+    key(&mut app, KeyCode::End);
+    modified(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
+    wait_screen(&mut app, "Unencrypted member.");
+    key(&mut app, KeyCode::Up);
+    wait_screen(&mut app, "Archive password");
+
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Down);
+    let screen = wait_screen(&mut app, "Unencrypted member.");
+    assert!(!screen.contains("Archive password"), "{screen}");
+    key(&mut app, KeyCode::Up);
+    wait_screen(&mut app, "Archive password");
+
+    key(&mut app, KeyCode::Esc);
+    modified(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
+    assert!(app.quick_view.is_none());
+    assert!(!draw(&mut app).contains("Archive password"));
+    modified(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
+    wait_screen(&mut app, "Archive password");
 }
 
 #[test]

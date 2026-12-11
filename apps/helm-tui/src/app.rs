@@ -692,6 +692,7 @@ pub struct App {
     full_raw: bool,
     quick_raw: Option<helm_api::VPathRepr>,
     quick_view: Option<QuickViewerState>,
+    quick_view_password_dismissal: Option<helm_api::VPathRepr>,
     viewer_input: Option<ViewerInput>,
     search: Option<SearchState>,
     palette: Option<PaletteState>,
@@ -923,6 +924,7 @@ impl App {
             full_raw: false,
             quick_raw: None,
             quick_view: None,
+            quick_view_password_dismissal: None,
             viewer_input: None,
             search: None,
             palette: None,
@@ -3365,6 +3367,7 @@ impl App {
                 }
                 if id == "view.quick_toggle" {
                     self.viewer_input = None;
+                    self.quick_view_password_dismissal = None;
                     self.sync_quick_view(ViewerOffsets::default());
                 } else if self.quick_view.is_some() && id != "view.open" {
                     if changes_active_tab_or_pane(id) {
@@ -11521,7 +11524,7 @@ impl App {
         let (footer, footer_style) = pane
             .chrome
             .as_ref()
-            .and_then(|chrome| self.archive_pane_notice(chrome, theme))
+            .and_then(|chrome| self.archive_pane_notice(chrome, area.width, theme))
             .unwrap_or_else(|| (pane_footer(pane, usize::from(area.width)), theme.muted));
         frame.render_widget(Paragraph::new(footer).style(footer_style), layout.footer);
 
@@ -13569,6 +13572,27 @@ impl App {
 
     fn sync_quick_view(&mut self, offsets: ViewerOffsets) {
         let answer = self.query_quick_view(offsets.domain);
+        let password_error = matches!(
+            &answer,
+            Err(ApiError {
+                kind: helm_api::ApiErrorKind::ArchivePasswordRequired { .. }
+                    | helm_api::ApiErrorKind::ArchivePasswordRejected { .. },
+                ..
+            })
+        );
+        let target = if password_error || self.quick_view_password_dismissal.is_some() {
+            self.shell.with_workspace(|ws, reg, km| {
+                match handle_query(Some(ws), reg, km, Query::CursorPath) {
+                    Ok(QueryResult::CursorPath(path)) => path,
+                    _ => None,
+                }
+            })
+        } else {
+            None
+        };
+        if self.quick_view_password_dismissal != target {
+            self.quick_view_password_dismissal = None;
+        }
         if answer.is_err() {
             self.quick_document.get_mut().clear();
             self.quick_raw = None;
@@ -13580,6 +13604,7 @@ impl App {
             }
             Err(err) if err.kind == helm_api::ApiErrorKind::QuickViewDisabled => {
                 self.quick_view = None;
+                self.quick_view_password_dismissal = None;
                 self.last_error = None;
             }
             Err(err) if err.kind == helm_api::ApiErrorKind::NoViewerSession => {
@@ -13595,7 +13620,16 @@ impl App {
                     offsets,
                     content: QuickViewContent::Error(message.clone()),
                 });
-                if !self.open_archive_password(&err, ArchiveRetry::QuickView(offsets)) {
+                if let Some(target) = target.filter(|_| password_error) {
+                    if self.quick_view_password_dismissal.is_none()
+                        && self.archive_password_dialog.is_none()
+                    {
+                        self.open_archive_password(
+                            &err,
+                            ArchiveRetry::QuickView { offsets, target },
+                        );
+                    }
+                } else {
                     self.last_error = Some(message);
                 }
             }
