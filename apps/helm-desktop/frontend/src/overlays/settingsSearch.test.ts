@@ -62,6 +62,12 @@ const CONTRACT_CONTROLS: readonly {
   { id: "keymap.commands", section: "keymap", label: "Filter commands" },
   { id: "tools.editor", section: "tools", label: "External editor command" },
   { id: "tools.open-created-file-in-editor", section: "tools", label: "Open created file in editor" },
+  {
+    id: "tools.remote_edit_sync_mode",
+    section: "tools",
+    label: "Save changes to remote files and archives",
+  },
+  { id: "tools.remote_edit_max_bytes", section: "tools", label: "External edit size limit (MB)" },
   { id: "tools.terminal", section: "tools", label: "External terminal" },
   { id: "tools.viewer-mode", section: "tools", label: "Viewer default mode" },
   { id: "tools.wrap-f3", section: "tools", label: "F3 Wrap" },

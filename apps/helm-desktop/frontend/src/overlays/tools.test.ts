@@ -82,6 +82,8 @@ describe("loadToolsSettings", () => {
       shell: "",
       editorRules: [],
       openCreatedFileInEditor: false,
+      remoteEditSyncMode: "prompt",
+      remoteEditMaxBytes: 64 * 1024 * 1024,
       viewerMode: "hex",
       wrapF3: true,
       wrapQuickView: false,

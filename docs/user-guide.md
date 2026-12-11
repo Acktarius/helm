@@ -1292,13 +1292,66 @@ recall this session's recent patterns.
 | **F8** / **Delete** | Send to OS trash (desktop asks for confirmation by default) |
 | **Shift+Delete** | Permanent delete (desktop asks for confirmation by default) |
 | **Shift+F4** | Create a new empty file, with an optional **Open in editor** toggle (default controlled by Settings → Tools → **Open created file in editor**, off by default; launches the F4 editor only after a local file is created) |
-| **F4** | Open in your external editor (Settings → Tools, `VISUAL`, `EDITOR`, then Windows `notepad.exe`, macOS `open -e`, or Linux `xdg-open`) |
+| **F4** | Open in your external editor: edit local files directly, or [edit writable SFTP and archive files](#external-editing-with-f4) through a tracked local copy |
 | **Alt+F5** | Pack the selection into a ZIP, TAR, TAR.GZ/TGZ, or 7z archive in the other pane |
 | **Alt+F9** | Unpack selected archives into an editable destination |
 | **Alt+Shift+F9** | Test selected archives and show the result |
 | **Ctrl+Z** | Undo the latest safely reversible file job, regardless of pane focus; press again to undo older steps |
 | **Ctrl+Y** / **Ctrl+Shift+Z** | Redo the step you last undid |
 | **Alt+Shift+Enter** | Scan folder space usage recursively for the active local directory (or rescan the current subfolder in place) |
+
+### External editing with F4
+
+Press **F4** on a file to open it in your external editor. Helm checks the
+file-extension rules and default editor in **Settings → Tools**, then tries
+`VISUAL`, `EDITOR`, or the platform default (Windows `notepad.exe`, macOS
+`open -e`, Linux `xdg-open`).
+
+Local files open directly. For a writable SFTP file or a file inside a writable
+ZIP (`.zip`), TAR (`.tar`), or gzip-compressed TAR (`.tar.gz` / `.tgz`), Helm
+opens a private temporary copy for that edit session. Press **F4** again on
+the same file to reopen that copy. Helm notices content changes when you save,
+even if the editor replaces the file on save. You do not need to close the editor.
+
+- **Ask before uploading** (`tools.remote_edit_sync_mode = "prompt"`, the
+  default): review the saved changes before uploading or re-packing. Saving a
+  member can rewrite the archive, so this also avoids re-packing on each autosave.
+- **Upload automatically when unchanged** (`"auto"`): Helm writes back
+  automatically if the original still matches the last downloaded or uploaded
+  contents. In either mode, if Helm detects a change to the original, it leaves
+  it untouched and keeps your local copy. Overwriting a detected conflict
+  requires your approval.
+
+On desktop, click the edit-session count in the status bar to open
+**Edit Sessions**. Choose **Upload / Re-pack changes** to confirm a normal
+save-back. For a conflict, review the original and the local copy before
+choosing **Overwrite remote**. **Keep local copy** dismisses the dialog
+without writing back or closing the session. In the terminal, the **Edit**
+indicator shows the session state. Helm opens a prompt when an edit needs
+attention and the terminal is ready; press **Alt+E** to open it again.
+
+In the same `helm-cli workspace` session that runs `exec file.edit`, use these
+directives (replace `<id>` with the session ID):
+
+| Directive | Action |
+| --- | --- |
+| `edit-sessions [--json]` | List sessions, their state, and the paths to their local copies. `query edit-sessions [--json]` also works. |
+| `edit-session-sync <id> [--force]` | Queue a write-back; use `--force` only to deliberately overwrite a conflict. Run `wait` for the job to finish, then check `edit-sessions` for the result. |
+| `edit-session-discard <id>` | Discard local edits without writing them back |
+| `edit-session-close <id> [--force]` | Close the session and delete the copy; `--force` also allows deleting unsynced edits |
+
+At startup, Helm removes unchanged copies left by previous runs and shows
+unsynced copies as recovered sessions. It does not upload them automatically.
+Reconnect to the original to review and save back the recovered edit. If the
+original is unavailable, use the local copy path shown in desktop **Edit
+Sessions** or `helm-cli workspace`'s `edit-sessions` list to copy the file to a
+normal folder before discarding or closing the recovered session.
+
+The default size limit is 64 MiB per file, both when opening it and when saving
+it back. In **Settings → Tools**, change **External edit size limit (MB)**, or
+set `tools.remote_edit_max_bytes` in bytes. F4 refuses directories, read-only
+remotes, and read-only archives such as `.7z` and `.rar`. Copy a read-only file
+to a normal folder to edit it.
 
 ### Copy and move options: filter, verify, speed limit
 
@@ -1916,6 +1969,9 @@ Press **Enter** or **Ctrl+PgDn** to browse an archive like a folder.
 | ISO 9660 and Joliet (`.iso`) | Read-only | Unavailable | Unavailable | Unavailable |
 | RAR (`.rar`) | Read-only with the `unrar` build feature, off by default | With `unrar` | Unavailable | Unavailable |
 
+- **Edit (F4).** Open a member of a writable ZIP, TAR, or TAR.GZ/TGZ in your
+  external editor. See [External editing with F4](#external-editing-with-f4)
+  for how to save it back.
 - **Unpack (Alt+F9).** Select one or more archives or place the cursor on one.
   The destination starts at the other pane's folder. Enable **Each archive in
   its own subfolder** to extract `reports.tar.gz` into `reports/`. Keep
@@ -2445,7 +2501,8 @@ fingerprint. A changed host key is refused and there is no accept-any-key shortc
 storing anything, and the password reaches the OS keychain only after a successful
 sign-in. A rejected password and a failed keychain write are separate messages.
 Passwords are never saved in the connection file. Once connected, browse and copy
-with the same panes and queue as local disks.
+with the same panes and queue as local disks. On writable files, use
+[F4 to edit and save back](#external-editing-with-f4).
 
 **NAS / SMB:** browse a server through its Network/Server route (above), even when
 one of its shares is already mounted, or enter a share manually from setup. Each
@@ -2599,6 +2656,12 @@ Settings → Tools stores **Open created file in editor** (default for Shift+F4,
 scriptable as `tools.open_created_file_in_editor`), **F3 Wrap**, and **Quick
 View Wrap** separately. The wrap values are scriptable as `viewer.wrap_f3` and
 `viewer.wrap_quick_view` through `helm-cli settings set`.
+
+Under **Remote and archive editing (F4)**, **Save changes to remote files and
+archives** controls whether Helm asks before saving back.
+**External edit size limit (MB)** uses 1,048,576 bytes per MB. See the
+[CLI settings guide](agent-settings-guide.md#remote-and-archive-edits) for the
+corresponding keys.
 
 ### File colours
 
@@ -2807,7 +2870,7 @@ in its folder note.
   as Playwright-proven — see the evidence README
   [`nativeLimits`](../design/workspace-refresh/evidence/workspace-network-recovery/README.md).
   Linux WebKitGTK native proof only; Windows and macOS runtime are not claimed.
-- F4 uses an external editor. FTP client mode and cloud object storage are out of scope.
+- FTP client mode and cloud object storage are out of scope.
 - Synchronization runs from a reviewed comparison. Recurring plans and automatic
   two-way synchronization are future work.
 - Scrolling a 100k listing at a hard 60 fps gate still needs real GPU hardware

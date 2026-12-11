@@ -637,12 +637,14 @@ pub struct App {
     dynamic_missing: Option<dynamic_targets::MissingPrompt>,
     field_resolution: Option<dynamic_targets::FieldResolution>,
     dynamic_chords: Vec<String>,
-    shell: ShellState,
-    mode: UiMode,
+    pub(crate) shell: ShellState,
+    pub(crate) mode: UiMode,
+    pub(crate) edit_sessions: Vec<helm_api::EditSessionSnapshot>,
+    pub(crate) edit_session_ui: crate::edit_sessions::EditSessionUi,
     command_dock: command_dock::CommandDock,
     dock_visible: std::cell::Cell<bool>,
     comparison: Option<comparison::Comparison>,
-    pending_chords: Vec<String>,
+    pub(crate) pending_chords: Vec<String>,
     name_prompt_input: String,
     name_dialog: Option<NameDialog>,
     transfer_dialog: Option<TransferDialog>,
@@ -878,7 +880,7 @@ impl App {
                 }
                 _ => None,
             });
-        let app = Self {
+        let mut app = Self {
             filename_search_mode: std::cell::Cell::new(helm_api::QuickSearchMode::Typing),
             dynamic_work: None,
             dynamic_missing: None,
@@ -886,6 +888,8 @@ impl App {
             dynamic_chords: Vec::new(),
             shell,
             mode: UiMode::default(),
+            edit_sessions: Vec::new(),
+            edit_session_ui: Default::default(),
             command_dock: command_dock::CommandDock::default(),
             dock_visible: std::cell::Cell::new(true),
             comparison: None,
@@ -1008,6 +1012,7 @@ impl App {
         if let Ok(settings) = app.query_settings() {
             app.filename_search_mode.set(settings.keymap.quick_search);
         }
+        crate::edit_sessions::refresh(&mut app, true);
         app
     }
 
@@ -1108,7 +1113,7 @@ impl App {
         let mut attempt_notice_changed = false;
         let mut project_changed = false;
         let mut comparison_changed = false;
-        let mut dock_changed = false;
+        let (mut dock_changed, mut edit_changed) = (false, false);
         for event in events {
             match event {
                 ApiEvent::JobUpdated { job, generation } => {
@@ -1182,8 +1187,7 @@ impl App {
                     // reflect the latest scan state.
                     saw_listing = true;
                 }
-                // Edit sessions have their own query; no pane data changed.
-                ApiEvent::EditSessionsChanged { .. } => {}
+                ApiEvent::EditSessionsChanged { .. } => edit_changed = true,
                 // Invalidate the frame. Only trees in the next layout query rows.
                 ApiEvent::FolderTreeChanged { .. } => saw_listing = true,
             }
@@ -1210,8 +1214,7 @@ impl App {
                 .get(job)
                 .is_none_or(|seen| *generation > *seen)
         });
-        let search_changed =
-            self.refresh_visible_search() | self.observe_suggestions() | observations_changed;
+        let search_changed = self.refresh_event_surfaces(observations_changed, edit_changed);
         if self.connections.is_some() {
             attempt_notice_changed |= self.observe_captured_attempt();
             attempt_notice_changed |= self.observe_connection_recovery();
@@ -1315,6 +1318,13 @@ impl App {
 
     pub fn handle_event(&mut self, event: ApiEvent) -> bool {
         self.handle_events(std::iter::once(event))
+    }
+
+    fn refresh_event_surfaces(&mut self, observations_changed: bool, edit_changed: bool) -> bool {
+        self.refresh_visible_search()
+            | self.observe_suggestions()
+            | observations_changed
+            | crate::edit_sessions::refresh(self, edit_changed)
     }
 
     #[cfg(test)]
@@ -1433,6 +1443,7 @@ impl App {
             | UiMode::ArchiveTest
             | UiMode::MultiRename
             | UiMode::NamePrompt { .. }
+            | UiMode::EditSessionPrompt
             | UiMode::Conflict { .. }
             | UiMode::ConfirmDelete { .. }
             | UiMode::QuickFilter { .. }
@@ -3517,8 +3528,8 @@ impl App {
 
         self.invalidate_pane_windows();
         self.command_dock.attached_status = None;
-        if self.archive_password_dialog.is_some() {
-            return self.handle_archive_password_key(event);
+        if let Some(outcome) = self.handle_primary_prompt_key(event) {
+            return outcome;
         }
         if self.pack_dialog.is_some() {
             return self.handle_pack_key(event);
@@ -3590,8 +3601,7 @@ impl App {
             && !event.modifiers.contains(KeyModifiers::ALT)
         {
             self.clear_pending_connect();
-            self.should_quit = true;
-            return FeedOutcome::Quit;
+            return crate::edit_sessions::request_quit(self);
         }
         if matches!(self.mode, UiMode::Locations) {
             return self.handle_locations_key(event);
@@ -3683,8 +3693,7 @@ impl App {
                     }
                 )
             {
-                self.should_quit = true;
-                return FeedOutcome::Quit;
+                return crate::edit_sessions::request_quit(self);
             }
             return self.handle_jobs_key(event);
         }
@@ -3699,8 +3708,7 @@ impl App {
         }
         if event.code == KeyCode::Char('q') && event.modifiers.is_empty() {
             self.clear_pending_connect();
-            self.should_quit = true;
-            return FeedOutcome::Quit;
+            return crate::edit_sessions::request_quit(self);
         }
 
         match &self.mode {
@@ -3716,8 +3724,9 @@ impl App {
             UiMode::ConfirmDelete { .. } => return self.handle_confirm_delete_key(event),
             UiMode::QuickFilter { .. } => unreachable!("quick filter returned above"),
             UiMode::Jobs { .. } => unreachable!("jobs returned above"),
-            UiMode::Viewer => return FeedOutcome::Ignored,
-            UiMode::ViewerGoto => return FeedOutcome::Ignored,
+            UiMode::Viewer | UiMode::ViewerGoto | UiMode::EditSessionPrompt => {
+                return FeedOutcome::Ignored;
+            }
             UiMode::Search | UiMode::Comparison | UiMode::CommandDock | UiMode::CommandOutput => {
                 return FeedOutcome::Ignored;
             }
@@ -3788,6 +3797,36 @@ impl App {
             return self.execute_filename_search(search);
         }
         outcome
+    }
+
+    pub(crate) fn can_open_edit_session_prompt(&self) -> bool {
+        self.mode == UiMode::Normal
+            && self.archive_password_dialog.is_none()
+            && self.pack_dialog.is_none()
+            && self.git_view.is_none()
+            && self.svn_view.is_none()
+            && self.relocation.is_none()
+            && self.network_dialog.is_none()
+            && self.saved_details.is_none()
+            && self.dynamic_missing.is_none()
+            && self.field_resolution.is_none()
+    }
+
+    fn handle_primary_prompt_key(
+        &mut self,
+        event: crossterm::event::KeyEvent,
+    ) -> Option<FeedOutcome> {
+        if self.archive_password_dialog.is_some() {
+            return Some(self.handle_archive_password_key(event));
+        }
+        if crate::edit_sessions::handle_edit_session_prompt_key(self, event) {
+            return Some(if self.should_quit {
+                FeedOutcome::Quit
+            } else {
+                FeedOutcome::Ignored
+            });
+        }
+        None
     }
 
     fn handle_palette_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
@@ -8705,7 +8744,7 @@ impl App {
             self.draw_command_dock(frame, layout.dock, &theme, active, tab);
         }
         if trees.hidden_panels
-            && self.mode == UiMode::Normal
+            && self.browse_status_can_show_tree_hint()
             && settings_error.is_none()
             && self.command_dock.attached_status.is_none()
             && self.normal_status_text(&theme).is_none()
@@ -8957,7 +8996,7 @@ impl App {
                 };
                 ("Cancel job", vec![dialog.target.clone()])
             }
-            _ => return,
+            _ => return crate::edit_sessions::draw_prompt(self, frame, area, theme),
         };
         let Some(dialog) = &mut self.safety_dialog else {
             return;
@@ -12672,7 +12711,7 @@ impl App {
                 .map(|error| (format!("Search: {error}"), theme.failure))
                 .unwrap_or_else(|| ("Search".to_string(), theme.muted)),
             UiMode::CommandDock => self.dock_footer(theme),
-            UiMode::CommandOutput => (String::new(), theme.muted),
+            UiMode::CommandOutput | UiMode::EditSessionPrompt => (String::new(), theme.muted),
             UiMode::Palette => ("Commands".to_string(), theme.muted),
             UiMode::Comparison => ("Comparison".into(), theme.muted),
             UiMode::Connections => ("Connections".to_string(), theme.muted),
@@ -12692,11 +12731,11 @@ impl App {
         } else {
             text
         };
-        if text.is_empty() {
-            return;
-        }
-        let paragraph = Paragraph::new(Line::from(Span::styled(text, style)));
-        frame.render_widget(paragraph, area);
+        crate::edit_sessions::draw_status(self, frame, area, theme, text, style);
+    }
+
+    fn browse_status_can_show_tree_hint(&self) -> bool {
+        self.mode == UiMode::Normal && self.edit_sessions.is_empty()
     }
 
     fn browse_shortcut_hints(&self, cells: usize) -> String {

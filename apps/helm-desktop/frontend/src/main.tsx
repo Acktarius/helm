@@ -102,6 +102,7 @@ import { claimsBrowserAccelerator, CommandKeyHold, routeKeyDown } from "./keys/k
 import { applyFilenameSearchMode, filenameSearchInput, filenameSearchMode, quickFilterSeedInput } from "./keys/quickSearchInput";
 import { routeFilenameSearch } from "./keys/filenameSearchRoute";
 import { previewSelectionCommand } from "./panel/selectionPreview";
+import { EditSessionsChrome } from "./edit-sessions/EditSessionsChrome";
 import { NamePrompt } from "./keys/NamePromptDialog";
 import { ArchivePasswordDialog } from "./keys/ArchivePasswordDialog";
 import { answerArchiveJob, archivePasswordGate, type WithArchivePassword } from "./keys/archivePasswords";
@@ -425,6 +426,7 @@ import type {
 } from "./generated/api";
 import "./styles/tokens.css";
 import "./styles/base.css";
+import "./styles/editSessions.css";
 import "./styles/folderTree.css";
 import "./styles/history.css";
 
@@ -7296,6 +7298,7 @@ function App(props: AppProps) {
             />
           )}
         </Show>
+        <EditSessionsChrome onInvalidated={recordEvent} />
         {/* A hidden Find dialog's search: where it stands, Reopen, Stop. */}
         <Show when={!findOpen()}>
           <FindBackgroundStatus controller={findController} onReopen={() => setFindOpen(true)} />

@@ -21,7 +21,8 @@ import type {
   EditorValidationSnapshot,
   ViewerDefaultMode,
 } from "../generated/api";
-import { clampChoiceIndex, segmentedKeyAction, SettingTextController, updateSettings, type SettingChoiceController } from "./setting-controls";
+import { RemoteEditSettings } from "./RemoteEditSettings";
+import { segmentedKeyDownFor, SettingTextController, updateSettings } from "./setting-controls";
 import {
   createEditorController,
   createF3WrapController,
@@ -36,27 +37,8 @@ import {
   parseExtensionsInput,
   VIEWER_MODE_OPTIONS,
   writeEditorRules,
+  type ToolsSettings,
 } from "./tools";
-
-/** Shared keyboard handler for an `appearance-segmented` radiogroup — same
- *  highlight-is-select arrows `AppearanceSection.tsx`'s pickers use, driven
- *  by the pure `segmentedKeyAction` rather than a hand-rolled `if` chain. */
-function segmentedKeyDownFor<T extends string>(
-  controller: SettingChoiceController<T>,
-  optionCount: number,
-) {
-  return (event: KeyboardEvent) => {
-    const action = segmentedKeyAction(event.key);
-    if (action === null) return;
-    event.preventDefault();
-    if (action === "confirm") {
-      event.stopPropagation();
-      void controller.confirmHighlighted();
-      return;
-    }
-    void controller.select(clampChoiceIndex(controller.highlightIndex() + action, optionCount));
-  };
-}
 
 export function ToolsSection() {
   const [editorDraft, setEditorDraft] = createSignal("");
@@ -74,7 +56,7 @@ export function ToolsSection() {
   const [wrapF3, setWrapF3] = createSignal(false);
   const [wrapQuickView, setWrapQuickView] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
-  const [loaded, setLoaded] = createSignal(false);
+  const [loaded, setLoaded] = createSignal<ToolsSettings>();
   const [terminalDraft, setTerminalDraft] = createSignal("");
   const [terminalStored, setTerminalStored] = createSignal("");
   const terminal = new SettingTextController(
@@ -160,7 +142,7 @@ export function ToolsSection() {
         viewer.initialize(settings.viewerMode);
         f3Wrap.initialize(settings.wrapF3);
         quickViewWrap.initialize(settings.wrapQuickView);
-        setLoaded(true);
+        setLoaded(settings);
         void refreshDiagnostics(settings.editor);
       })
       .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
@@ -482,6 +464,10 @@ export function ToolsSection() {
             onChange={(event) => void openCreatedInEditor.set(event.currentTarget.checked)}
           />
         </div>
+
+        <Show when={loaded()}>
+          {settings => <RemoteEditSettings mode={settings().remoteEditSyncMode} maxBytes={settings().remoteEditMaxBytes} />}
+        </Show>
 
         <hr class="settings-overlay__divider" />
 

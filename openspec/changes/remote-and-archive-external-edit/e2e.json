@@ -10,7 +10,7 @@
     },
     {
       "name": "desktop-edit-session-ui-and-build",
-      "cmd": "cmd /c \"cd /d apps\\helm-desktop\\frontend && npm run test -- --run src/overlays/tools.test.ts src/edit-sessions/ && npm run build\"",
+      "cmd": "cmd /c \"cd /d apps\\helm-desktop\\frontend && npx vitest run src/overlays/tools.test.ts src/overlays/settingsSearch.test.ts src/edit-sessions/ && npm run build\"",
       "expect": "built in",
       "timeoutMs": 120000
     },

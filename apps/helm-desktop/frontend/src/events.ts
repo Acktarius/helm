@@ -106,6 +106,7 @@ export interface CoreEventHandlers {
   onCmdlineRun?: (run: number, generation: number) => void;
   onFolderTree?: (view: FolderTreeView, generation: number) => void;
   onTrash?: (pane: PaneSide, tab: number, generation: number) => void;
+  onEditSessions?: (generation: number) => void;
 }
 
 /**
@@ -177,7 +178,19 @@ export function routeCoreEvent(event: CoreEvent, handlers: CoreEventHandlers): v
     handlers.onTrash?.(pane, tab, generation);
     return;
   }
+  if ("EditSessionsChanged" in event) {
+    handlers.onEditSessions?.(event.EditSessionsChanged.generation);
+    return;
+  }
   event satisfies never;
+}
+
+/** Re-query `EditSessions`; the event carries only an invalidation generation. */
+export function onEditSessionsChanged(callback: (generation: number) => void): Promise<UnlistenFn> {
+  const ignore = () => undefined;
+  return listen<CoreEvent>(CHANNEL, ({ payload }) => {
+    routeCoreEvent(payload, { onListing: ignore, onJob: ignore, onLocations: ignore, onEditSessions: callback });
+  });
 }
 
 /** Trash invalidation carries only `(pane, tab, generation)`; UI re-queries `TrashWindow`. */

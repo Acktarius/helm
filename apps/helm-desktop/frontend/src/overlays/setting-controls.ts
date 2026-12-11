@@ -193,6 +193,24 @@ export function clampChoiceIndex(index: number, count: number): number {
   return index;
 }
 
+/** Shared keyboard handling for a segmented control whose highlight selects a value. */
+export function segmentedKeyDownFor<T extends string>(
+  controller: SettingChoiceController<T>,
+  optionCount: number,
+) {
+  return (event: KeyboardEvent) => {
+    const action = segmentedKeyAction(event.key);
+    if (action === null) return;
+    event.preventDefault();
+    if (action === "confirm") {
+      event.stopPropagation();
+      void controller.confirmHighlighted();
+      return;
+    }
+    void controller.select(clampChoiceIndex(controller.highlightIndex() + action, optionCount));
+  };
+}
+
 /** One row of a settings choice list. */
 export interface SettingChoiceOption<T extends string> {
   id: T;
@@ -402,6 +420,8 @@ export interface SettingTextCallbacks {
   /** What the store holds, once a submit settles. */
   onStoredChange: (value: string) => void;
   onError: (message: string | null) => void;
+  /** Leave a rejected draft visible for correction; the stored value stays unchanged. */
+  keepDraftOnError?: boolean;
 }
 
 /**
@@ -489,7 +509,7 @@ export class SettingTextController {
     } catch (err) {
       this.#writes.end(generation);
       this.callbacks.onError(err instanceof Error ? err.message : String(err));
-      if (!this.#writes.isQuiet()) return;
+      if (this.callbacks.keepDraftOnError || !this.#writes.isQuiet()) return;
       this.#writeDraft(this.#stored, draftEpoch);
     }
   }

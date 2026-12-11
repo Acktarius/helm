@@ -10,7 +10,7 @@
 
 ## 3. CLI, Desktop, TUI, and docs
 
-- [ ] 3.1 Add `helm-cli` workspace edit-session listing and sync/discard/close commands and end-to-end integration tests over a writable `.zip` archive and SFTP fixture; verify `cargo test -p helm-cli`.
-- [ ] 3.2 Regenerate desktop API types and add active edit-session status indicator, save-back / conflict confirmation dialog, and Settings → Tools controls in `apps/helm-desktop`; verify Vitest tests, contrast gate, and `vite build`.
-- [ ] 3.3 Add TUI edit-session indicator and prompt for modified/conflicted remote edits; verify `cargo test -p helm-tui`.
-- [ ] 3.4 Update `docs/user-guide.md` and `docs/tc-migration.md`, draft ADR amending ADR-0044 on archive, and verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.
+- [x] 3.1 Add `helm-cli` workspace edit-session listing and sync/discard/close commands and end-to-end integration tests over a writable `.zip` archive and SFTP fixture; verify `cargo test -p helm-cli`.
+- [x] 3.2 Regenerate desktop API types and add active edit-session status indicator, save-back / conflict confirmation dialog, and Settings → Tools controls in `apps/helm-desktop`; verify Vitest tests, contrast gate, and `vite build`.
+- [x] 3.3 Add TUI edit-session indicator and prompt for modified/conflicted remote edits; verify `cargo test -p helm-tui`.
+- [x] 3.4 Update `docs/user-guide.md` and `docs/tc-migration.md`, draft ADR amending ADR-0044 on archive, and verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.

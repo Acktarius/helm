@@ -194,3 +194,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0188](0188-reuse-archive-codecs-and-own-bounded-iso-reads.md) | Reuse archive codecs and own bounded ISO reads | Accepted | 2026-12-10 |
 | [0189](0189-publish-local-svn-status-in-pane-windows.md) | Publish local SVN status in pane windows | Accepted | 2026-12-10 |
 | [0190](0190-bound-xz-decoder-memory.md) | Bound XZ decoder memory | Accepted | 2026-12-10 |
+| [0191](0191-tracked-remote-and-archive-edit-sessions.md) | Track remote and archive edits as private sessions | Accepted | 2026-12-11 |

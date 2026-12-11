@@ -22,7 +22,7 @@ helm-cli keymap list
 | Ctrl+E | Recall a command | Focus the dock and recall the previous command. In the desktop dock, Ctrl+E / Ctrl+X walk back and forward. |
 | Alt+F8 | Command history | Open **History**. Choosing an entry fills the draft. |
 | F3 | View | Internal viewer |
-| F4 | Edit | External editor |
+| F4 | Edit | External editor for local files; [tracked local copies](user-guide.md#external-editing-with-f4) for writable SFTP files and archive members |
 | Shift+F4 | New file + edit | Create empty file with optional **Open in editor** toggle (`tools.open_created_file_in_editor`, off by default) |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy / Cut / Paste | Desktop file clipboard; text fields keep text shortcuts |
 | Ctrl+F4 | Sort by extension | Sort by the Ext column |
@@ -327,6 +327,12 @@ rebind or the vanilla-TC preset where noted.
 
 ### Archives
 
+Press **F4** on a file inside a writable ZIP, TAR, or TAR.GZ/TGZ, as in Total
+Commander. Helm opens a tracked private copy in your external editor and
+asks before re-packing it by default. It checks the original for changes
+before saving back. Read-only formats such as 7z and RAR still need a manual
+copy-out. See [External editing with F4](user-guide.md#external-editing-with-f4).
+
 For Total Commander's **Encrypt** checkbox, use **Encrypt with a password**
 in Helm's **Pack** dialog. Select ZIP and enter the password twice to create
 an AES-256 ZIP. ZIP file names stay visible. Helm can open existing encrypted
@@ -344,6 +350,16 @@ can open the corresponding TAR archives and ISO 9660 images directly. Helm
 also browses and packs Zstandard-compressed TAR. See the [Total Commander
 plugin list](https://www.ghisler.com/plugins.htm) and Helm's [format
 table](user-guide.md#archives).
+
+### SFTP
+
+On a writable SFTP file, **F4** follows the familiar edit, save, and upload
+workflow. Helm notices saves without waiting for your editor to quit. By
+default it asks before uploading. You can opt into automatic upload when the
+original is unchanged, but a detected conflict always requires an explicit
+overwrite. Use the edit-session indicator on desktop or **Alt+E** in the
+terminal to review the session. For read-only remotes, copy the file to a
+local folder first.
 
 ### Find and undo
 

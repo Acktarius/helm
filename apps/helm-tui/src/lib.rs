@@ -11,6 +11,9 @@ mod chord;
 #[allow(dead_code)]
 mod connections;
 pub mod connections_file;
+mod edit_sessions;
+#[cfg(test)]
+mod edit_sessions_tests;
 mod error;
 mod favorite_observations;
 mod favorites;
