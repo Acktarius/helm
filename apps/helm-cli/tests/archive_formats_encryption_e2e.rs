@@ -222,6 +222,10 @@ fn standalone_archive_commands_accept_passwords_only_on_stdin() {
     );
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "test failures should identify the CLI fixture step"
+)]
 fn archive_command(
     cwd: &std::path::Path,
     args: &[&str],
@@ -236,9 +240,14 @@ fn archive_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(input).unwrap();
-    let result = child.wait_with_output().unwrap();
+        .expect("spawn archive command");
+    child
+        .stdin
+        .take()
+        .expect("piped archive stdin")
+        .write_all(input)
+        .expect("write archive input");
+    let result = child.wait_with_output().expect("wait for archive command");
     for stream in [&result.stdout, &result.stderr] {
         let text = String::from_utf8_lossy(stream);
         for secret in ["helm-fixture", "helm-fixtur\u{e9}", "fixture-only-invalid"] {
@@ -251,9 +260,14 @@ fn archive_command(
     result
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "test failures should identify the CLI fixture step"
+)]
 fn assert_archive_error(output: &std::process::Output, exit: i32, kind: &str) {
     assert_eq!(output.status.code(), Some(exit), "{output:?}");
-    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    let error: serde_json::Value =
+        serde_json::from_slice(&output.stderr).expect("decode archive error JSON");
     assert!(error["kind"].get(kind).is_some(), "{error}");
 }
 
@@ -387,8 +401,12 @@ fn unpack_reference_aes_zip_and_read_back_new_encrypted_zip() {
     );
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "test failures should identify the CLI fixture step"
+)]
 fn workspace(root: &std::path::Path, input: &str) -> std::process::Output {
-    let stores = tempfile::tempdir().unwrap();
+    let stores = tempfile::tempdir().expect("create workspace stores");
     let mut child = Command::new(env!("CARGO_BIN_EXE_helm-cli"))
         .args(["workspace", "--root"])
         .arg(root)
@@ -404,12 +422,12 @@ fn workspace(root: &std::path::Path, input: &str) -> std::process::Output {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap();
+        .expect("spawn workspace CLI");
     child
         .stdin
         .take()
-        .unwrap()
+        .expect("piped workspace stdin")
         .write_all(input.as_bytes())
-        .unwrap();
-    child.wait_with_output().unwrap()
+        .expect("write workspace commands");
+    child.wait_with_output().expect("wait for workspace CLI")
 }
