@@ -210,7 +210,9 @@ impl Workspace {
         for path in mounted.iter().rev() {
             self.mounts.unmount(path);
         }
-        result
+        result?;
+        self.retry_quick_view_after_unlock(&archive);
+        Ok(())
     }
 }
 

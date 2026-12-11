@@ -2073,6 +2073,9 @@ fn handle_query_core(
             if workspace.quick_view_session().is_none() {
                 workspace.apply_pending_session_rebinds();
             }
+            if let Some(error) = workspace.quick_view_password_error() {
+                return Err(error.clone());
+            }
             Ok(QueryResult::View(view_query_result(
                 workspace,
                 ViewQueryTarget::QuickView,
@@ -7147,6 +7150,80 @@ mod dispatch_tests {
             }
             other => panic!("expected Text payload for b.txt, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn query_quick_view_retries_the_encrypted_member_after_unlock() {
+        let vfs = FakeVfs::builder()
+            .dir("/source")
+            .dir("/out")
+            .file_with_content(
+                "/source/locked.zip",
+                include_bytes!("../../helm-vfs/tests/fixtures/zip-aes256.zip").to_vec(),
+            )
+            .build();
+        let mut ws = workspace(vfs, "/source", "/out");
+        let archive = vp("/source/locked.zip");
+        ws.open_archive(PaneSide::Left, archive.clone()).unwrap();
+        wait_complete(ws.column(PaneSide::Left).active().file().unwrap().session());
+        set_cursor_named(&mut ws, "member.txt");
+
+        let registry = build_registry().unwrap();
+        let keymap = test_keymap();
+        let query = |ws: &mut Workspace| {
+            handle_query(
+                Some(ws),
+                &registry,
+                &keymap,
+                Query::QuickView { offset: 0, len: 5 },
+            )
+        };
+        let execute = |ws: &mut Workspace, id: &str, args| {
+            handle_command(
+                ws,
+                &registry,
+                Command::Execute {
+                    id: id.into(),
+                    args,
+                    binding_chord: None,
+                },
+            )
+        };
+        execute(&mut ws, "view.quick_toggle", serde_json::Value::Null).unwrap();
+        assert!(matches!(
+            query(&mut ws).unwrap_err().kind,
+            ApiErrorKind::ArchivePasswordRequired { archive, .. }
+                if archive.as_str() == "/source/locked.zip"
+        ));
+
+        ws.set_active_side(PaneSide::Right);
+        ws.sync_quick_view();
+        assert_eq!(
+            query(&mut ws).unwrap_err().kind,
+            ApiErrorKind::NoViewerSession
+        );
+        ws.set_active_side(PaneSide::Left);
+        ws.sync_quick_view();
+        assert!(matches!(
+            query(&mut ws).unwrap_err().kind,
+            ApiErrorKind::ArchivePasswordRequired { .. }
+        ));
+
+        execute(
+            &mut ws,
+            "archive.unlock",
+            serde_json::json!({
+                "archive": archive.display(),
+                "password": "helm-fixture",
+            }),
+        )
+        .unwrap();
+        let view = expect_view(query(&mut ws).unwrap());
+        assert_eq!(view.path.as_str(), "/source/locked.zip/member.txt");
+        let helm_api::ViewPayload::Text(window) = view.payload else {
+            panic!("expected text payload");
+        };
+        assert_eq!(window.lines[0].text, "Helm ZIP interoperability fixture.");
     }
 
     fn expect_find(result: QueryResult) -> helm_api::FindResult {

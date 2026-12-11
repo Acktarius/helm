@@ -21,6 +21,23 @@ impl Workspace {
         self.quick_view_session.as_ref()
     }
 
+    pub(crate) fn quick_view_password_error(&self) -> Option<&CoreError> {
+        self.quick_view_password_error.as_ref()
+    }
+
+    pub(super) fn retry_quick_view_after_unlock(&mut self, unlocked: &helm_vfs::VPath) {
+        let archive = match &self.quick_view_password_error {
+            Some(CoreError::Vfs(
+                helm_vfs::VfsError::ArchivePasswordRequired { archive, .. }
+                | helm_vfs::VfsError::ArchivePasswordRejected { archive, .. },
+            )) => archive,
+            _ => return,
+        };
+        if archive == unlocked {
+            self.sync_quick_view();
+        }
+    }
+
     /// Flip quick-view mode; sync on enable, clear session on disable.
     ///
     /// Enabling or disabling MUST NOT destroy either pane's listing session.
@@ -37,12 +54,7 @@ impl Workspace {
             self.column(self.active_side()).active().file()?;
         }
         self.quick_view_enabled = !self.quick_view_enabled;
-        if self.quick_view_enabled {
-            self.sync_quick_view();
-        } else {
-            self.quick_view_session = None;
-            self.quick_view_folder = None;
-        }
+        self.sync_quick_view();
         Ok(())
     }
 
@@ -108,30 +120,35 @@ impl Workspace {
     /// unreadable cursor clears the session but leaves
     /// [`Self::quick_view_enabled`] true.
     pub fn sync_quick_view(&mut self) {
+        // Cancel an in-flight search before opening the replacement. Opening
+        // a remote target may block, so the old worker must stop first.
+        self.quick_view_session = None;
+        self.quick_view_password_error = None;
         if !self.quick_view_enabled {
-            self.quick_view_session = None;
             self.quick_view_folder = None;
             return;
         }
         self.sync_quick_view_folder();
-        let path = match self.cursor_path() {
-            Ok(p) => p,
-            Err(_) => {
-                self.quick_view_session = None;
-                return;
-            }
-        };
-        if self.active_tab_in_find_mode() && self.ensure_archive_chain_mounted(&path).is_err() {
-            self.quick_view_session = None;
+        let Ok(path) = self.cursor_path() else {
             return;
-        }
-        // Cancel an in-flight search before opening the replacement. Opening
-        // a remote target may itself block; the old worker must not keep
-        // scanning or land while that retarget is in progress.
-        self.quick_view_session = None;
-        match ViewerSession::open(self.vfs_provider(), path, ViewerOpenOptions::default()) {
+        };
+        let opened = (|| {
+            if self.active_tab_in_find_mode() {
+                self.ensure_archive_chain_mounted(&path)?;
+            }
+            ViewerSession::open(self.vfs_provider(), path, ViewerOpenOptions::default())
+        })();
+        match opened {
             Ok(session) => self.quick_view_session = Some(session),
-            Err(_) => self.quick_view_session = None,
+            Err(
+                error @ CoreError::Vfs(
+                    helm_vfs::VfsError::ArchivePasswordRequired { .. }
+                    | helm_vfs::VfsError::ArchivePasswordRejected { .. },
+                ),
+            ) => {
+                self.quick_view_password_error = Some(error);
+            }
+            Err(_) => {}
         }
     }
 

@@ -608,6 +608,7 @@ pub struct Workspace {
     quick_view_enabled: bool,
     /// Active quick-view preview session, if any.
     quick_view_session: Option<ViewerSession>,
+    quick_view_password_error: Option<CoreError>,
     /// Folder summary walk while quick view is on a folder cursor (UX-28).
     quick_view_folder: Option<quick_view_folder::FolderSummaryJob>,
     /// Injectable external-editor launcher (`file.edit`).
@@ -1095,6 +1096,7 @@ impl Workspace {
             viewer_offset: 0,
             quick_view_enabled: false,
             quick_view_session: None,
+            quick_view_password_error: None,
             quick_view_folder: None,
             editor_launcher: edit::default_editor_launcher(),
             pending_create_edits: std::collections::VecDeque::new(),

@@ -462,6 +462,7 @@ impl Workspace {
             diff_session_id: 0,
             quick_view_enabled: snapshot.quick_view_enabled,
             quick_view_session: None,
+            quick_view_password_error: None,
             quick_view_folder: None,
             editor_launcher: super::edit::default_editor_launcher(),
             pending_create_edits: std::collections::VecDeque::new(),
