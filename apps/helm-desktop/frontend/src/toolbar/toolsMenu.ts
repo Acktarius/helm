@@ -16,7 +16,7 @@ import {
   type ViewportSize,
 } from "./settingsMenuGeometry";
 
-export const TOOLS_POPOVER_WIDTH_PX = 320;
+export const TOOLS_POPOVER_WIDTH_PX = 384;
 
 export const TOOLBAR_TOOLS_TEST_ID = "toolbar-tools-menu";
 export const TOOLBAR_TOOLS_POPOVER_TEST_ID = "toolbar-tools-popover";

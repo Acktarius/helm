@@ -5,7 +5,6 @@ import {
   clampToolsPopoverBounds,
   toolbarToolsGroups,
   toolbarToolsItemTestId,
-  TOOLS_POPOVER_WIDTH_PX,
   GIT_CHANGES_TOOL_ID,
   withVcsChanges,
 } from "./toolsMenu";
@@ -80,7 +79,7 @@ describe("toolbarToolsGroups", () => {
     expect(wide).toEqual({
       left: 320,
       top: 36,
-      width: TOOLS_POPOVER_WIDTH_PX,
+      width: 384, // Room for Calculate All Directory Sizes and Alt+Shift+Enter.
       maxHeight: 800 - 12 - 36,
     });
 
