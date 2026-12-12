@@ -3,6 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-12-12
 - **Area**: helm-platform / helm-ops / packaging
+- **Related**: [Archived change](../../openspec/changes/archive/2026-12-12-elevated-operation-retry/proposal.md)
 
 ## Context
 

@@ -40,3 +40,7 @@ Elevation is security-critical. Helm must stay an unprivileged program, and noth
 - `apps/helm-cli`, `apps/helm-desktop`, `apps/helm-tui`: commands, cards, Details action, confirmation, consent state.
 - Dependencies: no new third-party crates. Uses `blake3`, `rand`, `serde_json`, `libc` and `windows` already in the workspace; adds `windows` features (`Win32_System_Pipes` and any needed file-information features). The new binary and process boundary need an ADR.
 - Docs: `docs/user-guide.md`, `docs/running-helm.md`, `docs/tc-migration.md`, `docs/agent-settings-guide.md`, `docs/settings-ux.md` quick check, `docs/packaging.md`, `docs/tech-stack.md`, `docs/roadmap.md`, `docs/adr/`.
+
+## Decision record
+
+[ADR-0193](../../../../docs/adr/0193-elevated-retry-uses-a-one-shot-digest-bound-helper.md) records the one-shot helper, consent and file identity checks.
