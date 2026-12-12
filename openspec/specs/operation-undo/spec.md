@@ -18,9 +18,9 @@ Helm SHALL maintain a bounded workspace-global LIFO undo stack (capped by `ops.u
 
 ### Requirement: Every safely reversible file effect has a semantic inverse
 The slot SHALL contain inverse records for successful copy, move, rename,
-multi-rename, create-file, make-directory, pack, and trash effects when every
-successful mutating effect can be reversed safely. Skipped, refused, and
-never-started items MUST NOT appear as effects. A batch with any successful
+multi-rename, create-file, make-directory, create-link, pack, and trash effects
+when every successful mutating effect can be reversed safely. Skipped, refused,
+and never-started items MUST NOT appear as effects. A batch with any successful
 irreversible effect MUST be reported as unavailable rather than partly
 promised as undoable.
 
@@ -39,6 +39,10 @@ promised as undoable.
 #### Scenario: Trash restores the exact item
 - **WHEN** a trash backend returned a restorable receipt and the original path remains free
 - **THEN** undo restores that exact trash item to its original path
+
+#### Scenario: Created links are removed
+- **WHEN** a completed create-link job made links whose guards still hold and global undo completes
+- **THEN** exactly those link nodes are removed and their targets, including everything under a linked folder, remain unchanged
 
 ### Requirement: Irreversible actions are explicit undo barriers
 Permanent delete and every other irreversible action SHALL push an explicit unavailable barrier onto the top of the undo stack naming a concise reason. Provider-delete fallback from trash, external-editor changes, and any effect without a complete safe inverse SHALL push an unavailable barrier. `file.undo` MUST NOT skip past a barrier to alter an older entry beneath it.
@@ -139,3 +143,14 @@ Helm SHALL enforce `ops.undo_max_steps` and `ops.undo_backup_max_mb` by evicting
 #### Scenario: Oldest undo entries evict cleanly when step cap is exceeded
 - **WHEN** `ops.undo_max_steps = 2` and three reversible `mkdir` jobs complete in order
 - **THEN** the undo stack retains the latest two `mkdir` jobs and the oldest entry is evicted cleanly
+
+### Requirement: Link undo removes only the guarded link node
+A `LinkCreated` effect SHALL be reversed only through `VfsProvider::remove_link_guarded`, with the guard recorded when the link was created. The reverse job SHALL never use recursive delete for a link and SHALL never follow the link. When the guard no longer holds, the reverse item SHALL fail with a typed stale-state error and leave the path untouched. The guard fails when the path is no longer the same link node, a symbolic link or junction now stores another target, or a hard link is now the file's only name. A create-link job whose provider returned no guard SHALL replace the slot with an unavailable descriptor and a short plain reason, and no weaker check SHALL be substituted.
+
+#### Scenario: Hard link whose original was deleted is kept
+- **WHEN** a hard link was created, its original name was then deleted, and global undo runs
+- **THEN** undo fails with a typed stale-state error and the file remains at the link path
+
+#### Scenario: Retargeted symbolic link is kept
+- **WHEN** a created symbolic link was replaced by another symbolic link at the same path to a different target, and global undo runs
+- **THEN** undo fails with a typed stale-state error and the replacement link remains

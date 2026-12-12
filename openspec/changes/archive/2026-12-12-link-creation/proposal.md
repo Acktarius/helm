@@ -45,3 +45,7 @@ No new user-facing setting. The kind and the target form are dialog and command 
 - `crates/helm-api`: additive command arguments, query, capability flags and undo descriptor; schema snapshot.
 - `apps/helm-cli`, `apps/helm-desktop`, `apps/helm-tui`: `link` subcommand and workspace command, Create link dialog, context menu.
 - Docs: `docs/user-guide.md`, `docs/tc-migration.md`, `docs/running-helm.md`, `docs/tech-stack.md` (feature flags), `docs/roadmap.md`, `docs/ARCHITECTURE.md` §7.1 row; ADR for the link-creation and link-undo contract.
+
+## Decision record
+
+[ADR-0192](../../../../docs/adr/0192-queue-link-creation-and-guard-undo-by-node-identity.md) records the provider and Undo contract.
