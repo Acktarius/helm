@@ -11625,7 +11625,8 @@ impl App {
                 inner,
             );
             frame.render_widget(
-                Paragraph::new("↑/↓ Review   Y Ask for approval   Esc Cancel").style(theme.warning),
+                Paragraph::new("↑/↓ Review   Y Request system approval   Esc Cancel")
+                    .style(theme.warning),
                 Rect::new(
                     inner.x,
                     inner.y + height,
@@ -14170,11 +14171,24 @@ fn job_detail_text(job: &JobInfo) -> String {
     if let Some(audit) = &job.elevation {
         let status = audit.consent.as_ref().map_or_else(
             || "Waiting for administrator approval".to_owned(),
-            |c| format!("{c:?}"),
+            approval_text,
         );
+        let results = audit
+            .items
+            .iter()
+            .zip(&audit.outcomes)
+            .map(|(index, outcome)| {
+                format!(
+                    "Item {} · {}",
+                    index.saturating_add(1),
+                    action_result(outcome)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
         return presentation::escape(&format!(
-            "#{} Administrator retry for #{} · {} · {:?}",
-            job.id, audit.origin, status, audit.outcomes
+            "#{} Administrator retry for #{} · {} · {}",
+            job.id, audit.origin, status, results
         ));
     }
     let progress = if let Some(done) =
@@ -33450,6 +33464,42 @@ fn elevation_action(action: &helm_api::ElevationAction) -> String {
     }
 }
 
+fn approval_text(consent: &helm_api::ElevationConsent) -> String {
+    use helm_api::ElevationConsent::*;
+    match consent {
+        Approved => "Approved".into(),
+        ConsentDeclined => "Approval declined".into(),
+        ConsentUnavailable { reason } => format!("Approval unavailable. {reason}"),
+        LaunchFailed { reason } => format!("Could not start the helper. {reason}"),
+        HelperRefused { reason } => {
+            use helm_api::ElevationRefusal::*;
+            match reason {
+                Expired => "The request expired.",
+                Replay => "This request was already used.",
+                DigestMismatch | Malformed => "The helper could not verify the request.",
+                WrongUser | WrongServer => "The helper could not verify who sent the request.",
+            }
+            .into()
+        }
+        Cancelled => "Cancelled".into(),
+    }
+}
+
+fn action_result(outcome: &helm_api::ElevationOutcome) -> String {
+    use helm_api::ElevationOutcome::*;
+    match outcome {
+        Done => "Done".into(),
+        Changed { what } => format!("Changed since review ({what})"),
+        LinkOnPath => "A link or mount point is in the path".into(),
+        MultipleHardLinks => "The file has more than one hard link".into(),
+        DestinationOccupied => "The destination already exists".into(),
+        StillDenied => "Access denied even with administrator rights".into(),
+        Failed { reason } => reason.clone(),
+        NotAttempted => "Not attempted".into(),
+        Unknown => "Unknown result. Check the files before retrying.".into(),
+    }
+}
+
 fn elevation_hint(info: &helm_api::FailureElevation) -> String {
     use helm_api::ElevationReason::*;
     let reason = match &info.eligibility {
@@ -33474,7 +33524,12 @@ fn elevation_hint(info: &helm_api::FailureElevation) -> String {
     };
     match (&info.consent, &info.outcome) {
         (Some(consent), Some(outcome)) => {
-            presentation::escape(&format!("{consent:?} · {outcome:?} · {reason}"))
+            let status = format!("{} · {}", approval_text(consent), action_result(outcome));
+            if *outcome == helm_api::ElevationOutcome::Done {
+                presentation::escape(&status)
+            } else {
+                presentation::escape(&format!("{status} · {reason}"))
+            }
         }
         _ => reason.to_owned(),
     }
@@ -33597,4 +33652,20 @@ impl App {
             _ => None,
         }
     }
+}
+
+#[test]
+fn administrator_review_explains_a_refusal_without_debug_syntax() {
+    let info = helm_api::FailureElevation {
+        eligibility: helm_api::ElevationEligibility::Eligible,
+        job: Some(JobId::new(4)),
+        consent: Some(helm_api::ElevationConsent::ConsentUnavailable {
+            reason: "No agent".into(),
+        }),
+        outcome: Some(helm_api::ElevationOutcome::NotAttempted),
+    };
+    let hint = elevation_hint(&info);
+    assert!(hint.contains("No agent"));
+    assert!(hint.contains("Not attempted"));
+    assert!(!hint.contains('{'));
 }
