@@ -1864,3 +1864,10 @@ The API SHALL expose a command that requests an elevated retry for one job — i
 #### Scenario: Outcomes are typed
 - **WHEN** an elevated job ends after consent was declined
 - **THEN** the job query reports the consent outcome `ConsentDeclined` and each item outcome `NotAttempted` as enum values, not free text
+
+### Requirement: API represents FTP/FTPS and WebDAV protocol options
+`helm-api` SHALL add `Ftp`, `Ftps`, and `WebDav` variants to remote protocol enums and non-secret protocol options (`tls_mode`, `base_path`, `unencrypted`) on connection/location snapshots, guarded by the API schema snapshot.
+
+#### Scenario: API snapshot covers FTP/FTPS and WebDAV connection shapes
+- **WHEN** `helm-api` schema snapshot tests run
+- **THEN** the additive protocol enums and `ConnectionInfo` shapes match the committed snapshot

@@ -1,7 +1,7 @@
 # desktop-connections Specification
 
 ## Purpose
-TBD - created by archiving change phase-7-iii-deferred-chrome. Update Purpose after archive.
+Define how desktop users add, open and manage remote locations, review connection progress and recognize unencrypted connections.
 
 ## Requirements
 
@@ -194,3 +194,10 @@ For an SFTP address the desktop connect form and the TUI connect dialog SHALL of
 #### Scenario: Agent sign-in asks for no secret
 - **WHEN** the user chooses Agent and connects
 - **THEN** the begin carries `auth = agent` and no password, and no storage consent
+
+### Requirement: Desktop Connect to Server form supports FTP/FTPS and WebDAV
+The unified desktop Connect to Server dialog SHALL recognize `ftp://`, `ftps://`, and `dav://` / `davs://` / `https://` WebDAV addresses and offer protocol selection for SFTP, SMB, FTPS, FTP, and WebDAV, clearly badging unencrypted plain FTP / plain HTTP selections before connecting.
+
+#### Scenario: Address prefix selects FTPS or WebDAV protocol automatically
+- **WHEN** a user enters `ftps://files.example.com` or `davs://cloud.example.com/remote.php/dav/files/alice` in Connect to Server
+- **THEN** the form selects the matching protocol, populates host/path fields, and keeps the protocol draft intact across edits

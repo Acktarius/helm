@@ -32,3 +32,7 @@ Total Commander's built-in remote client covers FTP/FTPS and WebDAV alongside SF
 - `crates/helm-core` & `crates/helm-api`: protocol enums, attempt/connect/save args, keychain service keys (`helm.ftp`, `helm.webdav`), snapshots.
 - `apps/helm-cli`, `apps/helm-desktop`, `apps/helm-tui`: CLI protocol flags and Desktop/TUI connect forms.
 - Docs: update `docs/user-guide.md`, `docs/tc-migration.md`, and `docs/roadmap.md` (R12).
+
+## Decision record
+
+[ADR-0194](../../../../docs/adr/0194-isolate-ftp-and-webdav-transports.md) records the FTP and WebDAV transport choices, TLS policy and XML parsing limits.
