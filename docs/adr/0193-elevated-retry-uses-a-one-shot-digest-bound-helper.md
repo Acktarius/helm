@@ -1,4 +1,4 @@
-# 0192. Elevated retry uses a one-shot, digest-bound helper
+# 0193. Elevated retry uses a one-shot, digest-bound helper
 
 - **Status**: Accepted
 - **Date**: 2026-12-12
