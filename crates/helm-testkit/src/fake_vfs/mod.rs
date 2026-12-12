@@ -35,8 +35,10 @@
 
 #[cfg(test)]
 mod crash_tests;
+mod elevation;
 #[cfg(test)]
 mod fault_tests;
+pub use elevation::{ElevationScript, FakeElevationPort};
 mod faults;
 mod fixture;
 mod handles;

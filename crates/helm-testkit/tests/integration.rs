@@ -7,6 +7,7 @@
 mod conformance;
 mod conformance_no_replace;
 mod core_guide_examples;
+mod fake_elevation;
 mod fake_name_index;
 mod object_identity;
 mod project_places_fake;

@@ -314,6 +314,37 @@ impl Tree {
         Ok(entries)
     }
 
+    pub(super) fn elevation_identity(
+        &self,
+        path: &VPath,
+    ) -> VfsResult<helm_platform::elevation::Fingerprint> {
+        let node = self.require(path.segments(), path)?;
+        Ok(helm_platform::elevation::Fingerprint {
+            volume: 1,
+            id: [node.identity, if node.is_dir() { 0 } else { node.revision }],
+            directory: node.is_dir(),
+            size: node.size(),
+            modified: node.mtime.unwrap_or_default(),
+            links: 1,
+        })
+    }
+
+    pub(super) fn elevated_copy(&mut self, src: &VPath, dst: &VPath) -> VfsResult<()> {
+        let NodeKind::File(body) = self.require(src.segments(), src)?.kind.clone() else {
+            return Err(VfsError::IsADirectory {
+                path: src.display(),
+            });
+        };
+        let key = dst.segments().to_vec();
+        self.require_parent_dir(&key)?;
+        let mut node = Node::file(body, default_hidden(&key));
+        node.revision = self.fresh_revision();
+        node.identity = node.revision;
+        self.nodes.insert(key.clone(), node);
+        self.bump_parent_revision(&key);
+        Ok(())
+    }
+
     pub(crate) fn metadata(&self, path: &VPath) -> VfsResult<Metadata> {
         Ok(self.require(path.segments(), path)?.metadata())
     }

@@ -11,7 +11,7 @@
 
 ## 3. Fake elevation port
 
-- [ ] 3.1 Add `FakeElevationPort` and the privileged `FakeVfs` view to `helm-testkit` with scripted availability, consent, per-action behavior, crash-after-N, manifest recording and stepped-clock deadlines. Verify with `cargo test -p helm-testkit` covering every scenario in the `fake-vfs-harness` delta.
+- [x] 3.1 Add `FakeElevationPort` and the privileged `FakeVfs` view to `helm-testkit` with scripted availability, consent, per-action behavior, crash-after-N, manifest recording and stepped-clock deadlines. Verify with `cargo test -p helm-testkit` covering every scenario in the `fake-vfs-harness` delta.
 
 ## 4. Engine, persistence and core
 

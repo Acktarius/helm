@@ -18,8 +18,8 @@ mod trash_fixture;
 pub use clock::TestClock;
 pub use dynamic_inputs::{FakeEnvLookup, FakeKnownFolders, FakeLocalCalendar};
 pub use fake_vfs::{
-    FakeVfs, FakeVfsBuilder, FakeVfsError, Fault, FaultReport, FaultRule, HangGate, MediumSnapshot,
-    NodeAttributes, OpKind, StagedWrite, WatchScript,
+    ElevationScript, FakeElevationPort, FakeVfs, FakeVfsBuilder, FakeVfsError, Fault, FaultReport,
+    FaultRule, HangGate, MediumSnapshot, NodeAttributes, OpKind, StagedWrite, WatchScript,
 };
 pub use hostile::{
     apply_to_fake, fixtures, materialize, Applicability, AppliedFixture, HostileFixture, Os,
