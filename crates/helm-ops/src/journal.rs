@@ -2426,7 +2426,7 @@ impl RequestRecord {
                 path: path.to_vpath(),
             },
             Self::PublishLocalFile { target } => JobRequest::PublishLocalFile {
-                source_os_path: PathBuf::new(),
+                source: None,
                 target: target.to_vpath(),
                 expected_source_sha256: None,
                 max_source_bytes: None,
@@ -7002,6 +7002,36 @@ mod tests {
 
     use super::*;
     use helm_vfs::VPath;
+
+    #[test]
+    fn edit_publication_journals_the_target_without_the_staged_source() {
+        let dir = tempfile::tempdir().expect("directory");
+        let source = helm_platform::edit_temp::StagedEditFile::from_absolute(
+            dir.path().join("private-edit"),
+        )
+        .expect("staged source");
+        let target = VPath::parse("/target").expect("target");
+        let spec = crate::JobSpec::new(
+            JobRequest::PublishLocalFile {
+                source: Some(source),
+                target: target.clone(),
+                expected_source_sha256: None,
+                max_source_bytes: None,
+            },
+            ConflictPolicy::Overwrite,
+        );
+        let prepared = Journal::prepare_submission(JobId::new(1), &spec).expect("encode");
+        let text = std::str::from_utf8(&prepared.line).expect("text");
+        assert!(!text.contains("private-edit"));
+        let Record::Submitted { request, .. } = serde_json::from_str(text).expect("record") else {
+            panic!("submission");
+        };
+        assert!(matches!(
+            request.to_request(),
+            JobRequest::PublishLocalFile { source: None, target: recovered, .. }
+                if recovered == target
+        ));
+    }
 
     #[test]
     fn ux_d4_compact_intent_writes_its_parent_once_and_rejects_corrupt_leaves() {

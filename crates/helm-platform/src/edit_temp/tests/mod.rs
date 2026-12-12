@@ -38,6 +38,27 @@ fn default_storage_is_named_edit_sessions() {
 }
 
 #[test]
+fn staged_edit_file_rejects_relative_paths() {
+    let path = PathBuf::from("content");
+    assert!(matches!(
+        StagedEditFile::from_absolute(path.clone()),
+        Err(EditTempError::NonAbsolutePath { path: rejected }) if rejected == path
+    ));
+}
+
+#[test]
+fn staged_edit_file_reads_bytes_and_reports_their_length() {
+    let root = tempdir().unwrap();
+    let session = materialize(root.path(), "staged");
+    let staged = StagedEditFile::from_absolute(session.file_path).unwrap();
+    let (mut reader, len) = staged.open_with_len().unwrap();
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, CONTENT);
+    assert_eq!(len, bytes.len() as u64);
+}
+
+#[test]
 fn writes_original_name_bytes_hash_and_manifest_at_exact_limit() {
     let root = tempdir().unwrap();
     let base = root.path().join("edit-sessions");

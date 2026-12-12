@@ -1,7 +1,5 @@
-use std::fs::File;
 use std::io::{self, Read};
 
-use helm_platform::fs_no_follow::open_regular_file;
 use helm_vfs::{FileType, VPath, VfsError, WriteHandle, WriteOptions};
 use sha2::{Digest, Sha256};
 
@@ -14,17 +12,17 @@ pub(crate) fn plan(
     target: &VPath,
     policy: ConflictPolicy,
 ) -> crate::Result<PlanItem> {
-    if policy != ConflictPolicy::Overwrite || !local.path.is_absolute() {
+    if policy != ConflictPolicy::Overwrite {
         return Err(OpsError::InvalidRequest {
-            message: "publishing an edit requires an absolute local path and Overwrite".into(),
+            message: "publishing an edit requires Overwrite".into(),
         });
     }
-    let bytes = open_regular_file(&local.path)
-        .and_then(|file| file.metadata().map_err(Into::into))
+    let (_, bytes) = local
+        .source
+        .open_with_len()
         .map_err(|error| OpsError::InvalidRequest {
             message: format!("cannot open the local edit for publishing: {error}"),
-        })?
-        .len();
+        })?;
     Ok(PlanItem::publish_local_file(
         target.clone(),
         Some(local),
@@ -59,7 +57,7 @@ fn publish(item: &PlanItem, ctx: &ItemContext<'_>) -> Result<Option<u64>, VfsErr
     let local = item.local_file().ok_or(VfsError::Unsupported {
         op: "resume_edit_session_publish",
     })?;
-    let source = open_regular_file(&local.path).map_err(io_error)?;
+    let (source, _) = local.source.open_with_len().map_err(io_error)?;
     let expected = local.expected_source_sha256.as_deref();
     let mut writer = ctx
         .provider
@@ -97,7 +95,7 @@ fn publish(item: &PlanItem, ctx: &ItemContext<'_>) -> Result<Option<u64>, VfsErr
 }
 
 fn stream(
-    mut source: File,
+    mut source: impl Read,
     writer: &mut WriteHandle,
     ctx: &ItemContext<'_>,
     buffer: &mut [u8],

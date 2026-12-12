@@ -35,8 +35,31 @@ pub enum EditTempError {
     CorruptManifest { path: PathBuf, reason: String },
     #[error("unsafe edit session path (link or unexpected file type): {path}")]
     UnsafePath { path: PathBuf },
+    #[error("staged edit file path must be absolute: {path}")]
+    NonAbsolutePath { path: PathBuf },
     #[error("edit session exceeds the {limit}-byte limit (read at least {observed} bytes)")]
     SizeLimitExceeded { limit: u64, observed: u64 },
+}
+
+/// An opaque reference to the private snapshot queued for edit write-back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedEditFile(PathBuf);
+
+impl StagedEditFile {
+    /// Validate the path form without opening the file.
+    pub fn from_absolute(path: PathBuf) -> Result<Self, EditTempError> {
+        if !path.is_absolute() {
+            return Err(EditTempError::NonAbsolutePath { path });
+        }
+        Ok(Self(path))
+    }
+
+    /// Open the snapshot without following a final-component link.
+    pub fn open_with_len(&self) -> Result<(Box<dyn Read + Send>, u64), EditTempError> {
+        let file = open_regular(&self.0)?;
+        let len = file.metadata()?.len();
+        Ok((Box::new(file), len))
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

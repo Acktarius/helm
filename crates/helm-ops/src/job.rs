@@ -6,12 +6,12 @@
 //! pre-scan, the runner and the journal each be tested without the other two.
 
 use helm_api::{ConflictPolicy, ErrorPolicy, JobId, JobState, OpKind, TransferOperation};
+use helm_platform::edit_temp::StagedEditFile;
 use helm_platform::trash::TrashItemRef;
 
 use crate::engine::WorkTotal;
 use helm_vfs::{FileType, VPath, VfsName};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
 /// Where a [`JobRequest::TrashRestore`] restores its items.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,7 +117,8 @@ pub enum JobRequest {
     CreateFile { path: VPath },
     /// Atomically publish an editor's private local file to its VFS target.
     PublishLocalFile {
-        source_os_path: PathBuf,
+        /// Absent on replay: the journal records the target but not the staging file.
+        source: Option<StagedEditFile>,
         target: VPath,
         /// Refuse to replace a target that no longer has these source bytes.
         expected_source_sha256: Option<String>,
@@ -584,7 +585,7 @@ pub(crate) struct TrashPurgePayload {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LocalFilePayload {
-    pub path: PathBuf,
+    pub source: StagedEditFile,
     pub expected_source_sha256: Option<String>,
     pub max_source_bytes: Option<u64>,
 }

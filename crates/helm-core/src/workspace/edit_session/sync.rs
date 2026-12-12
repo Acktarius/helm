@@ -1,7 +1,7 @@
 use std::io::{self, Read};
 
 use helm_ops::{ConflictPolicy, Engine, JobRequest, JobSpec};
-use helm_platform::edit_temp::{write_private_manifest, MaterializedSession};
+use helm_platform::edit_temp::{write_private_manifest, MaterializedSession, StagedEditFile};
 use helm_vfs::ReadHandle;
 use sha2::{Digest, Sha256};
 
@@ -121,12 +121,14 @@ impl Workspace {
                 limit,
             )?)
         };
+        let staged = StagedEditFile::from_absolute(snapshot.path().to_owned())
+            .map_err(EditSessionError::from)?;
         let job = self
             .engine()
             .ok_or(CoreError::NoEngine)?
             .submit(JobSpec::new(
                 JobRequest::PublishLocalFile {
-                    source_os_path: snapshot.path().to_owned(),
+                    source: Some(staged),
                     target: source,
                     expected_source_sha256,
                     max_source_bytes: Some(limit),

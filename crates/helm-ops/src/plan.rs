@@ -916,14 +916,17 @@ fn plan_single_write(provider: &dyn VfsProvider, spec: &JobSpec) -> Result<PlanI
         JobRequest::Mkdir { path } => PlanItem::create_dir(path.clone()),
         JobRequest::CreateFile { path } => PlanItem::create_file(path.clone()),
         JobRequest::PublishLocalFile {
-            source_os_path,
+            source,
             target,
             expected_source_sha256,
             max_source_bytes,
         } => {
+            let source = source.clone().ok_or_else(|| OpsError::InvalidRequest {
+                message: "publishing an edit requires its staged file".into(),
+            })?;
             return crate::publish_local::plan(
                 LocalFilePayload {
-                    path: source_os_path.clone(),
+                    source,
                     expected_source_sha256: expected_source_sha256.clone(),
                     max_source_bytes: *max_source_bytes,
                 },
