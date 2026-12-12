@@ -4,6 +4,7 @@ import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import type { Command, FailureDecision, JobInfo, QueueSummary } from "../generated/api";
 import { QueueConflictCard } from "./QueueConflictCard";
+import { outcomeText } from "./ElevationOffer";
 import { TransferDetails } from "./TransferDetails.tsx";
 import { JobPanel } from "./JobPanel";
 import { ActivityRow } from "./ActivityRow.tsx";
@@ -102,22 +103,30 @@ it("administrator retry shows exact actions and passes the reviewed digest only 
   await vi.waitFor(() => expect(sent[1]).toMatchObject({ RetryElevated: { job: 19, dry_run: false, expect_digest: "review" } }));
 });
 
-it("administrator retry reviews every eligible issue in a finished job before approval", async () => {
-  const job = { ...failure(), state: "CompletedWithErrors" as const, failure_count: 2, parked_failure: null, decisions: null };
+it("administrator retry explains structured refusal and change outcomes", () => {
+  expect(outcomeText({ ConsentUnavailable: { reason: "No agent" } })).toBe("Approval unavailable. No agent");
+  expect(outcomeText({ Changed: { what: "source" } })).toBe("Changed since review (source)");
+  expect(outcomeText({ HelperRefused: { reason: "Expired" } })).toBe("The request expired.");
+});
+
+it.each([2, 129])("administrator retry reviews all %i eligible issues before approval", async count => {
+  const job = { ...failure(), state: "CompletedWithErrors" as const, failure_count: count, parked_failure: null, decisions: null };
   const sent: Command[] = [];
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
-  const errors = ["/one","/two"].map(path => ({
+  const errors = Array.from({ length: count }, (_, i) => "/file-" + i).map(path => ({
     path, reason: "Access denied", elevation: { eligibility: "Eligible" as const, job: null, consent: null, outcome: null }
   }));
   const host = mount(() => createComponent(TransferDetails, { job, observation: undefined,
-    jobErrors: { errors, total: errors.length }, onClose: () => {}, onAction: () => {},
+    jobErrors: { errors: errors.slice(0, 50), total: errors.length }, onClose: () => {}, onAction: () => {},
     onLoadFileOutcomes: () => {}, onNeedJobErrors: () => {}, onAcknowledgeIssues: () => {},
     onElevate: async c => {
       sent.push(c);
       if (typeof c === "object" && "RetryElevated" in c && c.RetryElevated.dry_run) {
+        const { offset, len } = c.RetryElevated;
+        const page = errors.slice(offset, offset + len);
         return { ElevationPlan: {
-          digest: "both", count: 2, items: [0,1], prompts: 1, ineligible: [], ineligible_count: 0,
-          actions: errors.map(({path},i) => ({ RemoveFile: { source: {
+          digest: "both", count, items: page.map((_, i) => offset + i), prompts: 1, ineligible: [], ineligible_count: 0,
+          actions: page.map(({path},i) => ({ RemoveFile: { source: {
             path, identity: { volume: 1, id: [i,0], directory: false, size: 2, modified: 3, links: 1 }
           } } }))
         }};
@@ -129,11 +138,18 @@ it("administrator retry reviews every eligible issue in a finished job before ap
   const offer=host.querySelector<HTMLButtonElement>("[data-elevate-all]");
   expect(offer).not.toBeNull();
   offer!.click();
-  await vi.waitFor(() => expect(host.querySelectorAll(".elevation-review li")).toHaveLength(2));
-  expect(host.querySelector(".elevation-review")?.textContent).toContain("/two");
+  await vi.waitFor(() => expect(host.querySelectorAll(".elevation-review li")).toHaveLength(Math.min(128,count)));
   expect(sent).toHaveLength(1);
+  if (count > 128) {
+    expect(host.querySelector("[data-approve-elevation]")).toBeNull();
+    expect(host.querySelector(".elevation-review")?.textContent).toContain("Showing 1–128 of 129");
+    Array.from(host.querySelectorAll<HTMLButtonElement>(".elevation-review button")).find(b => b.textContent === "Next")!.click();
+    await vi.waitFor(() => expect(host.querySelectorAll(".elevation-review li")).toHaveLength(1));
+    expect(sent[1]).toMatchObject({ RetryElevated: { offset: 128, len: 128, dry_run: true, expect_digest: "both" } });
+  }
+  expect(host.querySelector(".elevation-review")?.textContent).toContain("/file-" + (count - 1));
   host.querySelector<HTMLButtonElement>("[data-approve-elevation]")!.click();
-  await vi.waitFor(() => expect(sent[1]).toMatchObject({ RetryElevated: { items: [], generation: null, dry_run: false, expect_digest: "both" } }));
+  await vi.waitFor(() => expect(sent.at(-1)).toMatchObject({ RetryElevated: { items: [], generation: null, dry_run: false, expect_digest: "both" } }));
 });
 
 it("administrator retry addresses the actual issue index on a later page", async () => {

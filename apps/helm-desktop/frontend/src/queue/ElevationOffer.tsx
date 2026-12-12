@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
-import type { ElevationAction, ElevationPlan, ElevationReason, FailureElevation, JobError, JobInfo } from "../generated/api";
+import type { ElevationAction, ElevationConsent, ElevationOutcome, ElevationPlan, ElevationReason, ElevationRefusal, FailureElevation, JobError, JobInfo } from "../generated/api";
 import { displayPathText } from "../nativePath";
 import type { QueueDispatchFn } from "./store";
 
@@ -40,10 +40,23 @@ function describe(action: ElevationAction): string {
     reviewPath(destination.path) + (destination.replace ? " (replace existing file)" : " (no overwrite)");
 }
 
-export function outcomeText(value: unknown): string {
+const refusals: Record<ElevationRefusal, string> = {
+  Expired: "The request expired.",
+  Replay: "This request was already used.",
+  DigestMismatch: "The request changed after review.",
+  Malformed: "The helper could not verify the request.",
+  WrongUser: "The request came from another user.",
+  WrongServer: "The helper could not verify who sent the request.",
+};
+
+export function outcomeText(value?: ElevationConsent | ElevationOutcome | null): string {
   if (value == null) return "";
-  if (typeof value !== "string") return displayPathText(JSON.stringify(value));
-  return value.replace(/([a-z])([A-Z])/g, "$1 $2");
+  if (typeof value === "string") return value.replace(/([a-z])([A-Z])/g, "$1 $2");
+  if ("HelperRefused" in value) return refusals[value.HelperRefused.reason];
+  if ("ConsentUnavailable" in value) return "Approval unavailable. " + displayPathText(value.ConsentUnavailable.reason);
+  if ("LaunchFailed" in value) return "Could not start the helper. " + displayPathText(value.LaunchFailed.reason);
+  if ("Changed" in value) return "Changed since review (" + displayPathText(value.Changed.what) + ")";
+  return displayPathText(value.Failed.reason);
 }
 
 export function ElevationOffer(props: {
