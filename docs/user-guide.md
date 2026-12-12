@@ -118,9 +118,11 @@ returns focus to the originating file list.
 
 Click blank space in a pane — below the last row, or anywhere in an empty
 folder — to make that pane active and clear its marks. The cursor stays where it
-was. Right-click blank space to open the **folder menu** instead: Paste, New
-Folder, New File, Add to Favorites, Refresh, Sort By a column, and Properties for the current
-folder itself. Opening it does not change your marks, and none of its actions
+was. To open the **folder menu**, click **⋯** beside Refresh in either pane.
+You can also right-click the current folder in the path, the pane's bottom
+status bar, or blank space below the rows. Use this menu to paste, create a
+folder or file, add a favorite, refresh, sort or inspect the current folder.
+Opening it does not change your marks, and none of its actions
 use the marked files. If the pane shows another folder or tab by the time you
 choose an action, Helm refuses and asks you to open the menu again. An action
 that cannot run right now (for example Paste while another clipboard action is
@@ -129,10 +131,15 @@ still finishing) is shown disabled with the reason.
 ### Toolbar (desktop)
 
 A single toolbar runs along the top of the window, above both panes. It carries
-back, forward and up, then Locations, Favorites, Quick view, Find files, and
+back, forward and up, then Files, Locations, Favorites, Quick view, Find files, Tools and
 Settings at the right end. Favorites is a split button: the star and word open
 the same saved-folders picker as Ctrl+D; the adjacent chevron opens the compact
 Favorites menu. New folder lives on F7 in the shortcut bar.
+
+Open **Files** to create files, folders and links, pack or unpack archives,
+test an archive, copy, move, rename or delete items, compare files, change
+attributes or view properties. Pack uses the marked items or the cursor row
+and proposes the other pane as the destination.
 
 **It acts on the pane you are in.** The toolbar is one global strip over two
 panes, so every button resolves the active pane at the moment you click it —
@@ -2899,7 +2906,10 @@ and what you can do next.
 
 Mark the targets, or place the cursor on one item. Open the destination folder
 in the other pane. Press **Ctrl+Shift+F5** or choose **Create link** from the
-command palette. The desktop file menu also offers this action. In the terminal,
+command palette. On the desktop, choose **Files → Create link**. On Windows,
+**Files → New junction** opens the same dialog with Junction selected. Choose
+the target folder in the active pane and the location for the new junction in
+the other pane. Check the destination and link name before choosing Create. In the terminal,
 use Tab to choose the kind and F2 to switch target form. A single link can have
 a new name. Multiple links keep their target names. Existing entries are never
 overwritten.

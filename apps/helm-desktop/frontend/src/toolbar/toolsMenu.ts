@@ -1,5 +1,5 @@
 /**
- * Pure model and viewport clamping for the toolbar Tools popover.
+ * Pure model and viewport clamping for the Files and Tools popovers.
  *
  * Groups space-usage actions and dual-pane compare/batch tools under one
  * toolbar dropdown so more tools can be added over time without crowding the
@@ -34,9 +34,36 @@ export const TOOLBAR_TOOLS_ACTION_IDS = [
 export type ToolbarToolsActionId = (typeof TOOLBAR_TOOLS_ACTION_IDS)[number];
 
 interface ToolSpec {
-  id: ToolbarToolsActionId;
+  id: ToolbarToolsActionId | FileActionId;
   icon: PhosphorIconName;
 }
+
+const FILE_GROUPS = [
+  { heading: "Create", items: [
+    { id: "file.create", icon: "file" },
+    { id: "file.mkdir", icon: "folderPlus" },
+    { id: "file.create_link", icon: "symlink" },
+  ] },
+  { heading: "Archives", items: [
+    { id: "file.pack", icon: "provArchive" },
+    { id: "file.unpack", icon: "dirOpen" },
+    { id: "file.archive_test", icon: "checkCircle" },
+  ] },
+  { heading: "Organize", items: [
+    { id: "file.copy", icon: "copy" },
+    { id: "file.move", icon: "arrowRight" },
+    { id: "file.rename", icon: "file" },
+    { id: "file.multi_rename.preview", icon: "wrench" },
+    { id: "file.trash", icon: "close" },
+  ] },
+  { heading: "Inspect", items: [
+    { id: "compare.files", icon: "columns" },
+    { id: "file.change_attributes", icon: "gear" },
+    { id: "file.properties", icon: "info" },
+  ] },
+] as const;
+
+type FileActionId = (typeof FILE_GROUPS)[number]["items"][number]["id"];
 
 const TOOL_GROUPS: ReadonlyArray<{ heading: string; items: readonly ToolSpec[] }> = [
   {
@@ -63,7 +90,7 @@ export const GIT_CHANGES_TOOL_ID = "vcs.git_changes";
 export const SVN_CHANGES_TOOL_ID = "vcs.svn_changes";
 
 export interface ToolbarToolsAction {
-  id: ToolbarToolsActionId | typeof GIT_CHANGES_TOOL_ID | typeof SVN_CHANGES_TOOL_ID;
+  id: ToolSpec["id"] | "new-junction" | typeof GIT_CHANGES_TOOL_ID | typeof SVN_CHANGES_TOOL_ID;
   title: string;
   binding: string | null;
   icon: PhosphorIconName;
@@ -84,9 +111,17 @@ export function toolbarToolsItemTestId(id: string): string {
  * Absent or untitled commands are omitted; empty groups are dropped.
  */
 export function toolbarToolsGroups(commands: readonly CommandInfo[]): ToolbarToolsGroup[] {
+  return projectGroups(commands, TOOL_GROUPS);
+}
+
+export function toolbarFilesGroups(commands: readonly CommandInfo[], junction: boolean): ToolbarToolsGroup[] {
+  return projectGroups(commands, FILE_GROUPS, junction);
+}
+
+function projectGroups(commands: readonly CommandInfo[], roster: typeof TOOL_GROUPS, junction = false): ToolbarToolsGroup[] {
   const byId = new Map(commands.map((command) => [command.id, command]));
   const groups: ToolbarToolsGroup[] = [];
-  for (const group of TOOL_GROUPS) {
+  for (const group of roster) {
     const actions: ToolbarToolsAction[] = [];
     for (const spec of group.items) {
       const command = byId.get(spec.id);
@@ -98,6 +133,9 @@ export function toolbarToolsGroups(commands: readonly CommandInfo[]): ToolbarToo
         binding: command.bindings[0] ?? null,
         icon: spec.icon,
       });
+      if (junction && spec.id === "file.create_link") {
+        actions.push({ id: "new-junction", title: "New junction…", binding: null, icon: "symlink" });
+      }
     }
     if (actions.length > 0) {
       groups.push({ heading: group.heading, actions });

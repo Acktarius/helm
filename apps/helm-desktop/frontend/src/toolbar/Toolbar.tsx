@@ -1,6 +1,6 @@
 /**
  * The app-owned toolbar (workspace-shell-redesign): back/forward/up, then
- * Locations/Favorites/Quick view/Find files, then a flexible gap, then
+ * Files/Locations/Favorites/Quick view/Find files/Tools, then a flexible gap, then
  * Settings. Sits above the panes as the topmost app-owned chrome strip —
  * native OS decorations stay native (VISUAL-CONTRACT.md correction 7); this
  * draws only the client-area bar below them.
@@ -33,6 +33,7 @@ import {
   clampToolsPopoverBounds,
   TOOLBAR_TOOLS_TEST_ID,
   toolbarToolsGroups,
+  toolbarFilesGroups,
   GIT_CHANGES_TOOL_ID,
   SVN_CHANGES_TOOL_ID,
   withVcsChanges,
@@ -80,6 +81,7 @@ export interface ToolbarProps {
   hotlistCommandId: string;
   quickViewCommandId: string;
   findCommandId: string;
+  onNewJunction?: () => void;
   onOpenGitChanges?: () => void;
   onOpenSvnChanges?: () => void;
 }
@@ -133,7 +135,7 @@ function NavButton(props: {
  * hide `.toolbar__label` (base.css, "toolbar width adaptation"), and
  * `display: none` takes the span out of the accessibility tree as well as the
  * paint — so without a name of its own this button would go from "Locations"
- * to an unnamed button at 52rem. Same name either way, so nothing changes for
+ * to an unnamed button at 55rem. Same name either way, so nothing changes for
  * a wide window.
  */
 function GroupButton(props: {
@@ -188,10 +190,10 @@ function initialToolsBounds(): SettingsPopoverBounds {
 
 export function Toolbar(props: ToolbarProps) {
   const [menuOpen, setMenuOpen] = createSignal(false);
-  const [toolsOpen, setToolsOpen] = createSignal(false);
+  const [actionMenu, setActionMenu] = createSignal<"files" | "tools" | null>(null);
   const [themeSnap, setThemeSnap] = createSignal(emptyThemeSnapshot());
   const [bounds, setBounds] = createSignal(initialPopoverBounds());
-  const [toolsBounds, setToolsBounds] = createSignal(initialToolsBounds());
+  const [actionBounds, setActionBounds] = createSignal(initialToolsBounds());
   const resolvedToolsItems = () =>
     withVcsChanges(
       props.toolsItems ?? toolbarToolsGroups(props.commands), !!props.onOpenGitChanges, !!props.onOpenSvnChanges,
@@ -204,9 +206,9 @@ export function Toolbar(props: ToolbarProps) {
   let menuRef: HTMLDivElement | undefined;
   let triggerRef: HTMLButtonElement | undefined;
   let popoverEl: HTMLDivElement | undefined;
-  let toolsMenuRef: HTMLDivElement | undefined;
+  let filesTriggerRef: HTMLButtonElement | undefined;
   let toolsTriggerRef: HTMLButtonElement | undefined;
-  let toolsPopoverEl: HTMLDivElement | undefined;
+  let actionPopoverEl: HTMLDivElement | undefined;
 
   const themeController = new SettingsMenuThemeController({
     onChange: setThemeSnap,
@@ -245,7 +247,7 @@ export function Toolbar(props: ToolbarProps) {
     if (!menuOpen()) return;
     setMenuOpen(false);
     themeController.close();
-    props.onMenuOpenChange?.(toolsOpen());
+    props.onMenuOpenChange?.(actionMenu() != null);
     // Drop the document listener here too, not only in `toggleMenu`. Escape
     // and choosing an item both close through this function, and without this
     // line the capture-phase handler outlived every one of them — harmless at
@@ -286,9 +288,11 @@ export function Toolbar(props: ToolbarProps) {
     closeMenu(false);
   }
 
-  function updateToolsBounds() {
-    const rect = toolsTriggerRef?.getBoundingClientRect();
-    setToolsBounds(
+  const actionTrigger = () => actionMenu() === "files" ? filesTriggerRef : toolsTriggerRef;
+
+  function updateActionBounds() {
+    const rect = actionTrigger()?.getBoundingClientRect();
+    setActionBounds(
       clampToolsPopoverBounds({
         trigger: {
           left: rect?.left ?? 0,
@@ -301,54 +305,55 @@ export function Toolbar(props: ToolbarProps) {
     );
   }
 
-  function focusFirstToolsControl() {
-    const first = toolsPopoverEl?.querySelector<HTMLElement>("button");
+  function focusFirstActionControl() {
+    const first = actionPopoverEl?.querySelector<HTMLElement>("button");
     first?.focus();
   }
 
-  function closeToolsMenu(restoreFocus: boolean) {
-    if (!toolsOpen()) return;
-    setToolsOpen(false);
+  function closeActionMenu(restoreFocus: boolean) {
+    if (actionMenu() == null) return;
+    const trigger = actionTrigger();
+    setActionMenu(null);
     props.onMenuOpenChange?.(menuOpen());
-    document.removeEventListener("pointerdown", onToolsDocumentPointerDown, true);
-    window.removeEventListener("resize", updateToolsBounds);
-    if (restoreFocus) toolsTriggerRef?.focus();
+    document.removeEventListener("pointerdown", onActionDocumentPointerDown, true);
+    window.removeEventListener("resize", updateActionBounds);
+    if (restoreFocus) trigger?.focus();
   }
 
-  function onToolsDocumentPointerDown(event: MouseEvent) {
+  function onActionDocumentPointerDown(event: MouseEvent) {
     const target = event.target;
-    if (target instanceof Node && toolsMenuRef?.contains(target)) return;
-    closeToolsMenu(false);
+    if (target instanceof Node && actionTrigger()?.parentElement?.contains(target)) return;
+    closeActionMenu(false);
   }
 
-  function openToolsMenu() {
-    if (toolsOpen()) return;
+  function openActionMenu(menu: "files" | "tools") {
+    if (actionMenu() === menu) return;
     closeMenu(false);
-    updateToolsBounds();
-    setToolsOpen(true);
+    setActionMenu(menu);
     props.onMenuOpenChange?.(true);
-    document.addEventListener("pointerdown", onToolsDocumentPointerDown, true);
-    window.addEventListener("resize", updateToolsBounds);
-    queueMicrotask(focusFirstToolsControl);
+    document.addEventListener("pointerdown", onActionDocumentPointerDown, true);
+    window.addEventListener("resize", updateActionBounds);
+    queueMicrotask(focusFirstActionControl);
   }
 
-  function toggleToolsMenu() {
-    if (toolsOpen()) {
-      closeToolsMenu(false);
+  function toggleActionMenu(menu: "files" | "tools") {
+    if (actionMenu() === menu) {
+      closeActionMenu(false);
       return;
     }
-    openToolsMenu();
+    openActionMenu(menu);
   }
 
-  function onToolsMenuFocusOut(event: FocusEvent) {
+  function onActionMenuFocusOut(event: FocusEvent) {
     const next = event.relatedTarget;
-    if (next instanceof Node && toolsMenuRef?.contains(next)) return;
-    closeToolsMenu(false);
+    if (event.currentTarget !== actionTrigger()?.parentElement) return;
+    if (next instanceof Node && actionTrigger()?.parentElement?.contains(next)) return;
+    closeActionMenu(false);
   }
 
   function openMenu() {
     if (menuOpen()) return;
-    closeToolsMenu(false);
+    closeActionMenu(false);
     updateBounds();
     setMenuOpen(true);
     props.onMenuOpenChange?.(true);
@@ -360,17 +365,17 @@ export function Toolbar(props: ToolbarProps) {
 
   createEffect(() => {
     if (menuOpen()) updateBounds();
-    if (toolsOpen()) updateToolsBounds();
+    if (actionMenu() != null) updateActionBounds();
   });
 
   onCleanup(() => document.removeEventListener("pointerdown", onDocumentPointerDown, true));
-  onCleanup(() => document.removeEventListener("pointerdown", onToolsDocumentPointerDown, true));
+  onCleanup(() => document.removeEventListener("pointerdown", onActionDocumentPointerDown, true));
   onCleanup(() => window.removeEventListener("resize", updateBounds));
-  onCleanup(() => window.removeEventListener("resize", updateToolsBounds));
+  onCleanup(() => window.removeEventListener("resize", updateActionBounds));
 
   function activate(id: string) {
     closeMenu(true);
-    closeToolsMenu(true);
+    closeActionMenu(true);
     props.onActivate(id);
   }
 
@@ -389,9 +394,9 @@ export function Toolbar(props: ToolbarProps) {
         if (event.key === "Escape" && menuOpen()) {
           event.stopPropagation();
           closeMenu(true);
-        } else if (event.key === "Escape" && toolsOpen()) {
+        } else if (event.key === "Escape" && actionMenu() != null) {
           event.stopPropagation();
-          closeToolsMenu(true);
+          closeActionMenu(true);
         }
       }}
     >
@@ -419,6 +424,33 @@ export function Toolbar(props: ToolbarProps) {
 
       <span class="toolbar__divider" aria-hidden="true" />
 
+      <div class="toolbar__menu" onFocusOut={onActionMenuFocusOut}>
+        <button type="button" class="toolbar__group-button" ref={filesTriggerRef}
+          data-testid="toolbar-files-menu" aria-label="Files" title="Files"
+          aria-haspopup="dialog" aria-expanded={actionMenu() === "files"} aria-controls="toolbar-files-popover"
+          onClick={() => toggleActionMenu("files")}
+          on:keydown={event => {
+            if (event.key === "Enter" || event.key === " " || event.key === "ArrowDown") {
+              event.preventDefault();
+              event.stopPropagation();
+              if (!event.repeat) openActionMenu("files");
+            }
+          }}>
+          <Glyph name="file" />
+          <span class="toolbar__label">Files</span>
+          <Glyph name="caretDown" class="toolbar__caret" />
+        </button>
+        <Show when={actionMenu() === "files"}>
+          <ToolsPopover files groups={toolbarFilesGroups(props.commands, !!props.onNewJunction)}
+            bounds={actionBounds()} popoverRef={el => { actionPopoverEl = el; }}
+            onActivate={id => {
+              if (id === "new-junction") {
+                closeActionMenu(true);
+                props.onNewJunction?.();
+              } else activate(id);
+            }} />
+        </Show>
+      </div>
       <GroupButton
         icon="dir"
         label="Locations"
@@ -461,22 +493,22 @@ export function Toolbar(props: ToolbarProps) {
         testId={TOOLBAR_FIND_TEST_ID}
         onClick={() => activate(props.findCommandId)}
       />
-      <div class="toolbar__menu" ref={toolsMenuRef} onFocusOut={onToolsMenuFocusOut}>
+      <div class="toolbar__menu" onFocusOut={onActionMenuFocusOut}>
         <button
           type="button"
           class="toolbar__group-button"
           data-testid={TOOLBAR_TOOLS_TEST_ID}
           aria-haspopup="dialog"
-          aria-expanded={toolsOpen()}
+          aria-expanded={actionMenu() === "tools"}
           aria-controls="toolbar-tools-popover"
           aria-label="Tools"
           title="Tools"
           ref={toolsTriggerRef}
-          onClick={() => toggleToolsMenu()}
+          onClick={() => toggleActionMenu("tools")}
           onKeyDown={(event) => {
-            if (event.key === "ArrowDown" && !toolsOpen()) {
+            if (event.key === "ArrowDown" && actionMenu() == null) {
               event.preventDefault();
-              openToolsMenu();
+              openActionMenu("tools");
             }
           }}
         >
@@ -484,13 +516,13 @@ export function Toolbar(props: ToolbarProps) {
           <span class="toolbar__label">Tools</span>
           <Glyph name="caretDown" class="toolbar__caret" />
         </button>
-        <Show when={toolsOpen()}>
+        <Show when={actionMenu() === "tools"}>
           <ToolsPopover
             groups={resolvedToolsItems()}
-            bounds={toolsBounds()}
+            bounds={actionBounds()}
             onActivate={(id) => {
               if (id === GIT_CHANGES_TOOL_ID || id === SVN_CHANGES_TOOL_ID) {
-                closeToolsMenu(true);
+                closeActionMenu(true);
                 const open = id === GIT_CHANGES_TOOL_ID ? props.onOpenGitChanges : props.onOpenSvnChanges;
                 open?.();
               } else {
@@ -498,7 +530,7 @@ export function Toolbar(props: ToolbarProps) {
               }
             }}
             popoverRef={(el) => {
-              toolsPopoverEl = el;
+              actionPopoverEl = el;
             }}
           />
         </Show>

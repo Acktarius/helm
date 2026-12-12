@@ -1,11 +1,13 @@
 import { createSignal, For, onMount, Show } from "solid-js";
 import type { LinkOptions, LinkKind } from "../generated/api";
 import { trapTabFocus } from "../overlays/focusTrap";
+import { displayPath } from "../nativePath";
 
 const kinds = ["symlink", "hardlink", "junction"] as const;
 const labels = { symlink: "Symbolic link", hardlink: "Hard link", junction: "Junction" };
 
 export function LinkPrompt(props: {
+  initialKind?: LinkKind;
   load: () => Promise<LinkOptions>;
   submit: (args: Record<string, string>) => Promise<void>;
   cancel: () => void;
@@ -22,7 +24,7 @@ export function LinkPrompt(props: {
     dialog.focus();
     try {
       const result = await props.load();
-      setKind(result.preferred);
+      setKind(props.initialKind ?? result.preferred);
       setName(result.name ?? "");
       setOptions(result);
       dialog.querySelector<HTMLInputElement>("input:checked:not(:disabled)")?.focus();
@@ -54,8 +56,8 @@ export function LinkPrompt(props: {
     }}>
     <header class="name-prompt__header"><h2 class="name-prompt__title">Create link</h2></header>
     <Show when={options()} fallback={!error() && <p role="status">Checking...</p>}>{data => <>
-      <p>Link folder: {data().destination}</p>
-      <Show when={data().count > 1} fallback={<p>Target: {data().absolute}</p>}>
+      <p>Link folder: {displayPath(data().destination)}</p>
+      <Show when={data().count > 1} fallback={<p>Target: {displayPath(data().absolute ?? "")}</p>}>
         <p>{data().count} targets selected</p>
       </Show>
       <For each={kinds}>{key => {

@@ -1662,17 +1662,23 @@ export function FilePanel(props: FilePanelProps) {
   // started on a row, so rows keep their click, checkbox and drag behavior.
   const backgroundPointer = createPaneBackgroundPointer();
 
-  function publishBackgroundContextMenu(event: MouseEvent) {
+  function publishBackgroundContextMenu(event: MouseEvent, trigger?: HTMLButtonElement) {
     const rendered = window_();
     if (scroller == null || rendered == null) return;
+    const rect = trigger?.getBoundingClientRect();
     props.onBackgroundContextMenu({
       kind: "folder",
       side: props.side,
       tab: props.tab,
       source: {pane:props.side,tab:props.tab,source_id:rendered.source_id ?? 0,generation:rendered.generation,fallback_index:null},
-      anchor: { x: event.clientX, y: event.clientY },
-      origin: scroller,
+      anchor: rect ? { x: rect.left, y: rect.bottom } : { x: event.clientX, y: event.clientY },
+      origin: trigger ?? scroller,
     });
+  }
+
+  function openFolderMenu(event: MouseEvent) {
+    event.preventDefault();
+    publishBackgroundContextMenu(event);
   }
 
   function handleBackgroundMouseDown(event: MouseEvent) {
@@ -1797,6 +1803,9 @@ export function FilePanel(props: FilePanelProps) {
                     aria-current={index() === snapshot().breadcrumbs.length - 1 ? "location" : undefined}
                     aria-label={index() === 0 && crumb.target === "/" && pathHost() === "windows" ? "Drives and locations" : crumbLabel(crumb)}
                     hidden={isCrumbHidden(index(), hiddenCrumbs())}
+                    onContextMenu={event => {
+                      if (index() === snapshot().breadcrumbs.length - 1) openFolderMenu(event);
+                    }}
                     onClick={() => void navigateBreadcrumb(crumb.target)}>
                     <Show when={index() === 0} fallback={crumbLabel(crumb)}>
                       <span class={providerChipClass(snapshot().provider_kind)} data-testid={`pane-${props.side}-provider`}>
@@ -1891,6 +1900,20 @@ export function FilePanel(props: FilePanelProps) {
             >
               <svg class="panel__refresh-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
                 <path d={phosphorPaths.arrowClockwise} />
+              </svg>
+            </button>
+            <button type="button" class="panel__folder-menu"
+              data-testid={`pane-${props.side}-folder-menu`}
+              aria-label={`${paneLabel()} folder actions`} title="Folder actions" aria-haspopup="menu"
+              on:keydown={event => {
+                if (event.key === "Enter" || event.key === " " || event.key === "ArrowDown") {
+                  claimPaneKey(event);
+                  if (!event.repeat) event.currentTarget.click();
+                }
+              }}
+              onClick={event => publishBackgroundContextMenu(event, event.currentTarget)}>
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <circle cx="4" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="20" cy="12" r="2" />
               </svg>
             </button>
           </div>;
@@ -2505,7 +2528,7 @@ export function FilePanel(props: FilePanelProps) {
         </Show>
         {props.folderTree}
       </div>
-      <footer class="panel__footer" data-testid={paneFooterTestId(props.side)}>
+      <footer class="panel__footer" data-testid={paneFooterTestId(props.side)} onContextMenu={openFolderMenu}>
         <div class="panel__footer-left">
           <span class="panel__footer-summary" data-testid={`pane-${props.side}-summary`}>
             {selectionSummary()}

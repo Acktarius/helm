@@ -60,6 +60,7 @@ afterEach(() => {
 
 function mount() {
   const onDriveMenu = vi.fn();
+  const folderMenu = vi.fn();
   const navigate: Command[] = [];
   const send = vi.fn(async (command: Command) => { navigate.push(command); return null; });
   const host = document.createElement("div"); document.body.append(host);
@@ -68,14 +69,38 @@ function mount() {
     commandGateway: new CoreCommandGateway(send),
     refreshWorkspace: vi.fn(async () => ({ active_side: "right", left: { active_tab: 4 }, right: { active_tab: 3 } } as WorkspaceSnapshot)),
     onDriveMenu, onFavorites: vi.fn(), onRowClick: vi.fn(), onRowToggle: vi.fn(), onRowActivate: vi.fn(),
-    onContextMenu: vi.fn(), onBackgroundClick: vi.fn(), onBackgroundContextMenu: vi.fn(), onPointerDragDown: vi.fn(), onCursorRow: vi.fn(),
+    onContextMenu: vi.fn(), onBackgroundClick: vi.fn(), onBackgroundContextMenu: folderMenu, onPointerDragDown: vi.fn(), onCursorRow: vi.fn(),
   }), host);
   const $ = <T extends HTMLElement>(selector: string) => host.querySelector<T>(selector);
-  return { host, onDriveMenu, $, list: () => $<HTMLElement>(".panel__scroller")! };
+  return { host, onDriveMenu, folderMenu, $, list: () => $<HTMLElement>(".panel__scroller")! };
 }
 const key = (target: Element, name: string) => target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
 
 describe("breadcrumb bar (UX-09)", () => {
+  it.each(["Enter", " "])("folder menu consumes %s before it reaches the cursor row", async keyName => {
+    const { $, folderMenu } = mount(); await settle();
+    const button = $<HTMLButtonElement>('[data-testid="pane-right-folder-menu"]')!;
+    expect(key(button, keyName)).toBe(false);
+    expect(folderMenu).toHaveBeenCalledTimes(1);
+  });
+  it("opens the same folder scope from the toolbar, current crumb and pane footer", async () => {
+    const { $, folderMenu, list } = mount(); await settle();
+    const button = $<HTMLButtonElement>('[data-testid="pane-right-folder-menu"]')!;
+    button.getBoundingClientRect = () => new DOMRect(220, 30, 24, 24);
+    button.click();
+    expect(folderMenu).toHaveBeenCalledWith(expect.objectContaining({ origin: button, anchor: { x: 220, y: 54 } }));
+    for (const selector of ['[aria-current="location"]', '.panel__footer-summary']) {
+      const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 72 });
+      $(selector)!.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(folderMenu).toHaveBeenLastCalledWith(expect.objectContaining({ origin: list(), anchor: { x: 120, y: 72 } }));
+    }
+    $('nav button[data-target="/"]')!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    expect(folderMenu).toHaveBeenCalledTimes(3);
+    for (const [intent] of folderMenu.mock.calls) {
+      expect(intent.source).toEqual({ pane: "right", tab: 3, source_id: 7, generation: 1, fallback_index: null });
+    }
+  });
   it("fits by hiding the fewest leading ancestors, never the root or the current folder", () => {
     expect(fitHiddenCrumbs(8, (hidden) => (8 - hidden) * CRUMB <= BAR)).toBe(4);
     expect(fitHiddenCrumbs(8, () => false)).toBe(6);
