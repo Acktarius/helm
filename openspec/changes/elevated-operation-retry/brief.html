@@ -1,4 +1,4 @@
-<!-- forge-brief-specs-hash:37d165627054ee22 -->
+<!-- forge-brief-specs-hash:f2200eddee35b1cb -->
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><title>Retry a refused operation in Helm</title>
 <style>body{max-width:48rem;margin:3rem auto;padding:0 1rem;font:1rem/1.55 system-ui;color:#172734;background:white}h2{font-size:1.2rem;margin-top:2rem}code{overflow-wrap:anywhere}</style>
@@ -9,7 +9,7 @@
 <li>See which files will change and why other items cannot be retried.</li>
 <li>Check the result for each item in queue history. Declining changes nothing.</li></ul>
 <h2>How it works</h2>
-<p>Helm checks what failed and whether the first attempt left anything unfinished. After you confirm, Windows or Linux asks for approval. A temporary helper checks the request and file identities again, performs only the listed steps, reports the results and exits.</p>
+<p>Helm checks what failed and whether the first attempt left anything unfinished. After you confirm, Helm requests system approval. Windows may skip the second prompt if UAC is off or policy allows automatic approval. A temporary helper checks the request and file identities again, performs only the listed steps, reports the results and exits.</p>
 <pre class="mermaid">flowchart LR
 A[Access denied] --> B[Review actions]
 B --> C{System approval}
@@ -21,6 +21,7 @@ E --> F</pre>
 <p>Choose <b>Retry with administrator rights</b> (E) on a failure or open Details → Issues. Scripts can preview with <code>queue retry-elevated JOB --dry-run --json</code> and pass the reviewed digest with <code>--expect-digest</code>. Turn off the offer in Safety settings.</p>
 <h2>Risks and open questions</h2>
 <p>Administrator changes cannot be undone in Helm. Large requests may need several approvals. The system may still deny access. After a crash, check files with unknown results before retrying. Real consent needs testing on installed Windows and Linux packages.</p>
+<p>On Linux, Helm refuses to remove, rename or replace an entry if another process could swap it before the change. Helm explains the refusal and still offers safe copies and new folders.</p>
 <h2>Out of scope</h2>
 <p>Remote files, archives, trash, scanning, macOS, portable installs and running the entire file manager as administrator.</p>
 <h2>Work overview</h2>
