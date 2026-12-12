@@ -19,6 +19,9 @@ members = [
 # product's lockfile, CI matrix, or coverage gates. See spikes/README.md.
 exclude = ["spikes"]
 
+[workspace.package]
+license = "GPL-3.0-only"
+
 [workspace.dependencies]
 derive_more = { version = "2.1", default-features = false, features = ["debug"] }
 thiserror = "2"

@@ -199,6 +199,18 @@ MVP exit criterion green.
 
 Do not treat a green packaging workflow as proof that soak passed.
 
+## Licenses and source code
+
+Helm uses the [GNU GPL version 3 only](../LICENSE). Before publishing binaries,
+include the license and applicable third-party notices. Alongside the downloads,
+provide free access to the complete corresponding source for that exact build,
+including build scripts and any changes to dependencies. Verify the source
+from a clean checkout. See [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6).
+
+Keep the optional `unrar` feature off in distributed builds. The native UnRAR
+code bundled by `unrar_sys` has restrictions beyond the Rust wrapper's
+license. Helm grants no linking exception for it. See [ADR-0031](adr/0031-rar-behind-default-off-unrar-feature.md).
+
 ## PDF renderer notices
 
 Desktop bundles include the locked Hayro and embedded asset notices as a

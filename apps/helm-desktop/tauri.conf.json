@@ -26,7 +26,11 @@
   },
   "bundle": {
     "active": true,
-    "resources": ["resources/PDF-THIRD-PARTY-NOTICES.txt"],
+    "resources": {
+      "../../LICENSE": "LICENSE.txt",
+      "frontend/src/icons/PHOSPHOR-LICENSE": "resources/PHOSPHOR-LICENSE.txt",
+      "resources/PDF-THIRD-PARTY-NOTICES.txt": "resources/PDF-THIRD-PARTY-NOTICES.txt"
+    },
     "targets": [
       "appimage",
       "deb",

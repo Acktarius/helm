@@ -1,6 +1,7 @@
 [package]
 name = "helm-api"
 version = "0.2.0"
+license.workspace = true
 edition = "2021"
 description = "Helm frontend API types: commands, queries, events"
 autotests = false  # tests/*.rs are modules of tests/integration.rs (see AGENTS.md, "Tests")

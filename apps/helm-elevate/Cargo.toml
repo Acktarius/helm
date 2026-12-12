@@ -1,6 +1,7 @@
 [package]
 name = "helm-elevate"
 version = "0.1.0"
+license.workspace = true
 edition = "2021"
 publish = false
 description = "Single-request administrator-approved file operations for Helm"

@@ -1,6 +1,7 @@
 [package]
 name = "helm-vfs"
 version = "0.1.0"
+license.workspace = true
 edition = "2021"
 description = "Helm VFS: VfsProvider trait and providers"
 autotests = false  # tests/*.rs are modules of tests/integration.rs (see AGENTS.md, "Tests")

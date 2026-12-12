@@ -1,6 +1,7 @@
 [package]
 name = "helm-platform"
 version = "0.1.0"
+license.workspace = true
 edition = "2021"
 description = "Helm OS-specific integration behind portable traits"
 autotests = false  # tests/*.rs are modules of tests/integration.rs (see AGENTS.md, "Tests")

@@ -1,7 +1,14 @@
 # Helm
 
-A cross-platform, dual-pane file manager in the spirit of Total Commander —
-keyboard-first, focused, and fast. Not a feature-parity clone.
+**Fast through folders. Careful with files.**
+
+Helm is a free, open-source, dual-pane file manager for Windows, Linux and
+macOS. It brings the familiar keys of Total Commander to the desktop and
+terminal, with a command-line interface for the work you want to automate.
+
+Our goal is to make Helm the best file manager for developers and power
+users, from the first keystroke in a huge folder to the last file in a
+transfer. [Read what we strive for](docs/vision.md).
 
 Helm is an early release (MVP candidate). Status by phase is in
 [`docs/MVP-PLAN.md`](docs/MVP-PLAN.md) and [`docs/roadmap.md`](docs/roadmap.md).
@@ -65,6 +72,12 @@ Contributors and coding agents: start with [`AGENTS.md`](AGENTS.md).
 
 ## License
 
-Free for personal and noncommercial use under the PolyForm Noncommercial
-License 1.0.0. Use by for-profit organizations needs a commercial license.
-See [`LICENSE.md`](LICENSE.md).
+Copyright © 2026 Iztok Kacin.
+
+Helm is free to use at home and at work, including in commercial
+organizations. All features are available to everyone.
+
+You may redistribute and modify Helm under the [GNU General Public License,
+version 3 only](LICENSE) (`GPL-3.0-only`). Helm comes without warranty.
+Third-party code and assets retain their own licenses. See the
+[distribution notes](docs/packaging.md#licenses-and-source-code).
