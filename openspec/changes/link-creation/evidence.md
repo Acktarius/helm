@@ -5,11 +5,21 @@ On Windows NTFS the Forge product loop used a temporary tree and a durable
 queue. It created a junction, a hard link and a relative symbolic link,
 checked node identity and relative text, then ran a separate CLI Undo for
 each. The link disappeared each time and the original file retained its
-contents. Windows allowed symbolic links. The privilege refusal branch,
-Linux and macOS have no native evidence from this run.
+contents. Windows allowed symbolic links. The Windows privilege refusal branch
+and macOS were not exercised.
 
-This host has the OpenSSH client only. No real OpenSSH server was available
-for the argument-order experiment. Remote symbolic links remain disabled.
+## SFTP argument order
+
+Under Ubuntu 22.04 on WSL, the OpenSSH 8.9p1 SFTP server (Ubuntu package
+`1:8.9p1-3ubuntu0.18`) ran over standard input and output in a temporary
+directory. The test negotiated SFTP v3 and sent both SSH_FXP_SYMLINK
+orders against an existing file. Sending `alias`, then `../shared/data`,
+returned status 4 and created no alias. Sending `../shared/data`, then
+`alias`, returned status 0. Both SSH_FXP_READLINK and the filesystem
+returned exactly `../shared/data`. Reading the alias returned the original
+bytes. Helm now advertises symbolic links and uses target-first order for
+OpenSSH banners. The test exercised the real subsystem directly, without
+a network listener or SSH authentication.
 
 ## Decision record draft
 
@@ -25,7 +35,7 @@ and removes only that entry. A filename alone cannot identify a replacement.
 The embedded SFTP server did not announce the hard-link extension. Its
 capabilities excluded hard links. The draft-order fixture returned exactly
 `../shared/data` over SSH_FXP_READLINK after the symbolic-link request.
-That protocol test leaves the public capability disabled. The shared write conformance tests
+The shared write conformance tests
 passed for the local provider, FakeVfs and unsupported providers. The
 desktop production build and 84 dialog, history and queue tests passed.
 The 85 context-menu tests and contrast gate passed. The Windows CLI loop
@@ -38,7 +48,7 @@ ancestors and checks the target directory identity against the destination
 ancestors. A second review also prompted independent CLI result reporting,
 explicit link history and retry support, and distinct target and destination
 labels. Unix Undo now moves the entry into a private directory and checks
-the moved node before unlinking it. Native Linux verification remains open.
+the moved node before unlinking it.
 
 The queue tests covered an occupant arriving after scan, rejecting an
 overwrite offer, cancelling a parked job, mixed volumes and kinds, a typed
@@ -79,5 +89,34 @@ run alone on a source export of the unmodified base commit `019e2ac2`:
   out waiting for Git markers in the TUI.
 
 Neither baseline failure was changed or suppressed. The full suite remains
-red. Linux tasks 2.1 and 7.1 still require a native run or explicit WSL
-authorization. No macOS result is claimed.
+red on the pre-merge branch.
+
+## Linux verification
+
+Ubuntu 22.04 on WSL 2 used its native filesystem with four CPUs, 5,930 MiB
+of RAM and 1,024 MiB of swap. A temporary tree and a durable CLI queue
+exercised absolute and relative symbolic links and a hard link. The stored
+paths matched the absolute source and `../source/sample`. The hard link
+had the same device and inode as the source, with two names. Each separate
+`helm-cli undo` removed only its link and left the source bytes intact.
+
+The fail policy returned `AlreadyExists`. Rename created `sample (2)` and
+Undo removed that name while preserving the occupant. The check returned
+`junction.status = unavailable` and an attempted junction failed.
+
+All three CLI link tests passed. Local and SFTP write conformance, Linux
+Undo replay after detaching a link, and the provider tests for stored
+relative text and extension negotiation passed. The focused Windows run
+also passed all 18 selected CLI and provider tests. Grok 4.7 approved
+the SFTP change after the OpenSSH experiment.
+
+A broader Linux build could not compile the core integration binary.
+`managed_unified_root` and `recorded_drag_export` reference `dunce`,
+a Windows-only dependency in that crate. These files and the dependency
+declaration were unchanged from the base.
+
+The full Linux provider run passed 235 unit tests and 320 integration
+tests, with two ignored. The sole failure,
+`scoped_recovery_permission_error_is_typed_and_preserves_everything`,
+also failed in isolation at the same assertion on an unmodified export
+of `019e2ac2`. Both core link unit tests passed.
