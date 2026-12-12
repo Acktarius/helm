@@ -628,6 +628,21 @@ describe("claiming native defaults during dispatch", () => {
     return routed;
   });
 
+  it("claims pane Ctrl+A before the webview can select the next Shift+F8 dialog", async () => {
+    const h = harness(async () => ({ kind: "executed", id: "select.all" }));
+    const routed = routeKeyDown(navEvent(h, "a", { ctrlKey: true }), h.deps);
+    expect(h.prevented).toBe(1);
+    await routed;
+    expect(h.executed).toEqual([{ id: "select.all" }]);
+  });
+
+  it("keeps Ctrl+A native in text fields", async () => {
+    const h = harness(async () => ({ kind: "executed", id: "select.all" }));
+    await routeKeyDown({ ...navEvent(h, "a", { ctrlKey: true }), target: { tagName: "INPUT" } }, h.deps);
+    expect(h.prevented).toBe(0);
+    expect(h.fed).toEqual([]);
+  });
+
   it("claims F5 synchronously — its webview default reloads the page", () => {
     let resolve!: (outcome: FeedOutcome) => void;
     const h = harness(() => new Promise<FeedOutcome>((r) => (resolve = r)));
