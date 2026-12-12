@@ -769,6 +769,7 @@ pub struct App {
     displayed_activity: Vec<JobId>,
     job_cache: std::collections::HashMap<JobId, JobInfo>,
     job_generations: std::collections::HashMap<JobId, u64>,
+    elevation_review: Option<ElevationReview>,
     visible_job_errors: Option<JobId>,
     job_error_cache: std::collections::HashMap<JobId, JobErrorWindow>,
     #[cfg(test)]
@@ -992,6 +993,7 @@ impl App {
             displayed_activity: Vec::new(),
             job_cache: std::collections::HashMap::new(),
             job_generations: std::collections::HashMap::new(),
+            elevation_review: None,
             visible_job_errors: None,
             job_error_cache: std::collections::HashMap::new(),
             #[cfg(test)]
@@ -7102,6 +7104,9 @@ impl App {
     }
 
     fn handle_jobs_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        if let Some(result) = self.elevation_key(event) {
+            return result;
+        }
         use crossterm::event::KeyCode;
 
         if matches!(
@@ -11585,6 +11590,51 @@ impl App {
         theme: &TuiTheme,
         settings_error: Option<&str>,
     ) {
+        if let Some(review) = &mut self.elevation_review {
+            let block = Block::default()
+                .borders(Borders::ALL)
+                .style(theme.surface)
+                .border_style(theme.active_border)
+                .title(" Retry with administrator rights ");
+            let inner = block.inner(area);
+            let mut rows = vec![format!(
+                "Job #{} · {} action(s). Helm cannot undo these changes.",
+                review.job, review.plan.count
+            )];
+            for action in &review.plan.actions {
+                rows.extend(presentation::wrap(
+                    &elevation_action(action),
+                    usize::from(inner.width.max(1)),
+                ));
+            }
+            let height = inner.height.saturating_sub(2);
+            review.scroll = review
+                .scroll
+                .min(rows.len().saturating_sub(height as usize));
+            frame.render_widget(Clear, area);
+            frame.render_widget(block, area);
+            frame.render_widget(
+                Paragraph::new(
+                    rows.into_iter()
+                        .skip(review.scroll)
+                        .take(height as usize)
+                        .map(Line::from)
+                        .collect::<Vec<_>>(),
+                )
+                .style(theme.primary),
+                inner,
+            );
+            frame.render_widget(
+                Paragraph::new("↑/↓ Review   Y Ask for approval   Esc Cancel").style(theme.warning),
+                Rect::new(
+                    inner.x,
+                    inner.y + height,
+                    inner.width,
+                    inner.height - height,
+                ),
+            );
+            return;
+        }
         let layout = calculate_activity_layout(
             area,
             ShellSurface::Jobs,
@@ -12354,6 +12404,9 @@ impl App {
                             presentation::escape(failure.target.as_str()),
                             presentation::escape(&display_path_text(&failure.reason))
                         ));
+                        if let Some(info) = &failure.elevation {
+                            facts.push_str(&format!("\n{}", elevation_hint(info)));
+                        }
                         if let Some(helm_api::ParkedDecisions::Failure(choices)) =
                             &observed.decisions
                         {
@@ -12519,7 +12572,12 @@ impl App {
                 .iter()
                 .map(|error| {
                     Line::from(presentation::escape(&format!(
-                        "{}: {}{}",
+                        "{}{}: {}{}",
+                        error
+                            .elevation
+                            .as_ref()
+                            .map(|info| format!("{} · ", elevation_hint(info)))
+                            .unwrap_or_default(),
                         display_path_text(error.path.as_str()),
                         display_path_text(&error.reason),
                         match error.kind {
@@ -14038,6 +14096,10 @@ fn pane_snapshot(snapshot: &WorkspaceSnapshot, side: PaneSide) -> &helm_api::Pan
 }
 
 fn job_state_marker(job: &JobInfo) -> &'static str {
+    if job.state == JobState::Running && job.elevation.as_ref().is_some_and(|a| a.consent.is_none())
+    {
+        return "Waiting for administrator approval";
+    }
     if job.awaiting_resume {
         return "RECOVERY";
     }
@@ -14105,6 +14167,16 @@ fn failure_controls(job: &JobInfo) -> String {
 }
 
 fn job_detail_text(job: &JobInfo) -> String {
+    if let Some(audit) = &job.elevation {
+        let status = audit.consent.as_ref().map_or_else(
+            || "Waiting for administrator approval".to_owned(),
+            |c| format!("{c:?}"),
+        );
+        return presentation::escape(&format!(
+            "#{} Administrator retry for #{} · {} · {:?}",
+            job.id, audit.origin, status, audit.outcomes
+        ));
+    }
     let progress = if let Some(done) =
         crate::transfer::processed_bytes(job).filter(|_| job.progress.bytes_total > 0)
     {
@@ -29336,6 +29408,7 @@ record_recent_folders = false
         let fixture = fixture();
         let mut app = open_app(fixture.path());
         let failed = JobInfo {
+            elevation: None,
             transfer: None,
             id: JobId::new(76),
             verb: "copy".to_string(),
@@ -29361,6 +29434,7 @@ record_recent_folders = false
             retry: None,
         };
         let running = JobInfo {
+            elevation: None,
             transfer: None,
             id: JobId::new(77),
             state: JobState::Running,
@@ -29424,6 +29498,7 @@ record_recent_folders = false
         let fixture = fixture();
         let mut app = open_app(fixture.path());
         let job = JobInfo {
+            elevation: None,
             transfer: None,
             id: JobId::new(77),
             verb: "copy".to_string(),
@@ -29487,6 +29562,7 @@ record_recent_folders = false
         let fixture = fixture();
         let mut app = open_app(fixture.path());
         let first = JobInfo {
+            elevation: None,
             transfer: None,
             id: JobId::new(91),
             verb: "copy".to_string(),
@@ -29512,6 +29588,7 @@ record_recent_folders = false
             retry: None,
         };
         let second = JobInfo {
+            elevation: None,
             transfer: None,
             id: JobId::new(92),
             ..first.clone()
@@ -29562,6 +29639,7 @@ record_recent_folders = false
         let fixture = fixture();
         let mut app = open_app(fixture.path());
         let replacement = JobInfo {
+            elevation: None,
             transfer: None,
             id: JobId::new(102),
             verb: "copy".to_string(),
@@ -32665,6 +32743,7 @@ record_recent_folders = false
         let fixture = fixture();
         let mut app = open_app(fixture.path());
         let first = JobInfo {
+            elevation: None,
             transfer: None,
             id: JobId::new(91),
             verb: "copy".into(),
@@ -32688,6 +32767,7 @@ record_recent_folders = false
             retry: None,
         };
         let second = JobInfo {
+            elevation: None,
             transfer: None,
             id: JobId::new(92),
             ..first.clone()
@@ -33306,3 +33386,215 @@ mod file_color_settings;
 #[cfg(test)]
 #[path = "file_color_settings_tests.rs"]
 mod file_color_settings_tests;
+
+#[test]
+fn administrator_review_names_the_exact_mutation_and_escapes_paths() {
+    let source = helm_api::ElevationSource {
+        path: "/folder/first\nsecond\u{202e}".into(),
+        identity: helm_api::ElevationFingerprint {
+            volume: 1,
+            id: [2, 0],
+            directory: false,
+            size: 5,
+            modified: 0,
+            links: 1,
+        },
+    };
+    let text = elevation_action(&helm_api::ElevationAction::RemoveFile { source });
+    assert!(text.contains("Delete"));
+    assert!(text.contains("first") && text.contains("second"));
+    assert!(!text.contains(['\n', '\u{202e}']));
+}
+
+struct ElevationReview {
+    job: JobId,
+    generation: Option<u64>,
+    items: Vec<u32>,
+    plan: helm_api::ElevationPlan,
+    scroll: usize,
+}
+
+fn elevation_action(action: &helm_api::ElevationAction) -> String {
+    use helm_api::ElevationAction::*;
+    // The helper supplies native paths. Quote them and make controls visible.
+    let path = |value: &str| format!("{value:?}");
+    match action {
+        CreateDirectory { destination } => format!("Create folder {}", path(&destination.path)),
+        RemoveFile { source } => format!("Delete {}", path(&source.path)),
+        RemoveEmptyDirectory { source } => format!("Remove empty folder {}", path(&source.path)),
+        SetAttributes { source, attributes } => {
+            format!("Change {} · {attributes:?}", path(&source.path))
+        }
+        CopyFile {
+            source,
+            destination,
+        }
+        | Rename {
+            source,
+            destination,
+        } => format!(
+            "{} {} → {} ({})",
+            if matches!(action, CopyFile { .. }) {
+                "Copy"
+            } else {
+                "Rename"
+            },
+            path(&source.path),
+            path(&destination.path),
+            if destination.replace.is_some() {
+                "replace existing file"
+            } else {
+                "no overwrite"
+            }
+        ),
+    }
+}
+
+fn elevation_hint(info: &helm_api::FailureElevation) -> String {
+    use helm_api::ElevationReason::*;
+    let reason = match &info.eligibility {
+        helm_api::ElevationEligibility::Eligible => "E Retry with administrator rights",
+        helm_api::ElevationEligibility::Ineligible { reason } => match reason {
+            NotAccessDenied => "This was not a permissions error.",
+            NotLocal => "Administrator retry requires a local drive.",
+            UnsupportedOperation => "Administrator retry is unavailable for this operation.",
+            PartialEffectPossible => "This step may already have changed files.",
+            LinkOnPath => "A link or mount point is in the path.",
+            MultipleHardLinks => "The file has more than one hard link.",
+            PlatformUnsupported => {
+                "Administrator retry is unavailable on this system. On macOS, use Finder."
+            }
+            HelperNotProtected => "This installation cannot ask for administrator rights.",
+            HelperMissing => "The administrator helper is missing.",
+            AlreadyElevated => "Helm already has administrator rights.",
+            NoInteractiveSession => "No system approval prompt is available.",
+            DisabledBySetting => "Administrator retry is off in Settings.",
+            EvidenceUnavailable => "Helm cannot verify the failed step.",
+        },
+    };
+    match (&info.consent, &info.outcome) {
+        (Some(consent), Some(outcome)) => {
+            presentation::escape(&format!("{consent:?} · {outcome:?} · {reason}"))
+        }
+        _ => reason.to_owned(),
+    }
+}
+
+impl App {
+    fn request_elevation(
+        &mut self,
+        job: JobId,
+        generation: Option<u64>,
+        items: Vec<u32>,
+        digest: Option<String>,
+    ) -> FeedOutcome {
+        let dry_run = digest.is_none();
+        let reply = self.shell.dispatch_command(Command::RetryElevated {
+            job,
+            generation,
+            items: items.clone(),
+            dry_run,
+            expect_digest: digest,
+            offset: 0,
+            len: 128,
+        });
+        match reply {
+            Ok(Some(QueryResult::ElevationPlan(plan)))
+                if dry_run && plan.count > 0 && plan.count as usize == plan.actions.len() =>
+            {
+                self.elevation_review = Some(ElevationReview {
+                    job,
+                    generation,
+                    items,
+                    plan,
+                    scroll: 0,
+                });
+                FeedOutcome::Ignored
+            }
+            Ok(Some(QueryResult::ElevatedJob(child))) => {
+                self.job_control_result =
+                    Some(format!("Job #{child} · Waiting for administrator approval"));
+                self.inspected_job = None;
+                if let UiMode::Jobs { view, .. } = &mut self.mode {
+                    *view = JobPanelView::List;
+                }
+                self.record_outcome(FeedOutcome::Executed {
+                    id: "queue.retry_elevated".into(),
+                })
+            }
+            Err(error) => self.record_outcome(FeedOutcome::Failed {
+                message: format_api_error(&error),
+            }),
+            _ => self.record_outcome(FeedOutcome::Failed {
+                message: "The action changed. Review the current failure.".into(),
+            }),
+        }
+    }
+
+    fn elevation_key(&mut self, event: crossterm::event::KeyEvent) -> Option<FeedOutcome> {
+        use crossterm::event::{KeyCode, KeyEventKind};
+        if let Some(mut review) = self.elevation_review.take() {
+            match event.code {
+                KeyCode::Esc | KeyCode::Char('n' | 'N') => return Some(FeedOutcome::Ignored),
+                KeyCode::Char('y' | 'Y') if event.kind == KeyEventKind::Press => {
+                    return Some(self.request_elevation(
+                        review.job,
+                        review.generation,
+                        review.items,
+                        Some(review.plan.digest),
+                    ))
+                }
+                KeyCode::Down | KeyCode::PageDown => {
+                    review.scroll = review.scroll.saturating_add(1)
+                }
+                KeyCode::Up | KeyCode::PageUp => review.scroll = review.scroll.saturating_sub(1),
+                _ => {}
+            }
+            self.elevation_review = Some(review);
+            return Some(FeedOutcome::Ignored);
+        }
+        if !matches!(event.code, KeyCode::Char('E' | 'e')) || event.kind != KeyEventKind::Press {
+            return None;
+        }
+        let job = self.jobs_control_observation()?;
+        let id = job.id;
+        match self.mode {
+            UiMode::Jobs {
+                view: JobPanelView::Actions,
+                ..
+            } if job
+                .parked_failure
+                .as_ref()
+                .and_then(|f| f.elevation.as_ref())
+                .is_some_and(|e| e.eligibility == helm_api::ElevationEligibility::Eligible) =>
+            {
+                let generation = job.generation;
+                Some(self.request_elevation(id, Some(generation), vec![], None))
+            }
+            UiMode::Jobs {
+                view: JobPanelView::Errors { offset },
+                ..
+            } => {
+                let items = self
+                    .job_error_cache
+                    .get(&id)?
+                    .errors
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, error)| {
+                        error.elevation.as_ref().is_some_and(|e| {
+                            e.eligibility == helm_api::ElevationEligibility::Eligible
+                        })
+                    })
+                    .filter_map(|(i, _)| u32::try_from(offset + i as u64).ok())
+                    .collect::<Vec<_>>();
+                if items.is_empty() {
+                    Some(FeedOutcome::Ignored)
+                } else {
+                    Some(self.request_elevation(id, None, items, None))
+                }
+            }
+            _ => None,
+        }
+    }
+}

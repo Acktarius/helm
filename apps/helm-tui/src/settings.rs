@@ -113,6 +113,7 @@ enum FieldId {
     Exclusions,
     Exclusion(usize),
     ClearSuggestions,
+    ElevatedRetry,
     IndexDefault,
     ArchivePasswords,
     VerifyCopies,
@@ -122,6 +123,7 @@ enum FieldId {
 #[derive(Debug, Clone, Default)]
 struct Edits {
     theme: Option<ThemeChoice>,
+    offer_elevated_retry: Option<bool>,
     index_default: Option<FindIndexSetting>,
     archive_passwords: Option<ArchivePasswordRetention>,
     transfer: helm_api::TransferSettingsUpdate,
@@ -348,6 +350,10 @@ impl SettingsScreen {
                 self.edits.archive_passwords = Some(ArchivePasswordRetention::default());
                 return SettingsAction::Save;
             }
+            KeyCode::Char('0') if self.focused_id() == Some(FieldId::ElevatedRetry) => {
+                self.edits.offer_elevated_retry = Some(true);
+                return SettingsAction::Save;
+            }
             KeyCode::Char('0') if self.focused_id() == Some(FieldId::IndexDefault) => {
                 self.edits.index_default = Some(FindIndexSetting::Off);
                 return SettingsAction::Save;
@@ -554,6 +560,11 @@ impl SettingsScreen {
             Some(FieldId::FileColors) => return SettingsAction::OpenFileColors,
             Some(FieldId::Preset) => self.cycle_preset(),
             Some(FieldId::QuickSearch) => self.cycle_quick_search(),
+            Some(FieldId::ElevatedRetry) => {
+                self.edits.offer_elevated_retry =
+                    self.loaded.as_ref().map(|s| !s.safety.offer_elevated_retry);
+                return SettingsAction::Save;
+            }
             Some(FieldId::VerifyCopies) => {
                 let verify = self
                     .loaded
@@ -783,6 +794,16 @@ fn matches_query(field: &Field, query: &str) -> bool {
     let haystack = format!("{} {} {}", field.label, field.value, field.note).to_lowercase();
     let query = query.to_lowercase();
     haystack.contains(&query)
+        || (field.id == FieldId::ElevatedRetry
+            && [
+                "safety.offer_elevated_retry",
+                "admin",
+                "elevate",
+                "sudo",
+                "uac",
+            ]
+            .iter()
+            .any(|term| term.contains(&query)))
         || (is_transfer_field(field.id)
             && [
                 "copy and move",
@@ -1063,6 +1084,12 @@ fn general_fields(snapshot: &SettingsSnapshot) -> Vec<Field> {
             label: "Confirm trash",
             value: on_off(snapshot.safety.confirm_trash),
             note: "",
+        },
+        Field {
+            id: FieldId::ElevatedRetry,
+            label: "Offer to retry with administrator rights",
+            value: on_off(snapshot.safety.offer_elevated_retry),
+            note: "When Helm is not allowed to change a file, offer to try again with administrator approval. Helm always shows what will change and the system always asks first. 0 resets to default.",
         },
         Field {
             id: FieldId::Display,
@@ -1540,6 +1567,7 @@ impl SettingsScreen {
             sort_direction: None,
             confirm_permanent_delete: None,
             confirm_trash: None,
+            offer_elevated_retry: self.edits.offer_elevated_retry,
             density: None,
             icon_size: None,
             cursor_style: None,
@@ -1621,6 +1649,7 @@ impl SettingsScreen {
         self.edits.transfer.verify.is_some()
             || self.edits.transfer.speed_limit.is_some()
             || self.edits.theme.is_some()
+            || self.edits.offer_elevated_retry.is_some()
             || self.edits.index_default.is_some()
             || self.edits.archive_passwords.is_some()
             || self.edits.preset.is_some()
@@ -1653,6 +1682,10 @@ impl SettingsScreen {
             .edits
             .index_default
             .is_some_and(|value| value != snapshot.find.use_system_index)
+            || self
+                .edits
+                .offer_elevated_retry
+                .is_some_and(|value| value != snapshot.safety.offer_elevated_retry)
             || self
                 .edits
                 .archive_passwords

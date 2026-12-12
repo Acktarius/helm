@@ -628,6 +628,7 @@ mod tests {
 
     fn job(id: u64, state: JobState, progress: JobProgress, failures: u64) -> JobInfo {
         JobInfo {
+            elevation: None,
             transfer: None,
             id: JobId::new(id),
             verb: "copy".to_string(),
