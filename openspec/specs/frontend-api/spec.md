@@ -1864,3 +1864,10 @@ The API SHALL expose a command that requests an elevated retry for one job — i
 #### Scenario: Outcomes are typed
 - **WHEN** an elevated job ends after consent was declined
 - **THEN** the job query reports the consent outcome `ConsentDeclined` and each item outcome `NotAttempted` as enum values, not free text
+
+### Requirement: Live queue commands
+The workspace SHALL accept MoveQueuedJob with job and target IDs, PauseAllJobs and ResumeAllJobs. RevealJobPath SHALL also support active copy and move routes.
+
+#### Scenario: Target no longer eligible
+- **WHEN** a move names a job that has started or finished
+- **THEN** the command returns a refusal without ordering a different pair
