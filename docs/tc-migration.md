@@ -361,6 +361,13 @@ overwrite. Use the edit-session indicator on desktop or **Alt+E** in the
 terminal to review the session. For read-only remotes, copy the file to a
 local folder first.
 
+### As Administrator
+
+For Total Commander’s **As Administrator**, use **Retry with administrator
+rights** on an eligible local access failure. Helm never runs elevated as
+a whole. Review the [remaining actions](user-guide.md#when-helm-is-not-allowed-to-change-a-file)
+before approving the one-shot helper. Undo stops at an elevated change.
+
 ### Find and undo
 
 Total Commander can use Everything for fast name searches on Windows. In Helm,

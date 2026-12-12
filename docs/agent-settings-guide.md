@@ -147,6 +147,11 @@ is refused with `SettingsInvalidChoice`, and the reason names the accepted range
   and `"suggestions"` when the change removed folder-suggestion files.
 - A refused value exits with code 1 and prints the typed API error on stderr; its
   `action` holds the fix to show the person.
+- `safety.offer_elevated_retry` defaults to `true`. Turning it off hides the offer
+  and blocks elevated retry. If someone asks to “retry with admin rights”, run
+  `queue retry-elevated JOB --queue DIR --dry-run --json`, show the exact paths
+  and actions, and ask first. After approval, pass the reviewed digest with
+  `--expect-digest`. If the plan changed, show a fresh preview and ask again.
 - `safety.confirm_trash` takes `true` or `false`, like `safety.confirm_permanent_delete`:
   explain the risk before turning it off. Permanent deletion from Trash (`trash.purge`
   and `trash.empty`) always requires confirmation and is not controlled by any setting.

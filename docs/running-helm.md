@@ -385,6 +385,8 @@ binary. It simulates a process that gave up partway, **not** an I/O error from t
 | `helm-cli archive-test <ARCHIVE>... [--queue DIR] [--password-stdin] [--json]` | Verify archive integrity without extracting files |
 | `helm-cli queue list --queue DIR` | One line per job, with state and progress |
 | `helm-cli queue history --queue DIR [--status GROUP] [--type KIND]... [--path TEXT] [--offset N] [--limit N] [--json]` | A page of finished jobs, newest first, with retry availability |
+| `helm-cli queue retry-elevated <JOB> [--item N] [--dry-run] [--expect-digest D] [--json] --queue DIR` | Review or retry eligible failures. Repeat `--item` for several zero-based rows. |
+| `helm-cli queue resolve-failure <JOB> --decision retry-elevated [--generation N] [--dry-run] [--expect-digest D] [--json] --queue DIR` | Review or retry the current parked step. |
 | `helm-cli queue retry <JOB> --queue DIR [--dry-run] [--json]` | Retry a finished job's recorded failed items and wait for the new job |
 | `helm-cli queue reveal <JOB> --source\|--destination [--pane left\|right] --queue DIR [--json]` | Print the folder and item that reveal would open for a finished job's first source or its destination counterpart |
 | `helm-cli queue show <JOB> --queue DIR` | One job: state/progress, a folded `detail` line (`Query::TransferDetail`), parked collision or failure with available decisions, and a bounded failure window. Same subcommand as before — there is no `queue files` (or similar) |
@@ -526,6 +528,24 @@ finishes or needs a decision. `--dry-run` lists the paths and adds no job.
 prints its reason on stderr as text or as the JSON `Refused` outcome. If an
 accepted retry ends with errors or needs a decision, the command still prints
 the submission on stdout and reports the job error on stderr with status 1.
+
+For an administrator retry, first run
+`helm-cli queue retry-elevated 7 --item 0 --queue DIR --dry-run --json`.
+Check the action, paths, replacement choice, ineligible rows, total and
+prompt count. Use `--offset N --limit 128` to see additional rows. The
+dry run creates no job and opens no OS prompt. After the user confirms,
+repeat the same selection with `--expect-digest D` in place of `--dry-run`,
+substituting the returned digest for D. A changed review stops before consent.
+The digest covers the entire selection of eligible actions across pages.
+For a parked item use `queue resolve-failure 7 --decision retry-elevated`
+with the same review flags and the current generation.
+
+Apply waits for the linked job. JSON includes its job and origin IDs, digest,
+consent and per-item outcomes. Exit status is zero only when all actions
+finish with `Done`. Refusal, cancellation and incomplete work return nonzero.
+Read the results before retrying anything marked `Unknown`. See
+[administrator rights](user-guide.md#when-helm-is-not-allowed-to-change-a-file)
+for installation requirements and Undo limits.
 
 `queue reveal` prints `folder:` (the folder reveal would open) and `item:` (the
 name the cursor would land on) for the job's first source or for that source's
@@ -824,6 +844,7 @@ executable path/name and is not shell-parsed,
 | `panel.sort_key` | `name` \| `ext` \| `size` \| `mtime` | `name` | Initial sort key for a newly created tab and for each folder a tab navigates into |
 | `panel.sort_direction` | `asc` \| `desc` | `asc` | Initial sort direction for a newly created tab and for each folder a tab navigates into |
 | `safety.confirm_permanent_delete` | `true` \| `false` | `true` | Whether `file.delete_permanent` (`Shift+Delete`) requires confirmation before it proceeds (§2's "`delete` requires `--yes`" note; §4's `file.delete_permanent` row) |
+| `safety.offer_elevated_retry` | `true` \| `false` | `true` | Offer to retry eligible local failures with administrator approval. Turning it off also blocks the queue command. |
 | `safety.confirm_trash` | `true` \| `false` | `true` | Whether `file.trash` (`F8` / `Delete`) requires confirmation before it proceeds, governed independently of `confirm_permanent_delete` (§2's "`trash` asks too" note; §4's `file.trash` row). |
 | `find.record_recent_searches` | `true` \| `false` | `false` | Record each successful `find.start` in the recent-searches history (≤ 10, newest first — "Recent searches" under Find files). Off by default because criteria can hold private content text; setting it to `false` clears the history first (pass `settings --saved-searches-store PATH` when the saved searches are not at the default path) |
 | `find.use_system_index` | `off` \| `auto` | `off` | Default search method for Find when a search does not pass `--index`. `auto` answers name searches from the OS file index (Everything 1.4 on Windows, Spotlight on macOS, plocate/mlocate on Linux) for covered local folders and searches folders otherwise; every hit is checked on disk. `require` is a per-search choice only (`find --index require`) and is refused here |

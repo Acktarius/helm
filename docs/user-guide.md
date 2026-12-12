@@ -1273,6 +1273,39 @@ helm-cli run --path . -- 'cd ..'
 
 ## File operations
 
+### When Helm is not allowed to change a file
+
+If a local file operation stops with **Access denied**, choose **Retry with
+administrator rights** on the failure card (**E**) or in the job’s issues.
+In the terminal, open the job’s actions or errors first. You can turn the
+offer off in Settings → General → **Offer to retry with administrator rights**.
+
+1. Review the exact file names and actions. If a move already copied the file,
+   the only remaining step may be to remove the source. Check every page.
+   Helm excludes remote files, links, unsupported operations and steps where
+   it cannot tell what changed. A locked file may need the other app to close it.
+2. Confirm in Helm, then approve the Windows UAC or Linux polkit prompt for
+   this request. A large selection can require several prompts. The rest of
+   Helm stays usable. Declining leaves that request’s files alone. If you
+   cancel while the prompt is open, the helper exits without starting work.
+
+Look in the linked job for the result of each action. **Done** means it
+succeeded. **Changed** means the file or folder no longer matches the review.
+**Still denied** means even the administrator could not make the change.
+Check both paths after **Unknown**, which can follow an interruption.
+A finished job keeps its original errors. A paused question returns if its
+retry fails. Changes made with administrator rights cannot be undone, and
+Undo cannot step past those changes.
+
+Use the installed Windows MSI or Debian package. On Windows, UAC must be
+enabled. An unsigned build can show an unknown publisher. Decline if you
+cannot verify the installed helper. Linux needs a running authentication
+agent. If another process can swap a name in a folder, Helm refuses to remove,
+rename or replace it. Checking after deletion could be too late. You can
+still create a new folder or copy to a new name where the filesystem supports
+safe publication. Portable builds, AppImage and macOS have no elevated retry.
+
+
 Selection works like Total Commander: **Insert** toggles and advances; **Space**
 toggles (and on a directory, starts a size calculation); **Num+/−/\*** and
 **Ctrl+A** for pattern select / deselect / invert / select all; **Alt+Num+** /

@@ -255,6 +255,10 @@ competitor gaps are tracked as separate OpenSpec changes:
 [file-color-rules](../openspec/changes/file-color-rules/proposal.md) and
 [cloud-storage-access](../openspec/changes/cloud-storage-access/proposal.md).
 
+[Retry with administrator rights](user-guide.md#when-helm-is-not-allowed-to-change-a-file)
+targets installed Windows and Debian builds. Release verification still needs
+native consent checks on both systems. macOS support is deferred.
+
 Windows CLI checks cover compressed TAR, ISO browsing, encrypted ZIP and 7z reads,
 and AES-256 ZIP creation. Native desktop checks cover unlocking and unpacking.
 Terminal interaction tests cover password prompts, Quick View, and retention settings.
