@@ -13,19 +13,19 @@ pub struct ReviewArgs {
     pub offset: u32,
     #[arg(long, default_value_t = 128)]
     pub limit: u32,
-    #[cfg(feature = "dev-fixtures")]
+    #[cfg(all(debug_assertions, feature = "dev-fixtures"))]
     #[arg(long, value_enum)]
     pub fake_elevation: Option<Fixture>,
 }
 
-#[cfg(feature = "dev-fixtures")]
+#[cfg(all(debug_assertions, feature = "dev-fixtures"))]
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum Fixture {
     Approve,
     Decline,
 }
 
-#[cfg(feature = "dev-fixtures")]
+#[cfg(all(debug_assertions, feature = "dev-fixtures"))]
 impl helm_platform::elevation::ElevationPort for Fixture {
     fn requester(&self) -> Result<String, helm_platform::elevation::Unavailable> {
         Ok("local-fixture".into())
@@ -72,7 +72,7 @@ impl helm_platform::elevation::ElevationPort for Fixture {
 }
 
 impl QueueSession {
-    #[cfg(feature = "dev-fixtures")]
+    #[cfg(all(debug_assertions, feature = "dev-fixtures"))]
     pub(super) fn set_fixture(&self, choice: Option<Fixture>) {
         if let (Some(port), Some(engine)) = (choice, self.ws.engine()) {
             engine.set_elevation_port(Arc::new(port));
@@ -86,7 +86,7 @@ impl QueueSession {
         generation: Option<u64>,
         options: ReviewArgs,
     ) -> Result<String, CliError> {
-        #[cfg(feature = "dev-fixtures")]
+        #[cfg(all(debug_assertions, feature = "dev-fixtures"))]
         self.set_fixture(options.fake_elevation);
         let generation = if parked {
             Some(generation.unwrap_or(self.job(job)?.generation))

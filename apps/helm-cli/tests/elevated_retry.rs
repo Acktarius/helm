@@ -1,4 +1,9 @@
-#![cfg(all(feature = "dev-fixtures", any(windows, target_os = "linux")))]
+#![allow(clippy::unwrap_used)]
+#![cfg(all(
+    debug_assertions,
+    feature = "dev-fixtures",
+    any(windows, target_os = "linux")
+))]
 use serde_json::Value;
 use std::{
     fs,
@@ -15,7 +20,7 @@ fn invoke(dir: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 fn json(output: &Output) -> Value {
-    serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("missing JSON: {output:?}"))
+    serde_json::from_slice(&output.stdout).unwrap()
 }
 fn exercise(parked: bool, consent: &str) {
     let temp = tempfile::tempdir().unwrap();

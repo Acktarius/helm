@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [features]
 default = ["dev-fixtures"]
-dev-fixtures = ["dep:helm-testkit", "dep:sha2","helm-ops/test-support"]
+dev-fixtures = ["dep:helm-testkit", "dep:sha2", "helm-ops/test-support"]
 # R5: enable rar enter via helm-vfs/helm-core `unrar` (default off).
 unrar = ["helm-core/unrar", "helm-vfs/unrar"]
 

@@ -15,7 +15,7 @@ pub struct TransferArgs {
     /// Park this job on item failures instead of continuing.
     #[arg(long,default_value="continue",value_parser=["continue","ask"])]
     on_error: String,
-    #[cfg(feature = "dev-fixtures")]
+    #[cfg(all(debug_assertions, feature = "dev-fixtures"))]
     #[arg(long, hide = true)]
     inject_access_denied: bool,
     /// Transfer filter text. For example, "*.txt | *.bak node_modules/".
@@ -112,7 +112,7 @@ pub(super) fn run(
     let settings = settings_store_from_flag(args.settings_store.take())?;
     let (sources, destination) = split_destination(paths)?;
     let mut session = QueueSession::open_inner(queue.location, None, Some(&settings))?;
-    #[cfg(feature = "dev-fixtures")]
+    #[cfg(all(debug_assertions, feature = "dev-fixtures"))]
     if args.inject_access_denied {
         if let Some(engine) = session.ws.engine() {
             engine.deny_next_copy_for_test();
@@ -179,7 +179,7 @@ pub enum JobsAction {
     /// List a bounded page of the job's failures.
     Errors {
         job: u64,
-        #[cfg(feature = "dev-fixtures")]
+        #[cfg(all(debug_assertions, feature = "dev-fixtures"))]
         #[arg(long, value_enum)]
         fake_elevation: Option<crate::elevation::Fixture>,
         #[arg(long, value_name = "DIR")]
@@ -229,7 +229,7 @@ pub(super) fn jobs(action: JobsAction) -> Result<(), CliError> {
         }
         JobsAction::Errors {
             job,
-            #[cfg(feature = "dev-fixtures")]
+            #[cfg(all(debug_assertions, feature = "dev-fixtures"))]
             fake_elevation,
             queue,
             offset,
@@ -237,7 +237,7 @@ pub(super) fn jobs(action: JobsAction) -> Result<(), CliError> {
             json,
         } => {
             let mut session = QueueSession::open_for_queue_work(&queue, None)?;
-            #[cfg(feature = "dev-fixtures")]
+            #[cfg(all(debug_assertions, feature = "dev-fixtures"))]
             session.set_fixture(fake_elevation);
             let window = session
                 .errors(JobId::new(job), offset, len)
