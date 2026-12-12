@@ -30,3 +30,8 @@ Total Commander users routinely press `F4` on a config file over SFTP or a text 
 - `crates/helm-api`: additive edit-session query, command, event, and settings snapshots.
 - `apps/helm-cli`, `apps/helm-desktop`, `apps/helm-tui`: CLI `edit-sessions` management commands, desktop/TUI active edit-session banner/dialog for save-back & conflict prompts.
 - Docs: update `docs/user-guide.md` and `docs/tc-migration.md`; new ADR amending ADR-0044 on archive.
+
+## Decision record
+
+- [ADR-0191: Track remote and archive edits as private sessions](../../../docs/adr/0191-tracked-remote-and-archive-edit-sessions.md) (amends [ADR-0044](../../../docs/adr/0044-external-editor-platform-port.md))
+

@@ -4,6 +4,7 @@
 - **Date**: 2026-12-11
 - **Area**: helm-platform / helm-core / helm-ops
 - **Amends**: [ADR-0044](0044-external-editor-platform-port.md)
+- **Related**: `openspec/changes/archive/2026-12-12-remote-and-archive-external-edit/`
 
 ## Context
 
