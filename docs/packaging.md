@@ -106,6 +106,27 @@ workspace `target/` at the repo root:
 only produces the formats for its OS. If `CARGO_TARGET_DIR` is redirected, the
 same layout lives under that directory instead of workspace `target/`.
 
+## Administrator retry
+
+Release builds include `helm-elevate`, `helm-cli` and `helm-tui` beside the
+desktop executable. Build those binaries in release mode without development
+fixtures before bundling. The release workflow supplies `package-msi.json`
+on Windows and `package-deb.json` on Linux. A desktop-only developer build
+does not exercise the installed helper.
+
+- Install the MSI per machine under Program Files. The workflow checks
+  `ALLUSERS=1` and the component directory for each executable. Verify the
+  installed files and parent directory deny writes to ordinary users.
+- The Debian package installs the executables in `/usr/bin` as root, mode
+  0755, and `org.helm.elevated-retry.policy` in
+  `/usr/share/polkit-1/actions` as root, mode 0644. The action binds
+  `/usr/bin/helm-elevate` to `auth_admin` for every request. No cached
+  authorization or persistent service is used. Inspect the package with
+  `dpkg-deb --contents` and test with an interactive polkit agent.
+
+AppImage, portable executables and macOS do not offer administrator retry.
+Do not place a helper in a user-writable directory to enable it.
+
 ## Release workflow
 
 [`.github/workflows/release.yml`](../.github/workflows/release.yml):

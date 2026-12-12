@@ -123,6 +123,19 @@ jobs:
           export_if_set WINDOWS_CERTIFICATE "$WINDOWS_CERTIFICATE"
           export_if_set WINDOWS_CERTIFICATE_PASSWORD "$WINDOWS_CERTIFICATE_PASSWORD"
 
+      - name: Build installed command-line tools and one-shot helper
+        if: runner.os != 'macOS'
+        run: cargo build --locked --release --jobs 2 -p helm-cli -p helm-tui -p helm-elevate --no-default-features
+
+      - name: Name Windows sidecars for Tauri
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $triple = (rustc -vV | Select-String '^host: ').Line.Substring(6)
+          foreach ($name in 'helm-cli','helm-tui','helm-elevate') {
+            Copy-Item -LiteralPath "target/release/$name.exe" -Destination "target/release/$name-$triple.exe"
+          }
+
       # --- Tag path: draft GitHub Release with installers ---
       # Release body references docs/soak.md as a human prerequisite. This
       # workflow does NOT run or verify full-profile soak.
@@ -136,6 +149,7 @@ jobs:
           APPIMAGELAUNCHER_DISABLE: '1'
         with:
           projectPath: apps/helm-desktop
+          args: ${{ runner.os == 'Windows' && '--config package-msi.json' || runner.os == 'Linux' && '--config package-deb.json' || '' }}
           tagName: ${{ github.ref_name }}
           releaseName: Helm ${{ github.ref_name }}
           releaseBody: |
@@ -162,10 +176,44 @@ jobs:
           APPIMAGELAUNCHER_DISABLE: '1'
         with:
           projectPath: apps/helm-desktop
+          args: ${{ runner.os == 'Windows' && '--config package-msi.json' || runner.os == 'Linux' && '--config package-deb.json' || '' }}
           uploadUpdaterJson: false
           uploadWorkflowArtifacts: true
           # Intentionally omit tagName / releaseName / releaseDraft so a
           # workflow_dispatch run does not create a GitHub Release.
+
+      - name: Inspect Debian helper ownership and policy
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb=$(find target/release/bundle/deb -name '*.deb' -print -quit)
+          test -n "$deb"
+          listing=$(dpkg-deb --fsys-tarfile "$deb" | tar --numeric-owner -tvf -)
+          for name in helm-cli helm-tui helm-elevate; do
+            grep -E "^-rwxr-xr-x +0/0 .*usr/bin/$name$" <<<"$listing"
+          done
+          grep -E '^-rw-r--r-- +0/0 .*usr/share/polkit-1/actions/org.helm.elevated-retry.policy$' <<<"$listing"
+
+      - name: Inspect per-machine MSI and sibling executables
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem target/release/bundle/msi/*.msi | Select-Object -First 1
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $db = $installer.OpenDatabase($msi.FullName, 0)
+          $scope = $db.OpenView("SELECT ``Value`` FROM ``Property`` WHERE ``Property``='ALLUSERS'")
+          $scope.Execute()
+          if ($scope.Fetch().StringData(1) -ne '1') { throw 'MSI must install per machine' }
+          $files = $db.OpenView('SELECT `File`.`FileName`, `Component`.`Directory_` FROM `File`, `Component` WHERE `File`.`Component_`=`Component`.`Component`')
+          $files.Execute()
+          $dirs = @{}
+          while ($row = $files.Fetch()) {
+            $dirs[($row.StringData(1) -split '\|')[-1]] = $row.StringData(2)
+          }
+          foreach ($exe in 'helm-elevate.exe','helm-cli.exe','helm-tui.exe') {
+            if (!$dirs[$exe] -or $dirs[$exe] -ne $dirs['helm-desktop.exe']) { throw "Missing or misplaced $exe" }
+          }
 
   # --- Static helm-tui (Linux, x86_64-unknown-linux-musl) ---
   # scripts/package-tui-static.sh (openspec/changes/archive/2026-08-24-v2-c-release-gate) is the
