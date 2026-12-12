@@ -40,14 +40,17 @@ it("previews relative text, explains disabled choices and submits the edited lin
     }) }), host);
   try {
     await vi.waitFor(() => expect(host.textContent).toContain("Windows only"));
-    expect(host.textContent).toContain("Link folder: /out");
-    expect(host.textContent).toContain("Target: /source");
+    expect(host.textContent).toContain("/out/source");
+    expect(host.textContent).toContain("Points to");
+    expect(host.textContent).toContain("/source");
     expect(host.querySelectorAll<HTMLInputElement>("input[type=radio]")[2]?.disabled).toBe(true);
     host.querySelector<HTMLInputElement>("input[type=checkbox]")!.click();
     expect(host.textContent).toContain("../source");
     const name = host.querySelector<HTMLInputElement>(".name-prompt__input")!;
     name.value = "alias";
     name.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(host.textContent).toContain("/out/alias");
+    expect(host.textContent).not.toContain("/out/source");
     host.querySelector<HTMLButtonElement>(".name-prompt__btn--primary")!.click();
     expect(submit).toHaveBeenCalledWith({ name: "alias", kind: "symlink", target_form: "relative" });
   } finally {

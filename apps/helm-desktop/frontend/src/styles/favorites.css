@@ -233,10 +233,6 @@ dialog.favorites-interchange { width: min(52rem, calc(100vw - 2rem)); max-height
 .favorites-picker__creation { max-height: 85vh; overflow: auto; }
 .name-prompt__missing { overflow-wrap: anywhere; }
 
-dialog.transfer-request {
-  width: min(35rem, calc(100vw - var(--space-4)));
-  max-height: calc(100vh - var(--space-4));
-}
 .transfer-request__header {
   gap: var(--space-1);
   padding: var(--space-3) var(--space-4);
@@ -435,10 +431,6 @@ dialog.transfer-request {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-}
-.transfer-request__kbd-hint {
-  font-size: var(--text-xs);
-  color: var(--text-secondary);
 }
 .transfer-request__action-buttons {
   display: flex;

@@ -2,6 +2,7 @@
  * Minimal modal that collects a non-empty name for mkdir / rename.
  * Esc / Cancel → onCancel (no Execute). Confirm / Enter → onConfirm(name).
  */
+import { OperationHeader, useOperationDialog, OperationPath } from "./OperationDialog";
 import { displayPath } from "../nativePath";
 import { createSignal, For, onMount, Show } from "solid-js";
 import type { FavoritePathSegment, FavoriteTarget, MissingFolderCreationResult, MissingFolderPlan } from "../generated/api";
@@ -12,6 +13,7 @@ import { namePromptTitle } from "./namePrompt";
 
 export interface NamePromptProps {
   commandId: string;
+  destination?: string | null;
   onConfirm: (name: string, openInEditor?: boolean) => void;
   onCancel: () => void;
   /** Default state for the `file.create` "Open in editor" toggle. */
@@ -36,7 +38,8 @@ export function NamePrompt(props: NamePromptProps) {
   const [openInEditor, setOpenInEditor] = createSignal(Boolean(props.initialOpenInEditor));
   const [problem, setProblem] = createSignal<string | null>(null);
   let inputRef: HTMLInputElement | undefined;
-  let container: HTMLDivElement | undefined;
+  let container!: HTMLDialogElement;
+  useOperationDialog(() => container, () => props.onCancel());
   let cancelRef: HTMLButtonElement | undefined;
 
   onMount(() => {
@@ -74,7 +77,7 @@ export function NamePrompt(props: NamePromptProps) {
       props.onCancel();
       return;
     }
-    if (event.key === "Enter" && !props.missing) {
+    if (event.key === "Enter" && !props.missing && !(event.target instanceof HTMLButtonElement)) {
       event.preventDefault();
       event.stopPropagation();
       submit();
@@ -82,52 +85,52 @@ export function NamePrompt(props: NamePromptProps) {
   }
 
   return (
-    <div
+    <dialog
       ref={container}
-      class="name-prompt"
+      class="name-prompt name-prompt--compact"
       role="dialog"
       aria-modal="true"
       aria-label={props.missing ? "New folder" : namePromptTitle(props.commandId)}
       onKeyDown={onKeyDown}
     >
-      <header class="name-prompt__header">
-        <h2 class="name-prompt__title">{props.missing ? "New folder" : namePromptTitle(props.commandId)}</h2>
-      </header>
-      <Show when={props.missing} fallback={<><label class="name-prompt__field">
-        <span class="name-prompt__label">Name</span>
-        <input
-          ref={inputRef}
-          class="name-prompt__input"
-          type="text"
-          value={value()}
-          onInput={(e) => {
-            setValue(e.currentTarget.value);
-            setProblem(null);
-          }}
-          aria-invalid={problem() != null}
-          aria-describedby={problem() != null ? "name-prompt-problem" : undefined}
-          autocomplete="off"
-          spellcheck={false}
-        />
-        <Show when={problem()}>
-          {(text) => (
-            <span id="name-prompt-problem" class="name-prompt__error" role="alert" data-testid="name-prompt-error">
-              {text()}
-            </span>
-          )}
-        </Show>
-      </label>
-      <Show when={props.commandId === "file.create"}>
-        <label class="name-prompt__toggle">
+      <OperationHeader icon={props.commandId === "file.create" ? "file" : "folderPlus"} title={props.missing ? "New folder" : namePromptTitle(props.commandId)} />
+      <Show when={props.missing} fallback={<>
+        <Show when={props.destination}>{folder => <OperationPath label="In folder" folder={folder()} />}</Show>
+        <label class="name-prompt__field">
+          <span class="name-prompt__label">Name</span>
           <input
-            type="checkbox"
-            data-testid="name-prompt-open-in-editor"
-            checked={openInEditor()}
-            onChange={(e) => setOpenInEditor(e.currentTarget.checked)}
+            ref={inputRef}
+            class="name-prompt__input"
+            type="text"
+            value={value()}
+            onInput={(e) => {
+              setValue(e.currentTarget.value);
+              setProblem(null);
+            }}
+            aria-invalid={problem() != null}
+            aria-describedby={problem() != null ? "name-prompt-problem" : undefined}
+            autocomplete="off"
+            spellcheck={false}
           />
-          <span>Open in editor</span>
+          <Show when={problem()}>
+            {(text) => (
+              <span id="name-prompt-problem" class="name-prompt__error" role="alert" data-testid="name-prompt-error">
+                {text()}
+              </span>
+            )}
+          </Show>
         </label>
-      </Show></>}>{missing => <div class="name-prompt__missing">
+        <Show when={props.commandId === "file.create"}>
+          <label class="name-prompt__toggle">
+            <input
+              type="checkbox"
+              data-testid="name-prompt-open-in-editor"
+              checked={openInEditor()}
+              onChange={(e) => setOpenInEditor(e.currentTarget.checked)}
+            />
+            <span>Open in editor</span>
+          </label>
+        </Show></>}>{missing => <div class="name-prompt__missing">
         <p>Full path: <span>{displayPath(missing().plan.resolved.path)}</span></p>
         <p>Existing parent: <Show when={missing().plan.existing_ancestor}>{parent => <ParentTarget target={parent()} />}</Show></p>
         <p>Folders to create, in order:</p><ol><For each={missing().plan.missing}>{segment => <li><Segment segment={segment} /></li>}</For></ol>
@@ -151,9 +154,9 @@ export function NamePrompt(props: NamePromptProps) {
           onClick={() => submit()}
           disabled={props.missing?.submitted}
         >
-          {props.missing ? "Confirm" : "OK"}
+          {props.missing ? "Confirm" : props.commandId === "file.create" ? "Create file" : props.commandId === "file.mkdir" ? "Create folder" : "OK"}
         </button>
       </div>
-    </div>
+    </dialog>
   );
 }

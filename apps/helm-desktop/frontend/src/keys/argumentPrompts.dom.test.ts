@@ -41,10 +41,10 @@ function type(input: HTMLInputElement, value: string) {
 }
 
 describe("Pack dialog", () => {
-  function mount(initialName = "report.zip") {
+  function mount(initialName = "report.zip", destinationNames: string[] = []) {
     const root = host();
     const callbacks = { onConfirm: vi.fn(), onCancel: vi.fn() };
-    dispose = render(() => createComponent(PackPrompt, { initialName, destination: "/w/right", ...callbacks }), root);
+    dispose = render(() => createComponent(PackPrompt, { initialName, destination: "/w/right", destinationNames, ...callbacks }), root);
     const name = root.querySelector<HTMLInputElement>('[data-testid="pack-prompt-name"]')!;
     const format = root.querySelector<HTMLSelectElement>('[data-testid="pack-prompt-format"]')!;
     return { root, name, format, callbacks };
@@ -55,6 +55,33 @@ describe("Pack dialog", () => {
     expect(document.activeElement).toBe(name);
     expect([name.selectionStart, name.selectionEnd]).toEqual([0, "report".length]);
     expect(root.querySelector('[data-testid="pack-prompt-destination"]')!.textContent).toContain("/w/right");
+  });
+
+  it("opens in the modal layer and handles native cancellation once", () => {
+    const { root, callbacks } = mount();
+    const dialog = root.querySelector("dialog")!;
+    expect(dialog.open).toBe(true);
+    dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+    expect(callbacks.onCancel).toHaveBeenCalledOnce();
+    expect(callbacks.onConfirm).not.toHaveBeenCalled();
+  });
+
+  it("previews the submitted name and offers a distinct name for a known archive collision", () => {
+    const { root, name, format, callbacks } = mount("report.zip", ["report.zip", "report (2).zip"]);
+    const output = root.querySelector('[data-testid="pack-prompt-destination"]')!;
+    expect(output.textContent).toContain("/w/right/report.zip");
+    key("Enter");
+    expect(callbacks.onConfirm).not.toHaveBeenCalled();
+    root.querySelector<HTMLButtonElement>('[data-testid="pack-suggest-name"]')!.click();
+    expect(name.value).toBe("report (3).zip");
+    expect(document.activeElement).toBe(name);
+    format.value = "tar.gz";
+    format.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(output.textContent).toContain("/w/right/report (3).tar.gz");
+    type(name, "notes");
+    expect(output.textContent).toContain("/w/right/notes.tar.gz");
+    key("Enter");
+    expect(callbacks.onConfirm).toHaveBeenCalledWith("notes.tar.gz");
   });
 
   it("Enter packs under the typed name; the format picker rewrites the extension", () => {
@@ -68,6 +95,23 @@ describe("Pack dialog", () => {
     expect(enter.defaultPrevented).toBe(true);
     expect(callbacks.onConfirm).toHaveBeenCalledWith("out.tar.gz");
     expect(leaked).not.toHaveBeenCalled();
+  });
+
+  it("only keeps an existing archive name after an explicit choice and a separate confirmation", () => {
+    const { name, root, callbacks, format } = mount("report.zip", ["report.zip"]);
+    const keep = () => root.querySelectorAll<HTMLButtonElement>(".operation-conflict button")[1]!;
+    keep().click();
+    expect(callbacks.onConfirm).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(name);
+    for (const id of ["tar", "zip"]) {
+      format.value = id;
+      format.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    key("Enter");
+    expect(callbacks.onConfirm).not.toHaveBeenCalled();
+    keep().click();
+    key("Enter");
+    expect(callbacks.onConfirm).toHaveBeenCalledWith("report.zip");
   });
 
   it("checks matching masked ZIP passwords and sends AES only after confirmation", async () => {

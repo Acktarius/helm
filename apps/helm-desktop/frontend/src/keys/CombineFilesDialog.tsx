@@ -5,9 +5,10 @@
  *
  * Pure UI component: never imports `invoke` or `coreCommandGateway`.
  */
+import { OperationHeader, useOperationDialog } from "./OperationDialog";
 import { createSignal, onMount, Show } from "solid-js";
 import type { CombineFilesArgs } from "../generated/api";
-import { trapTabFocus } from "../overlays/focusTrap";
+import { handleArgumentPromptKey } from "./argumentPromptKeys";
 import { buildCombineFilesArgs } from "./attributesSplitDialogs";
 
 export interface CombineFilesDialogProps {
@@ -22,7 +23,8 @@ export function CombineFilesDialog(props: CombineFilesDialogProps) {
   const [verifyManifest, setVerifyManifest] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
 
-  let container: HTMLDivElement | undefined;
+  let container!: HTMLDialogElement;
+  useOperationDialog(() => container, () => props.onCancel());
   let inputRef: HTMLInputElement | undefined;
 
   onMount(() => {
@@ -43,37 +45,21 @@ export function CombineFilesDialog(props: CombineFilesDialogProps) {
     props.onConfirm(result.args);
   }
 
-  function onKeyDown(event: KeyboardEvent) {
-    event.stopPropagation();
-    if (event.isComposing || event.keyCode === 229) return;
-    trapTabFocus(container, event);
-    if (event.key === "Escape") {
-      event.preventDefault();
-      props.onCancel();
-      return;
-    }
-    if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) {
-      event.preventDefault();
-      submit();
-    }
-  }
-
   return (
-    <div
+    <dialog
       ref={container}
       class="name-prompt"
       role="dialog"
       aria-modal="true"
       aria-label="Combine files"
       data-testid="combine-files-dialog"
-      onKeyDown={onKeyDown}
+      onKeyDown={event => handleArgumentPromptKey(event, container, props.onCancel, submit)}
     >
-      <header class="name-prompt__header">
-        <h2 class="name-prompt__title">Combine files</h2>
+      <OperationHeader icon="squaresFour" title="Combine files">
         <span class="name-prompt__label" data-testid="combine-input-summary">
           {props.inputSummary}
         </span>
-      </header>
+      </OperationHeader>
 
       <label class="name-prompt__field">
         <span class="name-prompt__label">Destination file (blank = other pane / derived name)</span>
@@ -123,6 +109,6 @@ export function CombineFilesDialog(props: CombineFilesDialogProps) {
           Combine
         </button>
       </div>
-    </div>
+    </dialog>
   );
 }

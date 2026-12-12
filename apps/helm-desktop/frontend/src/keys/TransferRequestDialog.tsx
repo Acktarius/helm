@@ -136,7 +136,10 @@ export function TransferRequestDialog(props: { requests: TransferRequests; resto
     onKeyDown={keydown} onCancel={event => { if (state()?.suggestions || state()?.aliasCompletions) { event.preventDefault(); props.requests.closeSuggestions(); } }} onClose={closed}>
     <header class="shell-overlay__header transfer-request__header">
       <div class="transfer-request__heading">
-        <h2 id="transfer-request-title" class="shell-overlay__title">{opLabel()}</h2>
+        <h2 id="transfer-request-title" class="shell-overlay__title">
+          <Glyph class="operation-icon" name={state()?.operation === "Move" ? "arrowRight" : "copy"} />
+          {opLabel()}
+        </h2>
         <button type="button" class="transfer-request__close" aria-label="Close" onClick={() => closeShellDialog(dialog)}>
           <Glyph name="close" class="transfer-request__close-icon" />
         </button>
@@ -249,7 +252,6 @@ export function TransferRequestDialog(props: { requests: TransferRequests; resto
       </Show>
     </div>
     <footer class="shell-overlay__actions transfer-request__actions">
-      <span class="transfer-request__kbd-hint">Enter to {opLabel().toLowerCase()} · Esc to cancel</span>
       <div class="transfer-request__action-buttons">
         <button type="button" class="shell-overlay__btn" onClick={() => closeShellDialog(dialog)}>Cancel</button>
         <button type="button" class="shell-overlay__btn shell-overlay__btn--primary"

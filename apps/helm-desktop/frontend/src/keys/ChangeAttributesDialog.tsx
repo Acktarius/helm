@@ -5,9 +5,10 @@
  *
  * Pure UI component: never imports `invoke` or `coreCommandGateway`.
  */
+import { OperationHeader, useOperationDialog } from "./OperationDialog";
 import { createSignal, onMount, Show } from "solid-js";
 import type { ChangeAttributesArgs, LocationCapabilities } from "../generated/api";
-import { trapTabFocus } from "../overlays/focusTrap";
+import { handleArgumentPromptKey } from "./argumentPromptKeys";
 import {
   buildChangeAttributesArgs,
   hasAnyAttributeCapability,
@@ -34,7 +35,8 @@ export function ChangeAttributesDialog(props: ChangeAttributesDialogProps) {
   const [recursive, setRecursive] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
 
-  let container: HTMLDivElement | undefined;
+  let container!: HTMLDialogElement;
+  useOperationDialog(() => container, () => props.onCancel());
   let firstControl: HTMLSelectElement | HTMLInputElement | HTMLButtonElement | undefined;
   let cancelRef: HTMLButtonElement | undefined;
 
@@ -71,37 +73,21 @@ export function ChangeAttributesDialog(props: ChangeAttributesDialogProps) {
     props.onConfirm(result.args);
   }
 
-  function onKeyDown(event: KeyboardEvent) {
-    event.stopPropagation();
-    if (event.isComposing || event.keyCode === 229) return;
-    trapTabFocus(container, event);
-    if (event.key === "Escape") {
-      event.preventDefault();
-      props.onCancel();
-      return;
-    }
-    if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) {
-      event.preventDefault();
-      if (anySupported()) submit();
-    }
-  }
-
   return (
-    <div
+    <dialog
       ref={container}
       class="name-prompt"
       role="dialog"
       aria-modal="true"
       aria-label="Change attributes"
       data-testid="change-attributes-dialog"
-      onKeyDown={onKeyDown}
+      onKeyDown={event => handleArgumentPromptKey(event, container, props.onCancel, () => { if (anySupported()) submit(); })}
     >
-      <header class="name-prompt__header">
-        <h2 class="name-prompt__title">Change attributes</h2>
+      <OperationHeader icon="wrench" title="Change attributes">
         <span class="name-prompt__label" data-testid="attrs-target-summary">
           {props.targetSummary}
         </span>
-      </header>
+      </OperationHeader>
 
       <Show when={!anySupported()}>
         <p class="name-prompt__error" role="status" data-testid="attrs-unsupported-banner">
@@ -310,6 +296,6 @@ export function ChangeAttributesDialog(props: ChangeAttributesDialogProps) {
           Apply
         </button>
       </div>
-    </div>
+    </dialog>
   );
 }

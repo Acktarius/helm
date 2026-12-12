@@ -4,9 +4,10 @@
  *
  * Pure UI component: never imports `invoke` or `coreCommandGateway`.
  */
+import { OperationHeader, useOperationDialog } from "./OperationDialog";
 import { createSignal, For, onMount, Show } from "solid-js";
 import type { SplitFileArgs, SplitManifestKind } from "../generated/api";
-import { trapTabFocus } from "../overlays/focusTrap";
+import { handleArgumentPromptKey } from "./argumentPromptKeys";
 import {
   buildSplitFileArgs,
   DEFAULT_SPLIT_PRESET_ID,
@@ -28,7 +29,8 @@ export function SplitFileDialog(props: SplitFileDialogProps) {
   const [manifest, setManifest] = createSignal<SplitManifestKind>("none");
   const [error, setError] = createSignal<string | null>(null);
 
-  let container: HTMLDivElement | undefined;
+  let container!: HTMLDialogElement;
+  useOperationDialog(() => container, () => props.onCancel());
   let presetRef: HTMLSelectElement | undefined;
 
   onMount(() => {
@@ -55,37 +57,21 @@ export function SplitFileDialog(props: SplitFileDialogProps) {
     props.onConfirm(result.args);
   }
 
-  function onKeyDown(event: KeyboardEvent) {
-    event.stopPropagation();
-    if (event.isComposing || event.keyCode === 229) return;
-    trapTabFocus(container, event);
-    if (event.key === "Escape") {
-      event.preventDefault();
-      props.onCancel();
-      return;
-    }
-    if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) {
-      event.preventDefault();
-      submit();
-    }
-  }
-
   return (
-    <div
+    <dialog
       ref={container}
       class="name-prompt"
       role="dialog"
       aria-modal="true"
       aria-label="Split file"
       data-testid="split-file-dialog"
-      onKeyDown={onKeyDown}
+      onKeyDown={event => handleArgumentPromptKey(event, container, props.onCancel, submit)}
     >
-      <header class="name-prompt__header">
-        <h2 class="name-prompt__title">Split file</h2>
+      <OperationHeader icon="columns" title="Split file">
         <span class="name-prompt__label" data-testid="split-source-summary">
           {props.sourceName}
         </span>
-      </header>
+      </OperationHeader>
 
       <label class="name-prompt__field">
         <span class="name-prompt__label">Destination folder (blank = other pane)</span>
@@ -175,6 +161,6 @@ export function SplitFileDialog(props: SplitFileDialogProps) {
           Split
         </button>
       </div>
-    </div>
+    </dialog>
   );
 }

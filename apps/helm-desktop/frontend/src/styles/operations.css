@@ -1,0 +1,209 @@
+/* Keep file actions in the top layer. Only the dialog scrolls on short screens. */
+dialog:is(.name-prompt, .operation-form, .transfer-request, .confirm-delete, .archive-result) {
+  --operation-pad: clamp(14px, 3vw, 22px);
+  --operation-muted: color-mix(in srgb, var(--text-secondary) 68%, var(--text-primary));
+  box-sizing: border-box;
+  margin: auto;
+  padding: 0;
+  width: min(38rem, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-dialog);
+  font-size: var(--text-base);
+  line-height: 1.4;
+}
+
+dialog:is(.name-prompt, .operation-form)::backdrop {
+  background: var(--scrim);
+}
+
+dialog:is(.name-prompt, .operation-form) {
+  display: block;
+  overflow: auto;
+  scroll-padding-block: 5rem;
+}
+
+dialog:is(.name-prompt, .operation-form):not([open]) { display: none; }
+dialog.name-prompt:is(.name-prompt--compact, .archive-password-dialog) { width: min(30rem, calc(100vw - 32px)); }
+
+dialog.name-prompt, .operation-form > .name-prompt {
+  display: flex;
+  flex-direction: column;
+  padding-inline: var(--operation-pad);
+  gap: var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+.operation-form > .name-prompt {
+  padding-block: 0;
+  border: 0;
+  animation: none;
+}
+
+.name-prompt > *, .operation-options > * { flex: none; min-width: 0; }
+.name-prompt p { margin: 0; }
+
+.name-prompt > :is(.name-prompt__header, .name-prompt__actions) {
+  position: sticky;
+  z-index: 1;
+  margin-inline: calc(-1 * var(--operation-pad));
+  padding: 14px var(--operation-pad);
+  background: var(--surface-raised);
+}
+
+.name-prompt > .name-prompt__header {
+  top: 0;
+  color: var(--operation-muted);
+  font-size: var(--text-sm);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.name-prompt__header > span { text-align: end; max-width: 52%; }
+.name-prompt .name-prompt__title, :is(.transfer-request, .archive-result) .shell-overlay__title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.name-prompt .name-prompt__title,
+:is(.transfer-request, .confirm-delete, .archive-result) .shell-overlay__title {
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+
+.operation-icon { color: var(--accent); width: 1.35rem; height: 1.35rem; flex: none; }
+dialog.confirm-delete { width: min(34rem, calc(100vw - 32px)); }
+dialog.confirm-delete--danger { border-top: 4px solid var(--danger); }
+dialog.confirm-delete--trash { border-top: 3px solid var(--action); }
+.name-prompt > .name-prompt__actions {
+  bottom: 0;
+  gap: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--surface-raised) 55%, var(--surface-base));
+}
+
+:is(.transfer-request, .confirm-delete, .archive-result) > :is(.shell-overlay__header, .shell-overlay__body, .shell-overlay__actions) {
+  padding-inline: var(--operation-pad);
+}
+
+:is(.transfer-request, .confirm-delete, .archive-result) > .shell-overlay__actions {
+  padding-block: 14px;
+  background: color-mix(in srgb, var(--surface-raised) 55%, var(--surface-base));
+}
+
+.name-prompt__actions:not(.name-prompt__recent) .name-prompt__btn,
+:is(.transfer-request, .confirm-delete, .archive-result) .shell-overlay__btn {
+  min-height: 34px;
+  padding-inline: 14px;
+  font-size: var(--text-sm);
+}
+
+:is(.name-prompt > .name-prompt__actions, .transfer-request__action-buttons) > button::after {
+  display: inline-block;
+  padding: 0 0.3rem;
+  border: 1px solid color-mix(in srgb, currentColor 32%, transparent);
+  border-radius: var(--radius-sm);
+  font: 500 0.75rem/1.4 var(--font-mono);
+  margin-inline-start: var(--space-2);
+}
+
+:is(.name-prompt > .name-prompt__actions, .transfer-request__action-buttons) > button:first-child::after { content: "Esc" / ""; }
+:is(.name-prompt > .name-prompt__actions, .transfer-request__action-buttons) > button:last-child::after { content: "Enter" / ""; }
+:is(.name-prompt > .name-prompt__actions, .transfer-request__action-buttons) > button:last-child:disabled::after,
+.name-prompt:has(button:not(.name-prompt__btn--primary):focus, summary:focus) > .name-prompt__actions button:last-child::after,
+.transfer-request:has(button:not(.shell-overlay__btn--primary):focus, [aria-expanded="true"]) .shell-overlay__btn--primary::after {
+  visibility: hidden;
+}
+
+.operation-path {
+  display: grid;
+  grid-template-columns: 5.75rem minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--space-2);
+  color: var(--operation-muted);
+  font-size: var(--text-sm);
+  user-select: text;
+}
+
+.operation-path strong { color: var(--text-primary); font-weight: 600; }
+.operation-path > div > strong { display: block; font-size: var(--text-base); margin-bottom: 2px; }
+.operation-path bdi { font-family: var(--font-mono); }
+.operation-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.operation-fields--archive { grid-template-columns: minmax(0, 1fr) 10.5rem; }
+.name-prompt .name-prompt__field { gap: 6px; min-width: 0; }
+.name-prompt .name-prompt__label, .transfer-request .transfer-request__summary { color: var(--operation-muted); }
+.name-prompt .name-prompt__field > .name-prompt__label, .operation-kinds legend, .name-prompt .name-prompt__field,
+.transfer-request .transfer-request__label {
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.name-prompt .name-prompt__input, .transfer-request .transfer-request__input {
+  min-width: 0;
+  min-height: 36px;
+  box-sizing: border-box;
+  padding-inline: 10px;
+  font-weight: 400;
+  font-size: var(--text-sm);
+}
+.name-prompt .name-prompt__input:not(:focus) { border-color: var(--border-strong); }
+.name-prompt select.name-prompt__input { cursor: pointer; font-family: inherit; }
+.name-prompt .name-prompt__toggle {
+  display: flex;
+  width: fit-content;
+  margin: 0;
+  color: var(--text-primary);
+  gap: var(--space-2);
+}
+.name-prompt input:is([type="checkbox"], [type="radio"]) {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  margin: 0;
+  accent-color: var(--action);
+}
+
+.operation-kinds { border: 0; margin: 0; padding: 0; }
+.operation-kinds legend { padding: 0; margin-bottom: 6px; }
+.operation-kinds > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.operation-kinds label {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 8px;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.operation-kinds label:has(:checked:enabled) {
+  background: color-mix(in srgb, var(--action) 13%, var(--surface-raised));
+  border-color: var(--action);
+}
+.operation-kinds label:has(:disabled) { color: var(--text-secondary); cursor: default; border-color: var(--border-subtle); }
+.operation-kinds label:has(:disabled) input { opacity: .6; }
+.operation-kinds label:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.operation-kinds p { margin-top: 6px; }
+.operation-options summary { cursor: pointer; font-weight: 500; }
+.operation-options[open] > * + * { margin-top: 12px; }
+.operation-conflict { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); font-size: var(--text-sm); }
+.operation-conflict span { color: var(--text-primary); font-weight: 500; margin-right: auto; }
+.operation-conflict .name-prompt__btn:first-of-type { border-color: var(--accent); }
+
+@media (max-width: 520px) {
+  .operation-fields, .operation-path { grid-template-columns: minmax(0, 1fr); }
+  .operation-path { gap: 2px; }
+}
+@media (max-height: 540px) {
+  dialog.name-prompt, .operation-form > .name-prompt { gap: 10px; }
+  .name-prompt > :is(.name-prompt__header, .name-prompt__actions) { padding-block: 10px; }
+}
+@media (max-height: 380px) {
+  .name-prompt > :is(.name-prompt__header, .name-prompt__actions) { position: static; }
+}

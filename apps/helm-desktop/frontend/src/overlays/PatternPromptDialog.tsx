@@ -8,6 +8,7 @@
  * cancels. Focus going back to the active pane after close is the shell's
  * active-pane focus invariant (`panel/activePaneFocus.ts`).
  */
+import { OperationHeader, useOperationDialog } from "../keys/OperationDialog";
 import { createSignal, For, onMount, Show } from "solid-js";
 
 import { trapTabFocus } from "./focusTrap";
@@ -25,7 +26,8 @@ export function PatternPrompt(props: PatternPromptProps) {
   // -1 = the prefill; 0.. = an entry of `recent`.
   let historyIndex = recent.length > 0 && recent[0] === value() ? 0 : -1;
   let inputRef: HTMLInputElement | undefined;
-  let container: HTMLDivElement | undefined;
+  let container!: HTMLDialogElement;
+  useOperationDialog(() => container, () => props.onCancel());
 
   onMount(() => {
     inputRef?.focus();
@@ -70,7 +72,7 @@ export function PatternPrompt(props: PatternPromptProps) {
   }
 
   return (
-    <div
+    <dialog
       ref={container}
       class="name-prompt"
       role="dialog"
@@ -79,9 +81,7 @@ export function PatternPrompt(props: PatternPromptProps) {
       data-testid="pattern-prompt"
       onKeyDown={onKeyDown}
     >
-      <header class="name-prompt__header">
-        <h2 class="name-prompt__title">{patternPromptTitle(props.commandId)}</h2>
-      </header>
+      <OperationHeader icon="selection" title={patternPromptTitle(props.commandId)} />
       <label class="name-prompt__field">
         <span class="name-prompt__label">Pattern (* and ? wildcards; plain text matches part of a name)</span>
         <input
@@ -117,6 +117,6 @@ export function PatternPrompt(props: PatternPromptProps) {
           {props.commandId === "select.pattern_deselect" ? "Deselect" : "Select"}
         </button>
       </div>
-    </div>
+    </dialog>
   );
 }

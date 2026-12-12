@@ -1,10 +1,40 @@
 import { describe, expect, it } from "vitest";
+import { archivePromptDefaults } from "./archivePromptDefaults";
+import type { QueryResult } from "../generated/api";
 
 import { confirmedPackArgs, DEFAULT_PACK_FORMAT, defaultPackName, PACK_FORMATS, packFormatOf, withPackFormat } from "./packPrompt";
 
 const format = (id: string) => PACK_FORMATS.find((candidate) => candidate.id === id)!;
 
 describe("pack dialog (UX-02)", () => {
+  it("previews the single marked source even if the cursor is elsewhere, without scanning the listing", async () => {
+    const calls: number[] = [];
+    const result = await archivePromptDefaults({
+      sourceTab: 1, destinationTab: 2, folder: "/in", destination: "/out",
+      cursor: { name: "unmarked", is_dir: true, index: 4 }, selectedCount: 1,
+    }, async request => {
+      if (typeof request === "string" || !("ListWindow" in request)) throw new Error("Unexpected request");
+      const { tab, len } = request.ListWindow;
+      calls.push(tab);
+      expect(len).toBeLessThanOrEqual(128);
+      return { Window: { total: 50000, rows: tab === 1
+        ? [{ name: "marked", selected: true }] : [{ name: "in.zip" }] } } as QueryResult;
+    });
+    expect(calls.sort()).toEqual([1, 2]);
+    expect(result.source).toEqual({ folder: "/in", name: "marked", count: 1 });
+    expect(result.destinationNames).toEqual(["in.zip"]);
+  });
+
+  it("never pretends an unmarked cursor is the selected item when a preview is unavailable", async () => {
+    const result = await archivePromptDefaults({
+      sourceTab: 1, folder: "/in", destination: "/out",
+      cursor: { name: "unmarked", is_dir: true, index: 0 }, selectedCount: 1,
+    }, async () => { throw new Error("Listing unavailable"); });
+    expect(result.source.name).toBeUndefined();
+    expect(result.source.count).toBe(1);
+    expect(result.destinationNames).toEqual([]);
+  });
+
   it("offers exactly the formats helm-vfs can pack", () => {
     expect(PACK_FORMATS.map((candidate) => candidate.extension)).toEqual([".zip", ".tar.gz", ".tar", ".tar.xz", ".tar.zst", ".tar.bz2", ".7z"]);
     expect(DEFAULT_PACK_FORMAT.extension).toBe(".zip");

@@ -1,3 +1,4 @@
+import { OperationHeader, useOperationDialog } from "./OperationDialog";
 import { createSignal, onMount, Show } from "solid-js";
 import { displayPath } from "../nativePath";
 import type { ArchivePasswordDecision } from "../generated/api";
@@ -10,11 +11,8 @@ export function ArchivePasswordDialog(props: ArchivePasswordPrompt) {
   let input!: HTMLInputElement;
   let dialog!: HTMLDialogElement;
 
-  onMount(() => {
-    if (typeof dialog.showModal === "function") dialog.showModal();
-    else dialog.open = true;
-    input.focus();
-  });
+  useOperationDialog(() => dialog, () => void submit("Cancel"));
+  onMount(() => input.focus());
 
   async function submit(decision: ArchivePasswordDecision) {
     if (busy()) return;
@@ -40,11 +38,8 @@ export function ArchivePasswordDialog(props: ArchivePasswordPrompt) {
   return (
     <dialog ref={dialog} class="name-prompt archive-password-dialog" aria-modal="true" aria-label="Archive password"
       data-testid="archive-password-dialog" aria-busy={busy()}
-      onCancel={event => { event.preventDefault(); void submit("Cancel"); }}
       onKeyDown={event => handleArgumentPromptKey(event, dialog, () => void submit("Cancel"), () => void submit("Retry"))}>
-      <header class="name-prompt__header">
-        <h2 class="name-prompt__title">{props.create ? "Password for new archive" : "Unlock archive"}</h2>
-      </header>
+      <OperationHeader icon="lock" title={props.create ? "Password for new archive" : "Unlock archive"} />
       <p class="name-prompt__label">{displayPath(props.archive)}</p>
       <label class="name-prompt__field">
         <span class="name-prompt__label">Password</span>

@@ -32,14 +32,28 @@ function install(initial: PaneSide | null = "left") {
     dispose = d;
     const [side, setSide] = createSignal<PaneSide | null>(initial);
     const [overlay, setOverlay] = createSignal(false);
+    const [operationPrompt, setOperationPrompt] = createSignal(false);
     const [revision, setRevision] = createSignal(0);
     const [folder, setFolder] = createSignal("/work/child");
     createActivePaneFocus({
-      activeSide: side, activeFolder: folder, overlayOwnsFocus: overlay, revision, focusPane: (s) => focusPaneRows(s),
+      activeSide: side, activeFolder: folder, overlayOwnsFocus: () => overlay() || operationPrompt(),
+      operationPromptOpen: operationPrompt, revision, focusPane: (s) => focusPaneRows(s),
     });
-    return { setSide, setOverlay, setFolder, bump: () => setRevision((n) => n + 1) };
+    return { setSide, setOverlay, setOperationPrompt, setFolder, bump: () => setRevision((n) => n + 1) };
   });
 }
+
+it("returns to the list when native dialog dismissal restores the Files button", async () => {
+  const shell = install();
+  await flush();
+  shell.setOperationPrompt(true);
+  el("prompt").focus();
+  await flush();
+  shell.setOperationPrompt(false);
+  el("toolbar").focus();
+  await flush();
+  expect(document.activeElement).toBe(el("pane-left-rows"));
+});
 
 it("returns focus from Up to the listing when the folder changes, even with a subsequent Git refresh", async () => {
   const shell = install();

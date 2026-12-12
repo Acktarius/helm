@@ -12,7 +12,8 @@ export function handleArgumentPromptKey(
   if (event.key === "Escape") {
     event.preventDefault();
     cancel();
-  } else if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) {
+  } else if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)
+    && !(event.target instanceof HTMLElement && event.target.tagName === "SUMMARY")) {
     event.preventDefault();
     submit();
   }

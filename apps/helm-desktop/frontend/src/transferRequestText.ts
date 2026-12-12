@@ -3,7 +3,7 @@ import { formatBytes } from "./panel/format";
 
 export function transferSummary(draft: TransferDraft): string {
   const origin = draft.origin?.kind === "pane" ? `${draft.origin.pane} pane` : draft.origin?.kind === "dropped" ? "dropped items" : "Unknown source";
-  return `${draft.count} ${draft.count === 1 ? "item" : "items"} · Total: ${draft.total_bytes == null ? "Unknown" : formatBytes(draft.total_bytes)} · Source: ${origin}`;
+  return `Source: ${origin} · ${draft.count} ${draft.count === 1 ? "item" : "items"} · Total: ${draft.total_bytes == null ? "Unknown" : formatBytes(draft.total_bytes)}`;
 }
 
 export function transferRefusal(reason: TransferRefusal): string {

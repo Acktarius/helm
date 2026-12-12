@@ -47,6 +47,12 @@ function unpack() {
     get initialDestination() { return activeDestination(); }, onConfirm, onCancel,
   });
   const [destination, subdirs, preserve, filter] = root.querySelectorAll("input");
+  expect(root.querySelector("dialog")?.open).toBe(true);
+  expect(root.querySelector("details")?.open).toBe(false);
+  const summary = root.querySelector("summary")!;
+  expect(summary.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))).toBe(true);
+  expect(onConfirm).not.toHaveBeenCalled();
+  summary.click();
   return { destination: destination!, subdirs: subdirs!, preserve: preserve!, filter: filter!,
     initialDestination, changeDestination, onConfirm, onCancel };
 }

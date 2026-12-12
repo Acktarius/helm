@@ -3,6 +3,7 @@ import type { ArchiveTestFailureKind } from "../generated/api";
 import { displayPath, displayPathText } from "../nativePath";
 import { closeShellDialog } from "../overlays/dialog";
 import { trapTabFocus } from "../overlays/focusTrap";
+import { Glyph } from "../overlays/Glyph";
 import type { ArchiveTestReport } from "./archiveTestResults";
 
 function failureText(failure: ArchiveTestFailureKind): string {
@@ -53,13 +54,15 @@ export function ArchiveTestResultDialog(props: { report: ArchiveTestReport; onCl
   onMount(() => dialog.showModal());
 
   return (
-    <dialog ref={dialog} class="shell-overlay" aria-label="Test Archive result" onClose={() => props.onClose()}
+    <dialog ref={dialog} class="shell-overlay archive-result" aria-label="Test Archive result" onClose={() => props.onClose()}
       onKeyDown={(event) => {
         event.stopPropagation();
         trapTabFocus(dialog, event);
       }}
     >
-      <header class="shell-overlay__header"><h2 class="shell-overlay__title">Test Archive result</h2></header>
+      <header class="shell-overlay__header"><h2 class="shell-overlay__title">
+        <Glyph class="operation-icon" name="provArchive" />Archive test results
+      </h2></header>
       <div class="shell-overlay__body" role="region" aria-label="Verification results" tabIndex={0}>
         <ArchiveTestResult report={props.report} />
       </div>

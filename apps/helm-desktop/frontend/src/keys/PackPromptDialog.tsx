@@ -7,8 +7,8 @@
  * Focus going back to the active pane after close is the shell's
  * active-pane focus invariant (`panel/activePaneFocus.ts`).
  */
-import { displayPath } from "../nativePath";
-import { createSignal, For, onMount, Show } from "solid-js";
+import { OperationHeader, useOperationDialog, OperationPath, ArchiveContext, type ArchiveSource } from "./OperationDialog";
+import { createMemo, createSignal, For, onMount, Show } from "solid-js";
 
 import { CoreError } from "../coreError";
 import type { PackArgs } from "../generated/api";
@@ -20,6 +20,8 @@ export interface PackPromptProps {
   initialName: string;
   /** The other pane's folder — where core writes the archive. */
   destination: string | null;
+  source?: ArchiveSource;
+  destinationNames?: readonly string[];
   onConfirm: (name: string, protection?: Omit<PackArgs, "name">) => void | Promise<void>;
   onCancel: () => void;
 }
@@ -32,20 +34,37 @@ export function PackPrompt(props: PackPromptProps) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const canEncrypt = () => format().id === "zip" || format().id === "7z";
+  const output = () => confirmedPackArgs(name(), format())?.name;
+  const existing = createMemo(() => new Set(props.destinationNames));
+  const collision = () => existing().has(output() ?? "");
+  const [acceptedName, setAcceptedName] = createSignal("");
+  const needsDecision = () => collision() && acceptedName() !== output();
   let password: HTMLInputElement | undefined;
   let confirmation: HTMLInputElement | undefined;
   let inputRef: HTMLInputElement | undefined;
-  let container: HTMLDivElement | undefined;
+  let container!: HTMLDialogElement;
+  useOperationDialog(() => container, cancel);
 
-  onMount(() => {
+  function focusName() {
     if (inputRef == null) return;
     inputRef.focus();
     // Select the stem only, so typing renames and the extension survives.
-    inputRef.setSelectionRange(0, stripPackExtension(props.initialName).length);
-  });
+    inputRef.setSelectionRange(0, stripPackExtension(name()).length);
+  }
+  onMount(focusName);
+
+  function suggestName() {
+    const current = output()!;
+    const stem = stripPackExtension(current);
+    const suffix = current.slice(stem.length);
+    let number = 2;
+    while (existing().has(stem + " (" + number + ")" + suffix)) number++;
+    setName(stem + " (" + number + ")" + suffix);
+    focusName();
+  }
 
   async function submit() {
-    if (busy()) return;
+    if (busy() || needsDecision()) return;
     const args = confirmedPackArgs(name(), format());
     if (args == null) { setError("Enter a file name without folder separators."); return; }
     const encrypted = canEncrypt() && encrypt();
@@ -73,12 +92,14 @@ export function PackPrompt(props: PackPromptProps) {
         : failure instanceof Error ? failure.message : "Unable to pack the archive.");
     } finally {
       setBusy(false);
+      if (container.open && !container.contains(document.activeElement)) inputRef?.focus();
     }
   }
 
   function updateFormat(next: PackFormat) {
     if (format().id === next.id) return;
     setFormat(next);
+    setAcceptedName("");
     setEncrypt(false);
     setHideNames(false);
     setError("");
@@ -96,67 +117,79 @@ export function PackPrompt(props: PackPromptProps) {
   }
 
   return (
-    <div
+    <dialog
       ref={container}
       class="name-prompt"
       role="dialog"
       aria-modal="true"
-      aria-label="Pack"
+      aria-label="Create archive"
       data-testid="pack-prompt"
       onKeyDown={(event) => handleArgumentPromptKey(event, container, cancel, () => void submit())}
     >
-      <header class="name-prompt__header">
-        <h2 class="name-prompt__title">Pack</h2>
-      </header>
-      <label class="name-prompt__field">
-        <span class="name-prompt__label">Archive name</span>
-        <input
-          ref={inputRef}
-          class="name-prompt__input"
-          type="text"
-          data-testid="pack-prompt-name"
-          disabled={busy()}
-          value={name()}
-          onInput={(e) => {
-            setName(e.currentTarget.value);
-            const typed = packFormatOf(e.currentTarget.value);
-            if (typed != null) updateFormat(typed);
-          }}
-          autocomplete="off"
-          spellcheck={false}
-        />
-      </label>
-      <label class="name-prompt__field">
-        <span class="name-prompt__label">Format</span>
-        <select
-          class="name-prompt__input"
-          data-testid="pack-prompt-format"
-          disabled={busy()}
-          value={format().id}
-          onChange={(e) => chooseFormat(e.currentTarget.value)}
-        >
-          <For each={PACK_FORMATS}>{(option) => <option value={option.id}>{option.label}</option>}</For>
-        </select>
-      </label>
-      <p class="name-prompt__label" data-testid="pack-prompt-destination">
-        Destination: {props.destination == null ? "the other pane" : displayPath(props.destination)}
-      </p>
+      <OperationHeader icon="provArchive" title="Create archive">
+        <Show when={props.source?.name}><span>1 item selected</span></Show>
+      </OperationHeader>
+      <Show when={props.source}>{source => <ArchiveContext source={source()} />}</Show>
+      <div class="operation-fields operation-fields--archive">
+        <label class="name-prompt__field">
+          <span class="name-prompt__label">Archive name</span>
+          <input
+            ref={inputRef}
+            class="name-prompt__input"
+            type="text"
+            data-testid="pack-prompt-name"
+            disabled={busy()}
+            value={name()}
+            onInput={(e) => {
+              setName(e.currentTarget.value);
+              setAcceptedName("");
+              setError("");
+              const typed = packFormatOf(e.currentTarget.value);
+              if (typed != null) updateFormat(typed);
+            }}
+            autocomplete="off"
+            spellcheck={false}
+          />
+        </label>
+        <label class="name-prompt__field">
+          <span class="name-prompt__label">Format</span>
+          <select
+            class="name-prompt__input"
+            data-testid="pack-prompt-format"
+            disabled={busy()}
+            value={format().id}
+            onChange={(e) => chooseFormat(e.currentTarget.value)}
+          >
+            <For each={PACK_FORMATS}>{(option) => <option value={option.id}>{option.label}</option>}</For>
+          </select>
+        </label>
+      </div>
+      <OperationPath label="Save as" folder={props.destination} name={output()} testId="pack-prompt-destination" />
+      <Show when={needsDecision()}>
+        <div class="operation-conflict" role="status">
+          <span>That name is already in use.</span>
+          <button type="button" class="name-prompt__btn" data-testid="pack-suggest-name" onClick={suggestName}>Suggest another name</button>
+          <button type="button" class="name-prompt__btn" onClick={() => { setAcceptedName(output()!); focusName(); }}>Keep name</button>
+        </div>
+      </Show>
       <Show when={canEncrypt()}>
-        <label class="name-prompt__label">
+        <label class="name-prompt__toggle">
           <input type="checkbox" checked={encrypt()} disabled={busy()} onChange={event => { setEncrypt(event.currentTarget.checked); setError(""); }} />
-          Encrypt with a password
+          Protect with a password
         </label>
         <Show when={encrypt()}>
-          <label class="name-prompt__field">
-            <span class="name-prompt__label">Password</span>
-            <input ref={password} class="name-prompt__input" type="password" autocomplete="off" disabled={busy()} />
-          </label>
-          <label class="name-prompt__field">
-            <span class="name-prompt__label">Confirm password</span>
-            <input ref={confirmation} class="name-prompt__input" type="password" autocomplete="off" disabled={busy()} />
-          </label>
+          <div class="operation-fields">
+            <label class="name-prompt__field">
+              <span class="name-prompt__label">Password</span>
+              <input ref={password} class="name-prompt__input" type="password" autocomplete="off" disabled={busy()} />
+            </label>
+            <label class="name-prompt__field">
+              <span class="name-prompt__label">Confirm password</span>
+              <input ref={confirmation} class="name-prompt__input" type="password" autocomplete="off" disabled={busy()} />
+            </label>
+          </div>
           <Show when={format().id === "7z"} fallback={<p class="name-prompt__label">Windows Explorer cannot open ZIP files encrypted with AES.</p>}>
-            <label class="name-prompt__label">
+            <label class="name-prompt__toggle">
               <input type="checkbox" checked={hideNames()} disabled={busy()} onChange={event => setHideNames(event.currentTarget.checked)} />
               Also hide file names
             </label>
@@ -168,10 +201,10 @@ export function PackPrompt(props: PackPromptProps) {
         <button type="button" class="name-prompt__btn" disabled={busy()} onClick={cancel}>
           Cancel
         </button>
-        <button type="button" class="name-prompt__btn name-prompt__btn--primary" disabled={busy()} onClick={() => void submit()}>
-          Pack
+        <button type="button" class="name-prompt__btn name-prompt__btn--primary" disabled={busy() || needsDecision()} onClick={() => void submit()}>
+          Create archive
         </button>
       </div>
-    </div>
+    </dialog>
   );
 }

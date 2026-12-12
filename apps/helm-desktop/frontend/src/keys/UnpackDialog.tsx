@@ -1,10 +1,12 @@
-import { onMount } from "solid-js";
+import { onMount, Show } from "solid-js";
+import { ArchiveContext, OperationHeader, useOperationDialog, type ArchiveSource } from "./OperationDialog";
 import type { UnpackArgs } from "../generated/api";
 import { displayPath, logicalPath } from "../nativePath";
 import { handleArgumentPromptKey } from "./argumentPromptKeys";
 
 interface UnpackDialogProps {
   initialDestination: string | null;
+  source?: ArchiveSource;
   onConfirm: (args: UnpackArgs) => void;
   onCancel: () => void;
 }
@@ -12,6 +14,8 @@ interface UnpackDialogProps {
 export function UnpackDialog(props: UnpackDialogProps) {
   const initialDestination = displayPath(props.initialDestination ?? "");
   let form!: HTMLFormElement;
+  let dialog!: HTMLDialogElement;
+  useOperationDialog(() => dialog, () => props.onCancel());
   let destination!: HTMLInputElement;
 
   onMount(() => destination.focus());
@@ -30,31 +34,37 @@ export function UnpackDialog(props: UnpackDialogProps) {
   }
 
   return (
-    <form ref={form} class="name-prompt" role="dialog" aria-modal="true" aria-label="Unpack"
-      onSubmit={submit}
-      onKeyDown={(event) => handleArgumentPromptKey(event, form, props.onCancel, () => form.requestSubmit())}
-    >
-      <header class="name-prompt__header"><h2 class="name-prompt__title">Unpack</h2></header>
-      <label class="name-prompt__field">
-        <span class="name-prompt__label">Destination folder (blank uses the other pane)</span>
-        <input ref={destination} class="name-prompt__input" name="dest" type="text"
-          value={initialDestination} autocomplete="off" spellcheck={false} />
-      </label>
-      <label class="name-prompt__toggle">
-        <input type="checkbox" name="each" /> Extract each archive into its own subfolder
-      </label>
-      <label class="name-prompt__toggle">
-        <input type="checkbox" name="preserve" checked /> Preserve archive paths
-      </label>
-      <label class="name-prompt__field">
-        <span class="name-prompt__label">Wildcard filter (optional)</span>
-        <input class="name-prompt__input" name="filter" type="text" placeholder="*.txt"
-          autocomplete="off" spellcheck={false} />
-      </label>
-      <div class="name-prompt__actions">
-        <button type="button" class="name-prompt__btn" onClick={() => props.onCancel()}>Cancel</button>
-        <button type="submit" class="name-prompt__btn name-prompt__btn--primary">Unpack</button>
-      </div>
-    </form>
+    <dialog ref={dialog} class="operation-form" aria-label="Unpack">
+      <form ref={form} class="name-prompt"
+        onSubmit={submit}
+        onKeyDown={(event) => handleArgumentPromptKey(event, form, props.onCancel, () => form.requestSubmit())}
+      >
+        <OperationHeader icon="dirOpen" title="Unpack" />
+        <Show when={props.source}>{source => <ArchiveContext source={source()} />}</Show>
+        <label class="name-prompt__field">
+          <span class="name-prompt__label">Destination folder (blank uses the other pane)</span>
+          <input ref={destination} class="name-prompt__input" name="dest" type="text"
+            value={initialDestination} autocomplete="off" spellcheck={false} />
+        </label>
+        <details class="operation-options">
+          <summary>Extraction options</summary>
+          <label class="name-prompt__toggle">
+            <input type="checkbox" name="each" /> Extract each archive into its own subfolder
+          </label>
+          <label class="name-prompt__toggle">
+            <input type="checkbox" name="preserve" checked /> Preserve archive paths
+          </label>
+          <label class="name-prompt__field">
+            <span class="name-prompt__label">Wildcard filter (optional)</span>
+            <input class="name-prompt__input" name="filter" type="text" placeholder="*.txt"
+              autocomplete="off" spellcheck={false} />
+          </label>
+        </details>
+        <div class="name-prompt__actions">
+          <button type="button" class="name-prompt__btn" onClick={() => props.onCancel()}>Cancel</button>
+          <button type="submit" class="name-prompt__btn name-prompt__btn--primary">Unpack</button>
+        </div>
+      </form>
+    </dialog>
   );
 }

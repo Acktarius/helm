@@ -2018,9 +2018,11 @@ Press **Enter** or **Ctrl+PgDn** to browse an archive like a folder.
   external editor. See [External editing with F4](#external-editing-with-f4)
   for how to save it back.
 - **Unpack (Alt+F9).** Select one or more archives or place the cursor on one.
-  The destination starts at the other pane's folder. Enable **Each archive in
-  its own subfolder** to extract `reports.tar.gz` into `reports/`. Keep
-  **Preserve paths** on to retain the archive's folders, or turn it off to
+  The destination starts at the other pane's folder. On the desktop, expand
+  **Extraction options** to change how Helm unpacks files. Enable **Extract
+  each archive into its own subfolder** to extract `reports.tar.gz` into
+  `reports/`. Keep **Preserve archive paths** on to retain the archive's
+  folders, or turn it off to
   put files directly in the extraction folder. Enter a wildcard such as `*.pdf` to
   extract only matching members, or leave it blank to extract everything.
   Press **Enter** to start. Existing destination files go through the queue's
@@ -2031,9 +2033,12 @@ Press **Enter** or **Ctrl+PgDn** to browse an archive like a folder.
   corruption, encryption, or an unreadable or unsupported archive. In the
   terminal, use **F2**, **History**, and **Details (d)** to reopen a result.
 - **Pack (Alt+F5).** Select files or folders and choose a format from the
-  Pack column above. Helm creates the archive in the other pane. To encrypt
-  the files in a ZIP, select **Encrypt with a password** and enter the
-  password twice. The ZIP uses AES-256 and its file names stay visible.
+  Pack column above. Helm creates the archive in the other pane. On the
+  desktop, check **Save as** for the full output path. If Helm recognizes an
+  existing name, choose **Suggest another name** or **Keep name**. Keeping
+  the name leaves the usual conflict rules in effect. To encrypt the files
+  in a ZIP, select **Protect with a password** and enter the password twice
+  before choosing **Create archive**. The ZIP uses AES-256 and its file names stay visible.
   Use Helm or 7-Zip to extract it. Windows Explorer's built-in ZIP support
   cannot open AES-encrypted ZIP files. Helm currently creates plain 7z archives.
 
@@ -2946,7 +2951,9 @@ in the other pane. Press **Ctrl+Shift+F5** or choose **Create link** from the
 command palette. On the desktop, choose **Files → Create link**. On Windows,
 **Files → New junction** opens the same dialog with Junction selected. Choose
 the target folder in the active pane and the location for the new junction in
-the other pane. Check the destination and link name before choosing Create. In the terminal,
+the other pane. **Points to** shows the original item. For a single link,
+check **New link** as you edit the name, then choose **Create link** or
+**Create junction**. In the terminal,
 use Tab to choose the kind and F2 to switch target form. A single link can have
 a new name. Multiple links keep their target names. Existing entries are never
 overwritten.

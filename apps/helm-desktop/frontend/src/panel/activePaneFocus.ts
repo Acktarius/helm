@@ -27,6 +27,8 @@ export interface ActivePaneFocusDeps {
   activeFolder: () => string | null;
   /** True while any modal chrome owns the keyboard (`shouldSuppressChords`). */
   overlayOwnsFocus: () => boolean;
+  /** Native file prompts can restore their toolbar opener on close. */
+  operationPromptOpen: () => boolean;
   /** Tracked so a pane re-render (route change) re-checks focus. */
   revision: () => unknown;
   /** Focus the side's list (`focusPaneRows`). */
@@ -69,27 +71,31 @@ export function createActivePaneFocus(deps: ActivePaneFocusDeps): void {
   const doc = deps.doc ?? document;
   let lastSide: PaneSide | null = null;
   let lastFolder: string | null = null;
+  let promptWasOpen = false;
   let disposed = false;
 
-  function check(sideChanged: boolean, folderChanged: boolean) {
+  function check(sideChanged: boolean, folderChanged: boolean, promptClosed: boolean) {
     if (disposed || deps.overlayOwnsFocus()) return;
     const side = deps.activeSide();
     if (side == null) return;
     const navigationControl = doc.activeElement?.closest(
       `.toolbar__nav-button, [data-testid="${paneTestId(side)}"] .panel__breadcrumbs`,
     );
-    if ((folderChanged && navigationControl) || activePaneNeedsFocus(doc, side, sideChanged)) deps.focusPane(side);
+    if (promptClosed || (folderChanged && navigationControl) || activePaneNeedsFocus(doc, side, sideChanged)) deps.focusPane(side);
   }
 
   // Deferred: an overlay's own close handler (which may hand focus to its
   // opener) runs first, and the pane DOM for a new route is in place.
-  function schedule(sideChanged: boolean, folderChanged = false) {
-    queueMicrotask(() => check(sideChanged, folderChanged));
+  function schedule(sideChanged: boolean, folderChanged = false, promptClosed = false) {
+    queueMicrotask(() => check(sideChanged, folderChanged, promptClosed));
   }
 
   createEffect(() => {
     const side = deps.activeSide();
     const owned = deps.overlayOwnsFocus();
+    const promptOpen = deps.operationPromptOpen();
+    const promptClosed = promptWasOpen && !promptOpen;
+    promptWasOpen = promptOpen;
     const folder = deps.activeFolder();
     deps.revision();
     const folderChanged = lastFolder != null && folder != null && lastFolder !== folder;
@@ -97,7 +103,7 @@ export function createActivePaneFocus(deps: ActivePaneFocusDeps): void {
     if (side == null || owned) return;
     const sideChanged = lastSide != null && lastSide !== side;
     lastSide = side;
-    schedule(sideChanged, folderChanged);
+    schedule(sideChanged, folderChanged, promptClosed);
   });
 
   onMount(() => {

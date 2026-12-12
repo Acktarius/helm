@@ -43,6 +43,17 @@ function type(host: HTMLElement, text: string): void {
 }
 
 describe("newFolderPathProblem", () => {
+  it("leaves Enter on Cancel to the button instead of creating the typed folder", () => {
+    const onConfirm = vi.fn();
+    const host = mount(onConfirm);
+    const field = host.querySelector<HTMLInputElement>("input")!;
+    field.value = "draft";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    const cancel = host.querySelector<HTMLButtonElement>("button")!;
+    cancel.focus();
+    cancel.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
   it("accepts names and relative folder paths with either separator", () => {
     for (const ok of ["made", "new_dir_test/sub_nested", "a\\b\\c", "a/b/", "  spaced name  "]) {
       expect(newFolderPathProblem(ok), ok).toBeNull();

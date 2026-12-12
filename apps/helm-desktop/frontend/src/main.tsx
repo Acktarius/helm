@@ -117,7 +117,7 @@ import { SplitFileDialog } from "./keys/SplitFileDialog";
 import { CombineFilesDialog } from "./keys/CombineFilesDialog";
 import { defaultCombineDestination } from "./keys/attributesSplitDialogs";
 import { PatternPrompt } from "./overlays/PatternPromptDialog";
-import { defaultPackName } from "./keys/packPrompt";
+import { archivePromptDefaults } from "./keys/archivePromptDefaults";
 import { recordPattern } from "./overlays/patternPrompt";
 import { TransferRequestDialog } from "./keys/TransferRequestDialog";
 import {
@@ -1233,7 +1233,7 @@ function App(props: AppProps) {
     }
   });
   /** Prefill for the Pack dialog, captured when it opens. */
-  const [packPromptDefaults, setPackPromptDefaults] = createSignal<{ name: string; destination: string | null }>({ name: "archive.zip", destination: null });
+  const [archiveDefaults, setArchiveDefaults] = createSignal<Awaited<ReturnType<typeof archivePromptDefaults>>>();
   const [attributesPromptDefaults, setAttributesPromptDefaults] = createSignal<{
     targetSummary: string;
     capabilities: LocationCapabilities;
@@ -3650,8 +3650,10 @@ function App(props: AppProps) {
   async function openArgumentPrompt(id: string, contextIntent?: ContextMenuIntent, linkKind?: "junction") {
     const kind = argumentPromptKind(id);
     if (kind === "link") initialLinkKind = linkKind;
+    if (kind === "pack" || kind === "unpack") {
+      setArchiveDefaults(await archiveDefaultsNow(kind, contextIntent));
+    }
     if (kind === "pack") {
-      setPackPromptDefaults(await packPromptDefaultsNow());
       if (contextIntent != null) {
         return new Promise<void>((finish) => {
           contextPackPrompt = { intent: contextIntent, finish };
@@ -3749,30 +3751,27 @@ function App(props: AppProps) {
     };
   }
 
-  async function packPromptDefaultsNow(): Promise<{ name: string; destination: string | null }> {
-    const side = resolveActiveSide();
-    const tab = activeTabId();
+  function promptFolder() {
     const ws = workspace.error == null ? workspace() : undefined;
-    const folderOf = (column: { active_tab: number; tabs: readonly { tab: number; path?: string | null }[] } | undefined) =>
-      column?.tabs.find((candidate) => candidate.tab === column.active_tab)?.path ?? null;
-    let selectedCount = 0;
-    if (tab != null) {
-      try {
-        const result = await query({ SelectionSummary: { tab } });
-        if ("SelectionSummary" in result) selectedCount = result.SelectionSummary.selected_count;
-      } catch {
-        // Unreadable count: name the archive after the cursor row.
-      }
-    }
+    return ws ? activePanePath(ws, resolveActiveSide()) : null;
+  }
+
+  async function archiveDefaultsNow(kind: "pack" | "unpack", context?: ContextMenuIntent) {
+    const side = resolveActiveSide();
+    const ws = workspace.error == null ? workspace() : undefined;
+    const tab = ws?.[side].active_tab;
+    const other = side === "left" ? ws?.right : ws?.left;
     const cursor = cursorRenameTarget();
-    return {
-      name: defaultPackName({
-        selectedCount,
-        cursor: cursor != null && cursor.pane === side && cursor.tab === tab ? cursor : null,
-        folderPath: folderOf(side === "left" ? ws?.left : ws?.right),
-      }),
-      destination: folderOf(side === "left" ? ws?.right : ws?.left),
-    };
+    const destinationTab = other?.tabs.find(candidate => candidate.tab === other.active_tab);
+    return archivePromptDefaults({
+      sourceTab: tab,
+      destinationTab: kind === "pack" && destinationTab?.listing_kind !== "find_results" ? destinationTab?.tab : undefined,
+      folder: promptFolder(),
+      destination: destinationTab?.path ?? null,
+      cursor: cursor?.pane === side && cursor.tab === tab ? cursor : null,
+      pointerTarget: context?.invocation === "pointer" ? context.scope : undefined,
+      selectedCount: await activeSelectionCount(),
+    }, query);
   }
 
   async function submitNamedCommand(commandId: string, rawName: string, openInEditor?: boolean) {
@@ -5780,6 +5779,7 @@ function App(props: AppProps) {
       return side === "left" || side === "right" ? side : null;
     },
     overlayOwnsFocus: () => shouldSuppressChords(overlayChordState()),
+    operationPromptOpen: () => namePromptId() != null || confirmDeleteGate.pending() != null,
     revision: () => (workspace.error == null ? workspace() : undefined),
     focusPane: focusPaneRows,
   });
@@ -6643,6 +6643,7 @@ function App(props: AppProps) {
             fallback={
               <NamePrompt
                 commandId={id()}
+                destination={promptFolder()}
                 initialOpenInEditor={id() === "file.create" ? createOpenInEditorDefault() : undefined}
                 validate={id() === "file.mkdir" ? newFolderPathProblem : undefined}
                 onConfirm={(name, openInEditor) => {
@@ -6673,15 +6674,18 @@ function App(props: AppProps) {
             </Match>
             <Match when={argumentPromptKind(id()) === "pack"}>
               <PackPrompt
-                initialName={packPromptDefaults().name}
-                destination={packPromptDefaults().destination}
+                initialName={archiveDefaults()!.name}
+                destination={archiveDefaults()!.destination}
+                source={archiveDefaults()!.source}
+                destinationNames={archiveDefaults()!.destinationNames}
                 onConfirm={submitPackCommand}
                 onCancel={cancelPackPrompt}
               />
             </Match>
             <Match when={argumentPromptKind(id()) === "unpack"}>
               <UnpackDialog
-                initialDestination={activeOtherPaneFolder()}
+                initialDestination={archiveDefaults()!.destination}
+                source={archiveDefaults()!.source}
                 onConfirm={(args) => void submitStructuredCommand(UNPACK_COMMAND, args)}
                 onCancel={() => setNamePromptId(null)}
               />
