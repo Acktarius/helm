@@ -4778,6 +4778,68 @@ expression: rendered
           ]
         },
         {
+          "description": "Review recorded failures, or the parked item at this generation.",
+          "type": "object",
+          "required": [
+            "RetryElevated"
+          ],
+          "properties": {
+            "RetryElevated": {
+              "type": "object",
+              "required": [
+                "dry_run",
+                "items",
+                "job",
+                "len",
+                "offset"
+              ],
+              "properties": {
+                "dry_run": {
+                  "type": "boolean"
+                },
+                "expect_digest": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "generation": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "uint32",
+                    "minimum": 0.0
+                  }
+                },
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "len": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Validate or save managed-folder settings through the same loader as the CLI.",
           "type": "object",
           "required": [
@@ -6119,6 +6181,12 @@ expression: rendered
                 "maximized_f3": {
                   "description": "`[viewer] maximized_f3` — open the modal F3 viewer maximized.",
                   "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "offer_elevated_retry": {
                   "type": [
                     "boolean",
                     "null"
@@ -9637,6 +9705,616 @@ expression: rendered
         }
       ]
     },
+    "ElevationAction": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "CreateDirectory"
+          ],
+          "properties": {
+            "CreateDirectory": {
+              "type": "object",
+              "required": [
+                "destination"
+              ],
+              "properties": {
+                "destination": {
+                  "$ref": "#/definitions/ElevationDestination"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "CopyFile"
+          ],
+          "properties": {
+            "CopyFile": {
+              "type": "object",
+              "required": [
+                "destination",
+                "source"
+              ],
+              "properties": {
+                "destination": {
+                  "$ref": "#/definitions/ElevationDestination"
+                },
+                "source": {
+                  "$ref": "#/definitions/ElevationSource"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Rename"
+          ],
+          "properties": {
+            "Rename": {
+              "type": "object",
+              "required": [
+                "destination",
+                "source"
+              ],
+              "properties": {
+                "destination": {
+                  "$ref": "#/definitions/ElevationDestination"
+                },
+                "source": {
+                  "$ref": "#/definitions/ElevationSource"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "RemoveFile"
+          ],
+          "properties": {
+            "RemoveFile": {
+              "type": "object",
+              "required": [
+                "source"
+              ],
+              "properties": {
+                "source": {
+                  "$ref": "#/definitions/ElevationSource"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "RemoveEmptyDirectory"
+          ],
+          "properties": {
+            "RemoveEmptyDirectory": {
+              "type": "object",
+              "required": [
+                "source"
+              ],
+              "properties": {
+                "source": {
+                  "$ref": "#/definitions/ElevationSource"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "SetAttributes"
+          ],
+          "properties": {
+            "SetAttributes": {
+              "type": "object",
+              "required": [
+                "attributes",
+                "source"
+              ],
+              "properties": {
+                "attributes": {
+                  "$ref": "#/definitions/ElevationAttributes"
+                },
+                "source": {
+                  "$ref": "#/definitions/ElevationSource"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ElevationAttributes": {
+      "type": "object",
+      "properties": {
+        "archive": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "atime": {
+          "description": "Unix seconds on every platform.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "hidden": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "mtime": {
+          "description": "Unix seconds on every platform.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "posix_mode": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "read_only": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ElevationAudit": {
+      "type": "object",
+      "required": [
+        "count",
+        "digest",
+        "items",
+        "job",
+        "origin",
+        "outcomes",
+        "started"
+      ],
+      "properties": {
+        "consent": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ElevationConsent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "digest": {
+          "type": "string"
+        },
+        "ended": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          }
+        },
+        "job": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "origin": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "outcomes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ElevationOutcome"
+          }
+        },
+        "started": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "ElevationConsent": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Approved",
+            "ConsentDeclined",
+            "Cancelled"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "ConsentUnavailable"
+          ],
+          "properties": {
+            "ConsentUnavailable": {
+              "type": "object",
+              "required": [
+                "reason"
+              ],
+              "properties": {
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "HelperRefused"
+          ],
+          "properties": {
+            "HelperRefused": {
+              "type": "object",
+              "required": [
+                "reason"
+              ],
+              "properties": {
+                "reason": {
+                  "$ref": "#/definitions/ElevationRefusal"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "LaunchFailed"
+          ],
+          "properties": {
+            "LaunchFailed": {
+              "type": "object",
+              "required": [
+                "reason"
+              ],
+              "properties": {
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ElevationDestination": {
+      "type": "object",
+      "required": [
+        "parent",
+        "path"
+      ],
+      "properties": {
+        "parent": {
+          "$ref": "#/definitions/ElevationFingerprint"
+        },
+        "path": {
+          "type": "string"
+        },
+        "replace": {
+          "description": "Present only for an explicitly reviewed overwrite.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ElevationFingerprint"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ElevationEligibility": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Eligible"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "Ineligible"
+          ],
+          "properties": {
+            "Ineligible": {
+              "type": "object",
+              "required": [
+                "reason"
+              ],
+              "properties": {
+                "reason": {
+                  "$ref": "#/definitions/ElevationReason"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ElevationFingerprint": {
+      "type": "object",
+      "required": [
+        "directory",
+        "id",
+        "links",
+        "modified",
+        "size",
+        "volume"
+      ],
+      "properties": {
+        "directory": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "links": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "modified": {
+          "description": "Windows FILETIME ticks or Linux nanoseconds since the Unix epoch.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "size": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "volume": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
+    "ElevationIssue": {
+      "type": "object",
+      "required": [
+        "item",
+        "reason"
+      ],
+      "properties": {
+        "item": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "reason": {
+          "$ref": "#/definitions/ElevationReason"
+        }
+      }
+    },
+    "ElevationOutcome": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Done",
+            "LinkOnPath",
+            "MultipleHardLinks",
+            "DestinationOccupied",
+            "StillDenied",
+            "NotAttempted",
+            "Unknown"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "Changed"
+          ],
+          "properties": {
+            "Changed": {
+              "type": "object",
+              "required": [
+                "what"
+              ],
+              "properties": {
+                "what": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Failed"
+          ],
+          "properties": {
+            "Failed": {
+              "type": "object",
+              "required": [
+                "reason"
+              ],
+              "properties": {
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ElevationPlan": {
+      "type": "object",
+      "required": [
+        "actions",
+        "count",
+        "digest",
+        "ineligible",
+        "ineligible_count",
+        "items",
+        "prompts"
+      ],
+      "properties": {
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ElevationAction"
+          }
+        },
+        "count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "digest": {
+          "type": "string"
+        },
+        "ineligible": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ElevationIssue"
+          }
+        },
+        "ineligible_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          }
+        },
+        "prompts": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "ElevationReason": {
+      "type": "string",
+      "enum": [
+        "NotAccessDenied",
+        "NotLocal",
+        "UnsupportedOperation",
+        "PartialEffectPossible",
+        "LinkOnPath",
+        "MultipleHardLinks",
+        "PlatformUnsupported",
+        "HelperNotProtected",
+        "HelperMissing",
+        "AlreadyElevated",
+        "NoInteractiveSession",
+        "DisabledBySetting",
+        "EvidenceUnavailable"
+      ]
+    },
+    "ElevationRefusal": {
+      "type": "string",
+      "enum": [
+        "Malformed",
+        "DigestMismatch",
+        "Expired",
+        "Replay",
+        "WrongUser",
+        "WrongServer"
+      ]
+    },
+    "ElevationSource": {
+      "type": "object",
+      "required": [
+        "identity",
+        "path"
+      ],
+      "properties": {
+        "identity": {
+          "$ref": "#/definitions/ElevationFingerprint"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "EnumerationPhase": {
       "description": "Lifecycle of a tab's provider enumeration — wire mirror of core's listing-deadline phase.\n\nQueryable via [`WindowResult::enumeration_phase`] so a remote frontend can show a spinner (Slow) or error (Failed) without in-process access to `ListingSession` (ADR-0004). Prefer this over [`WindowResult::complete`] alone: Failed also sets `complete = true`, so `complete` cannot distinguish a successful empty directory from a provider failure.",
       "oneOf": [
@@ -10147,6 +10825,7 @@ expression: rendered
       "description": "Answer one unfinished non-conflict failure. Retry remains subject to the engine's evidence for that exact attempt.",
       "type": "string",
       "enum": [
+        "RetryElevated",
         "Retry",
         "Skip",
         "SkipAll",
@@ -10169,11 +10848,60 @@ expression: rendered
         "retry": {
           "$ref": "#/definitions/DecisionAvailability"
         },
+        "retry_elevated": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ElevationEligibility"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "skip": {
           "$ref": "#/definitions/DecisionAvailability"
         },
         "skip_all": {
           "$ref": "#/definitions/DecisionAvailability"
+        }
+      }
+    },
+    "FailureElevation": {
+      "type": "object",
+      "required": [
+        "eligibility"
+      ],
+      "properties": {
+        "consent": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ElevationConsent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "eligibility": {
+          "$ref": "#/definitions/ElevationEligibility"
+        },
+        "job": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ElevationOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -19994,6 +20722,16 @@ expression: rendered
         "reason"
       ],
       "properties": {
+        "elevation": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FailureElevation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "kind": {
           "anyOf": [
             {
@@ -20042,6 +20780,16 @@ expression: rendered
         "target"
       ],
       "properties": {
+        "elevation": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FailureElevation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "kind": {
           "anyOf": [
             {
@@ -20103,6 +20851,16 @@ expression: rendered
           "type": [
             "string",
             "null"
+          ]
+        },
+        "elevation": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ElevationAudit"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "failure_count": {
@@ -25021,6 +25779,7 @@ expression: rendered
       "description": "Execution's sub-phases — wire mirror of `helm_ops::Phase`.",
       "type": "string",
       "enum": [
+        "AwaitingApproval",
         "Preparing",
         "Transferring",
         "Finalizing",
@@ -25803,6 +26562,40 @@ expression: rendered
             "GitSettings",
             "SvnSettings"
           ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "ElevationAudit"
+          ],
+          "properties": {
+            "ElevationAudit": {
+              "type": "object",
+              "required": [
+                "job",
+                "len",
+                "offset"
+              ],
+              "properties": {
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "len": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         },
         {
           "description": "Current external edit sessions, including recoverable dirty copies.",
@@ -28482,6 +29275,44 @@ expression: rendered
     "QueryResult": {
       "description": "The answer to a [`Query`] — one variant per `Query` case, so a transport that carries \"the response to whatever was asked\" has a single result type to serialize.",
       "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "ElevationPlan"
+          ],
+          "properties": {
+            "ElevationPlan": {
+              "$ref": "#/definitions/ElevationPlan"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "ElevatedJob"
+          ],
+          "properties": {
+            "ElevatedJob": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "ElevationAudit"
+          ],
+          "properties": {
+            "ElevationAudit": {
+              "$ref": "#/definitions/ElevationAudit"
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "required": [
@@ -31866,6 +32697,10 @@ expression: rendered
         },
         "confirm_trash": {
           "description": "Ask for confirmation before `file.trash`, governed independently of `confirm_permanent_delete`.",
+          "type": "boolean"
+        },
+        "offer_elevated_retry": {
+          "default": true,
           "type": "boolean"
         }
       }

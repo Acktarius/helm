@@ -881,6 +881,16 @@ pub enum Category {
 #[allow(clippy::large_enum_variant)]
 #[derive(derive_more::Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Command {
+    /// Review recorded failures, or the parked item at this generation.
+    RetryElevated {
+        job: JobId,
+        items: Vec<u32>,
+        generation: Option<u64>,
+        dry_run: bool,
+        expect_digest: Option<String>,
+        offset: u32,
+        len: u32,
+    },
     /// Validate or save managed-folder settings through the same loader as the CLI.
     EditManagedSettings {
         edit: ManagedConfigEdit,
@@ -1308,6 +1318,8 @@ pub enum Command {
         /// `[safety] confirm_trash`.
         #[serde(default)]
         confirm_trash: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offer_elevated_retry: Option<bool>,
         /// `[ui] density` — `compact | default | comfortable`. `String`, not
         /// [`DensityChoice`] — see `preset`'s doc comment.
         #[serde(default)]
@@ -1977,6 +1989,11 @@ pub struct EditSessionSnapshot {
 /// Synchronous-feeling reads with bounded payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Query {
+    ElevationAudit {
+        job: JobId,
+        offset: u32,
+        len: u32,
+    },
     /// Current external edit sessions, including recoverable dirty copies.
     EditSessions,
     /// An offset into the current report, optionally limited to one group.
@@ -2940,6 +2957,9 @@ impl Query {
 /// type to serialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum QueryResult {
+    ElevationPlan(ElevationPlan),
+    ElevatedJob(JobId),
+    ElevationAudit(ElevationAudit),
     EditSessions(Vec<EditSessionSnapshot>),
     FileColorRules(FileColorRulesResult),
     FileColorPreview(Box<FileColorPreviewResult>),
@@ -6931,6 +6951,7 @@ pub enum ConflictDecision {
 /// engine's evidence for that exact attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum FailureDecision {
+    RetryElevated,
     Retry,
     Skip,
     SkipAll,
@@ -6962,6 +6983,8 @@ pub struct ConflictDecisions {
 /// Supported answers to the exact failed attempt, using durable stage evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FailureDecisions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_elevated: Option<ElevationEligibility>,
     pub retry: DecisionAvailability,
     pub skip: DecisionAvailability,
     pub skip_all: DecisionAvailability,
@@ -7439,6 +7462,8 @@ pub struct JobConflict {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elevation: Option<ElevationAudit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transfer: Option<TransferSummary>,
     pub id: JobId,
     /// A short label — `"copy"`, `"move"` — for a queue listing.
@@ -7571,6 +7596,8 @@ pub enum RetryOutcome {
 /// receipts remain in the engine and never grant frontend authority.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobFailure {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elevation: Option<FailureElevation>,
     pub source: Option<VPathRepr>,
     pub target: VPathRepr,
     pub reason: String,
@@ -7627,6 +7654,8 @@ impl JobInfo {
 /// One item that did not succeed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobError {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elevation: Option<FailureElevation>,
     pub path: VPathRepr,
     pub reason: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -7825,6 +7854,7 @@ pub enum RouteSummary {
 /// Execution's sub-phases — wire mirror of `helm_ops::Phase`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Phase {
+    AwaitingApproval,
     Preparing,
     Transferring,
     Finalizing,
@@ -8616,6 +8646,12 @@ pub struct SafetySettingsSnapshot {
     /// Ask for confirmation before `file.trash`, governed independently of
     /// `confirm_permanent_delete`.
     pub confirm_trash: bool,
+    #[serde(default = "offer_elevated_retry_default")]
+    pub offer_elevated_retry: bool,
+}
+
+fn offer_elevated_retry_default() -> bool {
+    true
 }
 
 /// The current user settings — answers [`Query::Settings`]. Bounded by the
@@ -11790,7 +11826,7 @@ quick_search: None,
                 args: Value::Null,
             }),
             query_result_jobs: QueryResult::Jobs(vec![JobInfo {
-                transfer: None,
+                elevation:None,transfer: None,
                 id: JobId::new(3),
                 verb: "copy".into(),
                 state: JobState::Running,
@@ -11819,7 +11855,7 @@ quick_search: None,
                 retry: None,
             }]),
             query_result_job: QueryResult::Job(Some(JobInfo {
-                transfer: None,
+                elevation:None,transfer: None,
                 id: JobId::new(4),
                 verb: "move".into(),
                 state: JobState::AwaitingDecision,
@@ -11853,7 +11889,7 @@ quick_search: None,
             })),
             query_result_job_errors: QueryResult::JobErrors(JobErrorWindow {
                 errors: vec![JobError {
-                    kind: None,
+                    elevation:None,kind: None,
                     path: VPathRepr::from("/dst/b.txt"),
                     reason: "permission denied".into(),
                 }],
@@ -11861,7 +11897,7 @@ quick_search: None,
             }),
             query_result_queue_window: QueryResult::QueueWindow(QueueWindow {
                 jobs: vec![JobInfo {
-                    transfer: None,
+                    elevation:None,transfer: None,
                     id: JobId::new(6),
                     verb: "copy".into(),
                     state: JobState::Running,
@@ -11970,6 +12006,7 @@ quick_search: Default::default(),
                 safety: SafetySettingsSnapshot {
                     confirm_permanent_delete: false,
                     confirm_trash: true,
+                offer_elevated_retry: true,
                 },
                 find: FindSettingsSnapshot {
                     record_recent_searches: true,
@@ -12603,6 +12640,7 @@ quick_search: None,
     #[test]
     fn everything_a_job_event_omits_is_present_in_the_query_result() {
         let info = JobInfo {
+            elevation: None,
             transfer: None,
             id: JobId::new(42),
             verb: "copy".into(),
@@ -12653,6 +12691,7 @@ quick_search: None,
     #[test]
     fn a_job_that_only_skipped_is_a_clean_outcome_but_not_a_clean_success() {
         let job = |state: JobState, failure_count: u64, skipped: u64| JobInfo {
+            elevation: None,
             transfer: None,
             id: JobId::new(1),
             verb: "copy".to_owned(),
@@ -12739,6 +12778,7 @@ quick_search: None,
     #[test]
     fn the_whole_conflict_protocol_is_plain_data() {
         let asked = QueryResult::Job(Some(JobInfo {
+            elevation: None,
             transfer: None,
             id: JobId::new(1),
             verb: "copy".into(),
@@ -12918,6 +12958,7 @@ quick_search: None,
                 sort_direction: None,
                 confirm_permanent_delete: None,
                 confirm_trash: None,
+                offer_elevated_retry: None,
                 density: None,
                 icon_size: None,
                 cursor_style: None,
@@ -12959,6 +13000,7 @@ quick_search: None,
             sort_direction: None,
             confirm_permanent_delete: None,
             confirm_trash: None,
+            offer_elevated_retry: None,
             density: None,
             icon_size: None,
             cursor_style: None,
@@ -13047,6 +13089,7 @@ quick_search: None,
             sort_direction: Some("desc".into()),
             confirm_permanent_delete: Some(false),
             confirm_trash: Some(false),
+            offer_elevated_retry: None,
             density: None,
             icon_size: None,
             cursor_style: None,
@@ -13210,6 +13253,7 @@ quick_search: None,
             sort_direction: None,
             confirm_permanent_delete: None,
             confirm_trash: None,
+            offer_elevated_retry: None,
             density: None,
             icon_size: None,
             cursor_style: None,
@@ -13316,6 +13360,7 @@ quick_search: None,
             safety: SafetySettingsSnapshot {
                 confirm_permanent_delete: true,
                 confirm_trash: true,
+                offer_elevated_retry: true,
             },
             find: FindSettingsSnapshot::default(),
         });
@@ -13447,6 +13492,7 @@ quick_search: None,
             safety: SafetySettingsSnapshot {
                 confirm_permanent_delete: false,
                 confirm_trash: true,
+                offer_elevated_retry: true,
             },
             find: FindSettingsSnapshot {
                 record_recent_searches: true,
@@ -14217,3 +14263,28 @@ quick_search: None,
         }
     }
 }
+
+#[cfg(test)]
+#[test]
+fn elevated_retry_old_decisions_and_explicit_review() {
+    let old: FailureDecisions = serde_json::from_str(
+        r#"{"retry":"Available","skip":"Available","skip_all":"Available","abort":"Available"}"#,
+    )
+    .unwrap();
+    assert_eq!(old.retry_elevated, None);
+    let command = Command::RetryElevated {
+        job: JobId::new(1),
+        items: vec![0],
+        generation: None,
+        dry_run: true,
+        expect_digest: None,
+        offset: 0,
+        len: 128,
+    };
+    let encoded = serde_json::to_value(&command).unwrap();
+    assert_eq!(encoded["RetryElevated"]["dry_run"], true);
+    assert_eq!(serde_json::from_value::<Command>(encoded).unwrap(), command);
+}
+
+mod elevation;
+pub use elevation::*;

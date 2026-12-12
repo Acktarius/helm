@@ -77,6 +77,7 @@ fn transfer_commands_results_and_question_facts_roundtrip_without_internal_autho
     );
     let _: Value = schema;
     let facts = helm_api::JobFailure {
+        elevation: None,
         kind: None,
         source: Some("/src/a".into()),
         target: "/out/a".into(),
@@ -91,6 +92,7 @@ fn transfer_commands_results_and_question_facts_roundtrip_without_internal_autho
         facts
     );
     let choices = helm_api::ParkedDecisions::Failure(helm_api::FailureDecisions {
+        retry_elevated: None,
         retry: helm_api::DecisionAvailability::Unavailable {
             reason: "cleanup cannot safely repeat".into(),
         },
