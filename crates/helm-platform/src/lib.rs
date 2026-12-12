@@ -152,6 +152,7 @@ pub mod discovery;
 pub mod drives;
 pub mod edit_temp;
 pub mod editor;
+pub mod elevation;
 pub mod environment;
 pub mod file_attrs;
 pub mod file_properties;

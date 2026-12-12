@@ -10,6 +10,7 @@ members = [
     "crates/helm-testkit",
     "apps/helm-cli",
     "apps/helm-desktop",
+    "apps/helm-elevate",
     "apps/helm-tui",
 ]
 

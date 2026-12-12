@@ -11,6 +11,7 @@ mod dir_link;
 mod discovery;
 mod drive_media;
 mod drives;
+mod elevation;
 mod executable_launch;
 mod folder_identity;
 mod folder_identity_existing_path;

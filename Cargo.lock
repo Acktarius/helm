@@ -2578,6 +2578,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "helm-elevate"
+version = "0.1.0"
+dependencies = [
+ "helm-platform",
+]
+
+[[package]]
 name = "helm-ops"
 version = "0.1.0"
 dependencies = [
@@ -2599,6 +2606,7 @@ name = "helm-platform"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "blake3",
  "clipboard-win",
  "dunce",
  "gio",
