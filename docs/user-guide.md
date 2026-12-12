@@ -2344,7 +2344,8 @@ to cancel active comparison work.
   reported before the search starts. **Ctrl+G** jumps to a one-based line.
 - **Ctrl+Q** opens Quick View in the inactive pane and follows the cursor.
   **Ctrl+Shift+Q** or the expand icon fills the Helm window with the current
-  preview. **Alt+Enter** also toggles its size while the preview has focus.
+  preview. **Left Alt+Enter** expands it directly from the file list if that
+  shortcut is unassigned. **Alt+Enter** toggles its size in the preview.
   **Esc** returns to the split with the same file and mode. An active search
   field takes the first Esc. To jump in a PDF or table, edit **Page** or **Row**
   and press **Enter**.

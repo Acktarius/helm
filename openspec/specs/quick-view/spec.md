@@ -135,6 +135,11 @@ The desktop SHALL offer an expand control and keyboard shortcut for any Quick Vi
 - **WHEN** a reader expands Quick View on a later PDF page and presses Escape
 - **THEN** the split returns with that PDF page visible and the source listing ready for keyboard input
 
+#### Scenario: Expand from the source listing
+- **WHEN** Quick View is open and the user presses Left Alt+Enter in the focused file list
+- **THEN** the desktop expands the mounted reader if the workspace keymap leaves the shortcut unbound
+- **AND** Right Alt and AltGr do not trigger this listing shortcut
+
 ### Requirement: Desktop document controls share a toolbar
 
 Desktop Quick View SHALL indicate the selected inspection mode, keep its size control available for every format, and group document-specific navigation with the mode controls. Markdown SHALL visually distinguish headings, code and quotations. Tables SHALL provide distinct headers and row tracking.

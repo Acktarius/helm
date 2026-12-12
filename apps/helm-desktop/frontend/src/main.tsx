@@ -191,6 +191,7 @@ import { ComparisonOverlay } from "./overlays/ComparisonOverlay";
 import { QuickView } from "./overlays/QuickViewPane";
 import {
   isQuickViewEditableShortcut,
+  isQuickViewPaneExpandShortcut,
   isQuickViewPreviewFocusTarget,
   paneShowsQuickView,
   QUICKVIEW_WINDOW_LEN,
@@ -5784,6 +5785,10 @@ function App(props: AppProps) {
     focusPane: focusPaneRows,
   });
   const commandKeyHold = new CommandKeyHold();
+  function toggleQuickViewSize() {
+    document.querySelector<HTMLButtonElement>('[data-testid="quick-view-expand"]')?.click();
+  }
+
   async function onKeyDown(event: KeyboardEvent) {
     // The active pane shows the Network list: its navigation keys belong to
     // that list even when focus sits on the page body. Without this they went
@@ -5829,7 +5834,10 @@ function App(props: AppProps) {
     }
     const candidate = filterSeed || !list ? null : filenameSearchInput(event, filenameSearchMode(), list.dataset.searchActive === "true");
     const searchTarget = candidate ? listTarget : null;
-    if (candidate || filterSeed) event.preventDefault();
+    // Let the user's keymap resolve first. Only the same, still-mounted reader may expand.
+    const readerToExpand = list && isQuickViewPaneExpandShortcut(event, rightAltDown) &&
+      resolver.sequence.length === 0 && quickViewEnabled() ? quickViewController : null;
+    if (candidate || filterSeed || readerToExpand) event.preventDefault();
     await routeKeyDown(event, {
       hold: commandKeyHold,
       // A key typed before the copy/move dialog appeared belongs to it:
@@ -5870,8 +5878,7 @@ function App(props: AppProps) {
       allowEditableTarget: (keyEvent) =>
         quickViewEnabled() && isQuickViewEditableShortcut(keyEvent) || isCommandDockChord(keyEvent, dockBindings()),
       routeLocalShortcut: (keyEvent) => quickViewEnabled() && quickViewController != null &&
-        routeQuickViewLocalShortcut(keyEvent, () => quickViewController?.openGoto(), () =>
-          document.querySelector<HTMLButtonElement>('[data-testid="quick-view-expand"]')?.click()),
+        routeQuickViewLocalShortcut(keyEvent, () => quickViewController?.openGoto(), toggleQuickViewSize),
       isQuickViewPreviewFocused: (keyEvent) => isQuickViewPreviewFocusTarget(keyEvent.target),
       restoreQuickViewFocus: () => focusPaneRows(resolveActiveSide()),
       setPending,
@@ -5909,7 +5916,11 @@ function App(props: AppProps) {
         setMessage(message);
         setFavoriteChordFailure(error && args ? { error, args } : undefined);
       },
-      onUnbound: () => setMessage(null),
+      onUnbound: () => {
+        setMessage(null);
+        if (readerToExpand && readerToExpand === quickViewController && list === document.activeElement &&
+          !shouldSuppressChords(overlayChordState())) toggleQuickViewSize();
+      },
     });
   }
 

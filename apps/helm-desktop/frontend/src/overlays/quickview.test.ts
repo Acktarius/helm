@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   inactiveSide,
   isQuickViewEditableShortcut,
+  isQuickViewPaneExpandShortcut,
   paneShowsQuickView,
   routeQuickViewLocalShortcut,
 } from "./quickview";
@@ -67,6 +68,19 @@ describe("viewer_search_shortcuts", () => {
     expect(routeQuickViewLocalShortcut(chord.value, () => {}, () => { expanded = true; })).toBe(true);
     expect(expanded).toBe(true);
     expect(chord.prevented()).toBe(1);
+  });
+
+  it("recognizes Left Alt+Enter in the source pane without taking AltGr or modified Enter", () => {
+    const altEnter = event("Enter", { altKey: true }).value;
+    expect(isQuickViewPaneExpandShortcut(altEnter, false)).toBe(true);
+    expect(isQuickViewPaneExpandShortcut(altEnter, true)).toBe(false);
+    for (const modifiers of [
+      { altKey: false }, { ctrlKey: true }, { shiftKey: true }, { metaKey: true },
+      { repeat: true }, { getModifierState: (key: string) => key === "AltGraph" },
+    ]) {
+      expect(isQuickViewPaneExpandShortcut({ ...altEnter, ...modifiers }, false)).toBe(false);
+    }
+    expect(isQuickViewPaneExpandShortcut(event("x", { altKey: true }).value, false)).toBe(false);
   });
 
   it("allows only Quick View's search input to hand Ctrl+G to the local route", () => {
