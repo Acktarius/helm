@@ -2522,7 +2522,7 @@ If a server exposes an endpoint with more than one mount instance (for example a
 per-session and a system-wide mount of the same share), Enter opens a bounded
 **mount choice** dialog naming each candidate's root and label instead of picking
 one — only the chosen mount is opened or disconnected; siblings are untouched.
-Protocols Helm cannot browse or connect directly (NFS, WebDAV, AFP, …) show their
+Protocols Helm cannot browse or connect directly (NFS, AFP, …) show their
 own capability reason and a **Copy address** action, never a **Connect** button
 that would silently fail.
 
@@ -2530,7 +2530,25 @@ that would silently fail.
 below: Add and Edit share one address-first form, per-protocol drafts and
 validation, so there is no separate temporary setup path.
 
-The dialog starts at **Server or address**, with an explicit **SFTP** or **SMB** selector.
+The dialog starts at **Server or address**, with a protocol selector for **SFTP**, **SMB**, **FTPS**, **FTP** and **WebDAV**.
+Use `ftps://files.example.org` for explicit TLS on port 21. Choose implicit
+TLS for servers that require it, usually on port 990. For WebDAV, paste
+`https://cloud.example.org/remote.php/dav/files/alice/` or use `davs://`.
+Choose the bearer option if your server expects a token instead of a password.
+Enter secrets only in the sign-in prompt. Helm verifies certificates and
+stops on failure. Selecting `ftp://`, `dav://` or `http://` sends both
+credentials and files in clear text. Check the **Unencrypted** warning before
+connecting. A saved shortcut keeps the protocol and folder. Remembering the
+secret in the OS keychain requires separate consent.
+
+In the terminal connection form, press Space on Protocol to cycle through
+the choices. On Sign in, Space switches the FTPS mode or cycles through
+HTTPS and HTTP with a password or bearer token. Check the port after switching.
+
+FTP uses passive data connections. For both FTP and WebDAV, keep enough local
+space for a temporary copy of each file you upload. The server must allow
+a temporary sibling and a rename. A server may refuse replacement.
+
 Paste `sftp://user@host:2222/path`, `smb://host/share`, or `\\host\share` to fill the
 editable fields automatically, or enter a bare host and choose the protocol.
 Switching protocol keeps each draft. Errors leave your entered fields intact.
@@ -2935,7 +2953,7 @@ in its folder note.
   as Playwright-proven — see the evidence README
   [`nativeLimits`](../design/workspace-refresh/evidence/workspace-network-recovery/README.md).
   Linux WebKitGTK native proof only; Windows and macOS runtime are not claimed.
-- FTP client mode and cloud object storage are out of scope.
+- Cloud object storage is out of scope.
 - Synchronization runs from a reviewed comparison. Recurring plans and automatic
   two-way synchronization are future work.
 - Scrolling a 100k listing at a hard 60 fps gate still needs real GPU hardware

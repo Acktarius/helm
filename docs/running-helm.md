@@ -2656,7 +2656,7 @@ printing `NETWORKING_VISIBLE_DISCOVERY_OK`.
 
 ### Saved connections (Phase 5 — connection manager CLI/core)
 
-Nicknamed SFTP and SMB remotes persist as a small TOML file under the platform data
+Nicknamed SFTP, SMB, FTP, FTPS and WebDAV remotes persist as a small TOML file under the platform data
 dir — **not** passwords (SFTP secrets stay in the OS keychain; SMB has no password
 field; ADR-0037 / ADR-0040).
 Command ids `connections.list` / `connections.save` / `connections.delete` /
@@ -3625,6 +3625,24 @@ Status: **shipped** (preview module + MultiRename job + commands + Ctrl+M +
 compares its apply job with the current global source job: it offers Undo only
 while they match and explains when a newer action replaced it. TUI
 multi-rename dialog chrome remains deferred.
+
+### FTP, FTPS and WebDAV
+
+```text
+helm-cli connections save --nickname Site --kind ftps --host files.example.org --user alice --tls-mode explicit
+helm-cli connections save --nickname Cloud --kind webdav --host cloud.example.org --user alice --base-path /dav/alice --bearer
+helm-cli connections connect Cloud
+```
+
+Use `--tls-mode implicit` for implicit FTPS. Plain FTP requires `--kind ftp`
+and plain WebDAV requires `--unencrypted`. Both expose data and credentials.
+In a workspace, `exec locations.connect {"kind":"webdav","host":"cloud.example.org","username":"alice","base_path":"/dav/alice","pane":"left"}`
+uses stored credentials. The same transport fields work with
+`connections.attempt.begin`. Supply a token in the password field with
+`bearer=true`. The services are `helm.ftp` and `helm.webdav`. Each account
+includes the transport, username, host, port and folder. Plain and encrypted
+profiles cannot reuse each other's stored secret. Avoid passwords on the
+command line or in recorded scripts.
 
 ### SFTP remotes (Phase 5 Tier 2 browse + transfer + reconnect + credentials)
 

@@ -11,7 +11,7 @@ describe("add network location documentation", () => {
 
     for (const required of [
       "**Connect to server**",
-      "explicit **SFTP** or **SMB** selector",
+      "protocol selector for **SFTP**, **SMB**, **FTPS**, **FTP** and **WebDAV**",
       "**Connect and open**",
       "only non-secret connection data",
       "**Saved. Not connected.**",

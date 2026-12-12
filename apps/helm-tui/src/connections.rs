@@ -11,6 +11,7 @@ pub(crate) const MAX_RETAINED_CONNECTIONS: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ConnectionForm {
+    pub(crate) transport: helm_api::RemoteFields,
     pub(crate) nickname: String,
     pub(crate) host: String,
     pub(crate) port: u16,
@@ -26,6 +27,7 @@ pub(crate) struct ConnectionForm {
 impl Default for ConnectionForm {
     fn default() -> Self {
         Self {
+            transport: Default::default(),
             nickname: String::new(),
             host: String::new(),
             port: 22,
@@ -41,6 +43,7 @@ impl Default for ConnectionForm {
 impl ConnectionForm {
     pub(crate) fn from_connection(connection: &ConnectionInfo) -> Self {
         Self {
+            transport: connection.transport.clone(),
             nickname: connection.nickname.clone(),
             host: connection.host.clone(),
             port: connection.port,
@@ -477,17 +480,62 @@ impl ConnectionManagerState {
                 form.auto_reconnect = !form.auto_reconnect;
             }
             ConnectionField::Kind if character == ' ' => {
-                self.form_kind = Some(if self.form_kind == Some(ConnectionKind::Smb) {
-                    ConnectionKind::Sftp
-                } else {
-                    ConnectionKind::Smb
-                });
+                use helm_api::ConnectionKind::*;
+                let kind = match self.form_kind.unwrap_or(Sftp) {
+                    Sftp => Smb,
+                    Smb => Ftps,
+                    Ftps => Ftp,
+                    Ftp => WebDav,
+                    WebDav => Sftp,
+                };
+                self.form_kind = Some(kind);
+                self.form_share = None;
+                form.auth = Default::default();
+                form.key_file.clear();
+                form.port = match kind {
+                    Sftp => 22,
+                    Smb => 0,
+                    Ftp | Ftps => 21,
+                    WebDav => 443,
+                };
+                form.transport = match kind {
+                    Ftp => helm_api::TransferProtocol::Ftp.fields(None),
+                    Ftps => helm_api::TransferProtocol::Ftps.fields(None),
+                    WebDav => helm_api::RemoteFields {
+                        unencrypted: Some(false),
+                        bearer: Some(false),
+                        ..Default::default()
+                    },
+                    _ => Default::default(),
+                };
             }
             ConnectionField::Share => self
                 .form_share
                 .get_or_insert_with(String::new)
                 .push(character),
             ConnectionField::Auth if character == ' ' => {
+                match self.form_kind {
+                    Some(ConnectionKind::Ftps) => {
+                        let implicit = form.transport.tls_mode != Some(helm_api::TlsMode::Implicit);
+                        form.transport.tls_mode = Some(if implicit {
+                            helm_api::TlsMode::Implicit
+                        } else {
+                            helm_api::TlsMode::Explicit
+                        });
+                        form.port = if implicit { 990 } else { 21 };
+                        return;
+                    }
+                    Some(ConnectionKind::WebDav) => {
+                        let bearer = form.transport.bearer.unwrap_or(false);
+                        let plain = form.transport.unencrypted.unwrap_or(false) ^ bearer;
+                        form.transport.bearer = Some(!bearer);
+                        form.transport.unencrypted = Some(plain);
+                        form.port = if plain { 80 } else { 443 };
+                        return;
+                    }
+                    Some(ConnectionKind::Sftp) => {}
+                    _ => return,
+                }
                 use helm_api::SftpAuthMethod::{Agent, Key, Password};
                 form.auth = match form.auth {
                     Password => Key,
@@ -544,7 +592,7 @@ impl ConnectionManagerState {
         self.form.as_ref().map(|form| {
             serde_json::json!({
                 "nickname": form.nickname,
-                "kind": if self.form_kind == Some(ConnectionKind::Smb) { "smb" } else { "sftp" },
+                "kind": self.form_kind.unwrap_or(ConnectionKind::Sftp),
                 "share": self.form_share,
                 "host": form.host,
                 "port": form.port,
@@ -589,7 +637,7 @@ impl ConnectionManagerState {
         }
         let mut args = serde_json::json!({
             "nickname": nickname,
-            "kind": if smb { "smb" } else { "sftp" },
+            "kind": self.form_kind.unwrap_or(ConnectionKind::Sftp),
             "share": self.form_share,
             "host": host,
             "port": form.port,
@@ -597,6 +645,13 @@ impl ConnectionManagerState {
             "remote_root": form.remote_root,
             "auto_reconnect": form.auto_reconnect,
         });
+        if let Some(fields) = args.as_object_mut() {
+            let mut options = form.transport.clone();
+            options.base_path = None;
+            if let Ok(serde_json::Value::Object(extra)) = serde_json::to_value(options) {
+                fields.extend(extra)
+            }
+        }
         // A password record carries no `auth` on the wire, so the method is
         // only named when it is, or replaces, something else.
         let stored_other = self
@@ -725,17 +780,29 @@ pub(crate) fn project_connections(
             nickname: connection.nickname.clone(),
             kind: match connection.kind {
                 ConnectionKind::Sftp => "SFTP".into(),
+                other if connection.transport.unencrypted == Some(true) => {
+                    format!("{} unencrypted", other.as_str())
+                }
+                other @ (ConnectionKind::Ftp | ConnectionKind::Ftps | ConnectionKind::WebDav) => {
+                    other.as_str().to_uppercase()
+                }
                 ConnectionKind::Smb => "SMB".into(),
             },
             endpoint: match connection.kind {
-                ConnectionKind::Sftp => format!(
+                ConnectionKind::Sftp
+                | ConnectionKind::Ftp
+                | ConnectionKind::Ftps
+                | ConnectionKind::WebDav => format!(
                     "{}@{}:{}",
                     connection.username, connection.host, connection.port
                 ),
                 ConnectionKind::Smb => connection.host.clone(),
             },
             root: match connection.kind {
-                ConnectionKind::Sftp => {
+                ConnectionKind::Sftp
+                | ConnectionKind::Ftp
+                | ConnectionKind::Ftps
+                | ConnectionKind::WebDav => {
                     connection.remote_root.clone().unwrap_or_else(|| "/".into())
                 }
                 ConnectionKind::Smb => connection.share.clone().unwrap_or_default(),
@@ -803,6 +870,37 @@ mod tests {
         MAX_RETAINED_CONNECTIONS,
     };
 
+    #[test]
+    fn additional_remote_protocols_form_cycles_transport_and_defaults() {
+        let mut manager = ConnectionManagerState::default();
+        manager.begin_new();
+        for (field, text) in [
+            (super::ConnectionField::Nickname, "lab"),
+            (super::ConnectionField::Host, "lab.example"),
+            (super::ConnectionField::Username, "alice"),
+        ] {
+            while manager.form_focus() != Some(field) {
+                manager.focus_next();
+            }
+            text.chars().for_each(|c| manager.type_character(c));
+        }
+        while manager.form_focus() != Some(super::ConnectionField::Kind) {
+            manager.focus_next();
+        }
+        manager.type_character(' '); // SMB
+        for (kind, port, plain) in [
+            ("ftps", 21, false),
+            ("ftp", 21, true),
+            ("webdav", 443, false),
+        ] {
+            manager.type_character(' ');
+            let args = manager.validated_form_save_args().unwrap().unwrap();
+            assert_eq!(args["kind"], kind);
+            assert_eq!(args["port"], port);
+            assert_eq!(args["unencrypted"].as_bool().unwrap_or(false), plain);
+        }
+    }
+
     /// `sftp-key-agent-sign-in`: the form offers the sign-in method, a key
     /// needs its file, and only a password is asked for up front.
     #[test]
@@ -855,6 +953,7 @@ mod tests {
 
     fn connection(nickname: &str, host: &str, connected: bool) -> ConnectionInfo {
         ConnectionInfo {
+            transport: Default::default(),
             id: format!("c-record-{nickname}"),
             nickname: nickname.into(),
             kind: ConnectionKind::Sftp,
@@ -879,6 +978,7 @@ mod tests {
 
     fn smb_connection(nickname: &str, host: &str, share: &str, connected: bool) -> ConnectionInfo {
         ConnectionInfo {
+            transport: Default::default(),
             id: format!("c-record-{nickname}"),
             nickname: nickname.into(),
             kind: ConnectionKind::Smb,

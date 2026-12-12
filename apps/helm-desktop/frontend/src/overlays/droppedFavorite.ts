@@ -1,3 +1,4 @@
+import { transportDraft } from "./savedLocationDrafts";
 import type { DroppedFavoriteDraft, FavoriteMutationResult, Query, QueryResult } from "../generated/api";
 import type { FavoriteSourceHandoff } from "../panel/favoriteDropTransfer";
 import type { NetworkLocationDraft } from "./addNetworkLocation";
@@ -164,8 +165,8 @@ export class DroppedFavoriteOffer {
 }
 export function droppedConnectionDraft(draft: DroppedFavoriteDraft): NetworkLocationDraft {
   const remote = draft.connection!;
-  return remote.kind === "sftp"
-    ? {type: "sftp", intent: "save", nickname: remote.host, host: remote.host, port: remote.port ?? 22,
+  return remote.kind !== "smb"
+    ? {type: remote.kind, ...transportDraft(remote), intent: "save", nickname: remote.host, host: remote.host, port: remote.port ?? 22,
       username: remote.username ?? "", remote_root: remote.remote_root ?? "/", auto_reconnect: false}
     : {type: "smb", intent: "save", nickname: remote.host, host: remote.host, share: remote.share ?? "", auto_reconnect: false};
 }

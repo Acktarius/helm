@@ -26,6 +26,22 @@ function deferred<T>() {
 }
 
 describe("network location address parsing", () => {
+  it.each([
+    ["ftp", "ftp", 21, true],
+    ["ftps", "ftps", 21, false],
+    ["dav", "webdav", 80, true],
+    ["davs", "webdav", 443, false],
+    ["http", "webdav", 80, true],
+    ["https", "webdav", 443, false],
+  ])("parses %s with an explicit transport", (scheme, type, port, unencrypted) => {
+    expect(parseNetworkLocationAddress(`${scheme}://alice@files.example/Team%20Files`)).toMatchObject({
+      ok: true, draft: { type, host: "files.example", username: "alice", port, remote_root: "/Team Files", unencrypted },
+    });
+    expect(parseNetworkLocationAddress(`${scheme}://alice:secret@files.example/`)).toMatchObject({
+      ok: false, carriesCredential: true,
+    });
+  });
+
   it("accepts a server-only SMB address for browsing", () => {
     expect(parseNetworkLocationAddress("smb://atheneum")).toEqual({ ok: true, draft: { type: "smb", host: "atheneum", share: "" } });
   });
@@ -114,7 +130,7 @@ describe("network location address parsing", () => {
   });
 
   it.each([
-    ["ftp://files.example/share", "Only sftp://, smb://, and UNC addresses are supported.", "host"],
+    ["nfs://files.example/share", "Use SFTP, SMB, FTP, FTPS, WebDAV or a UNC address.", "host"],
     ["sftp:///srv/data", "The address must include a host.", "host"],
     ["smb:///Team", "The address must include a host.", "host"],
     ["sftp://files.example:abc/root", "Enter a port from 1 to 65535", "port"],
@@ -343,10 +359,10 @@ describe("add network location dialog controller", () => {
     });
 
     test.query.mockClear();
-    test.controller.setAddress("ftp://files.example/share");
+    test.controller.setAddress("nfs://files.example/share");
 
     expect(test.controller.snapshot().error).toBe(
-      "Only sftp://, smb://, and UNC addresses are supported.",
+      "Use SFTP, SMB, FTP, FTPS, WebDAV or a UNC address.",
     );
 
     test.controller.setAddress(
@@ -577,7 +593,7 @@ describe("address-first editor drafts and pre-dispatch validation", () => {
 
   it("keeps the entered draft when a later address cannot be parsed", () => {
     const test = editorHarness(sftpDraft);
-    const address = "ftp://files.example/srv";
+    const address = "nfs://files.example/srv";
 
     test.controller.setAddress(address);
 
@@ -586,7 +602,7 @@ describe("address-first editor drafts and pre-dispatch validation", () => {
       draft: sftpDraft,
       validation: {
         field: "host",
-        message: "Only sftp://, smb://, and UNC addresses are supported.",
+        message: "Use SFTP, SMB, FTP, FTPS, WebDAV or a UNC address.",
       },
     });
   });

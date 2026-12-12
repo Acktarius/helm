@@ -197,7 +197,10 @@ function attemptHostKeyPrompt(
 /** Secret-free shortcut the attempt persists when a save was requested. */
 export interface AttemptSaveIntent {
   nickname: string;
-  kind?: "sftp" | "smb";
+  kind?: "sftp" | "smb" | "ftps" | "ftp" | "webdav";
+  unencrypted?: boolean;
+  tls_mode?: "explicit" | "implicit" | "none";
+  bearer?: boolean;
   host: string;
   port?: number;
   username?: string;
@@ -207,7 +210,10 @@ export interface AttemptSaveIntent {
 }
 
 export interface AttemptBeginRequest {
-  kind: "sftp" | "smb";
+  kind: "sftp" | "smb" | "ftps" | "ftp" | "webdav";
+  unencrypted?: boolean;
+  tls_mode?: "explicit" | "implicit" | "none";
+  bearer?: boolean;
   host: string;
   port?: number;
   username?: string;
@@ -287,6 +293,9 @@ function beginArgs(
     host: request.host,
     kind: request.kind,
   };
+  if (request.unencrypted !== undefined) args.unencrypted = request.unencrypted;
+  if (request.tls_mode !== undefined) args.tls_mode = request.tls_mode;
+  if (request.bearer !== undefined) args.bearer = request.bearer;
   if (request.port !== undefined) args.port = request.port;
   if (request.username !== undefined) args.username = request.username;
   if (request.password !== undefined) args.password = request.password;

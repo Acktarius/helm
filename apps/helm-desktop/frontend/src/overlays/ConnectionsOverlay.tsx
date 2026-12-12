@@ -280,7 +280,7 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
     const address =
       entry.kind === "smb"
         ? `smb://${entry.host}/${entry.share ?? ""}`
-        : `sftp://${entry.username}@${entry.host}:${entry.port}${
+        : `${entry.kind === "webdav" ? (entry.unencrypted ? "http" : "https") : entry.kind}://${entry.username}@${entry.host}:${entry.port}${
             entry.remote_root ?? ""
           }`;
     try {

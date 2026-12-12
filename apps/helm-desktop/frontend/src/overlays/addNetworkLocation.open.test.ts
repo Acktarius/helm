@@ -364,7 +364,7 @@ it("preserves SFTP startup and explicit name when parsing a replacement address"
   expect(setForm).toHaveBeenCalledWith({ kind: "sftp", host: "new", username: "bob", port: 2222, remote_root: "/work", nickname: "Work", auto_reconnect: true });
 });
 
-it.each(["ftp://elsewhere/share", "smb://elsewhere/extra/path", "sftp://alice:secret@elsewhere"])("does not browse the previous host after rejected address %s", async (address) => {
+it.each(["nfs://elsewhere/share", "smb://elsewhere/extra/path", "sftp://alice:secret@elsewhere"])("does not browse the previous host after rejected address %s", async (address) => {
   const executeCommand = vi.fn(async () => null);
   const controller = createAddNetworkLocationDialogController({ type: "smb", host: "nas", share: "Team" }, {
     connections: { clearForm: vi.fn(), setForm: vi.fn(), save: vi.fn() }, executeCommand,

@@ -9,7 +9,7 @@ export type LocationStripItem =
 
 const providerIcons: Record<ProviderKind, string> = {
   Unknown: "unknown", System: "system", Local: "drive", Network: "network",
-  Sftp: "remote", Archive: "archive", Virtual: "virtual",
+  Ftp: "remote", Ftps: "remote", WebDav: "remote", Sftp: "remote", Archive: "archive", Virtual: "virtual",
 };
 
 /** Phosphor regular glyphs (ADR-0072): question, desktop, hard-drive, network, hard-drives, archive, cube. */
@@ -18,6 +18,9 @@ const providerPaths: Record<ProviderKind, readonly string[]> = {
   System: [phosphorPaths.provSystem],
   Local: [phosphorPaths.provLocal],
   Network: [phosphorPaths.provNetwork],
+  Ftp: [phosphorPaths.provSftp],
+  Ftps: [phosphorPaths.provSftp],
+  WebDav: [phosphorPaths.provNetwork],
   Sftp: [phosphorPaths.provSftp],
   Archive: [phosphorPaths.provArchive],
   Virtual: [phosphorPaths.provVirtual],
@@ -42,7 +45,7 @@ export function providerPresentation(kind: ProviderKind, coreLabel: string) {
 
 /** Network-backed providers share one accent; identity text stays core-owned. */
 export function providerChipClass(kind: ProviderKind): string {
-  return kind === "Network" || kind === "Sftp"
+  return ["Network", "Sftp", "Ftp", "Ftps", "WebDav"].includes(kind)
     ? "panel__provider panel__provider--accent"
     : "panel__provider";
 }

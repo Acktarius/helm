@@ -378,6 +378,10 @@ export function CataloguePanel(props: CataloguePanelProps) {
       const saved = row.saved_nicknames.length === 1 ? row.saved_nicknames[0] : undefined;
       props.onNetworkLocation({
         ...defaultSftpNetworkLocationDraft(),
+        ...(row.protocol === "ftp" || row.protocol === "ftps" || row.protocol === "webdav"
+          ? { type: row.protocol, unencrypted: row.protocol === "ftp" || row.address.startsWith("dav://"),
+              port: row.protocol === "webdav" ? (row.address.startsWith("dav://") ? 80 : 443) : 21 }
+          : {}),
         host: row.host,
         ...(saved ? { savedNickname: saved } : {}),
       });

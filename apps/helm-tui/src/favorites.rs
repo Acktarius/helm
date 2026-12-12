@@ -1312,6 +1312,9 @@ impl FavoritesPicker {
                 } else if let Some(connection) = &row.connection {
                     match connection.kind {
                         helm_api::ConnectionKind::Sftp => "  SFTP connection",
+                        helm_api::ConnectionKind::Ftp => "  FTP connection",
+                        helm_api::ConnectionKind::Ftps => "  FTPS connection",
+                        helm_api::ConnectionKind::WebDav => "  WebDAV connection",
                         helm_api::ConnectionKind::Smb => "  SMB connection",
                     }
                 } else if is_suggestion(row) {

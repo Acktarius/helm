@@ -195,6 +195,7 @@ impl App {
             })?;
             let relative = match &mut remote {
                 helm_api::RemoteRouteIdentity::Sftp { relative_path, .. }
+                | helm_api::RemoteRouteIdentity::Transfer { relative_path, .. }
                 | helm_api::RemoteRouteIdentity::Smb { relative_path, .. } => relative_path,
             };
             *relative = if event.code == KeyCode::Char('l') {
@@ -282,13 +283,10 @@ impl App {
         }
         let smb = manager.form_kind == Some(helm_api::ConnectionKind::Smb);
         let record = helm_api::ConnectionInfo {
+            transport: form.transport.clone(),
             id: String::new(),
             nickname: form.nickname.trim().into(),
-            kind: if smb {
-                helm_api::ConnectionKind::Smb
-            } else {
-                helm_api::ConnectionKind::Sftp
-            },
+            kind: manager.form_kind.unwrap_or(helm_api::ConnectionKind::Sftp),
             host: form.host.trim().into(),
             port: if smb { 0 } else { form.port },
             username: if smb {
@@ -446,7 +444,7 @@ impl App {
         let observed = manager.attempt.clone();
         let observed_id = manager.attempt_id;
         let displayed_key = manager.presented_key.clone();
-        let save=manager.save_on_connect.then(||serde_json::json!({"nickname":record.nickname,"kind":if record.kind==helm_api::ConnectionKind::Smb {"smb"} else {"sftp"},"host":record.host,"port":record.port,"username":record.username,"remote_root":record.remote_root,"share":record.share,"auto_reconnect":record.auto_reconnect}));
+        let save=manager.save_on_connect.then(||serde_json::json!({"nickname":record.nickname,"kind":record.kind,"host":record.host,"port":record.port,"username":record.username,"remote_root":record.remote_root,"share":record.share,"auto_reconnect":record.auto_reconnect}));
         let mut next = self.connection_next_attempt;
         let result=self.shell.with_workspace_mut(|ws,reg|{
             let tab=ws.column(entrance.pane).active();
@@ -469,8 +467,8 @@ impl App {
             if trust && !trusted_continuation {return Err(api_internal("Trust evidence is no longer the addressed first-seen key. Reopen sign-in.".into()));}
             if !record.id.is_empty() {
             let current=ws.connection_store().ok_or_else(||api_internal("Captured record store is unavailable.".into()))?.get_by_id(&record.id).map_err(ApiError::from)?;
-            let sftp=record.kind==helm_api::ConnectionKind::Sftp;
-            if !trusted_continuation && (current.host!=record.host || current.kind.as_str()!=(if sftp {"sftp"} else {"smb"}) || (sftp && (current.port!=record.port || current.username!=record.username || current.remote_root!=record.remote_root)) || (!sftp && current.share!=record.share)) {
+            let sftp=record.kind!=helm_api::ConnectionKind::Smb;
+            if !trusted_continuation && (current.host!=record.host || current.kind.as_str()!=record.kind.as_str() || current.kind.fields(current.remote_root.as_deref())!=record.transport || (sftp && (current.port!=record.port || current.username!=record.username || current.remote_root!=record.remote_root)) || (!sftp && current.share!=record.share)) {
                 return Err(api_internal("Captured endpoint changed. Reopen sign-in to review the current record.".into()));
             }
             }
@@ -479,7 +477,7 @@ impl App {
             }
             if next >= 1u64<<63 { return Err(api_internal("Connection attempt identity exhausted.".into())); }
             handle_command(ws,reg,Command::Execute { binding_chord:None, id:"connections.attempt.begin".into(),args:serde_json::json!({
-                "attempt":next,"kind":if record.kind==helm_api::ConnectionKind::Smb {"smb"} else {"sftp"},
+                "attempt":next,"kind":record.kind,"unencrypted":record.transport.unencrypted,"tls_mode":record.transport.tls_mode,"bearer":record.transport.bearer,
                 "host":record.host,"port":record.port,"username":record.username,"share":record.share,"remote_root":record.remote_root,
                 "password":password,"auth":record.auth,"key_file":record.key_file,"pane":entrance.pane,"store_secret":remember,"accept_new_host_key":trust,"save":save,
             }) }).map(|_|next)
@@ -883,8 +881,9 @@ fn endpoint_matches(record: &helm_api::ConnectionInfo, target: &helm_api::Connec
                 .as_deref()
                 .zip(target.share.as_deref())
                 .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b)),
-            helm_api::ConnectionKind::Sftp => {
-                record.port == target.port
+            _ => {
+                record.transport == target.transport
+                    && record.port == target.port
                     && record.username == target.username
                     && record.remote_root.as_deref().unwrap_or("/")
                         == target.remote_root.as_deref().unwrap_or("/")
@@ -896,6 +895,7 @@ fn entrance_target(
     entrance: &network_routes::ConnectionEntrance,
 ) -> Option<helm_api::ConnectionInfo> {
     let mut target = helm_api::ConnectionInfo {
+        transport: Default::default(),
         id: String::new(),
         nickname: String::new(),
         kind: helm_api::ConnectionKind::Sftp,
@@ -918,6 +918,21 @@ fn entrance_target(
     } = &entrance.source_route
     {
         match remote {
+            helm_api::RemoteRouteIdentity::Transfer {
+                transport,
+                host,
+                port,
+                username,
+                root,
+                ..
+            } => {
+                target.kind = transport.kind();
+                target.transport = transport.fields(Some(root));
+                target.host = host.clone();
+                target.port = *port;
+                target.username = username.clone();
+                target.remote_root = Some(root.clone());
+            }
             helm_api::RemoteRouteIdentity::Sftp {
                 host,
                 port,
@@ -982,6 +997,22 @@ pub(super) fn recovery_facts(manager: &ConnectionManagerState) -> String {
         return "Recovery state unavailable".into();
     };
     let endpoint = match &row.remote {
+        Some(helm_api::RemoteRouteIdentity::Transfer {
+            transport,
+            host,
+            port,
+            username,
+            root,
+            relative_path,
+        }) => format!(
+            "{} {}@{}:{}\nRoot: {}\nRetained folder: {}",
+            transport.scheme(),
+            presentation::escape(username),
+            presentation::escape(host),
+            port,
+            presentation::escape(root),
+            presentation::escape(relative_path)
+        ),
         Some(helm_api::RemoteRouteIdentity::Sftp {
             host,
             port,

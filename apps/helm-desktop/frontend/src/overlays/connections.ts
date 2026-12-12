@@ -29,24 +29,37 @@ export type SftpAuthMethod = "password" | "key" | "agent";
  * Wire fields for a chosen sign-in method. Empty when the source never chose
  * one, so an update that does not know the method keeps the stored one.
  */
-export function sftpAuthArgs(source: {
+interface TransportFields {
+  tls_mode?: "explicit" | "implicit" | "none";
+  unencrypted?: boolean;
+  bearer?: boolean;
+}
+
+export function sftpAuthArgs(source: Pick<ConnectionInfo, "tls_mode" | "unencrypted" | "bearer"> & {
   auth?: SftpAuthMethod;
   key_file?: string | null;
-}): { auth?: SftpAuthMethod; key_file?: string } {
+}): TransportFields & { auth?: SftpAuthMethod; key_file?: string } {
+  if (source.unencrypted != null || source.tls_mode || source.bearer) {
+    return {
+      unencrypted: source.unencrypted ?? false,
+      ...(source.tls_mode ? { tls_mode: source.tls_mode } : {}),
+      ...(source.bearer != null ? { bearer: source.bearer } : {}),
+    };
+  }
   if (source.auth === undefined) return {};
   return source.auth === "key"
     ? { auth: "key", key_file: source.key_file ?? "" }
     : { auth: source.auth };
 }
 
-export interface ConnectionFormState {
+export interface ConnectionFormState extends TransportFields {
   nickname: string;
   host: string;
   port: number;
   username: string;
   remote_root: string;
   auto_reconnect: boolean;
-  kind: "sftp";
+  kind: "sftp" | "ftps" | "ftp" | "webdav";
   auth?: SftpAuthMethod;
   key_file?: string;
 }
@@ -253,7 +266,8 @@ export function formFromConnection(c: ConnectionInfo): ConnectionFormState {
     username: c.username,
     remote_root: c.remote_root ?? "/",
     auto_reconnect: c.auto_reconnect,
-    kind: "sftp",
+    kind: c.kind === "smb" ? "sftp" : c.kind,
+    ...sftpAuthArgs(c),
   };
 }
 

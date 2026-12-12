@@ -42,7 +42,8 @@ export function editLocationDraft(
     };
   }
   return {
-    type: "sftp",
+    type: connection.kind,
+    ...transportDraft(connection),
     intent: "edit",
     savedId: connection.id,
     savedNickname: connection.nickname,
@@ -54,5 +55,15 @@ export function editLocationDraft(
     auto_reconnect: connection.auto_reconnect,
     auth: connection.auth ?? "password",
     ...(connection.key_file ? { key_file: connection.key_file } : {}),
+  };
+}
+
+/** Keep retry and favorite drafts on the exact transport that initiated them. */
+export function transportDraft(source: Pick<ConnectionInfo, "kind" | "tls_mode" | "unencrypted" | "bearer">) {
+  if (source.kind === "sftp" || source.kind === "smb") return {};
+  return {
+    unencrypted: source.kind === "ftp" || !!source.unencrypted,
+    bearer: !!source.bearer,
+    ...(source.tls_mode === "implicit" ? { tls_mode: "implicit" as const } : {}),
   };
 }

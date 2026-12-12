@@ -920,13 +920,15 @@ fn connections_6_4_connect_draft_save_failure_and_retry_save_are_separate() {
     app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
     app.handle_key(KeyEvent::from(KeyCode::Char('n')));
     app.connections.as_mut().expect("manager").form = Some(crate::connections::ConnectionForm {
+        transport: Default::default(),
         nickname: "new saved".into(),
         host: server.addr().ip().to_string(),
         port: server.addr().port(),
         username: FIXTURE_USER.into(),
         remote_root: Some("/".into()),
         auto_reconnect: false,
-        auth: Default::default(), key_file: String::new(),
+        auth: Default::default(),
+        key_file: String::new(),
     });
     app.handle_key(KeyEvent::from(KeyCode::F(4)));
     let begin = app.handle_key(KeyEvent::from(KeyCode::F(9)));
@@ -1940,17 +1942,16 @@ fn connections_6_4_open_manager_does_not_adopt_reused_attempt() {
     }
     assert!(admitted > 0, "eviction must drop the owned terminal");
     assert_eq!(
-        app.connections.as_ref().and_then(|manager| manager.attempt_id),
+        app.connections
+            .as_ref()
+            .and_then(|manager| manager.attempt_id),
         Some(owned_id),
         "open dialog still addresses the evicted attempt"
     );
     assert_eq!(
-        app.connections.as_ref().and_then(|manager| {
-            manager
-                .attempt
-                .as_ref()
-                .map(|snapshot| snapshot.generation)
-        }),
+        app.connections
+            .as_ref()
+            .and_then(|manager| { manager.attempt.as_ref().map(|snapshot| snapshot.generation) }),
         Some(owned_generation),
         "open dialog still holds the admission it first observed"
     );
@@ -1963,7 +1964,11 @@ fn connections_6_4_open_manager_does_not_adopt_reused_attempt() {
     let foreign_endpoint = format!("{foreign_host}:{foreign_port}");
     assert_ne!(
         (foreign_host.as_str(), foreign_port, foreign_user),
-        (owned_host.as_str(), owned_port, own.endpoint.username.as_str())
+        (
+            owned_host.as_str(),
+            owned_port,
+            own.endpoint.username.as_str()
+        )
     );
     let (release_tx, release_rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -2005,10 +2010,7 @@ fn connections_6_4_open_manager_does_not_adopt_reused_attempt() {
         "open dialog must not display the reused endpoint: {notice}"
     );
     assert_ne!(
-        manager
-            .attempt
-            .as_ref()
-            .map(|snapshot| snapshot.generation),
+        manager.attempt.as_ref().map(|snapshot| snapshot.generation),
         Some(foreign_generation),
         "open dialog adopted admission generation {foreign_generation}"
     );

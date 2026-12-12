@@ -717,6 +717,21 @@ describe("the editor surfaces the observed attempt", () => {
     expect(ids(test.commands)).toEqual(["connections.attempt.begin", "connections.attempt.begin"]);
   });
 
+  it("preserves WebDAV token and HTTP choices when a favorite prompts for credentials", async () => {
+    const endpoint = { kind: "webdav" as const, host: "files.local", port: 80, username: "alice",
+      remote_root: "/dav", unencrypted: true, bearer: true };
+    const test = editorHarness({ ...endpoint, type: "webdav", intent: "connect", nickname: "Work",
+      auto_reconnect: false }, { deferOpen: true, initialAttempt: 42 });
+    test.setSnapshot({ ...terminalSnapshot({ connection: { outcome: "failed",
+      failure: "credentials_required", reason: "Sign in" }, open: "not_connected" }, 42), endpoint });
+    await test.controller.observeAttempt();
+    expect(test.controller.snapshot().step).toBe("password");
+    await test.controller.submitPassword("test token", false);
+    const args = executed(test.commands[0]!).args!;
+    expect(args).toMatchObject({ ...endpoint, password: "test token", store_secret: false });
+    expect(args).not.toHaveProperty("save");
+  });
+
   it("adopts favorite sign-in and reconnects without opening a root or saving another shortcut", async () => {
     const test = editorHarness({ type: "sftp", intent: "connect", nickname: "Work", host: "files.local", port: 22, username: "alice", remote_root: "/base", auto_reconnect: false }, { deferOpen: true, initialAttempt: 42 });
     test.setSnapshot({ ...terminalSnapshot({ connection: { outcome: "failed", failure: "credentials_required", reason: "Sign in" }, open: "not_connected" }, 42), endpoint: { kind: "sftp", host: "files.local", port: 22, username: "alice", remote_root: "/base" } });

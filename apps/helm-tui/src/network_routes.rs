@@ -759,7 +759,14 @@ impl App {
                 id: "locations.open_smb_assist".into(),
                 args: serde_json::json!({"host":row.host,"share":row.share,"pane":state.pane}),
             }
-        } else if row.protocol == CatalogueProtocol::Sftp && row.capabilities.connect_supported {
+        } else if matches!(
+            row.protocol,
+            CatalogueProtocol::Sftp
+                | CatalogueProtocol::Ftp
+                | CatalogueProtocol::Ftps
+                | CatalogueProtocol::WebDav
+        ) && row.capabilities.connect_supported
+        {
             return self.enter_network_connections(ConnectionEntrance {
                 pane: state.pane,
                 tab: state.tab,
@@ -1329,6 +1336,11 @@ impl App {
                                         .is_some_and(|(left, right)| {
                                             left.eq_ignore_ascii_case(right)
                                         })
+                            }
+                            (CatalogueProtocol::Ftp, helm_api::ConnectionKind::Ftp)
+                            | (CatalogueProtocol::Ftps, helm_api::ConnectionKind::Ftps)
+                            | (CatalogueProtocol::WebDav, helm_api::ConnectionKind::WebDav) => {
+                                row.saved_nicknames.contains(&record.nickname)
                             }
                             (CatalogueProtocol::Sftp, helm_api::ConnectionKind::Sftp) => {
                                 format!("sftp://{}@{}:{}", record.username, host, record.port)

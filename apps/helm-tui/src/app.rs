@@ -10728,12 +10728,19 @@ impl App {
                 field(
                     ConnectionField::Kind,
                     "Protocol (Space)",
-                    if connections.form_kind == Some(helm_api::ConnectionKind::Smb) {
-                        "SMB"
-                    } else {
-                        "SFTP"
-                    }
-                    .into(),
+                    format!(
+                        "{}{}",
+                        connections
+                            .form_kind
+                            .unwrap_or(helm_api::ConnectionKind::Sftp)
+                            .as_str()
+                            .to_uppercase(),
+                        if form.transport.unencrypted == Some(true) {
+                            " - UNENCRYPTED"
+                        } else {
+                            ""
+                        }
+                    ),
                 ),
                 field(
                     ConnectionField::Share,
@@ -10743,10 +10750,28 @@ impl App {
                 field(
                     ConnectionField::Auth,
                     "Sign in (Space)",
-                    match form.auth {
-                        helm_api::SftpAuthMethod::Password => "Password",
-                        helm_api::SftpAuthMethod::Key => "Key file",
-                        helm_api::SftpAuthMethod::Agent => "SSH agent",
+                    match connections.form_kind {
+                        Some(helm_api::ConnectionKind::Ftps) => {
+                            if form.transport.tls_mode == Some(helm_api::TlsMode::Implicit) {
+                                "Implicit TLS"
+                            } else {
+                                "Explicit TLS"
+                            }
+                        }
+                        Some(helm_api::ConnectionKind::WebDav) => match (
+                            form.transport.unencrypted.unwrap_or(false),
+                            form.transport.bearer.unwrap_or(false),
+                        ) {
+                            (false, false) => "HTTPS password",
+                            (false, true) => "HTTPS bearer",
+                            (true, false) => "HTTP password",
+                            (true, true) => "HTTP bearer",
+                        },
+                        _ => match form.auth {
+                            helm_api::SftpAuthMethod::Password => "Password",
+                            helm_api::SftpAuthMethod::Key => "Key file",
+                            helm_api::SftpAuthMethod::Agent => "SSH agent",
+                        },
                     }
                     .into(),
                 ),
@@ -15896,6 +15921,7 @@ mod tests {
             PaneSide::Left,
             vec![
                 helm_api::LocationInfo {
+                    transport: Default::default(),
                     id: "hidden".to_string(),
                     label: "Hidden first row".to_string(),
                     kind: helm_api::LocationKind::Local,
@@ -15907,6 +15933,7 @@ mod tests {
                     capabilities: None,
                 },
                 helm_api::LocationInfo {
+                    transport: Default::default(),
                     id: "fixture".to_string(),
                     label: "Fixture".to_string(),
                     kind: helm_api::LocationKind::System,
@@ -15954,6 +15981,7 @@ mod tests {
         app.locations = Some(LocationPickerState::new(
             PaneSide::Left,
             vec![helm_api::LocationInfo {
+                transport: Default::default(),
                 id: "missing-location".to_string(),
                 label: "Missing".to_string(),
                 kind: helm_api::LocationKind::Remote,
@@ -16324,6 +16352,7 @@ mod tests {
             .clone();
         app.handle_key(KeyEvent::from(KeyCode::Char('e')));
         app.connections.as_mut().expect("manager").form = Some(ConnectionForm {
+            transport: Default::default(),
             nickname: "bravo".into(),
             host: "updated.example".into(),
             port: 2201,
@@ -16406,6 +16435,7 @@ mod tests {
 
         app.handle_key(KeyEvent::from(KeyCode::Char('e')));
         app.connections.as_mut().expect("manager").form = Some(ConnectionForm {
+            transport: Default::default(),
             nickname: "truth".into(),
             host: "not-saved.example".into(),
             port: 22,
@@ -16459,6 +16489,7 @@ mod tests {
         ];
         for (nickname, host, username, port, expected_error) in invalid {
             app.connections.as_mut().expect("manager").form = Some(ConnectionForm {
+                transport: Default::default(),
                 nickname: nickname.into(),
                 host: host.into(),
                 port,
@@ -16485,6 +16516,7 @@ mod tests {
         }
 
         app.connections.as_mut().expect("manager").form = Some(ConnectionForm {
+            transport: Default::default(),
             nickname: "  trimmed  ".into(),
             host: " host.example ".into(),
             port: u16::MAX,
@@ -17910,6 +17942,7 @@ id = "c{id:016x}"
         credential_present: bool,
     ) -> helm_api::ConnectionInfo {
         helm_api::ConnectionInfo {
+            transport: Default::default(),
             id: format!("c-record-{nickname}"),
             nickname: nickname.into(),
             kind: helm_api::ConnectionKind::Sftp,

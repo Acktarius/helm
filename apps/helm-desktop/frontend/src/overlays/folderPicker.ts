@@ -69,7 +69,7 @@ export function folderDisplayPath(path: string): string {
 export function connectionLabel(row: FolderSearchRow): string | null {
   const connection = row.connection;
   if (!connection) return null;
-  return (connection.kind === "sftp" ? "SFTP" : "SMB") + " connection" + (connection.connected ? " · connected" : "");
+  return connection.kind.toUpperCase() + " connection" + (connection.connected ? " · connected" : "");
 }
 
 export function folderRowSources(row: FolderSearchRow): string {

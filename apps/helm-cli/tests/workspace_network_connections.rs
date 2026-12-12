@@ -1359,3 +1359,121 @@ fn attempt_query_windows_are_bounded_and_refuse_an_oversize_request() {
         "the refusal must quote what was asked for: {stderr}"
     );
 }
+
+#[test]
+fn additional_remote_protocols_mount_list_and_store_only_with_consent() {
+    use helm_testkit::remote_fixture::{Protocol, Server};
+    for (kind, protocol, service) in [
+        ("ftp", Protocol::Plain, "helm.ftp"),
+        ("webdav", Protocol::Http, "helm.webdav"),
+    ] {
+        let fx = Fixture::new();
+        fx.write_drives_fixture();
+        fx.write_smb_fixture();
+        let server = Server::start(protocol);
+        server.seed("/from-server.txt", b"remote bytes");
+        let mut session = Session::start_with(&fx, |cmd| {
+            cmd.arg("--credential").arg(fx.credential_dir());
+        });
+        session.exec("connections.attempt.begin",&serde_json::json!({
+            "attempt": 51, "kind":kind,"host":"127.0.0.1","port":server.port,"username":"alice","password":"fixture",
+            "store_secret":true,"unencrypted":true,
+            "save":{"nickname":"Work","kind":kind,"host":"127.0.0.1","port":server.port,"username":"alice","remote_root":"/"}
+        }));
+        let record = session.settle(51);
+        let done = &record["terminal"];
+        assert_eq!(done["connection"]["outcome"], "connected", "{record}");
+        assert_eq!(done["keychain"]["outcome"], "stored", "{record}");
+        session.exec(
+            "locations.open",
+            &serde_json::json!({"id":done["connection"]["location"],"pane":"left"}),
+        );
+        assert!(session
+            .left_names()
+            .iter()
+            .any(|name| name == "from-server.txt"));
+        let saved = std::fs::read_to_string(fx.connections_store()).unwrap();
+        assert!(saved.contains(kind) && !saved.contains("fixture"));
+        assert!(!record.to_string().contains("fixture"));
+        assert!(std::fs::read_to_string(fx.credential_file())
+            .unwrap()
+            .contains(service));
+        session.finish_ok();
+    }
+}
+
+#[test]
+fn additional_remote_protocols_cli_flags_and_one_shot_connect() {
+    use helm_testkit::remote_fixture::{Protocol, Server};
+    let fx = Fixture::new();
+    fx.write_drives_fixture();
+    fx.write_smb_fixture();
+    let server = Server::start(Protocol::Http);
+    server.seed("/one-shot.txt", b"one shot");
+    let store = fx.connections_store();
+    let save = fx
+        .command()
+        .args([
+            "connections",
+            "save",
+            "--nickname",
+            "Cloud",
+            "--kind",
+            "webdav",
+            "--host",
+            "127.0.0.1",
+            "--user",
+            "alice",
+            "--port",
+            &server.port.to_string(),
+            "--base-path",
+            "/",
+            "--unencrypted",
+            "--bearer",
+            "--store",
+        ])
+        .arg(&store)
+        .output()
+        .unwrap();
+    assert!(
+        save.status.success(),
+        "{}",
+        String::from_utf8_lossy(&save.stderr)
+    );
+    let connect = fx
+        .command()
+        .args([
+            "connections",
+            "connect",
+            "Cloud",
+            "--password",
+            "fixture",
+            "--store",
+        ])
+        .arg(&store)
+        .output()
+        .unwrap();
+    assert!(
+        connect.status.success(),
+        "{}",
+        String::from_utf8_lossy(&connect.stderr)
+    );
+    assert!(server.logins() > 0);
+    assert!(!std::fs::read_to_string(&store).unwrap().contains("fixture"));
+    let mut session = Session::start_with(&fx, |cmd| {
+        cmd.arg("--credential").arg(fx.credential_dir());
+    });
+    session.exec(
+        "locations.connect",
+        &serde_json::json!({
+            "kind":"webdav", "host":"127.0.0.1","port":server.port, "unencrypted":true,
+            "username":"alice","password":"fixture","pane":"left", "store_password":false
+        }),
+    );
+    assert!(session
+        .left_names()
+        .iter()
+        .any(|name| name == "one-shot.txt"));
+    session.finish_ok();
+    assert!(!fx.credential_file().exists());
+}

@@ -179,7 +179,7 @@ export function AddNetworkLocationOverlay(
       ) {
         shareInputRef?.focus();
       } else if (
-        initialDraft.type === "sftp" &&
+        initialDraft.type !== "smb" &&
         initialDraft.host !== "" &&
         initialDraft.username === ""
       ) {
@@ -196,7 +196,7 @@ export function AddNetworkLocationOverlay(
     partial: Partial<SftpNetworkLocationDraft> &
       Partial<SmbNetworkLocationDraft>,
   ) {
-    if (draft().type === "sftp") dialogController.setSftp(partial);
+    if (draft().type !== "smb") dialogController.setSftp(partial);
     else dialogController.setSmb(partial);
     bump();
   }
@@ -346,6 +346,9 @@ export function AddNetworkLocationOverlay(
               >
                 <option value="sftp">SFTP</option>
                 <option value="smb">SMB</option>
+                <option value="ftps">FTPS</option>
+                <option value="ftp">FTP (unencrypted)</option>
+                <option value="webdav">WebDAV</option>
               </select>
             </div>
             <Show when={draft().type === "smb"}>
@@ -417,7 +420,7 @@ export function AddNetworkLocationOverlay(
                 </div>
               </div>
             </Show>
-            <Show when={draft().type === "sftp"}>
+            <Show when={draft().type !== "smb"}>
               <div class="add-network-location-overlay__fields">
                 <label for="network-location-username">Username</label>
                 <div>
@@ -473,6 +476,27 @@ export function AddNetworkLocationOverlay(
                   </Show>
                 </div>
               </div>
+              <Show when={sftp().unencrypted || draft().type === "ftp"}>
+                <p role="alert" class="shell-overlay__error">Unencrypted connection. Anyone on the network could read your credentials and files.</p>
+              </Show>
+              <Show when={draft().type === "ftps"}>
+                <label>TLS mode
+                  <select value={sftp().tls_mode ?? "explicit"} onChange={(e) => {
+                    const implicit = e.currentTarget.value === "implicit";
+                    update({ tls_mode: implicit ? "implicit" : "explicit", port: implicit ? 990 : 21 });
+                  }}>
+                    <option value="explicit">Explicit TLS</option>
+                    <option value="implicit">Implicit TLS</option>
+                  </select>
+                </label>
+              </Show>
+              <Show when={draft().type === "webdav"}>
+                <label><input type="checkbox" checked={sftp().unencrypted ?? false}
+                  onChange={(e) => update({ unencrypted: e.currentTarget.checked, port: e.currentTarget.checked ? 80 : 443 })} /> Use unencrypted HTTP</label>
+                <label><input type="checkbox" checked={sftp().bearer ?? false}
+                  onChange={(e) => update({ bearer: e.currentTarget.checked })} /> Use a bearer token in the password field</label>
+              </Show>
+              <Show when={draft().type === "sftp"}>
               <div class="add-network-location-overlay__fields">
                 <label for="network-location-auth">Sign in with</label>
                 <select
@@ -491,7 +515,8 @@ export function AddNetworkLocationOverlay(
                   <option value="agent">SSH agent</option>
                 </select>
               </div>
-              <Show when={sftp().auth === "key"}>
+              </Show>
+              <Show when={draft().type === "sftp" && sftp().auth === "key"}>
                 <div class="add-network-location-overlay__fields">
                   <label for="network-location-key-file">Key file</label>
                   <div>
@@ -1011,7 +1036,7 @@ export function AddNetworkLocationOverlay(
               address={
                 draft().type === "smb"
                   ? `smb://${draft().host}/${smb().share}`
-                  : `sftp://${sftp().username}@${sftp().host}:${sftp().port}`
+                  : `${draft().type}://${sftp().username}@${sftp().host}:${sftp().port}`
               }
               candidates={candidates()}
               pane={props.pane ?? "left"}

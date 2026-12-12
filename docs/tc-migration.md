@@ -352,6 +352,13 @@ also browses and packs Zstandard-compressed TAR. See the [Total Commander
 plugin list](https://www.ghisler.com/plugins.htm) and Helm's [format
 table](user-guide.md#archives).
 
+### FTP and WebDAV
+
+Open **Locations** with **Alt+F1** or **Alt+F2** and choose **Connect to server**.
+Use FTPS or WebDAV over HTTPS for encrypted transfers. Helm supports passive
+FTP only. Set up the connection in Helm and enter the password or token at
+sign-in. Helm does not import Total Commander passwords.
+
 ### SFTP
 
 On a writable SFTP file, **F4** follows the familiar edit, save, and upload

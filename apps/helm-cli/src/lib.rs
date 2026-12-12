@@ -417,6 +417,14 @@ fn merge_locations_connect_args(
         }
     };
 
+    // Never inherit an SSH password from the environment on another transport.
+    if obj
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .is_some_and(|k| k != "sftp")
+    {
+        return Ok(serde_json::Value::Object(obj));
+    }
     if let Some(host) = defaults.host.as_ref() {
         obj.entry("host")
             .or_insert_with(|| serde_json::Value::String(host.clone()));
@@ -578,11 +586,21 @@ pub enum CliConnectionKind {
     #[default]
     Sftp,
     Smb,
+    Ftp,
+    Ftps,
+    #[value(name = "webdav")]
+    WebDav,
 }
 
 impl From<CliConnectionKind> for ConnectionKind {
     fn from(kind: CliConnectionKind) -> Self {
         match kind {
+            CliConnectionKind::Ftp => Self::Transfer(helm_api::TransferProtocol::Ftp),
+            CliConnectionKind::Ftps => Self::Transfer(helm_api::TransferProtocol::Ftps),
+            CliConnectionKind::WebDav => Self::Transfer(helm_api::TransferProtocol::WebDav {
+                unencrypted: false,
+                bearer: false,
+            }),
             CliConnectionKind::Sftp => Self::Sftp,
             CliConnectionKind::Smb => Self::Smb,
         }
@@ -2438,20 +2456,29 @@ pub enum ConnectionsAction {
         /// Unique nickname within the store.
         #[arg(long)]
         nickname: String,
-        /// `sftp` (default) or `smb`.
+        /// Remote protocol. FTPS and WebDAV use TLS by default.
         #[arg(long, value_enum, default_value_t = CliConnectionKind::Sftp)]
         kind: CliConnectionKind,
         /// Hostname or IP.
         #[arg(long)]
         host: String,
-        /// SSH username. Required for `--kind sftp`; omitted for SMB.
+        /// Account name for SFTP, FTP, FTPS or WebDAV. Omit for SMB.
         #[arg(long)]
         user: Option<String>,
-        /// TCP port (default 22 for SFTP; unused for SMB).
-        #[arg(long, default_value_t = 22)]
-        port: u16,
-        /// Optional remote start path after connect (SFTP).
+        /// FTPS negotiation (explicit or implicit). Plain FTP requires --kind ftp.
+        #[arg(long,value_parser=["explicit","implicit"])]
+        tls_mode: Option<String>,
+        /// Allow unencrypted WebDAV over HTTP.
         #[arg(long)]
+        unencrypted: bool,
+        /// Authenticate WebDAV with a bearer token in the password field.
+        #[arg(long)]
+        bearer: bool,
+        /// TCP port (defaults to the protocol port).
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        /// Remote starting folder or WebDAV base path.
+        #[arg(long, visible_alias = "base-path")]
         remote_root: Option<String>,
         /// SMB share name. Required for `--kind smb`.
         #[arg(long)]
@@ -9354,6 +9381,10 @@ fn hotlist_cli_error(error: helm_core::CoreError) -> CliError {
 /// and omit unused SFTP fields; neither kind prints a password field.
 fn format_connection_info(c: &ConnectionInfo) -> String {
     match c.kind {
+        helm_api::ConnectionKind::Ftp|helm_api::ConnectionKind::Ftps|helm_api::ConnectionKind::WebDav=>format!(
+            "connection: nickname={} kind={} host={} port={} user={} remote_root={} unencrypted={} bearer={} tls_mode={:?}\n",
+            c.nickname,c.kind.as_str(),c.host,c.port,c.username,c.remote_root.as_deref().unwrap_or("/"),
+            c.transport.unencrypted.unwrap_or(false),c.transport.bearer.unwrap_or(false),c.transport.tls_mode),
         helm_api::ConnectionKind::Sftp => {
             let remote_root = c.remote_root.as_deref().unwrap_or("/");
             // A password record keeps the legacy line; other methods add it.
@@ -9403,6 +9434,9 @@ pub fn run_connections(action: ConnectionsAction) -> Result<(), CliError> {
             Ok(())
         }
         ConnectionsAction::Save {
+            tls_mode,
+            unencrypted,
+            bearer,
             nickname,
             kind,
             host,
@@ -9420,15 +9454,40 @@ pub fn run_connections(action: ConnectionsAction) -> Result<(), CliError> {
                 auth.into(),
                 key_file.map(|path| path.to_string_lossy().into_owned()),
             )?;
+            let fields = helm_api::RemoteFields {
+                tls_mode: tls_mode.map(|s| {
+                    if s == "implicit" {
+                        helm_api::TlsMode::Implicit
+                    } else {
+                        helm_api::TlsMode::Explicit
+                    }
+                }),
+                unencrypted: unencrypted.then_some(true),
+                bearer: bearer.then_some(true),
+                base_path: None,
+            };
+            let protocol =
+                ConnectionKind::with_fields(ConnectionKind::from(kind).as_str(), &fields)?;
+            let port = if port == 0 {
+                protocol.default_port()
+            } else {
+                port
+            };
             let saved = match kind {
-                CliConnectionKind::Sftp => {
+                CliConnectionKind::Sftp
+                | CliConnectionKind::Ftp
+                | CliConnectionKind::Ftps
+                | CliConnectionKind::WebDav => {
                     let username = user.ok_or_else(|| {
-                        CliError::Msg("--user is required for --kind sftp".to_owned())
+                        CliError::Msg(format!(
+                            "--user is required for --kind {}",
+                            protocol.as_str()
+                        ))
                     })?;
                     SavedConnection {
                         id: String::new(),
                         nickname: nickname.clone(),
-                        kind: ConnectionKind::Sftp,
+                        kind: protocol,
                         host,
                         port,
                         username,
@@ -10205,8 +10264,8 @@ fn run_connections_connect(
             .ok_or_else(|| CliError::Msg("no connection store configured".into()))?
             .get(nickname)?;
         let fake = Arc::new(FakeCredentialStore::new());
-        let account = sftp_account(&saved.username, &saved.host, saved.port);
-        fake.set(SFTP_SERVICE, &account, pass.as_ref())
+        let (service, account) = saved.credential_key();
+        fake.set(service, &account, pass.as_ref())
             .map_err(|e| CliError::Msg(format!("fake credential seed failed: {e}")))?;
         ws.set_credential_store(fake as Arc<dyn CredentialStore>);
     }
@@ -16768,6 +16827,7 @@ mod tests {
     fn format_connection_info_matches_legacy_list_line() {
         use helm_api::{ConnectionInfo, ConnectionKind, LocationAvailability};
         let info = ConnectionInfo {
+            transport: Default::default(),
             id: "c0a1b2c3d4e5f607".into(),
             nickname: "lab".into(),
             kind: ConnectionKind::Sftp,
@@ -16801,6 +16861,7 @@ mod tests {
     fn format_connection_info_defaults_remote_root_to_slash() {
         use helm_api::{ConnectionInfo, ConnectionKind, LocationAvailability};
         let info = ConnectionInfo {
+            transport: Default::default(),
             id: "c0a1b2c3d4e5f608".into(),
             nickname: "n".into(),
             kind: ConnectionKind::Sftp,
@@ -16832,6 +16893,7 @@ mod tests {
         let host = "atheneum";
         let share = "multimedia";
         let info = ConnectionInfo {
+            transport: Default::default(),
             id: "c0a1b2c3d4e5f609".into(),
             nickname: nickname.into(),
             kind: ConnectionKind::Smb,
@@ -16918,6 +16980,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = dir.path().join("connections.toml");
         run_connections(ConnectionsAction::Save {
+            tls_mode: None,
+            unencrypted: false,
+            bearer: false,
             nickname: nickname.into(),
             kind: CliConnectionKind::Smb,
             host: host.into(),
@@ -16983,6 +17048,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = dir.path().join("connections.toml");
         run_connections(ConnectionsAction::Save {
+            tls_mode: None,
+            unencrypted: false,
+            bearer: false,
             nickname: nickname.into(),
             kind: CliConnectionKind::Sftp,
             host: host.into(),
@@ -17274,6 +17342,9 @@ mod tests {
         )
         .expect("write drives fixture");
         run_connections(ConnectionsAction::Save {
+            tls_mode: None,
+            unencrypted: false,
+            bearer: false,
             nickname: nickname.into(),
             kind: CliConnectionKind::Smb,
             host: host.into(),

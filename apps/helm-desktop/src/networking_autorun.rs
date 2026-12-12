@@ -1181,6 +1181,7 @@ mod tests {
 
     fn passing_manual_connection() -> helm_api::ConnectionInfo {
         helm_api::ConnectionInfo {
+            transport: Default::default(),
             id: "c0a1b2c3d4e5f60a".to_owned(),
             nickname: MANUAL_SFTP_NICKNAME.to_owned(),
             kind: helm_api::ConnectionKind::Sftp,

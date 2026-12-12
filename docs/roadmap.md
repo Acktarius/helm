@@ -187,7 +187,7 @@ Choose these against observed needs; do not automatically bundle them into a rel
 | R9 | Custom columns | Built-in metadata sets first. Lazy retrieval needs performance evidence; windowed rendering does not make metadata cheap |
 | R10 | Terminal image/media preview | Supported terminal protocols with readable fallbacks. Investigate terminal/SSH constraints first |
 | R11 | Branch view | Flatten recursive results for cross-directory operations. Define identities, target paths, and stale-result behavior |
-| R12 | Cloud/remote provider expansion | Investigate OpenDAL or rclone integration. Verify each provider's authentication, capabilities, consistency, and write semantics; no library or provider breadth is promised |
+| R12 | Cloud/remote provider expansion | FTP, explicit and implicit FTPS, and WebDAV use built-in providers. Cloud object stores and a possible OpenDAL or rclone bridge remain separate candidates. |
 | R13 | General operation preview/dry-run | Extend comparison/sync preview to operations where it helps a meaningful user decision |
 | R14 | Plugin layer | Investigate Lua/WASM or another boundary after concrete extension needs emerge. Isolation, compatibility, packaging, and support are substantial work |
 | R15 | Thumbnail/grid browsing | Useful for media-heavy users if testing supports it; bound decoding/caching and preserve navigation speed and keyboard access |

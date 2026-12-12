@@ -91,6 +91,9 @@ const SCHEME_LABELS: Record<string, string> = {
   afp: "AFP",
   ftp: "FTP",
   ftps: "FTPS",
+  "ftps-implicit": "FTPS (implicit)",
+  dav: "WebDAV (unencrypted)",
+  davs: "WebDAV",
   webdav: "WebDAV",
   webdavs: "WebDAV (secure)",
   http: "HTTP",
@@ -710,7 +713,7 @@ export function catalogueRowActions(row: CatalogueRow): CatalogueRowAction[] {
   const { connect_supported, browsable_server } = row.capabilities;
   if (row.mounts.length === 0 && connect_supported && !browsable_server) actions.push("connect");
   if (row.saved_nicknames.length === 1) actions.push("edit", "forget");
-  else if (row.saved_nicknames.length === 0 && (row.protocol === "sftp" || row.protocol === "smb")) {
+  else if (row.saved_nicknames.length === 0 && (["sftp","smb","ftp","ftps","webdav"].includes(row.protocol))) {
     actions.push("save");
   }
   return actions;

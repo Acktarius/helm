@@ -6,11 +6,11 @@
 
 ## 2. Core Connection Manager, attempts, and API
 
-- [ ] 2.1 Wire `ftp`, `ftps`, and `webdav` into `helm-core` `ConnectionManager`, keychain services (`helm.ftp`, `helm.webdav`), `connections.attempt.begin`, `locations.connect`, and reconnect-on-open; update `helm-api` and snapshots; verify `cargo test -p helm-api` and `cargo test -p helm-core`.
+- [x] 2.1 Wire `ftp`, `ftps`, and `webdav` into `helm-core` `ConnectionManager`, keychain services (`helm.ftp`, `helm.webdav`), `connections.attempt.begin`, `locations.connect`, and reconnect-on-open; update `helm-api` and snapshots; verify `cargo test -p helm-api` and `cargo test -p helm-core`.
 
 ## 3. CLI, Desktop, TUI, and docs
 
-- [ ] 3.1 Add `helm-cli` FTPS/FTP and WebDAV connect/save flags and headless product-loop tests against embedded fixtures in `cargo test -p helm-cli`.
-- [ ] 3.2 Regenerate desktop API types and extend Desktop Connect to Server and remote pane chrome (including unencrypted warnings for plain FTP/HTTP); verify Vitest tests, contrast gate, and `vite build`.
-- [ ] 3.3 Extend TUI Connect dialog for FTPS/FTP and WebDAV; verify `cargo test -p helm-tui`.
+- [x] 3.1 Add `helm-cli` FTPS/FTP and WebDAV connect/save flags and headless product-loop tests against embedded fixtures in `cargo test -p helm-cli`.
+- [x] 3.2 Regenerate desktop API types and extend Desktop Connect to Server and remote pane chrome (including unencrypted warnings for plain FTP/HTTP); verify Vitest tests, contrast gate, and `vite build`.
+- [x] 3.3 Extend TUI Connect dialog for FTPS/FTP and WebDAV; verify `cargo test -p helm-tui`.
 - [ ] 3.4 Update `docs/user-guide.md`, `docs/tc-migration.md`, and `docs/roadmap.md` (R12); verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.

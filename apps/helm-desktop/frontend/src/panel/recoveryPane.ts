@@ -61,6 +61,11 @@ export function liveRetryFor(row: RecoveryTabSnapshot | null): ProviderRecoveryR
 
 /** Short protocol tag for the provider chip: `SFTP` / `SMB`. */
 export function remoteProtocolLabel(remote: RemoteRouteIdentity): string {
+  if (remote.protocol === "transfer") {
+    const mode = remote.transport;
+    if (typeof mode === "string") return mode === "ftp" ? "FTP (unencrypted)" : "FTPS";
+    return mode.web_dav.unencrypted ? "WebDAV (unencrypted)" : "WebDAV";
+  }
   return remote.protocol === "sftp" ? "SFTP" : "SMB";
 }
 
@@ -75,7 +80,7 @@ export function remoteHost(remote: RemoteRouteIdentity | null | undefined): stri
  * unsaved SFTP mount, and `host · share` for SMB.
  */
 export function remoteEndpointLabel(remote: RemoteRouteIdentity): string {
-  return remote.protocol === "sftp"
+  return remote.protocol !== "smb"
     ? `${remote.username}@${remote.host}`
     : `${remote.host} · ${remote.share}`;
 }
@@ -98,9 +103,13 @@ export function connectionForRemote(
   connections: readonly ConnectionInfo[],
 ): ConnectionInfo | null {
   if (remote == null) return null;
-  if (remote.protocol === "sftp") {
+  if (remote.protocol !== "smb") {
+    const mode = remote.protocol === "transfer" ? remote.transport : "sftp";
     return connections.find((entry) =>
-      entry.kind !== "smb" &&
+      (typeof mode === "string"
+        ? (mode === "implicit_ftps" ? entry.kind === "ftps" && entry.tls_mode === "implicit"
+          : entry.kind === mode && entry.tls_mode !== "implicit")
+        : entry.kind === "webdav" && !!entry.unencrypted === mode.web_dav.unencrypted && !!entry.bearer === mode.web_dav.bearer) &&
       entry.host === remote.host &&
       entry.port === remote.port &&
       entry.username === remote.username &&

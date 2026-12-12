@@ -1,3 +1,4 @@
+import { transportDraft } from "./savedLocationDrafts";
 import { displayPath } from "../nativePath";
 import { createEffect, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { query } from "../api";
@@ -544,8 +545,8 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   }
   function networkDraft(draft: FolderFavoriteDraft): NetworkLocationDraft {
     const remote = draft.connection!;
-    return remote.kind === "sftp"
-      ? { type: "sftp", intent: "save", nickname: remote.host, host: remote.host, port: remote.port ?? 22, username: remote.username ?? "", remote_root: remote.remote_root ?? "/", auto_reconnect: false }
+    return remote.kind !== "smb"
+      ? { type: remote.kind, ...transportDraft(remote), intent: "save", nickname: remote.host, host: remote.host, port: remote.port ?? 22, username: remote.username ?? "", remote_root: remote.remote_root ?? "/", auto_reconnect: false }
       : { type: "smb", intent: "save", nickname: remote.host, host: remote.host, share: remote.share ?? "", auto_reconnect: false };
   }
   async function signIn() {

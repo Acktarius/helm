@@ -25,10 +25,19 @@ import {
   type SmbOpenOutcomeRead,
 } from "./smbMount";
 
-export type NetworkLocationType = "sftp" | "smb";
+export type NetworkLocationType = "sftp" | "smb" | "ftp" | "ftps" | "webdav";
+
+export function defaultPort(type: NetworkLocationType, plain = false, implicit = false): number {
+  if (type === "webdav") return plain ? 80 : 443;
+  if (type === "ftps" && implicit) return 990;
+  return type === "sftp" ? 22 : 21;
+}
 
 export interface SftpNetworkLocationDraft {
-  type: "sftp";
+  type: Exclude<NetworkLocationType, "smb">;
+  unencrypted?: boolean;
+  tls_mode?: "explicit" | "implicit";
+  bearer?: boolean;
   intent?: "connect" | "save" | "edit";
   /** Stable record id this draft edits; absent for a new record. */
   savedId?: string;
@@ -150,20 +159,20 @@ export function switchNetworkLocationType(
   type: NetworkLocationType,
 ): NetworkLocationDraft {
   if (draft.type === type) return draft;
-  return type === "sftp"
-    ? defaultSftpNetworkLocationDraft()
-    : defaultSmbNetworkLocationDraft();
+  if (type === "smb") return defaultSmbNetworkLocationDraft();
+  if (type === "sftp") return defaultSftpNetworkLocationDraft();
+  return { ...defaultSftpNetworkLocationDraft(), type, port: defaultPort(type), unencrypted: type === "ftp" };
 }
 
 export function validateNetworkLocationDraft(
   draft: NetworkLocationDraft,
 ): NetworkLocationValidationError | null {
-  if (draft.type === "sftp") {
+  if (draft.type !== "smb") {
     if (draft.nickname.trim() === "") {
       return { field: "nickname", message: "Enter a nickname." };
     }
     if (draft.host.trim() === "") {
-      return { field: "host", message: "Enter an SFTP host." };
+      return { field: "host", message: draft.type === "sftp" ? "Enter an SFTP host." : "Enter a host." };
     }
     if (
       !Number.isInteger(draft.port) ||
@@ -173,7 +182,7 @@ export function validateNetworkLocationDraft(
       return { field: "port", message: INVALID_PORT };
     }
     if (draft.username.trim() === "") {
-      return { field: "username", message: "Enter an SFTP username." };
+      return { field: "username", message: draft.type === "sftp" ? "Enter an SFTP username." : "Enter a username." };
     }
     if (draft.auth === "key" && (draft.key_file ?? "").trim() === "") {
       return { field: "key_file", message: "Enter the path of the key file." };
@@ -200,7 +209,7 @@ export async function saveSftpNetworkLocation(
   const form: ConnectionFormState = {
     auto_reconnect: draft.auto_reconnect,
     host: draft.host,
-    kind: "sftp",
+    kind: draft.type,
     nickname: draft.nickname,
     port: draft.port,
     remote_root: draft.remote_root,
@@ -346,7 +355,7 @@ export function createAddNetworkLocationDialogController(
     initialDraft.intent === "edit" ? initialDraft.savedNickname : undefined;
   /** Saved SFTP record a plain connect draft was opened from, if any. */
   const connectPrefillNickname =
-    initialDraft.intent !== "edit" && initialDraft.type === "sftp"
+    initialDraft.intent !== "edit" && initialDraft.type !== "smb"
       ? initialDraft.savedNickname
       : undefined;
   /** Stable record id an edit draft addresses; null for a new record. */
@@ -373,8 +382,8 @@ export function createAddNetworkLocationDialogController(
    */
   let attemptPasswordTried = false;
   /** The last SFTP attempt request, so trusting its key can re-begin it. */
-  let lastSftpRequest: AttemptBeginRequest | null = deps.deferOpen && draft.type === "sftp"
-    ? { kind: "sftp", host: draft.host, port: draft.port, username: draft.username, remote_root: draft.remote_root, ...sftpAuthArgs(draft) }
+  let lastSftpRequest: AttemptBeginRequest | null = deps.deferOpen && draft.type !== "smb"
+    ? { kind: draft.type, host: draft.host, port: draft.port, username: draft.username, remote_root: draft.remote_root, ...sftpAuthArgs(draft) }
     : null;
   /**
    * The person dismissed the attempt's own trust/sign-in step (Back or
@@ -413,16 +422,16 @@ export function createAddNetworkLocationDialogController(
   function attemptPasswordPrompt(): PasswordPrompt | null {
     if (!attemptNeedsPassword() && !attemptPasswordRejected()) return null;
     const endpoint = attemptObservation()?.endpoint;
-    const host = endpoint?.host || (draft.type === "sftp" ? draft.host : "");
+    const host = endpoint?.host || (draft.type !== "smb" ? draft.host : "");
     const username =
-      endpoint?.username || (draft.type === "sftp" ? draft.username : "");
+      endpoint?.username || (draft.type !== "smb" ? draft.username : "");
     return {
       host,
       nickname: networkLocationNickname(draft, savedNickname),
-      port: endpoint?.port ?? (draft.type === "sftp" ? draft.port : 22),
+      port: endpoint?.port ?? (draft.type !== "smb" ? draft.port : 22),
       remote_root:
         endpoint?.remote_root ??
-        (draft.type === "sftp" ? draft.remote_root : "/"),
+        (draft.type !== "smb" ? draft.remote_root : "/"),
       username,
       ...(draft.type === "sftp" && draft.auth === "key" && draft.key_file
         ? { key_file: draft.key_file }
@@ -443,7 +452,7 @@ export function createAddNetworkLocationDialogController(
       : {
           auto_reconnect: named.auto_reconnect,
           host: named.host,
-          kind: "sftp" as const,
+          kind: named.type,
           nickname: named.nickname ?? "",
           port: named.port,
           remote_root: named.remote_root,
@@ -467,7 +476,7 @@ export function createAddNetworkLocationDialogController(
         }
       : {
           host: named.host,
-          kind: "sftp",
+          kind: named.type,
           port: named.port,
           remote_root: named.remote_root,
           username: named.username,
@@ -510,7 +519,7 @@ export function createAddNetworkLocationDialogController(
   /** The current draft as the SFTP shape the SFTP attempt needs. */
   function namedSftpDraft(): SftpNetworkLocationDraft {
     const sftp =
-      draft.type === "sftp" ? draft : defaultSftpNetworkLocationDraft();
+      draft.type !== "smb" ? draft : defaultSftpNetworkLocationDraft();
     return deriveSftpNickname(sftp);
   }
 
@@ -596,7 +605,7 @@ export function createAddNetworkLocationDialogController(
       deps.onMutation?.("connections.update");
       return;
     }
-    if (named.type === "sftp") {
+    if (named.type !== "smb") {
       await saveSftpNetworkLocation(named, deps.connections, () =>
         deps.onMutation?.("connections.save"),
       );
@@ -626,7 +635,7 @@ export function createAddNetworkLocationDialogController(
       base?: AttemptBeginRequest;
     } = {},
   ): Promise<void> {
-    if (attempts == null || named.type !== "sftp") return;
+    if (attempts == null || named.type === "smb") return;
     attemptDismissed = false;
     attemptAuthDismissed = false;
     attemptPasswordTried =
@@ -640,7 +649,7 @@ export function createAddNetworkLocationDialogController(
         ? { ...options.base, ...(saved ? { save: saved } : {}) }
         : {
             host: named.host,
-            kind: "sftp",
+            kind: named.type,
             port: named.port,
             remote_root: named.remote_root,
             username: named.username,
@@ -783,7 +792,7 @@ export function createAddNetworkLocationDialogController(
         !address.startsWith("\\\\")
       ) {
         draft = { ...draft, host: address.trim() };
-        if (draft.type === "sftp" && !customNames.sftp)
+        if (draft.type !== "smb" && !customNames[draft.type])
           draft = deriveSftpNickname({ ...draft, nickname: "" });
         resetSmbRuntime(draft);
         return;
@@ -810,9 +819,11 @@ export function createAddNetworkLocationDialogController(
               entry.nickname === connectPrefillNickname &&
               entry.host === draft.host,
           );
-          if (alive && record && draft.type === "sftp") {
+          if (alive && record && draft.type !== "smb" && record.kind === draft.type) {
             draft = {
               ...draft,
+              ...(record.kind !== "sftp" ? { unencrypted: !!record.unencrypted, bearer: !!record.bearer,
+                ...(record.tls_mode === "implicit" ? {tls_mode: "implicit" as const} : {}) } : {}),
               port: record.port,
               username: record.username,
               remote_root: record.remote_root ?? "/",
@@ -917,7 +928,7 @@ export function createAddNetworkLocationDialogController(
           throw new Error("SFTP connection is unavailable.");
         if (saveLocation) await saveDraft();
         await deps.connections.connectEndpoint(
-          { ...named, kind: "sftp" },
+          { ...named, kind: named.type },
           deps.pane,
         );
       });
@@ -1033,10 +1044,10 @@ export function createAddNetworkLocationDialogController(
       resetSmbRuntime(draft);
     },
     setSftp: (partial) => {
-      if (draft.type !== "sftp") return;
-      if (partial.nickname !== undefined) customNames.sftp = true;
+      if (draft.type === "smb") return;
+      if (partial.nickname !== undefined) customNames[draft.type] = true;
       draft = { ...draft, ...partial };
-      if (!customNames.sftp)
+      if (!customNames[draft.type])
         draft = deriveSftpNickname({ ...draft, nickname: "" });
       formError = null;
     },
@@ -1062,7 +1073,7 @@ export function createAddNetworkLocationDialogController(
       if (endpointChanged) maybeAutoQuery();
     },
     saveSftp: async () => {
-      if (draft.type !== "sftp" || validationError() != null) return;
+      if (draft.type === "smb" || validationError() != null) return;
       saving = true;
       try {
         await saveSftpNetworkLocation(draft, deps.connections, () => {
@@ -1298,9 +1309,14 @@ function parseUrlAddress(address: string): NetworkLocationParseResult {
     return { error: MISSING_HOST, field: "host", ok: false };
   }
 
-  if (url.protocol !== "sftp:" && url.protocol !== "smb:") {
+  const schemes = new Map<string, NetworkLocationType>([
+    ["sftp:", "sftp"], ["smb:", "smb"], ["ftps:", "ftps"], ["ftp:", "ftp"],
+    ["davs:", "webdav"], ["dav:", "webdav"], ["https:", "webdav"], ["http:", "webdav"],
+  ]);
+  const type = schemes.get(url.protocol);
+  if (!type) {
     return {
-      error: "Only sftp://, smb://, and UNC addresses are supported.",
+      error: "Use SFTP, SMB, FTP, FTPS, WebDAV or a UNC address.",
       field: "host",
       ok: false,
     };
@@ -1324,8 +1340,9 @@ function parseUrlAddress(address: string): NetworkLocationParseResult {
     };
   }
 
-  if (url.protocol === "sftp:") {
-    const port = url.port === "" ? 22 : Number(url.port);
+  if (type !== "smb") {
+    const unencrypted = ["ftp:", "dav:", "http:"].includes(url.protocol);
+    const port = url.port === "" ? defaultPort(type, unencrypted) : Number(url.port);
     if (!Number.isInteger(port) || port < 1 || port > 65_535) {
       return { error: INVALID_PORT, field: "port", ok: false };
     }
@@ -1340,6 +1357,8 @@ function parseUrlAddress(address: string): NetworkLocationParseResult {
     return {
       draft: deriveSftpNickname({
         ...defaultSftpNetworkLocationDraft(),
+        type,
+        ...(type !== "sftp" ? { unencrypted } : {}),
         host: url.hostname,
         port,
         remote_root: remoteRoot === "" ? "/" : remoteRoot,
@@ -1383,7 +1402,7 @@ export function parseNetworkLocationAddress(
   if (address.startsWith("\\\\")) return parseUncAddress(address);
   if (!/^[a-z][a-z\d+.-]*:\/\//i.test(address)) {
     return {
-      error: "Only sftp://, smb://, and UNC addresses are supported.",
+      error: "Use SFTP, SMB, FTP, FTPS, WebDAV or a UNC address.",
       field: "host",
       ok: false,
     };

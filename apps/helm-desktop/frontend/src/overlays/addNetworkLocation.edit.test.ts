@@ -142,3 +142,12 @@ describe("RG-3 an edit draft saves by stable id", () => {
     expect(h.controller.snapshot().announcement).not.toBe("Saved. Not connected.");
   });
 });
+
+it("can switch a saved WebDAV connection from bearer token back to basic authentication", async () => {
+  const h = harness({ ...sftpEdit, type: "webdav", unencrypted: false, bearer: true });
+  h.controller.setSftp({ bearer: false });
+  await h.controller.saveOnly();
+  expect(executedCalls(h.executeCommand)).toEqual([
+    ["connections.update", expect.objectContaining({ id: "c-archive", kind: "webdav", bearer: false, unencrypted: false })],
+  ]);
+});

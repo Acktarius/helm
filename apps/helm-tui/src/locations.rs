@@ -132,6 +132,15 @@ impl LocationPickerState {
                 kind: match connection.kind {
                     helm_api::ConnectionKind::Smb => "SMB",
                     helm_api::ConnectionKind::Sftp => "SFTP",
+                    helm_api::ConnectionKind::Ftp => "FTP (unencrypted)",
+                    helm_api::ConnectionKind::Ftps => "FTPS",
+                    helm_api::ConnectionKind::WebDav => {
+                        if connection.transport.unencrypted == Some(true) {
+                            "WebDAV (unencrypted)"
+                        } else {
+                            "WebDAV"
+                        }
+                    }
                 },
                 root: match connection.kind {
                     helm_api::ConnectionKind::Smb => format!(
@@ -139,9 +148,12 @@ impl LocationPickerState {
                         connection.host,
                         connection.share.unwrap_or_default()
                     ),
-                    helm_api::ConnectionKind::Sftp => format!(
-                        "sftp://{}@{}:{}",
-                        connection.username, connection.host, connection.port
+                    kind => format!(
+                        "{}://{}@{}:{}",
+                        kind.as_str(),
+                        connection.username,
+                        connection.host,
+                        connection.port
                     ),
                 },
                 capacity: if connection.connected {
@@ -211,6 +223,7 @@ mod tests {
         capacity: Option<(u64, u64)>,
     ) -> LocationInfo {
         LocationInfo {
+            transport: Default::default(),
             id: id.to_string(),
             label: label.to_string(),
             kind,
