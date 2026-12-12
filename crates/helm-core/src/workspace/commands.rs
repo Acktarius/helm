@@ -2483,6 +2483,7 @@ impl Workspace {
             selection_style,
             selection_opacity,
             confirm_trash,
+            offer_elevated_retry: None,
             record_recent_searches,
             use_system_index,
             record_recent_folders,

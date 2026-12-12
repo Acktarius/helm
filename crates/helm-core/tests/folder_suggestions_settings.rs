@@ -247,6 +247,7 @@ fn try_update(
             sort_direction: None,
             confirm_permanent_delete: None,
             confirm_trash: None,
+            offer_elevated_retry: None,
             density: None,
             icon_size: None,
             cursor_style: None,

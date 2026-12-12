@@ -941,7 +941,8 @@ use journal_redo::RedoChange;
 /// A journal whose version this build does not understand is refused rather
 /// than guessed at: acting on a half-understood record is how a recovery
 /// deletes the wrong file.
-const FORMAT_VERSION: u32 = ARCHIVE_PASSWORD_FORMAT_VERSION;
+const FORMAT_VERSION: u32 = ELEVATION_FORMAT_VERSION;
+const ELEVATION_FORMAT_VERSION: u32 = 18;
 const ARCHIVE_PASSWORD_FORMAT_VERSION: u32 = 17;
 const ARCHIVE_JOBS_FORMAT_VERSION: u32 = 16;
 /// Format 15: undo records have stack semantics, plus [`Record::UndoEvicted`].
@@ -975,7 +976,7 @@ impl TerminalSummary {
             || self.files_failed.is_some()
     }
 }
-const FAILED_ITEMS_RECORD_VERSION: u16 = 1;
+const FAILED_ITEMS_RECORD_VERSION: u16 = 2;
 pub(crate) const FAILED_ITEMS_RECORDED_MAX: usize = 1_000;
 /// Format 11: transfer options, filter counts, limit changes and verified copies.
 /// Declared lazily in the same synced write as the first such record.
@@ -1014,18 +1015,25 @@ const REVERSE_RECORD_VERSION: u16 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct FailedItemRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) evidence: Option<crate::FailureEvidence>,
     source: Option<PathRecord>,
     target: Option<PathRecord>,
     reason: String,
 }
 
 impl FailedItemRecord {
+    pub(crate) fn with_evidence(mut self, evidence: Option<crate::FailureEvidence>) -> Self {
+        self.evidence = evidence;
+        self
+    }
     pub(crate) fn new(
         source: Option<&helm_vfs::VPath>,
         target: Option<&helm_vfs::VPath>,
         reason: String,
     ) -> Self {
         Self {
+            evidence: None,
             source: source.map(PathRecord::of),
             target: target.map(PathRecord::of),
             reason,
@@ -1364,6 +1372,10 @@ enum Record {
         target: PathRecord,
     },
     /// Failed items and their uncapped count, synced before Terminal. Format 12.
+    Elevation {
+        job: u64,
+        step: crate::elevation::Checkpoint,
+    },
     FailedItems {
         version: u16,
         job: u64,
@@ -1650,6 +1662,25 @@ impl Record {
         )
     }
 
+    fn requires_elevation_format(&self) -> bool {
+        match self {
+            Self::Elevation { .. }
+            | Self::Submitted {
+                request: RequestRecord::ElevatedRetry(_),
+                ..
+            }
+            | Self::Retired {
+                request: RequestRecord::ElevatedRetry(_),
+                ..
+            } => true,
+            Self::PendingFailure { failure, .. } => failure.evidence.is_some(),
+            Self::FailedItems { version, items, .. } => {
+                *version >= 2 || items.iter().any(|i| i.evidence.is_some())
+            }
+            _ => false,
+        }
+    }
+
     fn requires_archive_password_format(&self) -> bool {
         matches!(
             self,
@@ -1683,6 +1714,9 @@ impl Record {
     /// Minimum header format for this record in a compacted journal.
     /// Native path overlays in any payload additionally require format 6.
     fn compacted_format(&self) -> u32 {
+        if self.requires_elevation_format() {
+            return ELEVATION_FORMAT_VERSION;
+        }
         if self.requires_archive_password_format() {
             return ARCHIVE_PASSWORD_FORMAT_VERSION;
         }
@@ -2004,6 +2038,7 @@ struct TrashRestoreItemRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 enum RequestRecord {
+    ElevatedRetry(Box<crate::ElevatedRequest>),
     TransferChildren {
         operation: helm_api::TransferOperation,
         parent: PathRecord,
@@ -2249,6 +2284,7 @@ impl RequestRecord {
                     }
                 },
             },
+            JobRequest::ElevatedRetry(request) => Self::ElevatedRetry(request.clone()),
             JobRequest::TrashPurge { items } => Self::TrashPurge {
                 items: items.clone(),
             },
@@ -2395,6 +2431,7 @@ impl RequestRecord {
                     }
                 },
             },
+            Self::ElevatedRetry(request) => JobRequest::ElevatedRetry(request.clone()),
             Self::TrashPurge { items } => JobRequest::TrashPurge {
                 items: items.clone(),
             },
@@ -2575,6 +2612,10 @@ impl RequestRecord {
                 },
                 items.len() as u64,
             ),
+            Self::ElevatedRetry(request) => (
+                Self::ElevatedRetry(request.clone()),
+                request.indices.len() as u64,
+            ),
             Self::TrashPurge { items } => (
                 Self::TrashPurge {
                     items: items.iter().take(1).cloned().collect(),
@@ -2666,7 +2707,7 @@ impl RequestRecord {
                 TrashRestoreDestinationRecord::OriginalPath => true,
                 TrashRestoreDestinationRecord::Folder(dir) => dir.exact,
             },
-            Self::TrashPurge { .. } => true,
+            Self::ElevatedRetry(_) | Self::TrashPurge { .. } => true,
             Self::CopyTo { source, target } | Self::MoveTo { source, target } => {
                 source.exact && target.exact
             }
@@ -3741,7 +3782,15 @@ impl Journal {
         Ok(())
     }
 
+    pub(crate) fn elevation(&mut self, job: u64, step: crate::elevation::Checkpoint) -> Result<()> {
+        self.append(&Record::Elevation { job, step })?;
+        self.sync()
+    }
     fn declare_submission(&mut self, spec: &crate::JobSpec) -> Result<()> {
+        if matches!(spec.request, JobRequest::ElevatedRetry(_)) {
+            self.declare_format(ELEVATION_FORMAT_VERSION)?;
+            return self.sync();
+        }
         if spec.pack_encryption.is_some() {
             return self.declare_format(ARCHIVE_PASSWORD_FORMAT_VERSION);
         }
@@ -3778,6 +3827,10 @@ impl Journal {
         job: JobId,
         failure: &crate::PendingFailure,
     ) -> Result<()> {
+        if failure.evidence.is_some() {
+            self.declare_format(ELEVATION_FORMAT_VERSION)?;
+            self.sync()?;
+        }
         self.decision_record(&Record::PendingFailure {
             version: 1,
             job: job.get(),
@@ -4142,9 +4195,16 @@ impl Journal {
         if items.is_empty() {
             return Ok(());
         }
-        self.declare_format(RETRY_HISTORY_FORMAT_VERSION)?;
+        let version = if items.iter().any(|i| i.evidence.is_some()) {
+            self.declare_format(ELEVATION_FORMAT_VERSION)?;
+            self.sync()?;
+            FAILED_ITEMS_RECORD_VERSION
+        } else {
+            self.declare_format(RETRY_HISTORY_FORMAT_VERSION)?;
+            1
+        };
         self.append(&Record::FailedItems {
-            version: FAILED_ITEMS_RECORD_VERSION,
+            version,
             job: job.get(),
             items,
             total,
@@ -4518,6 +4578,7 @@ pub struct RecoveredJob {
     pub bytes_done: u64,
     pub failures: u64,
     /// The saved terminal failure rows and the total they represent.
+    pub(crate) elevation: Vec<crate::elevation::Checkpoint>,
     pub(crate) failed_items: Option<(Vec<FailedItemRecord>, u64)>,
     pub skipped: u64,
     pub bytes_skipped: Option<u64>,
@@ -4776,6 +4837,14 @@ fn read_records_through(path: &Path, limit: Option<u64>, max_format: u32) -> Res
                 ),
             });
         }
+        if format_version < ELEVATION_FORMAT_VERSION && record.requires_elevation_format() {
+            return Err(OpsError::Journal {
+                message: format!(
+                    "queue journal at {} contains elevation evidence before format 18 transition",
+                    path.display()
+                ),
+            });
+        }
         if format_version < ARCHIVE_PASSWORD_FORMAT_VERSION
             && record.requires_archive_password_format()
         {
@@ -5016,7 +5085,8 @@ fn read_records_through(path: &Path, limit: Option<u64>, max_format: u32) -> Res
                     ),
                 });
             }
-            if *version != FAILED_ITEMS_RECORD_VERSION
+            if !(1..=FAILED_ITEMS_RECORD_VERSION).contains(version)
+                || (*version == 1 && items.iter().any(|item| item.evidence.is_some()))
                 || items.len() > FAILED_ITEMS_RECORDED_MAX
                 || items.len() as u64 > *total
             {
@@ -5158,6 +5228,11 @@ fn fold(records: Vec<Record>) -> Recovered {
     for record in records {
         match record {
             Record::Version(version) => undo.version(version),
+            Record::Elevation { job, step } => {
+                if let Some(entry) = jobs.get_mut(&job) {
+                    entry.elevation.push(step);
+                }
+            }
             Record::FailedItems {
                 job, items, total, ..
             } => {
@@ -5217,6 +5292,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                         items_done: 0,
                         bytes_done: 0,
                         failures: 0,
+                        elevation: vec![],
                         failed_items: None,
                         skipped: 0,
                         bytes_skipped: Some(0),
@@ -5311,6 +5387,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                         items_done,
                         bytes_done,
                         failures,
+                        elevation: vec![],
                         failed_items: None,
                         skipped,
                         bytes_skipped: totals.bytes_skipped.or((skipped == 0).then_some(0)),
@@ -5452,6 +5529,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                             entry.pending_failures.insert(
                                 identity.clone(),
                                 crate::PendingFailure {
+                                    evidence: None,
                                     decisions: None,
                                     retry_proof: crate::RetryProof::Unknown,
                                     attempt_announced_bytes: 0,
@@ -5957,6 +6035,47 @@ fn fold(records: Vec<Record>) -> Recovered {
         }
     }
 
+    // A successful checkpoint is also the parked item's completion.
+    // Reconcile after folding so compaction order cannot affect either job.
+    let completed = jobs
+        .values()
+        .filter_map(|entry| {
+            let JobRequest::ElevatedRetry(request) = &entry.request else {
+                return None;
+            };
+            let identity = request.parked.clone()?;
+            entry
+                .elevation
+                .iter()
+                .any(|step| {
+                    matches!(
+                        step,
+                        crate::elevation::Checkpoint::Item {
+                            index: 0,
+                            outcome: helm_platform::elevation::Outcome::Done
+                        }
+                    )
+                })
+                .then_some((request.manifest.review.origin, identity))
+        })
+        .collect::<Vec<_>>();
+    for (id, identity) in completed {
+        if let (Some(entry), Some(state)) = (jobs.get_mut(&id), progress.get_mut(&id)) {
+            if let crate::FailureIdentity::Item { index, end } = identity {
+                if !entry.state.is_terminal()
+                    && end == index.saturating_add(1)
+                    && index < entry.items.len()
+                    && entry.pending_failures.remove(&identity).is_some()
+                {
+                    state.finish(&mut entry.cursor, index, Vec::new());
+                    entry.items_done += 1;
+                    if entry.pending_failures.is_empty() {
+                        entry.state = JobState::Queued;
+                    }
+                }
+            }
+        }
+    }
     let mut in_flight_items = BTreeMap::new();
     for (id, entry) in &mut jobs {
         if reviewed_jobs.contains(id) && !entry.state.is_terminal() {
@@ -6053,6 +6172,7 @@ impl Record {
             | Self::ScanCoverage { job, .. }
             | Self::PendingFailure { job, .. }
             | Self::FailureResolved { job, .. }
+            | Self::Elevation { job, .. }
             | Self::FailedItems { job, .. }
             | Self::ArchiveTestReport { job, .. }
             | Self::ArchivePassword { job, .. }
@@ -6594,10 +6714,16 @@ fn queue_incarnation(records: &[Record]) -> QueueIncarnation {
 
 fn retire_job_records(out: &mut Vec<Record>, records: Vec<Record>) {
     let newest = |matches: fn(&Record) -> bool| records.iter().rev().find(|r| matches(r)).cloned();
+    let elevation = records
+        .iter()
+        .filter(|record| matches!(record, Record::Elevation { .. }))
+        .cloned()
+        .collect::<Vec<_>>();
     let failed = newest(|record| matches!(record, Record::FailedItems { .. }));
     let report = newest(|record| matches!(record, Record::ArchiveTestReport { .. }));
     if let Some(summary) = retire(records) {
         out.push(summary);
+        out.extend(elevation);
         out.extend(failed);
         out.extend(report);
     }

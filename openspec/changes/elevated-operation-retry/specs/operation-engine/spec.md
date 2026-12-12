@@ -3,7 +3,7 @@
 ### Requirement: Every operation goes through the VFS
 The engine SHALL perform permanent filesystem create/read/write/delete/rename work through `VfsProvider`, and SHALL NOT call platform filesystem APIs for those operations or branch on which provider it holds.
 
-**Exception — trash:** moving a path into the OS trash SHALL go through the `helm-platform` trash port, not through `VfsProvider::delete`. The engine MAY resolve VPaths to OS paths for that call but MUST NOT permanently delete on the trash path.
+**Exception — trash:** moving a path into the OS trash, restoring an item out of it, and permanently purging an item from it SHALL go through the `helm-platform` trash port, not through `VfsProvider`. The engine MAY resolve VPaths to OS paths for those calls. It MUST NOT call `VfsProvider::delete` on the trash, restore or purge path.
 
 **Exception — elevated retry:** the actions of an `ElevatedRetry` job SHALL be performed only by the one-shot helper reached through the `helm-platform` elevation port, never by the engine process and never through `VfsProvider`. The engine MAY resolve local VPaths to OS paths and take identity fingerprints through the local provider to build the request, and MUST NOT perform any of the requested mutations itself.
 
@@ -18,6 +18,10 @@ The engine SHALL perform permanent filesystem create/read/write/delete/rename wo
 #### Scenario: Trash does not use VFS delete
 - **WHEN** a trash job item executes
 - **THEN** the platform trash port is invoked and `VfsProvider::delete` is not
+
+#### Scenario: Restore and purge use the trash port
+- **WHEN** trash-restore and trash-purge job items execute against FakeTrash and FakeVfs
+- **THEN** FakeTrash records the restore and purge calls, and FakeVfs records no delete or rename for them
 
 #### Scenario: Elevated actions use only the elevation port
 - **WHEN** an `ElevatedRetry` job runs against a fake elevation port

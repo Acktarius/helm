@@ -171,12 +171,14 @@ pub enum TrashItemFailureKind {
 /// One item that did not succeed, and why.
 #[derive(Debug, Clone)]
 pub struct ItemFailure {
+    pub evidence: Option<crate::FailureEvidence>,
     pub path: String,
     pub error: VfsError,
     pub trash_failure: Option<TrashItemFailureKind>,
 }
 
 struct JobFailure {
+    evidence: Option<crate::FailureEvidence>,
     source: Option<VPath>,
     /// Absent for job-wide errors and legacy failures with no known item.
     target: Option<VPath>,
@@ -195,6 +197,7 @@ fn verify_failure_path(error: &VfsError) -> Option<&str> {
 impl From<&crate::ScanError> for JobFailure {
     fn from(error: &crate::ScanError) -> Self {
         Self {
+            evidence: Some(crate::FailureEvidence::scan(&error.error)),
             source: None,
             target: Some(error.path.clone()),
             error: error.error.clone(),
@@ -225,6 +228,8 @@ pub enum RetryProof {
 /// Absence of mutation facts does not prove that the attempt had no effect.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PendingFailure {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<crate::FailureEvidence>,
     /// Query annotation, computed from the authoritative attempt and plan.
     /// Never persisted or trusted as replay permission.
     #[serde(skip)]
@@ -272,6 +277,7 @@ impl PendingFailure {
         let display_reason = |reason: &str| reason.chars().take(1024).collect::<String>();
         Self {
             decisions: self.decisions.clone(),
+            evidence: self.evidence.clone(),
             retry_proof: self.retry_proof,
             attempt_announced_bytes: self.attempt_announced_bytes,
             retry_requested: self.retry_requested,
@@ -552,6 +558,7 @@ pub struct RevealPaths {
 /// truthful").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
+    AwaitingApproval,
     /// Not yet moving work: queued, parked, paused, or a deferred job whose
     /// plan has not been scanned yet.
     Preparing,
@@ -1107,6 +1114,7 @@ fn record_may_mutate_target(record: &JobRecord, target: MutationTarget<'_>) -> b
             crate::TrashRestoreDestination::OriginalPath => false,
             crate::TrashRestoreDestination::Folder(dir) => dir_affects_target(dir, target),
         },
+        JobRequest::ElevatedRetry(_) => true,
         JobRequest::TrashPurge { .. } | JobRequest::TestArchive { .. } => false,
         JobRequest::TransferPairs { op, pairs } => pairs.iter().any(|(from, to)| {
             entry_affects_target(to, target)
@@ -1260,6 +1268,7 @@ fn require_independent_relocations(items: &[PlanItem]) -> Result<()> {
 }
 
 struct JobRecord {
+    elevation: Option<crate::ElevationAudit>,
     archive_test: Option<crate::archive_test::ArchiveTestCheckpoint>,
     archive_passwords: archive_password::ArchiveDecisions,
     pack_password: Option<Arc<helm_vfs::ArchivePassword>>,
@@ -2201,6 +2210,12 @@ fn request_route<'a, P: Default>(
                 destination: destination_label,
             }
         }
+        JobRequest::ElevatedRetry(request) => RouteSummary::Modify {
+            targets: SourceSummary {
+                count: request.indices.len() as u64,
+                representative: Default::default(),
+            },
+        },
         JobRequest::TrashPurge { items } => {
             let representative = items
                 .first()
@@ -2380,6 +2395,7 @@ fn first_destination(request: &JobRequest) -> Option<VPath> {
             ..
         }
         | JobRequest::TrashPurge { .. }
+        | JobRequest::ElevatedRetry(_)
         | JobRequest::TestArchive { .. }
         | JobRequest::Undo { .. }
         | JobRequest::Redo { .. } => None,
@@ -2552,6 +2568,7 @@ fn work_unit(request: &JobRequest) -> WorkUnit {
         | JobRequest::Trash { .. }
         | JobRequest::TrashRestore { .. }
         | JobRequest::TrashPurge { .. }
+        | JobRequest::ElevatedRetry(_)
         | JobRequest::Rename { .. }
         | JobRequest::MultiRename { .. }
         | JobRequest::Mkdir { .. }
@@ -2609,6 +2626,12 @@ fn work_total(record: &JobRecord) -> WorkTotal {
 fn phase(record: &JobRecord) -> Phase {
     if record.state.is_terminal() {
         Phase::Settled
+    } else if record
+        .elevation
+        .as_ref()
+        .is_some_and(|a| a.consent.is_none())
+    {
+        Phase::AwaitingApproval
     } else if record.state == JobState::Running && record.finalizing {
         Phase::Finalizing
     } else if record.state == JobState::Running && !record.needs_scan {
@@ -2621,11 +2644,35 @@ fn phase(record: &JobRecord) -> Phase {
 impl JobRecord {
     /// Rebuild a record from what the journal remembered.
     fn recovered(mut job: crate::journal::RecoveredJob) -> Self {
+        let audit = if let JobRequest::ElevatedRetry(request) = &job.request {
+            let mut audit = request.audit();
+            for step in &job.elevation {
+                audit.record(step);
+            }
+            if !job.state.is_terminal() {
+                job.state = JobState::Failed;
+                if audit.consent.is_none() {
+                    audit.consent = Some(helm_platform::elevation::Consent::LaunchFailed {
+                        reason: "Interrupted before approval was recorded.".into(),
+                    });
+                }
+            }
+            job.items_done = audit
+                .outcomes
+                .iter()
+                .filter(|o| **o != helm_platform::elevation::Outcome::Unknown)
+                .count() as u64;
+            Some(audit)
+        } else {
+            None
+        };
         if job.deferred_scan && job.pending_failures.is_empty() {
             job.items.clear();
             job.finished_beyond_cursor.clear();
         }
-        let items_total = if job.reverse_items.is_empty() {
+        let items_total = if let Some(audit) = &audit {
+            audit.indices.len() as u64
+        } else if job.reverse_items.is_empty() {
             job.items.len() as u64
         } else {
             job.reverse_items.len() as u64
@@ -2679,6 +2726,7 @@ impl JobRecord {
                         .into_iter()
                         .enumerate()
                         .map(|(ordinal, item)| {
+                            let evidence = item.evidence.clone();
                             let (source, target, message) = item.into_parts();
                             let shown = target.as_ref().map(VPath::display);
                             let error = typed
@@ -2689,6 +2737,7 @@ impl JobRecord {
                                 })
                                 .map_or(VfsError::Other { message }, |at| typed.remove(at));
                             JobFailure {
+                                evidence,
                                 source,
                                 target,
                                 error,
@@ -2706,6 +2755,7 @@ impl JobRecord {
                     let mut list: Vec<JobFailure> = typed
                         .into_iter()
                         .map(|error| JobFailure {
+                            evidence: None,
                             source: None,
                             target: verify_failure_path(&error)
                                 .and_then(|path| VPath::parse(path).ok()),
@@ -2716,6 +2766,7 @@ impl JobRecord {
                     if list.is_empty() && !job.trash_failures.is_empty() {
                         for ordinal in 0..job.failures {
                             list.push(JobFailure {
+                                evidence: None,
                                 source: None,
                                 target: None,
                                 error: VfsError::Other {
@@ -2774,6 +2825,7 @@ impl JobRecord {
             None
         };
         Self {
+            elevation: audit,
             archive_test: job.archive_test,
             archive_passwords: job.archive_passwords,
             pack_password: None,
@@ -2906,6 +2958,13 @@ impl JobRecord {
     }
 
     fn failure_count(&self) -> u64 {
+        if let Some(audit) = &self.elevation {
+            return if self.state.is_terminal() || audit.ended.is_some() {
+                audit.failure_count()
+            } else {
+                0
+            };
+        }
         self.unlisted_failures
             .saturating_add(self.failures.len() as u64)
     }
@@ -2978,6 +3037,15 @@ impl JobRecord {
 
     /// The terminal state this job's outcome deserves.
     fn settle(&self) -> JobState {
+        if let Some(audit) = &self.elevation {
+            if audit
+                .outcomes
+                .iter()
+                .any(|o| *o != helm_platform::elevation::Outcome::Done)
+            {
+                return JobState::CompletedWithErrors;
+            }
+        }
         if self.failure_count() == 0 && self.skipped == 0 {
             JobState::Completed
         } else {
@@ -3156,6 +3224,7 @@ impl<'a> RetryPlan<'a> {
             | JobRequest::CombineFiles { .. }
             | JobRequest::TrashRestore { .. }
             | JobRequest::TrashPurge { .. }
+            | JobRequest::ElevatedRetry(_)
             | JobRequest::Undo { .. }
             | JobRequest::Redo { .. } => return Err(RetryRefusal::Unsupported),
         };
@@ -3264,7 +3333,14 @@ struct HistoryRemoval {
     original_events: Vec<JobEvent>,
 }
 
+#[path = "engine_elevation.rs"]
+mod elevated;
+
 struct Shared {
+    #[cfg(feature = "test-support")]
+    deny_next_copy: std::sync::atomic::AtomicBool,
+    elevation: Mutex<Arc<dyn helm_platform::elevation::ElevationPort>>,
+    elevation_enabled: std::sync::atomic::AtomicBool,
     archive_mounts: Mutex<Option<helm_vfs::MountedProvider>>,
     archive_password_source: Mutex<Option<Arc<dyn helm_vfs::ArchivePasswordSource>>>,
     provider: Arc<dyn VfsProvider + Send + Sync>,
@@ -3465,6 +3541,7 @@ fn journal_terminal_after_failures(
                         failure.target.as_ref(),
                         failure.error.to_string(),
                     )
+                    .with_evidence(failure.evidence.clone())
                 })
                 .collect();
             (items, record.failure_count())
@@ -3735,6 +3812,7 @@ fn undo_origin(request: &crate::JobRequest) -> Option<UndoOrigin> {
         crate::JobRequest::Delete { .. } => Some(UndoOrigin::PermanentDelete),
         crate::JobRequest::Trash { .. } => Some(UndoOrigin::Trash),
         crate::JobRequest::TrashRestore { .. } => Some(UndoOrigin::TrashRestore),
+        crate::JobRequest::ElevatedRetry(_) => Some(UndoOrigin::ElevatedRetry),
         crate::JobRequest::TrashPurge { .. } => Some(UndoOrigin::TrashPurge),
         crate::JobRequest::Rename { .. } => Some(UndoOrigin::Rename),
         crate::JobRequest::MultiRename { .. } => Some(UndoOrigin::MultiRename),
@@ -3825,6 +3903,7 @@ fn reverse_job_record(
     awaiting_resume: bool,
 ) -> JobRecord {
     JobRecord {
+        elevation: None,
         archive_test: None,
         archive_passwords: Default::default(),
         pack_password: None,
@@ -4378,6 +4457,12 @@ impl Engine {
         let require_live_provider_identity = provider.stable_undo_identity().is_some();
         Self {
             shared: Arc::new(Shared {
+                #[cfg(feature = "test-support")]
+                deny_next_copy: std::sync::atomic::AtomicBool::new(false),
+                elevation: Mutex::new(Arc::new(
+                    helm_platform::elevation::NativeElevation::default(),
+                )),
+                elevation_enabled: std::sync::atomic::AtomicBool::new(true),
                 archive_password_source: Mutex::new(None),
                 archive_mounts: Mutex::new(None),
                 provider,
@@ -4486,6 +4571,9 @@ impl Engine {
                         || !job.undo_unavailable_reasons.is_empty())
             })
             .map(|job| job.id.get());
+        // A crash can land between a durable Done and arming the undo
+        // barrier. Rebuild only missing entries, in submission order.
+        let mut elevated_barriers = Vec::new();
         let mut in_flight_items = recovered.in_flight_items;
 
         let mut jobs = BTreeMap::new();
@@ -4505,6 +4593,17 @@ impl Engine {
                 retry_links.push((original, job.id));
             }
             let mut record = JobRecord::recovered(job);
+            if record.elevation.as_ref().is_some_and(|audit| {
+                audit
+                    .outcomes
+                    .contains(&helm_platform::elevation::Outcome::Done)
+            }) {
+                record
+                    .undo_facts
+                    .unavailable_reasons
+                    .push(elevated::UNDO_BARRIER.into());
+                elevated_barriers.push(id);
+            }
             if !record.needs_scan {
                 record.recovered_in_flight = in_flight_items.remove(&id).unwrap_or_default();
             }
@@ -4526,6 +4625,12 @@ impl Engine {
 
         let engine = Self {
             shared: Arc::new(Shared {
+                #[cfg(feature = "test-support")]
+                deny_next_copy: std::sync::atomic::AtomicBool::new(false),
+                elevation: Mutex::new(Arc::new(
+                    helm_platform::elevation::NativeElevation::default(),
+                )),
+                elevation_enabled: std::sync::atomic::AtomicBool::new(true),
                 archive_password_source: Mutex::new(None),
                 archive_mounts: Mutex::new(None),
                 provider,
@@ -4565,6 +4670,9 @@ impl Engine {
         engine.recover_consuming_undo()?;
         if let Some(job) = reviewed_undo {
             rearm_reviewed(&engine.shared, job);
+        }
+        for id in elevated_barriers {
+            rearm_reviewed(&engine.shared, id);
         }
         engine.retry_pending_backup_cleanups_once();
         engine.retire_checkpointed_replacement_backups();
@@ -5157,7 +5265,7 @@ impl Engine {
         prepared: Option<(JobId, crate::journal::PreparedSubmissionRecord)>,
         reviewed: Option<ReviewedPlan>,
     ) -> Result<JobId> {
-        self.submit_inner_with_pack_password(spec, needs_scan, prepared, reviewed, None)
+        self.submit_inner_with_pack_password(spec, needs_scan, prepared, reviewed, None, false)
     }
 
     /// Submit an AES-256 pack with a write-only in-memory password.
@@ -5173,17 +5281,30 @@ impl Engine {
             });
         }
         spec.pack_encryption = Some(encrypt_names);
-        self.submit_inner_with_pack_password(spec, false, None, None, Some(Arc::new(password)))
+        self.submit_inner_with_pack_password(
+            spec,
+            false,
+            None,
+            None,
+            Some(Arc::new(password)),
+            false,
+        )
     }
 
     fn submit_inner_with_pack_password(
         &self,
-        spec: JobSpec,
+        mut spec: JobSpec,
         mut needs_scan: bool,
         prepared: Option<(JobId, crate::journal::PreparedSubmissionRecord)>,
         reviewed: Option<ReviewedPlan>,
         pack_password: Option<Arc<helm_vfs::ArchivePassword>>,
+        elevated: bool,
     ) -> Result<JobId> {
+        if matches!(spec.request, JobRequest::ElevatedRetry(_)) != elevated {
+            return Err(elevated::invalid(
+                "Use the reviewed elevated retry command.",
+            ));
+        }
         if let Some(encrypt_names) = spec.pack_encryption {
             let JobRequest::Pack { destination, .. } = &spec.request else {
                 return Err(OpsError::InvalidRequest {
@@ -5224,7 +5345,7 @@ impl Engine {
                 Some(reviewed.run),
                 reviewed.submission,
             )
-        } else if needs_scan {
+        } else if needs_scan || elevated {
             (crate::Plan::default(), None, ReviewedSubmission::default())
         } else {
             let scanned = if matches!(spec.request, JobRequest::Unpack { .. }) {
@@ -5264,9 +5385,16 @@ impl Engine {
             |(id, _)| id.get(),
         );
 
+        let audit = if let JobRequest::ElevatedRetry(request) = &mut spec.request {
+            request.manifest.job = id;
+            Some(request.audit())
+        } else {
+            None
+        };
         let (pending_failures, pending_scan_paths) =
             scan_pending_failures(&plan, spec.error_policy);
-        let record = JobRecord {
+        let mut record = JobRecord {
+            elevation: audit,
             archive_test: None,
             archive_passwords: Default::default(),
             pack_password,
@@ -5348,6 +5476,12 @@ impl Engine {
             sample_scope: None,
         };
 
+        if let Some(audit) = &record.elevation {
+            record.progress.items_total = audit.indices.len() as u64;
+            record.running = true;
+            record.state = JobState::Running;
+            mark_execution_started(&self.shared, &mut record);
+        }
         engine_redo::clear_for_submission(&self.shared, &record.spec.request)?;
         journal_write(&self.shared, |journal| {
             if let Some((_, encoded)) = prepared {
@@ -5382,7 +5516,12 @@ impl Engine {
             job: JobId::new(id),
             generation: 1,
         });
-        self.start_ready();
+        if elevated {
+            let shared = self.shared.clone();
+            thread::spawn(move || elevated::run(shared, id));
+        } else {
+            self.start_ready();
+        }
         Ok(JobId::new(id))
     }
 
@@ -5455,7 +5594,11 @@ impl Engine {
                 });
             }
             record.control.resume();
-            record.state = JobState::Queued;
+            record.state = if record.elevation.is_some() {
+                JobState::Running
+            } else {
+                JobState::Queued
+            };
             self.shared.note_order(record);
         }
         self.start_ready();
@@ -5645,11 +5788,20 @@ impl Engine {
         expected_generation: Option<u64>,
     ) -> Result<()> {
         use helm_api::FailureDecision;
+        if decision == FailureDecision::RetryElevated {
+            let generation = expected_generation
+                .or_else(|| self.job(id).map(|job| job.generation))
+                .ok_or_else(|| Self::unknown_job(id))?;
+            return self
+                .retry_elevated(id, &[], Some(generation), None)
+                .map(drop);
+        }
         let guard = lock(&self.shared.decision_lock);
         let failures = {
             let jobs = lock(&self.shared.jobs);
             let record = jobs.get(&id.get()).ok_or_else(|| Self::unknown_job(id))?;
-            if record.state != JobState::AwaitingDecision
+            if elevated::active(&jobs, id)
+                || record.state != JobState::AwaitingDecision
                 || record.parked_on.is_some()
                 || record.archive_passwords.question.is_some()
                 || expected_generation.is_some_and(|expected| expected != record.generation)
@@ -6173,7 +6325,7 @@ impl Engine {
                     crate::TrashRestoreDestination::OriginalPath => false,
                     crate::TrashRestoreDestination::Folder(dir) => uses(dir),
                 },
-                JobRequest::TrashPurge { .. } => false,
+                JobRequest::ElevatedRetry(_) | JobRequest::TrashPurge { .. } => false,
                 JobRequest::Rename { from, to }
                 | JobRequest::CopyTo {
                     source: from,
@@ -6622,6 +6774,13 @@ impl Engine {
         let jobs = lock(&self.shared.jobs);
         let record = jobs.get(&id.get())?;
         let total = record.failure_count();
+        if total > 0 {
+            if let (Some(audit), JobRequest::ElevatedRetry(request)) =
+                (&record.elevation, &record.spec.request)
+            {
+                return Some(audit.failure_window(request, offset, len));
+            }
+        }
         let start = offset.min(record.failures.len() as u64) as usize;
         let end = start
             .saturating_add(len as usize)
@@ -6637,6 +6796,7 @@ impl Engine {
                         failure.target.as_ref()
                     };
                     ItemFailure {
+                        evidence: failure.evidence.clone(),
                         path: path.map_or_else(String::new, VPath::display),
                         error: failure.error.clone(),
                         trash_failure: failure.trash_failure,
@@ -6830,7 +6990,10 @@ impl Engine {
         loop {
             let next = {
                 let jobs = lock(&self.shared.jobs);
-                let running = jobs.values().filter(|record| record.running).count();
+                let running = jobs
+                    .values()
+                    .filter(|record| record.running && record.elevation.is_none())
+                    .count();
                 if running >= self.shared.max_concurrent {
                     return;
                 }
@@ -6842,7 +7005,10 @@ impl Engine {
 
             {
                 let mut jobs = lock(&self.shared.jobs);
-                if jobs.values().filter(|record| record.running).count()
+                if jobs
+                    .values()
+                    .filter(|record| record.running && record.elevation.is_none())
+                    .count()
                     >= self.shared.max_concurrent
                 {
                     return;
@@ -6869,7 +7035,10 @@ impl Engine {
     fn start_job(&self, id: u64) {
         {
             let jobs = lock(&self.shared.jobs);
-            let running = jobs.values().filter(|record| record.running).count();
+            let running = jobs
+                .values()
+                .filter(|record| record.running && record.elevation.is_none())
+                .count();
             if running >= self.shared.max_concurrent {
                 return;
             }
@@ -6881,7 +7050,10 @@ impl Engine {
 
         {
             let mut jobs = lock(&self.shared.jobs);
-            let running = jobs.values().filter(|record| record.running).count();
+            let running = jobs
+                .values()
+                .filter(|record| record.running && record.elevation.is_none())
+                .count();
             if running >= self.shared.max_concurrent {
                 return;
             }
@@ -6941,6 +7113,7 @@ fn scan_pending_failures(
         .map(|(ordinal, error)| {
             let identity = FailureIdentity::Scan { ordinal };
             let failure = PendingFailure {
+                evidence: Some(crate::FailureEvidence::scan(&error.error)),
                 decisions: None,
                 retry_proof: RetryProof::Unknown,
                 attempt_announced_bytes: 0,
@@ -7141,6 +7314,7 @@ fn failure_availability(
 fn failure_decisions(failure: &PendingFailure, items: &[PlanItem]) -> FailureDecisions {
     use helm_api::FailureDecision;
     FailureDecisions {
+        retry_elevated: None,
         retry: failure_availability(failure, items, FailureDecision::Retry),
         skip: failure_availability(failure, items, FailureDecision::Skip),
         skip_all: failure_availability(failure, items, FailureDecision::SkipAll),
@@ -7198,6 +7372,7 @@ fn finalize_pending_failure(
         });
     match failure.identity {
         FailureIdentity::Scan { ordinal } => record.failures.push(JobFailure {
+            evidence: failure.evidence.clone(),
             source: None,
             target: record.pending_scan_paths.get(ordinal).cloned(),
             error,
@@ -7219,6 +7394,7 @@ fn finalize_pending_failure(
                 JobUndoFacts::default(),
                 &mut Settled::default(),
                 true,
+                EvidenceSource::Parked(failure.evidence.clone()),
             );
             Arc::make_mut(&mut record.spec).error_policy = policy;
         }
@@ -8299,6 +8475,13 @@ fn run_item(
     Ok((outcome, announced_bytes))
 }
 
+#[cfg(feature = "test-support")]
+impl Engine {
+    pub fn deny_next_copy_for_test(&self) {
+        self.shared.deny_next_copy.store(true, Ordering::Release);
+    }
+}
+
 fn execute_queued_item(
     location @ (shared, id, index): (&Arc<Shared>, u64, usize),
     request: Option<&JobRequest>,
@@ -8308,6 +8491,17 @@ fn execute_queued_item(
     streams: &mut engine_unpack::ItemStreams,
     verify: Option<crate::runner::VerificationHooks<'_>>,
 ) -> Result<Executed> {
+    #[cfg(feature = "test-support")]
+    if item.action() == crate::ItemAction::CopyFile
+        && shared.deny_next_copy.swap(false, Ordering::AcqRel)
+    {
+        return Ok(Executed::RetryableFailed {
+            error: VfsError::AccessDenied {
+                path: item.target().display(),
+            },
+            proof: RetryProof::BeforeMutation,
+        });
+    }
     if item.action() == crate::ItemAction::SkipEncryptedArchive {
         return Ok(Executed::SkippedEncrypted);
     }
@@ -8548,6 +8742,7 @@ fn checkpoint_item(
         ),
         outcome => (outcome, None),
     };
+    let policy = effective_policy(record, index);
     let retry_proof = match &outcome {
         Executed::RetryableFailed { proof, .. } => *proof,
         Executed::RetryableScanFailed(_) => RetryProof::BeforeMutation,
@@ -8787,6 +8982,7 @@ fn checkpoint_item(
                     JobUndoFacts::default(),
                     &mut settled,
                     true,
+                    EvidenceSource::Scan,
                 );
                 if let Some(failure) = &mut settled.failure {
                     failure.scan_coverage = errors
@@ -8813,6 +9009,7 @@ fn checkpoint_item(
                 JobUndoFacts::default(),
                 &mut settled,
                 false,
+                EvidenceSource::Attempt(retry_proof, policy, true),
             );
         }
         Executed::Failed(error) | Executed::RetryableFailed { error, .. } => {
@@ -8828,6 +9025,7 @@ fn checkpoint_item(
                 JobUndoFacts::default(),
                 &mut settled,
                 true,
+                EvidenceSource::Attempt(retry_proof, policy, true),
             );
         }
         Executed::FailedWithKind { error, kind } => {
@@ -8843,6 +9041,7 @@ fn checkpoint_item(
                 JobUndoFacts::default(),
                 &mut settled,
                 true,
+                EvidenceSource::Attempt(retry_proof, policy, true),
             );
         }
         Executed::FailedWithMutations {
@@ -8864,6 +9063,7 @@ fn checkpoint_item(
                 facts,
                 &mut settled,
                 true,
+                EvidenceSource::Attempt(RetryProof::Unknown, policy, false),
             );
         }
         // Neither consumed nor recorded: the item stays unfinished and runs
@@ -8981,6 +9181,12 @@ fn checkpoint_item(
     settled
 }
 
+enum EvidenceSource {
+    Attempt(RetryProof, ConflictPolicy, bool),
+    Parked(Option<crate::FailureEvidence>),
+    Scan,
+}
+
 /// The two failure arms of [`checkpoint_item`]: the item failed; the rest of
 /// a pack batch was never attempted and is recorded skipped.
 #[allow(clippy::too_many_arguments)]
@@ -8996,12 +9202,32 @@ fn settle_failure(
     facts: JobUndoFacts,
     settled: &mut Settled,
     non_conflict: bool,
+    attempt: EvidenceSource,
 ) {
     let item = &members[0];
     let verify_error = crate::journal::VerifyFailure::from_error(&error);
     let verify_failed = verify_error.is_some();
+    let evidence = match attempt {
+        EvidenceSource::Parked(evidence) => evidence,
+        EvidenceSource::Scan => Some(crate::FailureEvidence::scan(&error)),
+        EvidenceSource::Attempt(proof, conflict, atomic) => {
+            let mut evidence = crate::FailureEvidence::capture(
+                &*shared.provider,
+                &record.spec.request,
+                item,
+                &error,
+                proof,
+                conflict,
+            );
+            if !atomic {
+                evidence.proof = RetryProof::Unknown;
+            }
+            Some(evidence)
+        }
+    };
     if non_conflict && record.spec.error_policy == helm_api::ErrorPolicy::Ask {
         let failure = PendingFailure {
+            evidence,
             decisions: None,
             retry_proof: RetryProof::Unknown,
             attempt_announced_bytes: 0,
@@ -9048,6 +9274,7 @@ fn settle_failure(
         record,
         index,
         JobFailure {
+            evidence,
             source: item.source().cloned(),
             target: Some(item.target().clone()),
             error,
@@ -9733,6 +9960,7 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
             let stop = if let Some(error) = failure.clone() {
                 let (source, target) = reverse_item_paths(&item);
                 record.failures.push(JobFailure {
+                    evidence: None,
                     source,
                     target: Some(target),
                     error,
@@ -9800,6 +10028,7 @@ fn fail_job(shared: &Arc<Shared>, id: u64, err: &OpsError) {
             record.running = true;
             record.state = JobState::Failed;
             record.failures.push(JobFailure {
+                evidence: None,
                 source: None,
                 target: None,
                 error: VfsError::Other {
@@ -9974,7 +10203,10 @@ fn startable(record: &JobRecord) -> bool {
 fn start_next(shared: &Arc<Shared>) {
     let next = {
         let jobs = lock(&shared.jobs);
-        let running = jobs.values().filter(|record| record.running).count();
+        let running = jobs
+            .values()
+            .filter(|record| record.running && record.elevation.is_none())
+            .count();
         if running >= shared.max_concurrent {
             return;
         }
@@ -9985,7 +10217,12 @@ fn start_next(shared: &Arc<Shared>) {
     let Some(id) = next else { return };
     {
         let mut jobs = lock(&shared.jobs);
-        if jobs.values().filter(|record| record.running).count() >= shared.max_concurrent {
+        if jobs
+            .values()
+            .filter(|record| record.running && record.elevation.is_none())
+            .count()
+            >= shared.max_concurrent
+        {
             return;
         }
         match jobs.get_mut(&id) {
@@ -10451,6 +10688,7 @@ mod samples_capacity_tests {
     #[test]
     fn a_recovered_jobs_sample_ring_is_pre_sized() {
         let record = JobRecord::recovered(crate::journal::RecoveredJob {
+            elevation: None,
             archive_test: None,
             archive_passwords: Default::default(),
             pack_encryption: None,
@@ -10573,6 +10811,7 @@ mod decision_durability_tests {
             record
                 .failures
                 .extend((0..=FAILED_ITEMS_RECORDED_MAX).map(|i| JobFailure {
+                    evidence: None,
                     source: None,
                     target: (i != 0).then(|| vp(&format!("/item-{i}"))),
                     error: VfsError::Other {

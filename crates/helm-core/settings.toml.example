@@ -93,6 +93,10 @@ sort_direction = "asc"
 confirm_permanent_delete = true
 confirm_trash = true
 
+# Offer to retry denied local changes with administrator rights. You review
+# the exact changes before Helm asks the operating system for approval.
+offer_elevated_retry = true
+
 # [transfer]
 # Read each copied file back before publishing it. Copies take about twice as long.
 # verify = false

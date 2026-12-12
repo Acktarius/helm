@@ -82,6 +82,7 @@ fn failure_parking_never_turns_a_stash_journal_failure_into_an_item_question() {
 #[test]
 fn failure_parking_expansion_shifts_item_identity_and_group_end_but_keeps_scan_ordinal() {
     let make = |identity| PendingFailure {
+        evidence: None,
         decisions: None,
         retry_proof: RetryProof::Unknown,
         attempt_announced_bytes: 0,
@@ -122,6 +123,7 @@ fn failure_parking_bounds_each_display_reason_and_keeps_raw_paths_and_evidence()
     let raw_reason = format!("{}:raw-tail", "???".repeat(2000));
     let raw_path = format!("/{}", "?".repeat(1200));
     let failure = PendingFailure {
+        evidence: None,
         decisions: None,
         retry_proof: RetryProof::Unknown,
         attempt_announced_bytes: 0,

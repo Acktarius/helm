@@ -41,6 +41,7 @@
 //! [safety]
 //! confirm_permanent_delete = true
 //! confirm_trash = true
+//! offer_elevated_retry = true
 //! [favorites]
 //! record_health = true          # off clears health, retains identity
 //! [find]
@@ -734,6 +735,8 @@ pub struct SafetySettings {
     /// governed independently (os-trash spec: "Trash confirmation is
     /// governed separately").
     pub confirm_trash: bool,
+    /// Allow a reviewed administrator retry after a refused local change.
+    pub offer_elevated_retry: bool,
 }
 
 impl Default for SafetySettings {
@@ -741,6 +744,7 @@ impl Default for SafetySettings {
         Self {
             confirm_permanent_delete: true,
             confirm_trash: true,
+            offer_elevated_retry: true,
         }
     }
 }
@@ -1195,6 +1199,7 @@ impl SettingsStore {
             safety: RawSafetySettingsOut {
                 confirm_permanent_delete: settings.safety.confirm_permanent_delete,
                 confirm_trash: settings.safety.confirm_trash,
+                offer_elevated_retry: settings.safety.offer_elevated_retry,
             },
             find: RawFindSettingsOut {
                 record_recent_searches: settings.find.record_recent_searches,
@@ -1433,6 +1438,8 @@ struct RawSafetySettings {
     confirm_permanent_delete: Option<bool>,
     #[serde(default)]
     confirm_trash: Option<bool>,
+    #[serde(default)]
+    offer_elevated_retry: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1581,6 +1588,7 @@ struct RawPanelSettingsOut<'a> {
 
 #[derive(Debug, Serialize)]
 struct RawSafetySettingsOut {
+    offer_elevated_retry: bool,
     confirm_permanent_delete: bool,
     confirm_trash: bool,
 }
@@ -1845,6 +1853,7 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         safety: SafetySettings {
             confirm_permanent_delete: doc.safety.confirm_permanent_delete.unwrap_or(true),
             confirm_trash: doc.safety.confirm_trash.unwrap_or(true),
+            offer_elevated_retry: doc.safety.offer_elevated_retry.unwrap_or(true),
         },
         find: FindSettings {
             record_recent_searches: doc.find.record_recent_searches.unwrap_or(false),
@@ -2926,6 +2935,18 @@ mod tests {
         let loaded = store.load().expect("load");
         assert!(!loaded.safety.confirm_permanent_delete);
         assert_eq!(loaded, settings);
+    }
+
+    #[test]
+    fn elevated_retry_defaults_on_and_round_trips_without_changing_trash() {
+        let (_dir, store) = store_with("version = 1\n[safety]\nconfirm_trash = false\n");
+        let mut settings = store.load().expect("legacy file");
+        assert!(settings.safety.offer_elevated_retry);
+        settings.safety.offer_elevated_retry = false;
+        store.save(&settings).expect("disable offer");
+        let saved = store.load().expect("read safety settings");
+        assert!(!saved.safety.offer_elevated_retry);
+        assert!(!saved.safety.confirm_trash);
     }
 
     // ---------------------------------------------------- confirm-trash-delete 1.1 ---

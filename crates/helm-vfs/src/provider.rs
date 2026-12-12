@@ -1753,6 +1753,11 @@ pub trait VfsProvider {
         ProviderKind::Unknown
     }
 
+    /// Whether this exact route is owned by a local filesystem provider.
+    fn is_local_at(&self, _path: &VPath) -> bool {
+        self.kind() == ProviderKind::Local
+    }
+
     /// The file underneath an exact archive mount, when this provider routes
     /// an archive path to its member tree.
     fn archive_backing_file(

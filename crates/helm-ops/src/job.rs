@@ -30,6 +30,7 @@ pub enum TrashRestoreDestination {
 /// the two would force every caller to synthesize the difference.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobRequest {
+    ElevatedRetry(Box<crate::ElevatedRequest>),
     /// Captured children of one directory. Names are shared with the capture;
     /// full paths and execution order are prepared on the job worker. Journal
     /// writers encode this as an ordinary Copy/Move request for compatibility.
@@ -50,9 +51,15 @@ pub enum JobRequest {
         destination: VPath,
     },
     /// Copy one source to an exact target, including its directory descendants.
-    CopyTo { source: VPath, target: VPath },
+    CopyTo {
+        source: VPath,
+        target: VPath,
+    },
     /// Move one source to an exact target, retaining move queue/undo semantics.
-    MoveTo { source: VPath, target: VPath },
+    MoveTo {
+        source: VPath,
+        target: VPath,
+    },
     /// Copy or move several sources, each to its own exact destination.
     TransferPairs {
         op: TransferOperation,
@@ -75,7 +82,9 @@ pub enum JobRequest {
     /// a directory as a unit, so the engine does not recurse. Execution goes
     /// through `helm-platform`'s trash port when `to_os_path` works; otherwise
     /// (archives) it falls back to [`helm_vfs::VfsProvider::delete`].
-    Trash { targets: Vec<VPath> },
+    Trash {
+        targets: Vec<VPath>,
+    },
     /// Restore listed items from the OS trash through `helm-platform`'s trash port.
     ///
     /// Thin: one plan item per item reference. Never calls `VfsProvider::delete`
@@ -89,32 +98,46 @@ pub enum JobRequest {
     ///
     /// Thin: one plan item per item reference. Never calls `VfsProvider::delete`
     /// or `VfsProvider::rename`.
-    TrashPurge { items: Vec<TrashItemRef> },
+    TrashPurge {
+        items: Vec<TrashItemRef>,
+    },
     /// Rename one entry in place, to a full destination path.
-    Rename { from: VPath, to: VPath },
+    Rename {
+        from: VPath,
+        to: VPath,
+    },
     /// Rename many entries as one job: ordered `(from, to)` pairs.
     ///
     /// Planning expands each pair to [`ItemAction::MoveEntry`] items. When a
     /// destination is still occupied by a participant source, the plan parks
     /// sources under unique sibling temps (`.helm-mr-<i>`) then moves to
     /// finals — still one job.
-    MultiRename { pairs: Vec<(VPath, VPath)> },
+    MultiRename {
+        pairs: Vec<(VPath, VPath)>,
+    },
     /// Create one directory. Not recursive: the parent must exist, matching
     /// [`helm_vfs::VfsProvider::mkdir`].
-    Mkdir { path: VPath },
+    Mkdir {
+        path: VPath,
+    },
     /// Create `path` together with the missing directories above it among
     /// its last `levels` segments — the folder path a user typed (`a/b/c`
     /// under the current folder is `levels: 3`). Ancestors above those levels
     /// are never created, so a missing current folder still fails exactly as
     /// [`Self::Mkdir`] does. Existing ancestors are kept as they are; only
     /// directories this job created are recorded for Undo.
-    MkdirAll { path: VPath, levels: u32 },
+    MkdirAll {
+        path: VPath,
+        levels: u32,
+    },
     /// Create one empty regular file at `path`.
     ///
     /// Parent must already exist. Execution publishes through
     /// [`helm_vfs::VfsProvider::write`] (task 1.2); until then the runner
     /// fails the item closed so a submitted job cannot silently succeed.
-    CreateFile { path: VPath },
+    CreateFile {
+        path: VPath,
+    },
     /// Atomically publish an editor's private local file to its VFS target.
     PublishLocalFile {
         /// Absent on replay: the journal records the target but not the staging file.
@@ -145,7 +168,9 @@ pub enum JobRequest {
         filter: Option<String>,
     },
     /// Verify archive integrity without extracting any members.
-    TestArchive { sources: Vec<VPath> },
+    TestArchive {
+        sources: Vec<VPath>,
+    },
     /// Modify timestamps, Windows attributes, or POSIX permissions on each
     /// target, optionally walking real directories recursively (never
     /// following symlinks).
@@ -175,7 +200,9 @@ pub enum JobRequest {
     ///
     /// Callers create this only through `Engine::submit_undo`; carrying the
     /// source id makes the durable queue record self-describing.
-    Undo { source_job_id: JobId },
+    Undo {
+        source_job_id: JobId,
+    },
     /// One engine-owned forward job re-applying the most recently undone step.
     ///
     /// Callers create this only through `Engine::submit_redo`. `origin` is the
@@ -223,9 +250,10 @@ pub fn op_kind(request: &JobRequest) -> OpKind {
         | JobRequest::TestArchive { .. }
         | JobRequest::SplitFile { .. }
         | JobRequest::CombineFiles { .. } => OpKind::Archive,
-        JobRequest::Undo { .. } | JobRequest::Redo { .. } | JobRequest::PublishLocalFile { .. } => {
-            OpKind::Other
-        }
+        JobRequest::ElevatedRetry(_)
+        | JobRequest::Undo { .. }
+        | JobRequest::Redo { .. }
+        | JobRequest::PublishLocalFile { .. } => OpKind::Other,
     }
 }
 
@@ -264,6 +292,7 @@ impl JobRequest {
             Self::Delete { .. } => "delete",
             Self::Trash { .. } => "trash",
             Self::TrashRestore { .. } => "trash-restore",
+            Self::ElevatedRetry(_) => "retry-elevated",
             Self::TrashPurge { .. } => "trash-purge",
             Self::Rename { .. } => "rename",
             Self::MultiRename { .. } => "multi-rename",

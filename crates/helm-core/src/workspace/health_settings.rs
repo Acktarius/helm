@@ -71,6 +71,7 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
         selection_style,
         selection_opacity,
         confirm_trash,
+        offer_elevated_retry,
         record_recent_searches,
         use_system_index,
         record_recent_folders,
@@ -205,6 +206,9 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
             crate::settings::validate_selection_opacity(selection_opacity)
                 .map_err(CoreError::from)?;
     }
+    if let Some(offer) = offer_elevated_retry {
+        settings.safety.offer_elevated_retry = offer;
+    }
     if let Some(confirm_trash) = confirm_trash {
         settings.safety.confirm_trash = confirm_trash;
     }
@@ -327,6 +331,7 @@ impl SettingsPublications {
         });
         if let Some(engine) = state.engine.upgrade() {
             // The store validated this value with the same rule as the engine.
+            engine.set_elevation_enabled(settings.safety.offer_elevated_retry);
             let _ = engine.set_global_speed_limit(settings.transfer.speed_limit);
         }
         state.current = Some(PublishedSettings {
@@ -340,6 +345,7 @@ impl SettingsPublications {
     pub(super) fn attach_engine(&self, engine: &Arc<helm_ops::Engine>) {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(published) = &state.current {
+            engine.set_elevation_enabled(published.settings.safety.offer_elevated_retry);
             let _ = engine.set_global_speed_limit(published.settings.transfer.speed_limit);
         }
         state.engine = Arc::downgrade(engine);

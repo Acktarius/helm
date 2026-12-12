@@ -652,6 +652,11 @@ impl MountedProvider {
 }
 
 impl VfsProvider for MountedProvider {
+    fn is_local_at(&self, path: &VPath) -> bool {
+        self.route(path)
+            .is_ok_and(|(provider, relative)| provider.is_local_at(&relative))
+    }
+
     fn transfer_scope(&self, path: &VPath) -> u64 {
         use std::hash::{Hash, Hasher};
         let (revision, resolved) =

@@ -42,15 +42,15 @@ fn failed_items(records: &[Value], id: JobId) -> &Value {
         .collect();
     assert_eq!(markers.len(), 1, "one failed-items record for the job");
     let (index, body) = markers[0];
-    assert_eq!(body["version"], 1);
+    assert_eq!(body["version"], 2);
     assert_eq!(body["job"], id.get());
     let versions: Vec<_> = records
         .iter()
         .enumerate()
-        .filter(|(_, line)| line["Version"] == 12)
+        .filter(|(_, line)| line["Version"] == 18)
         .map(|(index, _)| index)
         .collect();
-    assert_eq!(versions.len(), 1, "one format 12 declaration");
+    assert_eq!(versions.len(), 1, "one format 18 declaration");
     assert!(versions[0] < index);
     assert!(records[index + 1..]
         .iter()
@@ -117,17 +117,17 @@ fn failing_copy_records_exact_pairs_and_job_error_reasons_before_terminal() {
     }
 
     drop(engine);
-    drop(Journal::open(&path).expect("current reader opens format 12"));
+    drop(Journal::open(&path).expect("current reader opens format 18"));
     assert_eq!(records(&path), written, "reader keeps the complete journal");
 
     let without_declaration: String = written
         .iter()
-        .filter(|line| line["Version"] != 12)
+        .filter(|line| line["Version"] != 18)
         .map(|line| format!("{line}\n"))
         .collect();
     std::fs::write(&path, without_declaration).expect("remove the format declaration");
     let error = Journal::open(&path).expect_err("undeclared failed items must be refused");
-    assert!(error.to_string().contains("format 12"), "{error}");
+    assert!(error.to_string().contains("format 18"), "{error}");
 }
 
 const FAILED_ITEMS_CHILD: &str = "HELM_FAILED_ITEMS_CHILD_PATH";
@@ -233,7 +233,52 @@ fn compaction_keeps_failure_rows_for_retained_jobs_only() {
     assert!(compacted
         .iter()
         .any(|line| line["HistoryDismissed"]["jobs"] == json!([id.get()])));
-    assert_eq!(compacted[0]["Version"], 10);
+    // Format 18 activates stack semantics. Even after dismissal the
+    // reader must preserve the format 15 floor (UndoReplay::compacted_into).
+    assert_eq!(compacted[0]["Version"], 15);
+}
+
+#[test]
+fn format_12_rows_have_no_elevation_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.jsonl");
+    let (engine, id, names) = failing_copy(&path);
+    drop(engine);
+    let mut legacy = records(&path);
+    legacy.retain(|record| record.get("Redo").is_none());
+    for record in &mut legacy {
+        if let Some(fields) = record.get_mut("Terminal").and_then(Value::as_object_mut) {
+            for name in [
+                "elapsed_ms",
+                "files_succeeded",
+                "files_skipped",
+                "files_failed",
+            ] {
+                fields.remove(name);
+            }
+        }
+        if record["Version"] == 18 {
+            record["Version"] = json!(12);
+        }
+        if let Some(body) = record.get_mut("FailedItems") {
+            body["version"] = json!(1);
+            for item in body["items"].as_array_mut().unwrap() {
+                item.as_object_mut().unwrap().remove("evidence");
+            }
+        }
+    }
+    std::fs::write(
+        &path,
+        legacy
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    let reopened = open_engine(FakeVfs::builder().build(), &path);
+    let rows = reopened.failures(id, 0, 10).unwrap().failures;
+    assert_eq!(rows.len(), names.len());
+    assert!(rows.iter().all(|failure| failure.evidence.is_none()));
 }
 
 #[test]
@@ -244,8 +289,14 @@ fn legacy_journal_keeps_the_failure_count_without_inventing_rows() {
     drop(engine);
     let legacy: String = records(&path)
         .iter()
-        .filter(|line| line.get("FailedItems").is_none() && line["Version"] != 12)
-        .map(|line| format!("{line}\n"))
+        .filter(|line| line.get("FailedItems").is_none())
+        .map(|line| {
+            if line["Version"] == 18 {
+                format!("{}\n", json!({"Version":15}))
+            } else {
+                format!("{line}\n")
+            }
+        })
         .collect();
     std::fs::write(&path, legacy).expect("write legacy fixture");
 
@@ -359,8 +410,8 @@ fn successful_job_keeps_the_existing_journal_format() {
             .collect::<Vec<_>>()
     };
     assert!(
-        !versions(&after).contains(&12),
-        "successful job writes no format 12 transition"
+        !versions(&after).contains(&12) && !versions(&after).contains(&18),
+        "successful job writes no format 18 transition"
     );
     assert!(after.iter().all(|line| line.get("FailedItems").is_none()));
 }

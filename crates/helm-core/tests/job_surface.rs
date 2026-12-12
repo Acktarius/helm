@@ -1449,3 +1449,103 @@ fn terminal_issue_acknowledgement_survives_reopen_through_the_wire() {
     );
     assert_eq!(reopened.job(failed_id).failure_count, 3);
 }
+
+#[test]
+fn elevated_retry_reviews_only_failure_evidence_and_checks_the_digest() {
+    use helm_testkit::{FakeElevationPort, FaultRule, OpKind};
+    let root = if cfg!(windows) {
+        r"C:\fixture"
+    } else {
+        "/fixture"
+    };
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/panes")
+            .dir("/dst")
+            .file_with_content("/source", b"data")
+            .build()
+            .with_native_root(root.into()),
+    );
+    let mut wire = Wire::with_engine(&vfs, vfs.clone());
+    let engine = wire.ws.engine().unwrap().clone();
+    let port = Arc::new(FakeElevationPort::new(vfs.clone()));
+    engine.set_elevation_port(port.clone());
+    let target = vp("/dst/out");
+    vfs.schedule(
+        FaultRule::fail(
+            OpKind::Write,
+            VfsError::AccessDenied {
+                path: target.display(),
+            },
+        )
+        .on_path(&target),
+    );
+    let job = engine
+        .submit(
+            helm_ops::JobSpec::new(
+                helm_ops::JobRequest::CopyTo {
+                    source: vp("/source"),
+                    target: target.clone(),
+                },
+                ConflictPolicy::Fail,
+            )
+            .with_error_policy(ErrorPolicy::Continue),
+        )
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
+    let before = vfs.call_count(OpKind::List);
+    let query = Query::JobErrors {
+        job,
+        offset: 0,
+        len: 1,
+    };
+    let QueryResult::JobErrors(errors) = wire.ask(query.clone()).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        errors.errors[0].elevation.as_ref().unwrap().eligibility,
+        helm_api::ElevationEligibility::Eligible
+    );
+    assert_eq!(before, vfs.call_count(OpKind::List));
+    let request = |dry_run, expect_digest, len| Command::RetryElevated {
+        job,
+        items: vec![],
+        generation: None,
+        dry_run,
+        expect_digest,
+        offset: 0,
+        len,
+    };
+    assert!(matches!(
+        wire.send(request(true, None, 129)).unwrap_err().kind,
+        ApiErrorKind::WindowLenExceeded { .. }
+    ));
+    let Some(QueryResult::ElevationPlan(plan)) = wire.send(request(true, None, 128)).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(plan.count, 1);
+    assert!(vfs.metadata(&target).is_err());
+    engine.set_elevation_enabled(false);
+    let QueryResult::JobErrors(errors) = wire.ask(query).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        errors.errors[0].elevation.as_ref().unwrap().eligibility,
+        helm_api::ElevationEligibility::Ineligible {
+            reason: helm_api::ElevationReason::DisabledBySetting
+        }
+    );
+    assert!(wire.send(request(false, None, 128)).is_err());
+    engine.set_elevation_enabled(true);
+    vfs.set_attributes(
+        &vp("/source"),
+        &helm_vfs::SetAttributesRequest {
+            mtime: Some(42),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(wire.send(request(false, Some(plan.digest), 128)).is_err());
+    assert!(port.requests().is_empty());
+}

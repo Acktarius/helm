@@ -19,6 +19,7 @@ mod crash_batch;
 mod created_reversal;
 mod decision_availability;
 mod deferred_delete;
+mod elevated_retry;
 mod engine_overhead_probe;
 mod event_throttle;
 mod exact_transfer;

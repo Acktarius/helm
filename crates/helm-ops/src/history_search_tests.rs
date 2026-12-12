@@ -149,6 +149,7 @@ fn live_history_filters_build_no_search_text_and_see_failures_added_later() {
         .expect("record")
         .failures
         .push(JobFailure {
+            evidence: None,
             source: None,
             target: Some(vp("/elsewhere/added-later.txt")),
             error: VfsError::Io {

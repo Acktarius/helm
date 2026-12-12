@@ -692,11 +692,28 @@ fn execute_set_attributes(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                 reason: ATTRIBUTES_UNDO_UNAVAILABLE_REASON.to_owned(),
             }],
         },
-        // Only errors guaranteed to fail before any OS write (capability
-        // validation, input validation, or mount routing) earn BeforeMutation.
-        // Runtime errors like AccessDenied or NotFound can happen mid-patch on
-        // LocalProvider after an earlier field already landed, so they return
-        // Executed::FailedWithMutations with an irreversible undo barrier.
+        // LocalProvider commits timestamps, Windows flags and POSIX mode
+        // in separate OS calls. A permission refusal on one group alone
+        // cannot follow an earlier successful write in this patch.
+        Err(err @ VfsError::AccessDenied { .. })
+            if ctx.provider.is_local_at(item.target())
+                && [
+                    attributes.requests_times(),
+                    attributes.requests_windows_attrs(),
+                    attributes.requests_posix_mode(),
+                ]
+                .into_iter()
+                .filter(|v| *v)
+                .count()
+                    == 1 =>
+        {
+            Executed::RetryableFailed {
+                error: err,
+                proof: crate::RetryProof::BeforeMutation,
+            }
+        }
+        // A runtime error during a multi-call patch may follow a write.
+        // Only validation or routing failures can rule that out here.
         Err(
             err @ (VfsError::Unsupported { .. }
             | VfsError::InvalidInput { .. }

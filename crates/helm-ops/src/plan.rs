@@ -313,6 +313,11 @@ pub fn scan_until(
                 ));
             }
         }
+        JobRequest::ElevatedRetry(_) => {
+            return Err(OpsError::InvalidRequest {
+                message: "Use the reviewed elevated retry command.".into(),
+            })
+        }
         JobRequest::TrashPurge { items: refs } => {
             if refs.is_empty() {
                 return Err(OpsError::InvalidRequest {

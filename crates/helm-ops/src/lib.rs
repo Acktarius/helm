@@ -34,7 +34,9 @@
 //! fails closed without permanent delete.
 
 mod archive_test;
+mod elevation;
 mod engine;
+pub use elevation::{FailureEvidence, FailureStage};
 mod error;
 mod hashing;
 mod job;
@@ -97,3 +99,5 @@ pub use undo::{
     RELOCATION_IDENTITY_VERSION, UNDO_EFFECT_VERSION, UNDO_RECEIPT_VERSION,
 };
 pub use undo_stack::{UndoLimits, UNDO_BACKUP_LIMIT_REASON};
+
+pub use elevation::{ElevatedRequest, ElevationAudit, ElevationPlan};

@@ -567,6 +567,10 @@ impl VfsProvider for FakeVfs {
         Ok(())
     }
 
+    fn project_os_path(&self, path: &VPath) -> VfsResult<std::path::PathBuf> {
+        self.to_os_path(path)
+    }
+
     fn to_os_path(&self, path: &VPath) -> VfsResult<std::path::PathBuf> {
         let Some(mut native) = self.native_root.clone() else {
             return Err(helm_vfs::VfsError::Unsupported { op: "to_os_path" });

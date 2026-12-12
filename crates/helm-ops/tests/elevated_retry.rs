@@ -1,0 +1,447 @@
+use helm_ops::{ConflictPolicy, Engine, ErrorPolicy, JobRequest, JobSpec, JobState, Journal};
+use helm_testkit::{FakeVfs, FaultRule, OpKind};
+use helm_vfs::{VPath, VfsError, VfsProvider};
+use std::sync::Arc;
+
+fn local() -> Arc<FakeVfs> {
+    Arc::new(
+        FakeVfs::builder()
+            .dir("/dst")
+            .file_with_content("/source", b"data")
+            .file_with_content("/second", b"more")
+            .file_with_content("/third", b"end")
+            .build()
+            .with_native_root(
+                if cfg!(windows) {
+                    r"C:\fixture"
+                } else {
+                    "/fixture"
+                }
+                .into(),
+            ),
+    )
+}
+
+#[test]
+fn evidence_survives_reopen_and_never_promotes_a_message() {
+    for typed in [true, false] {
+        let vfs = local();
+        let source = VPath::parse("/source").unwrap();
+        let target = VPath::parse("/dst/out").unwrap();
+        let error = if typed {
+            VfsError::AccessDenied {
+                path: target.display(),
+            }
+        } else {
+            VfsError::Io {
+                message: "access denied".into(),
+            }
+        };
+        vfs.schedule(FaultRule::fail(OpKind::Write, error).on_path(&target));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("queue.jsonl");
+        let engine = Engine::open(vfs.clone(), Journal::open(&path).unwrap(), |_| {}).unwrap();
+        let id = engine
+            .submit(
+                JobSpec::new(JobRequest::CopyTo { source, target }, ConflictPolicy::Fail)
+                    .with_error_policy(ErrorPolicy::Continue),
+            )
+            .unwrap();
+        assert_eq!(engine.wait(id), Some(JobState::CompletedWithErrors));
+        let before = engine
+            .failures(id, 0, 1)
+            .unwrap()
+            .failures
+            .remove(0)
+            .evidence
+            .unwrap();
+        assert_eq!(before.access_denied, typed);
+        assert!(before.local);
+        assert_eq!(before.stage, helm_ops::FailureStage::CopyFile);
+        assert_ne!(before.proof, helm_ops::RetryProof::Unknown);
+        drop(engine);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""Version":18"#));
+        let reopened = Engine::open(vfs, Journal::open(&path).unwrap(), |_| {}).unwrap();
+        assert_eq!(
+            reopened.failures(id, 0, 1).unwrap().failures[0]
+                .evidence
+                .as_ref(),
+            Some(&before)
+        );
+    }
+}
+
+#[test]
+fn evidence_for_a_move_with_a_landed_copy_only_authorizes_cleanup() {
+    let vfs = local();
+    let source = VPath::parse("/source").unwrap();
+    let target = VPath::parse("/dst/source").unwrap();
+    vfs.schedule(
+        FaultRule::fail(
+            OpKind::Rename,
+            VfsError::CrossDevice {
+                from: source.display(),
+                to: target.display(),
+            },
+        )
+        .on_path(&source),
+    );
+    vfs.schedule(
+        FaultRule::fail(
+            OpKind::Delete,
+            VfsError::AccessDenied {
+                path: source.display(),
+            },
+        )
+        .on_path(&source),
+    );
+    let engine = Engine::new(vfs.clone(), |_| {});
+    let id = engine
+        .submit(
+            JobSpec::new(
+                JobRequest::Move {
+                    sources: vec![source.clone()],
+                    destination: VPath::parse("/dst").unwrap(),
+                },
+                ConflictPolicy::Fail,
+            )
+            .with_error_policy(ErrorPolicy::Continue),
+        )
+        .unwrap();
+    assert_eq!(engine.wait(id), Some(JobState::CompletedWithErrors));
+    assert_eq!(vfs.read_bounded_no_follow(&target, 10).unwrap(), b"data");
+    let evidence = engine
+        .failures(id, 0, 1)
+        .unwrap()
+        .failures
+        .remove(0)
+        .evidence
+        .unwrap();
+    assert_eq!(evidence.stage, helm_ops::FailureStage::RemoveMoveSource);
+    assert!(evidence.access_denied);
+    assert_eq!(evidence.target, Some(vfs.to_os_path(&source).unwrap()));
+    assert_eq!(evidence.source, None);
+}
+
+use helm_platform::elevation::{Consent, Outcome, Refusal};
+use helm_testkit::{ElevationScript, FakeElevationPort};
+
+fn failed(engine: &Engine, vfs: &FakeVfs, policy: ErrorPolicy) -> helm_api::JobId {
+    let source = VPath::parse("/source").unwrap();
+    let target = VPath::parse("/dst/out").unwrap();
+    vfs.schedule(
+        FaultRule::fail(
+            OpKind::Write,
+            VfsError::AccessDenied {
+                path: target.display(),
+            },
+        )
+        .on_path(&target),
+    );
+    let id = engine
+        .submit(
+            JobSpec::new(JobRequest::CopyTo { source, target }, ConflictPolicy::Fail)
+                .with_error_policy(policy),
+        )
+        .unwrap();
+    assert_eq!(
+        engine.wait(id),
+        Some(if policy == ErrorPolicy::Ask {
+            JobState::AwaitingDecision
+        } else {
+            JobState::CompletedWithErrors
+        })
+    );
+    id
+}
+
+#[test]
+fn linked_consent_and_item_outcomes_leave_finished_origin_intact() {
+    for consent in [
+        Consent::ConsentDeclined,
+        Consent::ConsentUnavailable {
+            reason: "agent".into(),
+        },
+        Consent::HelperRefused {
+            reason: Refusal::Expired,
+        },
+        Consent::Approved,
+    ] {
+        let vfs = local();
+        let port = Arc::new(FakeElevationPort::new(vfs.clone()));
+        let engine = Engine::new(vfs.clone(), |_| {});
+        engine.set_elevation_port(port.clone());
+        let id = failed(&engine, &vfs, ErrorPolicy::Continue);
+        let plan = engine.elevation_plan(id, &[], None).unwrap();
+        assert_eq!(plan.actions.len(), 1);
+        assert!(port.requests().is_empty());
+        port.script(ElevationScript {
+            consent: consent.clone(),
+            ..Default::default()
+        });
+        let child = engine
+            .retry_elevated(id, &[], None, Some(&plan.digest))
+            .unwrap();
+        let success = consent == Consent::Approved;
+        assert_eq!(
+            engine.wait(child),
+            Some(if success {
+                JobState::Completed
+            } else {
+                JobState::CompletedWithErrors
+            })
+        );
+        let audit = engine.elevation_audit(child).unwrap();
+        assert_eq!(audit.consent, Some(consent));
+        assert_eq!(
+            audit.outcomes,
+            vec![if success {
+                Outcome::Done
+            } else {
+                Outcome::NotAttempted
+            }]
+        );
+        assert_eq!(
+            vfs.metadata(&VPath::parse("/dst/out").unwrap()).is_ok(),
+            success
+        );
+        assert_eq!(engine.wait(id), Some(JobState::CompletedWithErrors));
+        assert_eq!(engine.failures(id, 0, 1).unwrap().total, 1);
+        assert_eq!(port.requests().len(), 1);
+    }
+}
+
+#[test]
+fn parked_attempt_reparks_on_refusal_and_continues_on_success() {
+    let vfs = local();
+    let port = Arc::new(FakeElevationPort::new(vfs.clone()));
+    let engine = Engine::new(vfs.clone(), |_| {});
+    engine.set_elevation_port(port.clone());
+    let id = failed(&engine, &vfs, ErrorPolicy::Ask);
+    for script in [
+        ElevationScript {
+            consent: Consent::ConsentDeclined,
+            ..Default::default()
+        },
+        ElevationScript {
+            outcomes: vec![Some(Outcome::StillDenied)],
+            ..Default::default()
+        },
+    ] {
+        let generation = engine.job(id).unwrap().generation;
+        port.script(script);
+        let child = engine
+            .retry_elevated(id, &[], Some(generation), None)
+            .unwrap();
+        assert_eq!(engine.wait(child), Some(JobState::CompletedWithErrors));
+        assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+        assert!(engine.job(id).unwrap().generation > generation);
+        assert!(engine
+            .retry_elevated(id, &[], Some(generation), None)
+            .is_err());
+    }
+    let generation = engine.job(id).unwrap().generation;
+    let child = engine
+        .retry_elevated(id, &[], Some(generation), None)
+        .unwrap();
+    assert_eq!(engine.wait(child), Some(JobState::Completed));
+    assert_eq!(engine.wait(id), Some(JobState::Completed));
+}
+
+#[test]
+fn interrupted_elevation_never_relaunches_or_repeats_a_done_action() {
+    let vfs = local();
+    let port = Arc::new(FakeElevationPort::new(vfs.clone()));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.jsonl");
+    let engine = Engine::open(vfs.clone(), Journal::open(&path).unwrap(), |_| {}).unwrap();
+    engine.set_elevation_port(port.clone());
+    let id = three_failures(&engine, &vfs);
+    let child = engine.retry_elevated(id, &[], None, None).unwrap();
+    assert_eq!(engine.wait(child), Some(JobState::Completed));
+    drop(engine);
+    let log = std::fs::read_to_string(&path).unwrap();
+    let mut checkpoints = 0;
+    for (i, line) in log.lines().enumerate() {
+        if !line.contains("\"Elevation\"") {
+            continue;
+        }
+        checkpoints += 1;
+        let checkpoint = dir.path().join(format!("checkpoint-{i}"));
+        std::fs::write(
+            &checkpoint,
+            log.lines()
+                .take(i + 1)
+                .map(|row| format!("{row}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+        let reopened =
+            Engine::open(vfs.clone(), Journal::open(checkpoint).unwrap(), |_| {}).unwrap();
+        reopened.set_elevation_port(port.clone());
+        reopened.resume_recovered();
+        let outcomes = reopened.elevation_audit(child).unwrap().outcomes;
+        let done = (checkpoints - 1).min(3);
+        assert_eq!(outcomes.len(), 3);
+        assert!(outcomes[..done].iter().all(|o| *o == Outcome::Done));
+        assert!(outcomes[done..].iter().all(|o| *o == Outcome::Unknown));
+        if done > 0 {
+            assert!(matches!(
+                reopened.undo_status(),
+                helm_ops::EngineUndoStatus::Unavailable(_)
+            ));
+        }
+        assert!(reopened.retry_elevated(id, &[], None, None).is_err());
+        assert_eq!(port.requests().len(), 1);
+    }
+    assert_eq!(checkpoints, 5);
+}
+
+fn three_failures(engine: &Engine, vfs: &FakeVfs) -> helm_api::JobId {
+    let sources = ["source", "second", "third"].map(|name| {
+        let target = VPath::parse(&format!("/dst/{name}")).unwrap();
+        vfs.schedule(
+            FaultRule::fail(
+                OpKind::Write,
+                VfsError::AccessDenied {
+                    path: target.display(),
+                },
+            )
+            .on_path(&target),
+        );
+        VPath::parse(&format!("/{name}")).unwrap()
+    });
+    let job = engine
+        .submit(
+            JobSpec::new(
+                JobRequest::Copy {
+                    sources: sources.into(),
+                    destination: VPath::parse("/dst").unwrap(),
+                },
+                ConflictPolicy::Fail,
+            )
+            .with_error_policy(ErrorPolicy::Continue),
+        )
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
+    job
+}
+
+#[test]
+fn partial_success_does_not_repeat_the_item_that_landed() {
+    let vfs = local();
+    let port = Arc::new(FakeElevationPort::new(vfs.clone()));
+    let engine = Engine::new(vfs.clone(), |_| {});
+    engine.set_elevation_port(port.clone());
+    let origin = three_failures(&engine, &vfs);
+    port.script(ElevationScript {
+        outcomes: vec![None, Some(Outcome::StillDenied)],
+        crash_after: Some(2),
+        ..Default::default()
+    });
+    let child = engine.retry_elevated(origin, &[], None, None).unwrap();
+    assert_eq!(engine.wait(child), Some(JobState::CompletedWithErrors));
+    assert_eq!(
+        engine.elevation_audit(child).unwrap().outcomes,
+        [Outcome::Done, Outcome::StillDenied, Outcome::Unknown]
+    );
+    let errors = engine.failures(child, 0, 1).unwrap();
+    assert_eq!(errors.total, 2);
+    assert_eq!(errors.failures.len(), 1);
+    assert!(errors.failures[0].path.ends_with("second"));
+    assert!(errors.failures[0].error.to_string().contains("denied"));
+    let plan = engine.elevation_plan(origin, &[], None).unwrap();
+    assert_eq!(plan.indices, [1, 2]);
+    assert_eq!(plan.ineligible[0].0, 0);
+    assert_eq!(port.requests().len(), 1);
+}
+
+#[test]
+fn cancellation_during_consent_prevents_the_approved_action() {
+    use helm_platform::elevation::{Channel, ElevationPort, Fingerprint, Manifest, Unavailable};
+    use std::sync::Barrier;
+    struct Prompt(FakeElevationPort, Barrier);
+    impl ElevationPort for Prompt {
+        fn requester(&self) -> Result<String, Unavailable> {
+            self.0.requester()
+        }
+        fn now(&self) -> u64 {
+            self.0.now()
+        }
+        fn inspect(&self, p: &std::path::Path) -> Result<Option<Fingerprint>, Outcome> {
+            self.0.inspect(p)
+        }
+        fn launch(&self, m: &Manifest, channel: &mut dyn Channel) -> Consent {
+            self.1.wait();
+            self.1.wait();
+            self.0.launch(m, channel)
+        }
+    }
+    let vfs = local();
+    let engine = Engine::new(vfs.clone(), |_| {});
+    let port = Arc::new(Prompt(FakeElevationPort::new(vfs.clone()), Barrier::new(2)));
+    engine.set_elevation_port(port.clone());
+    let origin = failed(&engine, &vfs, ErrorPolicy::Continue);
+    let child = engine.retry_elevated(origin, &[], None, None).unwrap();
+    port.1.wait();
+    let cancelled = engine.cancel(child);
+    port.1.wait();
+    cancelled.unwrap();
+    assert_eq!(engine.wait(child), Some(JobState::Cancelled));
+    let audit = engine.elevation_audit(child).unwrap();
+    assert_eq!(audit.consent, Some(Consent::Cancelled));
+    assert_eq!(audit.outcomes, [Outcome::NotAttempted]);
+    assert!(matches!(
+        vfs.read_bounded_no_follow(&VPath::parse("/dst/out").unwrap(), 10),
+        Err(VfsError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn single_local_attribute_write_can_be_reviewed_but_a_partial_patch_cannot() {
+    for mode in [None, Some(0o644)] {
+        let vfs = local();
+        let path = VPath::parse("/source").unwrap();
+        vfs.schedule(
+            FaultRule::fail(
+                OpKind::SetAttributes,
+                VfsError::AccessDenied {
+                    path: path.display(),
+                },
+            )
+            .on_path(&path),
+        );
+        let engine = Engine::new(vfs.clone(), |_| {});
+        engine.set_elevation_port(Arc::new(FakeElevationPort::new(vfs)));
+        let spec = JobSpec::new(
+            JobRequest::ChangeAttributes {
+                targets: vec![path],
+                recursive: false,
+                attributes: helm_vfs::SetAttributesRequest {
+                    mtime: Some(42),
+                    posix_mode: mode,
+                    ..Default::default()
+                },
+            },
+            ConflictPolicy::Fail,
+        )
+        .with_error_policy(ErrorPolicy::Continue);
+        let id = engine.submit(spec).unwrap();
+        assert_eq!(engine.wait(id), Some(JobState::CompletedWithErrors));
+        let plan = engine.elevation_plan(id, &[], None).unwrap();
+        if mode.is_some() {
+            assert_eq!(
+                plan.ineligible,
+                [(
+                    0,
+                    helm_platform::elevation::Unavailable::PartialEffectPossible
+                )]
+            );
+        } else {
+            assert!(
+                matches!(plan.actions.as_slice(),[helm_platform::elevation::Action::SetAttributes{attributes,..}] if attributes.mtime==Some(42))
+            );
+        }
+    }
+}

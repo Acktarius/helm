@@ -967,6 +967,29 @@ fn handle_command_core(
                 .map_err(from_ops)?;
             Ok(None)
         }
+        Command::RetryElevated {
+            job,
+            items,
+            generation,
+            dry_run,
+            expect_digest,
+            offset,
+            len,
+        } => {
+            let engine = engine(workspace)?;
+            crate::elevation::check_window(len)?;
+            if dry_run {
+                Ok(Some(QueryResult::ElevationPlan(crate::elevation::plan(
+                    engine, job, &items, generation, offset, len,
+                )?)))
+            } else {
+                Ok(Some(QueryResult::ElevatedJob(
+                    engine
+                        .retry_elevated(job, &items, generation, expect_digest.as_deref())
+                        .map_err(from_ops)?,
+                )))
+            }
+        }
         Command::RetryFailed { job, dry_run } => Ok(Some(QueryResult::RetryFailed(
             workspace.retry_failed(job, dry_run)?,
         ))),
@@ -1628,7 +1651,11 @@ fn handle_query_core(
             workspace.reconcile_pending_create_edits();
             let engine = engine(workspace)?;
             Ok(QueryResult::Jobs(
-                engine.jobs().iter().map(to_api_job_info).collect(),
+                engine
+                    .jobs()
+                    .iter()
+                    .map(|summary| to_api_job_info(summary, engine))
+                    .collect(),
             ))
         }
         Query::Undo => {
@@ -1644,8 +1671,17 @@ fn handle_query_core(
             // cancelled — or one from a queue a restart did not recover — can
             // learn that it is gone without treating the reply as a failure.
             Ok(QueryResult::Job(
-                engine.job(job).as_ref().map(to_api_job_info),
+                engine
+                    .job(job)
+                    .as_ref()
+                    .map(|summary| to_api_job_info(summary, engine)),
             ))
+        }
+        Query::ElevationAudit { job, offset, len } => {
+            let engine = engine(workspace.ok_or(CoreError::NoWorkspace)?)?;
+            Ok(QueryResult::ElevationAudit(crate::elevation::audit(
+                engine, job, offset, len,
+            )?))
         }
         Query::JobErrors { job, offset, len } => {
             let engine = engine(workspace.ok_or(CoreError::NoWorkspace)?)?;
@@ -1655,7 +1691,9 @@ fn handle_query_core(
             let window = engine
                 .failures(job, offset, len)
                 .ok_or_else(|| CoreError::Ops(format!("no such job: {job}")))?;
-            Ok(QueryResult::JobErrors(to_api_job_error_window(&window)))
+            Ok(QueryResult::JobErrors(to_api_job_error_window(
+                &window, engine, job, offset,
+            )))
         }
         // Task 3.1: bound rejected before the engine is ever asked — a
         // request over `MAX_ROW_WINDOW_LEN` answers
@@ -1679,7 +1717,9 @@ fn handle_query_core(
             }
             let engine = engine(workspace.ok_or(CoreError::NoWorkspace)?)?;
             let window = engine.queue_window(to_ops_queue_view(view), offset, len, filter.as_ref());
-            Ok(QueryResult::QueueWindow(to_api_queue_window(&window)))
+            Ok(QueryResult::QueueWindow(to_api_queue_window(
+                &window, engine,
+            )))
         }
         Query::QueueSummary => {
             let engine = engine(workspace.ok_or(CoreError::NoWorkspace)?)?;
@@ -2729,6 +2769,7 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
         safety: helm_api::SafetySettingsSnapshot {
             confirm_permanent_delete: settings.safety.confirm_permanent_delete,
             confirm_trash: settings.safety.confirm_trash,
+            offer_elevated_retry: settings.safety.offer_elevated_retry,
         },
         find: helm_api::FindSettingsSnapshot {
             record_recent_searches: settings.find.record_recent_searches,
@@ -4224,8 +4265,24 @@ fn to_vpaths(paths: &[VPathRepr]) -> Result<Vec<VPath>> {
 /// wire (which cannot borrow), `parked_on` becomes [`JobConflict`] — see
 /// [`to_api_job_conflict`] — and `finish_time` becomes milliseconds since the
 /// Unix epoch — see [`to_api_finish_time`].
-fn to_api_job_info(summary: &helm_ops::JobSummary) -> JobInfo {
+fn to_api_job_info(summary: &helm_ops::JobSummary, engine: &helm_ops::Engine) -> JobInfo {
+    let elevated = summary.parked_failure.as_ref().map(|f| {
+        let index = match f.identity {
+            helm_ops::FailureIdentity::Item { index, .. } => index,
+            helm_ops::FailureIdentity::Scan { ordinal } => ordinal,
+        };
+        crate::elevation::failure(engine, summary.id, index as u32, true, f.evidence.as_ref())
+    });
+    let mut decisions = summary.decisions.clone();
+    if let Some(helm_api::ParkedDecisions::Failure(options)) = &mut decisions {
+        options.retry_elevated = elevated.as_ref().map(|f| f.eligibility.clone());
+    }
     JobInfo {
+        elevation: if summary.verb == "retry-elevated" {
+            crate::elevation::audit(engine, summary.id, 0, MAX_ROW_WINDOW_LEN).ok()
+        } else {
+            None
+        },
         transfer: matches!(summary.verb, "copy" | "move").then(|| helm_api::TransferSummary {
             filter: summary.transfer_options.filter.as_ref().map(|filter| {
                 helm_api::TransferFilter {
@@ -4255,6 +4312,7 @@ fn to_api_job_info(summary: &helm_ops::JobSummary) -> JobInfo {
             .parked_failure
             .as_ref()
             .map(|failure| helm_api::JobFailure {
+                elevation: elevated,
                 kind: failure
                     .trash_failure
                     .map(to_api_trash_failure_kind)
@@ -4272,7 +4330,7 @@ fn to_api_job_info(summary: &helm_ops::JobSummary) -> JobInfo {
                     helm_ops::FailureIdentity::Item { .. } => helm_api::FailureOrigin::Item,
                 },
             }),
-        decisions: summary.decisions.clone(),
+        decisions,
         pending_failure_count: summary.pending_failure_count,
         awaiting_resume: summary.awaiting_resume,
         finish_time: to_api_finish_time(summary.finish_time),
@@ -4334,9 +4392,31 @@ fn to_api_job_conflict(parked: &helm_ops::ParkedConflict) -> JobConflict {
 /// Map the engine's [`helm_ops::FailureWindow`] onto the wire's
 /// [`JobErrorWindow`] — the bounded answer to `Query::JobErrors`, with `total`
 /// carried beside the window rather than derived from it (ADR-0002).
-fn to_api_job_error_window(window: &helm_ops::FailureWindow) -> JobErrorWindow {
+fn to_api_job_error_window(
+    window: &helm_ops::FailureWindow,
+    engine: &helm_ops::Engine,
+    job: helm_api::JobId,
+    offset: u64,
+) -> JobErrorWindow {
     JobErrorWindow {
-        errors: window.failures.iter().map(to_api_job_error).collect(),
+        errors: window
+            .failures
+            .iter()
+            .enumerate()
+            .map(|(i, failure)| {
+                let mut item = to_api_job_error(failure);
+                if let Ok(index) = u32::try_from(offset.saturating_add(i as u64)) {
+                    item.elevation = Some(crate::elevation::failure(
+                        engine,
+                        job,
+                        index,
+                        false,
+                        failure.evidence.as_ref(),
+                    ));
+                }
+                item
+            })
+            .collect(),
         total: window.total,
     }
 }
@@ -4346,6 +4426,7 @@ fn to_api_job_error_window(window: &helm_ops::FailureWindow) -> JobErrorWindow {
 /// Every failure has display text. Verification failures also have a typed kind.
 fn to_api_job_error(failure: &helm_ops::ItemFailure) -> JobError {
     JobError {
+        elevation: None,
         kind: failure
             .trash_failure
             .map(to_api_trash_failure_kind)
@@ -4392,9 +4473,16 @@ fn to_ops_queue_view(view: ApiQueueView) -> helm_ops::QueueView {
     }
 }
 
-fn to_api_queue_window(window: &helm_ops::QueueWindow) -> ApiQueueWindow {
+fn to_api_queue_window(
+    window: &helm_ops::QueueWindow,
+    engine: &helm_ops::Engine,
+) -> ApiQueueWindow {
     ApiQueueWindow {
-        jobs: window.jobs.iter().map(to_api_job_info).collect(),
+        jobs: window
+            .jobs
+            .iter()
+            .map(|summary| to_api_job_info(summary, engine))
+            .collect(),
         total: window.total,
         order_generation: window.order_generation,
         counts: window.counts,
@@ -4476,6 +4564,7 @@ fn to_api_route_summary(route: &helm_ops::RouteSummary) -> ApiRouteSummary {
 
 fn to_api_phase(phase: helm_ops::Phase) -> ApiPhase {
     match phase {
+        helm_ops::Phase::AwaitingApproval => ApiPhase::AwaitingApproval,
         helm_ops::Phase::Preparing => ApiPhase::Preparing,
         helm_ops::Phase::Transferring => ApiPhase::Transferring,
         helm_ops::Phase::Finalizing => ApiPhase::Finalizing,
@@ -8752,6 +8841,7 @@ mod dispatch_tests {
             sort_direction: None,
             confirm_permanent_delete: None,
             confirm_trash: None,
+            offer_elevated_retry: None,
             density: None,
             icon_size: None,
             cursor_style: None,
@@ -8867,6 +8957,7 @@ mod dispatch_tests {
             safety: helm_api::SafetySettingsSnapshot {
                 confirm_permanent_delete,
                 confirm_trash,
+                offer_elevated_retry: true,
             },
             find: helm_api::FindSettingsSnapshot::default(),
             navigation: helm_api::NavigationSettingsSnapshot::default(),
@@ -9084,6 +9175,7 @@ mod dispatch_tests {
                 sort_direction: None,
                 confirm_permanent_delete: None,
                 confirm_trash: None,
+                offer_elevated_retry: None,
                 density: None,
                 icon_size: None,
                 cursor_style: None,
@@ -9196,6 +9288,7 @@ mod dispatch_tests {
                 sort_direction: Some("desc".into()),
                 confirm_permanent_delete: Some(false),
                 confirm_trash: Some(false),
+                offer_elevated_retry: None,
                 density: None,
                 icon_size: None,
                 cursor_style: None,
@@ -9301,6 +9394,7 @@ mod dispatch_tests {
                 sort_direction: None,
                 confirm_permanent_delete: None,
                 confirm_trash: None,
+                offer_elevated_retry: None,
                 density: None,
                 icon_size: None,
                 cursor_style: None,
@@ -9357,6 +9451,7 @@ mod dispatch_tests {
                 sort_direction: None,
                 confirm_permanent_delete: None,
                 confirm_trash: None,
+                offer_elevated_retry: None,
                 density: None,
                 icon_size: None,
                 cursor_style: None,
@@ -9435,6 +9530,7 @@ mod dispatch_tests {
                 sort_direction: None,
                 confirm_permanent_delete: None,
                 confirm_trash: None,
+                offer_elevated_retry: None,
                 density: None,
                 icon_size: None,
                 cursor_style: None,
@@ -9494,6 +9590,7 @@ mod dispatch_tests {
                 sort_direction: None,
                 confirm_permanent_delete: None,
                 confirm_trash: None,
+                offer_elevated_retry: None,
                 density: None,
                 icon_size: None,
                 cursor_style: None,
@@ -9574,6 +9671,7 @@ mod dispatch_tests {
                 sort_direction: None,
                 confirm_permanent_delete: None,
                 confirm_trash: None,
+                offer_elevated_retry: None,
                 density: None,
                 icon_size: None,
                 cursor_style: None,
@@ -9639,6 +9737,7 @@ mod dispatch_tests {
                     sort_direction: None,
                     confirm_permanent_delete: None,
                     confirm_trash: None,
+                    offer_elevated_retry: None,
                     density: None,
                     icon_size: None,
                     cursor_style: None,
@@ -9681,6 +9780,7 @@ mod dispatch_tests {
                     sort_direction: None,
                     confirm_permanent_delete: None,
                     confirm_trash: None,
+                    offer_elevated_retry: None,
                     density: None,
                     icon_size: None,
                     cursor_style: None,
@@ -9723,6 +9823,7 @@ mod dispatch_tests {
                     sort_direction: None,
                     confirm_permanent_delete: None,
                     confirm_trash: None,
+                    offer_elevated_retry: None,
                     density: None,
                     icon_size: None,
                     cursor_style: None,
@@ -9765,6 +9866,7 @@ mod dispatch_tests {
                     sort_direction: Some("sideways".into()),
                     confirm_permanent_delete: None,
                     confirm_trash: None,
+                    offer_elevated_retry: None,
                     density: None,
                     icon_size: None,
                     cursor_style: None,
