@@ -1,3 +1,5 @@
+import type { QueueDispatchFn } from "./store";
+import { ElevationOffer, outcomeText } from "./ElevationOffer";
 /**
  * Job-addressed transfer details dialog — OPERATIONS.md "Transfer details
  * dialog". Native `<dialog>` via the shared shell overlay, not a second
@@ -53,6 +55,7 @@ export interface TransferDetailsProps {
   onClose: () => void;
   onSetSpeedLimit?: (job: number, limit: number | null) => Promise<void>;
   onAction: (job: JobInfo, action: JobAction) => void;
+  onElevate?: QueueDispatchFn;
   onResolveFailure?: (decision: FailureDecision, observed: JobInfo) => Promise<void>;
   onLoadFileOutcomes: (jobId: number, offset: number, len: number) => void;
   onNeedJobErrors: (jobId: number) => void;
@@ -282,7 +285,13 @@ export function TransferDetails(props: TransferDetailsProps) {
           {(report) => <ArchiveTestResult report={report()}
             completed={props.job.state === "Completed" || props.job.state === "CompletedWithErrors"} />}
         </Show>
-        <FailureQuestion job={props.job} onResolve={props.onResolveFailure} />
+        <Show when={props.job.elevation}>{audit =>
+          <section aria-label="Administrator retry">
+            <p>{audit().consent ? outcomeText(audit().consent) : "Waiting for administrator approval"}</p>
+            <For each={audit().outcomes}>{(outcome, i) => <p>Item {(audit().items[i()] ?? i()) + 1} · {outcomeText(outcome)}</p>}</For>
+          </section>
+        }</Show>
+        <FailureQuestion onElevate={props.onElevate} job={props.job} onResolve={props.onResolveFailure} />
         <Show when={props.job.parked_on}>{(facts) => <CollisionComparison collision={facts()} />}</Show>
         <Show when={presented().from || presented().to}>
           <section class="transfer-details__route" aria-label="Route">
@@ -606,9 +615,10 @@ export function TransferDetails(props: TransferDetailsProps) {
             <div class="transfer-details__issues" role="tabpanel">
               <ul class="transfer-details__issue-list" aria-label="Job errors">
                 <For each={props.jobErrors?.errors ?? []}>
-                  {(err) => (
+                  {(err, i) => (
                     <li>
                       {displayPath(err.path)}: {displayPathText(err.reason)}{err.kind ? ` (${err.kind})` : ""}
+                      <ElevationOffer job={props.job} item={i()} facts={err.elevation} dispatch={props.onElevate} />
                     </li>
                   )}
                 </For>

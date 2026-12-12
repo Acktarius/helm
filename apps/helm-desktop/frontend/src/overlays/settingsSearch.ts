@@ -16,6 +16,8 @@ import { GLOBAL_LIMIT_HELP, GLOBAL_LIMIT_LABEL, VERIFY_HELP, VERIFY_LABEL } from
 import { INDEX_SETTING_HELP, INDEX_SETTING_LABEL } from "./findIndex";
 import { FOLDER_TREE_HELP, FOLDER_TREE_LABEL } from "./folderTreeSetting";
 
+export const ELEVATED_RETRY_LABEL = "Offer to retry with administrator rights";
+export const ELEVATED_RETRY_HELP = "When Helm is not allowed to change a file, offer to try again with administrator approval. Helm always shows what will change and the system always asks first.";
 export const ARCHIVE_RETENTION_LABEL = "Remember archive passwords";
 export const ARCHIVE_RETENTION_HELP = "Passwords are kept only in memory and are never saved to disk.";
 export const REMOTE_EDIT_MODE_LABEL = "Save changes to remote files and archives";
@@ -253,6 +255,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     label: "Ask before a permanent (non-trash) delete",
     description: "Safety prompt before files are removed for good.",
     keywords: ["safety", "confirm", "erase"],
+  },
+  {
+    id: "safety.offer_elevated_retry",
+    section: "general",
+    label: ELEVATED_RETRY_LABEL,
+    description: ELEVATED_RETRY_HELP,
+    keywords: ["admin", "elevate", "UAC", "sudo", "safety.offer_elevated_retry"],
   },
   {
     id: "general.confirm-trash",

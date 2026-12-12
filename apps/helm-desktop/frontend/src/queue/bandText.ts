@@ -133,6 +133,7 @@ export function headline(
       if (job.awaiting_resume) return "Interrupted · Resume required";
       return opts.upNext ? "Queued · Up next" : "Queued";
     case "Running":
+      if (observation?.phase === "AwaitingApproval" || (job.elevation && !job.elevation.consent)) return "Waiting for administrator approval";
       // A provider-owned reconnect the engine is genuinely blocked on
       // outranks the plain state word (N13; design decision 3) — the job is
       // still Running, "Waiting for connection" is what it is doing.

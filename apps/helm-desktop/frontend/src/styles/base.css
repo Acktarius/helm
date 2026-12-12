@@ -5224,6 +5224,28 @@ img.row__icon {
 
 /* Centred over the panes (UX-05): docked bottom-right it covered the
    activity progress bar, the footer and the History / Undo buttons. */
+.elevation-review {
+  max-width: min(42rem, 90vw);
+  max-height: 75vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: inherit;
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3);
+  box-shadow: var(--shadow-dialog);
+}
+
+.elevation-review li {
+  white-space: pre-wrap;
+  margin-block: var(--space-2);
+}
+
+.elevation-review button + button {
+  margin-inline-start: var(--space-2);
+}
+
 .conflict-card {
   position: fixed;
   z-index: 40;

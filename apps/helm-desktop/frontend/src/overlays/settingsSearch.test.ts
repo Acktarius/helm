@@ -88,6 +88,7 @@ const CONTRACT_CONTROLS: readonly {
     section: "general",
     label: "Ask before a permanent (non-trash) delete",
   },
+  { id: "safety.offer_elevated_retry", section: "general", label: "Offer to retry with administrator rights" },
   { id: "general.confirm-trash", section: "general", label: "Ask before sending to the trash" },
   { id: "archive.remember_passwords", section: "archives", label: "Remember archive passwords" },
   { id: "history.keep_days", section: "general", label: "Keep history for" },
@@ -289,4 +290,10 @@ it("says which recent folders are kept and what turning them off deletes (go-to-
   expect(entry.description).toContain("Turning this off or Clear recent folders deletes what was kept");
   const section = readFileSync(new URL("./GeneralSection.tsx", import.meta.url), "utf8");
   expect(section).toContain(entry.description);
+});
+
+it("finds the administrator retry switch by label, id and platform terms", () => {
+  for (const term of ["admin", "elevate", "UAC", "sudo", "safety.offer_elevated_retry", "Offer to retry with administrator rights"]) {
+    expect(searchSettings(term).map(entry => entry.id)).toContain("safety.offer_elevated_retry");
+  }
 });

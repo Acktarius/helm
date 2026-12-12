@@ -1,3 +1,5 @@
+import type { QueueDispatchFn } from "./store";
+import { ElevationOffer } from "./ElevationOffer";
 import { displayPath, displayPathText } from "../nativePath";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { FailureDecision, JobInfo } from "../generated/api";
@@ -10,6 +12,7 @@ const ACTIONS: [FailureDecision, string, "retry" | "skip" | "skip_all" | "abort"
 /** Both the automatic card and user-opened details answer the displayed question. */
 export function FailureQuestion(props: {
   job: JobInfo;
+  onElevate?: QueueDispatchFn;
   onResolve?: (decision: FailureDecision, observed: JobInfo) => Promise<void>;
   onPending?: () => void;
 }) {
@@ -36,6 +39,7 @@ export function FailureQuestion(props: {
         <p class="conflict-card__body">{label}: {typeof choices?.[key] === "object" ? (choices[key] as { Unavailable: { reason: string } }).Unavailable.reason : "Unavailable"}</p>
       </Show>}</For>
       <Show when={!choices}><p class="conflict-card__body">Decision availability is unavailable.</p></Show>
+      <ElevationOffer job={job} dispatch={props.onElevate} facts={choices?.retry_elevated ? failure.elevation : undefined} />
       <div class="conflict-card__decisions">
         <For each={ACTIONS.filter(([, , key]) => choices?.[key] === "Available" && props.onResolve)}>{([decision, label]) =>
           <button type="button" class="conflict-card__btn" data-decision={decision} disabled={busy()} aria-busy={busy()} onClick={() => void answer(decision)}>{label}</button>

@@ -74,3 +74,30 @@ it("6.3 the existing band and drawer count and reopen a parked failure", async (
   review.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); review.click();
   await vi.waitFor(() => expect(queue.focusedConflictId()).toBe(job.id));
 });
+
+it("administrator retry shows exact actions and passes the reviewed digest only on confirmation", async () => {
+  const job = failure();
+  job.parked_failure!.elevation = { eligibility: "Eligible", job: null, consent: null, outcome: null };
+  if (job.decisions && "Failure" in job.decisions) job.decisions.Failure.retry_elevated = "Eligible";
+  const sent: Command[] = [];
+  HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+  const queue = createQueueStore({ query: async () => ({ Jobs: [job] }), dispatch: async c => {
+    sent.push(c);
+    if (typeof c === "object" && "RetryElevated" in c && c.RetryElevated.dry_run) return { ElevationPlan: {
+      digest: "review", count: 1, items: [0], prompts: 1, ineligible: [], ineligible_count: 0,
+      actions: [{ RemoveFile: { source: { path: "/src/report\n\u202efake", identity: { volume: 1, id: [2,3], directory: false, size: 2, modified: 3, links: 1 } } } }]
+    }};
+    return { ElevatedJob: 20 };
+  }});
+  await queue.refreshJobs();
+  const host = mount(() => createComponent(QueueConflictCard, { job, queue }));
+  const offer = host.querySelector<HTMLButtonElement>('[data-decision="RetryElevated"]');
+  expect(offer?.textContent).toContain("Retry with administrator rights");
+  offer!.dispatchEvent(new KeyboardEvent("keydown", { key: "e", bubbles: true }));
+  await vi.waitFor(() => expect(host.querySelector("dialog[open]")?.textContent).toContain("/src/report"));
+  expect(host.querySelector("dialog[open] li")?.textContent).toContain(String.raw`report\n\u202efake`);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ RetryElevated: { job: 19, generation: 83, dry_run: true } });
+  host.querySelector<HTMLButtonElement>("[data-approve-elevation]")!.click();
+  await vi.waitFor(() => expect(sent[1]).toMatchObject({ RetryElevated: { job: 19, dry_run: false, expect_digest: "review" } }));
+});

@@ -1,3 +1,4 @@
+import type { QueueDispatchFn } from "./store";
 /**
  * Hybrid conflict card — one focused park at a time.
  * Dismiss sends no ResolveConflict; decisions + apply-to-all do.
@@ -12,7 +13,7 @@ import { FailureQuestion } from "./FailureQuestion";
 
 const DECISIONS: ConflictDecision[] = ["Skip", "Overwrite", "OverwriteOlder", "Rename", "Fail"];
 const LABELS: Record<ConflictDecision, string> = { Skip: "Skip", Overwrite: "Overwrite", OverwriteOlder: "Overwrite older", Rename: "Rename automatically", Fail: "Leave as error" };
-const ANSWER_KEYS: Record<string, string> = { s: "Skip", o: "Overwrite", u: "OverwriteOlder", r: "Rename", f: "Fail", a: "SkipAll", n: "Name" };
+const ANSWER_KEYS: Record<string, string> = { e: "RetryElevated", s: "Skip", o: "Overwrite", u: "OverwriteOlder", r: "Rename", f: "Fail", a: "SkipAll", n: "Name" };
 const CHOICE_LABELS: Record<string, string> = { skip: "Skip", overwrite: "Overwrite", overwrite_older: "Overwrite older", rename: "Rename automatically", fail: "Leave as error", supplied_name: "Use another name" };
 
 export interface ConflictCardProps {
@@ -20,6 +21,7 @@ export interface ConflictCardProps {
   onDismiss: () => void;
   onResolve: (decision: ConflictDecision, applyToAll: boolean, observed: JobInfo) => void | Promise<void>;
   onResolveNamed?: (name: string, observed: JobInfo) => Promise<void>;
+  onElevate?: QueueDispatchFn;
   onResolveFailure?: (decision: FailureDecision, observed: JobInfo) => Promise<void>;
 }
 
@@ -241,7 +243,7 @@ export function ConflictCard(props: ConflictCardProps) {
             </Show>
             <Show when={error()}>{(text) => <p class="conflict-card__body" role="alert">{text()}</p>}</Show>
             </>}>
-              <FailureQuestion job={job} onResolve={props.onResolveFailure} onPending={keepFocusWhilePending} />
+              <FailureQuestion onElevate={props.onElevate} job={job} onResolve={props.onResolveFailure} onPending={keepFocusWhilePending} />
             </Show>
           </div>
         );

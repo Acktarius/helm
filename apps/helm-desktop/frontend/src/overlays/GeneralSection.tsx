@@ -28,6 +28,7 @@
  * nothing.
  */
 import { createSignal, For, onMount, Show } from "solid-js";
+import { ELEVATED_RETRY_HELP, ELEVATED_RETRY_LABEL } from "./settingsSearch";
 import { TransferSettingsGroup } from "./TransferSettingsGroup";
 import { FindIndexSettingRow } from "./FindIndexSettingRow";
 import { HistorySettingsGroup } from "./HistorySettingsGroup";
@@ -62,6 +63,7 @@ import {
 export function GeneralSection(props: { onHistorySettingsSaved?: () => void; onUndoSettingsSaved?: () => void }) {
   const [showHidden, setShowHidden] = createSignal(false);
   const [confirmDelete, setConfirmDelete] = createSignal(true);
+  const [offerElevated, setOfferElevated] = createSignal(true);
   const [confirmTrash, setConfirmTrash] = createSignal(true);
   const [fnBarHidden, setFnBarHidden] = createSignal(false);
   const [showDock, setShowDock] = createSignal(true);
@@ -82,6 +84,10 @@ export function GeneralSection(props: { onHistorySettingsSaved?: () => void; onU
     onValueChange: setConfirmDelete,
     onError: setError,
   });
+  const elevated = new SettingToggleController(
+    async value => (await updateSettings({ offer_elevated_retry: value })).safety.offer_elevated_retry ?? true,
+    { onValueChange: setOfferElevated, onError: setError },
+  );
   const confirmTrashCtrl = createConfirmTrashController({
     onValueChange: setConfirmTrash,
     onError: setError,
@@ -111,6 +117,7 @@ export function GeneralSection(props: { onHistorySettingsSaved?: () => void; onU
         hidden.initialize(settings.showHidden);
         confirm.initialize(settings.confirmPermanentDelete);
         confirmTrashCtrl.initialize(settings.confirmTrash);
+        elevated.initialize(snapshot.safety.offer_elevated_retry ?? true);
         fnBar.initialize(settings.fnBarHidden);
         commandDock.initialize(snapshot.ui.command_dock ?? true);
         recentFolders.initialize(settings.recordRecentFolders);
@@ -323,6 +330,25 @@ export function GeneralSection(props: { onHistorySettingsSaved?: () => void; onU
             data-setting-id="general.confirm-trash"
             aria-describedby="general-confirm-trash-help"
             onChange={(event) => void confirmTrashCtrl.set(event.currentTarget.checked)}
+          />
+        </div>
+
+        <div class="appearance-choice settings-row">
+          <div class="appearance-choice__copy">
+            <label class="appearance-choice__label" for="general-elevated-retry">{ELEVATED_RETRY_LABEL}</label>
+            <p class="appearance-choice__help" id="general-elevated-retry-help">{ELEVATED_RETRY_HELP}</p>
+          </div>
+          <button type="button" class="btn" disabled={offerElevated()} onClick={() => void elevated.set(true)}>
+            Reset to default
+          </button>
+          <input
+            id="general-elevated-retry"
+            class="settings-switch"
+            type="checkbox"
+            checked={offerElevated()}
+            data-setting-id="safety.offer_elevated_retry"
+            aria-describedby="general-elevated-retry-help"
+            onChange={event => void elevated.set(event.currentTarget.checked)}
           />
         </div>
 

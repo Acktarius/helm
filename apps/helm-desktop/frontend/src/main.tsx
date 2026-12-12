@@ -7170,6 +7170,7 @@ function App(props: AppProps) {
                     await dispatch({ SetJobSpeedLimit: { job: id, limit } });
                     await queue.refreshTransferDetail(id);
                   }}
+                  onElevate={queue.requestElevation}
                   onResolveFailure={(decision, observed) => queue.resolveFailure(observed.id, decision, observed.generation)}
                   onLoadFileOutcomes={(id, offset, len) => {
                     void queue.refreshFileOutcomeWindow(id, offset, len).catch(() => {

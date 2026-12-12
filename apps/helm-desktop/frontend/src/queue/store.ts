@@ -66,6 +66,7 @@ export type RevealedPath = Extract<QueryResult, { Revealed: unknown }>["Revealed
 export type QueueDispatchFn = (command: Command) => Promise<QueryResult | null>;
 
 export interface QueueStore {
+  requestElevation?: QueueDispatchFn;
   jobs: Accessor<JobInfo[]>;
   /** Authoritative global undo status; undefined only until the first query lands. */
   undo: Accessor<UndoInfo | undefined>;
@@ -792,6 +793,15 @@ export function createQueueStore(deps: {
     clearHistory,
     dismissHistoryJob,
     retryFailed,
+    async requestElevation(command) {
+      if (!deps.dispatch) throw new Error("The queue is unavailable.");
+      const result = await deps.dispatch(command);
+      if (result && "ElevatedJob" in result) {
+        if (typeof command === "object" && "RetryElevated" in command && command.RetryElevated.generation != null) conflict.dismiss();
+        void refreshJobs().catch(() => undefined);
+      }
+      return result;
+    },
     revealJobPath,
     syncAfterHistoryCleared,
     runUndo,
