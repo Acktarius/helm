@@ -115,10 +115,9 @@ fn relative(parent: &File, name: &CStr, flags: i32, mode: u32) -> Result<File> {
 // A name-based unlink or rename has no compare-inode option. Do not
 // promote the operation if an unprivileged peer can rebind the name.
 fn stable(file: &File) -> Result<()> {
-    let meta = file.metadata()?;
     // SAFETY: geteuid reads process credentials and has no pointer arguments.
-    if unsafe { geteuid() } == 0 && (meta.uid() != 0 || meta.mode() & 0o022 != 0) {
-        return Err(Outcome::StillDenied);
+    if unsafe { geteuid() } == 0 && untrusted(file)? {
+        return Err(Outcome::Failed {reason: "Helm cannot safely remove, rename or replace this entry because another process can change it before the operation.".into()});
     }
     Ok(())
 }
@@ -252,6 +251,9 @@ pub(super) fn attributes(file: &File, a: &Attributes) -> Result<()> {
 
 pub(super) fn untrusted(parent: &File) -> Result<bool> {
     let meta = parent.metadata()?;
+    // acl(5), "Correspondence between ACL entries and file permission
+    // bits": group bits mirror ACL_MASK. A named user or group cannot
+    // have effective write access without the group write bit.
     Ok(meta.uid() != 0 || meta.mode() & 0o022 != 0)
 }
 
@@ -302,16 +304,60 @@ pub(super) fn anonymous_stage(parent: &File) -> Result<File> {
 pub(super) fn publish(target: &Entry, file: &File) -> Result<()> {
     let name = leaf(&target.name)?;
     let meta = target.parent.metadata()?;
+    // linkat(2): linking /proc/self/fd/N with AT_SYMLINK_FOLLOW works
+    // without CAP_DAC_READ_SEARCH. The only link followed is our own
+    // pinned descriptor, never a component from the request.
+    let pinned = leaf(&format!("/proc/self/fd/{}", file.as_raw_fd()))?;
     // SAFETY: both descriptors stay live and the single leaf is NUL terminated.
     // linkat never replaces an existing name.
     unsafe {
         checked(fchown(file.as_raw_fd(), meta.uid(), meta.gid()))?;
         checked(libc::linkat(
-            file.as_raw_fd(),
-            c"".as_ptr(),
+            libc::AT_FDCWD,
+            pinned.as_ptr(),
             target.parent.as_raw_fd(),
             name.as_ptr(),
-            libc::AT_EMPTY_PATH,
+            libc::AT_SYMLINK_FOLLOW,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn named_user_write_grant_marks_directory_as_rebindable() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = File::open(dir.path()).unwrap();
+        // Linux POSIX ACL xattr v2. A named user with rwx requires
+        // a writable mask even though the owning group has only r-x.
+        let mut acl = 2u32.to_le_bytes().to_vec();
+        for (tag, perm, id) in [
+            (1u16, 7u16, u32::MAX),
+            (2, 7, 65533),
+            (4, 5, u32::MAX),
+            (16, 7, u32::MAX),
+            (32, 5, u32::MAX),
+        ] {
+            acl.extend(tag.to_le_bytes());
+            acl.extend(perm.to_le_bytes());
+            acl.extend(id.to_le_bytes());
+        }
+        // SAFETY: file is live and acl contains exactly the given byte count.
+        let rc = unsafe {
+            libc::fsetxattr(
+                file.as_raw_fd(),
+                c"system.posix_acl_access".as_ptr(),
+                acl.as_ptr().cast(),
+                acl.len(),
+                0,
+            )
+        };
+        if rc < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EOPNOTSUPP) {
+            return;
+        }
+        assert_eq!(rc, 0, "{}", io::Error::last_os_error());
+        assert_ne!(file.metadata().unwrap().mode() & 0o020, 0);
+        assert!(untrusted(&file).unwrap());
     }
 }

@@ -271,5 +271,30 @@ fn linux_new_entries_inherit_the_destination_owner_and_group() {
         let owner = std::fs::metadata(&dir).unwrap();
         let entry = std::fs::metadata(path).unwrap();
         assert_eq!((owner.uid(), owner.gid()), (entry.uid(), entry.gid()));
+        // SAFETY: geteuid reads process credentials without pointers.
+        if !folder && unsafe { libc::geteuid() } == 0 {
+            let source = Source {
+                path: path.clone(),
+                identity: fingerprint(&path).unwrap(),
+            };
+            let destination = Destination {
+                path: dir.join("moved"),
+                parent: fingerprint(&dir).unwrap(),
+                replace: None,
+            };
+            for operation in [
+                Action::Rename {
+                    source: source.clone(),
+                    destination,
+                },
+                Action::RemoveFile { source },
+            ] {
+                assert!(
+                    matches!(execute(&operation,|_|true),Outcome::Failed{reason} if reason.contains("another process"))
+                );
+                assert_eq!(std::fs::read(&path).unwrap(), b"bytes");
+                assert!(!dir.join("moved").exists());
+            }
+        }
     }
 }
