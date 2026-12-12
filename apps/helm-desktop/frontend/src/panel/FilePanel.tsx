@@ -1485,7 +1485,9 @@ export function FilePanel(props: FilePanelProps) {
       scroller?.focus();
       return;
     }
-    if (event.key !== "Enter" && event.key !== "ArrowDown") {
+    const arrow = (event.key === "ArrowDown" || event.key === "ArrowUp")
+      && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey;
+    if (event.key !== "Enter" && !arrow) {
       await clearFilter(event);
       return;
     }
@@ -1495,7 +1497,14 @@ export function FilePanel(props: FilePanelProps) {
     const source = window_()?.source_id;
     const pending = applyFilter((event.currentTarget as HTMLInputElement).value);
     void commitFilter();
-    if (await pending === "published" && props.tab === tab && window_()?.source_id === source) scroller?.focus();
+    if (await pending === "published" && props.tab === tab && window_()?.source_id === source
+      && document.activeElement === filterInput && scroller) {
+      scroller.focus();
+      // Route the first step through the same keymap and cursor handling as subsequent steps.
+      if (arrow && document.activeElement === scroller) {
+        scroller.dispatchEvent(new KeyboardEvent("keydown", event));
+      }
+    }
   }
 
   function handleListKey(event: KeyboardEvent) {
