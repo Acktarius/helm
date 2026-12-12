@@ -15,3 +15,5 @@ A full listing leaves no blank space for the folder menu. Common operations on s
 
 ## Impact
 Desktop presentation, tests and user guide only. The command registry, core operations, CLI and TUI retain their contracts.
+
+No ADR — non-architectural change

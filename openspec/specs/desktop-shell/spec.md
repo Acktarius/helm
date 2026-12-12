@@ -545,7 +545,7 @@ not whichever pane happens to be active when the failure lands.
   path and the frontend never substitutes a cursor command
 
 ### Requirement: Main workspace frame matches the approved reference
-The desktop SHALL reproduce the app-owned toolbar, pane frame, activity strip and shortcut bar from the approved images under the visual contract. Toolbar groups SHALL expose back/forward/up, Locations, Favorites, Quick view, Find files and Settings using existing commands and overlay routes. New folder SHALL NOT be duplicated in the toolbar; it remains in the shortcut bar (F7). OS window decorations SHALL remain native; prototype captions and painted window controls MUST NOT ship.
+The desktop SHALL reproduce the app-owned toolbar, pane frame, activity strip and shortcut bar from the approved images under the visual contract. Toolbar groups SHALL expose back/forward/up, Files, Locations, Favorites, Quick view, Find files, Tools and Settings using existing commands and overlay routes. New folder SHALL remain on F7 and in Files without a standalone toolbar button. OS window decorations SHALL remain native; prototype captions and painted window controls MUST NOT ship.
 
 #### Scenario: Both canonical workspace themes match
 - **WHEN** the fixture opens in Daylight or Night at the reference frame
@@ -558,6 +558,14 @@ The desktop SHALL reproduce the app-owned toolbar, pane frame, activity strip an
 #### Scenario: Overlay entries remain available without the bottom bar
 - **WHEN** fn_bar_hidden is true
 - **THEN** toolbar Settings, Help/Themes menu and Find remain reachable and open through the shared overlay helper.
+
+#### Scenario: Files commands act on the active pane
+- **WHEN** a user opens Files with the keyboard or pointer
+- **THEN** grouped creation, archive, transfer and information commands show live shortcuts and use the existing command routes for the active pane
+
+#### Scenario: Junctions require an explicit choice
+- **WHEN** a Windows user chooses New junction in Files
+- **THEN** the link dialog starts on Junction, shows the other pane as destination and prevents submission when that kind is unavailable
 
 ### Requirement: New shell controls use the single command gateway
 Every new toolbar or activity command activation SHALL go through the existing workspace-wide CoreCommandGateway or its approved job/overlay adapter. Call-site inventory and addressed serialization guarantees SHALL cover the new controls. No local component SHALL own core selection, tab, job or keymap truth.
