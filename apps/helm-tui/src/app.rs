@@ -12573,13 +12573,13 @@ impl App {
                 .iter()
                 .map(|error| {
                     Line::from(presentation::escape(&format!(
-                        "{}{}: {}{}",
+                        "{}: {}{}{}",
+                        display_path_text(error.path.as_str()),
                         error
                             .elevation
                             .as_ref()
                             .map(|info| format!("{} · ", elevation_hint(info)))
                             .unwrap_or_default(),
-                        display_path_text(error.path.as_str()),
                         display_path_text(&error.reason),
                         match error.kind {
                             Some(helm_api::ItemFailureKind::VerifyMismatch) => " (verify_mismatch)",
