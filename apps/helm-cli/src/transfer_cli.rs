@@ -12,6 +12,12 @@ use crate::{
 
 #[derive(Debug, Args)]
 pub struct TransferArgs {
+    /// Park this job on item failures instead of continuing.
+    #[arg(long,default_value="continue",value_parser=["continue","ask"])]
+    on_error: String,
+    #[cfg(feature = "dev-fixtures")]
+    #[arg(long, hide = true)]
+    inject_access_denied: bool,
     /// Transfer filter text. For example, "*.txt | *.bak node_modules/".
     #[arg(long, conflicts_with_all = ["include", "exclude_files", "exclude_folders", "match_case"])]
     filter: Option<String>,
@@ -106,6 +112,17 @@ pub(super) fn run(
     let settings = settings_store_from_flag(args.settings_store.take())?;
     let (sources, destination) = split_destination(paths)?;
     let mut session = QueueSession::open_inner(queue.location, None, Some(&settings))?;
+    #[cfg(feature = "dev-fixtures")]
+    if args.inject_access_denied {
+        if let Some(engine) = session.ws.engine() {
+            engine.deny_next_copy_for_test();
+        }
+    }
+    let error = if args.on_error == "ask" {
+        helm_api::ErrorPolicy::Ask
+    } else {
+        helm_api::ErrorPolicy::Continue
+    };
     let options = args
         .options(&mut session)
         .map_err(|error| error_output(error, json))?;
@@ -125,9 +142,16 @@ pub(super) fn run(
     };
     let wait = queue.waits();
     let events = wait.then(|| session.ws.subscribe());
-    let id = session
-        .submit(submission, conflict)
-        .map_err(|error| error_output(error, json))?;
+    let Some(QueryResult::JobQueued(id)) = session
+        .send(Command::SubmitJob {
+            submission,
+            conflict,
+            error,
+        })
+        .map_err(|error| error_output(error, json))?
+    else {
+        return Err(CliError::Msg("The transfer was not queued.".into()));
+    };
     let outcome = match events {
         Some(events) => session.settle_with_events(id, events, true),
         None => Ok(()),
@@ -155,6 +179,9 @@ pub enum JobsAction {
     /// List a bounded page of the job's failures.
     Errors {
         job: u64,
+        #[cfg(feature = "dev-fixtures")]
+        #[arg(long, value_enum)]
+        fake_elevation: Option<crate::elevation::Fixture>,
         #[arg(long, value_name = "DIR")]
         queue: PathBuf,
         #[arg(long, default_value_t = 0)]
@@ -202,12 +229,17 @@ pub(super) fn jobs(action: JobsAction) -> Result<(), CliError> {
         }
         JobsAction::Errors {
             job,
+            #[cfg(feature = "dev-fixtures")]
+            fake_elevation,
             queue,
             offset,
             len,
             json,
         } => {
-            let window = QueueSession::open(Some(&queue))?
+            let mut session = QueueSession::open_for_queue_work(&queue, None)?;
+            #[cfg(feature = "dev-fixtures")]
+            session.set_fixture(fake_elevation);
+            let window = session
                 .errors(JobId::new(job), offset, len)
                 .map_err(|error| error_output(error, json))?;
             if json {

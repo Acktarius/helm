@@ -93,6 +93,7 @@ mod directory_sync;
 mod dynamic_bench;
 mod dynamic_cli;
 mod edit_sessions_cli;
+mod elevation;
 #[cfg(feature = "dev-fixtures")]
 mod file_colors_bench;
 mod file_diff;
@@ -1115,6 +1116,7 @@ impl From<CliConflictDecision> for ConflictDecision {
 /// Answers to a parked item failure; `skip-all` affects this job only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum CliFailureDecision {
+    RetryElevated,
     Retry,
     Skip,
     SkipAll,
@@ -1124,6 +1126,7 @@ pub enum CliFailureDecision {
 impl From<CliFailureDecision> for helm_api::FailureDecision {
     fn from(decision: CliFailureDecision) -> Self {
         match decision {
+            CliFailureDecision::RetryElevated => Self::RetryElevated,
             CliFailureDecision::Retry => Self::Retry,
             CliFailureDecision::Skip => Self::Skip,
             CliFailureDecision::SkipAll => Self::SkipAll,
@@ -1966,6 +1969,17 @@ poll query group-status or cancel with folders.cancel using that same intent."
 /// when there is no default location to fall back to.
 #[derive(Debug, Subcommand)]
 pub enum QueueAction {
+    /// Review or retry failed local actions with administrator rights.
+    RetryElevated {
+        job: u64,
+        /// Zero-based index in the recorded failure list. Repeat to select more.
+        #[arg(long = "item")]
+        items: Vec<u32>,
+        #[command(flatten)]
+        review: elevation::ReviewArgs,
+        #[command(flatten)]
+        at: QueueLocation,
+    },
     /// One line per job, with its state and progress.
     List {
         #[command(flatten)]
@@ -2109,6 +2123,8 @@ pub enum QueueAction {
         job: u64,
         #[arg(long, value_enum)]
         decision: CliFailureDecision,
+        #[command(flatten)]
+        review: elevation::ReviewArgs,
         /// Fence an observation from this engine lifetime, not a restart token.
         #[arg(long)]
         generation: Option<u64>,
@@ -9478,7 +9494,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
          viewer.default_mode={} viewer.wrap_f3={} viewer.wrap_quick_view={} \
          viewer.maximized_f3={} \
          panel.show_hidden={} panel.sort_key={} \
-         panel.sort_direction={} safety.confirm_permanent_delete={} safety.confirm_trash={} \
+         panel.sort_direction={} safety.confirm_permanent_delete={} safety.confirm_trash={} safety.offer_elevated_retry={} \
          find.record_recent_searches={} find.use_system_index={} favorites.record_health={} navigation.record_recent_folders={} \
          navigation.folder_suggestions={} navigation.suggest_network_folders={} \
          navigation.suggest_removable_folders={} navigation.suggestion_exclusions={:?} \
@@ -9520,6 +9536,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         sort_direction_str(snapshot.panel.sort_direction),
         snapshot.safety.confirm_permanent_delete,
         snapshot.safety.confirm_trash,
+        snapshot.safety.offer_elevated_retry,
         snapshot.find.record_recent_searches,
         match snapshot.find.use_system_index {
             helm_api::FindIndexSetting::Off => "off",
@@ -9579,7 +9596,7 @@ const SETTINGS_FIELD_NAMES: &str =
      ui.icon_size, ui.cursor_style, ui.selection_style, ui.selection_opacity, ui.column_widths, \
      keymap.preset, keymap.quick_search, tools.editor, tools.shell, tools.terminal, tools.editor_rules, tools.editor_line_args, tools.open_created_file_in_editor, tools.remote_edit_sync_mode, tools.remote_edit_max_bytes, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
-     panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, safety.confirm_trash, \
+     panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, safety.confirm_trash, safety.offer_elevated_retry, \
      find.record_recent_searches, find.use_system_index, archive.remember_passwords, favorites.record_health, navigation.record_recent_folders, \
      navigation.folder_suggestions, navigation.suggest_network_folders, \
      navigation.suggest_removable_folders, navigation.suggestion_exclusions, \
@@ -9780,6 +9797,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
     let mut sort_direction = None;
     let mut confirm_permanent_delete = None;
     let mut confirm_trash = None;
+    let mut offer_elevated_retry = None;
     let mut density = None;
     let mut icon_size = None;
     let mut cursor_style = None;
@@ -9891,6 +9909,9 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         "safety.confirm_permanent_delete" => {
             confirm_permanent_delete = Some(parse_settings_bool(field, value)?)
         }
+        "safety.offer_elevated_retry" => {
+            offer_elevated_retry = Some(parse_settings_bool(field, value)?)
+        }
         "safety.confirm_trash" => confirm_trash = Some(parse_settings_bool(field, value)?),
         "find.record_recent_searches" => {
             record_recent_searches = Some(parse_settings_bool(field, value)?)
@@ -9963,6 +9984,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         sort_direction,
         confirm_permanent_delete,
         confirm_trash,
+        offer_elevated_retry,
         density,
         icon_size,
         cursor_style,
@@ -13362,16 +13384,36 @@ pub fn run_queue(action: QueueAction) -> Result<String, CliError> {
             name,
             generation,
         ),
+        QueueAction::RetryElevated {
+            job,
+            items,
+            review,
+            at,
+        } => QueueSession::open_for_queue_work(&at.queue, None)?.elevated(
+            JobId::new(job),
+            items,
+            false,
+            None,
+            review,
+        ),
         QueueAction::ResolveFailure {
             job,
             decision,
             generation,
             at,
-        } => QueueSession::open_for_queue_work(&at.queue, None)?.resolve_failure(
-            JobId::new(job),
-            decision.into(),
-            generation,
-        ),
+            review,
+        } => {
+            let mut session = QueueSession::open_for_queue_work(&at.queue, None)?;
+            if decision == CliFailureDecision::RetryElevated {
+                session.elevated(JobId::new(job), vec![], true, generation, review)
+            } else if review.dry_run || review.expect_digest.is_some() || review.json {
+                Err(CliError::Msg(
+                    "Review flags require --decision retry-elevated.".into(),
+                ))
+            } else {
+                session.resolve_failure(JobId::new(job), decision.into(), generation)
+            }
+        }
         QueueAction::Recover { resume, at } => {
             if resume {
                 QueueSession::open_for_queue_work(&at.queue, None)?.recover(true)
@@ -13638,6 +13680,7 @@ mod tests {
         state: JobState,
     ) -> WorkspaceQueueJob {
         let info = JobInfo {
+            elevation: None,
             id: JobId::new(1),
             verb: "copy".into(),
             state,
@@ -14814,6 +14857,7 @@ mod tests {
                 sort_direction: None,
                 confirm_permanent_delete: None,
                 confirm_trash: None,
+                offer_elevated_retry: None,
                 density: None,
                 icon_size: None,
                 cursor_style: None,

@@ -22,14 +22,14 @@
 
 ## 5. API and settings
 
-- [ ] 5.1 Add the additive `helm-api` types (eligibility and reasons, plan, consent and item outcomes, `FailureDecisions.retry_elevated`, retry-elevated command with dry run and expected digest), `FailureDecision::RetryElevated`, and update every exhaustive consumer. Verify with `cargo test -p helm-api` and a deliberate `cargo insta review` of the schema snapshot.
-- [ ] 5.2 Add `safety.offer_elevated_retry` to the settings store, the checked settings example, `helm-cli settings` and the desktop and TUI Settings (label "Offer to retry with administrator rights" with its explanation sentence, Reset to default, searchable by label, synonyms "admin", "elevate", "UAC", "sudo" and id) following `docs/settings-ux.md`. Verify the settings-store scenarios with `cargo test -p helm-core` and `cargo test -p helm-cli`.
+- [x] 5.1 Add the additive `helm-api` types (eligibility and reasons, plan, consent and item outcomes, `FailureDecisions.retry_elevated`, retry-elevated command with dry run and expected digest), `FailureDecision::RetryElevated`, and update every exhaustive consumer. Verify with `cargo test -p helm-api` and a deliberate `cargo insta review` of the schema snapshot.
+- [x] 5.2 Add `safety.offer_elevated_retry` to the settings store, the checked settings example, `helm-cli settings` and the desktop and TUI Settings (label "Offer to retry with administrator rights" with its explanation sentence, Reset to default, searchable by label, synonyms "admin", "elevate", "UAC", "sudo" and id) following `docs/settings-ux.md`. Verify the settings-store scenarios with `cargo test -p helm-core` and `cargo test -p helm-cli`.
 
 ## 6. CLI, desktop and TUI
 
-- [ ] 6.1 Add `helm-cli queue retry-elevated` and `queue resolve-failure --decision retry-elevated` with `--dry-run`, `--expect-digest`, `--item` and `--json`, waiting for the elevated job and exiting non-zero unless every action is `Done`; add a `dev-fixtures`-gated access-denied fault flag and fake elevation selection (never in shipped binaries). Verify with `cargo test -p helm-cli` integration tests and snapshot-tested JSON.
-- [ ] 6.2 Desktop: regenerate API types; add the failure-card button with local key **E**, the Details → Issues action, the exact-action confirmation (escaped names, 128-row window with total), the waiting-for-approval state, outcomes, plain-word unavailable reasons and the Settings entry. Verify with Vitest, the contrast and row-motion gates, and `vite build`.
-- [ ] 6.3 TUI: add the same offer, key **E**, confirmation, waiting state, outcomes and Settings entry. Verify with `cargo test -p helm-tui`.
+- [x] 6.1 Add `helm-cli queue retry-elevated` and `queue resolve-failure --decision retry-elevated` with `--dry-run`, `--expect-digest`, `--item` and `--json`, waiting for the elevated job and exiting non-zero unless every action is `Done`; add a `dev-fixtures`-gated access-denied fault flag and fake elevation selection (never in shipped binaries). Verify with `cargo test -p helm-cli` integration tests and snapshot-tested JSON.
+- [x] 6.2 Desktop: regenerate API types; add the failure-card button with local key **E**, the Details → Issues action, the exact-action confirmation (escaped names, 128-row window with total), the waiting-for-approval state, outcomes, plain-word unavailable reasons and the Settings entry. Verify with Vitest, the contrast and row-motion gates, and `vite build`.
+- [x] 6.3 TUI: add the same offer, key **E**, confirmation, waiting state, outcomes and Settings entry. Verify with `cargo test -p helm-tui`.
 
 ## 7. Packaging
 
@@ -37,7 +37,7 @@
 
 ## 8. Product loop and native evidence
 
-- [ ] 8.1 Headless e2e via `helm-cli` (dev-fixtures): copy into a folder with an injected access-denied fault → job `CompletedWithErrors` with an `Eligible` failure → `queue retry-elevated --dry-run --json` returns the action and digest with no side effect → apply with `--expect-digest` under the fake port's approve → the file exists at the destination with the expected bytes, the linked job and history record `Approved` and `Done`, undo reports Unavailable. Repeat for decline (no file change, `ConsentDeclined`, exit non-zero) and for a parked failure under `--on-error ask`. Record the outcome in the change evidence.
+- [x] 8.1 Headless e2e via `helm-cli` (dev-fixtures): copy into a folder with an injected access-denied fault → job `CompletedWithErrors` with an `Eligible` failure → `queue retry-elevated --dry-run --json` returns the action and digest with no side effect → apply with `--expect-digest` under the fake port's approve → the file exists at the destination with the expected bytes, the linked job and history record `Approved` and `Done`, undo reports Unavailable. Repeat for decline (no file change, `ConsentDeclined`, exit non-zero) and for a parked failure under `--on-error ask`. Record the outcome in the change evidence.
 - [ ] 8.2 Native consent checks (manual; OS consent cannot be automated here): on Windows 10 with the installed MSI, retry a copy into a folder under `Program Files` and a delete of a protected file, approving once and declining once; on Linux with the Debian package and a polkit agent, do the same in a root-owned folder, and confirm no agent over SSH reports `ConsentUnavailable`. Capture the typed outcomes and file state. If automated consent infrastructure (for example a disposable VM with a polkit rule) is wanted, stop and ask the user before building it. macOS is not claimed.
 
 ## 9. Documentation
