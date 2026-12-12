@@ -13,7 +13,7 @@
 - [x] 3.1 Add `helm-cli` FTPS/FTP and WebDAV connect/save flags and headless product-loop tests against embedded fixtures in `cargo test -p helm-cli`.
 - [x] 3.2 Regenerate desktop API types and extend Desktop Connect to Server and remote pane chrome (including unencrypted warnings for plain FTP/HTTP); verify Vitest tests, contrast gate, and `vite build`.
 - [x] 3.3 Extend TUI Connect dialog for FTPS/FTP and WebDAV; verify `cargo test -p helm-tui`.
-- [ ] 3.4 Update `docs/user-guide.md`, `docs/tc-migration.md`, and `docs/roadmap.md` (R12); verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.
+- [x] 3.4 Update `docs/user-guide.md`, `docs/tc-migration.md`, and `docs/roadmap.md` (R12); verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.
 
 ## Product loop
 
