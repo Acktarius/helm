@@ -120,6 +120,7 @@ it("disables automatic options until Check daily is installed and requires confi
   });
 
   mount();
+  await vi.waitFor(() => document.querySelector<HTMLButtonElement>('[data-testid="managed-details-scratch"]')!.click());
   await vi.waitFor(() => {
     expect(document.querySelector('[data-testid="managed-auto-toggle-root.scratch.auto_quarantine"]')).not.toBeNull();
   });

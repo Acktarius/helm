@@ -590,6 +590,27 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
         "type": "object"
       },
       {
+        "description": "Dry run returns missingLocations. Supply that exact map to confirm.",
+        "properties": {
+          "action": {
+            "enum": [
+              "remove-missing"
+            ],
+            "type": "string"
+          },
+          "reviewed": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      {
         "properties": {
           "action": {
             "enum": [

@@ -1067,11 +1067,12 @@ covered by Playwright against the real webview.
 Helm starts with no managed locations. In the desktop app or `helm-tui`, open
 **Tools → Managed Folders** (or press `Ctrl+P`, run **Open Settings**, and go
 to **Managed Folders**). Choose **Add a managed location**, enter the full path
-of an existing folder, and pick what it holds. The desktop wizard defaults to
-**All types (unified root)** (`mode = allocate`, `kinds = ["all"]`,
-`layout = by-kind`) with **Auto-configure tools** enabled and an optional
-**Pin to Favorites** switch. You can also narrow to selected types or one
-watched type. **Keep for** applies to matching folder notes in that location.
+of an existing folder, and review it. On desktop, **Preview** uses all types
+(`mode = allocate`, `kinds = ["all"]`, `layout = by-kind`) and their default
+keep times. Saving fills unset session paths and enables the managed environment
+in Helm terminals and commands without adding profiles or shell hooks. **Pin to Favorites** is optional.
+Select **Customize folder types, keep times and tools** to narrow the types,
+watch one type or configure tools. **Keep for** applies to matching folder notes in that location.
 Review the folders and keep dates in **Preview**, then save. After saving a
 location, Settings offers a one-click **Scan & Move existing folders** button.
 

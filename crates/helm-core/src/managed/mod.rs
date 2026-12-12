@@ -280,15 +280,33 @@ impl ManagedStore {
                 ));
             }
         }
-        let remove_root = matches!(edit, ManagedConfigEdit::RemoveRoot { .. });
+        let remove_root = matches!(
+            edit,
+            ManagedConfigEdit::RemoveRoot { .. } | ManagedConfigEdit::RemoveMissing { .. }
+        );
+        let mut missing_locations = std::collections::BTreeMap::new();
         let mut consequence = None;
         let mut change = self.change_config(dry_run, remove_root, |documents, config| {
+            let mut edit = edit;
+            if let ManagedConfigEdit::RemoveMissing { reviewed } = &mut edit {
+                missing_locations = documents.missing_locations(&self.dir, config);
+                if !dry_run && *reviewed != missing_locations {
+                    return Err(invalid(
+                        &self.dir.join(LOCAL),
+                        "paths",
+                        "the list of missing locations has changed",
+                        "check for missing locations again before removing them",
+                    ));
+                }
+                reviewed.clone_from(&missing_locations);
+            }
             let edit_for_note = edit.clone();
             documents.edit(&self.dir, config, edit)?;
             consequence = automatic_cleanup_consequence(documents, &edit_for_note);
             Ok(())
         })?;
         change.consequence = consequence;
+        change.missing_locations = missing_locations;
         Ok(change)
     }
 
@@ -358,6 +376,7 @@ impl ManagedStore {
             dry_run,
             files: files.into_iter().map(|file| file.change).collect(),
             consequence: None,
+            missing_locations: Default::default(),
         })
     }
 

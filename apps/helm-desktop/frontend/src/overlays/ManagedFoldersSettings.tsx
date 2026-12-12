@@ -118,9 +118,12 @@ export function ManagedFoldersSettings(props: {
   trackWrite: WriteTracker;
 }) {
   const [activeTab, setActiveTab] = createSignal<ManagedSettingsTab>("locations");
-  const [collapsedLocations, setCollapsedLocations] = createSignal<Record<string, boolean>>({});
+  const [expanded, setExpanded] = createSignal<string>();
+  const [advanced, setAdvanced] = createSignal(false);
+  const [filter, setFilter] = createSignal("");
   const [adding, setAdding] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
+  const [missing, setMissing] = createSignal<Record<string, string>>();
   const [stopping, setStopping] = createSignal<string>();
   const [reviewing, setReviewing] = createSignal<string>();
   const [failure, setFailure] = createSignal("");
@@ -136,6 +139,11 @@ export function ManagedFoldersSettings(props: {
   const schedule = () => props.snapshot?.schedule ?? { installed: false };
   const scheduleDesc = () => descriptions().get(SCHEDULE_DAILY_SETTING);
   const locations = () => values().filter(value => value.descriptionId === "root.id").map(value => String(value.value));
+  const visibleLocations = createMemo(() => {
+    const term = filter().trim().toLowerCase();
+    return locations().filter(id => !term || id.toLowerCase().includes(term)
+      || displayPath(String(valueByKey().get(`paths.${id}`)?.value ?? "")).toLowerCase().includes(term));
+  });
   const otherValues = () => values().filter(value =>
     !value.key.startsWith("root.") && !value.key.startsWith("paths.") && value.key !== "profiles");
   const policyValues = () => otherValues().filter(value =>
@@ -252,15 +260,20 @@ export function ManagedFoldersSettings(props: {
     if (!props.snapshot || !target || target.seq === handledTargetSeq) return;
     handledTargetSeq = target.seq;
     const nextTab = tabForManagedSetting(target.id);
+    setAdding(false);
+    setMissing(undefined);
+    setFilter("");
+    if (nextTab !== "locations") setAdvanced(true);
     setActiveTab(nextTab);
     const locId = locationIdForSetting(target.id);
     if (locId) {
-      setCollapsedLocations(prev => (prev[locId] ? { ...prev, [locId]: false } : prev));
+      setExpanded(locId);
     }
     focus(target.id);
   });
 
   function jumpToTab(tab: ManagedSettingsTab, settingId?: string) {
+    if (tab !== "locations") setAdvanced(true);
     setActiveTab(tab);
     if (settingId) focus(settingId);
   }
@@ -312,6 +325,7 @@ export function ManagedFoldersSettings(props: {
       await props.trackWrite(() => editManagedSettings(edit, false))();
       if (edit.action === "add-location") {
         setAdding(false);
+        setFilter("");
         setOfferScanAfterSave(true);
         const notes: string[] = [];
         if (options?.pinToFavorites) {
@@ -342,8 +356,16 @@ export function ManagedFoldersSettings(props: {
           }
         }
         setNotice(notes.length ? notes.join(" ") : "Location saved.");
+      } else if (edit.action === "remove-missing") {
+        const count = Object.keys(edit.reviewed ?? {}).length;
+        setMissing(undefined);
+        setFilter("");
+        setExpanded(undefined);
+        setNotice(`Removed ${count} missing ${count === 1 ? "location" : "locations"} from Settings. No files were deleted.`);
       } else if (edit.action === "remove-root") {
         setStopping(undefined);
+        setFilter("");
+        setExpanded(undefined);
         setNotice("Location removed.");
       } else {
         setNotice("Setting saved.");
@@ -351,10 +373,33 @@ export function ManagedFoldersSettings(props: {
       setReviewing(undefined);
       await props.onReload();
     } catch (error) {
+      if (edit.action === "remove-missing") setMissing(undefined);
       setFailure(managedSettingsError(error));
     } finally {
       setSaving(false);
       if (notice()) focus(target);
+      else if (edit.action === "remove-missing") focus("managed.missing");
+    }
+  }
+
+  async function checkMissing() {
+    setSaving(true);
+    setFailure("");
+    setNotice("");
+    setOfferScanAfterSave(false);
+    try {
+      const result = await editManagedSettings({ action: "remove-missing" }, true);
+      const paths = result.missingLocations;
+      if (paths && Object.keys(paths).length) {
+        setMissing(paths);
+      } else {
+        setNotice("No missing locations to remove. Helm keeps session locations and skips unavailable parent folders.");
+      }
+    } catch (error) {
+      setFailure(managedSettingsError(error));
+    } finally {
+      setSaving(false);
+      focus(missing() ? "managed.missing.cancel" : "managed.missing");
     }
   }
 
@@ -366,7 +411,7 @@ export function ManagedFoldersSettings(props: {
   }
 
   const isBusyFor = (key?: string) =>
-    saving() || adding() || !!stopping() || (!!reviewing() && reviewing() !== key);
+    saving() || adding() || !!missing() || !!stopping() || (!!reviewing() && reviewing() !== key);
 
   return (
     <section ref={section} class="managed-settings">
@@ -375,7 +420,7 @@ export function ManagedFoldersSettings(props: {
           <div class="managed-settings__hero-copy">
             <h3 class="settings-overlay__panel-title">Managed Folders</h3>
             <p class="settings-overlay__panel-copy">
-              Watch and organize temporary, scratch, cache, and build folders without touching your work.
+              Choose where Helm keeps temporary files, build output and caches.
             </p>
           </div>
           <Show when={props.snapshot && !adding() && locations().length > 0}>
@@ -384,7 +429,7 @@ export function ManagedFoldersSettings(props: {
               class="shell-overlay__btn shell-overlay__btn--primary managed-btn-with-icon"
               data-testid="managed-settings-add"
               data-setting-id={ADD_MANAGED_LOCATION}
-              disabled={saving() || !!stopping() || !!reviewing()}
+              disabled={isBusyFor()}
               onClick={openWizard}
             >
               <Glyph name="plus" class="managed-btn-icon" />Add location
@@ -395,88 +440,110 @@ export function ManagedFoldersSettings(props: {
         <Show when={props.snapshot}>
           {snapshot => (
             <>
-              <div class="managed-summary-strip" aria-label="Managed folders summary">
-                <button
-                  type="button"
-                  class="managed-summary-chip"
-                  onClick={() => jumpToTab("locations")}
-                >
-                  <Glyph name="dir" class="managed-summary-chip__icon" />
-                  <span>
-                    {locations().length === 0
-                      ? "No locations"
-                      : `${locations().length} ${locations().length === 1 ? "location" : "locations"}`}
+              <Show when={!adding()}>
+                <div class="managed-summary-strip">
+                  <button
+                    type="button"
+                    class="shell-overlay__btn managed-btn-with-icon"
+                    data-testid="managed-advanced"
+                    aria-expanded={advanced()}
+                    disabled={isBusyFor()}
+                    onClick={() => {
+                      setActiveTab("locations");
+                      setAdvanced(!advanced());
+                    }}
+                  >
+                    <Glyph name={advanced() ? "caretDown" : "caretRight"} class="managed-btn-icon" />
+                    Advanced settings
+                  </button>
+                  <span class="managed-control__help">
+                    {advanced() ? "Automation, tools and protection" : `${locations().length} ${locations().length === 1 ? "location" : "locations"}`}
+                    {!advanced() && schedule().installed ? " | Daily check on" : ""}
                   </span>
-                </button>
-                <Show when={scheduleDesc()}>
-                  <button
-                    type="button"
-                    class="managed-summary-chip"
-                    classList={{ "managed-summary-chip--on": schedule().installed }}
-                    onClick={() => jumpToTab("automation", SCHEDULE_DAILY_SETTING)}
-                  >
-                    <span
-                      class="managed-status-dot"
-                      classList={{ "managed-status-dot--on": schedule().installed }}
-                      aria-hidden="true"
-                    />
-                    <span>Daily check: {schedule().installed ? "On" : "Off"}</span>
-                  </button>
-                </Show>
-                <Show when={snapshot().tools.length > 0}>
-                  <button
-                    type="button"
-                    class="managed-summary-chip"
-                    classList={{ "managed-summary-chip--on": activeToolCount() > 0 }}
-                    onClick={() => jumpToTab("tools")}
-                  >
-                    <Glyph name="wrench" class="managed-summary-chip__icon" />
-                    <span>
-                      {activeToolCount()} of {snapshot().tools.length} tools on
-                    </span>
-                    <Show when={detectedToolCount() > 0}>
-                      <span class="managed-summary-chip__note">· {detectedToolCount()} in active folder</span>
-                    </Show>
-                  </button>
-                </Show>
-              </div>
-
-              <div
-                class="managed-tabs"
-                role="tablist"
-                aria-label="Managed folders settings"
-                data-testid="managed-settings-tabs"
-              >
-                <For each={TABS}>{(tab, index) => {
-                  const selected = () => activeTab() === tab.id;
-                  return (
+                  <Show when={activeTab() === "locations" && locations().length > 0}>
                     <button
                       type="button"
-                      role="tab"
-                      id={`managed-tab-${tab.id}`}
-                      aria-selected={selected()}
-                      aria-controls={`managed-tabpanel-${tab.id}`}
-                      tabIndex={selected() ? 0 : -1}
-                      class="managed-tab"
-                      classList={{ "managed-tab--active": selected() }}
-                      data-testid={`managed-tab-${tab.id}`}
-                      onClick={() => setActiveTab(tab.id)}
-                      onKeyDown={event => onTabKeyDown(event, index())}
-                    >
-                      <span>{tab.label}</span>
-                      <Show when={tab.id === "locations" && locations().length > 0}>
-                        <span class="managed-tab__count">{locations().length}</span>
-                      </Show>
-                      <Show when={tab.id === "automation" && schedule().installed}>
-                        <span class="managed-status-dot managed-status-dot--on" aria-hidden="true" />
-                      </Show>
-                      <Show when={tab.id === "tools" && activeToolCount() > 0}>
-                        <span class="managed-tab__count">{activeToolCount()}</span>
-                      </Show>
-                    </button>
-                  );
-                }}</For>
-              </div>
+                      class="shell-overlay__btn managed-remove-missing"
+                      data-testid="managed-remove-missing"
+                      data-setting-id="managed.missing"
+                      disabled={isBusyFor()}
+                      onClick={() => void checkMissing()}
+                    >Remove missing locations…</button>
+                  </Show>
+                </div>
+                <Show when={advanced() && !missing()}>
+                  <div class="managed-summary-strip">
+                    <Show when={scheduleDesc()}>
+                      <button
+                        type="button"
+                        class="managed-summary-chip"
+                        classList={{ "managed-summary-chip--on": schedule().installed }}
+                        onClick={() => jumpToTab("automation", SCHEDULE_DAILY_SETTING)}
+                      >
+                        <span
+                          class="managed-status-dot"
+                          classList={{ "managed-status-dot--on": schedule().installed }}
+                          aria-hidden="true"
+                        />
+                        <span>Daily check: {schedule().installed ? "On" : "Off"}</span>
+                      </button>
+                    </Show>
+                    <Show when={snapshot().tools.length > 0}>
+                      <button
+                        type="button"
+                        class="managed-summary-chip"
+                        classList={{ "managed-summary-chip--on": activeToolCount() > 0 }}
+                        onClick={() => jumpToTab("tools")}
+                      >
+                        <Glyph name="wrench" class="managed-summary-chip__icon" />
+                        <span>
+                          {activeToolCount()} of {snapshot().tools.length} tools on
+                        </span>
+                        <Show when={detectedToolCount() > 0}>
+                          <span class="managed-summary-chip__note">· {detectedToolCount()} in active folder</span>
+                        </Show>
+                      </button>
+                    </Show>
+                  </div>
+
+                  <div
+                    class="managed-tabs"
+                    role="tablist"
+                    aria-label="Managed folders settings"
+                    data-testid="managed-settings-tabs"
+                  >
+                    <For each={TABS}>{(tab, index) => {
+                      const selected = () => activeTab() === tab.id;
+                      return (
+                        <button
+                          type="button"
+                          role="tab"
+                          id={`managed-tab-${tab.id}`}
+                          aria-selected={selected()}
+                          aria-controls={`managed-tabpanel-${tab.id}`}
+                          tabIndex={selected() ? 0 : -1}
+                          class="managed-tab"
+                          classList={{ "managed-tab--active": selected() }}
+                          data-testid={`managed-tab-${tab.id}`}
+                          onClick={() => setActiveTab(tab.id)}
+                          onKeyDown={event => onTabKeyDown(event, index())}
+                        >
+                          <span>{tab.label}</span>
+                          <Show when={tab.id === "locations" && locations().length > 0}>
+                            <span class="managed-tab__count">{locations().length}</span>
+                          </Show>
+                          <Show when={tab.id === "automation" && schedule().installed}>
+                            <span class="managed-status-dot managed-status-dot--on" aria-hidden="true" />
+                          </Show>
+                          <Show when={tab.id === "tools" && activeToolCount() > 0}>
+                            <span class="managed-tab__count">{activeToolCount()}</span>
+                          </Show>
+                        </button>
+                      );
+                    }}</For>
+                  </div>
+                </Show>
+              </Show>
             </>
           )}
         </Show>
@@ -529,8 +596,8 @@ export function ManagedFoldersSettings(props: {
           <Show when={activeTab() === "locations"}>
             <div
               id="managed-tabpanel-locations"
-              role="tabpanel"
-              aria-labelledby="managed-tab-locations"
+              role={advanced() && !adding() && !missing() ? "tabpanel" : undefined}
+              aria-labelledby={advanced() && !adding() && !missing() ? "managed-tab-locations" : undefined}
               class="managed-tabpanel"
             >
               <Show when={adding()}>
@@ -562,7 +629,7 @@ export function ManagedFoldersSettings(props: {
                     class="shell-overlay__btn shell-overlay__btn--primary managed-btn-with-icon"
                     data-testid="managed-settings-add"
                     data-setting-id={ADD_MANAGED_LOCATION}
-                    disabled={saving() || !!stopping() || !!reviewing()}
+                    disabled={isBusyFor()}
                     onClick={openWizard}
                   >
                     <Glyph name="plus" class="managed-btn-icon" />Add a managed location
@@ -570,19 +637,57 @@ export function ManagedFoldersSettings(props: {
                 </div>
               </Show>
 
-              <div class="managed-cards">
-                <For each={locations()}>{id => (
+              <Show when={missing()}>{paths => (
+                <section class="managed-confirm" data-testid="managed-missing-review">
+                  <h4 class="managed-confirm__title">
+                    Remove {Object.keys(paths()).length} missing {Object.keys(paths()).length === 1 ? "location" : "locations"}?
+                  </h4>
+                  <p class="managed-confirm__copy">
+                    Helm checked all saved locations. Only the entries listed below will be removed from Settings.
+                    No files will be deleted. Session locations and folders with unavailable parents are skipped.
+                  </p>
+                  <ul class="managed-missing-list" aria-label="Missing locations" tabIndex={0}>
+                    <For each={Object.entries(paths())}>{([id, path]) => (
+                      <li class="managed-confirm__path"><strong>{id}</strong> {displayPath(path)}</li>
+                    )}</For>
+                  </ul>
+                  <div class="managed-settings__actions">
+                    <button type="button" class="shell-overlay__btn" data-testid="managed-missing-cancel"
+                      data-setting-id="managed.missing.cancel" disabled={saving()}
+                      onClick={() => { setMissing(undefined); focus("managed.missing"); }}>Cancel</button>
+                    <button type="button" class="shell-overlay__btn shell-overlay__btn--danger"
+                      data-testid="managed-missing-confirm" disabled={saving()}
+                      onClick={() => void save({ action: "remove-missing", reviewed: paths() }, ADD_MANAGED_LOCATION)}>
+                      Remove {Object.keys(paths()).length} from Settings
+                    </button>
+                  </div>
+                </section>
+              )}</Show>
+              <Show when={!adding() && !missing() && locations().length > 1}>
+                <input
+                  class="shell-overlay__filter"
+                  type="search"
+                  aria-label="Find a location by name or path"
+                  placeholder="Find a location by name or path"
+                  data-testid="managed-filter"
+                  value={filter()}
+                  disabled={isBusyFor()}
+                  onInput={event => setFilter(event.currentTarget.value)}
+                />
+                <Show when={!visibleLocations().length}>
+                  <p class="managed-control__help">No matching locations. Try another name or path.</p>
+                </Show>
+              </Show>
+              <div class="managed-cards" hidden={adding() || !!missing()}>
+                <For each={visibleLocations()}>{id => (
                   <ManagedLocationCard
                     id={id}
                     snapshot={snapshot()}
                     descriptions={descriptions()}
                     valueByKey={valueByKey()}
                     locations={locations()}
-                    collapsible={locations().length > 1}
-                    collapsed={!!collapsedLocations()[id]}
-                    onToggleCollapse={() =>
-                      setCollapsedLocations(prev => ({ ...prev, [id]: !prev[id] }))
-                    }
+                    collapsed={expanded() !== id}
+                    onToggleCollapse={() => setExpanded(current => current === id ? undefined : id)}
                     scheduleInstalled={schedule().installed}
                     stopping={stopping() === id}
                     busyFor={isBusyFor}
@@ -1040,7 +1145,6 @@ function ManagedLocationCard(props: {
   descriptions: Map<string, ManagedSettingDescription>;
   valueByKey: Map<string, ManagedSettingValue>;
   locations: string[];
-  collapsible: boolean;
   collapsed: boolean;
   onToggleCollapse: () => void;
   scheduleInstalled: boolean;
@@ -1135,12 +1239,8 @@ function ManagedLocationCard(props: {
                 data-setting-id={`root.${props.id}.id`}
                 class="managed-card__name"
               >{props.id}</h5>
-              <Show when={locSource()}>
-                {src => (
-                  <span class="managed-pill" classList={{ "managed-pill--project": src().kind === "project" }}>
-                    {sourceSummary(src()).kind}
-                  </span>
-                )}
+              <Show when={locSource()?.kind === "project"}>
+                <span class="managed-pill managed-pill--project">Project</span>
               </Show>
               <Show when={modeSummary()}>
                 {m => <span class="managed-pill">{m()}</span>}
@@ -1155,7 +1255,7 @@ function ManagedLocationCard(props: {
           </div>
         </div>
         <div class="managed-card__head-actions">
-          <Show when={locSource()?.kind !== "project" && !props.stopping}>
+          <Show when={!props.collapsed && locSource()?.kind !== "project" && !props.stopping}>
             <button
               type="button"
               class="shell-overlay__btn managed-stop-btn"
@@ -1166,17 +1266,18 @@ function ManagedLocationCard(props: {
               onClick={props.onRequestStop}
             >Stop managing</button>
           </Show>
-          <Show when={props.collapsible}>
-            <button
-              type="button"
-              class="shell-overlay__btn managed-collapse-btn"
-              aria-expanded={!props.collapsed}
-              aria-label={props.collapsed ? `Expand ${props.id}` : `Collapse ${props.id}`}
-              onClick={props.onToggleCollapse}
-            >
-              <Glyph name={props.collapsed ? "caretRight" : "caretDown"} class="managed-btn-icon" />
-            </button>
-          </Show>
+          <button
+            type="button"
+            class="shell-overlay__btn managed-btn-with-icon"
+            data-testid={`managed-details-${props.id}`}
+            disabled={props.busyFor()}
+            aria-expanded={!props.collapsed}
+            aria-label={`${props.collapsed ? "Show" : "Hide"} details for ${props.id}`}
+            onClick={props.onToggleCollapse}
+          >
+            {props.collapsed ? "Details" : "Hide details"}
+            <Glyph name={props.collapsed ? "caretRight" : "caretDown"} class="managed-btn-icon" />
+          </button>
         </div>
       </div>
 

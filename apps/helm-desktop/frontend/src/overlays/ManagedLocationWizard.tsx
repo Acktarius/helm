@@ -43,14 +43,15 @@ export function ManagedLocationWizard(props: {
   const [step, setStep] = createSignal<Step>("folder");
   const [path, setPath] = createSignal("");
   const [name, setName] = createSignal<string>();
-  const [scope, setScope] = createSignal<KindScope>("all");
+  const [custom, setCustom] = createSignal(false);
+  const [customScope, setScope] = createSignal<KindScope>("all");
   const [selectedKinds, setSelectedKinds] = createSignal<string[]>(
     (props.settings.kinds ?? []).slice(0, 2).map(k => k.id),
   );
   const [type, setType] = createSignal(firstType?.id ?? "");
-  const [autoTools, setAutoTools] = createSignal(true);
+  const [configureTools, setAutoTools] = createSignal(true);
   const [pinFavorite, setPinFavorite] = createSignal(false);
-  const [days, setDays] = createSignal("");
+  const [customDays, setDays] = createSignal("");
   const [pickingFolder, setPickingFolder] = createSignal(false);
   const [validated, setValidated] = createSignal<string>();
   const [validationError, setValidationError] = createSignal("");
@@ -68,6 +69,10 @@ export function ManagedLocationWizard(props: {
   let previewHeading: HTMLHeadingElement | undefined;
   let refreshPreview = false;
 
+  const scope = () => custom() ? customScope() : "all";
+  const autoTools = () => custom() && configureTools();
+  const days = () => custom() ? customDays() : "";
+  const steps = createMemo(() => custom() ? STEPS : STEPS.filter(item => item.id === "folder" || item.id === "preview"));
   const chosen = () => props.settings.kinds?.find(kind => kind.id === type());
   const keepDescription = () => props.settings.descriptions.find(setting => setting.id === "root.<id>.retain_days");
   const pathDescription = () => props.settings.descriptions.find(setting => setting.id === "paths.<id>");
@@ -99,7 +104,7 @@ export function ManagedLocationWizard(props: {
   });
   const key = () => JSON.stringify(draft());
   const ready = () => key() === validated() && (scope() !== "selected" || selectedKinds().length > 0);
-  const stepIndex = () => STEPS.findIndex(item => item.id === step());
+  const stepIndex = () => steps().findIndex(item => item.id === step());
 
   createEffect(() => {
     const current = draft();
@@ -207,15 +212,13 @@ export function ManagedLocationWizard(props: {
 
   function next() {
     if (!ready() || props.busy) return;
-    if (step() === "folder") navigate("type");
-    else if (step() === "type") navigate("keep");
-    else if (step() === "keep") navigate("preview");
+    const target = steps()[stepIndex() + 1];
+    if (target) navigate(target.id);
   }
 
   function back() {
-    if (step() === "type") navigate("folder");
-    else if (step() === "keep") navigate("type");
-    else if (step() === "preview") navigate("keep");
+    const target = steps()[stepIndex() - 1];
+    if (target) navigate(target.id);
   }
 
   async function browseFolder() {
@@ -257,7 +260,7 @@ export function ManagedLocationWizard(props: {
           <h4 class="managed-wizard__title">Add a managed location</h4>
         </div>
         <ol class="managed-stepper" aria-label="Setup steps">
-          <For each={STEPS}>{(item, index) => (
+          <For each={steps()}>{(item, index) => (
             <li
               class="managed-stepper__step"
               classList={{
@@ -314,7 +317,7 @@ export function ManagedLocationWizard(props: {
               </p>
             </div>
             <div class="managed-wizard__field">
-              <label for="managed-location-name" class="managed-control__label">Managed location name</label>
+              <label for="managed-location-name" class="managed-control__label">Name</label>
               <input
                 id="managed-location-name"
                 class="shell-overlay__filter managed-input"
@@ -323,9 +326,23 @@ export function ManagedLocationWizard(props: {
                 autocomplete="off"
               />
               <p class="managed-control__help">
-                Short identifier shared across machines. Auto-filled from the folder name.
+                Helm suggests a name from the folder you choose.
               </p>
             </div>
+            <label class="managed-check-card">
+              <input
+                type="checkbox"
+                data-testid="managed-customize"
+                checked={custom()}
+                onChange={event => setCustom(event.currentTarget.checked)}
+              />
+              <span class="managed-check-card__body">
+                <span class="managed-control__label">Customize folder types, keep times and tools</span>
+                <span class="managed-control__help">
+                  Leave this off to group folders by type and use the default keep times.
+                </span>
+              </span>
+            </label>
           </Match>
 
           <Match when={step() === "type"}>
@@ -496,13 +513,13 @@ export function ManagedLocationWizard(props: {
 
           <Match when={step() === "preview"}>
             <h4 ref={previewHeading} tabIndex={-1} class="managed-wizard__preview-title">
-              Preview what Helm will report
+              Review this location
             </h4>
             <div class="managed-draft-summary">
               <span class="managed-pill">{id()}</span>
               <span class="managed-draft-summary__path" title={displayPath(path().trim())}>{displayPath(path().trim())}</span>
               <Show when={scope() === "all"}>
-                <span class="managed-pill">All types (unified root)</span>
+                <span class="managed-pill">All types</span>
               </Show>
               <Show when={scope() === "selected"}>
                 <span class="managed-pill">{selectedKinds().join(", ")}</span>
@@ -517,6 +534,12 @@ export function ManagedLocationWizard(props: {
                 <span class="managed-pill">{days()} days</span>
               </Show>
             </div>
+            <Show when={!custom()}>
+              <p class="managed-control__help">
+                Helm will use this location for any missing session folders and turn on managed folders for
+                new Helm terminals and commands. Saving won’t move or delete files or install shell hooks.
+              </p>
+            </Show>
             <label class="managed-check-card">
               <input
                 type="checkbox"
@@ -665,7 +688,7 @@ export function ManagedLocationWizard(props: {
                 data-testid="managed-location-next"
                 disabled={props.busy || !ready()}
               >
-                {step() === "keep" ? "Preview" : "Next"}
+                {steps()[stepIndex() + 1]?.id === "preview" ? "Preview" : "Next"}
               </button>
             }
           >

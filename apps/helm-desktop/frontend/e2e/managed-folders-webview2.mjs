@@ -108,18 +108,31 @@ try {
 
   phase = "first-location wizard";
   await fixture.noConfigYet();
-  await command("Open Settings");
-  const managedSection = settings.locator("#settings-section-option-managed");
-  for (let step = 0; step < 6 && await managedSection.getAttribute("aria-selected") !== "true"; step++) {
-    await keyboard.press("ArrowDown");
+  async function openManagedSettings() {
+    await command("Open Settings");
+    const managedSection = settings.locator("#settings-section-option-managed");
+    for (let step = 0; step < 16 && await managedSection.getAttribute("aria-selected") !== "true"; step++) {
+      await keyboard.press("ArrowDown");
+    }
+    await expect(managedSection).toHaveAttribute("aria-selected", "true");
   }
-  await expect(managedSection).toHaveAttribute("aria-selected", "true");
+  await openManagedSettings();
   await activate(add);
   await expect(path).toBeFocused();
   await keyboard.type(fixture.root);
+  await expect(next).toHaveText("Preview");
   await activate(next);
+  await expect(wizard.getByRole("heading", { name: "Review this location" })).toBeVisible();
+  await fixture.noConfigYet();
+  await activate(wizard.getByRole("button", { name: "Back", exact: true }));
+  await tabTo(wizard.getByTestId("managed-customize"));
+  await keyboard.press("Space");
+  await activate(next);
+  await expect(wizard.getByTestId("managed-scope-all")).toBeFocused();
+  await keyboard.press("ArrowLeft");
+  await expect(wizard.getByTestId("managed-scope-one")).toBeChecked();
   const type = wizard.getByTestId("managed-location-type");
-  await expect(type).toBeFocused();
+  await tabTo(type);
   await expect(type).toHaveValue("tmp");
   await activate(next);
   const days = wizard.getByTestId("managed-location-days");
@@ -213,17 +226,63 @@ try {
   const operations = page.getByRole("complementary", { name: "Operations" });
   await expect(operations).toBeVisible();
   await expect(operations.getByRole("tab", { name: /History/ })).toHaveAttribute("aria-selected", "true");
-  await expect(operations.getByText(quarantined, { exact: false })).toBeVisible();
+  // History summarizes renames. Open Details to verify the complete destination.
+  await operations.getByRole("button", { name: "Details", exact: true }).press("Enter");
+  await expect(page.getByText(quarantined, { exact: false }).first()).toBeVisible();
+  await keyboard.press("Escape");
+  await expect(page.getByText(quarantined, { exact: false })).toHaveCount(0);
   const undo = operations.getByTestId("drawer-undo");
   await expect(undo).toHaveAttribute("aria-disabled", "false");
   await expect(undo).toHaveAccessibleName(/Undo.*Ctrl\+Z/);
-  // The pane switch owns Tab. Use the shortcut advertised by the drawer.
+  // Return keyboard focus to the pane before invoking the global shortcut.
+  await keyboard.press("Escape");
+  await expect(operations).toBeHidden();
   await keyboard.press("Control+z");
   await expect.poll(async () => {
     try { await fixture.originalFiles(); return true; } catch { return false; }
   }).toBe(true);
   expect(await exists(quarantined)).toBe(false);
   await fixture.assertPinned();
+  phase = "quick setup and location filter";
+  await openManagedSettings();
+  const before = await fixture.effectiveSettings();
+  await activate(add);
+  await keyboard.type(fixture.start);
+  await activate(next);
+  await expect(wizard.getByTestId("managed-location-wiring")).toHaveCount(0);
+  await activate(wizard.getByTestId("managed-location-save"));
+  await expect(settings.getByText("Location saved.", { exact: true })).toBeVisible();
+  const after = await fixture.effectiveSettings();
+  const id = basename(fixture.start);
+  expect(after.roots.find(root => root.id === id)).toMatchObject({
+    mode: "allocate", kinds: ["all"], layout: "by-kind",
+  });
+  expect(after.sessions).toMatchObject({ root: id, caches: id, scratch: id, autoEnv: true });
+  expect(after.profiles).toEqual(before.profiles);
+  await tabTo(settings.getByTestId("managed-filter"));
+  await keyboard.type(id);
+  await expect(settings.getByTestId(`managed-details-${id}`)).toHaveAttribute("aria-expanded", "false");
+  await expect(settings.getByTestId(`managed-details-${basename(fixture.root)}`)).toHaveCount(0);
+  await fixture.originalFiles();
+  phase = "remove missing locations";
+  await activate(settings.getByRole("button", { name: "Done", exact: true }));
+  await expect(settings).toBeHidden();
+  await fixture.addMissingLocations();
+  await openManagedSettings();
+  const removeMissing = settings.getByTestId("managed-remove-missing");
+  await activate(removeMissing);
+  const review = settings.getByTestId("managed-missing-review");
+  await expect(review.getByRole("listitem")).toHaveCount(2);
+  await expect(review).toContainText("watch-one");
+  await expect(review).toContainText("watch-two");
+  await expect(settings.getByTestId("managed-missing-cancel")).toBeFocused();
+  await keyboard.press("Enter");
+  expect((await fixture.effectiveSettings()).roots).toHaveLength(4);
+  await activate(removeMissing);
+  await activate(settings.getByTestId("managed-missing-confirm"));
+  await expect(settings.getByText(/Removed 2 missing locations/)).toBeVisible();
+  expect(await fixture.effectiveSettings()).toEqual(after);
+  await fixture.originalFiles();
   console.log("Windows WebView2 managed folders product journey passed");
 } catch (error) {
   const screen = page ? await page.locator("body").innerText({ timeout: 2000 }).catch(() => "") : "";

@@ -21064,6 +21064,12 @@ expression: rendered
           "items": {
             "$ref": "#/definitions/ManagedConfigFileChange"
           }
+        },
+        "missingLocations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
         }
       }
     },
@@ -21130,6 +21136,27 @@ expression: rendered
             },
             "id": {
               "type": "string"
+            }
+          }
+        },
+        {
+          "description": "Dry run returns missingLocations. Supply that exact map to confirm.",
+          "type": "object",
+          "required": [
+            "action"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "remove-missing"
+              ]
+            },
+            "reviewed": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
             }
           }
         },

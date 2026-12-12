@@ -482,6 +482,11 @@ enum ConfigAction {
     },
     /// Add a folder and optionally give one or more types a keep time at this location.
     AddLocation(Box<AddLocationArgs>),
+    /// Forget missing locations with reachable parents. Never deletes files.
+    RemoveMissing {
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Remove a managed location from the report.
     RemoveRoot {
         id: String,
@@ -1502,6 +1507,25 @@ fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), 
                 },
             };
             return add_location(store, edit, dry_run, wire);
+        }
+        ConfigAction::RemoveMissing { dry_run } => {
+            let preview = store
+                .edit_config(
+                    ManagedConfigEdit::RemoveMissing {
+                        reviewed: Default::default(),
+                    },
+                    true,
+                )
+                .map_err(fail)?;
+            if dry_run {
+                return print_json(serde_json::to_value(preview));
+            }
+            (
+                ManagedConfigEdit::RemoveMissing {
+                    reviewed: preview.missing_locations,
+                },
+                false,
+            )
         }
         ConfigAction::RemoveRoot { id, dry_run } => (ManagedConfigEdit::RemoveRoot { id }, dry_run),
         ConfigAction::Set {

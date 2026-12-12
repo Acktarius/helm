@@ -17,7 +17,7 @@ export const FOOTER_IDLE_COPY: Record<SettingsSectionId, string> = {
   vcs: "Changes apply immediately.",
   archives: "Changes apply immediately.",
   general: "Changes apply immediately.",
-  managed: "Review and save a location to start tracking its folders.",
+  managed: "Adding a location leaves existing files in place.",
 };
 
 export class SettingsSaveTracker {
