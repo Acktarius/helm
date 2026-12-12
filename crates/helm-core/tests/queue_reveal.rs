@@ -1,4 +1,4 @@
-//! `queue.reveal` / `Command::RevealJobPath` on finished jobs, driven through
+//! `queue.reveal` / `Command::RevealJobPath` on active and finished jobs, driven through
 //! `handle_command` against a `FakeVfs` and a real engine.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -345,7 +345,7 @@ fn unavailable_destination_is_a_typed_error_naming_it_with_panes_untouched() {
 }
 
 #[test]
-fn a_job_still_running_is_not_in_history() {
+fn a_running_copy_reveals_its_source_before_entering_history() {
     let mut rig = Rig::new(pictures(), "/Work", "/Work");
     let (hang, gate) = FaultRule::hang(OpKind::Read);
     rig.vfs
@@ -361,14 +361,23 @@ fn a_job_still_running_is_not_in_history() {
         ))
         .unwrap();
     assert!(gate.wait_until_entered(Duration::from_secs(5)));
-    let left = rig.pane(PaneSide::Left);
+    let right = rig.pane(PaneSide::Right);
 
-    let error = rig.reveal(job, RevealWhich::Source, None).unwrap_err();
-
+    let reply = rig.reveal(job, RevealWhich::Source, None);
+    let history = rig
+        .engine
+        .queue_window(helm_ops::QueueView::History, 0, 1, None);
     gate.release();
     assert!(rig.engine.wait(job).unwrap().is_terminal());
-    assert_eq!(error.kind, ApiErrorKind::UnknownJob);
-    assert_eq!(rig.pane(PaneSide::Left), left);
+
+    assert_eq!(history.total, 0);
+    assert_eq!(
+        reply.unwrap(),
+        revealed("/Pictures/Lisbon", "/Pictures/Lisbon/IMG_2.jpg", None)
+    );
+    assert_eq!(rig.path(PaneSide::Left), vp("/Pictures/Lisbon"));
+    assert_eq!(rig.cursor(PaneSide::Left).as_deref(), Some("IMG_2.jpg"));
+    assert_eq!(rig.pane(PaneSide::Right), right);
 }
 
 #[test]
