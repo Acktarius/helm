@@ -453,6 +453,14 @@ expression: rendered
               "type": "string"
             }
           ]
+        },
+        "TlsMode": {
+          "enum": [
+            "explicit",
+            "implicit",
+            "none"
+          ],
+          "type": "string"
         }
       },
       "description": "The wire-local argument for `connections.attempt.begin`.\n\n`attempt` is caller-named (the `locations.browse_shares request_id` idiom). `password` is a secret-bearing command field only: it never appears in a snapshot, a log line or an error — [`Debug`] renders it redacted, the same convention [`crate::command::LocationsConnectArgs`] and [`helm_vfs::SftpConnectOptions`] use.",
@@ -484,6 +492,18 @@ expression: rendered
           ],
           "default": "password",
           "description": "SFTP sign-in method: `password` (default), `key` or `agent`."
+        },
+        "base_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bearer": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "host": {
           "description": "Hostname or IP.",
@@ -567,6 +587,22 @@ expression: rendered
           "default": false,
           "description": "Explicit consent to write the password to the keychain, only after a successful authentication.",
           "type": "boolean"
+        },
+        "tls_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TlsMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unencrypted": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "username": {
           "default": null,
@@ -826,6 +862,14 @@ expression: rendered
               "type": "string"
             }
           ]
+        },
+        "TlsMode": {
+          "enum": [
+            "explicit",
+            "implicit",
+            "none"
+          ],
+          "type": "string"
         }
       },
       "description": "Create a saved record under a fresh stable id (`connections.create`).\n\nThe stable-ID counterpart of [`ConnectionsSaveArgs`]: an existing nickname is a typed collision error instead of the legacy upsert. No password field — credentials stay in the OS keychain.",
@@ -843,6 +887,18 @@ expression: rendered
           "default": false,
           "description": "When true, workspace open may attempt a best-effort reconnect.",
           "type": "boolean"
+        },
+        "base_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bearer": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "host": {
           "description": "Hostname or IP.",
@@ -865,7 +921,7 @@ expression: rendered
           "type": "string"
         },
         "port": {
-          "default": 22,
+          "default": 0,
           "description": "TCP port (defaults to 22).",
           "format": "uint16",
           "minimum": 0.0,
@@ -883,6 +939,22 @@ expression: rendered
           "description": "SMB share name. Required for `kind=smb`; omitted for SFTP.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "tls_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TlsMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unencrypted": {
+          "type": [
+            "boolean",
             "null"
           ]
         },
@@ -1019,6 +1091,14 @@ expression: rendered
               "type": "string"
             }
           ]
+        },
+        "TlsMode": {
+          "enum": [
+            "explicit",
+            "implicit",
+            "none"
+          ],
+          "type": "string"
         }
       },
       "description": "Persist a saved remote connection (`connections.save`). No password field — credentials stay in the OS keychain.",
@@ -1036,6 +1116,18 @@ expression: rendered
           "default": false,
           "description": "When true, workspace open may attempt a best-effort reconnect.",
           "type": "boolean"
+        },
+        "base_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bearer": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "host": {
           "description": "Hostname or IP.",
@@ -1058,7 +1150,7 @@ expression: rendered
           "type": "string"
         },
         "port": {
-          "default": 22,
+          "default": 0,
           "description": "TCP port (defaults to 22).",
           "format": "uint16",
           "minimum": 0.0,
@@ -1076,6 +1168,22 @@ expression: rendered
           "description": "SMB share name. Present for `kind=smb`; omitted for SFTP.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "tls_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TlsMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unencrypted": {
+          "type": [
+            "boolean",
             "null"
           ]
         },
@@ -1125,6 +1233,14 @@ expression: rendered
               "type": "string"
             }
           ]
+        },
+        "TlsMode": {
+          "enum": [
+            "explicit",
+            "implicit",
+            "none"
+          ],
+          "type": "string"
         }
       },
       "description": "Update the record a stable id addresses (`connections.update`).\n\nEvery field but the address is optional: an omitted field keeps its stored value. A field is never reset to a default implicitly — send the record's full values when a replace is intended. A nickname owned by a *different* record is a typed collision error.\n\n`remote_root` and `share` are the exception that proves the rule: they are genuinely optional on the record, so \"keep\" and \"clear\" must be distinguishable. They use [`ConnectionFieldUpdate`] — a bare JSON value sets, a bare `null` clears, an absent field keeps — because a plain `Option<String>` maps both `null` and an omitted field to `None` and would make clearing a stored start folder or share impossible (group-2 carry-over finding).",
@@ -1142,6 +1258,18 @@ expression: rendered
         },
         "auto_reconnect": {
           "description": "Replacement startup choice. Omitted → keep the current flag.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "base_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bearer": {
           "type": [
             "boolean",
             "null"
@@ -1199,6 +1327,22 @@ expression: rendered
           "description": "Replacement SMB share: absent keeps it, `null` clears it, a string sets it.\n\nSchema override as for [`Self::remote_root`]: the published shape must be the nullable string this field really deserializes.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "tls_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TlsMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unencrypted": {
+          "type": [
+            "boolean",
             "null"
           ]
         },
@@ -4577,6 +4721,47 @@ expression: rendered
           "oneOf": [
             {
               "additionalProperties": false,
+              "properties": {
+                "host": {
+                  "type": "string"
+                },
+                "port": {
+                  "format": "uint16",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "protocol": {
+                  "enum": [
+                    "transfer"
+                  ],
+                  "type": "string"
+                },
+                "relative_path": {
+                  "type": "string"
+                },
+                "root": {
+                  "type": "string"
+                },
+                "transport": {
+                  "$ref": "#/definitions/TransferProtocol"
+                },
+                "username": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "host",
+                "port",
+                "protocol",
+                "relative_path",
+                "root",
+                "transport",
+                "username"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
               "description": "Exact SMB endpoint and path within the share.",
               "properties": {
                 "host": {
@@ -4638,6 +4823,43 @@ expression: rendered
                 "relative_path",
                 "root",
                 "username"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "TransferProtocol": {
+          "description": "The exact transport, including the credential boundary for insecure profiles.",
+          "oneOf": [
+            {
+              "enum": [
+                "ftp",
+                "ftps",
+                "implicit_ftps"
+              ],
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "web_dav": {
+                  "properties": {
+                    "bearer": {
+                      "type": "boolean"
+                    },
+                    "unencrypted": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "bearer",
+                    "unencrypted"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "web_dav"
               ],
               "type": "object"
             }
@@ -5292,6 +5514,47 @@ expression: rendered
           "oneOf": [
             {
               "additionalProperties": false,
+              "properties": {
+                "host": {
+                  "type": "string"
+                },
+                "port": {
+                  "format": "uint16",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "protocol": {
+                  "enum": [
+                    "transfer"
+                  ],
+                  "type": "string"
+                },
+                "relative_path": {
+                  "type": "string"
+                },
+                "root": {
+                  "type": "string"
+                },
+                "transport": {
+                  "$ref": "#/definitions/TransferProtocol"
+                },
+                "username": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "host",
+                "port",
+                "protocol",
+                "relative_path",
+                "root",
+                "transport",
+                "username"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
               "description": "Exact SMB endpoint and path within the share.",
               "properties": {
                 "host": {
@@ -5353,6 +5616,43 @@ expression: rendered
                 "relative_path",
                 "root",
                 "username"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "TransferProtocol": {
+          "description": "The exact transport, including the credential boundary for insecure profiles.",
+          "oneOf": [
+            {
+              "enum": [
+                "ftp",
+                "ftps",
+                "implicit_ftps"
+              ],
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "web_dav": {
+                  "properties": {
+                    "bearer": {
+                      "type": "boolean"
+                    },
+                    "unencrypted": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "bearer",
+                    "unencrypted"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "web_dav"
               ],
               "type": "object"
             }
@@ -13265,6 +13565,14 @@ expression: rendered
               "type": "string"
             }
           ]
+        },
+        "TlsMode": {
+          "enum": [
+            "explicit",
+            "implicit",
+            "none"
+          ],
+          "type": "string"
         }
       },
       "description": "SFTP connection parameters for `locations.connect`.",
@@ -13283,6 +13591,18 @@ expression: rendered
           "default": "password",
           "description": "SFTP sign-in method: `password` (default), `key` or `agent`."
         },
+        "base_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bearer": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "host": {
           "description": "Hostname or IP.",
           "type": "string"
@@ -13298,6 +13618,10 @@ expression: rendered
             "string",
             "null"
           ]
+        },
+        "kind": {
+          "default": "sftp",
+          "type": "string"
         },
         "known_hosts_path": {
           "default": null,
@@ -13325,7 +13649,7 @@ expression: rendered
           "type": "string"
         },
         "port": {
-          "default": 22,
+          "default": 0,
           "description": "TCP port (defaults to 22).",
           "format": "uint16",
           "minimum": 0.0,
@@ -13340,6 +13664,22 @@ expression: rendered
           "default": false,
           "description": "After successful auth, store the password in the OS keychain.",
           "type": "boolean"
+        },
+        "tls_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TlsMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unencrypted": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "username": {
           "description": "SSH username.",

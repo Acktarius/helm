@@ -14,3 +14,7 @@
 - [x] 3.2 Regenerate desktop API types and extend Desktop Connect to Server and remote pane chrome (including unencrypted warnings for plain FTP/HTTP); verify Vitest tests, contrast gate, and `vite build`.
 - [x] 3.3 Extend TUI Connect dialog for FTPS/FTP and WebDAV; verify `cargo test -p helm-tui`.
 - [ ] 3.4 Update `docs/user-guide.md`, `docs/tc-migration.md`, and `docs/roadmap.md` (R12); verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.
+
+## Product loop
+
+The headless CLI test `workspace_network_connections::additional_remote_protocols_mount_list_and_store_only_with_consent` passed on Windows. It opened the embedded FTP and HTTP WebDAV locations, checked the mounted pane entries and verified credential storage consent. Provider conformance tests covered the same file operations over explicit FTPS, implicit FTPS and HTTPS with fixture certificates. No public server or system trust-store changes were needed.
