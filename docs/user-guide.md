@@ -1292,15 +1292,19 @@ offer off in Settings → General → **Offer to retry with administrator rights
 Look in the linked job for the result of each action. **Done** means it
 succeeded. **Changed** means the file or folder no longer matches the review.
 **Still denied** means even the administrator could not make the change.
+Helm won’t take ownership or change permissions to get around that refusal.
 Check both paths after **Unknown**, which can follow an interruption.
 A finished job keeps its original errors. A paused question returns if its
 retry fails. Changes made with administrator rights cannot be undone, and
 Undo cannot step past those changes.
 
-Use the installed Windows MSI or Debian package. On Windows, UAC must be
-enabled. An unsigned build can show an unknown publisher. Decline if you
-cannot verify the installed helper. Linux needs a running authentication
-agent. If another process can swap a name in a folder, Helm refuses to remove,
+Use the installed Windows MSI or Debian package. If UAC is turned off or
+[Windows policy allows elevation without prompting](https://learn.microsoft.com/en-us/windows/security/threat-protection/security-policy-settings/user-account-control-behavior-of-the-elevation-prompt-for-administrators-in-admin-approval-mode),
+Windows may approve an administrator’s request without another prompt.
+Helm still asks you to review the actions first. An unsigned build can show
+an unknown publisher. Decline if you cannot verify the installed helper.
+
+Linux needs a running authentication agent. If another process can swap a name in a folder, Helm refuses to remove,
 rename or replace it. Checking after deletion could be too late. You can
 still create a new folder or copy to a new name where the filesystem supports
 safe publication. Portable builds, AppImage and macOS have no elevated retry.
