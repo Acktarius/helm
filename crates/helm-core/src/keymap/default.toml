@@ -408,6 +408,10 @@ chord = "F5"
 command = "file.copy"
 
 [[binding]]
+chord = "Ctrl+Shift+F5"
+command = "file.create_link"
+
+[[binding]]
 chord = "Alt+F5"
 command = "file.pack"
 

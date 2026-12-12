@@ -1,0 +1,40 @@
+## 1. VFS link contract and harness
+
+- [x] 1.1 Add `LinkKind`, `LinkTarget`, `LinkGuard`, `VfsProvider::create_link` / `remove_link_guarded` (default `Unsupported`), the three `Capabilities` flags and `VfsError::PrivilegeRequired`. Keep the mounted facade path-honest and set the archive flags to false. Verify with `cargo test -p helm-vfs` (default refusal, mounted zip path reports no kinds, facade intersection).
+- [x] 1.2 Implement FakeVfs link nodes, hard-link names with link count, per-kind capability switches, volume assignment, fault-hook link failures and separate link-call counters in `helm-testkit`. Verify with `cargo test -p helm-testkit`.
+- [x] 1.3 Extend the shared write conformance suite with link creation and guarded removal: no replacement of an occupant, a junction or directory-link removal that leaves the target tree byte-identical, a replaced link refused, and the last-name guard for hard links. Verify the suite passes for FakeVfs.
+
+## 2. Local and SFTP providers
+
+- [x] 2.1 Linux/macOS: implement `symlink`/`link` creation without following, typed `CrossDevice`/`AlreadyExists`/`Unsupported` mapping, and guarded removal using node identity where the provider already claims strong identity. Verify with `cargo test -p helm-vfs` (conformance against a temporary directory).
+- [x] 2.2 Windows: add a `helm-platform` links module with the symbolic-link privilege probe (token privilege plus the Developer Mode value; creates nothing), mount-point reparse data, and staged junction publish under a journal-tagged name with no-replace rename. Enable `Win32_System_IO` and `Win32_System_Ioctl` on the existing `windows` 0.61 crate. In `LocalProvider`, implement `CreateSymbolicLinkW` (unprivileged flag, directory flag from target kind), `CreateHardLinkW` and junction creation, map `ERROR_PRIVILEGE_NOT_HELD` to `PrivilegeRequired`, map cross-volume errors to `CrossDevice`, and map FAT/exFAT refusals to `Unsupported`. Verify with `cargo test -p helm-platform` and `cargo test -p helm-vfs` on Windows NTFS. When the probe reports symbolic links unavailable, the symlink conformance case asserts `PrivilegeRequired` and records the skip.
+- [x] 2.3 SFTP: implement `SSH_FXP_SYMLINK` with the OpenSSH argument order when the server banner identifies OpenSSH and the draft order otherwise. Implement `hardlink@openssh.com` gated on the announced extension. Return no guard; `remove_link_guarded` stays `Unsupported`. Verify with `cargo test -p helm-vfs` against the in-process SFTP fixture (symlink text round-trip, extension absent means `create_hardlink: false`).
+- [x] 2.4 Verify symbolic-link argument order against a real OpenSSH server and record the result, with server version and both orders, in the change's evidence notes. Only then set `create_symlink: true` for SFTP. If the check cannot run, leave the flag false and state the gap in `docs/running-helm.md`.
+
+## 3. Operation engine and undo
+
+- [x] 3.1 Add `JobRequest::CreateLinks` with plan-time kind and same-provider checks, the runner through `create_link` only (no copy fallback), typed per-item failures, and refusal of the overwrite and overwrite-older policies at submission. Parked Ask must offer no overwrite. Verify with `cargo test -p helm-ops` using FakeVfs: multi-item job, cancel partway, cross-volume hard link, injected privilege refusal, collision under ask/skip/rename/fail, and a collision created after the scan.
+- [x] 3.2 Add `UndoEffect::LinkCreated` on the versioned journal wire. Record it from execution outcomes, or record an unavailable barrier with a plain reason when no guard was returned. Plan reverse items through `remove_link_guarded` only. Verify with `cargo test -p helm-ops`: undo removes only links, a junction target tree is unchanged, the stale guard is refused, a hard link whose original was deleted is kept, the SFTP-style no-guard job reports unavailable, and crash recovery does not repeat a completed reverse item.
+
+## 4. Core command, query, keymap and API
+
+- [x] 4.1 Register `file.create_link` (capture of the chosen set and opposite folder, validation of `name` and `target_form`, lexical relative-target computation, and the Windows cross-drive relative refusal) and the bounded off-lock `LinkOptions` query (at most 1,024 no-follow probes, `checked_items`, no mutation). Bind `Ctrl+Shift+F5` in `default.toml` and add no terminal `Ctrl+X` prefix. Verify with `cargo test -p helm-core` using FakeVfs: the query creates nothing (link-call counter), repeated answers are equal, and the registry and keymap snapshots are updated deliberately.
+- [x] 4.2 Add the `helm-api` additions (`CreateLinkArgs`, `LinkOptions`, capability flags, refusal reasons, undo descriptor) and update the schema snapshot. Verify with `cargo test -p helm-api`.
+- [x] 4.3 Confirm that the listing path does no new work. Verify with a `cargo test -p helm-core` assertion that opening and windowing a listing makes zero link calls and no extra metadata calls compared with the baseline counter.
+
+## 5. Frontends
+
+- [x] 5.1 `helm-cli`: add `link` (`--kind`, `--relative`, `--name`, `--on-conflict`, `--queue`, `--wait`, `--json`, `--check`) and workspace `file.create_link`. Verify with `cargo test -p helm-cli` integration tests asserting the created link kind and target text on disk, the JSON fields, the non-zero exit on refusal, and that `--check` leaves the destination unchanged.
+- [x] 5.2 Desktop: regenerate API types and add the Create link dialog (kinds from `LinkOptions` with disabled reasons, target form, stored-target preview, name or count, Windows preselection), a file context-menu entry and palette discoverability. Verify with Vitest component tests, the contrast gate and `vite build`.
+- [x] 5.3 TUI: add the Create link dialog with the same fields and reasons, reachable from `Ctrl+Shift+F5` and the command palette. Verify with `cargo test -p helm-tui`.
+
+## 6. Docs and decision record
+
+- [x] 6.1 Update `docs/user-guide.md` (Create link, kinds, absolute vs relative, Windows Developer Mode and alternatives, Undo limits, SFTP limits), `docs/tc-migration.md` (`Ctrl+Shift+F5`; Far `Alt+F6` and MC `Ctrl+X S`/`Ctrl+X L` users use `Ctrl+Shift+F5` or the palette), `docs/running-helm.md` (`helm-cli link` grammar and JSON fields), `docs/tech-stack.md` (the two `windows` features; no new crate) and `docs/roadmap.md`. Add the `Ctrl+Shift+F5` row to `docs/ARCHITECTURE.md` §7.1 only after `git ls-files docs | grep -i architecture` shows a single tracked file. Check the TC `Ctrl+Shift+F5` claim against TC's current keyboard reference and correct the docs and this change if it differs. No setting is added, so `docs/agent-settings-guide.md` is unchanged. Verify that the links resolve and that `openspec validate link-creation --strict` passes.
+- [x] 6.2 Prepare the ADR content for the provider link contract (per-kind flags, same-provider rule, staged junctions) and node-only guarded link Undo, to be written through archive-to-adr when the change is archived. Verify that the ADR draft names the rejected alternatives (immediate call, overwrite support, filename-based undo).
+
+## 7. Product loop and verification
+
+- [x] 7.1 Through `helm-cli` on Linux: create absolute and relative symbolic links and a hard link, assert target text and node identity on disk, run `helm-cli undo` and assert that only the links are gone. Collide under `--on-conflict rename` and `fail`. Assert that `--check --json` reports `junction` unavailable. Record the outcome in the change.
+- [x] 7.2 Through `helm-cli` on Windows NTFS: create a junction and a hard link, undo both, and assert that the junction target tree is unchanged. Create a symbolic link and record whether it succeeded (Developer Mode on) or was refused with `PrivilegeRequired` (off). Record which case ran; a case not run is not claimed. macOS is not claimed unless run.
+- [x] 7.3 Run `cargo clippy` for each touched crate with `-D warnings`, `cargo fmt --check`, and the non-soak workspace tests (`cargo test --workspace --exclude helm-cli`, then `cargo test -p helm-cli --lib` plus the link integration target).

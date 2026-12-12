@@ -1,4 +1,4 @@
-import { displayPath, displayPathText } from "./nativePath";
+import { displayPath, displayPathText, pathHost } from "./nativePath";
 import { createReconciledPaneRefresh, observeClipboardOwnership } from "./clipboard/ownership";
 import { ClipboardController, isClipboardCommand } from "./clipboard/controller";
 import { clipboardNative } from "./clipboard/native";
@@ -102,6 +102,7 @@ import { claimsBrowserAccelerator, CommandKeyHold, routeKeyDown } from "./keys/k
 import { applyFilenameSearchMode, filenameSearchInput, filenameSearchMode, quickFilterSeedInput } from "./keys/quickSearchInput";
 import { routeFilenameSearch } from "./keys/filenameSearchRoute";
 import { previewSelectionCommand } from "./panel/selectionPreview";
+import { LinkPrompt } from "./keys/LinkPrompt";
 import { EditSessionsChrome } from "./edit-sessions/EditSessionsChrome";
 import { NamePrompt } from "./keys/NamePromptDialog";
 import { ArchivePasswordDialog } from "./keys/ArchivePasswordDialog";
@@ -1215,6 +1216,7 @@ function App(props: AppProps) {
   // `file.rename` never lands here — its name comes from the row's inline
   // editor (`paneRenameDraft.ts`), reached through `onNeedsRename` below.
   const [namePromptId, setNamePromptId] = createSignal<string | null>(null);
+  let initialLinkKind: "junction" | undefined;
   let contextPackPrompt: { intent: ContextMenuIntent; finish: () => void } | undefined;
   const [createOpenInEditorDefault, setCreateOpenInEditorDefault] = createSignal(false);
   let lastSeenEditorNoticeSeq = 0;
@@ -3645,8 +3647,9 @@ function App(props: AppProps) {
    * active pane's rendered cursor row and folder, and shows the other pane's
    * folder — where core's `file.pack` writes the archive.
    */
-  async function openArgumentPrompt(id: string, contextIntent?: ContextMenuIntent) {
+  async function openArgumentPrompt(id: string, contextIntent?: ContextMenuIntent, linkKind?: "junction") {
     const kind = argumentPromptKind(id);
+    if (kind === "link") initialLinkKind = linkKind;
     if (kind === "pack") {
       setPackPromptDefaults(await packPromptDefaultsNow());
       if (contextIntent != null) {
@@ -5198,10 +5201,14 @@ function App(props: AppProps) {
     onDriveMenuFailed: setMessage,
   });
 
-  async function activateShellCommand(id: string, contextIntent?: ContextMenuIntent) {
+  async function activateShellCommand(id: string, contextIntent?: ContextMenuIntent, linkKind?: "junction") {
     setMessage(null);
     if (isDockEntry(id)) { await activateDockEntry(id); return; }
     if (await captureShellAction()(id)) return;
+    if (id === "file.create_link" && linkKind) {
+      await openArgumentPrompt(id, undefined, linkKind);
+      return;
+    }
     if (contextIntent != null && id === "file.pack") {
       // Pack resolves its inputs at submission. Keep the scope while the prompt owns it.
       await openArgumentPrompt(id, contextIntent);
@@ -6323,6 +6330,7 @@ function App(props: AppProps) {
         commands={fnBarCommands() ?? []}
         menuItems={toolbarMenuItems(fnBarCommands() ?? [])}
         toolsItems={withManagedBadge(toolbarToolsGroups(fnBarCommands() ?? []), managedReclaimableCount())}
+        onNewJunction={pathHost() === "windows" ? () => void activateShellCommand("file.create_link", undefined, "junction") : undefined}
         onActivate={(id) => void activateShellCommand(id)}
         onOpenAppearance={() => {
           setSettingsEntrySection("appearance");
@@ -6647,6 +6655,22 @@ function App(props: AppProps) {
               />
             }
           >
+            <Match when={argumentPromptKind(id()) === "link"}>
+              <LinkPrompt
+                initialKind={initialLinkKind}
+                load={async () => {
+                  const result = await query("LinkOptions");
+                  if (!("LinkOptions" in result)) throw new Error("Unable to check link options.");
+                  return result.LinkOptions;
+                }}
+                submit={async args => {
+                  await execute("file.create_link", args);
+                  setNamePromptId(null);
+                  handleExecutedCommand("file.create_link");
+                }}
+                cancel={() => setNamePromptId(null)}
+              />
+            </Match>
             <Match when={argumentPromptKind(id()) === "pack"}>
               <PackPrompt
                 initialName={packPromptDefaults().name}

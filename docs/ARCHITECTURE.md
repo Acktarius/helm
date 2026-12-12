@@ -380,6 +380,7 @@ Per P3, deviations only where the TC binding no longer makes sense, each with ra
 
 | Key | TC meaning | Helm meaning | Rationale |
 |---|---|---|---|
+| `Ctrl+Shift+F5` | Create shortcut | Create filesystem links | Uses the opposite pane for links usable by scripts and applications. Windows shell shortcuts are separate. |
 | `Ctrl+F` | FTP connect | Filter/find in current panel | Three decades of convention now say Ctrl+F = find. FTP-era default serves almost nobody; connections move to the command palette and hotlist. |
 | `Ctrl+P` | Copy path to command line | Command palette by default | The `vanilla-tc` overlay binds `cmdline.insert_dir` to insert the pane folder in the dock. The desktop palette and context menu also offer clipboard copy (`file.copy_path`). |
 | `Ctrl+Z` | Edit file comment | Global file-operation undo | Helm does not implement TC's `descript.ion` comment editor. The familiar OS undo chord instead invokes `file.undo`, one pane-independent step guarded against active work, changed outputs, collisions, and unsupported recovery. |

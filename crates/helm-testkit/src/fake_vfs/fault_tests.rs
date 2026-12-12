@@ -901,3 +901,47 @@ fn the_recorded_firing_point_is_a_call_index_and_a_byte_offset() {
     );
     assert!(!run.listing.contains(&"s2.bin".to_owned()));
 }
+
+#[test]
+fn link_contract_fake() {
+    use helm_vfs::{LinkKind, LinkTarget, StagingTag};
+    let fs = FakeVfs::builder()
+        .file("/source", 3)
+        .dir("/other")
+        .build()
+        .with_volume(&vp("/other"), 2);
+    let target = LinkTarget {
+        path: vp("/source"),
+        relative: None,
+        staging_tag: StagingTag::new("test").unwrap(),
+    };
+    let link = vp("/link");
+    assert!(matches!(
+        fs.create_link(&vp("/other/link"), LinkKind::Hardlink, &target),
+        Err(VfsError::CrossDevice { .. })
+    ));
+    fs.schedule(FaultRule::fail(OpKind::CreateLink, denied()).on_path(&vp("/blocked")));
+    assert_eq!(
+        fs.create_link(&vp("/blocked"), LinkKind::Symlink, &target),
+        Err(denied())
+    );
+    let guard = fs
+        .create_link(&link, LinkKind::Hardlink, &target)
+        .unwrap()
+        .guard
+        .unwrap();
+    assert!(matches!(
+        fs.create_link(&link, LinkKind::Symlink, &target),
+        Err(VfsError::AlreadyExists { .. })
+    ));
+    let mut write = fs.write(&link, WriteOptions::default()).unwrap();
+    write.write_all(b"shared").unwrap();
+    write.finish().unwrap();
+    assert_eq!(
+        fs.read_bounded_no_follow(&target.path, 10).unwrap(),
+        b"shared"
+    );
+    fs.remove_link_guarded(&link, &guard).unwrap();
+    assert!(fs.metadata(&target.path).is_ok());
+    assert_eq!(fs.call_count(OpKind::RemoveLink), 1);
+}

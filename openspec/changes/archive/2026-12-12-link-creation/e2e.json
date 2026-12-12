@@ -1,0 +1,11 @@
+{
+  "change": "link-creation",
+  "steps": [
+    {
+      "name": "Create filesystem links and undo only their names through the CLI",
+      "cmd": "cargo test -p helm-cli --jobs 2 --test integration link_creation:: -- --test-threads=2",
+      "expect": "test result: ok\\. [1-9][0-9]* passed; 0 failed",
+      "timeoutMs": 1800000
+    }
+  ]
+}

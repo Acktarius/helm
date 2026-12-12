@@ -472,6 +472,13 @@ pub(crate) fn ask(state: &ShellState, query: Query) -> BridgeResult<QueryResult>
             .map_err(ApiError::from)?
         });
     }
+    if matches!(query, Query::LinkOptions) {
+        let inspect =
+            state.with_workspace(|ws, _, _| ws.capture_link_options().map_err(ApiError::from))?;
+        return inspect()
+            .map(QueryResult::LinkOptions)
+            .map_err(ApiError::from);
+    }
     if let Query::PrepareDroppedFavorite { source, intent } = query {
         let prepared = state.with_workspace(|workspace, _, _| {
             workspace
@@ -647,6 +654,20 @@ pub async fn run_query(state: State<'_, ShellState>, query: Query) -> BridgeResu
 /// Admit provider work under the short workspace lock before scheduling it.
 /// Busy/invalid requests never spawn a worker; the core permit bounds the pool.
 pub(crate) async fn ask_async(state: &ShellState, query: Query) -> BridgeResult<QueryResult> {
+    if matches!(query, Query::LinkOptions) {
+        let inspect =
+            state.with_workspace(|ws, _, _| ws.capture_link_options().map_err(ApiError::from))?;
+        return tauri::async_runtime::spawn_blocking(inspect)
+            .await
+            .map_err(|error| ApiError {
+                kind: helm_api::ApiErrorKind::Ops,
+                target: None,
+                reason: format!("Link inspection failed: {error}"),
+                action: None,
+            })?
+            .map(QueryResult::LinkOptions)
+            .map_err(ApiError::from);
+    }
     if let Query::PrepareDroppedFavorite { source, intent } = query {
         let prepared = state.with_workspace(|workspace, _, _| {
             workspace

@@ -174,3 +174,55 @@ fn approval_bypasses_the_denial_but_keeps_identity_and_no_replace() {
     port.set_availability(Err(Unavailable::HelperMissing));
     assert_eq!(port.requester(), Err(Unavailable::HelperMissing));
 }
+
+#[test]
+fn elevated_copy_is_independent_and_hard_linked_targets_are_refused() {
+    let root = if cfg!(windows) {
+        r"C:\fixture"
+    } else {
+        "/fixture"
+    };
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/source", b"data")
+            .build()
+            .with_native_root(root.into()),
+    );
+    let source = VPath::parse("/source").unwrap();
+    let alias = VPath::parse("/alias").unwrap();
+    vfs.create_link(
+        &alias,
+        helm_vfs::LinkKind::Hardlink,
+        &helm_vfs::LinkTarget {
+            path: source.clone(),
+            relative: None,
+            staging_tag: helm_vfs::StagingTag::new("elevation").unwrap(),
+        },
+    )
+    .unwrap();
+    let port = FakeElevationPort::new(vfs.clone());
+    let path = vfs.to_os_path(&source).unwrap();
+    let identity = port.fingerprint(&path).unwrap();
+    assert_eq!(identity.links, 2);
+    let dst = vfs.to_os_path(&VPath::parse("/copy").unwrap()).unwrap();
+    assert_eq!(
+        Destination::review(&port, path.to_str().unwrap(), true),
+        Err(Unavailable::MultipleHardLinks)
+    );
+    let review = Review {
+        origin: 1,
+        user: port.requester().unwrap(),
+        actions: vec![Action::CopyFile {
+            source: Source::review(&port, path.to_str().unwrap()).unwrap(),
+            destination: Destination::review(&port, dst.to_str().unwrap(), false).unwrap(),
+        }],
+    };
+    let mut events = Events::default();
+    assert_eq!(
+        port.launch(&review.launch(2, 0).unwrap(), &mut events),
+        Consent::Approved
+    );
+    let copied = port.fingerprint(&dst).unwrap();
+    assert_eq!(copied.links, 1);
+    assert_ne!(copied.id, identity.id);
+}

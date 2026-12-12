@@ -704,6 +704,15 @@ body {
   cursor: pointer;
 }
 
+/* Keep the full Files roster in sight at the default window height. */
+.toolbar-popover--files .toolbar-popover__action {
+  min-height: 30px;
+}
+
+.toolbar-popover--files .toolbar-popover__divider {
+  margin-block: var(--space-1);
+}
+
 .toolbar-popover__action:hover {
   background: var(--surface-hover);
 }
@@ -1043,13 +1052,17 @@ body {
    `ui.fn_bar_hidden` is set this row is the only route to Find, Settings,
    Help and Themes. */
 
-@media (max-width: 52rem) {
+@media (max-width: 55rem) {
   .toolbar__label {
     display: none;
   }
 }
 
-@media (max-width: 27rem) {
+@media (max-width: 30rem) {
+  .toolbar {
+    gap: 0px;
+  }
+
   .toolbar__caret {
     display: none;
   }
@@ -1446,6 +1459,7 @@ body {
 .panel__provider-icon,
 .panel__drive-menu-icon,
 .panel__refresh-icon,
+.panel__folder-menu svg,
 .panel__filter-toggle-icon,
 .panel__breadcrumb-home {
   width: var(--chrome-icon);
@@ -1460,6 +1474,7 @@ body {
 .panel__drive-menu,
 .panel__favorites,
 .panel__refresh,
+.panel__folder-menu,
 .panel__filter-toggle {
   display: flex;
   align-items: center;
@@ -1484,6 +1499,8 @@ body {
 .panel__drive-menu:focus-visible,
 .panel__refresh:hover,
 .panel__refresh:focus-visible,
+.panel__folder-menu:hover,
+.panel__folder-menu:focus-visible,
 .panel__filter-toggle:hover,
 .panel__filter-toggle:focus-visible,
 .panel__filter-toggle[aria-expanded="true"] {

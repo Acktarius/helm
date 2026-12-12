@@ -244,6 +244,7 @@ impl<'de> Deserialize<'de> for EffectPath {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum UndoOrigin {
+    CreateLinks,
     Copy,
     Move,
     Rename,
@@ -281,6 +282,7 @@ impl UndoOrigin {
             Self::PermanentDelete => "permanent-delete",
             Self::ChangeAttributes => "change-attributes",
             Self::SplitFile => "split-file",
+            Self::CreateLinks => "create-links",
             Self::CombineFiles => "combine-files",
         }
     }
@@ -289,6 +291,10 @@ impl UndoOrigin {
 /// One successful filesystem mutation with the facts needed for its inverse.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UndoEffect {
+    LinkCreated {
+        target: EffectPath,
+        guard: helm_vfs::LinkGuard,
+    },
     /// A new entry was published and may be removed only while its proof holds.
     Created {
         target: EffectPath,
@@ -323,6 +329,10 @@ struct UndoEffectWire {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 enum UndoEffectKindWire {
+    LinkCreated {
+        target: EffectPath,
+        guard: helm_vfs::LinkGuard,
+    },
     Created {
         target: EffectPath,
         proof: MutationProof,
@@ -346,6 +356,10 @@ enum UndoEffectKindWire {
 impl From<&UndoEffect> for UndoEffectKindWire {
     fn from(effect: &UndoEffect) -> Self {
         match effect {
+            UndoEffect::LinkCreated { target, guard } => Self::LinkCreated {
+                target: target.clone(),
+                guard: guard.clone(),
+            },
             UndoEffect::Created { target, proof } => Self::Created {
                 target: target.clone(),
                 proof: *proof,
@@ -375,6 +389,9 @@ impl From<&UndoEffect> for UndoEffectKindWire {
 impl From<UndoEffectKindWire> for UndoEffect {
     fn from(effect: UndoEffectKindWire) -> Self {
         match effect {
+            UndoEffectKindWire::LinkCreated { target, guard } => {
+                Self::LinkCreated { target, guard }
+            }
             UndoEffectKindWire::Created { target, proof } => Self::Created { target, proof },
             UndoEffectKindWire::Relocated { from, to, identity } => {
                 Self::Relocated { from, to, identity }

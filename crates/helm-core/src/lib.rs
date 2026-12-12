@@ -37,6 +37,7 @@ mod find;
 pub mod folder_tree;
 mod hotlist_store;
 mod keymap;
+pub mod links;
 mod listing;
 mod listing_deadline;
 mod local_calendar;

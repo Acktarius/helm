@@ -493,46 +493,33 @@ test.describe("native pane background clicks and folder menu", () => {
     }
   });
 
-  test("10,000-file fixture: background reachability and menu targeting", async ({ tauriPage }) => {
+  test("10,000-file fixture: folder menu stays reachable over a full pane", async ({ tauriPage }) => {
     const fixture: SmokeFixture = desktop!.fixture;
     await attach(tauriPage);
     const side = await activeSide();
 
-    const pointAtTop = await backgroundPoint(side);
     await nativeKeyInput({ key: "End" });
     await expect
       .poll(() => rowNames(page!, `[data-testid="pane-${side}-rows"] .row--cursor`))
       .toEqual([fixture.entryNames.at(-1)]);
-    const pointAtEnd = await backgroundPoint(side);
     await capture("end-of-10k");
 
-    const reachable = pointAtTop ?? pointAtEnd;
-    if (reachable == null) {
-      stages.push({
-        label: "no-reachable-background-10k",
-        note:
-          "the 10,000-file fixture's viewport is always fully covered by rendered rows, at the top and after End; " +
-          "no background point was reachable to right-click, so the folder menu could not be exercised there. " +
-          "Recorded honestly rather than synthesizing a background target.",
-      });
+    await page!.getByTestId(`pane-${side}-folder-menu`).click();
+    await expect(page!.getByTestId("context-menu-scope")).toContainText(basename(fixture.root));
+    const systemRoute = await systemPropertiesServiceAvailable();
+    await clickMenuItem("file-properties");
+    if (!systemRoute) {
+      await expect
+        .poll(() => propertiesTitles(), {
+          timeout: 20_000,
+          message: "Properties must inspect the right-clicked folder, never a row",
+        })
+        .toEqual([basename(fixture.root)]);
     } else {
-      await openBackgroundMenu(side, reachable);
-      await expect(page!.getByTestId("context-menu-scope")).toContainText(basename(fixture.root));
-      const systemRoute = await systemPropertiesServiceAvailable();
-      await clickMenuItem("file-properties");
-      if (!systemRoute) {
-        await expect
-          .poll(() => propertiesTitles(), {
-            timeout: 20_000,
-            message: "Properties must inspect the right-clicked folder, never a row",
-          })
-          .toEqual([basename(fixture.root)]);
-      } else {
-        // See the six-file test's note: with a FileManager1 service on the bus the operating system's
-        // dialog takes the folder, which this spec cannot observe.
-        stages.push({ label: "properties-took-system-route-10k" });
-      }
-      await capture("10k-menu-targets-folder");
+      // See the six-file test's note: with a FileManager1 service on the bus the operating system's
+      // dialog takes the folder, which this spec cannot observe.
+      stages.push({ label: "properties-took-system-route-10k" });
     }
+    await capture("10k-menu-targets-folder");
   });
 });

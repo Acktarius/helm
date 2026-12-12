@@ -545,6 +545,9 @@ impl russh::server::Handler for FixtureSshSession {
 }
 
 struct FsSftp {
+    // Protocol-only links keep the draft-order fixture independent of host
+    // privileges. Never resolve a supplied target on the test machine.
+    links: HashMap<String, String>,
     root: PathBuf,
     next_id: AtomicU16,
     files: HashMap<String, fs::File>,
@@ -561,6 +564,7 @@ impl FsSftp {
     fn new(root: PathBuf, posix_modes: Arc<StdMutex<HashMap<PathBuf, u32>>>) -> Self {
         Self {
             root,
+            links: HashMap::new(),
             next_id: AtomicU16::new(1),
             files: HashMap::new(),
             dirs: HashMap::new(),
@@ -759,6 +763,12 @@ impl russh_sftp::server::Handler for FsSftp {
 
     async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
         let real = self.resolve_no_follow(&path)?;
+        if let Some(target) = self.links.get(&path) {
+            let mut attrs = FileAttributes::empty();
+            attrs.permissions = Some(0o120_777);
+            attrs.size = Some(target.len() as u64);
+            return Ok(Attrs { id, attrs });
+        }
         let meta = fs::symlink_metadata(&real).map_err(map_io)?;
         Ok(Attrs {
             id,
@@ -889,6 +899,28 @@ impl russh_sftp::server::Handler for FsSftp {
         Ok(Self::ok(id))
     }
 
+    async fn symlink(
+        &mut self,
+        id: u32,
+        linkpath: String,
+        targetpath: String,
+    ) -> Result<Status, Self::Error> {
+        let path = self.resolve_no_follow(&linkpath)?;
+        if fs::symlink_metadata(path).is_ok() || self.links.contains_key(&linkpath) {
+            return Err(StatusCode::Failure);
+        }
+        self.links.insert(linkpath, targetpath);
+        Ok(Self::ok(id))
+    }
+
+    async fn readlink(&mut self, id: u32, path: String) -> Result<Name, Self::Error> {
+        let text = self.links.get(&path).ok_or(StatusCode::NoSuchFile)?;
+        Ok(Name {
+            id,
+            files: vec![File::dummy(text.clone())],
+        })
+    }
+
     async fn mkdir(
         &mut self,
         id: u32,
@@ -901,6 +933,9 @@ impl russh_sftp::server::Handler for FsSftp {
     }
 
     async fn remove(&mut self, id: u32, filename: String) -> Result<Status, Self::Error> {
+        if self.links.remove(&filename).is_some() {
+            return Ok(Self::ok(id));
+        }
         let real = self.resolve(&filename)?;
         fs::remove_file(&real).map_err(map_io)?;
         Ok(Self::ok(id))

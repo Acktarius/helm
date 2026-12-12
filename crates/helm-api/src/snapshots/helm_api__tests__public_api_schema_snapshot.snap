@@ -7669,6 +7669,46 @@ expression: rendered
         }
       }
     },
+    "CreateLinkArgs": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "default": "symlink",
+          "allOf": [
+            {
+              "$ref": "#/definitions/LinkKind"
+            }
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on_conflict": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ConflictPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "target_form": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/LinkTargetForm"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "CreatedMissingFolder": {
       "type": "object",
       "required": [
@@ -20650,6 +20690,10 @@ expression: rendered
       "description": "Typed per-item failures reported alongside the human-readable reason.",
       "type": "string",
       "enum": [
+        "privilege_required",
+        "stale_link",
+        "kind_mismatch",
+        "link_unsupported",
         "verify_mismatch",
         "verify_unreadable",
         "missing_or_spent",
@@ -21056,6 +21100,37 @@ expression: rendered
     "JobSubmission": {
       "description": "What a caller is asking the queue to do.\n\nOne variant per thing a person can mean. A move's destination is a *directory* to move into; a rename's is the new path itself.",
       "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "CreateLinks"
+          ],
+          "properties": {
+            "CreateLinks": {
+              "type": "object",
+              "required": [
+                "args",
+                "destination",
+                "targets"
+              ],
+              "properties": {
+                "args": {
+                  "$ref": "#/definitions/CreateLinkArgs"
+                },
+                "destination": {
+                  "type": "string"
+                },
+                "targets": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "required": [
@@ -21487,6 +21562,134 @@ expression: rendered
         "downloads"
       ]
     },
+    "LinkAvailability": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "available"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "reason",
+            "status"
+          ],
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "unavailable"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "incompatible_count",
+            "status"
+          ],
+          "properties": {
+            "incompatible_count": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "partial"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "LinkKind": {
+      "type": "string",
+      "enum": [
+        "symlink",
+        "hardlink",
+        "junction"
+      ]
+    },
+    "LinkOptions": {
+      "type": "object",
+      "required": [
+        "checked_items",
+        "count",
+        "destination",
+        "hardlink",
+        "junction",
+        "preferred",
+        "symlink"
+      ],
+      "properties": {
+        "absolute": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "checked_items": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "destination": {
+          "type": "string"
+        },
+        "hardlink": {
+          "$ref": "#/definitions/LinkAvailability"
+        },
+        "junction": {
+          "$ref": "#/definitions/LinkAvailability"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preferred": {
+          "$ref": "#/definitions/LinkKind"
+        },
+        "relative": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "symlink": {
+          "$ref": "#/definitions/LinkAvailability"
+        }
+      }
+    },
+    "LinkTargetForm": {
+      "type": "string",
+      "enum": [
+        "absolute",
+        "relative"
+      ]
+    },
     "ListingKind": {
       "description": "What a tab's pane is currently showing — part of [`TabSnapshot`] and [`PaneChromeSnapshot`].\n\nA tab always keeps its real directory session underneath; [`ListingKind::FindResults`] is a view overlay (`find.feed_to_listbox`) showing the workspace find session's hits in place of that listing.",
       "oneOf": [
@@ -21516,7 +21719,7 @@ expression: rendered
       ]
     },
     "LocationCapabilities": {
-      "description": "Provider attribute-mutation capabilities at a location or path.",
+      "description": "Provider capabilities at a location or path.",
       "type": "object",
       "required": [
         "set_mtime",
@@ -21524,6 +21727,18 @@ expression: rendered
         "set_windows_attrs"
       ],
       "properties": {
+        "create_hardlink": {
+          "default": false,
+          "type": "boolean"
+        },
+        "create_junction": {
+          "default": false,
+          "type": "boolean"
+        },
+        "create_symlink": {
+          "default": false,
+          "type": "boolean"
+        },
         "set_mtime": {
           "description": "Whether modification and access timestamps (`mtime` / `atime`) can be changed.",
           "type": "boolean"
@@ -24973,6 +25188,7 @@ expression: rendered
         "delete-and-trash",
         "rename",
         "new-folder",
+        "create-links",
         "attributes",
         "archive",
         "other"
@@ -26558,6 +26774,7 @@ expression: rendered
         {
           "type": "string",
           "enum": [
+            "LinkOptions",
             "ManagedSettings",
             "GitSettings",
             "SvnSettings"
@@ -29309,6 +29526,18 @@ expression: rendered
           "properties": {
             "ElevationAudit": {
               "$ref": "#/definitions/ElevationAudit"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "LinkOptions"
+          ],
+          "properties": {
+            "LinkOptions": {
+              "$ref": "#/definitions/LinkOptions"
             }
           },
           "additionalProperties": false

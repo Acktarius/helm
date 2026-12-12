@@ -4964,3 +4964,31 @@ generation is `1` and the target is the first row, run the following directive.
 ```text
 command {"JumpSvnChange":{"generation":1,"index":0}}
 ```
+
+## Create and check filesystem links
+
+```text
+helm-cli link [--queue DIR] [--wait] [--kind symlink|hardlink|junction]
+              [--relative] [--name NAME] [--on-conflict ask|skip|rename|fail]
+              [--check] [--json] TARGET... DEST-DIR
+```
+
+The default is an absolute symbolic link with conflict policy `fail`.
+Use `--name` for one target only. The destination must already exist.
+With `--check --json`, read `symlink`, `hardlink`, `junction` and
+`checked_items` without creating links. Checks cover at most 1,024 targets.
+A creation response includes `job_id`, `state`, `items` (path, kind and
+stored_target, which is null for hard links) and `failures`. Use `--wait` to see the
+terminal result. A waited job exits nonzero unless it completed.
+
+```sh
+helm-cli link --check --json ./shared/data ./out
+helm-cli link --queue ./queue --wait --relative --json ./shared/data ./out
+helm-cli undo --queue ./queue
+```
+
+Workspace command `file.create_link` accepts `kind`, `target_form`
+(`absolute` or `relative` for symbolic links), `name` and `on_conflict`.
+SFTP symbolic links use target-first order on OpenSSH and link-name-first
+order on other servers. Hard links require the negotiated
+`hardlink@openssh.com` extension. SFTP link creation has no Undo.

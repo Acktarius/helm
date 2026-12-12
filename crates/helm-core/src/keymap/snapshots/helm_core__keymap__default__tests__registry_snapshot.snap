@@ -2014,6 +2014,119 @@ expression: rendered
     ]
   },
   {
+    "id": "file.create_link",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "ConflictPolicy": {
+          "description": "What to do when a destination already exists.\n\nNo `Default`: `ARCHITECTURE.md` §5.4 requires that a job never silently overwrites, and a default is how that erodes.",
+          "oneOf": [
+            {
+              "description": "Park the job and wait for a decision.",
+              "enum": [
+                "Ask"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Replace the existing destination.",
+              "enum": [
+                "Overwrite"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Replace a regular file only when the destination is strictly older.",
+              "enum": [
+                "OverwriteOlder"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Leave it alone and record the item as skipped.",
+              "enum": [
+                "Skip"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Write beside it under a deterministically derived name.",
+              "enum": [
+                "Rename"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Record the item as failed and touch nothing.",
+              "enum": [
+                "Fail"
+              ],
+              "type": "string"
+            }
+          ]
+        },
+        "LinkKind": {
+          "enum": [
+            "symlink",
+            "hardlink",
+            "junction"
+          ],
+          "type": "string"
+        },
+        "LinkTargetForm": {
+          "enum": [
+            "absolute",
+            "relative"
+          ],
+          "type": "string"
+        }
+      },
+      "properties": {
+        "kind": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/LinkKind"
+            }
+          ],
+          "default": "symlink"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on_conflict": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ConflictPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "target_form": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/LinkTargetForm"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "title": "CreateLinkArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": [
+      "Ctrl+Shift+F5"
+    ]
+  },
+  {
     "id": "file.delete_permanent",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",

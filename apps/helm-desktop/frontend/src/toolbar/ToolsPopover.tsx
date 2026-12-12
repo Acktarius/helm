@@ -1,5 +1,5 @@
 /**
- * Grouped Tools popover: space usage and compare/batch actions projected from
+ * Grouped Files and Tools popovers with actions projected from
  * the live command registry, reusing `.toolbar-popover*` surfaces and tokens.
  */
 import { For, Show } from "solid-js";
@@ -26,6 +26,7 @@ function Glyph(props: { name: PhosphorIconName; class?: string }) {
 }
 
 export interface ToolsPopoverProps {
+  files?: boolean;
   groups: readonly ToolbarToolsGroup[];
   bounds: SettingsPopoverBounds;
   onActivate: (id: string) => void;
@@ -34,6 +35,7 @@ export interface ToolsPopoverProps {
 
 export function ToolsPopover(props: ToolsPopoverProps) {
   let rootEl: HTMLDivElement | undefined;
+  const prefix = () => props.files ? "toolbar-files" : "toolbar-tools";
 
   function moveFocus(delta: number) {
     const items = Array.from(
@@ -77,10 +79,11 @@ export function ToolsPopover(props: ToolsPopoverProps) {
   return (
     <div
       class="toolbar-popover"
-      id="toolbar-tools-popover"
-      role="region"
-      aria-labelledby="toolbar-tools-title"
-      data-testid={TOOLBAR_TOOLS_POPOVER_TEST_ID}
+      classList={{ "toolbar-popover--files": props.files }}
+      id={`${prefix()}-popover`}
+      role={props.files ? "dialog" : "region"}
+      aria-labelledby={`${prefix()}-title`}
+      data-testid={props.files ? "toolbar-files-popover" : TOOLBAR_TOOLS_POPOVER_TEST_ID}
       ref={(el) => {
         rootEl = el;
         props.popoverRef(el);
@@ -94,8 +97,8 @@ export function ToolsPopover(props: ToolsPopoverProps) {
       }}
     >
       <div class="toolbar-popover__body">
-        <h2 class="toolbar-popover__title" id="toolbar-tools-title">
-          Tools
+        <h2 class="toolbar-popover__title" id={`${prefix()}-title`}>
+          {props.files ? "Files" : "Tools"}
         </h2>
 
         <For each={props.groups}>
@@ -110,7 +113,7 @@ export function ToolsPopover(props: ToolsPopoverProps) {
                   <button
                     type="button"
                     class="toolbar-popover__action"
-                    data-testid={toolbarToolsItemTestId(action.id)}
+                    data-testid={props.files ? `toolbar-files-menu-${action.id.replace(/[._]/g, "-")}` : toolbarToolsItemTestId(action.id)}
                     onClick={() => props.onActivate(action.id)}
                   >
                     <Glyph name={action.icon} />

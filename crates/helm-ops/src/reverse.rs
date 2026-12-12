@@ -17,6 +17,10 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReversePlanItem {
     /// Remove one entry created by the source job, guarded by its exact proof.
+    RemoveLink {
+        target: EffectPath,
+        guard: helm_vfs::LinkGuard,
+    },
     RemoveCreated {
         target: EffectPath,
         proof: MutationProof,
@@ -184,6 +188,10 @@ pub fn plan_reversal(receipt: &UndoReceipt) -> Result<ReversePlan, ReversePlanEr
     let mut items = Vec::with_capacity(receipt.effects().len());
     for (effect_index, effect) in receipt.effects().iter().enumerate().rev() {
         match effect {
+            UndoEffect::LinkCreated { target, guard } => items.push(ReversePlanItem::RemoveLink {
+                target: target.clone(),
+                guard: guard.clone(),
+            }),
             UndoEffect::Created { target, proof } => {
                 let tag = reverse_tag("uc", receipt, effect_index)?;
                 items.push(ReversePlanItem::RemoveCreated {
@@ -260,6 +268,14 @@ fn preflight_reverse_plan_impl(
     let mut virtual_paths: HashMap<VPath, Option<RelocationIdentity>> = HashMap::new();
     for (item_index, item) in plan.items().iter().enumerate() {
         match item {
+            ReversePlanItem::RemoveLink { target, .. } => {
+                if target.provider() != provider_identity {
+                    return Err(ReversePreflightError::Refused {
+                        item_index,
+                        reason: ReverseRefusal::ProviderIdentityMismatch,
+                    });
+                }
+            }
             ReversePlanItem::CreateDirectory { .. } => {}
             ReversePlanItem::RemoveCreated { target, proof, .. } => {
                 if target.provider() != provider_identity {
@@ -510,6 +526,20 @@ fn execute_reverse_item_impl(
     match item {
         ReversePlanItem::CreateDirectory { target } => {
             crate::redo::create_directory(target, provider_identity, provider)
+        }
+        ReversePlanItem::RemoveLink { target, guard } => {
+            if target.provider() != provider_identity {
+                return ReverseItemOutcome::Refused(ReverseRefusal::ProviderIdentityMismatch);
+            }
+            match provider.remove_link_guarded(target.path(), guard) {
+                Ok(()) => ReverseItemOutcome::Removed,
+                Err(VfsError::NotFound { .. })
+                    if mode == ReverseExecutionMode::RecoveredCheckpointed =>
+                {
+                    ReverseItemOutcome::AlreadyRemoved
+                }
+                Err(e) => ReverseItemOutcome::Failed(e),
+            }
         }
         ReversePlanItem::RemoveCreated { target, proof, tag } => {
             if target.provider() != provider_identity {

@@ -31,6 +31,11 @@ pub enum TrashRestoreDestination {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobRequest {
     ElevatedRetry(Box<crate::ElevatedRequest>),
+    CreateLinks {
+        pairs: Vec<(VPath, VPath)>,
+        kind: helm_vfs::LinkKind,
+        relative: bool,
+    },
     /// Captured children of one directory. Names are shared with the capture;
     /// full paths and execution order are prepared on the job worker. Journal
     /// writers encode this as an ordinary Copy/Move request for compatibility.
@@ -241,6 +246,7 @@ pub fn op_kind(request: &JobRequest) -> OpKind {
         | JobRequest::TrashRestore { .. }
         | JobRequest::TrashPurge { .. } => OpKind::DeleteAndTrash,
         JobRequest::Rename { .. } | JobRequest::MultiRename { .. } => OpKind::Rename,
+        JobRequest::CreateLinks { .. } => OpKind::CreateLinks,
         JobRequest::Mkdir { .. } | JobRequest::MkdirAll { .. } | JobRequest::CreateFile { .. } => {
             OpKind::NewFolder
         }
@@ -297,6 +303,7 @@ impl JobRequest {
             Self::Rename { .. } => "rename",
             Self::MultiRename { .. } => "multi-rename",
             Self::Mkdir { .. } | Self::MkdirAll { .. } => "mkdir",
+            Self::CreateLinks { .. } => "create-links",
             Self::CreateFile { .. } => "create-file",
             Self::PublishLocalFile { .. } => "publish-local-file",
             Self::Pack { .. } => "pack",
@@ -485,6 +492,10 @@ impl JobSpec {
 /// What one item of a plan does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ItemAction {
+    CreateLink {
+        kind: helm_vfs::LinkKind,
+        relative: bool,
+    },
     /// Create a directory at the target, which must not already exist.
     ///
     /// What an explicit "new directory" means: a user who types a name that is
@@ -557,7 +568,8 @@ impl ItemAction {
     pub fn has_source(self) -> bool {
         matches!(
             self,
-            Self::CopyFile
+            Self::CreateLink { .. }
+                | Self::CopyFile
                 | Self::MoveEntry
                 | Self::PackMember
                 | Self::SplitPart
@@ -676,6 +688,19 @@ impl MoveLeafKind {
 }
 
 impl PlanItem {
+    pub fn create_link(
+        source: VPath,
+        target: VPath,
+        kind: helm_vfs::LinkKind,
+        relative: bool,
+    ) -> Self {
+        Self {
+            action: ItemAction::CreateLink { kind, relative },
+            source: Some(source),
+            ..Self::create_file(target)
+        }
+    }
+
     /// Create a directory at `target`, which must not already exist.
     pub fn create_dir(target: VPath) -> Self {
         Self {

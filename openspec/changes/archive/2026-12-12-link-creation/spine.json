@@ -1,0 +1,14 @@
+{
+  "change": "link-creation",
+  "rows": [
+    {
+      "capability": "Create links and undo guarded nodes",
+      "library": "crates/helm-ops/src/runner.rs",
+      "runtimeOwner": "helm-cli link via QueueSession::submit_ops_request and Engine",
+      "writes": "link directory entries and LinkCreated journal records",
+      "reads": "source metadata, opposite folder and undo guard",
+      "uiConsumer": "file.create_link and helm-cli undo",
+      "evidence": "apps/helm-cli/tests/link_creation.rs"
+    }
+  ]
+}

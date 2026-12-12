@@ -118,9 +118,11 @@ returns focus to the originating file list.
 
 Click blank space in a pane — below the last row, or anywhere in an empty
 folder — to make that pane active and clear its marks. The cursor stays where it
-was. Right-click blank space to open the **folder menu** instead: Paste, New
-Folder, New File, Add to Favorites, Refresh, Sort By a column, and Properties for the current
-folder itself. Opening it does not change your marks, and none of its actions
+was. To open the **folder menu**, click **⋯** beside Refresh in either pane.
+You can also right-click the current folder in the path, the pane's bottom
+status bar, or blank space below the rows. Use this menu to paste, create a
+folder or file, add a favorite, refresh, sort or inspect the current folder.
+Opening it does not change your marks, and none of its actions
 use the marked files. If the pane shows another folder or tab by the time you
 choose an action, Helm refuses and asks you to open the menu again. An action
 that cannot run right now (for example Paste while another clipboard action is
@@ -129,10 +131,15 @@ still finishing) is shown disabled with the reason.
 ### Toolbar (desktop)
 
 A single toolbar runs along the top of the window, above both panes. It carries
-back, forward and up, then Locations, Favorites, Quick view, Find files, and
+back, forward and up, then Files, Locations, Favorites, Quick view, Find files, Tools and
 Settings at the right end. Favorites is a split button: the star and word open
 the same saved-folders picker as Ctrl+D; the adjacent chevron opens the compact
 Favorites menu. New folder lives on F7 in the shortcut bar.
+
+Open **Files** to create files, folders and links, pack or unpack archives,
+test an archive, copy, move, rename or delete items, compare files, change
+attributes or view properties. Pack uses the marked items or the cursor row
+and proposes the other pane as the destination.
 
 **It acts on the pane you are in.** The toolbar is one global strip over two
 panes, so every button resolves the active pane at the moment you click it —
@@ -983,8 +990,9 @@ overrides can repair a malformed document.
 Each desktop pane also has Name, Ext, Size, and Modified sort buttons, typed
 provider/breadcrumb controls, a Location strip, and a live quick-filter field.
 Press **Ctrl+F** to focus the active pane's field, type to filter the displayed
-window, then press **Enter** or **Down** to focus its matching rows without
-opening a file. **Escape** in the field or results clears the filter (an active
+window, then press **Enter** to focus the current result without opening it.
+**Down** or **Up** moves the cursor one row on the first press and puts focus
+in the list. **Escape** in the field or results clears the filter (an active
 filename-jump prefix takes the first Escape). The
 shown match/lifecycle count is exact for the currently displayed bounded
 window, including a filtered empty result.
@@ -2930,3 +2938,32 @@ in its folder note.
 
 When something fails mid-copy, read the job panel: it names the file, the error,
 and what you can do next.
+
+## Create a link
+
+Mark the targets, or place the cursor on one item. Open the destination folder
+in the other pane. Press **Ctrl+Shift+F5** or choose **Create link** from the
+command palette. On the desktop, choose **Files → Create link**. On Windows,
+**Files → New junction** opens the same dialog with Junction selected. Choose
+the target folder in the active pane and the location for the new junction in
+the other pane. Check the destination and link name before choosing Create. In the terminal,
+use Tab to choose the kind and F2 to switch target form. A single link can have
+a new name. Multiple links keep their target names. Existing entries are never
+overwritten.
+
+- A **symbolic link** stores a path. An absolute path continues to point to
+  the same place when the link moves. A relative path travels with a tree
+  whose layout stays the same. Helm computes it from the displayed folders
+  without resolving intermediate links. Check the preview before submitting.
+- A **hard link** gives a regular file another name on the same volume.
+  Edits to the file are visible through both names. Replacing a name with
+  another file breaks that relationship.
+- A **junction** points to a local folder on Windows. It works without
+  Developer Mode. If Windows refuses symbolic links, enable Developer Mode
+  or use a junction for a folder or a hard link for a file.
+
+Keep targets and destination on the same provider. SFTP hard links require
+the server extension. SFTP symbolic links can store absolute or relative
+paths. Undo removes only the recorded link. It refuses a changed link
+or the last name of a hard-linked file. Without reliable identity, including
+on SFTP, remove the link manually.

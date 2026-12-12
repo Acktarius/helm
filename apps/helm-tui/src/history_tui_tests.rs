@@ -250,6 +250,10 @@ fn history_view_t_and_path_filters_query_core_and_reset_to_the_top() {
         "a filter change selects the first row"
     );
     assert_eq!(app.queue_page_offset, 0);
+    press(&mut app, KeyCode::Char('t'));
+    let text = screen(&mut app);
+    assert!(text.contains("Create links"), "{text}");
+    assert!(listed(&app).is_empty(), "neither job created links");
     for _ in 0..4 {
         press(&mut app, KeyCode::Char('t'));
     }

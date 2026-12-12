@@ -238,6 +238,9 @@ impl VfsProvider for TarArchiveProvider {
             undo_backup: false,
             set_mtime: false,
             set_windows_attrs: false,
+            create_symlink: false,
+            create_hardlink: false,
+            create_junction: false,
             set_posix_mode: false,
         }
     }

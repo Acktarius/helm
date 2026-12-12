@@ -506,6 +506,16 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("file.combine"),
         |ws, args: CombineFilesArgs| ws.combine_files(&args),
     )?;
+    registry.attach_handler::<helm_api::CreateLinkArgs, _>(
+        CommandId::new("file.create_link"),
+        |ws, args: helm_api::CreateLinkArgs| {
+            let request = crate::links::request(ws.chosen_paths()?, ws.other_pane_path()?, &args)?;
+            ws.submit_job_with_policy(
+                request,
+                args.on_conflict.unwrap_or(helm_ops::ConflictPolicy::Ask),
+            )
+        },
+    )?;
     registry.attach_handler::<FileCreateArgs, _>(
         CommandId::new("file.create"),
         |ws, args: FileCreateArgs| ws.create_file(&args),

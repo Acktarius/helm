@@ -98,7 +98,7 @@ impl FileBody {
 #[derive(Debug, Clone)]
 pub(crate) enum NodeKind {
     Dir,
-    File(FileBody),
+    File(std::sync::Arc<FileBody>),
     /// Metadata-only link: the target hint never names or resolves a path.
     Symlink(Option<TargetKind>),
 }
@@ -126,6 +126,7 @@ pub(crate) struct Node {
     pub(crate) posix_mode: Option<u32>,
     revision: u64,
     identity: u64,
+    link_guard: Option<helm_vfs::LinkGuard>,
 }
 
 impl Node {
@@ -140,12 +141,13 @@ impl Node {
             posix_mode: None,
             revision: 0,
             identity: 0,
+            link_guard: None,
         }
     }
 
     pub(crate) fn file(body: FileBody, is_hidden: bool) -> Self {
         Self {
-            kind: NodeKind::File(body),
+            kind: NodeKind::File(std::sync::Arc::new(body)),
             is_hidden,
             entry_attributes: EntryAttributes::default(),
             mtime: None,
@@ -154,6 +156,7 @@ impl Node {
             posix_mode: None,
             revision: 0,
             identity: 0,
+            link_guard: None,
         }
     }
 
@@ -168,6 +171,7 @@ impl Node {
             posix_mode: None,
             revision: 0,
             identity: 0,
+            link_guard: None,
         }
     }
 
@@ -325,19 +329,29 @@ impl Tree {
             directory: node.is_dir(),
             size: node.size(),
             modified: node.mtime.unwrap_or_default(),
-            links: 1,
+            // Only count live names. A temporary copy of a shared body
+            // can also hold a reference without being another hard link.
+            links: match &node.kind {
+                NodeKind::File(body) if std::sync::Arc::strong_count(body) > 1 => {
+                    self.nodes
+                        .values()
+                        .filter(|entry| entry.identity == node.identity)
+                        .count() as u64
+                }
+                _ => 1,
+            },
         })
     }
 
     pub(super) fn elevated_copy(&mut self, src: &VPath, dst: &VPath) -> VfsResult<()> {
-        let NodeKind::File(body) = self.require(src.segments(), src)?.kind.clone() else {
+        let NodeKind::File(body) = &self.require(src.segments(), src)?.kind else {
             return Err(VfsError::IsADirectory {
                 path: src.display(),
             });
         };
         let key = dst.segments().to_vec();
         self.require_parent_dir(&key)?;
-        let mut node = Node::file(body, default_hidden(&key));
+        let mut node = Node::file(body.as_ref().clone(), default_hidden(&key));
         node.revision = self.fresh_revision();
         node.identity = node.revision;
         self.nodes.insert(key.clone(), node);
@@ -412,11 +426,13 @@ impl Tree {
             NodeKind::Symlink(_) => Err(VfsError::LinkRefused {
                 path: path.display(),
             }),
-            NodeKind::File(FileBody::Declared(size)) => {
-                let take = usize::try_from(*size).unwrap_or(usize::MAX).min(max);
-                Ok(vec![0; take])
-            }
-            NodeKind::File(FileBody::Bytes(bytes)) => Ok(bytes[..bytes.len().min(max)].to_vec()),
+            NodeKind::File(body) => match body.as_ref() {
+                FileBody::Declared(size) => {
+                    let take = usize::try_from(*size).unwrap_or(usize::MAX).min(max);
+                    Ok(vec![0; take])
+                }
+                FileBody::Bytes(bytes) => Ok(bytes[..bytes.len().min(max)].to_vec()),
+            },
         }
     }
 
@@ -438,6 +454,90 @@ impl Tree {
     }
 
     /// Create exactly one directory. See [`helm_vfs::VfsProvider::mkdir`].
+    pub(crate) fn create_link(
+        &mut self,
+        link: &VPath,
+        kind: helm_vfs::LinkKind,
+        target: &helm_vfs::LinkTarget,
+    ) -> VfsResult<helm_vfs::LinkCreated> {
+        use helm_vfs::LinkKind;
+        let key = link.segments().to_vec();
+        if self.nodes.contains_key(&key) {
+            return Err(VfsError::AlreadyExists {
+                path: link.display(),
+            });
+        }
+        self.require_parent_dir(&key)?;
+        let source = self.require(target.path.segments(), &target.path)?;
+        let mut node = match kind {
+            LinkKind::Hardlink if matches!(source.kind, NodeKind::File(_)) => source.clone(),
+            LinkKind::Hardlink => {
+                return Err(VfsError::NotRegularFile {
+                    path: target.path.display(),
+                })
+            }
+            LinkKind::Junction if !source.is_dir() => {
+                return Err(VfsError::NotADirectory {
+                    path: target.path.display(),
+                })
+            }
+            _ => Node::symlink(
+                Some(if source.is_dir() {
+                    TargetKind::Dir
+                } else {
+                    TargetKind::File
+                }),
+                false,
+            ),
+        };
+        if kind != LinkKind::Hardlink {
+            node.identity = self.fresh_revision();
+            node.revision = node.identity;
+        }
+        let guard = helm_vfs::LinkGuard {
+            kind,
+            identity: [node.identity, 0, 0, 0],
+            stored_target: (kind != LinkKind::Hardlink).then(|| {
+                target
+                    .relative
+                    .clone()
+                    .unwrap_or_else(|| target.path.display())
+            }),
+        };
+        node.link_guard = Some(guard.clone());
+        self.nodes.insert(key.clone(), node);
+        self.bump_parent_revision(&key);
+        Ok(helm_vfs::LinkCreated {
+            stored_target: guard.stored_target.clone(),
+            guard: Some(guard),
+        })
+    }
+
+    pub(crate) fn remove_link_guarded(
+        &mut self,
+        link: &VPath,
+        guard: &helm_vfs::LinkGuard,
+    ) -> VfsResult<()> {
+        let key = link.segments();
+        if self.nodes.get(key).and_then(|n| n.link_guard.as_ref()) != Some(guard)
+            || (guard.kind == helm_vfs::LinkKind::Hardlink
+                && self
+                    .nodes
+                    .values()
+                    .filter(|n| n.identity == guard.identity[0])
+                    .take(2)
+                    .count()
+                    < 2)
+        {
+            return Err(VfsError::StaleLink {
+                path: link.display(),
+            });
+        }
+        self.nodes.remove(key);
+        self.bump_parent_revision(key);
+        Ok(())
+    }
+
     pub(crate) fn mkdir(&mut self, path: &VPath) -> VfsResult<()> {
         let key = path.segments().to_vec();
         if self.nodes.contains_key(&key) {
@@ -697,6 +797,23 @@ impl Tree {
         let mut node = Node::file(FileBody::Bytes(staged.bytes), is_hidden);
         node.revision = self.fresh_revision();
         node.identity = existing_identity.unwrap_or(node.revision);
+        // Existing file writes preserve identity in this medium. Keep every
+        // live hard-link name on the same body, without scanning ordinary writes.
+        if let Some(old) = self.nodes.get(&key) {
+            if let NodeKind::File(body) = &old.kind {
+                node.link_guard = old.link_guard.clone();
+                if std::sync::Arc::strong_count(body) > 1 {
+                    for alias in self
+                        .nodes
+                        .values_mut()
+                        .filter(|n| n.identity == node.identity)
+                    {
+                        alias.kind = node.kind.clone();
+                        alias.revision = node.revision;
+                    }
+                }
+            }
+        }
         let proof = proof_for_revision(node.revision, false);
         self.nodes.insert(key.clone(), node);
         if !existed {

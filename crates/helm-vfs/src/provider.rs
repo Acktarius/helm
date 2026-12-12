@@ -95,6 +95,9 @@ pub enum ProviderRecoveryOutcome {
 /// `true` half is what the shared conformance suite exists to check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Capabilities {
+    pub create_symlink: bool,
+    pub create_hardlink: bool,
+    pub create_junction: bool,
     pub list: bool,
     pub metadata: bool,
     /// Strict node metadata, with no following target-kind lookup.
@@ -1704,6 +1707,26 @@ pub trait SyncDirectory {
 /// `false` obliges the operation to return [`VfsError::Unsupported`] having
 /// changed nothing.
 pub trait VfsProvider {
+    fn create_link(
+        &self,
+        _link: &VPath,
+        _kind: LinkKind,
+        _target: &LinkTarget,
+    ) -> Result<LinkCreated> {
+        unsupported("create_link")
+    }
+    fn remove_link_guarded(&self, _link: &VPath, _guard: &LinkGuard) -> Result<()> {
+        unsupported("remove_link_guarded")
+    }
+    /// True only when the paths are known to span volumes without any I/O.
+    /// The creation primitive remains authoritative for unobserved mounts.
+    fn different_link_volumes(&self, _link: &VPath, _target: &VPath) -> bool {
+        false
+    }
+    fn same_link_provider(&self, _link: &VPath, _target: &VPath) -> bool {
+        true
+    }
+
     /// List without starting or joining transport recovery.
     fn list_without_recovery(&self, path: &VPath, opts: ListOptions) -> Result<ListingStream> {
         self.list(path, opts)
@@ -2441,6 +2464,46 @@ pub trait VfsProvider {
         let _ = path;
         Ok(self.capabilities())
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkKind {
+    Symlink,
+    Hardlink,
+    Junction,
+}
+
+impl Capabilities {
+    pub fn supports_link(&self, kind: LinkKind) -> bool {
+        match kind {
+            LinkKind::Symlink => self.create_symlink,
+            LinkKind::Hardlink => self.create_hardlink,
+            LinkKind::Junction => self.create_junction,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkTarget {
+    pub path: VPath,
+    /// Exact text for a relative symlink. None uses the provider's absolute path.
+    pub relative: Option<String>,
+    pub staging_tag: StagingTag,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkGuard {
+    pub kind: LinkKind,
+    pub identity: [u64; 4],
+    pub stored_target: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkCreated {
+    /// Published text for reporting, independent of whether Undo is safe.
+    pub stored_target: Option<String>,
+    pub guard: Option<LinkGuard>,
 }
 
 #[cfg(test)]

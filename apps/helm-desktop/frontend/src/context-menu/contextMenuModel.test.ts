@@ -25,6 +25,7 @@ const LIVE_REGISTRY: CommandInfo[] = [
   command("view.open", "View", ["F3"]),
   command("file.copy", "Copy", ["F5"]),
   command("file.move", "Move", ["F6"]),
+  command("file.create_link", "Create link", ["Ctrl+Shift+F5"]),
   command("file.rename", "Rename", ["Shift+F6"]),
   command("select.toggle_size", "Calculate Directory Size", ["Space"]),
   command("file.open_with", "Open With", []),

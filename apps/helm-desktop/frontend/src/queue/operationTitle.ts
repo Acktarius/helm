@@ -42,6 +42,7 @@ function gerund(verb: string): string {
 const PROSE_VERBS: Record<string, string> = {
   mkdir: "Creating folder",
   "create-file": "Creating file",
+  "create-links": "Creating links",
   "multi-rename": "Renaming",
   trash: "Moving to Trash",
   "change-attributes": "Changing attributes",

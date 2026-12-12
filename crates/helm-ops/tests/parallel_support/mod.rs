@@ -245,6 +245,7 @@ pub fn effect_shape(effect: &UndoEffect) -> (String, String) {
             format!("relocated from {}", from.path().display()),
             to.path().display(),
         ),
+        UndoEffect::LinkCreated { target, .. } => ("link".to_owned(), target.path().display()),
         UndoEffect::Trashed { original, .. } => ("trashed".to_owned(), original.path().display()),
     }
 }

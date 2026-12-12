@@ -28,13 +28,14 @@ import { requiresPatternPrompt } from "../overlays/patternPrompt";
  * pattern dialog (UX-02). Their chords and palette rows carry no argument,
  * so — like mkdir/create — the shell must prompt before Execute.
  */
-export type ArgumentPromptKind = "name" | "pack" | "pattern" | "attributes" | "split" | "combine" | "unpack";
+export type ArgumentPromptKind = "link" | "name" | "pack" | "pattern" | "attributes" | "split" | "combine" | "unpack";
 
 export const UNPACK_COMMAND = "file.unpack";
 
 const PROMPT_KIND: Readonly<Record<string, ArgumentPromptKind>> = {
   "file.mkdir": "name",
   "file.create": "name",
+  "file.create_link": "link",
   "file.pack": "pack",
   [UNPACK_COMMAND]: "unpack",
   "file.change_attributes": "attributes",

@@ -117,6 +117,9 @@ impl VfsProvider for FastCopyingFake {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             fast_copy: self.advertise_fast_copy,
+            create_symlink: false,
+            create_hardlink: false,
+            create_junction: false,
             metadata_no_follow: false,
             read_bounded_no_follow: false,
             ..self.inner.capabilities()

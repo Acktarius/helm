@@ -255,6 +255,11 @@ pub struct ManagedReceiptObligation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ItemMutation {
+    LinkCreated {
+        target: VPath,
+        kind: helm_vfs::LinkKind,
+        created: helm_vfs::LinkCreated,
+    },
     /// Runtime-only entry evidence for cursor arrival, independent of Undo.
     ObservedEntry {
         target: VPath,
@@ -578,6 +583,18 @@ fn execute_item_inner(
         }
     }
     if recovered_in_flight {
+        if matches!(item.action(), ItemAction::CreateLink { .. }) {
+            // Started is durable before publish. Without a Finished guard,
+            // an occupant might also be someone else's new entry. Do not
+            // claim it for Undo or repeat the link at another name.
+            match ctx.provider.metadata_no_follow(item.target()) {
+                Err(VfsError::NotFound { .. }) => {}
+                Err(error) => return Executed::Failed(error),
+                Ok(_) => return Executed::Failed(VfsError::InvalidInput {
+                    message: format!("Link creation was interrupted. Check {} before retrying. Helm cannot verify who created it.", item.target().display()),
+                }),
+            }
+        }
         if let Some(done) = already_removed(item, ctx) {
             return done;
         }
@@ -635,6 +652,9 @@ fn execute_item_inner(
         ItemAction::Trash => execute_trash(item, ctx),
         ItemAction::TrashRestore => execute_trash_restore(item, ctx),
         ItemAction::TrashPurge => execute_trash_purge(item, ctx),
+        ItemAction::CreateLink { kind, relative } => {
+            execute_link(item, ctx, kind, relative, verify)
+        }
         ItemAction::CreateFile => execute_create_file(item, ctx),
         ItemAction::PublishLocalFile => crate::publish_local::execute(item, ctx),
         // A lone PackMember packs and publishes once. `run_plan` / the engine
@@ -946,6 +966,96 @@ pub(crate) fn pack_batch_end(items: &[PlanItem], start: usize) -> usize {
         end += 1;
     }
     end
+}
+
+fn execute_link(
+    item: &PlanItem,
+    ctx: &ItemContext<'_>,
+    kind: helm_vfs::LinkKind,
+    relative: bool,
+    hooks: VerificationSink<'_>,
+) -> Executed {
+    let Some(source) = item.source() else {
+        return Executed::Failed(VfsError::InvalidInput {
+            message: "Missing link target".into(),
+        });
+    };
+    let mut link = item.target().clone();
+    if ctx.provider.different_link_volumes(&link, source) {
+        if kind == helm_vfs::LinkKind::Hardlink {
+            return Executed::Failed(VfsError::CrossDevice {
+                from: source.display(),
+                to: link.display(),
+            });
+        }
+        if relative && cfg!(windows) {
+            return Executed::Failed(VfsError::InvalidInput {
+                message: "A relative link cannot cross drives. Choose an absolute symbolic link."
+                    .into(),
+            });
+        }
+    }
+    if let Some(found) = occupant(ctx.provider, &link) {
+        match resolve(ctx, &link, found, None) {
+            Resolution::Skip => return Executed::Skipped,
+            Resolution::Park(found) => return Executed::Parked(found),
+            Resolution::Beside(path) => {
+                if let Some(hooks) = hooks {
+                    if let Err(e) = (hooks.start_alternative)(&path) {
+                        return Executed::Failed(e);
+                    }
+                }
+                link = path;
+            }
+            Resolution::Proceed | Resolution::Refuse => {
+                return Executed::ConflictFailed(VfsError::AlreadyExists {
+                    path: link.display(),
+                })
+            }
+        }
+    }
+    let text = if relative {
+        match helm_vfs::relative_link_text(&link, source) {
+            Ok(value) => Some(
+                if cfg!(windows) && ctx.provider.project_os_path(&link).is_ok() {
+                    value.replace('/', "\\")
+                } else {
+                    value
+                },
+            ),
+            Err(e) => return Executed::Failed(e),
+        }
+    } else {
+        None
+    };
+    let staging_tag = match ctx
+        .staging_tag
+        .clone()
+        .map(Ok)
+        .unwrap_or_else(|| StagingTag::new("link"))
+    {
+        Ok(tag) => tag,
+        Err(e) => return Executed::Failed(e),
+    };
+    let target = helm_vfs::LinkTarget {
+        path: source.clone(),
+        relative: text,
+        staging_tag,
+    };
+    match ctx.provider.create_link(&link, kind, &target) {
+        Ok(created) => {
+            let mutation = ItemMutation::LinkCreated {
+                target: link,
+                kind,
+                created,
+            };
+            Executed::Done {
+                bytes: 0,
+                mutations: vec![mutation],
+            }
+        }
+        Err(e) => Executed::Failed(e),
+    }
 }
 
 /// Publish an empty regular file at the item target through [`VfsProvider::write`].
@@ -1466,7 +1576,8 @@ fn capture_incoming(
             size: None,
             modified: None,
         }),
-        ItemAction::CreateFile
+        ItemAction::CreateLink { .. }
+        | ItemAction::CreateFile
         | ItemAction::PublishLocalFile
         | ItemAction::PackMember
         | ItemAction::SplitPart
