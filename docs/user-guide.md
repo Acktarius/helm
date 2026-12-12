@@ -1669,12 +1669,15 @@ recovered, queued, waiting for a decision). **History** is a separate
 newest-finished-first list of completed, cancelled, and failed work. Opening
 Queue never dumps you into old history; finishing the last job does not switch
 tabs. The drawer replaces the band while it is open.
-Escape closes the drawer while one of its controls has focus.
+Active grows with the queue. Drag its top edge to resize it. Press Escape within the drawer to close it.
 
-**Details** is a separate dialog for that job — route, overall and current-file
-progress, timing, and bounded Files / Issues tabs. Close or Escape leaves the
-job running. **Review** reopens that job's collision or failure card; a parked
-failure can also be answered in **Details**.
+Drag a waiting operation by its dotted handle to change its position. With the handle focused, use **Alt+Up** or **Alt+Down**. The order applies to this session. Running operations keep their slots.
+
+**Pause all** holds waiting work and asks running jobs to pause at a safe boundary. **Resume all** continues paused jobs. Recovered jobs still need individual approval, and conflicts still need a decision.
+
+**Details** shows progress by size and counts files found inside selected folders. Choose a path to show the source or destination in a pane. **Speed history** charts up to a minute of samples collected while Details is open. Choose **Change** beside the speed limit to see the job and global limits.
+
+Choose **Show files and issues** for the file list and errors. **Review issues** goes directly to errors. **Retry failed files** starts a separate job when retry is available. **Hide** or Escape leaves the job alone. **Cancel operation** asks before stopping remaining work.
 
 Collision and failure cards leave the panes usable and other jobs running.
 **Dismiss**, or Escape while the card has focus, leaves the question unanswered.
@@ -2034,9 +2037,10 @@ Press **Enter** or **Ctrl+PgDn** to browse an archive like a folder.
   terminal, use **F2**, **History**, and **Details (d)** to reopen a result.
 - **Pack (Alt+F5).** Select files or folders and choose a format from the
   Pack column above. Helm creates the archive in the other pane. On the
-  desktop, check **Save as** for the full output path. If Helm recognizes an
-  existing name, choose **Suggest another name** or **Keep name**. Keeping
-  the name leaves the usual conflict rules in effect. To encrypt the files
+  desktop, leave all items unticked to pack the active row. Check **Save as**
+  for the full output path. If the archive exists, press **Enter** to continue
+  and Helm will ask before replacing it. Choose **Suggest another name** to
+  keep both archives. To encrypt the files
   in a ZIP, select **Protect with a password** and enter the password twice
   before choosing **Create archive**. The ZIP uses AES-256 and its file names stay visible.
   Use Helm or 7-Zip to extract it. Windows Explorer's built-in ZIP support
@@ -2343,7 +2347,8 @@ to cancel active comparison work.
   reported before the search starts. **Ctrl+G** jumps to a one-based line.
 - **Ctrl+Q** opens Quick View in the inactive pane and follows the cursor.
   **Ctrl+Shift+Q** or the expand icon fills the Helm window with the current
-  preview. **Alt+Enter** also toggles its size while the preview has focus.
+  preview. **Left Alt+Enter** expands it directly from the file list if that
+  shortcut is unassigned. **Alt+Enter** toggles its size in the preview.
   **Esc** returns to the split with the same file and mode. An active search
   field takes the first Esc. To jump in a PDF or table, edit **Page** or **Row**
   and press **Enter**.

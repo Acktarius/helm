@@ -183,7 +183,9 @@ it("shows bounded Details facts, reports verify issues and waits for a new limit
     expect(host.textContent).toContain("2 files verified");
     expect(host.textContent).toContain("Waiting for speed limit");
     expect(host.querySelector('[role="progressbar"][aria-label="Verifying"]')?.getAttribute("aria-valuenow")).toBe("25");
-    Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(el => /Issues/.test(el.textContent))!.click();
+    expect(host.querySelector("input")).toBeNull();
+    host.querySelector<HTMLButtonElement>('[data-action="edit-limit"]')!.click();
+    host.querySelector<HTMLButtonElement>('[data-action="review-issues"]')!.click();
     expect(host.textContent).toContain("/out/corrupt: Read-back mismatch (verify_mismatch)");
     const input = host.querySelector("input")!;
     const submit = (value: string) => {
@@ -323,6 +325,7 @@ it("review6_ keeps the limit refusal and the confirmed rate after the job finish
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   };
   try {
+    host.querySelector<HTMLButtonElement>('[data-action="edit-limit"]')!.click();
     // Refusal arrives after the terminal transition.
     submit("4M");
     setJob({ ...running, state: "Completed" });

@@ -14,12 +14,14 @@ import type { FailureDecision, FileOutcomeWindow, JobInfo, Observation, Provider
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { closeShellDialog } from "../overlays/dialog";
 import { Glyph } from "../overlays/Glyph";
-import { waitingRef } from "./bandText";
+import { SpeedHistory } from "./SpeedHistory";
+import { retryControl } from "./historyActions";
+import { operationIcon, waitingRef } from "./bandText";
 import { ArchiveTestResult } from "../keys/ArchiveTestResultDialog";
 import { archiveTestReport } from "../keys/archiveTestResults";
 import { CollisionComparison } from "./CollisionComparison";
 import { FailureQuestion } from "./FailureQuestion";
-import { parseSpeedLimit, speedLimitText } from "../transferOptions";
+import { parseSpeedLimit, speedLimitInputText, speedLimitText } from "../transferOptions";
 import { transferFacts } from "./transferFacts";
 import { controlsFor, type JobAction } from "./controls";
 import { JOB_ERRORS_WINDOW, jobActionBusy, type IssuePage, type PendingAction, type QueueDispatchFn } from "./store";
@@ -52,6 +54,8 @@ export interface TransferDetailsProps {
   fileOutcomesOffset?: number;
   jobErrors?: IssuePage;
   onClose: () => void;
+  onReveal?: (id: number, which: "source" | "destination") => Promise<void>;
+  onRetry?: (id: number) => Promise<void>;
   onSetSpeedLimit?: (job: number, limit: number | null) => Promise<void>;
   onAction: (job: JobInfo, action: JobAction) => void;
   onElevate?: QueueDispatchFn;
@@ -81,14 +85,15 @@ function trackValueText(track: DetailsTrack): string {
   return `${trackPercent(track)}%`;
 }
 
-function RouteRow(props: { label: string; path: string }) {
+function RouteRow(props: { label: string; path: string; open?: () => void }) {
   const shown = () => displayPath(props.path);
   return (
     <div class="transfer-details__route-row">
       <span class="transfer-details__route-label">{props.label}</span>
-      <span class="transfer-details__route-path" title={shown()} aria-label={shown()}>
-        {shown()}
-      </span>
+      <Show when={props.open} fallback={<span class="transfer-details__route-path" title={shown()}>{shown()}</span>}>
+        <button type="button" class="transfer-details__route-path" title={`Show in pane · ${shown()}`}
+          onClick={() => props.open?.()}>{shown()}</button>
+      </Show>
       <button
         type="button"
         class="transfer-details__copy"
@@ -104,6 +109,27 @@ function RouteRow(props: { label: string; path: string }) {
 
 export function TransferDetails(props: TransferDetailsProps) {
   let dialogRef: HTMLDialogElement | undefined;
+  const [editing, setEditing] = createSignal(false);
+  const [expanded, setExpanded] = createSignal(false);
+  const [actionError, setActionError] = createSignal<string>();
+  const [acting, setActing] = createSignal(false);
+  async function perform(action: (id: number) => Promise<void>) {
+    if (acting()) return;
+    const id = props.job.id;
+    setActing(true);
+    setActionError(undefined);
+    try {
+      await action(id);
+      if (id === props.job.id) requestClose();
+    } catch (reason) {
+      if (id === props.job.id) setActionError(displayPathText(reason instanceof Error ? reason.message : String(reason)));
+    } finally { setActing(false); }
+  }
+  function reveal(which: "source" | "destination") {
+    const open = props.onReveal;
+    if (!open || (!isTerminal() && !["copy", "move"].includes(props.job.verb))) return;
+    return () => void perform(id => open(id, which));
+  }
   const [limitInput, setLimitInput] = createSignal<string>();
   const [limitError, setLimitError] = createSignal<string>();
   const [limitBusy, setLimitBusy] = createSignal(false);
@@ -118,6 +144,10 @@ export function TransferDetails(props: TransferDetailsProps) {
   const [limitRequested, setLimitRequested] = createSignal(false);
   const jobId = createMemo(() => props.job.id);
   createEffect(on(jobId, () => {
+    setEditing(false);
+    setExpanded(false);
+    setActionError(undefined);
+    setTab("files");
     setLimitRequested(false);
     setLimitError(undefined);
     setLimitInput(undefined);
@@ -149,7 +179,9 @@ export function TransferDetails(props: TransferDetailsProps) {
     props.job.state === "CompletedWithErrors" ||
     props.job.state === "Cancelled" ||
     props.job.state === "Failed";
-  const presented = () => detailsPresentation(props.job, props.observation);
+  const presented = createMemo(() => detailsPresentation(props.job, props.observation));
+  const compactFile = () => ["Files processed", "Items processed"].includes(presented().currentFile.label);
+  const retry = () => retryControl(props.job);
   const showOutcomeCounts = () =>
     Boolean(presented().outcomeCounts) &&
     !(isTerminal() && !props.observation?.file_outcomes.split_known);
@@ -186,13 +218,13 @@ export function TransferDetails(props: TransferDetailsProps) {
   });
 
   createEffect(() => {
-    if (tab() !== "files") return;
+    if (!expanded() || tab() !== "files") return;
     if (props.fileOutcomes !== undefined) return;
     props.onLoadFileOutcomes(props.job.id, 0, FILE_OUTCOME_PAGE_SIZE);
   });
 
   createEffect(() => {
-    if (tab() !== "issues") return;
+    if (!expanded() || tab() !== "issues") return;
     const errors = props.jobErrors;
     if (!errors) {
       props.onNeedJobErrors(props.job.id);
@@ -260,7 +292,7 @@ export function TransferDetails(props: TransferDetailsProps) {
     >
       <header class="transfer-details__header">
         <svg class="transfer-details__file-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-          <path d={phosphorPaths.copy} />
+          <path d={phosphorPaths[operationIcon(props.job.verb)]} />
         </svg>
         <div class="transfer-details__heading">
           <h2 id="transfer-details-title" class="transfer-details__title">
@@ -293,13 +325,30 @@ export function TransferDetails(props: TransferDetailsProps) {
         }</Show>
         <FailureQuestion onElevate={props.onElevate} job={props.job} onResolve={props.onResolveFailure} />
         <Show when={props.job.parked_on}>{(facts) => <CollisionComparison collision={facts()} />}</Show>
+        <Show when={actionError() || props.pending?.error}>
+          {error => <div class="transfer-details__error" role="alert">{error()}</div>}
+        </Show>
+        <Show when={issuesTotal() > 0}>
+          <div class="transfer-details__attention">
+            <strong>{issuesTotal().toLocaleString("en-GB")} {issuesTotal() === 1 ? "issue" : "issues"}</strong>
+            <button type="button" class="shell-overlay__btn" data-action="review-issues" onClick={() => {
+              setExpanded(true);
+              setTab("issues");
+              dialogRef?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+            }}>Review issues</button>
+            <Show when={props.onRetry && retry().kind === "available"}>
+              <button type="button" class="shell-overlay__btn" disabled={acting()}
+                onClick={() => props.onRetry && void perform(props.onRetry)}>Retry failed files</button>
+            </Show>
+          </div>
+        </Show>
         <Show when={presented().from || presented().to}>
           <section class="transfer-details__route" aria-label="Route">
             <Show when={presented().from}>
-              {(leg) => <RouteRow label="From" path={leg().path} />}
+              {(leg) => <RouteRow label="From" path={leg().path} open={reveal("source")} />}
             </Show>
             <Show when={presented().to}>
-              {(leg) => <RouteRow label="To" path={leg().path} />}
+              {(leg) => <RouteRow label="To" path={leg().path} open={reveal("destination")} />}
             </Show>
           </section>
         </Show>
@@ -363,9 +412,12 @@ export function TransferDetails(props: TransferDetailsProps) {
 
         <section class="transfer-details__block" aria-label={OVERALL_PROGRESS_LABEL}>
           <div class="transfer-details__block-head">
-            <h3 class="transfer-details__block-title">{OVERALL_PROGRESS_LABEL}</h3>
-            <Show when={presented().overall.kind === "known"}>
-              <span class="transfer-details__percent">{presented().overall.percent}%</span>
+            <Show when={presented().overall.kind === "known"} fallback={<strong>{OVERALL_PROGRESS_LABEL}</strong>}>
+              <strong class="transfer-details__overall-percent">{presented().overall.percent}%</strong>
+            </Show>
+            <span>{presented().overall.bytesText}</span>
+            <Show when={!isTerminal() && presented().remaining}>
+              {time => <strong class="transfer-details__eta">{time()}{time().startsWith("About") ? " left" : ""}</strong>}
             </Show>
           </div>
           <span
@@ -385,264 +437,250 @@ export function TransferDetails(props: TransferDetailsProps) {
               <span class="transfer-details__bar" style={{ width: `${trackPercent(presented().overall)}%` }} />
             </Show>
           </span>
-          <p class="transfer-details__meta">
-            <Show when={presented().overall.bytesText}>{(text) => <>{text()}</>}</Show>
-            <Show when={showOutcomeCounts() ? presented().outcomeCounts : undefined}>
-              {(text) => (
-                <>
-                  <Show when={presented().overall.bytesText}>
-                    <span aria-hidden="true"> • </span>
-                  </Show>
-                  {text()}
-                </>
-              )}
+          <div class="transfer-details__stats">
+            <Show when={showOutcomeCounts() && presented().outcomeCounts !== "Unavailable"}>
+              <span>{presented().outcomeCounts}</span>
             </Show>
-          </p>
-          <dl
-            class="transfer-details__stats"
-            classList={{ "transfer-details__stats--terminal": isTerminal() }}
-          >
-            <Show when={!isTerminal()}>
-              <div>
-                <dt>Transfer speed</dt>
-                <dd>{presented().speed ?? "Unavailable"}</dd>
-              </div>
-              <div>
-                <dt>Remaining</dt>
-                <dd>{presented().remaining ?? "Unavailable"}</dd>
-              </div>
+            <Show when={!isTerminal() && presented().speed}><span>{presented().speed}</span></Show>
+            <Show when={presented().elapsed && presented().elapsed !== "Unavailable"}>
+              <span>{presented().elapsed} elapsed</span>
             </Show>
-            <div>
-              <dt>Elapsed</dt>
-              <dd>{presented().elapsed ?? "Unavailable"}</dd>
-            </div>
-            <div>
-              <dt>Total</dt>
-              <dd>{presented().totalWork ?? "Unavailable"}</dd>
-            </div>
-          </dl>
+          </div>
+          <Show when={props.observation?.unit === "Bytes" && (!isTerminal() || props.observation?.timing.rate_bytes_per_sec != null)}>
+            <SpeedHistory job={props.job.id} observation={props.observation} running={props.job.state === "Running"} />
+          </Show>
         </section>
 
-        <Show when={transferFacts(props.job, props.observation).length > 0 || showLimit()}>
-          <section class="transfer-details__block" aria-label="Transfer options">
-            <For each={transferFacts(props.job, props.observation)}>{fact => <p>{fact}</p>}</For>
-            <Show when={showLimit()}>
-              <p>Job speed limit · {speedLimitText(limitObservation()?.job_speed_limit)}</p>
-              <p>Global speed limit · {speedLimitText(limitObservation()?.global_speed_limit)}</p>
-              <label class="name-prompt__field">Change job speed limit
-                <input class="name-prompt__input" value={limitInput() ?? String(limitObservation()?.job_speed_limit ?? "off")}
-                  disabled={limitBusy() || !canSetLimit()} aria-invalid={!!limitError()} aria-describedby="job-speed-limit-status"
-                  onInput={event => { setLimitInput(event.currentTarget.value); setLimitError(undefined); }}
-                  onKeyDown={event => {
-                    if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); void setLimit(); }
-                  }} />
-              </label>
-              <button type="button" class="shell-overlay__btn" disabled={limitBusy() || !canSetLimit()} onClick={() => void setLimit()}>Apply speed limit</button>
-              <p id="job-speed-limit-status" role="status" class="shell-overlay__error">{limitError()}</p>
-            </Show>
-          </section>
-        </Show>
-        <Show when={!isTerminal() || presented().currentFile.kind !== "omitted"}>
+        <Show when={!isTerminal() && presented().currentFile.kind !== "omitted"}>
           <section class="transfer-details__block" aria-label={presented().currentFile.label}>
-            <div class="transfer-details__block-head">
-              <h3 class="transfer-details__block-title">{presented().currentFile.label}</h3>
-            </div>
             <div class="transfer-details__current-line">
+              <span class="transfer-details__route-label">{compactFile() ? "Current" : presented().currentFile.label}</span>
               <Show when={presented().currentFile.phaseNote}>
                 {(note) => <p class="transfer-details__current-name">{note()}</p>}
               </Show>
               <Show when={presented().currentFile.name}>
-                {(name) => <p class="transfer-details__current-name">{name()}</p>}
+                {(name) => <p class="transfer-details__current-name" title={name()}>{name()}</p>}
               </Show>
-              <Show when={currentFilePercentText()}>
+              <Show when={!compactFile() && currentFilePercentText()}>
                 {(text) => <span class="transfer-details__percent">{text()}</span>}
               </Show>
             </div>
-            <span
-              class="transfer-details__track"
-              classList={{ "transfer-details__track--indeterminate": presented().currentFile.kind === "indeterminate" }}
-              role="progressbar"
-              aria-label={presented().currentFile.label}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={presented().currentFile.kind === "known" ? trackPercent(presented().currentFile) : undefined}
-              aria-valuetext={trackValueText(presented().currentFile)}
-            >
-              <Show when={presented().currentFile.kind === "indeterminate"}>
-                <span class="transfer-details__bar transfer-details__bar--indeterminate" />
-              </Show>
-              <Show when={presented().currentFile.kind === "known"}>
-                <span class="transfer-details__bar" style={{ width: `${trackPercent(presented().currentFile)}%` }} />
-              </Show>
-            </span>
-            <p class="transfer-details__meta">
-              <Show when={presented().currentFile.bytesText}>{(text) => <>{text()}</>}</Show>
-              <Show when={currentFilePercentText()}>
-                {(text) => (
-                  <>
-                    <Show when={presented().currentFile.bytesText}>
-                      <span aria-hidden="true"> • </span>
-                    </Show>
-                    {text()}
-                  </>
-                )}
-              </Show>
-            </p>
+            <Show when={!compactFile()}>
+              <span
+                class="transfer-details__track"
+                classList={{ "transfer-details__track--indeterminate": presented().currentFile.kind === "indeterminate" }}
+                role="progressbar"
+                aria-label={presented().currentFile.label}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={presented().currentFile.kind === "known" ? trackPercent(presented().currentFile) : undefined}
+                aria-valuetext={trackValueText(presented().currentFile)}
+              >
+                <Show when={presented().currentFile.kind === "indeterminate"}>
+                  <span class="transfer-details__bar transfer-details__bar--indeterminate" />
+                </Show>
+                <Show when={presented().currentFile.kind === "known"}>
+                  <span class="transfer-details__bar" style={{ width: `${trackPercent(presented().currentFile)}%` }} />
+                </Show>
+              </span>
+              <p class="transfer-details__meta">
+                <Show when={presented().currentFile.bytesText}>{(text) => <>{text()}</>}</Show>
+              </p>
+            </Show>
           </section>
         </Show>
 
-        <section class="transfer-details__tabs-block">
-          <div class="transfer-details__tabs" role="tablist" aria-label="Files and issues">
-            <button
-              type="button"
-              role="tab"
-              class="transfer-details__tab"
-              classList={{ "transfer-details__tab--active": tab() === "files" }}
-              aria-selected={tab() === "files"}
-              aria-label={filesTabLabel(filesTotal())}
-              onClick={() => setTab("files")}
-            >
-              Files
-              <span class="transfer-details__tab-count">{filesTotal()}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              class="transfer-details__tab"
-              classList={{ "transfer-details__tab--active": tab() === "issues" }}
-              aria-selected={tab() === "issues"}
-              aria-label={issuesTabLabel(issuesTotal())}
-              onClick={() => setTab("issues")}
-            >
-              Issues
-              <span class="transfer-details__tab-count">{issuesTotal()}</span>
-            </button>
-          </div>
-
-          <Show when={tab() === "files"}>
-            <div class="transfer-details__files" role="tabpanel">
-              {/* Always mounted while active: toggling it between files moved the table. */}
-              <Show when={!isTerminal()}>
-                <p class="transfer-details__current-summary">
-                  {presented().currentFile.phaseNote ?? presented().currentFile.name ?? " "}
-                  <Show when={presented().currentFile.bytesText}>
-                    {(text) => <> · {text()}</>}
-                  </Show>
-                </p>
+        <Show when={transferFacts(props.job, props.observation).length > 0 || showLimit()}>
+          <section class="transfer-details__block transfer-details__options" aria-label="Transfer options">
+            <For each={transferFacts(props.job, props.observation)}>{fact => <p>{fact}</p>}</For>
+            <Show when={showLimit()}>
+              <div class="transfer-details__limit">
+                <span>Speed limit</span>
+                <strong>{speedLimitText(limitObservation()?.effective_speed_limit)}</strong>
+                <Show when={limitObservation()?.waiting_for_speed_limit}>Waiting for speed limit</Show>
+                <button type="button" class="shell-overlay__btn" data-action="edit-limit" aria-expanded={editing()} disabled={limitBusy()}
+                  onClick={() => { setEditing(!editing()); setLimitInput(undefined); setLimitError(undefined); }}>
+                  {editing() ? "Done" : "Change…"}
+                </button>
+              </div>
+              <Show when={editing()}>
+                <div class="transfer-details__limit-editor">
+                <p>Job speed limit · {speedLimitText(limitObservation()?.job_speed_limit)}</p>
+                <p>Global speed limit · {speedLimitText(limitObservation()?.global_speed_limit)}</p>
+                <label class="name-prompt__field">Change job speed limit
+                  <input class="name-prompt__input" value={limitInput() ?? (speedLimitInputText(limitObservation()?.job_speed_limit) || "off")}
+                    disabled={limitBusy() || !canSetLimit()} aria-invalid={!!limitError()} aria-describedby="job-speed-limit-status"
+                    onInput={event => { setLimitInput(event.currentTarget.value); setLimitError(undefined); }}
+                    onKeyDown={event => {
+                      if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); void setLimit(); }
+                    }} />
+                </label>
+                <button type="button" class="shell-overlay__btn" disabled={limitBusy() || !canSetLimit()} onClick={() => void setLimit()}>Apply speed limit</button>
+                <small>Enter a rate such as 512K or 20M, or type off for no job limit.</small>
+                <p id="job-speed-limit-status" role="status" class="shell-overlay__error">{limitError()}</p>
+                </div>
               </Show>
-              <Show
-                when={emptyFilesNote()}
-                fallback={
-                  <>
-                    <div class="transfer-details__files-list">
-                      <table class="transfer-details__table">
-                        <thead>
-                          <tr>
-                            <th>File</th>
-                            <th>Status</th>
-                            <th>Transferred</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {/* `<Index>`, not `<For>` (task 9.4). `<For>` keys by item
-                              REFERENCE, and every authoritative refresh delivers a
-                              fresh `FileOutcomeWindow` whose rows are new objects —
-                              so every `<tr>` was destroyed and rebuilt several times
-                              a second, and the in-progress row's spin animation
-                              restarted from zero each time (the "twitching" icon the
-                              user reported). A row's identity in this table IS its
-                              position: it is a bounded window over a retained range,
-                              whose entries stay in place while their status and
-                              transferred bytes legitimately change as the copy
-                              advances. `<Index>` keys by position and updates the
-                              cells in place, which is what that shape wants. The
-                              spinner's `prefers-reduced-motion` rule is unaffected —
-                              it applies to the class, which resolves the same way. */}
-                          <Index each={props.fileOutcomes?.rows ?? []}>
-                            {(row) => (
-                              <tr>
-                                <td>{fileOutcomeName(row())}</td>
-                                <td>
-                                  <svg
-                                    class={`transfer-details__table-icon transfer-details__table-icon--${fileOutcomeIconTone(row(), { currentPath: currentPath() })}`}
-                                    viewBox={PHOSPHOR_VIEWBOX}
-                                    fill="currentColor"
-                                    aria-hidden="true"
-                                  >
-                                    <path d={phosphorPaths[fileOutcomeIcon(row(), { currentPath: currentPath() })]} />
-                                  </svg>
-                                  {fileOutcomeState(row(), { verb: props.job.verb, currentPath: currentPath() })}
-                                </td>
-                                <td>{fileOutcomeTransferred(row(), props.observation?.current_item ?? undefined)}</td>
-                              </tr>
-                            )}
-                          </Index>
-                        </tbody>
-                      </table>
-                    </div>
-                    <Show when={props.fileOutcomes}>
-                      {(page) => (
-                        <div class="transfer-details__paging">
-                          <span>
-                            {retainedRangeText(page(), props.fileOutcomesOffset)}
-                            <Show when={page().retained_from > 0 && page().retained_from < page().total}>
-                              {" · "}oldest {page().retained_from.toLocaleString()} not kept
-                            </Show>
-                          </span>
-                          <Show when={hasMoreFileOutcomes(page(), props.fileOutcomesOffset)}>
-                            <button
-                              type="button"
-                              class="shell-overlay__btn"
-                              onClick={() =>
-                                props.onLoadFileOutcomes(props.job.id, page().rows.length, FILE_OUTCOME_PAGE_SIZE)
-                              }
-                            >
-                              Load more
-                            </button>
-                          </Show>
-                        </div>
-                      )}
-                    </Show>
-                  </>
-                }
+            </Show>
+          </section>
+        </Show>
+        <button type="button" class="transfer-details__disclosure" aria-expanded={expanded()}
+          onClick={() => setExpanded(!expanded())}>
+          {expanded() ? "Hide files and issues" : "Show files and issues"}
+        </button>
+        <Show when={expanded()}>
+          <section class="transfer-details__tabs-block">
+            <div class="transfer-details__tabs" role="tablist" aria-label="Files and issues">
+              <button
+                type="button"
+                role="tab"
+                class="transfer-details__tab"
+                classList={{ "transfer-details__tab--active": tab() === "files" }}
+                aria-selected={tab() === "files"}
+                aria-label={filesTabLabel(filesTotal())}
+                onClick={() => setTab("files")}
               >
-                {(note) => <p class="transfer-details__files-empty">{note()}</p>}
-              </Show>
+                Files
+                <span class="transfer-details__tab-count">{filesTotal().toLocaleString("en-GB")}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="transfer-details__tab"
+                classList={{ "transfer-details__tab--active": tab() === "issues" }}
+                aria-selected={tab() === "issues"}
+                aria-label={issuesTabLabel(issuesTotal())}
+                onClick={() => setTab("issues")}
+              >
+                Issues
+                <span class="transfer-details__tab-count">{issuesTotal()}</span>
+              </button>
             </div>
-          </Show>
 
-          <Show when={tab() === "issues"}>
-            <div class="transfer-details__issues" role="tabpanel">
-              <Show when={isTerminal() && issuesTotal() > 1 && props.jobErrors?.errors.some(row => row.elevation?.eligibility === "Eligible")}>
-                <ElevationOffer job={props.job} all dispatch={props.onElevate} issues={props.jobErrors?.errors} />
-              </Show>
-              <Show when={issuesTotal() > JOB_ERRORS_WINDOW}>
-                <nav aria-label="Issue pages">
-                  <button type="button" aria-label="Previous issues" disabled={!issueOffset()}
-                    onClick={() => props.onNeedJobErrors(props.job.id, Math.max(0, issueOffset()-JOB_ERRORS_WINDOW))}>Previous</button>
-                  <span>{issueOffset()+1}–{issueOffset()+(props.jobErrors?.errors.length ?? 0)} of {issuesTotal()}</span>
-                  <button type="button" aria-label="Next issues"
-                    disabled={(props.jobErrors?.errors.length ?? 0) < JOB_ERRORS_WINDOW || issueOffset()+JOB_ERRORS_WINDOW >= issuesTotal()}
-                    onClick={() => props.onNeedJobErrors(props.job.id, issueOffset()+JOB_ERRORS_WINDOW)}>Next</button>
-                </nav>
-              </Show>
-              <ul class="transfer-details__issue-list" aria-label="Job errors">
-                <For each={props.jobErrors?.errors ?? []}>
-                  {(err, i) => (
-                    <li>
-                      {displayPath(err.path)}: {displayPathText(err.reason)}{err.kind ? ` (${err.kind})` : ""}
-                      <ElevationOffer job={props.job} item={issueOffset() + i()} facts={err.elevation} dispatch={props.onElevate} />
-                    </li>
-                  )}
-                </For>
-              </ul>
-            </div>
-          </Show>
-        </section>
+            <Show when={tab() === "files"}>
+              <div class="transfer-details__files" role="tabpanel">
+                {/* Always mounted while active: toggling it between files moved the table. */}
+                <Show when={!isTerminal()}>
+                  <p class="transfer-details__current-summary">
+                    {presented().currentFile.phaseNote ?? presented().currentFile.name ?? " "}
+                    <Show when={presented().currentFile.bytesText}>
+                      {(text) => <> · {text()}</>}
+                    </Show>
+                  </p>
+                </Show>
+                <Show
+                  when={emptyFilesNote()}
+                  fallback={
+                    <>
+                      <div class="transfer-details__files-list">
+                        <table class="transfer-details__table">
+                          <thead>
+                            <tr>
+                              <th>File</th>
+                              <th>Status</th>
+                              <th>Transferred</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {/* `<Index>`, not `<For>` (task 9.4). `<For>` keys by item
+                                REFERENCE, and every authoritative refresh delivers a
+                                fresh `FileOutcomeWindow` whose rows are new objects —
+                                so every `<tr>` was destroyed and rebuilt several times
+                                a second, and the in-progress row's spin animation
+                                restarted from zero each time (the "twitching" icon the
+                                user reported). A row's identity in this table IS its
+                                position: it is a bounded window over a retained range,
+                                whose entries stay in place while their status and
+                                transferred bytes legitimately change as the copy
+                                advances. `<Index>` keys by position and updates the
+                                cells in place, which is what that shape wants. The
+                                spinner's `prefers-reduced-motion` rule is unaffected —
+                                it applies to the class, which resolves the same way. */}
+                            <Index each={props.fileOutcomes?.rows ?? []}>
+                              {(row) => (
+                                <tr>
+                                  <td>{fileOutcomeName(row())}</td>
+                                  <td>
+                                    <svg
+                                      class={`transfer-details__table-icon transfer-details__table-icon--${fileOutcomeIconTone(row(), { currentPath: currentPath() })}`}
+                                      viewBox={PHOSPHOR_VIEWBOX}
+                                      fill="currentColor"
+                                      aria-hidden="true"
+                                    >
+                                      <path d={phosphorPaths[fileOutcomeIcon(row(), { currentPath: currentPath() })]} />
+                                    </svg>
+                                    {fileOutcomeState(row(), { verb: props.job.verb, currentPath: currentPath() })}
+                                  </td>
+                                  <td>{fileOutcomeTransferred(row(), props.observation?.current_item ?? undefined)}</td>
+                                </tr>
+                              )}
+                            </Index>
+                          </tbody>
+                        </table>
+                      </div>
+                      <Show when={props.fileOutcomes}>
+                        {(page) => (
+                          <div class="transfer-details__paging">
+                            <span>
+                              {retainedRangeText(page(), props.fileOutcomesOffset)}
+                              <Show when={page().retained_from > 0 && page().retained_from < page().total}>
+                                {" · "}oldest {page().retained_from.toLocaleString()} not kept
+                              </Show>
+                            </span>
+                            <Show when={hasMoreFileOutcomes(page(), props.fileOutcomesOffset)}>
+                              <button
+                                type="button"
+                                class="shell-overlay__btn"
+                                onClick={() =>
+                                  props.onLoadFileOutcomes(props.job.id, page().rows.length, FILE_OUTCOME_PAGE_SIZE)
+                                }
+                              >
+                                Load more
+                              </button>
+                            </Show>
+                          </div>
+                        )}
+                      </Show>
+                    </>
+                  }
+                >
+                  {(note) => <p class="transfer-details__files-empty">{note()}</p>}
+                </Show>
+              </div>
+            </Show>
+
+            <Show when={tab() === "issues"}>
+              <div class="transfer-details__issues" role="tabpanel">
+                <Show when={isTerminal() && issuesTotal() > 1 && props.jobErrors?.errors.some(row => row.elevation?.eligibility === "Eligible")}>
+                  <ElevationOffer job={props.job} all dispatch={props.onElevate} issues={props.jobErrors?.errors} />
+                </Show>
+                <Show when={issuesTotal() > JOB_ERRORS_WINDOW}>
+                  <nav aria-label="Issue pages">
+                    <button type="button" aria-label="Previous issues" disabled={!issueOffset()}
+                      onClick={() => props.onNeedJobErrors(props.job.id, Math.max(0, issueOffset()-JOB_ERRORS_WINDOW))}>Previous</button>
+                    <span>{issueOffset()+1}–{issueOffset()+(props.jobErrors?.errors.length ?? 0)} of {issuesTotal()}</span>
+                    <button type="button" aria-label="Next issues"
+                      disabled={(props.jobErrors?.errors.length ?? 0) < JOB_ERRORS_WINDOW || issueOffset()+JOB_ERRORS_WINDOW >= issuesTotal()}
+                      onClick={() => props.onNeedJobErrors(props.job.id, issueOffset()+JOB_ERRORS_WINDOW)}>Next</button>
+                  </nav>
+                </Show>
+                <ul class="transfer-details__issue-list" aria-label="Job errors">
+                  <For each={props.jobErrors?.errors ?? []}>
+                    {(err, i) => (
+                      <li>
+                        {displayPath(err.path)}: {displayPathText(err.reason)}{err.kind ? ` (${err.kind})` : ""}
+                        <ElevationOffer job={props.job} item={issueOffset() + i()} facts={err.elevation} dispatch={props.onElevate} />
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </div>
+            </Show>
+          </section>
+        </Show>
       </div>
 
       <footer class="transfer-details__footer">
-        <Show when={!isTerminal()} fallback={<span />}>
+        <Show when={props.job.state === "Running"} fallback={<span />}>
           <p class="transfer-details__helper">
             <Glyph name="info" class="transfer-details__helper-icon" />
             {props.job.verb === "copy"
@@ -692,7 +730,7 @@ export function TransferDetails(props: TransferDetailsProps) {
               </button>
             )}
           </Show>
-          <button type="button" class="shell-overlay__btn shell-overlay__btn--primary" aria-label="Close" onClick={() => requestClose()}>Close</button>
+          <button type="button" class="shell-overlay__btn shell-overlay__btn--primary" onClick={() => requestClose()}>{isTerminal() ? "Close" : "Hide"} <kbd>Esc</kbd></button>
         </div>
       </footer>
     </dialog>

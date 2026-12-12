@@ -179,6 +179,7 @@ async function drainUnfinished(page: Page): Promise<void> {
     )) as number;
     if (cancelCount === 0) break;
     await activateControl(page, '.activity-row__control[data-action="cancel"]');
+    await page.locator("dialog.cancel-operation[open] .shell-overlay__btn--danger").click();
     await expect(async () => {
       const next = await page.getByTestId("global-activity-row").getAttribute("data-activity");
       expect(next).not.toBe(mode);
@@ -309,6 +310,7 @@ test.describe("operations visual captures — diagnostic, not goldens", () => {
         "dialog.transfer-details",
         `${prefix}-details-dialog.png`,
       );
+      await detailsDialog(page).locator(".transfer-details__disclosure").click();
       const afterDetails = await measureBand(page);
       geometry[geometry.length - 1] = {
         ...geometry[geometry.length - 1],

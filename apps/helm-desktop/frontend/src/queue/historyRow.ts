@@ -7,7 +7,7 @@
  * so a History row needs no per-row `TransferDetail` fetch: a page of fifty
  * finished jobs renders from the one `QueueWindow` reply that listed them.
  *
- * - `title` is a past-tense sentence ("Copied 214 files", "Renamed a to b").
+ * - `title` is a past-tense sentence ("Copied 214 items", "Renamed a to b").
  *   It names the item when the job touched exactly one, and counts otherwise.
  * - `status` says what happened: failures beside what succeeded, "Completed"
  *   (with skips when there were any), "Cancelled at N%", or "Failed".
@@ -130,12 +130,16 @@ function title(job: JobInfo): string {
   const single = namesItem(job);
   const files = count(itemCount(job), "file", "files");
   const items = count(itemCount(job), "item", "items");
+  if ((job.verb === "copy" || job.verb === "move") &&
+      (job.failure_count || job.skipped || job.state === "Failed" || job.state === "Cancelled")) {
+    return `${capitalize(job.verb)} · ${single ? name : items}`;
+  }
   const into = job.destination ? ` into ${basename(job.destination)}` : "";
   switch (job.verb) {
     case "copy":
-      return `Copied ${single ? name : files}`;
+      return `Copied ${single ? name : items}`;
     case "move":
-      return `Moved ${single ? name : files}`;
+      return `Moved ${single ? name : items}`;
     case "delete":
       return `Deleted ${single ? name : files}`;
     case "trash":
@@ -178,7 +182,8 @@ function status(job: JobInfo): { status: string; statusTone: HistoryStatusTone }
     const done = DONE_WORD[job.verb] ?? "done";
     const failedText = `${formatNumber(failed)} failed`;
     return {
-      status: succeeded > 0 ? `${failedText} · ${formatNumber(succeeded)} ${done}` : failedText,
+      status: [failedText, succeeded ? `${formatNumber(succeeded)} ${done}` : "",
+        job.skipped ? `${formatNumber(job.skipped)} skipped` : ""].filter(Boolean).join(" · "),
       statusTone: "bad",
     };
   }
@@ -231,14 +236,6 @@ export function historyRowPresentation(job: JobInfo): HistoryRowPresentation {
   };
 }
 
-/** What `transferFacts` says when verification checked nothing — true, but nothing to read. */
-const NOTHING_VERIFIED = "0 files verified · 0 verification failures";
-
-/**
- * The transfer facts a History row shows: the shared list (`transferFacts.ts`)
- * minus the 0-of-0 verify line every unverified copy or move would otherwise
- * carry. Filter facts and non-zero verify counts stay.
- */
 export function historyTransferFacts(job: JobInfo): string[] {
-  return transferFacts(job).filter((fact) => fact !== NOTHING_VERIFIED);
+  return transferFacts(job);
 }

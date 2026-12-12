@@ -1375,6 +1375,8 @@ struct JobRecord {
     /// exactly when membership or priority group changes — never on a bare
     /// progress update.
     order_group: ActiveGroup,
+    // Live waiting order only. Unranked submissions follow the reordered set.
+    queue_rank: usize,
     /// The order this job became terminal, relative to every other job this
     /// engine has ever finished. `None` until it settles. History sorts by
     /// this, newest first, which is why it is a fact recorded once rather
@@ -2909,6 +2911,7 @@ impl JobRecord {
             },
             reverse_items: (!job.reverse_items.is_empty()).then_some(job.reverse_items),
             order_group: active_group(state, !state.is_terminal()),
+            queue_rank: usize::MAX,
             // Recovered terminal jobs have no recorded finish order — the old
             // journal did not keep one (design.md's migration risk section is
             // explicit that this is not reconstructed). The caller stamps a
@@ -4000,6 +4003,7 @@ fn reverse_job_record(
         undo_effect_items: Vec::new(),
         reverse_items: Some(items),
         order_group: active_group(JobState::Queued, awaiting_resume),
+        queue_rank: usize::MAX,
         terminal_sequence: None,
         history_search: None,
         finish_time: None,
@@ -4221,6 +4225,9 @@ impl Shared {
     fn note_order(&self, record: &mut JobRecord) {
         let group = active_group(record.state, record.awaiting_resume);
         if group != record.order_group {
+            if group != ActiveGroup::Queued && group != ActiveGroup::Paused {
+                record.queue_rank = usize::MAX;
+            }
             record.order_group = group;
             self.order_generation.fetch_add(1, Ordering::Relaxed);
         }
@@ -5527,6 +5534,7 @@ impl Engine {
             undo_effect_items: Vec::new(),
             reverse_items: None,
             order_group: ActiveGroup::Queued,
+            queue_rank: usize::MAX,
             terminal_sequence: None,
             history_search: None,
             finish_time: None,
@@ -5652,6 +5660,101 @@ impl Engine {
             self.emit(event);
         }
         Ok(())
+    }
+
+    /// Move by identity, not a row number that could have changed since the drag.
+    pub fn move_queued_job(&self, job: JobId, target: JobId) -> Result<()> {
+        let event = {
+            let mut jobs = lock(&self.shared.jobs);
+            let mut order: Vec<_> = jobs
+                .iter()
+                .filter(|(_, row)| startable(row))
+                .map(|(&id, row)| (row.queue_rank, id))
+                .collect();
+            order.sort_unstable();
+            let position = |job: JobId| {
+                order
+                    .iter()
+                    .position(|&(_, id)| id == job.get())
+                    .ok_or_else(|| OpsError::InvalidRequest {
+                        message: format!("{job} is no longer waiting"),
+                    })
+            };
+            let from = position(job)?;
+            let to = position(target)?;
+            if from == to {
+                return Ok(());
+            }
+            let moved = order.remove(from);
+            order.insert(to, moved);
+            for (rank, (_, id)) in order.into_iter().enumerate() {
+                if let Some(record) = jobs.get_mut(&id) {
+                    // Rank zero is reserved for workers interrupted by Pause all.
+                    record.queue_rank = rank + 1;
+                }
+            }
+            self.shared.bump_order();
+            self.shared.touch(&mut jobs, job.get())
+        };
+        if let Some(event) = event {
+            self.emit(event);
+        }
+        Ok(())
+    }
+
+    /// Hold waiting work before releasing the lock so it cannot replace a pausing worker.
+    pub fn pause_all(&self) {
+        self.set_queue_paused(true);
+    }
+
+    /// Only paused live jobs qualify. A recovered job needs explicit consent.
+    pub fn resume_all(&self) {
+        self.set_queue_paused(false);
+    }
+
+    fn set_queue_paused(&self, pause: bool) {
+        let events = {
+            let mut jobs = lock(&self.shared.jobs);
+            let mut changed = Vec::new();
+            for (&id, record) in jobs.iter_mut() {
+                if record.awaiting_resume {
+                    continue;
+                }
+                if pause {
+                    if record.state == JobState::Running {
+                        record.queue_rank = 0;
+                        record.control.pause();
+                        continue;
+                    }
+                    if !startable(record) {
+                        continue;
+                    }
+                    record.control.pause();
+                    record.state = JobState::Paused;
+                } else {
+                    if record.state != JobState::Paused {
+                        continue;
+                    }
+                    record.control.resume();
+                    record.state = if record.elevation.is_some() {
+                        JobState::Running
+                    } else {
+                        JobState::Queued
+                    };
+                }
+                changed.push(id);
+            }
+            changed
+                .into_iter()
+                .filter_map(|id| self.shared.touch(&mut jobs, id))
+                .collect::<Vec<_>>()
+        };
+        for event in events {
+            self.emit(event);
+        }
+        if !pause {
+            self.start_ready();
+        }
     }
 
     /// Ask a running job to stop at the next boundary. Resumable.
@@ -6265,7 +6368,9 @@ impl Engine {
             .collect();
         match view {
             QueueView::Active => {
-                rows.sort_by_key(|(id, record)| (active_rank(record.order_group), *id));
+                rows.sort_by_key(|(id, record)| {
+                    (active_rank(record.order_group), record.queue_rank, *id)
+                });
             }
             QueueView::History => {
                 // Newest terminal first: highest `terminal_sequence` sorts
@@ -6349,7 +6454,7 @@ impl Engine {
             } else {
                 featured_rank(record.order_group)
             };
-            (rank, *id)
+            (rank, record.queue_rank, *id)
         });
         let featured = candidates
             .into_iter()
@@ -6591,11 +6696,20 @@ impl Engine {
     }
 
     /// The paths `queue.reveal` shows for `id`, read from the same request
-    /// History renders its row from. `None` unless the job is in History.
+    /// History renders its row from. Live copies and moves also expose their route.
     pub fn reveal_paths(&self, id: JobId) -> Option<RevealPaths> {
         let jobs = lock(&self.shared.jobs);
         let record = jobs.get(&id.get())?;
-        if record.order_group != ActiveGroup::Terminal {
+        if record.order_group != ActiveGroup::Terminal
+            && !matches!(
+                record.spec.request,
+                JobRequest::Copy { .. }
+                    | JobRequest::Move { .. }
+                    | JobRequest::TransferChildren { .. }
+                    | JobRequest::CopyTo { .. }
+                    | JobRequest::MoveTo { .. }
+            )
+        {
             return None;
         }
         let request = &record.spec.request;
@@ -7088,47 +7202,7 @@ impl Engine {
 
     /// Start workers for queued jobs while under the concurrency cap.
     fn start_ready(&self) {
-        loop {
-            let next = {
-                let jobs = lock(&self.shared.jobs);
-                let running = jobs
-                    .values()
-                    .filter(|record| record.running && record.elevation.is_none())
-                    .count();
-                if running >= self.shared.max_concurrent {
-                    return;
-                }
-                jobs.iter()
-                    .find(|(_, record)| startable(record))
-                    .map(|(id, _)| *id)
-            };
-            let Some(id) = next else { return };
-
-            {
-                let mut jobs = lock(&self.shared.jobs);
-                if jobs
-                    .values()
-                    .filter(|record| record.running && record.elevation.is_none())
-                    .count()
-                    >= self.shared.max_concurrent
-                {
-                    return;
-                }
-                match jobs.get_mut(&id) {
-                    Some(record) if startable(record) => {
-                        record.running = true;
-                        record.state = JobState::Running;
-                        mark_execution_started(&self.shared, record);
-                        self.shared.note_order(record);
-                    }
-                    // Somebody else claimed it between the two locks.
-                    _ => continue,
-                }
-            }
-
-            let shared = Arc::clone(&self.shared);
-            thread::spawn(move || run_job(shared, id));
-        }
+        while start_next(&self.shared) {}
     }
 
     /// Start the worker for one specific job when it is startable and under
@@ -10313,22 +10387,9 @@ fn startable(record: &JobRecord) -> bool {
 }
 
 /// Start the next queued job, now that a slot is free.
-fn start_next(shared: &Arc<Shared>) {
-    let next = {
-        let jobs = lock(&shared.jobs);
-        let running = jobs
-            .values()
-            .filter(|record| record.running && record.elevation.is_none())
-            .count();
-        if running >= shared.max_concurrent {
-            return;
-        }
-        jobs.iter()
-            .find(|(_, record)| startable(record))
-            .map(|(id, _)| *id)
-    };
-    let Some(id) = next else { return };
-    {
+fn start_next(shared: &Arc<Shared>) -> bool {
+    // Select and claim under the same lock as moves and bulk holds.
+    let id = {
         let mut jobs = lock(&shared.jobs);
         if jobs
             .values()
@@ -10336,20 +10397,24 @@ fn start_next(shared: &Arc<Shared>) {
             .count()
             >= shared.max_concurrent
         {
-            return;
+            return false;
         }
-        match jobs.get_mut(&id) {
-            Some(record) if startable(record) => {
-                record.running = true;
-                record.state = JobState::Running;
-                mark_execution_started(shared, record);
-                shared.note_order(record);
-            }
-            _ => return,
-        }
-    }
+        let Some((&id, record)) = jobs
+            .iter_mut()
+            .filter(|(_, record)| startable(record))
+            .min_by_key(|(id, record)| (record.queue_rank, **id))
+        else {
+            return false;
+        };
+        record.running = true;
+        record.state = JobState::Running;
+        mark_execution_started(shared, record);
+        shared.note_order(record);
+        id
+    };
     let shared = Arc::clone(shared);
     thread::spawn(move || run_job(shared, id));
+    true
 }
 
 /// The tag this item's staging artefact carries, so a killed process leaves

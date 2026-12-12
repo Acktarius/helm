@@ -1,14 +1,3 @@
-/**
- * Shape of the overall / current-file regions and the tab count chips against
- * `design/workspace-refresh/operations-details.png` (task 9.2,
- * `workspace-operations-redesign`).
- *
- * Truthfulness itself is unit-tested in `transferDetails.test.ts`; what this
- * file locks is the wiring the mockup requires — that the fourth stat exists
- * and is bound to the presentation's own total, that the current-file region
- * shows *its own* percentage rather than reusing the overall one, and that
- * the tab counts render as chips.
- */
 import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
@@ -18,7 +7,7 @@ const styles = readFileSync(new URL("../styles/base.css", import.meta.url), "utf
 
 const statsBlock = component.slice(
   component.indexOf("transfer-details__stats"),
-  component.indexOf("</dl>"),
+  component.indexOf("</section>", component.indexOf("transfer-details__stats")),
 );
 const currentFileSection = component.slice(
   component.indexOf('aria-label={presented().currentFile.label}'),
@@ -29,37 +18,18 @@ const tabsBlock = component.slice(
   component.indexOf("transfer-details__files"),
 );
 
-describe("overall region — four stats, value above label", () => {
-  it("renders the mockup's fourth stat from the presentation's own total work", () => {
-    const entries = statsBlock.match(/<dt>/g) ?? [];
-    expect(entries.length, `stats block rendered ${entries.length} entries`).toBe(4);
-    expect(statsBlock).toContain("Transfer speed");
-    expect(statsBlock).toContain("Remaining");
-    expect(statsBlock).toContain("Elapsed");
-    expect(statsBlock).toContain("<dt>Total</dt>");
-    expect(statsBlock).toContain("presented().totalWork");
-  });
-
-  it("gives every stat the same Unavailable fallback rather than an invented number", () => {
-    const values = statsBlock.match(/<dd>[^<]*\{[^}]*\}<\/dd>/g) ?? [];
-    expect(values.length).toBe(4);
-    for (const value of values) {
-      expect(value, `${value} must fall back to Unavailable`).toContain('?? "Unavailable"');
-    }
-  });
-
-  it("stacks each stat's value above its label, centred, with the column hairlines kept", () => {
-    const stats = styles.slice(styles.indexOf(".transfer-details__stats {"));
-    expect(stats).toMatch(/grid-template-columns:\s*repeat\(4,/);
-    const cell = stats.slice(stats.indexOf(".transfer-details__stats > div {"));
-    expect(cell).toMatch(/flex-direction:\s*column-reverse;/);
-    expect(cell).toMatch(/align-items:\s*center;/);
-    expect(cell).toMatch(/border-inline-start:\s*1px solid var\(--border-subtle\);/);
+describe("overall region", () => {
+  it("uses file outcomes and keeps the remaining time beside overall progress", () => {
+    expect(statsBlock).toContain("presented().outcomeCounts");
+    expect(statsBlock).toContain("presented().speed");
+    expect(statsBlock).toContain("presented().elapsed");
+    expect(component).not.toContain("presented().totalWork");
+    expect(component).toContain("transfer-details__eta");
   });
 });
 
 describe("current file region — its own percentage, never the overall one", () => {
-  it("shows the file percentage beside the filename and again with the file bytes", () => {
+  it("shows the file percentage beside the filename only once", () => {
     const nameLine = currentFileSection.slice(
       currentFileSection.indexOf("transfer-details__current-line"),
       currentFileSection.indexOf("transfer-details__track"),
@@ -67,10 +37,7 @@ describe("current file region — its own percentage, never the overall one", ()
     expect(nameLine).toContain("transfer-details__current-name");
     expect(nameLine).toContain("transfer-details__percent");
     expect(nameLine).toContain("currentFilePercentText()");
-    const bytesLine = currentFileSection.slice(currentFileSection.indexOf("currentFile.bytesText"));
-    expect(bytesLine, "the file bytes line must carry the file percentage too").toContain(
-      "currentFilePercentText",
-    );
+    expect(currentFileSection.match(/currentFilePercentText\(\)/g)).toHaveLength(1);
   });
 
   it("derives that percentage from the current-file track alone", () => {

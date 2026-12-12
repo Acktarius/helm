@@ -206,9 +206,9 @@ export async function routeKeyDown(
   // pane scroller both moved the cursor one row AND natively scrolled the
   // scroller (~3 rows in WebKitGTK), which read as the view scrolling the
   // wrong way. Synthetic (untrusted) test events never trigger native
-  // defaults, which is why no automated run ever saw it. Only keys the
-  // default keymap owns for pane navigation are claimed, so unbound keys
-  // still reach the browser (Ctrl+C, accessibility shortcuts).
+  // defaults, which is why no automated run ever saw it. Pane selection
+  // and clipboard chords need the same early claim. Otherwise Ctrl+A can
+  // select the text of the next dialog as well as the files.
   if (claimsNativeDefault(event)) {
     event.preventDefault();
   }
@@ -331,7 +331,7 @@ export function claimsBrowserAccelerator(event: KeyEventLike): boolean {
 
 /** Must this key's browser default be cancelled before core resolves it? */
 export function claimsNativeDefault(event: KeyEventLike): boolean {
-  if (event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey && ["c", "x", "v"].includes(event.key.toLowerCase())) return true;
+  if (event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey && ["a", "c", "x", "v"].includes(event.key.toLowerCase())) return true;
   const rangeNavKeys = new Set([
     "ArrowUp",
     "ArrowDown",

@@ -4,7 +4,7 @@
 //! Unlike `file.edit` (attached setting/environment overrides followed by a
 //! platform fallback; see `edit.rs`'s stub-editor tests), `file.open_system`
 //! always spawns the platform's fixed default handler
-//! (`xdg-open`/`open`/`cmd start`) with no override — driving the real built
+//! (`xdg-open`/`open`/`explorer.exe`) with no override — driving the real built
 //! binary all the way through a live
 //! `xdg-open` would be an untestable, environment-dependent side effect.
 //! This test instead proves the command is genuinely REGISTERED and WIRED

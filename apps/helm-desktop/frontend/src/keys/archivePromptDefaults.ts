@@ -34,6 +34,9 @@ export async function archivePromptDefaults(input: ArchiveInputs, query: (reques
     name: defaultPackName({ selectedCount, cursor, folderPath: folder }),
     destination,
     destinationNames: other.filter(row => !row.is_parent).map(row => row.name),
-    source: { folder, count, name: count === 1 ? sourceName : undefined },
+    source: {
+      folder, count, name: count === 1 ? sourceName : undefined,
+      fromCursor: !pointerTarget && selectedCount === 0 && cursor != null,
+    },
   };
 }

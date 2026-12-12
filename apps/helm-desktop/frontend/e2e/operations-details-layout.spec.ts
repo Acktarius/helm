@@ -99,7 +99,7 @@ const DETAILS_GEOMETRY_PROBE = `(() => {
     ["header", ".transfer-details__header"],
     ["route", ".transfer-details__route"],
     ["overall", '.transfer-details__block[aria-label="Overall progress"]'],
-    ["currentFile", '.transfer-details__block[aria-label="Current file"]'],
+    ["currentFile", '.transfer-details__block[aria-label="Current file"], .transfer-details__block[aria-label="Files processed"]'],
     ["tabs", ".transfer-details__tabs-block"],
   ];
   const regions = {};
@@ -127,7 +127,7 @@ const DETAILS_GEOMETRY_PROBE = `(() => {
     },
     regions,
     footerButtons: [...dialog.querySelectorAll(".transfer-details__footer-actions .shell-overlay__btn")].map(
-      (el) => ({ label: el.getAttribute("aria-label"), ...box(el) }),
+      (el) => ({ label: el.getAttribute("aria-label") ?? el.firstChild.textContent.trim(), ...box(el) }),
     ),
     routeRows: [...dialog.querySelectorAll(".transfer-details__route-row")].map((rowEl) => ({
       path: box(rowEl.querySelector(".transfer-details__route-path")),
@@ -187,7 +187,7 @@ function assertDetailsLaidOut(geometry: DetailsGeometry, at: string): void {
   // Footer actions stay reachable inside both the dialog and the window.
   const footerLabels = geometry.footerButtons.map((button) => button.label);
   expect(footerLabels, `${at}: footer must keep Cancel operation`).toContain("Cancel operation");
-  expect(footerLabels, `${at}: footer must keep Close`).toContain("Close");
+  expect(footerLabels, `${at}: footer must keep Hide`).toContain("Hide");
   expect(geometry.footerButtons.length, `${at}: footer lost its middle action`).toBeGreaterThanOrEqual(3);
   for (const button of geometry.footerButtons) {
     expect(button.width, `${at}: footer ${button.label} has no width`).toBeGreaterThan(0);
@@ -252,6 +252,7 @@ test.describe("transfer details dialog — laid-out regions at the supported vie
     await dismissConflict(page);
     await page.locator('.activity-row__control[data-action="details"]').click();
     await expect(detailsDialog(page)).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
+    await detailsDialog(page).locator(".transfer-details__disclosure").click();
 
     for (const [width, height] of [
       [1280, 800],

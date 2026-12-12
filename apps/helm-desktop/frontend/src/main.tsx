@@ -191,6 +191,7 @@ import { ComparisonOverlay } from "./overlays/ComparisonOverlay";
 import { QuickView } from "./overlays/QuickViewPane";
 import {
   isQuickViewEditableShortcut,
+  isQuickViewPaneExpandShortcut,
   isQuickViewPreviewFocusTarget,
   paneShowsQuickView,
   QUICKVIEW_WINDOW_LEN,
@@ -340,6 +341,9 @@ import { onCmdlineRunUpdated } from "./events";
 import "./styles/commandDock.css";
 import { ActivityRow } from "./queue/ActivityRow.tsx";
 import { TransferDetails } from "./queue/TransferDetails.tsx";
+import { CancelOperation } from "./queue/CancelOperation";
+import { operationTitle } from "./queue/operationTitle";
+import { ACTIVE_PAGE_SIZE } from "./queue/drawerPaging";
 import { createQueueStore } from "./queue/store";
 import { preparingInto } from "./queue/routeDestination";
 import {
@@ -1883,6 +1887,12 @@ function App(props: AppProps) {
       return archiveTests.onTerminalJob(job, readDetail);
     },
   });
+  const [cancelJob, setCancelJob] = createSignal<number>();
+  function requestJobAction(...[job, action]: Parameters<typeof queue.runJobAction>) {
+    if (action === "cancel") setCancelJob(job.id);
+    else void queue.runJobAction(job, action).catch(() => { /* The addressed row shows the error. */ });
+  }
+
   // Featured jobs are the ones the band already fetches `TransferDetail` for.
   const incomingFor = (folder: string) =>
     preparingInto((queue.queueSummary()?.featured ?? []).map((id) => queue.transferDetail(id)()), folder);
@@ -5784,6 +5794,10 @@ function App(props: AppProps) {
     focusPane: focusPaneRows,
   });
   const commandKeyHold = new CommandKeyHold();
+  function toggleQuickViewSize() {
+    document.querySelector<HTMLButtonElement>('[data-testid="quick-view-expand"]')?.click();
+  }
+
   async function onKeyDown(event: KeyboardEvent) {
     // The active pane shows the Network list: its navigation keys belong to
     // that list even when focus sits on the page body. Without this they went
@@ -5829,7 +5843,10 @@ function App(props: AppProps) {
     }
     const candidate = filterSeed || !list ? null : filenameSearchInput(event, filenameSearchMode(), list.dataset.searchActive === "true");
     const searchTarget = candidate ? listTarget : null;
-    if (candidate || filterSeed) event.preventDefault();
+    // Let the user's keymap resolve first. Only the same, still-mounted reader may expand.
+    const readerToExpand = list && isQuickViewPaneExpandShortcut(event, rightAltDown) &&
+      resolver.sequence.length === 0 && quickViewEnabled() ? quickViewController : null;
+    if (candidate || filterSeed || readerToExpand) event.preventDefault();
     await routeKeyDown(event, {
       hold: commandKeyHold,
       // A key typed before the copy/move dialog appeared belongs to it:
@@ -5870,8 +5887,7 @@ function App(props: AppProps) {
       allowEditableTarget: (keyEvent) =>
         quickViewEnabled() && isQuickViewEditableShortcut(keyEvent) || isCommandDockChord(keyEvent, dockBindings()),
       routeLocalShortcut: (keyEvent) => quickViewEnabled() && quickViewController != null &&
-        routeQuickViewLocalShortcut(keyEvent, () => quickViewController?.openGoto(), () =>
-          document.querySelector<HTMLButtonElement>('[data-testid="quick-view-expand"]')?.click()),
+        routeQuickViewLocalShortcut(keyEvent, () => quickViewController?.openGoto(), toggleQuickViewSize),
       isQuickViewPreviewFocused: (keyEvent) => isQuickViewPreviewFocusTarget(keyEvent.target),
       restoreQuickViewFocus: () => focusPaneRows(resolveActiveSide()),
       setPending,
@@ -5909,7 +5925,11 @@ function App(props: AppProps) {
         setMessage(message);
         setFavoriteChordFailure(error && args ? { error, args } : undefined);
       },
-      onUnbound: () => setMessage(null),
+      onUnbound: () => {
+        setMessage(null);
+        if (readerToExpand && readerToExpand === quickViewController && list === document.activeElement &&
+          !shouldSuppressChords(overlayChordState())) toggleQuickViewSize();
+      },
     });
   }
 
@@ -7085,7 +7105,27 @@ function App(props: AppProps) {
           onClose={() => closeConnectionsOverlay()}
         />
       </Show>
+      <Show when={cancelJob()} keyed>
+        {id => {
+          const job = () => queue.jobs().find(candidate => candidate.id === id);
+          return <CancelOperation
+            title={job() ? operationTitle(job()!, queue.transferDetail(id)()) : `Operation ${id}`}
+            onAnswer={confirmed => {
+              setCancelJob(undefined);
+              const target = job();
+              if (confirmed && target && ["Running", "Queued", "Paused", "AwaitingDecision"].includes(target.state)) {
+                void queue.runJobAction(target, "cancel").catch(() => { /* Shown beside the job. */ });
+              }
+            }}
+          />;
+        }}
+      </Show>
       <JobPanel
+        onQueueCommand={async command => {
+          await dispatch(command);
+          await Promise.all([queue.refreshJobs(), queue.refreshQueueSummary(),
+            queue.refreshQueueWindow("Active", 0, Math.max(ACTIVE_PAGE_SIZE, queue.queueWindow("Active")()?.jobs.length ?? 0))]);
+        }}
         open={queue.panelOpen()}
         jobs={queue.jobs()}
         queueSummary={queue.queueSummary()}
@@ -7139,7 +7179,7 @@ function App(props: AppProps) {
         pendingActions={queue.pendingActions()}
         focusJobId={queue.panelFocusJobId()}
         onAction={(job, action) => {
-          void queue.runJobAction(job, action);
+          requestJobAction(job, action);
         }}
         onLoadWindow={(view, offset, len) => {
           void queue.refreshQueueWindow(view, offset, len).catch(() => {
@@ -7184,6 +7224,17 @@ function App(props: AppProps) {
             <Show when={detailsJob()}>
               {(job) => (
                 <TransferDetails
+                  onReveal={async (id, which) => {
+                    const shown = await queue.revealJobPath(id, which);
+                    void refetch();
+                    const text = revealMessage(shown);
+                    if (text) setMessage(text);
+                  }}
+                  onRetry={async id => {
+                    const outcome = await queue.retryFailed(id);
+                    const reason = outcome && retryOutcomeMessage(outcome);
+                    if (reason) throw new Error(reason);
+                  }}
                   job={job()}
                   observation={queue.transferDetail(job().id)()}
                   pending={queue.pendingActions()[job().id]}
@@ -7192,7 +7243,7 @@ function App(props: AppProps) {
                   jobErrors={queue.jobErrors(job().id)()}
                   onClose={() => queue.closeDetails()}
                   onAction={(target, action) => {
-                    void queue.runJobAction(target, action);
+                    requestJobAction(target, action);
                   }}
                   onSetSpeedLimit={async (id, limit) => {
                     await dispatch({ SetJobSpeedLimit: { job: id, limit } });
@@ -7253,7 +7304,7 @@ function App(props: AppProps) {
           // The strip addresses a job by opaque id; the dispatch route is the
           // job panel's, not a second one into the queue store.
           const job = queue.jobs().find((candidate) => candidate.id === jobId);
-          if (job) void queue.runJobAction(job, action);
+          if (job) requestJobAction(job, action);
         }}
         onOpenDetails={(jobId) => {
           void queue.openDetails(jobId);

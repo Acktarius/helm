@@ -156,6 +156,7 @@ describe("History tab — filter strip", () => {
       "Delete & Trash",
       "Rename",
       "New folder",
+      "Create links",
       "Attributes",
       "Archive",
       "Other",
@@ -202,7 +203,7 @@ describe("History tab — rows", () => {
     const row = rows()[0]!;
     expect(row.querySelector(".history-row__op svg")).not.toBeNull();
     expect(row.querySelector(".history-row__op--bad")).not.toBeNull();
-    expect(text(row.querySelector(".history-row__title"))).toBe(`Copied ${n(214)} files`);
+    expect(text(row.querySelector(".history-row__title"))).toBe(`Copy · ${n(214)} items`);
     const paths = [...row.querySelectorAll<HTMLElement>(".history-row__path")];
     expect(paths.map((p) => text(p))).toEqual(["/C/Users/Irena/Pictures/2026-11 Lisbon", "/E/Backup/Pictures"]);
     expect(paths.map((p) => p.title)).toEqual(["/C/Users/Irena/Pictures/2026-11 Lisbon", "/E/Backup/Pictures"]);

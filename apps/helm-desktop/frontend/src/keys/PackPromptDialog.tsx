@@ -37,8 +37,6 @@ export function PackPrompt(props: PackPromptProps) {
   const output = () => confirmedPackArgs(name(), format())?.name;
   const existing = createMemo(() => new Set(props.destinationNames));
   const collision = () => existing().has(output() ?? "");
-  const [acceptedName, setAcceptedName] = createSignal("");
-  const needsDecision = () => collision() && acceptedName() !== output();
   let password: HTMLInputElement | undefined;
   let confirmation: HTMLInputElement | undefined;
   let inputRef: HTMLInputElement | undefined;
@@ -64,7 +62,7 @@ export function PackPrompt(props: PackPromptProps) {
   }
 
   async function submit() {
-    if (busy() || needsDecision()) return;
+    if (busy()) return;
     const args = confirmedPackArgs(name(), format());
     if (args == null) { setError("Enter a file name without folder separators."); return; }
     const encrypted = canEncrypt() && encrypt();
@@ -99,7 +97,6 @@ export function PackPrompt(props: PackPromptProps) {
   function updateFormat(next: PackFormat) {
     if (format().id === next.id) return;
     setFormat(next);
-    setAcceptedName("");
     setEncrypt(false);
     setHideNames(false);
     setError("");
@@ -127,7 +124,7 @@ export function PackPrompt(props: PackPromptProps) {
       onKeyDown={(event) => handleArgumentPromptKey(event, container, cancel, () => void submit())}
     >
       <OperationHeader icon="provArchive" title="Create archive">
-        <Show when={props.source?.name}><span>1 item selected</span></Show>
+        <Show when={props.source?.name}><span>{props.source?.fromCursor ? "Active row" : "1 item selected"}</span></Show>
       </OperationHeader>
       <Show when={props.source}>{source => <ArchiveContext source={source()} />}</Show>
       <div class="operation-fields operation-fields--archive">
@@ -142,7 +139,6 @@ export function PackPrompt(props: PackPromptProps) {
             value={name()}
             onInput={(e) => {
               setName(e.currentTarget.value);
-              setAcceptedName("");
               setError("");
               const typed = packFormatOf(e.currentTarget.value);
               if (typed != null) updateFormat(typed);
@@ -165,11 +161,10 @@ export function PackPrompt(props: PackPromptProps) {
         </label>
       </div>
       <OperationPath label="Save as" folder={props.destination} name={output()} testId="pack-prompt-destination" />
-      <Show when={needsDecision()}>
+      <Show when={collision()}>
         <div class="operation-conflict" role="status">
-          <span>That name is already in use.</span>
+          <span>Name in use. Helm will ask before replacing it.</span>
           <button type="button" class="name-prompt__btn" data-testid="pack-suggest-name" onClick={suggestName}>Suggest another name</button>
-          <button type="button" class="name-prompt__btn" onClick={() => { setAcceptedName(output()!); focusName(); }}>Keep name</button>
         </div>
       </Show>
       <Show when={canEncrypt()}>
@@ -201,7 +196,7 @@ export function PackPrompt(props: PackPromptProps) {
         <button type="button" class="name-prompt__btn" disabled={busy()} onClick={cancel}>
           Cancel
         </button>
-        <button type="button" class="name-prompt__btn name-prompt__btn--primary" disabled={busy() || needsDecision()} onClick={() => void submit()}>
+        <button type="button" class="name-prompt__btn name-prompt__btn--primary" disabled={busy()} onClick={() => void submit()}>
           Create archive
         </button>
       </div>

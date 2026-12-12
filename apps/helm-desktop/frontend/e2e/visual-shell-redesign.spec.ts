@@ -1191,6 +1191,7 @@ test.describe("shell redesign whole-window visual acceptance", () => {
     // task 8.5 unmounts the band while the drawer is open.
     await openQueue(page);
     await activateControl(page, '#job-panel .job-panel__row[data-job-state="AwaitingDecision"] [data-action="cancel"]');
+    await page.locator("dialog.cancel-operation[open] .shell-overlay__btn--danger").click();
     await closeQueue(page);
     await expect(page.getByTestId("global-activity-row")).toHaveAttribute("data-activity", "idle", {
       timeout: 30_000,

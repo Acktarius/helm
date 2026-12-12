@@ -861,3 +861,62 @@ fn a_job_still_running_has_no_finish_time_yet() {
     gate.open();
     engine.wait(id);
 }
+
+#[test]
+fn waiting_order_controls_execution_and_bulk_pause_holds_waiters() {
+    // Give the worker a second chunk so it can observe Pause all after the gate opens.
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/src0.bin", vec![0; 4 * 1024 * 1024])
+            .file_with_content("/src1.bin", payload(9))
+            .file_with_content("/src2.bin", payload(10))
+            .dir("/dst0")
+            .dir("/dst1")
+            .dir("/dst2")
+            .build(),
+    );
+    let (engine, gate) = gated_engine(&vfs, Held::Write, 0);
+    let submit = |i| {
+        engine
+            .submit(JobSpec::new(
+                copy_one(&format!("/src{i}.bin"), &format!("/dst{i}")),
+                ConflictPolicy::Fail,
+            ))
+            .unwrap()
+    };
+    let running = submit(0);
+    until("first worker", || gate.arrivals() == 1);
+    let first = submit(1);
+    let last = submit(2);
+    let active = || engine.queue_window(QueueView::Active, 0, 10, None);
+    let before = active().order_generation;
+    assert!(engine.move_queued_job(last, running).is_err());
+    engine.move_queued_job(last, first).unwrap();
+    assert!(active().order_generation > before);
+    assert_eq!(
+        source_ids(&active()),
+        vec![running.get(), last.get(), first.get()]
+    );
+    engine.pause_all();
+    assert_eq!(engine.job(first).unwrap().state, JobState::Paused);
+    assert_eq!(engine.job(last).unwrap().state, JobState::Paused);
+    assert!(engine.move_queued_job(first, last).is_err());
+    gate.open();
+    until("bulk pause boundary", || {
+        engine.job(running).unwrap().state != JobState::Running
+    });
+    assert_eq!(
+        source_ids(&active()),
+        vec![running.get(), last.get(), first.get()],
+        "Pause all must keep interrupted work ahead of reordered waiters"
+    );
+    engine.resume_all();
+    engine.wait(running);
+    assert_eq!(engine.wait(last), Some(JobState::Completed));
+    assert_eq!(engine.wait(first), Some(JobState::Completed));
+    let history = engine.queue_window(QueueView::History, 0, 10, None);
+    let ids = source_ids(&history);
+    assert!(
+        ids.iter().position(|id| *id == first.get()) < ids.iter().position(|id| *id == last.get())
+    );
+}

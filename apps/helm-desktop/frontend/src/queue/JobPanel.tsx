@@ -32,7 +32,7 @@
  * `createQueueStore`'s `queueWindow`/`refreshQueueWindow` (`store.ts`).
  */
 import { displayPathText } from "../nativePath";
-import { Index, Show, createEffect, createSignal, onMount } from "solid-js";
+import { Index, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
 
 import type { JobErrorWindow, JobInfo, Observation, QueueSummary, QueueView, RevealWhich, UndoInfo } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
@@ -62,7 +62,14 @@ function getClientHeight(): number {
   return typeof window !== "undefined" ? window.innerHeight : 800;
 }
 
+type QueueCommand = "PauseAllJobs" | "ResumeAllJobs" | { MoveQueuedJob: { job: number; target: number } };
+
+function movable(job: JobInfo) {
+  return job.state === "Queued" && !job.awaiting_resume;
+}
+
 export interface JobPanelProps {
+  onQueueCommand?: (command: QueueCommand) => Promise<void>;
   open: boolean;
   /** Already-resident `Query::Jobs` — used only to resolve `QueueSummary.featured` ids for the attention summary, per `attentionCount.ts`. */
   jobs: JobInfo[];
@@ -249,6 +256,9 @@ function RowActionButton(props: {
 
 /** One Active row — track, destination, current file/speed/ETA from Observation when fetched. */
 function ActiveRow(props: {
+  highlight: (id: number | undefined) => void;
+  dropTarget?: number;
+  move: (id: number, target: number) => void;
   jobId: number;
   jobs: JobInfo[];
   getCurrentJobId: () => number | undefined;
@@ -259,7 +269,26 @@ function ActiveRow(props: {
   onJobAction: (jobId: number, action: JobAction) => void;
   onOpenDetails: (jobId: number) => void;
 }) {
+  let row: HTMLLIElement | undefined;
+  createEffect(() => {
+    const id = props.jobId;
+    if (row) props.registerRow(id, row);
+    onCleanup(() => props.registerRow(id, null));
+  });
   const job = () => findJob(props.jobs, props.jobId);
+  // Keep the gesture inside the webview. Native file drops belong to the OS.
+  let drag: { pointer: number; job: number } | undefined;
+  function targetAt(event: PointerEvent) {
+    const element = document.elementFromPoint(event.clientX, event.clientY);
+    const id = Number(element?.closest<HTMLElement>(".job-panel__row--active")?.dataset.jobId);
+    const target = findJob(props.jobs, id);
+    return target && movable(target) && id !== drag?.job ? id : undefined;
+  }
+  function endDrag() {
+    drag = undefined;
+    props.highlight(undefined);
+  }
+  onCleanup(() => { if (drag) endDrag(); });
   const upNext = () => upNextJobId(props.jobs) === props.jobId;
   const obs = () => props.observation(props.jobId);
   const title = () => {
@@ -294,10 +323,13 @@ function ActiveRow(props: {
       {(currentJob) => (
         <li
           class="job-panel__row job-panel__row--active"
-          classList={{ "job-panel__row--attention": isAttentionState(currentJob()) }}
+          classList={{
+            "job-panel__row--attention": isAttentionState(currentJob()),
+            "job-panel__row--drop": props.dropTarget === props.jobId,
+          }}
           data-job-id={currentJob().id}
           data-job-state={currentJob().state}
-          ref={(el) => props.registerRow(currentJob().id, el)}
+          ref={row}
           tabindex="-1"
         >
           {/* Task 8.5 — one cell per column of `.job-panel__row--active`'s
@@ -306,9 +338,44 @@ function ActiveRow(props: {
               names the destination ("Copy to Backup"). The full route stays
               reachable as the title's tooltip rather than as a column that
               crowded the row it belonged to. */}
-          <svg class="job-panel__icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-            <path d={phosphorPaths[operationIcon(currentJob().verb)]} />
-          </svg>
+          <Show when={movable(currentJob())} fallback={
+            <svg class="job-panel__icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+              <path d={phosphorPaths[operationIcon(currentJob().verb)]} />
+            </svg>
+          }>
+            <button type="button" class="job-panel__grip"
+              aria-label={`Reorder ${title()} with Alt and arrow keys`}
+              title="Drag to reorder or press Alt+Up / Alt+Down"
+              onPointerDown={event => {
+                if (!event.isPrimary || event.button !== 0) return;
+                event.currentTarget.setPointerCapture(event.pointerId);
+                drag = { job: props.jobId, pointer: event.pointerId };
+              }}
+              onPointerMove={event => {
+                if (drag?.pointer === event.pointerId) props.highlight(targetAt(event));
+              }}
+              onPointerUp={event => {
+                if (drag?.pointer !== event.pointerId) return;
+                const target = targetAt(event);
+                if (target !== undefined && drag.job === props.jobId) props.move(drag.job, target);
+                endDrag();
+              }}
+              onLostPointerCapture={endDrag}
+              onPointerCancel={endDrag}
+              onKeyDown={event => {
+                if (!event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+                event.preventDefault();
+                event.stopPropagation();
+                const rows = props.jobs.filter(movable);
+                const index = rows.findIndex(row => row.id === props.jobId);
+                const target = rows[index + (event.key === "ArrowUp" ? -1 : 1)];
+                if (target) props.move(props.jobId, target.id);
+              }}>
+              <svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor">
+                <path d="M4 2h3v3H4zm5 0h3v3H9zM4 7h3v3H4zm5 0h3v3H9zM4 12h3v3H4zm5 0h3v3H9z" />
+              </svg>
+            </button>
+          </Show>
           <div class="job-panel__title-state">
             <button
               type="button"
@@ -371,7 +438,7 @@ function ActiveRow(props: {
           <div class="job-panel__metrics">
             <Show when={presentation()?.bytesText}>{(text) => <span class="job-panel__bytes">{text()}</span>}</Show>
             <Show when={presentation()?.currentFile}>
-              {(name) => <span class="job-panel__current-file">{name()}</span>}
+              {(name) => <span class="job-panel__current-file" title={name()}><bdi>{name()}</bdi></span>}
             </Show>
             <Show when={presentation()?.speedEta}>
               {(text) => <span class="job-panel__speed-eta">{text()}</span>}
@@ -438,13 +505,38 @@ function JobPanelOpen(props: JobPanelProps) {
   // (`activityRow.ts`), not a second undo concept re-derived here.
   const undo = () => undoPresentation(props.undo);
 
-  // Bounded, resizable height — task 4.4: defaults to roughly 40% of the
-  // client height, capped so file panes keep useful rows
-  // (`drawerResize.ts`'s `defaultDrawerHeight`/`maxDrawerHeight`). Resized by
-  // pointer and keyboard through `DrawerResizeInteraction.ts` — the same
-  // capture/filter/clamp discipline `panel/PaneSplitterInteraction.ts` uses
-  // for the pane splitter, not a hand-rolled drag handler.
-  const [heightPx, setHeightPx] = createSignal(defaultDrawerHeight(getClientHeight()));
+  const [dropTarget, setDropTarget] = createSignal<number>();
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<string>();
+  async function run(command: QueueCommand) {
+    if (busy() || !props.onQueueCommand) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await props.onQueueCommand(command);
+    } catch (reason) {
+      setError(displayPathText(reason instanceof Error ? reason.message : String(reason)));
+    } finally { setBusy(false); }
+  }
+  async function move(job: number, target: number) {
+    if (job === target || busy()) return;
+    setFocusedJobId(job);
+    await run({ MoveQueuedJob: { job, target } });
+    if (document.activeElement?.closest("#job-panel")) {
+      rowEls.get(job)?.querySelector<HTMLButtonElement>(".job-panel__grip")?.focus();
+    }
+  }
+
+  const [manualHeight, setHeightPx] = createSignal<number>();
+  const [viewport, setViewport] = createSignal(getClientHeight());
+  const resizeWindow = () => setViewport(getClientHeight());
+  onCleanup(() => window.removeEventListener("resize", resizeWindow));
+  const heightPx = () => {
+    const rows = props.activeWindow?.total ?? props.queueSummary?.active_total ?? 0;
+    const auto = tab() === "History" ? defaultDrawerHeight(viewport())
+      : Math.min(defaultDrawerHeight(viewport()), 104 + Math.max(1, rows) * (window.innerWidth < 980 ? 106 : 76));
+    return clampDrawerHeight(manualHeight() ?? auto, viewport());
+  };
   const resize = createDrawerResizeInteraction({
     getValue: heightPx,
     getClientHeight,
@@ -453,6 +545,7 @@ function JobPanelOpen(props: JobPanelProps) {
   });
 
   onMount(() => {
+    window.addEventListener("resize", resizeWindow);
     props.onLoadWindow("Active", 0, ACTIVE_PAGE_SIZE);
     props.onLoadWindow("History", 0, HISTORY_PAGE_SIZE);
     const incoming = props.focusJobId;
@@ -585,6 +678,14 @@ function JobPanelOpen(props: JobPanelProps) {
           </button>
         </div>
         <div class="job-panel__header-actions">
+          <Show when={tab() === "Active" && props.onQueueCommand}>
+            <Show when={props.jobs.some(job => job.state === "Running" || movable(job))}>
+              <button type="button" class="job-panel__btn" disabled={busy()} onClick={() => void run("PauseAllJobs")}>Pause all</button>
+            </Show>
+            <Show when={props.queueSummary?.counts.paused}>
+              <button type="button" class="job-panel__btn" disabled={busy()} onClick={() => void run("ResumeAllJobs")}>Resume all</button>
+            </Show>
+          </Show>
           <Show when={tab() === "History" && historyTotal() > 0 && props.onClearHistory}>
             <Show
               when={confirmingClear()}
@@ -658,6 +759,7 @@ function JobPanelOpen(props: JobPanelProps) {
         </p>
       </Show>
 
+      <Show when={error()}>{message => <div role="alert" class="job-panel__error">{message()}</div>}</Show>
       <div class="job-panel__body" classList={{ "job-panel__body--history": tab() === "History" }} role="tabpanel">
         <Show when={tab() === "Active"}>
           <Show
@@ -678,6 +780,9 @@ function JobPanelOpen(props: JobPanelProps) {
               <Index each={activeIds()}>
                 {(jobId, index) => (
                   <ActiveRow
+                    highlight={setDropTarget}
+                    dropTarget={dropTarget()}
+                    move={(job, target) => void move(job, target)}
                     jobId={jobId()}
                     jobs={props.activeWindow?.jobs ?? []}
                     getCurrentJobId={() => activeIds()[index]}

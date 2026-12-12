@@ -85,6 +85,7 @@ describe("TransferDetails — 1024×768 (64rem): scrolling body, fixed chrome, r
     // `e2e/operations-details.spec.ts`; what belongs here is the rule that a
     // percentage maximum must never come back.
     expect(detailsCss).toMatch(/\.shell-overlay\.transfer-details\s*\{[^}]*max-height:/s);
+    expect(detailsCss).toMatch(/\.shell-overlay\.transfer-details\s*\{[^}]*height:\s*fit-content;/s);
     expect(detailsCss).not.toMatch(/\.transfer-details__body\s*\{[^}]*max-height:\s*\d+%/s);
     expect(detailsCss).toMatch(/\.transfer-details__body\s*\{[^}]*flex:\s*1 1 auto;/s);
     expect(detailsCss).toMatch(/\.transfer-details__body\s*\{[^}]*min-height:\s*0;/s);

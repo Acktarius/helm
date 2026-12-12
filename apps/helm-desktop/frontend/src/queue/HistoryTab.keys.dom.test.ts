@@ -325,7 +325,7 @@ describe("Retry links", () => {
     const retryJob = job(6, { retry_of: 5, finish_time: NOW.getTime() - 60_000 });
     mount({ window: { jobs: [retryJob, original], total: 2 } });
     const relation = row(6).querySelector(".history-row__relation")!;
-    expect(text(relation)).toBe("Retry of Copied 4 files");
+    expect(text(relation)).toBe("Retry of Copied 4 items");
     relation.querySelector<HTMLButtonElement>("button")!.click();
     expect(cursorId()).toBe(5);
     expect(document.activeElement).toBe(row(5));
@@ -339,7 +339,7 @@ describe("Retry links", () => {
       lookupJob: (id) => (id === 99 ? job(99, { verb: "move", kind: "move" }) : undefined),
       onNeedJob,
     });
-    expect(text(row(6).querySelector(".history-row__relation"))).toBe("Retry of Moved 4 files");
+    expect(text(row(6).querySelector(".history-row__relation"))).toBe("Retry of Moved 4 items");
   });
 
   it("says the original is no longer in History instead of linking", () => {

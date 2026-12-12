@@ -1865,6 +1865,13 @@ The API SHALL expose a command that requests an elevated retry for one job — i
 - **WHEN** an elevated job ends after consent was declined
 - **THEN** the job query reports the consent outcome `ConsentDeclined` and each item outcome `NotAttempted` as enum values, not free text
 
+### Requirement: Live queue commands
+The workspace SHALL accept MoveQueuedJob with job and target IDs, PauseAllJobs and ResumeAllJobs. RevealJobPath SHALL also support active copy and move routes.
+
+#### Scenario: Target no longer eligible
+- **WHEN** a move names a job that has started or finished
+- **THEN** the command returns a refusal without ordering a different pair
+
 ### Requirement: API represents FTP/FTPS and WebDAV protocol options
 `helm-api` SHALL add `Ftp`, `Ftps`, and `WebDav` variants to remote protocol enums and non-secret protocol options (`tls_mode`, `base_path`, `unencrypted`) on connection/location snapshots, guarded by the API schema snapshot.
 

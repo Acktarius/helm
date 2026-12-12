@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { render } from "solid-js/web";
 import type { JobInfo, QueueSummary, UndoInfo } from "../generated/api";
 import { ActivityRow } from "./ActivityRow.tsx";
+import { appendRate } from "./SpeedHistory";
 import { JobPanel } from "./JobPanel";
 
 const summary: QueueSummary = {
@@ -64,4 +65,46 @@ describe("operations status bar feedback", () => {
     await Promise.resolve();
     expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain(view);
   });
+});
+
+it("sizes one active job to its content and exposes bulk queue controls", async () => {
+  const running: JobInfo = { ...failed, state: "Running", failure_count: 0 };
+  const host = mount(() => JobPanel({
+    open: true, jobs: [running], queueSummary: { ...summary, active_total: 1, counts: { ...summary.counts, running: 1 } },
+    activeWindow: { jobs: [running], total: 1 }, historyWindow: undefined,
+    remainingParked: 0, errorsFor: noop, observation: noop, onNeedTransferDetail: noop, pendingActions: {},
+    onAction: noop, onLoadWindow: noop, onOpenDetails: noop, onClose: noop, undo: undefined, onUndo: noop,
+    onQueueCommand: async () => {},
+  }));
+  await Promise.resolve();
+  expect(parseInt(host.querySelector<HTMLElement>("#job-panel")!.style.height)).toBeLessThan(230);
+  expect(host.textContent).toContain("Pause all");
+});
+
+it("bounds the speed chart by elapsed seconds and replaces duplicate samples", () => {
+  let samples: ReturnType<typeof appendRate> = [];
+  for (let second = 0; second < 125; second++) samples = appendRate(samples, second, 100);
+  samples = appendRate(samples, 124, 456);
+  expect(samples).toHaveLength(60);
+  expect(samples[0]?.second).toBe(65);
+  expect(samples.at(-1)?.rate).toBe(456);
+});
+
+it("addresses a keyboard reorder by job identity and never offers to move a recovery", async () => {
+  const commands = vi.fn(async () => {});
+  const jobs: JobInfo[] = [1, 2, 3].map(id => ({
+    ...failed, id, state: "Queued", failure_count: 0, awaiting_resume: id === 1,
+  }));
+  const host = mount(() => JobPanel({
+    open: true, jobs, queueSummary: { ...summary, active_total: 3 },
+    activeWindow: { jobs, total: jobs.length }, historyWindow: undefined,
+    remainingParked: 0, errorsFor: noop, observation: noop, onNeedTransferDetail: noop, pendingActions: {},
+    onAction: noop, onLoadWindow: noop, onOpenDetails: noop, onClose: noop, undo: undefined, onUndo: noop,
+    onQueueCommand: commands,
+  }));
+  await Promise.resolve();
+  const grips = host.querySelectorAll<HTMLButtonElement>(".job-panel__grip");
+  expect(grips).toHaveLength(2);
+  grips[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, bubbles: true }));
+  expect(commands).toHaveBeenCalledWith({ MoveQueuedJob: { job: 3, target: 2 } });
 });

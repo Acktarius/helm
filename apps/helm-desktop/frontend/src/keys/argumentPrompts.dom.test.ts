@@ -8,6 +8,7 @@ import { render } from "solid-js/web";
 
 import { CoreError } from "../coreError";
 import { PackPrompt } from "./PackPromptDialog";
+import { archivePromptDefaults } from "./archivePromptDefaults";
 import { PatternPrompt } from "../overlays/PatternPromptDialog";
 import { recordPattern, resetPatternHistory } from "../overlays/patternPrompt";
 
@@ -70,7 +71,6 @@ describe("Pack dialog", () => {
     const { root, name, format, callbacks } = mount("report.zip", ["report.zip", "report (2).zip"]);
     const output = root.querySelector('[data-testid="pack-prompt-destination"]')!;
     expect(output.textContent).toContain("/w/right/report.zip");
-    key("Enter");
     expect(callbacks.onConfirm).not.toHaveBeenCalled();
     root.querySelector<HTMLButtonElement>('[data-testid="pack-suggest-name"]')!.click();
     expect(name.value).toBe("report (3).zip");
@@ -97,21 +97,25 @@ describe("Pack dialog", () => {
     expect(leaked).not.toHaveBeenCalled();
   });
 
-  it("only keeps an existing archive name after an explicit choice and a separate confirmation", () => {
-    const { name, root, callbacks, format } = mount("report.zip", ["report.zip"]);
-    const keep = () => root.querySelectorAll<HTMLButtonElement>(".operation-conflict button")[1]!;
-    keep().click();
-    expect(callbacks.onConfirm).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(name);
-    for (const id of ["tar", "zip"]) {
-      format.value = id;
-      format.dispatchEvent(new Event("change", { bubbles: true }));
-    }
-    key("Enter");
-    expect(callbacks.onConfirm).not.toHaveBeenCalled();
-    keep().click();
-    key("Enter");
-    expect(callbacks.onConfirm).toHaveBeenCalledWith("report.zip");
+  it.each(["Enter", "click"])("packs an unticked folder via %s even with a matching ZIP in the other pane", async action => {
+    const root = host();
+    const onConfirm = vi.fn();
+    const defaults = await archivePromptDefaults({
+      sourceTab: 1, folder: "/in", destination: "/out", selectedCount: 0,
+      cursor: { name: "project", is_dir: true, index: 1 },
+    }, vi.fn());
+    dispose = render(() => createComponent(PackPrompt, {
+      initialName: defaults.name, source: defaults.source, destination: defaults.destination,
+      destinationNames: ["project.zip"], onConfirm, onCancel: vi.fn(),
+    }), root);
+    const create = root.querySelector<HTMLButtonElement>(".name-prompt__btn--primary")!;
+    expect(create.disabled).toBe(false);
+    expect(root.textContent).toContain("Active row");
+    expect(root.textContent).toContain("/out/project.zip");
+    expect(root.querySelector('[role="status"]')?.textContent).toContain("ask before replacing");
+    if (action === "click") create.click();
+    else key("Enter");
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith("project.zip");
   });
 
   it("checks matching masked ZIP passwords and sends AES only after confirmation", async () => {

@@ -8,6 +8,7 @@
  * quick-view autorun still asserts with.
  */
 import type { PaneSide } from "../generated/api";
+import { isMaximizeShortcut } from "./viewerChrome";
 
 /**
  * Page size for a bounded `Query::QuickView` probe.
@@ -70,6 +71,12 @@ export function isQuickViewPreviewFocusTarget(target: unknown): boolean {
   const element = target as { closest?: (selector: string) => unknown };
   if (typeof element.closest !== "function") return false;
   return element.closest('[data-testid="quick-view-scroller"]') !== null;
+}
+
+/** Enter reports the location of Enter itself, so use the shell's physical Alt tracking. */
+export function isQuickViewPaneExpandShortcut(event: KeyboardEvent, rightAltDown: boolean): boolean {
+  return isMaximizeShortcut(event) && !event.shiftKey && !event.repeat &&
+    !rightAltDown && !event.getModifierState?.("AltGraph");
 }
 
 export function isQuickViewSizeShortcut(event: {

@@ -55,7 +55,7 @@ describe("TransferDetails — footer order", () => {
     const footer = component.slice(component.indexOf("transfer-details__footer"));
     const cancelAt = footer.indexOf("Cancel operation");
     const pauseAt = footer.indexOf("Pause");
-    const closeAt = footer.indexOf(">Close<");
+    const closeAt = footer.indexOf('"Close" : "Hide"');
     expect(cancelAt).toBeGreaterThan(-1);
     expect(pauseAt).toBeGreaterThan(cancelAt);
     expect(closeAt).toBeGreaterThan(pauseAt);
@@ -98,7 +98,7 @@ describe("Details opens the dialog; Queue still opens the drawer", () => {
 });
 
 describe("TransferDetails — width and token-only colour", () => {
-  it("sizes the dialog in the 920–980px design range via a named class, using tokens not literals", () => {
+  it("sizes the dialog in the compact design range via a named class, using tokens not literals", () => {
     expect(styles).toMatch(/\.transfer-details[\s\S]{0,400}width:\s*min\(/);
     const block = styles.slice(styles.indexOf(".transfer-details"), styles.indexOf(".transfer-details") + 500);
     expect(block).not.toMatch(/#[0-9a-fA-F]{3,8}/);
