@@ -2034,9 +2034,10 @@ Press **Enter** or **Ctrl+PgDn** to browse an archive like a folder.
   terminal, use **F2**, **History**, and **Details (d)** to reopen a result.
 - **Pack (Alt+F5).** Select files or folders and choose a format from the
   Pack column above. Helm creates the archive in the other pane. On the
-  desktop, check **Save as** for the full output path. If Helm recognizes an
-  existing name, choose **Suggest another name** or **Keep name**. Keeping
-  the name leaves the usual conflict rules in effect. To encrypt the files
+  desktop, leave all items unticked to pack the active row. Check **Save as**
+  for the full output path. If the archive exists, press **Enter** to continue
+  and Helm will ask before replacing it. Choose **Suggest another name** to
+  keep both archives. To encrypt the files
   in a ZIP, select **Protect with a password** and enter the password twice
   before choosing **Create archive**. The ZIP uses AES-256 and its file names stay visible.
   Use Helm or 7-Zip to extract it. Windows Explorer's built-in ZIP support

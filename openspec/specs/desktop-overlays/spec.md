@@ -724,6 +724,11 @@ The desktop SHALL show file operation argument prompts as centered modal dialogs
 - **THEN** the preview reflects the resulting name in the destination folder
 - **AND** the source selection or link target stays distinguishable from the output
 
+#### Scenario: Pack the active row with an existing destination
+- **WHEN** no item is marked in the source pane and the other pane contains the proposed archive name
+- **THEN** the active row supplies the source and both Enter and Create archive remain available
+- **AND** the queue asks before replacing the existing archive
+
 #### Scenario: Inspect options on a short screen
 - **WHEN** the user reveals archive options on a short screen
 - **THEN** the controls and confirmation remain reachable by keyboard without horizontal scrolling

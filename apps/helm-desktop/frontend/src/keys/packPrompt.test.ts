@@ -21,7 +21,7 @@ describe("pack dialog (UX-02)", () => {
         ? [{ name: "marked", selected: true }] : [{ name: "in.zip" }] } } as QueryResult;
     });
     expect(calls.sort()).toEqual([1, 2]);
-    expect(result.source).toEqual({ folder: "/in", name: "marked", count: 1 });
+    expect(result.source).toEqual({ folder: "/in", name: "marked", count: 1, fromCursor: false });
     expect(result.destinationNames).toEqual(["in.zip"]);
   });
 

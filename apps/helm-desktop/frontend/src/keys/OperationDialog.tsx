@@ -46,6 +46,7 @@ export interface ArchiveSource {
   folder: string | null;
   name?: string;
   count: number;
+  fromCursor: boolean;
 }
 
 export function ArchiveContext(props: { source: ArchiveSource }) {
