@@ -2612,15 +2612,29 @@ fn copy_bytes_generic(
     before_publish: impl FnOnce() -> Result<(), VfsError>,
 ) -> Result<(u64, Option<MutationProof>), CopyFailure> {
     let control = ctx.control.clone();
+    // A pause can race an independent read failure. Only translate errors
+    // when the provider actually observed the cancellation request.
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let observed = Arc::clone(&cancelled);
+    let cancel = Arc::new(move || {
+        let stop = control.interrupted();
+        if stop {
+            observed.store(true, Ordering::Relaxed);
+        }
+        stop
+    });
+    let read_error = |error| {
+        if cancelled.load(Ordering::Relaxed) {
+            INTERRUPTED
+        } else {
+            error
+        }
+    };
     let mut reader = ctx
         .provider
-        .read_cancellable(source, Arc::new(move || control.interrupted()))
+        .read_cancellable(source, cancel)
         .map_err(|error| CopyFailure {
-            error: if ctx.control.interrupted() {
-                INTERRUPTED
-            } else {
-                error
-            },
+            error: read_error(error),
             proof: crate::RetryProof::SourceUnopened,
         })?;
     if verify.is_some_and(|hooks| hooks.move_source) {
@@ -2670,13 +2684,8 @@ fn copy_bytes_generic(
         if ctx.control.interrupted() {
             return Err(failed(INTERRUPTED));
         }
-        let read = read_transfer_chunk(&ctx.control, &mut reader, &mut buf).map_err(|error| {
-            failed(if ctx.control.interrupted() {
-                INTERRUPTED
-            } else {
-                error
-            })
-        })?;
+        let read = read_transfer_chunk(&ctx.control, &mut reader, &mut buf)
+            .map_err(|error| failed(read_error(error)))?;
         if read == 0 {
             break;
         }
