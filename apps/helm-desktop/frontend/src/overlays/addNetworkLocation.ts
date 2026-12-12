@@ -1310,7 +1310,7 @@ function parseUrlAddress(address: string): NetworkLocationParseResult {
   }
 
   const schemes = new Map<string, NetworkLocationType>([
-    ["sftp:", "sftp"], ["smb:", "smb"], ["ftps:", "ftps"], ["ftp:", "ftp"],
+    ["sftp:", "sftp"], ["smb:", "smb"], ["ftps:", "ftps"], ["ftps-implicit:", "ftps"], ["ftp:", "ftp"],
     ["davs:", "webdav"], ["dav:", "webdav"], ["https:", "webdav"], ["http:", "webdav"],
   ]);
   const type = schemes.get(url.protocol);
@@ -1342,7 +1342,8 @@ function parseUrlAddress(address: string): NetworkLocationParseResult {
 
   if (type !== "smb") {
     const unencrypted = ["ftp:", "dav:", "http:"].includes(url.protocol);
-    const port = url.port === "" ? defaultPort(type, unencrypted) : Number(url.port);
+    const implicit = url.protocol === "ftps-implicit:";
+    const port = url.port === "" ? defaultPort(type, unencrypted, implicit) : Number(url.port);
     if (!Number.isInteger(port) || port < 1 || port > 65_535) {
       return { error: INVALID_PORT, field: "port", ok: false };
     }
@@ -1359,7 +1360,8 @@ function parseUrlAddress(address: string): NetworkLocationParseResult {
         ...defaultSftpNetworkLocationDraft(),
         type,
         ...(type !== "sftp" ? { unencrypted } : {}),
-        host: url.hostname,
+        ...(type === "ftps" ? { tls_mode: implicit ? "implicit" as const : "explicit" as const } : {}),
+        host: url.hostname.replace(/^\[|\]$/g, ""),
         port,
         remote_root: remoteRoot === "" ? "/" : remoteRoot,
         username,

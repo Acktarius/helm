@@ -2532,7 +2532,8 @@ validation, so there is no separate temporary setup path.
 
 The dialog starts at **Server or address**, with a protocol selector for **SFTP**, **SMB**, **FTPS**, **FTP** and **WebDAV**.
 Use `ftps://files.example.org` for explicit TLS on port 21. Choose implicit
-TLS for servers that require it, usually on port 990. For WebDAV, paste
+TLS for servers that require it, usually on port 990. Copied implicit TLS
+addresses start with `ftps-implicit://`. For WebDAV, paste
 `https://cloud.example.org/remote.php/dav/files/alice/` or use `davs://`.
 Choose the bearer option if your server expects a token instead of a password.
 Enter secrets only in the sign-in prompt. Helm verifies certificates and

@@ -1367,3 +1367,15 @@ export async function dismissConnections(deps: {
   deps.clearOpen();
   deps.focusPane();
 }
+
+/** A copyable endpoint never includes credentials or loses implicit TLS. */
+export function connectionAddress(entry: Pick<ConnectionInfo,
+  "kind" | "tls_mode" | "host" | "port" | "username" | "remote_root" | "share" | "unencrypted"
+>): string {
+  const host = entry.host.includes(":") && !entry.host.startsWith("[") ? `[${entry.host}]` : entry.host;
+  if (entry.kind === "smb") return `smb://${host}/${encodeURIComponent(entry.share ?? "")}`;
+  const scheme = entry.kind === "webdav" ? (entry.unencrypted ? "http" : "https")
+    : entry.kind === "ftps" && entry.tls_mode === "implicit" ? "ftps-implicit" : entry.kind;
+  const path = (entry.remote_root ?? "").split("/").map(encodeURIComponent).join("/");
+  return `${scheme}://${encodeURIComponent(entry.username)}@${host}:${entry.port}${path}`;
+}

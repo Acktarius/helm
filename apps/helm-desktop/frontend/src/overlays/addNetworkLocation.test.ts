@@ -1,3 +1,4 @@
+import { connectionAddress } from "./connections";
 import { describe, expect, it, vi } from "vitest";
 
 import type { Query, QueryResult, SmbMountAssistance } from "../generated/api";
@@ -29,6 +30,7 @@ describe("network location address parsing", () => {
   it.each([
     ["ftp", "ftp", 21, true],
     ["ftps", "ftps", 21, false],
+    ["ftps-implicit", "ftps", 990, false],
     ["dav", "webdav", 80, true],
     ["davs", "webdav", 443, false],
     ["http", "webdav", 80, true],
@@ -605,6 +607,23 @@ describe("address-first editor drafts and pre-dispatch validation", () => {
         message: "Use SFTP, SMB, FTP, FTPS, WebDAV or a UNC address.",
       },
     });
+  });
+
+  it("uses explicit TLS after replacing an implicit address", () => {
+    const { controller } = editorHarness({ type: "smb", host: "", share: "" });
+    controller.switchType("ftps");
+    controller.setSftp({ tls_mode: "implicit", port: 990 });
+    controller.setAddress("ftps://alice@files.example/Team Files");
+    expect(controller.snapshot().draft).toMatchObject({ type: "ftps", tls_mode: "explicit", port: 21 });
+  });
+
+  it("round trips copied implicit FTPS settings and escaped names", () => {
+    const address = connectionAddress({ kind: "ftps", username: "alice@example.org", host: "files.example",
+      port: 990, remote_root: "/Team Files/%25", tls_mode: "implicit" });
+    expect(address).toMatch(/^ftps-implicit:/);
+    expect(parseNetworkLocationAddress(address)).toMatchObject({ ok: true, draft: {
+      type: "ftps", tls_mode: "implicit", port: 990, remote_root: "/Team Files/%25", username: "alice@example.org",
+    } });
   });
 
   it("restores each protocol draft across a switch without crossing credentials", () => {

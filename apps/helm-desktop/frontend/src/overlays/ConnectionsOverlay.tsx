@@ -24,6 +24,7 @@ import { trapTabFocus } from "./focusTrap";
 import type { ConnectionInfo } from "../generated/api";
 import {
   canAcceptHostKey,
+  connectionAddress,
   connectionRowSubtitle,
   createConnectionsController,
   showsCredentialBadge,
@@ -277,12 +278,7 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
   async function copyDetails() {
     const entry = detail();
     if (entry == null) return;
-    const address =
-      entry.kind === "smb"
-        ? `smb://${entry.host}/${entry.share ?? ""}`
-        : `${entry.kind === "webdav" ? (entry.unencrypted ? "http" : "https") : entry.kind}://${entry.username}@${entry.host}:${entry.port}${
-            entry.remote_root ?? ""
-          }`;
+    const address = connectionAddress(entry);
     try {
       await navigator.clipboard.writeText(address);
       setAnnouncement("Address copied.");
