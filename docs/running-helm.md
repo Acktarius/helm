@@ -4188,6 +4188,8 @@ cd apps/helm-desktop/frontend && npm ci && npm run build
 cargo run --release -p helm-desktop -- /some/directory   # defaults to the working directory
 ```
 
+The CLI workspace command gateway accepts the unit commands `"PauseAllJobs"` and `"ResumeAllJobs"`, and a move such as `{"MoveQueuedJob":{"job":7,"target":4}}`. Both IDs must still be waiting in the same live workspace. Query the Active queue window to see admission order. These commands do not change another process’s queue or approve recovery.
+
 Queue directory: platform data dir `…/queue` by default, or set `HELM_QUEUE_DIR` to a full
 override (see `apps/helm-desktop/.env.example`). Opening the shell attaches one engine,
 recovers the journal, and **does not** auto-resume abandoned work — show-and-wait until you

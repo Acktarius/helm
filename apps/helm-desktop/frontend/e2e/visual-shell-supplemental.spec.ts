@@ -1040,6 +1040,7 @@ test.describe("shell redesign supplemental acceptance", () => {
       );
       if (remaining > 0) {
         await activateControl(page, '#job-panel [data-action="cancel"]');
+        await page.locator("dialog.cancel-operation[open] .shell-overlay__btn--danger").click();
       }
       expect(remaining, "jobs are still cancellable in the panel").toBe(0);
     }).toPass({ timeout: 120_000, intervals: [500, 1000] });
@@ -1151,6 +1152,7 @@ test.describe("shell redesign supplemental acceptance", () => {
       // Clear it through its own control so the errored case below starts
       // from a queue the strip calls idle.
       await page.locator('.activity-row__control[data-action="cancel"]').click();
+      await page.locator("dialog.cancel-operation[open] .shell-overlay__btn--danger").click();
       await expect(async () => {
         const strip = await readStrip(page);
         expect(strip.kind, "the recovered job did not clear").toBe("idle");

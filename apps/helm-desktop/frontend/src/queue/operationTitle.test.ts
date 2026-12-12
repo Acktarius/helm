@@ -33,22 +33,9 @@ function observation(partial: Partial<Observation> = {}): Observation {
 }
 
 describe("operationTitle — one prose title, shared by band, drawer and dialog", () => {
-  it("derives a prose Transfer title from the route's own destination and count, not a wire id", () => {
-    const j = job();
-    const obs = observation();
-    const route = obs.route as { Transfer: { destination: string; sources: { count: number } } };
-    const title = operationTitle(j, obs);
-    expect(title).toContain(String(route.Transfer.sources.count));
-    expect(title).toContain(route.Transfer.destination);
-    expect(title).not.toContain(`job ${j.id}`);
-  });
-
-  it("uses 'file' for a single-source Transfer and 'files' for more than one — discriminating on count", () => {
-    const single = operationTitle(job(), observation({ route: { Transfer: { destination: "temp", sources: { count: 1, representative: "a" } } } }));
-    const many = operationTitle(job(), observation({ route: { Transfer: { destination: "temp", sources: { count: 5, representative: "a" } } } }));
-    expect(single).toContain("1 file ");
-    expect(many).toContain("5 files ");
-    expect(single).not.toBe(many);
+  it("does not describe selected folders as a competing file total", () => {
+    const obs = observation({ route: { Transfer: { destination: "/tmp/test", sources: { count: 135318, representative: "/Archive" } } } });
+    expect(operationTitle(job(), obs)).toBe("Copying to test");
   });
 
   it("names the source file for a Rename route", () => {

@@ -129,6 +129,7 @@ test.describe("operations bar spacing and feedback", () => {
     expect(working.undo!.h).toBe(parseFloat(working.controlHeightToken));
     await page.screenshot({ path: "/tmp/helm-operations-active.png" });
     await activateControl(page, '.activity-row__control[data-action="cancel"]');
+    await page.locator("dialog.cancel-operation[open] .shell-overlay__btn--danger").click();
     await waitForIdleBand(page);
     // A real unreadable source produces the retained failure the bar reviews.
     const unreadable = join(fixture.sourceDir, "alpha.txt");

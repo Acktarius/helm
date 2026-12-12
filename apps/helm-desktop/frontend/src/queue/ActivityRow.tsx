@@ -568,7 +568,7 @@ function SingleRow(props: {
             <BandTrailing {...props.trailing} />
           </div>
           <div class="activity-row__single-line activity-row__single-line--detail">
-            <span class="activity-row__current-file">{presentation()?.currentFile ?? ""}</span>
+            <span class="activity-row__current-file" title={presentation()?.currentFile}>{presentation()?.currentFile ?? ""}</span>
             <Track
               track={presentation()?.track ?? { kind: "indeterminate" }}
               attention={isAttentionState(currentJob())}

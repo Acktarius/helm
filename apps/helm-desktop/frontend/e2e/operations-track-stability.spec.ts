@@ -229,6 +229,7 @@ test.describe("progress tracks hold one width while their neighbours change", ()
     assertTrackHeld(drawerRunning, drawerPaused, "drawer, running → paused");
 
     await activateControl(page, '#job-panel .job-panel__row [data-action="cancel"]');
+    await page.locator("dialog.cancel-operation[open] .shell-overlay__btn--danger").click();
     await expect(page.locator("#job-panel")).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
   });
 });

@@ -859,6 +859,20 @@ fn handle_command_core(
                 .map_err(from_ops)?;
             Ok(None)
         }
+        Command::MoveQueuedJob { job, target } => {
+            engine(workspace)?
+                .move_queued_job(job, target)
+                .map_err(from_ops)?;
+            Ok(None)
+        }
+        Command::PauseAllJobs => {
+            engine(workspace)?.pause_all();
+            Ok(None)
+        }
+        Command::ResumeAllJobs => {
+            engine(workspace)?.resume_all();
+            Ok(None)
+        }
         Command::PauseJob { job } => {
             engine(workspace)?.pause(job).map_err(from_ops)?;
             Ok(None)

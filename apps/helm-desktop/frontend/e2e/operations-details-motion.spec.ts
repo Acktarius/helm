@@ -176,6 +176,7 @@ test.describe("transfer details — the spinner keeps turning and the footer gly
     await waitForActivity(page, "single");
     await page.locator('.activity-row__control[data-action="details"]').click();
     await expect(detailsDialog(page)).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
+    await detailsDialog(page).locator(".transfer-details__disclosure").click();
 
     // Wait until the Files table really is showing an animating in-progress
     // row, then mark it.

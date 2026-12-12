@@ -22,14 +22,21 @@ function job(partial: Partial<JobInfo> & { state: JobInfo["state"] }): JobInfo {
 const n = (value: number) => new Intl.NumberFormat("en-GB").format(value);
 
 describe("historyRowPresentation — a sentence title from the job itself", () => {
-  it("counts files for a copy whose one source holds many files", () => {
+  it("counts plan items for a copy whose one source holds many files", () => {
     const j = job({
       state: "Completed",
       progress: { items_done: 214, items_total: 214, bytes_done: 1, bytes_total: 1 },
       source: { path: "/C/Users/Irena/Pictures/2026-11 Lisbon", count: 1 },
       destination: "/E/Backup/Pictures",
     });
-    expect(historyRowPresentation(j).title).toBe(`Copied ${n(214)} files`);
+    expect(historyRowPresentation(j).title).toBe(`Copied ${n(214)} items`);
+  });
+
+  it("does not describe failed or skipped parts of a copy as copied", () => {
+    const row = historyRowPresentation(job({ state: "CompletedWithErrors", failure_count: 1, skipped: 1,
+      source: { path: "/src", count: 1 } }));
+    expect(row.title).toBe("Copy · 4 items");
+    expect(row.status).toBe("1 failed · 2 copied · 1 skipped");
   });
 
   it("names the one file a single-file copy moved, and counts in the UI language's digits", () => {
@@ -52,7 +59,7 @@ describe("historyRowPresentation — a sentence title from the job itself", () =
   });
 
   it.each([
-    ["move", "move", { path: "/C/Downloads/a.txt", count: 12 }, "/D/fixtures", 12, "Moved 12 files"],
+    ["move", "move", { path: "/C/Downloads/a.txt", count: 12 }, "/D/fixtures", 12, "Moved 12 items"],
     ["trash", "delete-and-trash", { path: "/D/scratch/a", count: 3 }, null, 3, "Moved 3 items to Trash"],
     ["rename", "rename", { path: "/D/Docs/draft-v3.md", count: 1 }, "/D/Docs/proposal.md", 1, "Renamed draft-v3.md to proposal.md"],
     ["mkdir", "new-folder", { path: "/D/Invoices/2026-12", count: 1 }, null, 1, "Created folder 2026-12"],
@@ -94,7 +101,7 @@ describe("historyRowPresentation — status names what happened", () => {
       skipped: 8,
       progress: { items_done: 1208, items_total: 1208, bytes_done: 0, bytes_total: 0 },
     });
-    expect(historyRowPresentation(j).status).toBe(`17 failed · ${n(1183)} deleted`);
+    expect(historyRowPresentation(j).status).toBe(`17 failed · ${n(1183)} deleted · 8 skipped`);
   });
 
   it("says Completed, or how many were skipped", () => {

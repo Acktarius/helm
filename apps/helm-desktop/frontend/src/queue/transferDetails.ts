@@ -47,7 +47,6 @@ export interface DetailsPresentation {
   speed?: string;
   remaining?: string;
   elapsed?: string;
-  totalWork?: string;
 }
 
 function basename(path: string): string {
@@ -120,25 +119,17 @@ function outcomeCountsText(job: JobInfo, observation: Observation): string | und
   const outcomes = observation.file_outcomes;
   if (!outcomes.split_known) return "Unavailable";
   const total = outcomes.succeeded + outcomes.skipped + outcomes.failed + outcomes.pending;
-  if (outcomes.skipped > 0 || outcomes.failed > 0) {
-    const success = job.verb === "copy" ? "copied" : job.verb === "move" ? "moved" : "succeeded";
-    return `${outcomes.succeeded} ${success} · ${outcomes.skipped} skipped · ${outcomes.failed} failed · ${outcomes.pending} remaining`;
+  const n = (value: number) => value.toLocaleString("en-GB");
+  const success = job.verb === "copy" ? "copied" : job.verb === "move" ? "moved" : "succeeded";
+  if (outcomes.skipped || outcomes.failed || job.state === "Completed" || job.state === "CompletedWithErrors") {
+    return `${n(outcomes.succeeded)} ${success} · ${n(outcomes.skipped)} skipped · ${n(outcomes.failed)} failed` +
+      (outcomes.pending ? ` · ${n(outcomes.pending)} remaining` : "");
   }
-  const noun = job.verb === "copy" || job.verb === "move" ? "files copied" : "items";
-  return `${outcomes.succeeded} of ${total} ${noun}`;
-}
-
-/**
- * The mockup's fourth stat: how much work the operation holds in total.
- * Read from `JobProgress.items_total` — the plan's own count — never from the
- * file-outcome window, which is a running tally that lags the plan. An
- * uncounted plan is `Unavailable`, not a fabricated zero.
- */
-function totalWorkText(job: JobInfo): string {
-  const items = job.progress.items_total;
-  if (items <= 0) return "Unavailable";
-  const noun = job.verb === "copy" || job.verb === "move" ? "file" : "item";
-  return `${items} ${noun}${items === 1 ? "" : "s"}`;
+  if (!total) return undefined;
+  const noun = job.verb === "copy" || job.verb === "move"
+    ? `${total === 1 ? "file" : "files"} ${success}`
+    : total === 1 ? "item" : "items";
+  return `${n(outcomes.succeeded)} of ${n(total)} ${noun}`;
 }
 
 function currentFileBytes(observation: Observation): string | undefined {
@@ -181,7 +172,7 @@ export function detailsPresentation(
     && (item ? item.total !== "Unknown" && item.total.Known <= 1024 * 1024
       && item.transferred !== "Unknown" && (item.transferred.Known === 0 || item.transferred.Known >= item.total.Known)
       : job.progress.bytes_total / job.progress.items_total <= 1024 * 1024);
-  if (smallFile) {
+  if (smallFile && !["Completed", "CompletedWithErrors", "Failed", "Cancelled"].includes(job.state)) {
     const outcomes = observation.file_outcomes;
     const fileCountsKnown = outcomes.split_known;
     const processed = fileCountsKnown ? outcomes.succeeded + outcomes.skipped + outcomes.failed : job.progress.items_done;
@@ -231,7 +222,6 @@ export function detailsPresentation(
     speed,
     remaining,
     elapsed,
-    totalWork: observation ? totalWorkText(job) : "Unavailable",
   };
 }
 

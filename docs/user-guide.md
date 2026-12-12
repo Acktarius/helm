@@ -1669,12 +1669,15 @@ recovered, queued, waiting for a decision). **History** is a separate
 newest-finished-first list of completed, cancelled, and failed work. Opening
 Queue never dumps you into old history; finishing the last job does not switch
 tabs. The drawer replaces the band while it is open.
-Escape closes the drawer while one of its controls has focus.
+Active grows with the queue. Drag its top edge to resize it. Press Escape within the drawer to close it.
 
-**Details** is a separate dialog for that job — route, overall and current-file
-progress, timing, and bounded Files / Issues tabs. Close or Escape leaves the
-job running. **Review** reopens that job's collision or failure card; a parked
-failure can also be answered in **Details**.
+Drag a waiting operation by its dotted handle to change its position. With the handle focused, use **Alt+Up** or **Alt+Down**. The order applies to this session. Running operations keep their slots.
+
+**Pause all** holds waiting work and asks running jobs to pause at a safe boundary. **Resume all** continues paused jobs. Recovered jobs still need individual approval, and conflicts still need a decision.
+
+**Details** shows progress by size and counts files found inside selected folders. Choose a path to show the source or destination in a pane. **Speed history** charts up to a minute of samples collected while Details is open. Choose **Change** beside the speed limit to see the job and global limits.
+
+Choose **Show files and issues** for the file list and errors. **Review issues** goes directly to errors. **Retry failed files** starts a separate job when retry is available. **Hide** or Escape leaves the job alone. **Cancel operation** asks before stopping remaining work.
 
 Collision and failure cards leave the panes usable and other jobs running.
 **Dismiss**, or Escape while the card has focus, leaves the question unanswered.

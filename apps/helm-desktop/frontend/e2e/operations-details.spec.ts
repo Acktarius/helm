@@ -78,9 +78,12 @@ test.describe("operations details — tracks, Review, dismissal", () => {
     await expect(page.locator("#job-panel")).toHaveCount(0);
 
     const overall = detailsDialog(page).locator('[role="progressbar"][aria-label="Overall progress"]');
-    const current = detailsDialog(page).locator('[role="progressbar"][aria-label="Current file"]');
+    const current = detailsDialog(page).locator('section[aria-label="Current file"], section[aria-label="Files processed"]');
     await expect(overall).toBeVisible();
     await expect(current).toBeVisible();
+
+    await detailsDialog(page).locator(".transfer-details__disclosure").click();
+    await expect(detailsDialog(page).locator(".transfer-details__table tbody tr").first()).toBeVisible();
 
     // FileOutcomeRow now carries the engine's own per-row bytes (task 9.3) and
     // the mockup requires them, so the settled row for the file that already

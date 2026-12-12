@@ -725,6 +725,28 @@ mod gateway {
         };
         id
     }
+    #[test]
+    fn queue_controls_do_not_resume_collisions_or_reorder_finished_work() {
+        let (mut ws, vfs, engine, _tmp) = fixture();
+        let done = submit(&mut ws, &["/src/a"]);
+        assert_eq!(settle(&engine, done).state, JobState::Completed);
+        let parked = submit(&mut ws, &["/src/a"]);
+        assert_eq!(settle(&engine, parked).state, JobState::AwaitingDecision);
+        command(&mut ws, json!("PauseAllJobs")).unwrap();
+        command(&mut ws, json!("ResumeAllJobs")).unwrap();
+        assert!(command(
+            &mut ws,
+            json!({"MoveQueuedJob": {"job": parked, "target": done}})
+        )
+        .is_err());
+        assert_eq!(
+            engine.job(parked).unwrap().state,
+            JobState::AwaitingDecision
+        );
+        assert_eq!(read(&vfs, "/out/a"), b"completed alpha");
+        engine.cancel(parked).unwrap();
+    }
+
     fn settle(engine: &helm_ops::Engine, id: JobId) -> helm_ops::JobSummary {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {

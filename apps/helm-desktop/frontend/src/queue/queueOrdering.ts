@@ -8,7 +8,7 @@
  * the one place that reorders for both halves of the drawer.
  *
  * Active priority: awaiting-decision -> recovered-awaiting-resume -> running
- * -> paused -> queued, stable submission order within a group. This is a
+ * -> paused -> queued, stable input order within a group. This is a
  * *different* priority from `bandMode`'s "many" featured-job rule (which puts
  * running above paused-or-recovered) — the two are deliberately not unified,
  * see both modules' doc comments.
@@ -38,7 +38,7 @@ export function splitQueue(jobs: readonly JobInfo[]): SplitQueue {
   const active = jobs
     .filter((job) => isActiveJob(job.state))
     // `Array.prototype.sort` is stable (ES2019+): jobs tied on `activeRank`
-    // keep their relative position from `jobs`, i.e. submission order.
+    // keep their relative position, including moves in an Active window.
     .slice()
     .sort((a, b) => activeRank(a) - activeRank(b));
 

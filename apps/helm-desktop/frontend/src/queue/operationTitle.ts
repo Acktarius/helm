@@ -61,10 +61,8 @@ export function operationTitle(job: JobInfo, observation: Observation | undefine
   const verb = proseVerb(job.verb);
   const route = observation.route;
   if ("Transfer" in route) {
-    const count = route.Transfer.sources.count;
-    const dest = basename(route.Transfer.destination);
-    const unit = count === 1 ? "file" : "files";
-    return `${verb} ${count} ${unit} to ${dest}`;
+    // Sources can include directories. Only file outcomes count recursive files.
+    return `${verb} to ${basename(route.Transfer.destination)}`;
   }
   if ("Rename" in route) return `${verb} ${basename(route.Rename.from)}`;
   if ("Remove" in route) {

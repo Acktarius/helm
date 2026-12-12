@@ -134,7 +134,7 @@ it.each([2, 129])("administrator retry reviews all %i eligible issues before app
       return { ElevatedJob: 20 };
     }
   }));
-  host.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1]!.click();
+  host.querySelector<HTMLButtonElement>('[data-action="review-issues"]')!.click();
   const offer=host.querySelector<HTMLButtonElement>("[data-elevate-all]");
   expect(offer).not.toBeNull();
   offer!.click();
@@ -162,7 +162,7 @@ it("administrator retry addresses the actual issue index on a later page", async
     onClose: () => {}, onAction: () => {}, onLoadFileOutcomes: () => {}, onNeedJobErrors: load,
     onAcknowledgeIssues: () => {}, onElevate: async c => { sent.push(c); return null; }
   }));
-  host.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1]!.click();
+  host.querySelector<HTMLButtonElement>('[data-action="review-issues"]')!.click();
   host.querySelector<HTMLButtonElement>('li [data-decision="RetryElevated"]')!.click();
   await vi.waitFor(() => expect(sent[0]).toMatchObject({ RetryElevated: {items:[50],dry_run:true} }));
   host.querySelector<HTMLButtonElement>('[aria-label="Previous issues"]')!.click();

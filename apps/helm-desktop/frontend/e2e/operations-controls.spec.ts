@@ -97,6 +97,7 @@ test.describe("operations controls — pause, resume, cancel, completed copy", (
     const drawerCancel = page.locator('#job-panel .job-panel__row [data-action="cancel"]').first();
     await expect(drawerCancel).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
     await activateControl(page, '#job-panel .job-panel__row [data-action="cancel"]');
+    await page.locator("dialog.cancel-operation[open] .shell-overlay__btn--danger").click();
     await closeQueue(page);
     await waitForIdleBand(page, 120_000);
 

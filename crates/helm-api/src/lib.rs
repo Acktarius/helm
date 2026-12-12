@@ -1108,6 +1108,15 @@ pub enum Command {
         job: JobId,
         limit: Option<u64>,
     },
+    /// Move a waiting job to another waiting job's position in this session.
+    MoveQueuedJob {
+        job: JobId,
+        target: JobId,
+    },
+    /// Pause current workers at a safe boundary and hold live waiting jobs.
+    PauseAllJobs,
+    /// Resume paused operations, excluding unresolved decisions and recovery.
+    ResumeAllJobs,
     /// Ask a running job to stop at the next boundary. Resumable.
     PauseJob {
         job: JobId,

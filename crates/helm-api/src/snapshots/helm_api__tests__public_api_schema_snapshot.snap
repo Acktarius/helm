@@ -5687,6 +5687,49 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Move a waiting job to another waiting job's position in this session.",
+          "type": "object",
+          "required": [
+            "MoveQueuedJob"
+          ],
+          "properties": {
+            "MoveQueuedJob": {
+              "type": "object",
+              "required": [
+                "job",
+                "target"
+              ],
+              "properties": {
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "target": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Pause current workers at a safe boundary and hold live waiting jobs.",
+          "type": "string",
+          "enum": [
+            "PauseAllJobs"
+          ]
+        },
+        {
+          "description": "Resume paused operations, excluding unresolved decisions and recovery.",
+          "type": "string",
+          "enum": [
+            "ResumeAllJobs"
+          ]
+        },
+        {
           "description": "Ask a running job to stop at the next boundary. Resumable.",
           "type": "object",
           "required": [

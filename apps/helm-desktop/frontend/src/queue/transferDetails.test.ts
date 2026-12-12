@@ -55,8 +55,8 @@ function observation(partial: Partial<Observation> = {}): Observation {
 describe("phase 3 small-file work", () => {
   it("does not label a skipped move or delete as copied work", () => {
     const obs = observation({ file_outcomes: { succeeded: 2, skipped: 1, failed: 0, pending: 0, split_known: true } });
-    expect(detailsPresentation(job("CompletedWithErrors", { verb: "move", skipped: 1 }), obs).outcomeCounts).toBe("2 moved · 1 skipped · 0 failed · 0 remaining");
-    expect(detailsPresentation(job("CompletedWithErrors", { verb: "delete", skipped: 1 }), obs).outcomeCounts).toBe("2 succeeded · 1 skipped · 0 failed · 0 remaining");
+    expect(detailsPresentation(job("CompletedWithErrors", { verb: "move", skipped: 1 }), obs).outcomeCounts).toBe("2 moved · 1 skipped · 0 failed");
+    expect(detailsPresentation(job("CompletedWithErrors", { verb: "delete", skipped: 1 }), obs).outcomeCounts).toBe("2 succeeded · 1 skipped · 0 failed");
   });
   it("never gives a folder-only transfer a file percentage", () => {
     const folders = job("Completed", { progress: { items_done: 2, items_total: 2, bytes_done: 0, bytes_total: 0 } });
@@ -304,50 +304,15 @@ describe("byte text is formatted from the fixture, not a guessed unit", () => {
   });
 });
 
-describe("total work — the fourth stat the mockup shows beside speed/remaining/elapsed", () => {
-  it("reports the plan's own item total, never the outcome window's running sum", () => {
-    const running = job("Running", {
-      progress: { items_done: 1, items_total: 7, bytes_done: 640_000_000, bytes_total: 1_000_000_000 },
-    });
-    // Discriminating fixture: the outcome window has settled a different
-    // number of items than the plan holds, so a presentation that read the
-    // window instead of the plan would report the wrong total.
-    const obs = observation({
-      file_outcomes: { succeeded: 1, skipped: 1, failed: 0, pending: 1, split_known: true },
-    });
-    const windowSum =
-      obs.file_outcomes.succeeded +
-      obs.file_outcomes.skipped +
-      obs.file_outcomes.failed +
-      obs.file_outcomes.pending;
-    expect(windowSum).not.toBe(running.progress.items_total);
-    expect(detailsPresentation(running, obs).totalWork).toBe(`${running.progress.items_total} files`);
-  });
-
-  it("uses the verb's own noun and agrees in number", () => {
-    const removing = job("Running", {
-      verb: "delete",
-      progress: { items_done: 0, items_total: 1, bytes_done: 0, bytes_total: 0 },
-    });
-    expect(detailsPresentation(removing, observation()).totalWork).toBe(
-      `${removing.progress.items_total} item`,
-    );
-    const moving = job("Running", {
-      verb: "move",
-      progress: { items_done: 0, items_total: 1, bytes_done: 0, bytes_total: 0 },
-    });
-    expect(detailsPresentation(moving, observation()).totalWork).toBe(
-      `${moving.progress.items_total} file`,
-    );
-  });
-
-  it("stays Unavailable rather than fabricating a zero before the plan is counted", () => {
-    const enumerating = job("Running", {
-      progress: { items_done: 0, items_total: 0, bytes_done: 0, bytes_total: 0 },
-    });
-    expect(detailsPresentation(enumerating, observation()).totalWork).toBe("Unavailable");
-    expect(detailsPresentation(job(), undefined).totalWork).toBe("Unavailable");
-  });
+it("reports recursive file outcomes without conflating them with selected items or plan steps", () => {
+  const running = job("Running", { progress: { items_done: 7902, items_total: 261320, bytes_done: 48, bytes_total: 2048 } });
+  const obs = observation({ file_outcomes: { succeeded: 7902, skipped: 0, failed: 0, pending: 253411, split_known: true } });
+  const view = detailsPresentation(running, obs);
+  expect(view.outcomeCounts).toBe("7,902 of 261,313 files copied");
+  expect(view.title).not.toContain("files");
+  const single = observation({ file_outcomes: { succeeded: 0, skipped: 0, failed: 0, pending: 1, split_known: true } });
+  expect(detailsPresentation(running, single).outcomeCounts).toBe("0 of 1 file copied");
+  expect(detailsPresentation({ ...running, verb: "move" }, obs).outcomeCounts).toContain("files moved");
 });
 
 describe("waiting on a provider reconnect — N13 for one job (workspace-network-recovery, task 5.3)", () => {
