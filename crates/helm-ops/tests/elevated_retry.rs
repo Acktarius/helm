@@ -127,6 +127,7 @@ fn evidence_for_a_move_with_a_landed_copy_only_authorizes_cleanup() {
 use helm_platform::elevation::{Consent, Outcome, Refusal};
 use helm_testkit::{ElevationScript, FakeElevationPort};
 
+#[allow(clippy::unwrap_used)]
 fn failed(engine: &Engine, vfs: &FakeVfs, policy: ErrorPolicy) -> helm_api::JobId {
     let source = VPath::parse("/source").unwrap();
     let target = VPath::parse("/dst/out").unwrap();
@@ -277,9 +278,12 @@ fn interrupted_elevation_never_relaunches_or_repeats_a_done_action() {
                 .collect::<String>(),
         )
         .unwrap();
-        let reopened =
-            Engine::open(vfs.clone(), Journal::open(checkpoint).unwrap(), |_| {}).unwrap();
-        reopened.set_elevation_port(port.clone());
+        // Even if somebody removed all targets after the crash, the journal
+        // alone must exclude completed items from the next review.
+        let restored = local();
+        let recovered_port = Arc::new(FakeElevationPort::new(restored.clone()));
+        let reopened = Engine::open(restored, Journal::open(checkpoint).unwrap(), |_| {}).unwrap();
+        reopened.set_elevation_port(recovered_port.clone());
         reopened.resume_recovered();
         let outcomes = reopened.elevation_audit(child).unwrap().outcomes;
         let done = (checkpoints - 1).min(3);
@@ -292,7 +296,9 @@ fn interrupted_elevation_never_relaunches_or_repeats_a_done_action() {
                 helm_ops::EngineUndoStatus::Unavailable(_)
             ));
         }
-        assert!(reopened.retry_elevated(id, &[], None, None).is_err());
+        let next = reopened.elevation_plan(id, &[], None).unwrap();
+        assert_eq!(next.indices, (done as u32..3).collect::<Vec<_>>());
+        assert!(recovered_port.requests().is_empty());
         assert_eq!(port.requests().len(), 1);
     }
     assert_eq!(checkpoints, 5);
@@ -302,6 +308,7 @@ fn three_failures(engine: &Engine, vfs: &FakeVfs) -> helm_api::JobId {
     three_copies(engine, vfs, ErrorPolicy::Continue)
 }
 
+#[allow(clippy::unwrap_used)]
 fn three_copies(engine: &Engine, vfs: &FakeVfs, policy: ErrorPolicy) -> helm_api::JobId {
     let sources = ["source", "second", "third"].map(|name| {
         let target = VPath::parse(&format!("/dst/{name}")).unwrap();
@@ -370,6 +377,16 @@ fn partial_success_does_not_repeat_the_item_that_landed() {
 
 #[test]
 fn cancellation_during_consent_prevents_the_approved_action() {
+    cancel_during_consent(false);
+}
+
+#[test]
+fn cancelling_parked_origin_stops_its_helper_and_preserves_the_failure() {
+    cancel_during_consent(true);
+}
+
+#[allow(clippy::unwrap_used)]
+fn cancel_during_consent(parked: bool) {
     use helm_platform::elevation::{Channel, ElevationPort, Fingerprint, Manifest, Unavailable};
     use std::sync::Barrier;
     struct Prompt(FakeElevationPort, Barrier);
@@ -393,11 +410,29 @@ fn cancellation_during_consent_prevents_the_approved_action() {
     let engine = Engine::new(vfs.clone(), |_| {});
     let port = Arc::new(Prompt(FakeElevationPort::new(vfs.clone()), Barrier::new(2)));
     engine.set_elevation_port(port.clone());
-    let origin = failed(&engine, &vfs, ErrorPolicy::Continue);
-    let child = engine.retry_elevated(origin, &[], None, None).unwrap();
+    let origin = failed(
+        &engine,
+        &vfs,
+        if parked {
+            ErrorPolicy::Ask
+        } else {
+            ErrorPolicy::Continue
+        },
+    );
+    let generation = parked.then(|| engine.job(origin).unwrap().generation);
+    let child = engine
+        .retry_elevated(origin, &[], generation, None)
+        .unwrap();
     port.1.wait();
-    let cancelled = engine.cancel(child);
+    let cancelled = engine.cancel(if parked { origin } else { child });
+    let before_release = engine.job(origin).unwrap().state;
     port.1.wait();
+    if let Some(old) = generation {
+        assert_eq!(before_release, JobState::AwaitingDecision);
+        assert_eq!(engine.wait(child), Some(JobState::Cancelled));
+        assert_eq!(engine.wait(origin), Some(JobState::AwaitingDecision));
+        assert!(engine.job(origin).unwrap().generation > old);
+    }
     cancelled.unwrap();
     assert_eq!(engine.wait(child), Some(JobState::Cancelled));
     let audit = engine.elevation_audit(child).unwrap();

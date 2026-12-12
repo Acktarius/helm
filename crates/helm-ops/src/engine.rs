@@ -5800,7 +5800,7 @@ impl Engine {
         let failures = {
             let jobs = lock(&self.shared.jobs);
             let record = jobs.get(&id.get()).ok_or_else(|| Self::unknown_job(id))?;
-            if elevated::active(&jobs, id)
+            if elevated::active(&jobs, id).is_some()
                 || record.state != JobState::AwaitingDecision
                 || record.parked_on.is_some()
                 || record.archive_passwords.question.is_some()
@@ -5943,6 +5943,19 @@ impl Engine {
     ) -> Result<()> {
         {
             let mut jobs = lock(&self.shared.jobs);
+            // The linked worker owns the pending decision. Cancel its
+            // prompt or transfer and let its outcome re-park the origin.
+            if jobs
+                .get(&id.get())
+                .is_some_and(|job| job.state == JobState::AwaitingDecision)
+            {
+                if let Some(child) =
+                    elevated::active(&jobs, id).filter(|child| !child.state.is_terminal())
+                {
+                    child.control.cancel();
+                    return Ok(());
+                }
+            }
             let record = jobs
                 .get_mut(&id.get())
                 .ok_or_else(|| Self::unknown_job(id))?;
@@ -10688,7 +10701,7 @@ mod samples_capacity_tests {
     #[test]
     fn a_recovered_jobs_sample_ring_is_pre_sized() {
         let record = JobRecord::recovered(crate::journal::RecoveredJob {
-            elevation: None,
+            elevation: Vec::new(),
             archive_test: None,
             archive_passwords: Default::default(),
             pack_encryption: None,

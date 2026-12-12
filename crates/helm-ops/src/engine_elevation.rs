@@ -31,8 +31,10 @@ fn attempts(
         })
 }
 
-pub(super) fn active(jobs: &BTreeMap<u64, JobRecord>, origin: JobId) -> bool {
-    attempts(jobs, origin).any(|(_, record, _, _)| record.running)
+pub(super) fn active(jobs: &BTreeMap<u64, JobRecord>, origin: JobId) -> Option<&JobRecord> {
+    attempts(jobs, origin)
+        .rev()
+        .find_map(|(_, record, _, _)| record.running.then_some(record))
 }
 pub(super) const UNDO_BARRIER: &str = "Changes made with administrator rights cannot be undone.";
 
@@ -96,7 +98,7 @@ impl Engine {
         let (evidence, parked, completed) = {
             let jobs = lock(&self.shared.jobs);
             let record = jobs.get(&id.get()).ok_or_else(|| Self::unknown_job(id))?;
-            if active(&jobs, id) {
+            if active(&jobs, id).is_some() {
                 return Err(invalid("Administrator approval is already pending."));
             }
             let mut rows = Vec::new();
