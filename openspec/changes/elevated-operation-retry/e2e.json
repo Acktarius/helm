@@ -1,0 +1,24 @@
+{
+  "change": "elevated-operation-retry",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "approve",
+      "cmd": "cargo test -p helm-cli --jobs 2 --features dev-fixtures --test integration elevated_retry::approve -- --test-threads=2",
+      "expect": "test elevated_retry::approve .*ok",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "decline",
+      "cmd": "cargo test -p helm-cli --jobs 2 --features dev-fixtures --test integration elevated_retry::decline -- --test-threads=2",
+      "expect": "test elevated_retry::decline .*ok",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "parked",
+      "cmd": "cargo test -p helm-cli --jobs 2 --features dev-fixtures --test integration elevated_retry::parked -- --test-threads=2",
+      "expect": "test elevated_retry::parked .*ok",
+      "timeoutMs": 900000
+    }
+  ]
+}

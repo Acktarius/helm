@@ -65,6 +65,7 @@
 
 | App | Choice | Notes |
 | --- | ------ | ----- |
+| `apps/helm-elevate` | One-shot Rust helper through `helm-platform` | [ADR-0192](adr/0192-elevated-retry-uses-a-one-shot-digest-bound-helper.md). Reuses `blake3`, `rand`, `serde_json`, `libc` and Windows bindings. Adds `Win32_System_Pipes`, `Wdk_Storage_FileSystem` and `Wdk_Foundation` to existing Windows bindings. No new third-party crate in the workspace. |
 | `helm-cli` | Rust + `clap` | Headless client; `dev-fixtures` feature wires `helm-testkit` |
 | `helm-desktop` | **Tauri 2** + **SolidJS** + TypeScript | First shipping UI; CSS design tokens (no heavy UI kit) |
 | Desktop icon encoding | `png` 0.18.1 (already in Cargo.lock) | Encode bounded native RGBA type icons as PNG data URLs for the webview; no file content reads |

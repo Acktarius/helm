@@ -1,6 +1,6 @@
 ## 1. Decision record and dependency check
 
-- [ ] 1.1 Write the next free ADR, "Elevated retry uses a one-shot, digest-bound helper", covering Decisions 1–12 and the threat model from `design.md`, and add it to `docs/adr/README.md`; record in `docs/tech-stack.md` that no third-party crate is added (reuses `blake3`, `rand`, `serde_json`, `libc`, `windows`), list the new `windows` features and the new `apps/helm-elevate` workspace member; verify the ADR links resolve and `cargo tree -p helm-platform` shows no new third-party crates.
+- [x] 1.1 Write the next free ADR, "Elevated retry uses a one-shot, digest-bound helper", covering Decisions 1–12 and the threat model from `design.md`, and add it to `docs/adr/README.md`; record in `docs/tech-stack.md` that no third-party crate is added (reuses `blake3`, `rand`, `serde_json`, `libc`, `windows`), list the new `windows` features and the new `apps/helm-elevate` workspace member; verify the ADR links resolve and `cargo tree -p helm-platform` shows no new third-party crates.
 
 ## 2. Platform elevation port and helper
 

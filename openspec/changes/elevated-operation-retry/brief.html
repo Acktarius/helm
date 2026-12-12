@@ -1,0 +1,32 @@
+<!-- forge-brief-specs-hash:f94402c9ddf7242c -->
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Retry a refused operation in Helm</title>
+<style>body{max-width:48rem;margin:3rem auto;padding:0 1rem;font:1rem/1.55 system-ui;color:#172734;background:white}h2{font-size:1.2rem;margin-top:2rem}code{overflow-wrap:anywhere}</style>
+<h1>Retry a refused operation in Helm</h1>
+<p>When the system denies access to a local file, you can review the failed steps and ask for administrator approval. Helm keeps running with your usual permissions.</p>
+<h2>What you’ll get</h2>
+<ul><li>Retry a single paused step or choose failures from a finished job.</li>
+<li>See which files will change and why other items cannot be retried.</li>
+<li>Check the result for each item in queue history. Declining changes nothing.</li></ul>
+<h2>How it works</h2>
+<p>Helm checks what failed and whether the first attempt left anything unfinished. After you confirm, Windows or Linux asks for approval. A temporary helper checks the request and file identities again, performs only the listed steps, reports the results and exits.</p>
+<pre class="mermaid">flowchart LR
+A[Access denied] --> B[Review actions]
+B --> C{System approval}
+C -->|Yes| D[Check and retry]
+C -->|No| E[Keep failures]
+D --> F[History]
+E --> F</pre>
+<h2>What changes for you</h2>
+<p>Choose <b>Retry with administrator rights</b> (E) on a failure or open Details → Issues. Scripts can preview with <code>queue retry-elevated JOB --dry-run --json</code> and pass the reviewed digest with <code>--expect-digest</code>. Turn off the offer in Safety settings.</p>
+<h2>Risks and open questions</h2>
+<p>Administrator changes cannot be undone in Helm. Large requests may need several approvals. The system may still deny access. After a crash, check files with unknown results before retrying. Real consent needs testing on installed Windows and Linux packages.</p>
+<h2>Out of scope</h2>
+<p>Remote files, archives, trash, scanning, macOS, portable installs and running the entire file manager as administrator.</p>
+<h2>Work overview</h2>
+<ol><li>Record safety decisions and dependencies (1 task).</li><li>Build and protect the helper (4).</li>
+<li>Simulate approval and failures for tests (1).</li><li>Track failures, retries and recovery (4).</li>
+<li>Expose commands and settings (2).</li><li>Add the CLI, desktop and terminal controls (3).</li>
+<li>Package the helper (1).</li><li>Check scripted and native behavior (2).</li><li>Document usage and run final checks (1).</li></ol>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>if(window.mermaid)mermaid.initialize({startOnLoad:true})</script></html>

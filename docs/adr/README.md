@@ -195,3 +195,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0189](0189-publish-local-svn-status-in-pane-windows.md) | Publish local SVN status in pane windows | Accepted | 2026-12-10 |
 | [0190](0190-bound-xz-decoder-memory.md) | Bound XZ decoder memory | Accepted | 2026-12-10 |
 | [0191](0191-tracked-remote-and-archive-edit-sessions.md) | Track remote and archive edits as private sessions | Accepted | 2026-12-11 |
+| [0192](0192-elevated-retry-uses-a-one-shot-digest-bound-helper.md) | Elevated retry uses a one-shot, digest-bound helper | Accepted | 2026-12-12 |

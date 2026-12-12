@@ -1,0 +1,24 @@
+{
+  "change": "elevated-operation-retry",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Retry preview and consent",
+      "library": "helm-platform::elevation",
+      "runtimeOwner": "helm-core queue dispatch",
+      "writes": "bounded reviewed plan and helper outcomes",
+      "reads": "local failure evidence and safety setting",
+      "uiConsumer": "queue retry-elevated and confirmation dialogs",
+      "evidence": "apps/helm-cli/tests/elevated_retry.rs"
+    },
+    {
+      "capability": "Linked retry and recovery",
+      "library": "helm-ops engine and journal",
+      "runtimeOwner": "queue worker and journal replay",
+      "writes": "durable consent and per-item outcomes",
+      "reads": "linked job and failure records",
+      "uiConsumer": "queue history, parked card and Details issues",
+      "evidence": "apps/helm-cli/tests/elevated_retry.rs"
+    }
+  ]
+}
