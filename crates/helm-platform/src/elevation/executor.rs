@@ -10,11 +10,12 @@ mod os;
 mod os;
 
 type Result<T> = std::result::Result<T, Outcome>;
+const MISSING: &str = "entry disappeared";
 impl From<io::Error> for Outcome {
     fn from(error: io::Error) -> Self {
         match error.kind() {
             io::ErrorKind::AlreadyExists => Self::DestinationOccupied,
-            io::ErrorKind::NotFound => changed("entry disappeared"),
+            io::ErrorKind::NotFound => changed(MISSING),
             io::ErrorKind::PermissionDenied => Self::StillDenied,
             _ => Self::Failed {
                 reason: error.to_string(),
@@ -80,7 +81,7 @@ impl Entry {
     }
     fn check_target(&self, target: &Destination) -> Result<()> {
         match (&target.replace, self.open(Access::Inspect)) {
-            (None, Err(Outcome::Changed { .. })) => Ok(()),
+            (None, Err(Outcome::Changed { what })) if what == MISSING => Ok(()),
             (_, Err(err)) => Err(err),
             (None, Ok(_)) => Err(Outcome::DestinationOccupied),
             (Some(expected), Ok(file)) => {
@@ -110,11 +111,23 @@ fn check_links(file: &File) -> Result<()> {
     }
     Ok(())
 }
+pub(super) fn inspect(path: &Path) -> Result<Option<Fingerprint>> {
+    let entry = Entry::resolve(path)?;
+    match entry.open(Access::Inspect) {
+        Ok(file) => os::identity(&file).map(Some),
+        Err(Outcome::Changed { what }) if what == MISSING => Ok(None),
+        Err(e) => Err(e),
+    }
+}
 pub fn fingerprint(path: &Path) -> Result<Fingerprint> {
     os::identity(&Entry::resolve(path)?.open(Access::Inspect)?)
 }
 
 pub fn execute(action: &Action, mut proceed: impl FnMut(u64) -> bool) -> Outcome {
+    if matches!(action,Action::CopyFile{destination,..}|Action::Rename{destination,..} if destination.replace.as_ref().is_some_and(|r|!r.directory && r.links>1))
+    {
+        return Outcome::MultipleHardLinks;
+    }
     if matches!(action,Action::SetAttributes{source,..} if !source.identity.directory && source.identity.links>1)
     {
         return Outcome::MultipleHardLinks;
@@ -131,7 +144,10 @@ fn run(action: &Action, proceed: &mut impl FnMut(u64) -> bool) -> Result<()> {
     match action {
         Action::CreateDirectory { destination } => {
             let target = Entry::destination(destination)?;
+            #[cfg(windows)]
             target.open(Access::CreateDirectory)?;
+            #[cfg(target_os = "linux")]
+            os::mkdir(&target)?;
             Ok(())
         }
         Action::CopyFile {
@@ -171,7 +187,18 @@ fn copy(source: &Source, dst: &Destination, proceed: &mut impl FnMut(u64) -> boo
     let mut input = entry.checked(&source.identity, Access::Read)?;
     let target = Entry::destination(dst)?;
     let name = format!(".helm-{:032x}.tmp", rand::random::<u128>());
+    #[cfg(target_os = "linux")]
+    let unnamed = dst.replace.is_none() && os::untrusted(&target.parent)?;
+    #[cfg(windows)]
+    let unnamed = false;
+    #[cfg(windows)]
     let mut stage = os::open(&target.parent, &name, Access::CreateFile)?;
+    #[cfg(target_os = "linux")]
+    let mut stage = if unnamed {
+        os::anonymous_stage(&target.parent)?
+    } else {
+        os::open(&target.parent, &name, Access::CreateFile)?
+    };
     let result = (|| {
         let mut buffer = vec![0; 128 * 1024];
         let mut done = 0;
@@ -198,6 +225,10 @@ fn copy(source: &Source, dst: &Destination, proceed: &mut impl FnMut(u64) -> boo
             return Err(changed("source size"));
         }
         target.check_target(dst)?;
+        #[cfg(target_os = "linux")]
+        if unnamed {
+            return os::publish(&target, &stage);
+        }
         os::rename(
             &target.parent,
             &name,
@@ -206,7 +237,7 @@ fn copy(source: &Source, dst: &Destination, proceed: &mut impl FnMut(u64) -> boo
             dst.replace.is_some(),
         )
     })();
-    if result.is_err() && os::remove(&target.parent, &name, &stage, false).is_err() {
+    if result.is_err() && !unnamed && os::remove(&target.parent, &name, &stage, false).is_err() {
         return Err(Outcome::Failed {
             reason: format!(
                 "Staging file remains at {}",

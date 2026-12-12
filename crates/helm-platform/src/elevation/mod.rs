@@ -8,13 +8,14 @@ pub const MANIFEST_LIMIT: usize = 1024 * 1024;
 pub const FRAME_LIMIT: usize = 4096;
 pub const LIFETIME: u64 = 120;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fingerprint {
     pub volume: u64,
     pub id: [u64; 2],
     pub directory: bool,
     pub size: u64,
+    /// Windows FILETIME ticks or Linux nanoseconds since the Unix epoch.
     pub modified: i64,
     pub links: u64,
 }
@@ -38,7 +39,9 @@ pub struct Destination {
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Attributes {
+    /// Unix seconds on every platform.
     pub mtime: Option<i64>,
+    /// Unix seconds on every platform.
     pub atime: Option<i64>,
     pub read_only: Option<bool>,
     pub hidden: Option<bool>,
@@ -153,6 +156,22 @@ pub trait Channel {
 }
 
 pub trait ElevationPort: Send + Sync {
+    fn now(&self) -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |t| t.as_secs())
+    }
+    fn inspect(&self, path: &std::path::Path) -> Result<Option<Fingerprint>, Outcome> {
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            executor::inspect(path)
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            let _ = path;
+            Err(Outcome::StillDenied)
+        }
+    }
     fn requester(&self) -> Result<String, Unavailable>;
     fn launch(&self, manifest: &Manifest, channel: &mut dyn Channel) -> Consent;
 }

@@ -21,7 +21,49 @@ fn checked(rc: i32) -> Result<()> {
     Ok(())
 }
 pub(super) fn root(path: &Path) -> Result<File> {
-    Ok(File::open(path)?)
+    use std::os::unix::fs::OpenOptionsExt;
+    Ok(File::options()
+        .read(true)
+        .custom_flags(O_DIRECTORY | O_NOFOLLOW | O_PATH)
+        .open(path)?)
+}
+
+// A volume can start below / (e.g. /home on a separate device). Bind
+// mounts, subtrees, network and userspace filesystems are not volume roots.
+fn mount_id(file: &File) -> Result<u64> {
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))?;
+    info.lines()
+        .find_map(|line| line.strip_prefix("mnt_id:")?.trim().parse().ok())
+        .ok_or(Outcome::LinkOnPath)
+}
+fn local_volume(id: u64) -> Result<bool> {
+    let mounts = std::fs::read("/proc/self/mountinfo")?;
+    let mounts = String::from_utf8_lossy(&mounts);
+    Ok(mounts.lines().any(|line| {
+        let Some((before, after)) = line.split_once(" - ") else {
+            return false;
+        };
+        let mut fields = before.split_ascii_whitespace();
+        fields.next().and_then(|n| n.parse().ok()) == Some(id)
+            && fields.nth(2) == Some("/")
+            && matches!(
+                after.split_ascii_whitespace().next(),
+                Some(
+                    "ext2"
+                        | "ext3"
+                        | "ext4"
+                        | "xfs"
+                        | "btrfs"
+                        | "f2fs"
+                        | "tmpfs"
+                        | "overlay"
+                        | "zfs"
+                        | "vfat"
+                        | "exfat"
+                        | "ntfs3"
+                )
+            )
+    }))
 }
 
 fn relative(parent: &File, name: &CStr, flags: i32, mode: u32) -> Result<File> {
@@ -40,21 +82,28 @@ fn relative(parent: &File, name: &CStr, flags: i32, mode: u32) -> Result<File> {
             std::mem::size_of::<open_how>(),
         )
     } as i32;
-    if fd < 0 && io::Error::last_os_error().raw_os_error() == Some(ENOSYS) {
+    let traverse = flags & O_DIRECTORY != 0 && flags & O_PATH != 0;
+    let cause = io::Error::last_os_error().raw_os_error();
+    if fd < 0 && (cause == Some(ENOSYS) || (traverse && cause == Some(EXDEV))) {
         // SAFETY: a single component and O_NOFOLLOW prevent a symlink walk.
         fd = unsafe { openat(parent.as_raw_fd(), name.as_ptr(), how.flags as i32, mode) };
     }
     if fd < 0 {
         let error = io::Error::last_os_error();
         return Err(match error.raw_os_error() {
-            Some(ELOOP | EXDEV) => Outcome::LinkOnPath,
+            Some(ELOOP | EXDEV | libc::ENOTDIR) => Outcome::LinkOnPath,
             _ => error.into(),
         });
     }
     // SAFETY: a successful open above returns a new descriptor owned by this scope.
     let file = unsafe { File::from_raw_fd(fd) };
     let metadata = file.metadata()?;
-    if metadata.is_symlink() || metadata.dev() != parent.metadata()?.dev() {
+    if metadata.is_symlink()
+        || (mount_id(&file)? != mount_id(parent)?
+            && !(traverse
+                && metadata.dev() != parent.metadata()?.dev()
+                && local_volume(mount_id(&file)?)?))
+    {
         return Err(Outcome::LinkOnPath);
     }
     if !(metadata.is_file() || metadata.is_dir()) {
@@ -107,7 +156,12 @@ pub(super) fn open(parent: &File, name: &str, access: Access) -> Result<File> {
         }
         return result;
     }
-    let file = relative(parent, &name, O_PATH, 0)?;
+    let flags = if matches!(access, Access::Traverse) {
+        O_DIRECTORY | O_PATH
+    } else {
+        O_PATH
+    };
+    let file = relative(parent, &name, flags, 0)?;
     if matches!(access, Access::Traverse) && !file.metadata()?.is_dir() {
         return Err(changed("parent"));
     }
@@ -122,7 +176,7 @@ pub(super) fn identity(file: &File) -> Result<Fingerprint> {
     let m = file.metadata()?;
     Ok(Fingerprint {
         volume: m.dev(),
-        id: [m.ino(), 0],
+        id: [m.ino(), mount_id(file)?],
         directory: m.is_dir(),
         size: m.len(),
         modified: m
@@ -194,4 +248,70 @@ pub(super) fn attributes(file: &File, a: &Attributes) -> Result<()> {
         checked(unsafe { fchmod(file.as_raw_fd(), mode) })?;
     }
     Ok(())
+}
+
+pub(super) fn untrusted(parent: &File) -> Result<bool> {
+    let meta = parent.metadata()?;
+    Ok(meta.uid() != 0 || meta.mode() & 0o022 != 0)
+}
+
+// Never reopen a fresh name for chown when someone else can replace it.
+// Use a short-lived thread with the parent's filesystem credentials so
+// mkdirat creates with the right owner in a single syscall.
+pub(super) fn mkdir(target: &Entry) -> Result<()> {
+    if !untrusted(&target.parent)? {
+        return target.open(Access::CreateDirectory).map(drop);
+    }
+    let name = leaf(&target.name)?;
+    let parent = target.parent.try_clone()?;
+    let meta = parent.metadata()?;
+    std::thread::Builder::new()
+        .spawn(move || {
+            // SAFETY: fsuid and fsgid apply to this thread only. Verify both
+            // changes before creation. The thread exits without reusing them.
+            unsafe {
+                libc::setfsgid(meta.gid());
+                libc::setfsuid(meta.uid());
+                if libc::setfsuid(u32::MAX) as u32 != meta.uid()
+                    || libc::setfsgid(u32::MAX) as u32 != meta.gid()
+                {
+                    return Err(Outcome::StillDenied);
+                }
+                checked(mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700))
+            }
+        })?
+        .join()
+        .map_err(|_| Outcome::StillDenied)?
+}
+
+pub(super) fn anonymous_stage(parent: &File) -> Result<File> {
+    // SAFETY: "." denotes the held directory. O_TMPFILE has no name
+    // to hijack, and the kernel reclaims an aborted copy on close.
+    let fd = unsafe {
+        openat(
+            parent.as_raw_fd(),
+            c".".as_ptr(),
+            libc::O_TMPFILE | O_WRONLY | O_CLOEXEC,
+            0o600u32,
+        )
+    };
+    checked(fd)?;
+    // SAFETY: openat returned a new descriptor.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+pub(super) fn publish(target: &Entry, file: &File) -> Result<()> {
+    let name = leaf(&target.name)?;
+    let meta = target.parent.metadata()?;
+    // SAFETY: both descriptors stay live and the single leaf is NUL terminated.
+    // linkat never replaces an existing name.
+    unsafe {
+        checked(fchown(file.as_raw_fd(), meta.uid(), meta.gid()))?;
+        checked(libc::linkat(
+            file.as_raw_fd(),
+            c"".as_ptr(),
+            target.parent.as_raw_fd(),
+            name.as_ptr(),
+            libc::AT_EMPTY_PATH,
+        ))
+    }
 }

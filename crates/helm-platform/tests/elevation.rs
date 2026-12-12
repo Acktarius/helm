@@ -104,7 +104,15 @@ mod executor {
         let root = dir.path();
         fs::write(root.join("in"), vec![2; 512 * 1024]).unwrap();
         let action = copy(root).unwrap();
-        assert_eq!(execute(&action, |n| n == 0), Outcome::NotAttempted);
+        let mut copied = 0;
+        assert_eq!(
+            execute(&action, |n| {
+                copied = n;
+                n == 0
+            }),
+            Outcome::NotAttempted
+        );
+        assert!(copied > 0 && copied < 512 * 1024);
         assert_eq!(fs::read_dir(root).unwrap().count(), 1);
         let action = copy(root).unwrap();
         assert_eq!(execute(&action, |_| true), Outcome::Done);
@@ -128,6 +136,13 @@ mod executor {
         assert_eq!(execute(&action, |_| true), Outcome::DestinationOccupied);
         assert_eq!(fs::read(root.join("out")).unwrap(), b"theirs");
         fs::hard_link(&src, root.join("link")).unwrap();
+        fs::hard_link(root.join("out"), root.join("second")).unwrap();
+        let mut replacement = copy(root).unwrap();
+        if let Action::CopyFile { destination, .. } = &mut replacement {
+            destination.replace = Some(fingerprint(&destination.path).unwrap());
+        }
+        assert_eq!(execute(&replacement, |_| true), Outcome::MultipleHardLinks);
+        assert_eq!(fs::read(root.join("second")).unwrap(), b"theirs");
         let action = Action::SetAttributes {
             source: Source {
                 identity: fingerprint(&src).unwrap(),
@@ -218,4 +233,43 @@ fn installation_recognizes_system_owned_binary_under_protected_ancestors() {
     let path = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
         .join(r"System32\whoami.exe");
     assert_eq!(check_installation(&path), Ok(()));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_new_entries_inherit_the_destination_owner_and_group() {
+    use std::os::unix::fs::{chown, MetadataExt};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("home");
+    std::fs::create_dir(&dir).unwrap();
+    // Also cover a root helper with an unprivileged parent on root CI runners.
+    // SAFETY: geteuid has no pointer arguments.
+    if unsafe { libc::geteuid() } == 0 {
+        chown(&dir, Some(65534), Some(65534)).unwrap();
+    }
+    let src = temp.path().join("source");
+    std::fs::write(&src, "bytes").unwrap();
+    for folder in [true, false] {
+        let path = dir.join(if folder { "folder" } else { "file" });
+        let destination = Destination {
+            path: path.clone(),
+            parent: fingerprint(&dir).unwrap(),
+            replace: None,
+        };
+        let action = if folder {
+            Action::CreateDirectory { destination }
+        } else {
+            Action::CopyFile {
+                source: Source {
+                    identity: fingerprint(&src).unwrap(),
+                    path: src.clone(),
+                },
+                destination,
+            }
+        };
+        assert_eq!(execute(&action, |_| true), Outcome::Done);
+        let owner = std::fs::metadata(&dir).unwrap();
+        let entry = std::fs::metadata(path).unwrap();
+        assert_eq!((owner.uid(), owner.gid()), (entry.uid(), entry.gid()));
+    }
 }

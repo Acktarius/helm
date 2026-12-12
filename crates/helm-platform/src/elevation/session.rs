@@ -58,11 +58,27 @@ fn serve(mut r: impl Read, mut w: impl Write, digest: &str, user: &str) -> io::R
         Err(reason) => return send(&mut w, &Event::Refused(reason)),
     };
     send(&mut w, &Event::Approved)?;
-    for (i, action) in manifest.review.actions.iter().enumerate() {
+    // A publish changes the parent's mtime (and on Unix its size or
+    // link count). Carry that change only across actions that reviewed
+    // the same parent, and never adopt a replacement directory.
+    let mut parents = std::collections::HashMap::<Fingerprint, Fingerprint>::new();
+    for (i, mut action) in manifest.review.actions.into_iter().enumerate() {
+        let parent = match &mut action {
+            Action::CreateDirectory { destination }
+            | Action::CopyFile { destination, .. }
+            | Action::Rename { destination, .. } => {
+                let original = destination.parent.clone();
+                if let Some(after) = parents.get(&original) {
+                    destination.parent = after.clone();
+                }
+                Some((original, destination.path.clone()))
+            }
+            _ => None,
+        };
         let index = i as u32;
         let mut last = Instant::now();
         let mut active = true;
-        let outcome = execute(action, |bytes| {
+        let outcome = execute(&action, |bytes| {
             let progress = if bytes > 0 && last.elapsed() >= Duration::from_millis(50) {
                 last = Instant::now();
                 Event::Progress { index, bytes }
@@ -73,10 +89,19 @@ fn serve(mut r: impl Read, mut w: impl Write, digest: &str, user: &str) -> io::R
                 send(&mut w, &progress).is_ok() && matches!(receive(&mut r), Ok(Control::Continue));
             active
         });
+        if outcome == Outcome::Done {
+            if let Some((original, path)) = parent {
+                if let Some(Ok(after)) = path.parent().map(fingerprint) {
+                    if (after.volume, after.id) == (original.volume, original.id) {
+                        parents.insert(original, after);
+                    }
+                }
+            }
+        }
+        send(&mut w, &Event::Item { index, outcome })?;
         if !active {
             return Ok(());
         }
-        send(&mut w, &Event::Item { index, outcome })?;
     }
     Ok(())
 }
@@ -132,6 +157,12 @@ fn transact(
             }
             send(&mut w, &control)?;
             if control == Control::Cancel {
+                match receive(&mut r)? {
+                    item @ Event::Item { index, .. } if index as usize == next => {
+                        channel.event(item)?
+                    }
+                    _ => return Err(io::ErrorKind::InvalidData.into()),
+                }
                 return Ok(Consent::Cancelled);
             }
             break;
@@ -213,4 +244,103 @@ impl ElevationPort for NativeElevation {
         })();
         result.unwrap_or_else(|e| e)
     }
+}
+
+#[test]
+fn two_destinations_in_one_reviewed_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = fingerprint(dir.path()).unwrap();
+    let actions = ["first", "second"]
+        .into_iter()
+        .map(|name| Action::CreateDirectory {
+            destination: Destination {
+                path: dir.path().join(name),
+                parent: parent.clone(),
+                replace: None,
+            },
+        })
+        .collect();
+    let manifest = Review {
+        user: "test".into(),
+        origin: 2,
+        actions,
+    }
+    .launch(3, now())
+    .unwrap();
+    let mut input = Vec::new();
+    write_frame(&mut input, &manifest.bytes().unwrap(), MANIFEST_LIMIT).unwrap();
+    send(&mut input, &Control::Continue).unwrap();
+    send(&mut input, &Control::Continue).unwrap();
+    let mut output = Vec::new();
+    serve(
+        input.as_slice(),
+        &mut output,
+        &manifest.digest().unwrap(),
+        "test",
+    )
+    .unwrap();
+    assert!(dir.path().join("first").is_dir());
+    assert!(dir.path().join("second").is_dir());
+}
+
+#[test]
+fn cancel_receives_failed_staging_cleanup() {
+    struct Cancel {
+        approved: bool,
+        item: Option<Outcome>,
+    }
+    impl Channel for Cancel {
+        fn control(&mut self) -> Control {
+            if self.approved {
+                Control::Cancel
+            } else {
+                Control::Continue
+            }
+        }
+        fn event(&mut self, event: Event) -> io::Result<()> {
+            match event {
+                Event::Approved => self.approved = true,
+                Event::Item { outcome, .. } => self.item = Some(outcome),
+                _ => {}
+            }
+            Ok(())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let destination = Destination {
+        path: dir.path().join("cancel"),
+        parent: fingerprint(dir.path()).unwrap(),
+        replace: None,
+    };
+    let manifest = Review {
+        user: "test".into(),
+        origin: 2,
+        actions: vec![Action::CreateDirectory { destination }],
+    }
+    .launch(3, now())
+    .unwrap();
+    let outcome = Outcome::Failed {
+        reason: "Staging file remains at test.tmp".into(),
+    };
+    let mut frames = Vec::new();
+    for event in [
+        Event::Ready,
+        Event::Approved,
+        Event::Checkpoint,
+        Event::Item {
+            index: 0,
+            outcome: outcome.clone(),
+        },
+    ] {
+        send(&mut frames, &event).unwrap();
+    }
+    let mut cancel = Cancel {
+        approved: false,
+        item: None,
+    };
+    assert_eq!(
+        transact(frames.as_slice(), Vec::new(), &manifest, &mut cancel).unwrap(),
+        Consent::Cancelled
+    );
+    assert_eq!(cancel.item, Some(outcome));
 }

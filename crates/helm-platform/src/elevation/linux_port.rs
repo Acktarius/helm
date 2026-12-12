@@ -1,5 +1,26 @@
 use super::*;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+
+fn requester_cannot_write(path: &Path) -> bool {
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: path is absolute and NUL terminated. Use effective credentials
+    // so an ACL grant to the requester also disqualifies an installation.
+    let rc = unsafe {
+        libc::faccessat(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            libc::W_OK,
+            libc::AT_EACCESS | libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    rc < 0
+        && matches!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::EACCES | libc::EROFS)
+        )
+}
 use std::process::{Command, Stdio};
 
 pub(super) fn protected(path: &Path) -> bool {
@@ -12,6 +33,7 @@ pub(super) fn protected(path: &Path) -> bool {
                     m.is_dir()
                 }) && m.uid() == 0
                     && m.mode() & 0o022 == 0
+                    && requester_cannot_write(p)
             })
         })
 }

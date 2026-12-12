@@ -251,10 +251,7 @@ pub(super) fn protect_replacement(parent: &File, file: &File) -> Result<()> {
 
 pub(super) fn protected(file: &File, volume_root: bool) -> Result<bool> {
     use std::ptr::null_mut;
-    use windows_sys::Win32::{
-        Security::{Authorization::*, *},
-        System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE},
-    };
+    use windows_sys::Win32::Security::{Authorization::*, *};
     let mut owner = null_mut();
     let mut acl = null_mut();
     let mut descriptor = null_mut();
@@ -274,6 +271,25 @@ pub(super) fn protected(file: &File, volume_root: bool) -> Result<bool> {
     if code != 0 {
         return Err(io::Error::from_raw_os_error(code as i32).into());
     }
+
+    // SAFETY: all pointers are owned by the returned descriptor until LocalFree.
+    unsafe {
+        let safe = trusted_acl(owner, acl, volume_root);
+        LocalFree(descriptor);
+        Ok(safe)
+    }
+}
+
+unsafe fn trusted_acl(
+    owner: windows_sys::Win32::Security::PSID,
+    acl: *mut windows_sys::Win32::Security::ACL,
+    volume_root: bool,
+) -> bool {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::{
+        Security::{Authorization::*, *},
+        System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE},
+    };
     // Well-known Windows Modules Installer service SID (TrustedInstaller).
     let installer =
         windows::core::w!("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
@@ -281,7 +297,7 @@ pub(super) fn protected(file: &File, volume_root: bool) -> Result<bool> {
     // SAFETY: the OS returned an intact descriptor. The SID literal is
     // NUL terminated. Both allocations remain live through the comparison. Its owner and ACL remain
     // valid until LocalFree below. Unknown access grants fail closed.
-    let safe = unsafe {
+    unsafe {
         let known = ConvertStringSidToSidW(installer.as_ptr(), &mut service) != 0;
         let trusted = |sid| {
             (known && EqualSid(sid, service) != 0)
@@ -323,8 +339,57 @@ pub(super) fn protected(file: &File, volume_root: bool) -> Result<bool> {
         if known {
             LocalFree(service);
         }
-        LocalFree(descriptor);
+
         result
-    };
-    Ok(safe)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Security::{Authorization::*, *};
+    #[test]
+    fn only_volume_root_allows_users_to_add_subdirectories() {
+        for (mask, root, expected) in [
+            (4, true, true),
+            (4, false, false),
+            (2, true, false),
+            (0x40000000, false, false),
+            (1, false, true),
+        ] {
+            let text = format!("O:BAD:(A;;0x{mask:x};;;BU)")
+                .encode_utf16()
+                .chain([0])
+                .collect::<Vec<_>>();
+            let mut sd = std::ptr::null_mut();
+            let mut owner = std::ptr::null_mut();
+            let mut acl = std::ptr::null_mut();
+            let (mut present, mut defaulted) = (0, 0);
+            // SAFETY: the UTF-16 descriptor is terminated and the output pointers
+            // stay valid for the duration of the checks.
+            unsafe {
+                assert_ne!(
+                    ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                        text.as_ptr(),
+                        1,
+                        &mut sd,
+                        std::ptr::null_mut()
+                    ),
+                    0
+                );
+                assert_ne!(
+                    GetSecurityDescriptorOwner(sd, &mut owner, &mut defaulted),
+                    0
+                );
+                assert_ne!(
+                    GetSecurityDescriptorDacl(sd, &mut present, &mut acl, &mut defaulted),
+                    0
+                );
+                assert_ne!(present, 0);
+                let safe = trusted_acl(owner, acl, root);
+                LocalFree(sd);
+                assert_eq!(safe, expected);
+            }
+        }
+    }
 }
