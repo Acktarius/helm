@@ -750,7 +750,11 @@ An empty non-root directory SHALL retain its core parent row and render the empt
 - **THEN** the parent row remains visible and usable above the empty hint
 
 ### Requirement: Quick-filter results are reachable directly from the input
-Enter or Down in the quick-filter input SHALL commit the latest draft and focus that pane's results with a useful cursor, without activating the current file. Escape from the results SHALL clear the active filter. Filter commit/refusal SHALL remain tab-bound and stale completion SHALL NOT steal another pane's focus.
+Enter, Down or Up in the quick-filter input SHALL commit the latest draft and focus that pane's results without activating the current file. Plain Down and Up SHALL also perform one normal list step from the resulting cursor on the first press. Escape from the results SHALL clear the active filter. Filter commit/refusal SHALL remain tab-bound and stale completion SHALL NOT steal another pane's focus.
+
+#### Scenario: First arrow moves within filtered results
+- **WHEN** the quick-filter input has focus and the user presses Down or Up
+- **THEN** the cursor moves to the next or previous row if available, the filter remains applied, and focus moves to the list
 
 #### Scenario: Enter reaches the only result
 - **WHEN** a filter has one matching file and Enter is pressed in its input

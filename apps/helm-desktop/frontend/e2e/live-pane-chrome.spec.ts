@@ -226,6 +226,15 @@ test.describe("live pane chrome in the real WebKit product", () => {
     await expect(pane.getByTestId(`pane-${side}-status`)).toHaveText(`${fixture.filterMatches.length} matches`);
     const afterAnnouncementCount = Number(await pane.getByTestId(`pane-${side}-status`).getAttribute("data-announcement-count"));
     expect(afterAnnouncementCount).toBeGreaterThan(beforeAnnouncementCount);
+    const cursor = pane.locator(".row--cursor");
+    await expect(cursor).toHaveAttribute("aria-label", fixture.filterMatches[0]!);
+    await page.keyboard.press("ArrowDown");
+    await expect(cursor).toHaveAttribute("aria-label", fixture.filterMatches[1]!);
+    await page.keyboard.press("Control+f");
+    await expect(filter).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(cursor).toHaveAttribute("aria-label", fixture.filterMatches[0]!);
+    await expect(filter).toHaveValue(fixture.filterNeedle);
     await pane.getByTestId(`pane-${side}-sort-name`).click();
     await expect(pane.getByTestId(`pane-${side}-sort-name`)).toHaveAttribute("aria-label", /Name.*descending/);
     await expect(pane.getByTestId(`pane-${side}-status`)).toHaveAttribute("data-announcement-count", String(afterAnnouncementCount));

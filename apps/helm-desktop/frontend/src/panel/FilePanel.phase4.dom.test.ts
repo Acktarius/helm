@@ -4,6 +4,8 @@ import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import type { Command, PaneChromeSnapshot, Query, QueryResult, Row, WindowResult, WorkspaceSnapshot } from "../generated/api";
 import { CoreCommandGateway } from "../coreCommandGateway";
+import { chordFromEvent } from "../keys/chord";
+import { focusQuickFilter } from "./quickFilterFocus";
 import { previewSelectionCommand } from "./selectionPreview";
 
 const boundary = vi.hoisted(() => ({ query: vi.fn() }));
@@ -81,6 +83,45 @@ it.each(["Enter", "ArrowDown"])("phase4 %s from quick filter commits the latest 
   expect(panel.host.querySelector(".row--cursor")?.getAttribute("aria-label")).toBe("beta.txt");
   expect(panel.activate).not.toHaveBeenCalled();
   expect(panel.send.mock.calls.filter(([command]) => typeof command === "object" && "SetFilter" in command)).toEqual([[{ SetFilter: { pattern: "beta" } }]]);
+});
+
+it.each([["ArrowDown", "Down"], ["ArrowUp", "Up"]])("Right Alt quick filter forwards the first %s to the focused results exactly once", async (key, chord) => {
+  current = { ...current, total: 2, rows: [parent, apple, beta] };
+  const panel = mount(); await settle();
+  const received: (string | null)[] = [];
+  function onKey(event: KeyboardEvent) {
+    if (event.target === panel.list() && document.activeElement === panel.list() && chrome.filter === "b") {
+      received.push(chordFromEvent(event));
+    }
+  }
+  focusQuickFilter("right", "b");
+  await settle();
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+  window.addEventListener("keydown", onKey);
+  try {
+    panel.input().dispatchEvent(event);
+    await vi.advanceTimersByTimeAsync(200); await settle();
+  } finally {
+    window.removeEventListener("keydown", onKey);
+  }
+  expect(event.defaultPrevented).toBe(true);
+  expect(received).toEqual([chord]);
+  expect(panel.activate).not.toHaveBeenCalled();
+});
+
+it("does not forward a quick-filter arrow if focus left the input during commit", async () => {
+  const panel = mount(); await settle();
+  const step = vi.fn();
+  panel.list().addEventListener("keydown", step);
+  focusQuickFilter("right", "b");
+  await settle();
+  panel.input().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+  const other = document.createElement("button");
+  document.body.append(other);
+  other.focus();
+  await vi.advanceTimersByTimeAsync(200); await settle();
+  expect(document.activeElement).toBe(other);
+  expect(step).not.toHaveBeenCalled();
 });
 
 it("phase4 Escape in filtered results clears the filter and leaves focus on the list", async () => {

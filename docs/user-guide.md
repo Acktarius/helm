@@ -983,8 +983,9 @@ overrides can repair a malformed document.
 Each desktop pane also has Name, Ext, Size, and Modified sort buttons, typed
 provider/breadcrumb controls, a Location strip, and a live quick-filter field.
 Press **Ctrl+F** to focus the active pane's field, type to filter the displayed
-window, then press **Enter** or **Down** to focus its matching rows without
-opening a file. **Escape** in the field or results clears the filter (an active
+window, then press **Enter** to focus the current result without opening it.
+**Down** or **Up** moves the cursor one row on the first press and puts focus
+in the list. **Escape** in the field or results clears the filter (an active
 filename-jump prefix takes the first Escape). The
 shown match/lifecycle count is exact for the currently displayed bounded
 window, including a filtered empty result.
