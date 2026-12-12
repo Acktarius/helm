@@ -18,3 +18,5 @@ Opening a file action currently shrinks both listings. Long fields push the conf
 ## Impact
 
 Desktop presentation and keyboard handling only. The existing commands, queue, inline rename and dedicated batch tools keep their responsibilities.
+
+No ADR — non-architectural change
