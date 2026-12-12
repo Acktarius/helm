@@ -377,6 +377,7 @@ impl Workspace {
             Arc::clone(&clock),
             bus.global_sender(),
         );
+        let store_path = store.path().to_owned();
         let mut ws = Self {
             git_changes: super::git_changes::GitChanges::new(bus.global_sender(), false, false),
             svn_changes: super::svn_changes::SvnChanges::default(),
@@ -465,6 +466,7 @@ impl Workspace {
             quick_view_password_error: None,
             quick_view_folder: None,
             editor_launcher: super::edit::default_editor_launcher(),
+            edit_sessions: super::edit_session::EditSessionManager::new(),
             pending_create_edits: std::collections::VecDeque::new(),
             last_create_editor_notice: None,
             next_editor_notice_seq: 1,
@@ -490,6 +492,7 @@ impl Workspace {
             restore_tab_failures: Vec::new(),
             live_retry_notice: std::collections::HashMap::new(),
         };
+        ws.init_edit_sessions_from_store_parent(&store_path);
         ws.apply_pending_session_rebinds();
         ws.note_project_places(PaneSide::Left);
         ws.note_project_places(PaneSide::Right);
@@ -541,6 +544,7 @@ impl Workspace {
         safe_root: VPath,
         auto_reconnect: Option<&AutoReconnectOptions>,
     ) -> Result<WorkspaceRestoreReport> {
+        self.init_edit_sessions_from_store_parent(store.path());
         if let Some(options) = auto_reconnect {
             self.begin_auto_reconnect(options);
         }

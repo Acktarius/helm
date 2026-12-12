@@ -1280,12 +1280,54 @@ pub(crate) fn from_ops(err: helm_ops::OpsError) -> CoreError {
 ///   `Some`; `Commands`/`ResolveChord` accept `None` — see the module docs'
 ///   "Workspace-optional queries" section.
 pub fn handle_query(
-    workspace: Option<&mut Workspace>,
+    mut workspace: Option<&mut Workspace>,
     registry: &Registry<Workspace>,
     keymap: &Keymap,
     q: Query,
 ) -> std::result::Result<QueryResult, ApiError> {
+    if let Some(workspace) = workspace
+        .as_deref_mut()
+        .filter(|_| !matches!(&q, Query::FileColorRules | Query::FileColorPreview { .. }))
+    {
+        workspace.poll_cmdline_refresh();
+    }
     handle_query_core(workspace, registry, keymap, q).map_err(ApiError::from)
+}
+
+fn query_edit_sessions(workspace: Option<&mut Workspace>) -> Result<QueryResult> {
+    let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+    workspace.poll_edit_sessions_now();
+    Ok(QueryResult::EditSessions(
+        workspace
+            .edit_sessions()
+            .into_iter()
+            .map(to_api_edit_session)
+            .collect(),
+    ))
+}
+
+fn to_api_edit_session(record: crate::EditSessionRecord) -> helm_api::EditSessionSnapshot {
+    use crate::EditSessionState as CoreState;
+    use helm_api::EditSessionState as ApiState;
+
+    helm_api::EditSessionSnapshot {
+        id: record.id,
+        source_path: record.source_path.map(|path| path.display()),
+        source_route: record.source_route,
+        temp_path: record.temp_file.to_string_lossy().into_owned(),
+        state: match record.state {
+            CoreState::Clean => ApiState::Clean,
+            CoreState::ModifiedPendingSync => ApiState::ModifiedPendingSync,
+            CoreState::Syncing => ApiState::Syncing,
+            CoreState::Conflict => ApiState::Conflict,
+            CoreState::SyncFailed => ApiState::SyncFailed,
+            CoreState::RecoveredDirty => ApiState::RecoveredDirty,
+        },
+        dirty: record.dirty,
+        conflict: record.conflict,
+        last_error: record.last_error,
+        active_job_id: record.active_job_id,
+    }
 }
 
 /// The [`CoreError`]-returning implementation [`handle_query`] wraps.
@@ -1295,14 +1337,8 @@ fn handle_query_core(
     keymap: &Keymap,
     q: Query,
 ) -> Result<QueryResult> {
-    let mut workspace = workspace;
-    if let Some(workspace) = workspace
-        .as_deref_mut()
-        .filter(|_| !matches!(&q, Query::FileColorRules | Query::FileColorPreview { .. }))
-    {
-        workspace.poll_cmdline_refresh();
-    }
     match q {
+        Query::EditSessions => query_edit_sessions(workspace),
         Query::FileColorRules => Ok(QueryResult::FileColorRules(
             workspace
                 .ok_or(CoreError::NoWorkspace)?
@@ -2689,22 +2725,7 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
             preset: to_api_keymap_preset(settings.keymap.preset),
             quick_search: settings.keymap.quick_search,
         },
-        tools: helm_api::ToolsSettingsSnapshot {
-            editor: settings.tools.editor.clone(),
-            shell: settings.tools.shell.clone(),
-            terminal: settings.tools.terminal.clone(),
-            editor_rules: settings
-                .tools
-                .editor_rules
-                .iter()
-                .map(|rule| helm_api::EditorRuleSnapshot {
-                    extensions: rule.extensions.clone(),
-                    editor: rule.editor.clone(),
-                })
-                .collect(),
-            editor_line_args: settings.tools.editor_line_args.clone(),
-            open_created_file_in_editor: settings.tools.open_created_file_in_editor,
-        },
+        tools: to_api_tools_settings_snapshot(&settings.tools),
         viewer: helm_api::ViewerSettingsSnapshot {
             default_mode: to_api_viewer_default_mode(settings.viewer.default_mode),
             wrap_f3: settings.viewer.wrap_f3,
@@ -2727,6 +2748,29 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
                 crate::UseSystemIndex::Auto => helm_api::FindIndexSetting::Auto,
             },
         },
+    }
+}
+
+fn to_api_tools_settings_snapshot(tools: &crate::ToolsSettings) -> helm_api::ToolsSettingsSnapshot {
+    helm_api::ToolsSettingsSnapshot {
+        editor: tools.editor.clone(),
+        shell: tools.shell.clone(),
+        terminal: tools.terminal.clone(),
+        editor_rules: tools
+            .editor_rules
+            .iter()
+            .map(|rule| helm_api::EditorRuleSnapshot {
+                extensions: rule.extensions.clone(),
+                editor: rule.editor.clone(),
+            })
+            .collect(),
+        editor_line_args: tools.editor_line_args.clone(),
+        open_created_file_in_editor: tools.open_created_file_in_editor,
+        remote_edit_sync_mode: match tools.remote_edit_sync_mode {
+            crate::RemoteEditSyncMode::Prompt => helm_api::RemoteEditSyncMode::Prompt,
+            crate::RemoteEditSyncMode::Auto => helm_api::RemoteEditSyncMode::Auto,
+        },
+        remote_edit_max_bytes: tools.remote_edit_max_bytes,
     }
 }
 
@@ -4682,6 +4726,9 @@ fn to_api_file_outcome_window(window: &helm_ops::FileOutcomeWindow) -> ApiFileOu
 /// rather than forcing one onto the wire.
 pub fn to_api_event(tagged: TaggedEvent) -> Option<Event> {
     match tagged {
+        TaggedEvent::EditSessionsChanged { generation } => {
+            Some(Event::EditSessionsChanged { generation })
+        }
         TaggedEvent::FileColorsChanged { revision } => Some(Event::FileColorsChanged { revision }),
         TaggedEvent::CmdlineRunUpdated { run, generation } => {
             Some(Event::CmdlineRunUpdated { run, generation })
@@ -8839,6 +8886,8 @@ mod dispatch_tests {
                 editor_rules: Vec::new(),
                 editor_line_args: None,
                 open_created_file_in_editor: false,
+                remote_edit_sync_mode: helm_api::RemoteEditSyncMode::Prompt,
+                remote_edit_max_bytes: helm_api::DEFAULT_REMOTE_EDIT_MAX_BYTES,
             },
             viewer: helm_api::ViewerSettingsSnapshot {
                 default_mode,

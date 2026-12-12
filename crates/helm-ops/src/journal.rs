@@ -2068,6 +2068,11 @@ enum RequestRecord {
     CreateFile {
         path: PathRecord,
     },
+    // Keep History's target, but never persist an editor's private local path
+    // or replay an overwrite without a fresh session conflict check.
+    PublishLocalFile {
+        target: PathRecord,
+    },
     Pack {
         sources: Vec<PathRecord>,
         destination: PathRecord,
@@ -2291,6 +2296,9 @@ impl RequestRecord {
             JobRequest::CreateFile { path } => Self::CreateFile {
                 path: PathRecord::of(path),
             },
+            JobRequest::PublishLocalFile { target, .. } => Self::PublishLocalFile {
+                target: PathRecord::of(target),
+            },
             JobRequest::Pack {
                 sources,
                 destination,
@@ -2445,6 +2453,12 @@ impl RequestRecord {
             },
             Self::CreateFile { path } => JobRequest::CreateFile {
                 path: path.to_vpath(),
+            },
+            Self::PublishLocalFile { target } => JobRequest::PublishLocalFile {
+                source: None,
+                target: target.to_vpath(),
+                expected_source_sha256: None,
+                max_source_bytes: None,
             },
             Self::Pack {
                 sources,
@@ -2651,6 +2665,7 @@ impl RequestRecord {
             | Self::Mkdir { .. }
             | Self::MkdirAll { .. }
             | Self::CreateFile { .. }
+            | Self::PublishLocalFile { .. }
             | Self::SplitFile { .. }
             | Self::CombineFiles {
                 source: CombineSourceRecord::Starter(_),
@@ -2705,6 +2720,7 @@ impl RequestRecord {
             Self::Mkdir { path } | Self::MkdirAll { path, .. } | Self::CreateFile { path } => {
                 path.exact
             }
+            Self::PublishLocalFile { .. } => false,
             Self::SplitFile {
                 source,
                 destination_dir,
@@ -6921,6 +6937,7 @@ fn rebuild(
             relative,
         ),
         ItemAction::CreateFile => PlanItem::create_file(target),
+        ItemAction::PublishLocalFile => PlanItem::publish_local_file(target, None, bytes),
         ItemAction::CopyFile => PlanItem::copy_file(
             source.map_or_else(empty_path, PathRecord::to_vpath),
             target,
@@ -7054,6 +7071,36 @@ mod tests {
 
     use super::*;
     use helm_vfs::VPath;
+
+    #[test]
+    fn edit_publication_journals_the_target_without_the_staged_source() {
+        let dir = tempfile::tempdir().expect("directory");
+        let source = helm_platform::edit_temp::StagedEditFile::from_absolute(
+            dir.path().join("private-edit"),
+        )
+        .expect("staged source");
+        let target = VPath::parse("/target").expect("target");
+        let spec = crate::JobSpec::new(
+            JobRequest::PublishLocalFile {
+                source: Some(source),
+                target: target.clone(),
+                expected_source_sha256: None,
+                max_source_bytes: None,
+            },
+            ConflictPolicy::Overwrite,
+        );
+        let prepared = Journal::prepare_submission(JobId::new(1), &spec).expect("encode");
+        let text = std::str::from_utf8(&prepared.line).expect("text");
+        assert!(!text.contains("private-edit"));
+        let Record::Submitted { request, .. } = serde_json::from_str(text).expect("record") else {
+            panic!("submission");
+        };
+        assert!(matches!(
+            request.to_request(),
+            JobRequest::PublishLocalFile { source: None, target: recovered, .. }
+                if recovered == target
+        ));
+    }
 
     #[test]
     fn ux_d4_compact_intent_writes_its_parent_once_and_rejects_corrupt_leaves() {

@@ -26,6 +26,8 @@ pub enum UiMode {
     NamePrompt { command_id: String },
     /// Inspect a captured parked conflict; App retains facts and local state.
     Conflict { job: JobId },
+    /// Review external edit copies and decide whether to write them back.
+    EditSessionPrompt,
     /// `file.delete_permanent` or `file.trash` was refused with
     /// `ConfirmationRequired`; `y` re-issues `command_id` with
     /// the retained arguments/captured scope plus `confirmed:true` (finding F39, extended to `file.trash` by

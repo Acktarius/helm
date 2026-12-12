@@ -34,6 +34,7 @@ mod dynamic_cli_contract;
 mod dynamic_pick_cli;
 mod dynamic_product_loop;
 mod edit;
+mod edit_sessions;
 mod favorite_alias_paths;
 mod favorite_alias_paths_baseline;
 mod favorite_alias_store;

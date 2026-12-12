@@ -49,6 +49,15 @@ pub fn default_queue_dir() -> Result<PathBuf> {
     Ok(data_dir()?.join("queue"))
 }
 
+/// Default private external-edit session directory: `<data_dir>/edit-sessions`.
+///
+/// # Errors
+///
+/// Same as [`data_dir`].
+pub fn default_edit_sessions_dir() -> Result<PathBuf> {
+    Ok(data_dir()?.join("edit-sessions"))
+}
+
 #[cfg(target_os = "linux")]
 fn linux_data_dir() -> Result<PathBuf> {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {

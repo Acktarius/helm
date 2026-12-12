@@ -1,0 +1,97 @@
+.shell-overlay__btn.edit-session-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 0;
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.edit-session-badge {
+  padding: 0 var(--space-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-base);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.edit-session-badge[data-tone="attention"] {
+  color: var(--attention);
+}
+
+.edit-session-badge[data-tone="danger"],
+.edit-session-row__error {
+  color: var(--danger);
+}
+
+.edit-session-dialog:not([open]) {
+  display: none;
+}
+
+.edit-session-list {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: var(--space-2) 0;
+  list-style: none;
+}
+
+.edit-session-row {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.edit-session-row p {
+  margin: 0;
+}
+
+.edit-session-row__heading,
+.edit-session-actions,
+.edit-session-dialog__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.edit-session-dialog__footer {
+  justify-content: flex-end;
+  padding: var(--space-2) var(--space-4);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.remote-edit-setting {
+  display: grid;
+  gap: var(--space-1);
+  margin-block: var(--space-2);
+}
+
+.appearance-segmented.remote-edit-segmented {
+  flex: 0 1 23rem;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.remote-edit-segmented .appearance-segment {
+  flex-basis: 9rem;
+  padding-block: var(--space-1);
+}
+
+.remote-edit-segmented .appearance-segment__label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
+.remote-edit-limit {
+  width: 10rem;
+  max-width: 100%;
+  min-width: 0;
+}

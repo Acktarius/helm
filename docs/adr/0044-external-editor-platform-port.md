@@ -5,6 +5,7 @@
 - **Area**: helm-platform / helm-core / helm-cli / Phase 6 external editor
 - **Related**: openspec/changes/archive/2026-08-02-phase-6-external-editor/,
   ADR-0026, MVP-PLAN Phase 6 slice 6d
+- **Amended by**: [ADR-0191](0191-tracked-remote-and-archive-edit-sessions.md)
 
 ## Context
 

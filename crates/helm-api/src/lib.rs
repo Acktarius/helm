@@ -1943,10 +1943,43 @@ pub enum SvnChangesPage {
     },
 }
 
+/// State of a private copy opened in an external editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditSessionState {
+    Clean,
+    ModifiedPendingSync,
+    Syncing,
+    Conflict,
+    SyncFailed,
+    RecoveredDirty,
+}
+
+/// One external edit session as seen by a frontend.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EditSessionSnapshot {
+    pub id: String,
+    /// Omitted if the original path cannot be recovered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_route: Option<String>,
+    pub temp_path: String,
+    pub state: EditSessionState,
+    pub dirty: bool,
+    pub conflict: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_job_id: Option<JobId>,
+}
+
 /// Synchronous-feeling reads with bounded payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Query {
     LinkOptions,
+    /// Current external edit sessions, including recoverable dirty copies.
+    EditSessions,
     /// An offset into the current report, optionally limited to one group.
     ManagedReportWindow {
         group: Option<ManagedFolderGroup>,
@@ -2909,6 +2942,7 @@ impl Query {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum QueryResult {
     LinkOptions(LinkOptions),
+    EditSessions(Vec<EditSessionSnapshot>),
     FileColorRules(FileColorRulesResult),
     FileColorPreview(Box<FileColorPreviewResult>),
     /// Answers [`Command::SetFileColorRules`].
@@ -5582,6 +5616,8 @@ pub enum ChordResolution {
 /// `helm_core::dispatch`'s event-recovery tests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Event {
+    /// Re-query [`Query::EditSessions`]; carries no session data.
+    EditSessionsChanged { generation: u64 },
     /// Re-query rules and bounded windows after a successful write.
     FileColorsChanged { revision: String },
     /// Re-query the view's bounded folder tree window.
@@ -8441,6 +8477,12 @@ pub struct SettingsUpdateExtras {
         skip_serializing_if = "Option::is_none"
     )]
     pub editor_line_args: Option<Option<Vec<String>>>,
+    /// Omit to keep the current mode. Core validates `prompt` or `auto`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_edit_sync_mode: Option<String>,
+    /// Omit to keep the current byte cap. Signed so core can reject non-positive values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_edit_max_bytes: Option<i64>,
 }
 
 fn present_editor_line_args<'de, D: serde::Deserializer<'de>>(
@@ -8469,6 +8511,24 @@ fn present_transfer_speed_limit<'de, D: serde::Deserializer<'de>>(
     Option::deserialize(deserializer).map(Some)
 }
 
+/// When to write a changed remote or archive file back to its source.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteEditSyncMode {
+    /// Ask for confirmation before writing back.
+    #[default]
+    Prompt,
+    /// Write back automatically when the source has not changed.
+    Auto,
+}
+
+/// Default maximum size of a file staged for remote or archive editing (64 MiB).
+pub const DEFAULT_REMOTE_EDIT_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+fn default_remote_edit_max_bytes() -> u64 {
+    DEFAULT_REMOTE_EDIT_MAX_BYTES
+}
+
 /// The `[tools]` settings section, on the wire — part of [`SettingsSnapshot`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ToolsSettingsSnapshot {
@@ -8492,6 +8552,12 @@ pub struct ToolsSettingsSnapshot {
     /// publishes cleanly (default `false`).
     #[serde(default)]
     pub open_created_file_in_editor: bool,
+    /// When to ask before writing back a remote or archive edit (default `prompt`).
+    #[serde(default)]
+    pub remote_edit_sync_mode: RemoteEditSyncMode,
+    /// Maximum size of one staged file, in bytes (default 64 MiB).
+    #[serde(default = "default_remote_edit_max_bytes")]
+    pub remote_edit_max_bytes: u64,
 }
 
 /// Which configuration layer supplied a resolved external editor command.
@@ -9333,6 +9399,9 @@ pub enum ApiErrorKind {
     EditorPathUnsupported,
     /// The external editor process could not be started.
     EditorLaunch,
+    /// The original source changed before external edits could be synced.
+    #[serde(rename = "edit_session_conflict")]
+    EditSessionConflict,
     /// `shell.open_terminal` with neither `HELM_TERMINAL` nor a platform default.
     TerminalNotConfigured,
     /// `shell.open_terminal` targeted a path without a local OS mapping.
@@ -11961,14 +12030,7 @@ quick_search: None,
 quick_search: Default::default(),
                     preset: KeymapPreset::VanillaTc,
                 },
-                tools: ToolsSettingsSnapshot {
-                    shell: None,
-                    terminal: None,
-                    editor: "nvim".into(),
-                    editor_rules: Vec::new(),
-                    editor_line_args: None,
-                    open_created_file_in_editor: false,
-                },
+                tools: tools_snapshot_for_test("nvim"),
                 viewer: ViewerSettingsSnapshot {
                     default_mode: ViewerDefaultMode::Hex,
                     wrap_f3: true,
@@ -13314,14 +13376,7 @@ quick_search: None,
                 quick_search: Default::default(),
                 preset: KeymapPreset::HelmDefault,
             },
-            tools: ToolsSettingsSnapshot {
-                shell: None,
-                terminal: None,
-                editor: String::new(),
-                editor_rules: Vec::new(),
-                editor_line_args: None,
-                open_created_file_in_editor: false,
-            },
+            tools: tools_snapshot_for_test(""),
             viewer: ViewerSettingsSnapshot {
                 default_mode: ViewerDefaultMode::Auto,
                 wrap_f3: false,
@@ -13372,6 +13427,50 @@ quick_search: None,
         assert_eq!(open_created_file_in_editor, Some(true));
     }
 
+    #[test]
+    fn remote_edit_settings_are_additive_on_snapshot_and_update() {
+        let legacy: ToolsSettingsSnapshot =
+            serde_json::from_str(r#"{"editor":"vim"}"#).expect("legacy tools snapshot");
+        let value = serde_json::to_value(legacy).expect("serialize tools snapshot");
+        assert_eq!(value["remote_edit_sync_mode"], "prompt");
+        assert_eq!(value["remote_edit_max_bytes"], 67_108_864);
+
+        let legacy: Command =
+            serde_json::from_str(r#"{"UpdateSettings":{}}"#).expect("legacy update");
+        let value = serde_json::to_value(legacy).expect("serialize legacy update");
+        assert!(value["UpdateSettings"]
+            .get("remote_edit_sync_mode")
+            .is_none());
+        assert!(value["UpdateSettings"]
+            .get("remote_edit_max_bytes")
+            .is_none());
+
+        let value = serde_json::json!({
+            "UpdateSettings": { "remote_edit_sync_mode": "unknown", "remote_edit_max_bytes": -1 }
+        });
+        let command: Command = serde_json::from_value(value).expect("core validates inputs");
+        let round_trip = serde_json::to_value(command).expect("serialize update");
+        assert_eq!(
+            round_trip["UpdateSettings"]["remote_edit_sync_mode"],
+            "unknown"
+        );
+        assert_eq!(round_trip["UpdateSettings"]["remote_edit_max_bytes"], -1);
+        assert!(round_trip["UpdateSettings"].get("dock").is_none());
+    }
+
+    fn tools_snapshot_for_test(editor: &str) -> ToolsSettingsSnapshot {
+        ToolsSettingsSnapshot {
+            shell: None,
+            terminal: None,
+            editor: editor.into(),
+            editor_rules: Vec::new(),
+            editor_line_args: None,
+            open_created_file_in_editor: false,
+            remote_edit_sync_mode: RemoteEditSyncMode::Auto,
+            remote_edit_max_bytes: 4096,
+        }
+    }
+
     /// Phase-7 task 1.3: `SettingsSnapshot` mirrors task 1.1's core schema —
     /// `[keymap]`, `[tools]`, `[viewer]`, `[panel]`, `[safety]` — beside the
     /// pre-existing `[ui]` section. Unlike `Command::UpdateSettings`, the
@@ -13408,14 +13507,7 @@ quick_search: None,
                 quick_search: Default::default(),
                 preset: KeymapPreset::VanillaTc,
             },
-            tools: ToolsSettingsSnapshot {
-                shell: None,
-                terminal: None,
-                editor: "nvim".into(),
-                editor_rules: Vec::new(),
-                editor_line_args: None,
-                open_created_file_in_editor: false,
-            },
+            tools: tools_snapshot_for_test("nvim"),
             viewer: ViewerSettingsSnapshot {
                 default_mode: ViewerDefaultMode::Hex,
                 wrap_f3: true,
@@ -13896,6 +13988,25 @@ quick_search: None,
         ] {
             assert_no_archive_password(&serde_json::to_value(schema).unwrap());
         }
+    }
+
+    #[test]
+    fn edit_session_wire_contract_round_trips() {
+        round_trip::<Query>(json!("EditSessions"));
+        round_trip::<QueryResult>(json!({"EditSessions": [{
+            "id": "recovered",
+            "temp_path": "/private/notes.txt",
+            "state": "recovered_dirty",
+            "dirty": true,
+            "conflict": false
+        }]}));
+        round_trip::<Event>(json!({"EditSessionsChanged": {"generation": 7}}));
+        round_trip::<ApiErrorKind>(json!("edit_session_conflict"));
+    }
+
+    fn round_trip<T: serde::de::DeserializeOwned + Serialize>(json: Value) {
+        let decoded: T = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), json);
     }
 
     #[test]

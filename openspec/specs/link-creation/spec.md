@@ -1,7 +1,9 @@
 # link-creation Specification
 
 ## Purpose
-TBD - created by archiving change link-creation. Update Purpose after archive.
+Let users create symbolic links, hard links and Windows junctions in the
+opposite pane. Show which kinds the chosen items and destination support,
+preserve existing entries on collisions and allow safe Undo.
 
 ## Requirements
 

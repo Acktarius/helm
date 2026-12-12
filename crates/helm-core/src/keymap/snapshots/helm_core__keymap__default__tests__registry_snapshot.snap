@@ -1432,6 +1432,76 @@ expression: rendered
     ]
   },
   {
+    "id": "edit_session.close",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Remove a private editor copy (`edit_session.close`).",
+      "properties": {
+        "force": {
+          "default": false,
+          "description": "Close even if the copy has unsynced edits.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Opaque edit session ID from `Query::EditSessions`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "EditSessionCloseArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "edit_session.discard",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Discard local edits without updating the source (`edit_session.discard`).",
+      "properties": {
+        "id": {
+          "description": "Opaque edit session ID from `Query::EditSessions`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "EditSessionDiscardArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "edit_session.sync",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Write an external editor copy back to its source (`edit_session.sync`).",
+      "properties": {
+        "force": {
+          "default": false,
+          "description": "Publish even if the source changed since it was opened.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Opaque edit session ID from `Query::EditSessions`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "EditSessionSyncArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
     "id": "file.activate",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",

@@ -18,6 +18,10 @@ import { FOLDER_TREE_HELP, FOLDER_TREE_LABEL } from "./folderTreeSetting";
 
 export const ARCHIVE_RETENTION_LABEL = "Remember archive passwords";
 export const ARCHIVE_RETENTION_HELP = "Passwords are kept only in memory and are never saved to disk.";
+export const REMOTE_EDIT_MODE_LABEL = "Save changes to remote files and archives";
+export const REMOTE_EDIT_MODE_HELP = "When you save in an external editor, Helm can ask first or write changes back automatically if the original has not changed.";
+export const REMOTE_EDIT_LIMIT_LABEL = "External edit size limit (MB)";
+export const REMOTE_EDIT_LIMIT_HELP = "Largest remote or archive file Helm can open in an external editor. The default is 64 MB (1 MB = 1,048,576 bytes).";
 
 export interface SettingsSearchEntry {
   /** Stable control target id. The destination control carries data-setting-id={id}. */
@@ -123,6 +127,20 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     label: "Open created file in editor",
     description: "Default for New file (Shift+F4): launch the F4 editor after creating a local file.",
     keywords: ["shift+f4", "new file", "create", "editor", "f4"],
+  },
+  {
+    id: "tools.remote_edit_sync_mode",
+    section: "tools",
+    label: REMOTE_EDIT_MODE_LABEL,
+    description: REMOTE_EDIT_MODE_HELP,
+    keywords: ["save back", "sync", "upload", "re-pack", "f4", "tools.remote_edit_sync_mode"],
+  },
+  {
+    id: "tools.remote_edit_max_bytes",
+    section: "tools",
+    label: REMOTE_EDIT_LIMIT_LABEL,
+    description: REMOTE_EDIT_LIMIT_HELP,
+    keywords: ["maximum file size", "download", "sftp", "f4", "tools.remote_edit_max_bytes"],
   },
   {
     id: "tools.terminal",

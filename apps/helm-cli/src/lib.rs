@@ -92,6 +92,7 @@ mod directory_sync;
 #[cfg(feature = "dev-fixtures")]
 mod dynamic_bench;
 mod dynamic_cli;
+mod edit_sessions_cli;
 #[cfg(feature = "dev-fixtures")]
 mod file_colors_bench;
 mod file_diff;
@@ -5983,6 +5984,11 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
                 io::stdout().flush()?;
                 printed += 1;
             }
+            Some(Event::EditSessionsChanged { generation }) => {
+                println!("EditSessionsChanged generation={generation}");
+                io::stdout().flush()?;
+                printed += 1;
+            }
             Some(Event::SyncChanged { session }) => {
                 println!("SyncChanged session={session}");
             }
@@ -6088,6 +6094,9 @@ enum Directive {
     /// `query-api <JSON Query>`: issue an exact addressed API query.
     QueryApi {
         query: Query,
+    },
+    QueryEditSessions {
+        json: bool,
     },
     EnteredFavorite {
         edit: bool,
@@ -7989,6 +7998,12 @@ fn format_location_line(loc: &helm_core::Location) -> String {
 ///   `(none)` when empty)
 /// - `query hotlist [JSON paging fields]` — one bounded typed `hotlist:` page
 ///   with stable IDs, typed targets and revision from [`Query::Hotlist`]
+/// - `[query] edit-sessions [--json]` — current editor copies from
+///   [`Query::EditSessions`], stored in `edit-sessions/` beside the settings file.
+/// - `edit-session-sync <id> [--force]` settles the write-back job before the
+///   next directive. `edit-session-discard <id>` drops local changes;
+///   `edit-session-close <id> [--force]` removes the private copy.
+///   `invoke edit_session.<action> {"id": …}` uses the same dispatch as `exec`.
 ///
 /// Optional `drives_fixture` injects a JSON drive probe (see
 /// [`load_drives_fixture`]) so locations list/open can be proven without a
@@ -8131,6 +8146,17 @@ macro_rules! dispatch_releasing_project_probe {
             }
         }
     }};
+}
+
+fn print_workspace_api_query(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+    query: Query,
+) -> Result<(), CliError> {
+    let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, query)
+        .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+    print!("{}", json_record("result", &result)?);
+    Ok(())
 }
 
 /// [`run_workspace`] with an optional durable operation queue.
@@ -8294,7 +8320,7 @@ pub fn run_workspace_with_queue(
             continue;
         }
         groups.reap(&mut ws)?;
-        match parse_directive(trimmed)? {
+        match edit_sessions_cli::parse_directive(trimmed)? {
             Directive::Quit => break,
             Directive::WaitFileTool { request_id } => {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -8395,10 +8421,9 @@ pub fn run_workspace_with_queue(
                     wait_workspace_ready(&mut ws, &ctx)?;
                 }
             }
-            Directive::QueryApi { query } => {
-                let result = handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, query)
-                    .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
-                print!("{}", json_record("result", &result)?);
+            Directive::QueryApi { query } => print_workspace_api_query(&mut ws, &ctx, query)?,
+            Directive::QueryEditSessions { json } => {
+                edit_sessions_cli::print_sessions(&mut ws, &ctx, json)?
             }
             Directive::QueryDynamic { query } => {
                 let result = handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, query)
@@ -9593,7 +9618,7 @@ fn svn_enabled(ws: &mut Workspace, ctx: &DispatchContext) -> Result<bool, CliErr
 const SETTINGS_FIELD_NAMES: &str =
     "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.command_dock, ui.folder_tree, ui.density, \
      ui.icon_size, ui.cursor_style, ui.selection_style, ui.selection_opacity, ui.column_widths, \
-     keymap.preset, keymap.quick_search, tools.editor, tools.shell, tools.terminal, tools.editor_rules, tools.editor_line_args, tools.open_created_file_in_editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
+     keymap.preset, keymap.quick_search, tools.editor, tools.shell, tools.terminal, tools.editor_rules, tools.editor_line_args, tools.open_created_file_in_editor, tools.remote_edit_sync_mode, tools.remote_edit_max_bytes, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, safety.confirm_trash, \
      find.record_recent_searches, find.use_system_index, archive.remember_passwords, favorites.record_health, navigation.record_recent_folders, \
@@ -9722,6 +9747,9 @@ fn parse_history_limit(field: &str, value: &str, expected: &str) -> Result<u32, 
 
 /// The command that saves one `settings set` field.
 fn settings_command(field: &str, value: &str) -> Result<Command, CliError> {
+    if let Some(command) = edit_sessions_cli::settings_command(field, value)? {
+        return Ok(command);
+    }
     match ops_settings_command(field, value)? {
         Some(command) => Ok(command),
         None => settings_update_command(field, value),
@@ -9961,6 +9989,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
                 terminal,
             },
             editor_line_args,
+            ..Default::default()
         }),
         preset,
         editor,

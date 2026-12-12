@@ -9,10 +9,12 @@
  * the value shown is always the value the store actually holds.
  */
 import { query } from "../api";
+import { DEFAULT_REMOTE_EDIT_MAX_BYTES, formatMaxBytesMiB, parseMaxBytesInput } from "../edit-sessions/editSize";
 import type {
   DetectedEditorSnapshot,
   EditorDiagnosticsSnapshot,
   EditorRuleSnapshot,
+  RemoteEditSyncMode,
   SettingsSnapshot,
   ViewerDefaultMode,
 } from "../generated/api";
@@ -49,6 +51,11 @@ export const VIEWER_MODE_OPTIONS: readonly SettingChoiceOption<ViewerDefaultMode
   Object.keys(VIEWER_MODE_LABELS) as ViewerDefaultMode[]
 ).map((id) => ({ id, label: VIEWER_MODE_LABELS[id] }));
 
+export const REMOTE_EDIT_SYNC_MODE_OPTIONS: readonly SettingChoiceOption<RemoteEditSyncMode>[] = [
+  { id: "prompt", label: "Ask before uploading" },
+  { id: "auto", label: "Upload automatically when unchanged" },
+];
+
 /** The Tools section's settings, as the store holds them. */
 export interface ToolsSettings {
   editor: string;
@@ -56,6 +63,8 @@ export interface ToolsSettings {
   shell: string;
   editorRules: EditorRuleSnapshot[];
   openCreatedFileInEditor: boolean;
+  remoteEditSyncMode: RemoteEditSyncMode;
+  remoteEditMaxBytes: number;
   viewerMode: ViewerDefaultMode;
   wrapF3: boolean;
   wrapQuickView: boolean;
@@ -69,6 +78,8 @@ export function toolsSettingsFrom(snapshot: SettingsSnapshot): ToolsSettings {
     shell: snapshot.tools.shell ?? "",
     editorRules: snapshot.tools.editor_rules ?? [],
     openCreatedFileInEditor: snapshot.tools.open_created_file_in_editor ?? false,
+    remoteEditSyncMode: snapshot.tools.remote_edit_sync_mode ?? "prompt",
+    remoteEditMaxBytes: snapshot.tools.remote_edit_max_bytes ?? DEFAULT_REMOTE_EDIT_MAX_BYTES,
     viewerMode: snapshot.viewer.default_mode,
     wrapF3: snapshot.viewer.wrap_f3,
     wrapQuickView: snapshot.viewer.wrap_quick_view,
@@ -161,6 +172,29 @@ export async function writeEditorRules(rules: EditorRuleSnapshot[]): Promise<Edi
 export async function writeOpenCreatedFileInEditor(value: boolean): Promise<boolean> {
   const snapshot = await updateSettings({ open_created_file_in_editor: value });
   return snapshot.tools.open_created_file_in_editor ?? false;
+}
+
+export async function writeRemoteEditSyncMode(mode: RemoteEditSyncMode): Promise<RemoteEditSyncMode> {
+  const { tools } = await updateSettings({ remote_edit_sync_mode: mode });
+  return tools.remote_edit_sync_mode ?? "prompt";
+}
+
+export async function writeRemoteEditMaxBytes(bytes: number): Promise<number> {
+  const { tools } = await updateSettings({ remote_edit_max_bytes: bytes });
+  return tools.remote_edit_max_bytes ?? DEFAULT_REMOTE_EDIT_MAX_BYTES;
+}
+
+export function createRemoteEditSyncModeController(
+  callbacks: SettingChoiceCallbacks<RemoteEditSyncMode>,
+): SettingChoiceController<RemoteEditSyncMode> {
+  return new SettingChoiceController(REMOTE_EDIT_SYNC_MODE_OPTIONS, writeRemoteEditSyncMode, callbacks);
+}
+
+export function createRemoteEditMaxBytesController(callbacks: SettingTextCallbacks): SettingTextController {
+  return new SettingTextController(
+    async input => formatMaxBytesMiB(await writeRemoteEditMaxBytes(parseMaxBytesInput(input))),
+    { ...callbacks, keepDraftOnError: true },
+  );
 }
 
 /** Persist `viewer.default_mode` and answer what the store holds afterwards. */

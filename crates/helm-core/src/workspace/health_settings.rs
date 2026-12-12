@@ -149,13 +149,13 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
         settings.tools.editor_rules =
             crate::settings::validate_editor_rules(&rules).map_err(CoreError::from)?;
     }
-    if let Some(args) = dock.editor_line_args {
-        crate::settings::validate_editor_line_args(args.as_deref()).map_err(CoreError::from)?;
-        settings.tools.editor_line_args = args;
-    }
-    if let Some(open_created) = open_created_file_in_editor {
-        settings.tools.open_created_file_in_editor = open_created;
-    }
+    apply_tool_extras(
+        &mut settings.tools,
+        dock.editor_line_args,
+        open_created_file_in_editor,
+        dock.remote_edit_sync_mode.as_deref(),
+        dock.remote_edit_max_bytes,
+    )?;
     if let Some(default_mode) = default_mode {
         settings.viewer.default_mode =
             crate::ViewerDefaultMode::parse(&default_mode).map_err(CoreError::from)?;
@@ -251,6 +251,29 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
 fn validate_limits(settings: &Settings) -> Result<()> {
     settings.history.retention_policy()?;
     settings.ops.undo_limits()?;
+    Ok(())
+}
+
+fn apply_tool_extras(
+    tools: &mut crate::ToolsSettings,
+    editor_line_args: Option<Option<Vec<String>>>,
+    open_created: Option<bool>,
+    remote_edit_sync_mode: Option<&str>,
+    remote_edit_max_bytes: Option<i64>,
+) -> Result<()> {
+    if let Some(args) = editor_line_args {
+        crate::settings::validate_editor_line_args(args.as_deref())?;
+        tools.editor_line_args = args;
+    }
+    if let Some(open_created) = open_created {
+        tools.open_created_file_in_editor = open_created;
+    }
+    if let Some(mode) = remote_edit_sync_mode {
+        tools.remote_edit_sync_mode = crate::RemoteEditSyncMode::parse(mode)?;
+    }
+    if let Some(bytes) = remote_edit_max_bytes {
+        tools.remote_edit_max_bytes = crate::settings::validate_remote_edit_max_bytes(bytes)?;
+    }
     Ok(())
 }
 

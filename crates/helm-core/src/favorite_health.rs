@@ -52,6 +52,7 @@ impl FavoriteFailureEvidence {
             | VfsError::InvalidInput { .. }
             | VfsError::PathTraversal { .. }
             | VfsError::FastCopyFallback { .. }
+            | VfsError::SourceChanged { .. }
             | VfsError::VerifyMismatch { .. }
             | VfsError::ArchivePasswordRequired { .. }
             | VfsError::ArchivePasswordRejected { .. }

@@ -53,33 +53,11 @@ import {
   SORT_KEY_OPTIONS,
 } from "./general";
 import {
-  clampChoiceIndex,
   loadSettingsSnapshot,
-  segmentedKeyAction,
+  segmentedKeyDownFor,
   SettingToggleController,
   updateSettings,
-  type SettingChoiceController,
 } from "./setting-controls";
-
-/** Shared keyboard handler for an `appearance-segmented` radiogroup — same
- *  highlight-is-select arrows `AppearanceSection.tsx`'s pickers use, driven
- *  by the pure `segmentedKeyAction` rather than a hand-rolled `if` chain. */
-function segmentedKeyDownFor<T extends string>(
-  controller: SettingChoiceController<T>,
-  optionCount: number,
-) {
-  return (event: KeyboardEvent) => {
-    const action = segmentedKeyAction(event.key);
-    if (action === null) return;
-    event.preventDefault();
-    if (action === "confirm") {
-      event.stopPropagation();
-      void controller.confirmHighlighted();
-      return;
-    }
-    void controller.select(clampChoiceIndex(controller.highlightIndex() + action, optionCount));
-  };
-}
 
 export function GeneralSection(props: { onHistorySettingsSaved?: () => void; onUndoSettingsSaved?: () => void }) {
   const [showHidden, setShowHidden] = createSignal(false);

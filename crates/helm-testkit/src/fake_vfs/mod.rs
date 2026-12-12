@@ -132,6 +132,7 @@ pub struct FakeVfs {
     /// in, so every deterministic test keeps its serial schedule.
     parallel_items: usize,
     staged_readback: bool,
+    read_only: bool,
     set_mtime: bool,
     set_windows_attrs: bool,
     set_posix_mode: bool,
@@ -210,6 +211,7 @@ impl FakeVfs {
             scripts: Mutex::new(HashMap::new()),
             parallel_items: 1,
             staged_readback: true,
+            read_only: false,
             set_mtime: true,
             set_windows_attrs: true,
             set_posix_mode: true,
@@ -219,6 +221,18 @@ impl FakeVfs {
             volumes: BTreeMap::new(),
             link_guards: true,
         }
+    }
+
+    pub(crate) fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
+    }
+
+    fn require_writable(&self, op: &'static str) -> VfsResult<()> {
+        if self.read_only {
+            return Err(VfsError::Unsupported { op });
+        }
+        Ok(())
     }
 
     /// Report `width` from [`VfsProvider::parallel_items`] — for tests that
@@ -298,6 +312,11 @@ impl FakeVfs {
     /// Add a rule to the fault schedule. See [`FaultRule`] for the shape.
     pub fn schedule(&self, rule: FaultRule) {
         lock_or_recover(&self.faults).push(rule);
+    }
+
+    /// Remove scheduled faults without changing the fixture or its call counts.
+    pub fn clear_faults(&self) {
+        lock_or_recover(&self.faults).clear_rules();
     }
 
     /// Every scheduled fault, in the order it was scheduled, with what it saw
@@ -639,8 +658,7 @@ impl VfsProvider for FakeVfs {
         self.parallel_items
     }
 
-    /// Every flag is `true`, and each one is an obligation the tests in this
-    /// module discharge against the contract on [`VfsProvider`] — including
+    /// The writable fixture advertises
     /// `atomic_publish`, which the fake honours by staging content outside
     /// the node map entirely (see `fake_vfs/model.rs`).
     fn capabilities(&self) -> Capabilities {
@@ -650,24 +668,24 @@ impl VfsProvider for FakeVfs {
             metadata_no_follow: true,
             read: true,
             read_bounded_no_follow: true,
-            write: true,
-            mkdir: true,
-            delete: true,
-            rename: true,
+            write: !self.read_only,
+            mkdir: !self.read_only,
+            delete: !self.read_only,
+            rename: !self.read_only,
             watch: true,
-            atomic_publish: true,
-            staged_readback: self.staged_readback,
+            atomic_publish: !self.read_only,
+            staged_readback: !self.read_only && self.staged_readback,
             // FakeVfs stays on the generic streaming path so fault schedules
             // keep their meaning (f75 task 1.2).
             fast_copy: false,
             strong_mutation_proof: true,
-            undo_backup: true,
-            set_mtime: self.set_mtime,
-            set_windows_attrs: self.set_windows_attrs,
-            create_symlink: self.create_symlink,
-            create_hardlink: self.create_hardlink,
-            create_junction: self.create_junction,
-            set_posix_mode: self.set_posix_mode,
+            undo_backup: !self.read_only,
+            set_mtime: !self.read_only && self.set_mtime,
+            set_windows_attrs: !self.read_only && self.set_windows_attrs,
+            set_posix_mode: !self.read_only && self.set_posix_mode,
+            create_symlink: !self.read_only && self.create_symlink,
+            create_hardlink: !self.read_only && self.create_hardlink,
+            create_junction: !self.read_only && self.create_junction,
         }
     }
 
@@ -698,6 +716,7 @@ impl VfsProvider for FakeVfs {
     }
 
     fn write(&self, path: &VPath, opts: WriteOptions) -> VfsResult<WriteHandle> {
+        self.require_writable("write")?;
         self.check(OpKind::Write, path)?;
         let stage =
             lock_or_recover(&self.tree).begin_write(path, opts.staging_tag, opts.no_replace)?;
@@ -742,13 +761,14 @@ impl VfsProvider for FakeVfs {
         identity: &str,
         guard_tag: &UndoBackupTag,
     ) -> VfsResult<GuardedRelocationOutcome> {
+        self.require_writable("relocate_if_identity_matches")?;
         let _ = guard_tag;
         let mut tree = lock_or_recover(&self.tree);
         tree.relocate_if_identity_matches(from, to, identity)
     }
 
     fn supports_guarded_relocation(&self, _from: &VPath, _to: &VPath) -> bool {
-        true
+        !self.read_only
     }
 
     fn mutation_proof_matches(&self, path: &VPath, proof: &MutationProof) -> VfsResult<bool> {
@@ -762,16 +782,19 @@ impl VfsProvider for FakeVfs {
         proof: &MutationProof,
         tag: &UndoBackupTag,
     ) -> VfsResult<GuardedDeleteOutcome> {
+        self.require_writable("delete_if_proof_matches")?;
         self.check(OpKind::Delete, path)?;
         lock_or_recover(&self.tree).delete_if_proof_matches(path, mode, proof, tag)
     }
 
     fn stash_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> VfsResult<()> {
+        self.require_writable("stash_undo_backup")?;
         self.check(OpKind::StashUndoBackup, dest)?;
         lock_or_recover(&self.tree).stash_undo_backup(dest, tag)
     }
 
     fn restore_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> VfsResult<()> {
+        self.require_writable("restore_undo_backup")?;
         lock_or_recover(&self.tree).restore_undo_backup(dest, tag)
     }
 
@@ -792,6 +815,7 @@ impl VfsProvider for FakeVfs {
         proof: &MutationProof,
         rollback_tag: &UndoBackupTag,
     ) -> VfsResult<GuardedBackupRestoreOutcome> {
+        self.require_writable("restore_backup_if_proof_matches")?;
         let mut after_stash = || self.check(OpKind::RestoreBackupAfterStash, dest);
         let mut after_publish = || self.check(OpKind::RestoreBackupAfterPublish, dest);
         lock_or_recover(&self.tree).restore_backup_if_proof_matches(
@@ -805,16 +829,19 @@ impl VfsProvider for FakeVfs {
     }
 
     fn mkdir(&self, path: &VPath) -> VfsResult<()> {
+        self.require_writable("mkdir")?;
         self.check(OpKind::Mkdir, path)?;
         lock_or_recover(&self.tree).mkdir(path)
     }
 
     fn delete(&self, path: &VPath, mode: DeleteMode) -> VfsResult<()> {
+        self.require_writable("delete")?;
         self.check(OpKind::Delete, path)?;
         lock_or_recover(&self.tree).delete(path, mode)
     }
 
     fn rename(&self, from: &VPath, to: &VPath, opts: RenameOptions) -> VfsResult<()> {
+        self.require_writable("rename")?;
         self.check(OpKind::Rename, from)?;
         lock_or_recover(&self.tree).rename(from, to, opts)
     }
@@ -825,6 +852,7 @@ impl VfsProvider for FakeVfs {
         to: &VPath,
         opts: RenameOptions,
     ) -> VfsResult<helm_vfs::RenamePublication> {
+        self.require_writable("rename")?;
         self.check(OpKind::Rename, from)?;
         let mut tree = lock_or_recover(&self.tree);
         let identity = tree.capture_relocation_identity(from)?;

@@ -91,6 +91,14 @@ to leave the setting unset.
 The full list of fields, values and defaults is in [running-helm.md](running-helm.md)
 § Settings fields.
 
+## Remote and archive edits
+
+`tools.remote_edit_sync_mode` defaults to `prompt`: Helm asks before writing an
+edited copy back. `auto` saves back automatically only if the source has not
+changed. A conflict still requires confirmation. `tools.remote_edit_max_bytes`
+limits the size of one file opened for editing this way. It accepts a positive
+integer in bytes and defaults to `67108864` (64 MiB).
+
 ## Operations History retention
 
 `history.keep_days` accepts whole days from 0 to 3650 and defaults to 90.
@@ -298,6 +306,12 @@ Desktop quick setup uses all types with per-type subfolders and inherited keep t
 This fills unset session paths and turns on `sessions.auto_env`.
 Omit `--auto-configure-tools` to skip additional profiles and shell hooks. In Settings, **Details** opens one
 location and **Advanced settings** reveals automation, tools and protection.
+
+Use `helm-cli managed config remove-missing --dry-run --json` to list missing
+locations in `missingLocations`. The field is absent if none qualify. Run without
+`--dry-run` to remove the currently eligible settings entries. The CLI checks
+again on each invocation. No files are deleted. Locations used by sessions,
+unmapped locations and paths with unavailable parents are excluded.
 
 Run `helm-cli managed run-scheduled --json` to execute the scheduled check immediately and update `last-report.json`. Under default settings it writes `last-report.json` and changes nothing. Desktop and terminal show a calm startup notice from `last-report.json` when folders are ready to quarantine or a location's volume is below `low_free_space_bytes`. In Settings → Managed Folders, **Set aside expired folders automatically** and **Delete set-aside folders after N days** stay unavailable until **Check daily** is installed, and enabling either asks for confirmation.
 

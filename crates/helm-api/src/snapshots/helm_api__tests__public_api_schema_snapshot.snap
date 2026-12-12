@@ -2505,6 +2505,13 @@ expression: rendered
           ]
         },
         {
+          "description": "The original source changed before external edits could be synced.",
+          "type": "string",
+          "enum": [
+            "edit_session_conflict"
+          ]
+        },
+        {
           "description": "`shell.open_terminal` with neither `HELM_TERMINAL` nor a platform default.",
           "type": "string",
           "enum": [
@@ -6201,6 +6208,21 @@ expression: rendered
                     "null"
                   ]
                 },
+                "remote_edit_max_bytes": {
+                  "description": "Omit to keep the current byte cap. Signed so core can reject non-positive values.",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64"
+                },
+                "remote_edit_sync_mode": {
+                  "description": "Omit to keep the current mode. Core validates `prompt` or `auto`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "selection_opacity": {
                   "description": "`[ui] selection_opacity` — `15..=100` percent. Signed `i64` like `pane_split_percent` so out-of-range values survive deserialization and earn [`ApiErrorKind::SettingsInvalidRange`].",
                   "default": null,
@@ -9437,6 +9459,73 @@ expression: rendered
         }
       }
     },
+    "EditSessionSnapshot": {
+      "description": "One external edit session as seen by a frontend.",
+      "type": "object",
+      "required": [
+        "conflict",
+        "dirty",
+        "id",
+        "state",
+        "temp_path"
+      ],
+      "properties": {
+        "active_job_id": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "conflict": {
+          "type": "boolean"
+        },
+        "dirty": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "last_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_path": {
+          "description": "Omitted if the original path cannot be recovered.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_route": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/definitions/EditSessionState"
+        },
+        "temp_path": {
+          "type": "string"
+        }
+      }
+    },
+    "EditSessionState": {
+      "description": "State of a private copy opened in an external editor.",
+      "type": "string",
+      "enum": [
+        "clean",
+        "modified_pending_sync",
+        "syncing",
+        "conflict",
+        "sync_failed",
+        "recovered_dirty"
+      ]
+    },
     "EditorDiagnosticsSnapshot": {
       "description": "Answers [`Query::EditorDiagnostics`].",
       "type": "object",
@@ -9664,6 +9753,29 @@ expression: rendered
     "Event": {
       "description": "Subscription events pushed from core to frontends.\n\nEvery variant is strictly invalidation-shaped: it carries only the address of queryable state and, where needed, a monotonic generation. Listing variants name a pane/tab; global state must not invent either. No event carries data a consumer could not recover by re-issuing its matching query, which is what keeps a missed event recoverable (ADR-0004) — see `helm_core::dispatch`'s event-recovery tests.",
       "oneOf": [
+        {
+          "description": "Re-query [`Query::EditSessions`]; carries no session data.",
+          "type": "object",
+          "required": [
+            "EditSessionsChanged"
+          ],
+          "properties": {
+            "EditSessionsChanged": {
+              "type": "object",
+              "required": [
+                "generation"
+              ],
+              "properties": {
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "description": "Re-query rules and bounded windows after a successful write.",
           "type": "object",
@@ -21167,6 +21279,12 @@ expression: rendered
           "items": {
             "$ref": "#/definitions/ManagedConfigFileChange"
           }
+        },
+        "missingLocations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
         }
       }
     },
@@ -21233,6 +21351,27 @@ expression: rendered
             },
             "id": {
               "type": "string"
+            }
+          }
+        },
+        {
+          "description": "Dry run returns missingLocations. Supply that exact map to confirm.",
+          "type": "object",
+          "required": [
+            "action"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "remove-missing"
+              ]
+            },
+            "reviewed": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
             }
           }
         },
@@ -25883,6 +26022,13 @@ expression: rendered
           ]
         },
         {
+          "description": "Current external edit sessions, including recoverable dirty copies.",
+          "type": "string",
+          "enum": [
+            "EditSessions"
+          ]
+        },
+        {
           "description": "An offset into the current report, optionally limited to one group.",
           "type": "object",
           "required": [
@@ -28568,6 +28714,21 @@ expression: rendered
         {
           "type": "object",
           "required": [
+            "EditSessions"
+          ],
+          "properties": {
+            "EditSessions": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/EditSessionSnapshot"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
             "FileColorRules"
           ],
           "properties": {
@@ -31108,6 +31269,25 @@ expression: rendered
         "candidate_changed",
         "superseded",
         "context_changed"
+      ]
+    },
+    "RemoteEditSyncMode": {
+      "description": "When to write a changed remote or archive file back to its source.",
+      "oneOf": [
+        {
+          "description": "Ask for confirmation before writing back.",
+          "type": "string",
+          "enum": [
+            "prompt"
+          ]
+        },
+        {
+          "description": "Write back automatically when the source has not changed.",
+          "type": "string",
+          "enum": [
+            "auto"
+          ]
+        }
       ]
     },
     "RemoteRouteIdentity": {
@@ -33876,6 +34056,22 @@ expression: rendered
           "description": "Launch the resolved F4 external editor automatically after `file.create` publishes cleanly (default `false`).",
           "default": false,
           "type": "boolean"
+        },
+        "remote_edit_max_bytes": {
+          "description": "Maximum size of one staged file, in bytes (default 64 MiB).",
+          "default": 67108864,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "remote_edit_sync_mode": {
+          "description": "When to ask before writing back a remote or archive edit (default `prompt`).",
+          "default": "prompt",
+          "allOf": [
+            {
+              "$ref": "#/definitions/RemoteEditSyncMode"
+            }
+          ]
         },
         "shell": {
           "description": "Shell program path or name. Absent means automatic resolution.",

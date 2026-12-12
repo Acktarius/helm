@@ -6,6 +6,7 @@
 //! - [`drives`] — drive / mount enumeration (`DriveCache`, `DriveProbe`, …)
 //! - [`trash`] — OS trash / recycle-bin port (`Trash`, `OsTrash`, `FakeTrash`)
 //! - [`editor`] — external editor launch port (`EditorLauncher`, `OsEditorLauncher`, …)
+//! - [`edit_temp`] — private external-edit session storage and orphan recovery
 //! - [`terminal`] — external terminal launch port (`TerminalLauncher`, `OsTerminalLauncher`, …)
 //! - [`opener`] — "open with OS default handler" port (`SystemOpener`, `OsSystemOpener`, …)
 //! - [`launcher`] — on-demand executable classify/launch (`ExecutableLauncher`, `OsExecutableLauncher`, …)
@@ -149,6 +150,7 @@ pub mod dir_enum;
 pub mod dir_link;
 pub mod discovery;
 pub mod drives;
+pub mod edit_temp;
 pub mod editor;
 pub mod environment;
 pub mod file_attrs;

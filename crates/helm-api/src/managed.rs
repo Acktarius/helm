@@ -242,6 +242,8 @@ pub struct ManagedConfigChange {
     pub files: Vec<ManagedConfigFileChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consequence: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub missing_locations: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -703,6 +705,11 @@ pub enum ManagedConfigEdit {
     },
     RemoveRoot {
         id: String,
+    },
+    /// Dry run returns missingLocations. Supply that exact map to confirm.
+    RemoveMissing {
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        reviewed: BTreeMap<String, String>,
     },
     Set {
         setting: String,

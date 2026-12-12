@@ -264,6 +264,25 @@ try {
   await expect(settings.getByTestId(`managed-details-${id}`)).toHaveAttribute("aria-expanded", "false");
   await expect(settings.getByTestId(`managed-details-${basename(fixture.root)}`)).toHaveCount(0);
   await fixture.originalFiles();
+  phase = "remove missing locations";
+  await activate(settings.getByRole("button", { name: "Done", exact: true }));
+  await expect(settings).toBeHidden();
+  await fixture.addMissingLocations();
+  await openManagedSettings();
+  const removeMissing = settings.getByTestId("managed-remove-missing");
+  await activate(removeMissing);
+  const review = settings.getByTestId("managed-missing-review");
+  await expect(review.getByRole("listitem")).toHaveCount(2);
+  await expect(review).toContainText("watch-one");
+  await expect(review).toContainText("watch-two");
+  await expect(settings.getByTestId("managed-missing-cancel")).toBeFocused();
+  await keyboard.press("Enter");
+  expect((await fixture.effectiveSettings()).roots).toHaveLength(4);
+  await activate(removeMissing);
+  await activate(settings.getByTestId("managed-missing-confirm"));
+  await expect(settings.getByText(/Removed 2 missing locations/)).toBeVisible();
+  expect(await fixture.effectiveSettings()).toEqual(after);
+  await fixture.originalFiles();
   console.log("Windows WebView2 managed folders product journey passed");
 } catch (error) {
   const screen = page ? await page.locator("body").innerText({ timeout: 2000 }).catch(() => "") : "";

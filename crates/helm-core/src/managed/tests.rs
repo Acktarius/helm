@@ -156,6 +156,61 @@ fn deleted_mapped_folder_is_dormant_and_removable() {
 }
 
 #[test]
+fn remove_missing_excludes_session_and_unmapped_roots_and_rechecks_before_saving() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ManagedStore::at(dir.path());
+    for id in ["session", "gone", "unmapped"] {
+        let path = dir.path().join(id);
+        fs::create_dir(&path).unwrap();
+        store
+            .edit_config(
+                ManagedConfigEdit::AddRoot {
+                    id: id.into(),
+                    mode: ManagedRootMode::Allocate,
+                    path: (id != "unmapped").then(|| path.display().to_string()),
+                },
+                false,
+            )
+            .unwrap();
+    }
+    store
+        .edit_config(
+            ManagedConfigEdit::Set {
+                setting: "sessions.root".into(),
+                value: "session".into(),
+            },
+            false,
+        )
+        .unwrap();
+    let gone = dir.path().join("gone");
+    fs::remove_dir(&gone).unwrap();
+    fs::remove_dir(dir.path().join("session")).unwrap();
+    let preview = store
+        .edit_config(
+            ManagedConfigEdit::RemoveMissing {
+                reviewed: Default::default(),
+            },
+            true,
+        )
+        .unwrap();
+    assert_eq!(preview.missing_locations.len(), 1);
+    assert!(preview.missing_locations.contains_key("gone"));
+    fs::create_dir(&gone).unwrap();
+    let result = store.edit_config(
+        ManagedConfigEdit::RemoveMissing {
+            reviewed: preview.missing_locations,
+        },
+        false,
+    );
+    assert!(result
+        .unwrap_err()
+        .to_string()
+        .contains("check for missing locations again"));
+    assert_eq!(store.config().unwrap().effective.roots.len(), 3);
+    assert!(gone.is_dir());
+}
+
+#[test]
 fn config_fails_closed_with_fix_and_file_name() {
     let dir = tempfile::tempdir().unwrap();
     for (contents, expected) in [

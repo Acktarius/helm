@@ -73,6 +73,8 @@ mod cursor;
 mod directory_sync;
 mod dropped_favorites;
 mod edit;
+mod edit_session;
+pub use edit_session::{EditSessionError, EditSessionRecord, EditSessionState};
 mod events;
 #[cfg(test)]
 mod favorite_capture_tests;
@@ -616,6 +618,7 @@ pub struct Workspace {
     /// inject [`helm_platform::editor::FakeEditor`] via
     /// [`Self::set_editor_launcher`].
     editor_launcher: Arc<dyn helm_platform::editor::EditorLauncher>,
+    edit_sessions: edit_session::EditSessionManager,
     /// Bounded queue of `file.create` jobs awaiting clean publish before
     /// launching the external editor.
     pending_create_edits: std::collections::VecDeque<(helm_api::JobId, VPath)>,
@@ -1099,6 +1102,7 @@ impl Workspace {
             quick_view_password_error: None,
             quick_view_folder: None,
             editor_launcher: edit::default_editor_launcher(),
+            edit_sessions: edit_session::EditSessionManager::new(),
             pending_create_edits: std::collections::VecDeque::new(),
             last_create_editor_notice: None,
             next_editor_notice_seq: 1,
@@ -1147,6 +1151,7 @@ impl Workspace {
                 .publish(settings);
             workspace.apply_published_settings();
         }
+        workspace.init_edit_sessions_from_settings();
         workspace.note_project_places(PaneSide::Left);
         workspace.note_project_places(PaneSide::Right);
         Ok(workspace)
@@ -1233,6 +1238,7 @@ impl Workspace {
             self.apply_published_settings();
         }
         self.cmdline.attach_history(&store);
+        self.init_edit_sessions_from_store_parent(store.path());
         self.settings_store = Some(store);
     }
 

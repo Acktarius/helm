@@ -6,6 +6,7 @@
 //! pre-scan, the runner and the journal each be tested without the other two.
 
 use helm_api::{ConflictPolicy, ErrorPolicy, JobId, JobState, OpKind, TransferOperation};
+use helm_platform::edit_temp::StagedEditFile;
 use helm_platform::trash::TrashItemRef;
 
 use crate::engine::WorkTotal;
@@ -119,6 +120,16 @@ pub enum JobRequest {
     /// [`helm_vfs::VfsProvider::write`] (task 1.2); until then the runner
     /// fails the item closed so a submitted job cannot silently succeed.
     CreateFile { path: VPath },
+    /// Atomically publish an editor's private local file to its VFS target.
+    PublishLocalFile {
+        /// Absent on replay: the journal records the target but not the staging file.
+        source: Option<StagedEditFile>,
+        target: VPath,
+        /// Refuse to replace a target that no longer has these source bytes.
+        expected_source_sha256: Option<String>,
+        /// Bound the read used to check the original source before publication.
+        max_source_bytes: Option<u64>,
+    },
     /// Pack sources into a new archive at `destination`.
     ///
     /// `destination`'s extension selects ZIP, 7z, or plain or compressed tar.
@@ -218,7 +229,9 @@ pub fn op_kind(request: &JobRequest) -> OpKind {
         | JobRequest::TestArchive { .. }
         | JobRequest::SplitFile { .. }
         | JobRequest::CombineFiles { .. } => OpKind::Archive,
-        JobRequest::Undo { .. } | JobRequest::Redo { .. } => OpKind::Other,
+        JobRequest::Undo { .. } | JobRequest::Redo { .. } | JobRequest::PublishLocalFile { .. } => {
+            OpKind::Other
+        }
     }
 }
 
@@ -263,6 +276,7 @@ impl JobRequest {
             Self::Mkdir { .. } | Self::MkdirAll { .. } => "mkdir",
             Self::CreateLinks { .. } => "create-links",
             Self::CreateFile { .. } => "create-file",
+            Self::PublishLocalFile { .. } => "publish-local-file",
             Self::Pack { .. } => "pack",
             Self::Unpack { .. } => "unpack",
             Self::TestArchive { .. } => "test-archive",
@@ -492,6 +506,8 @@ pub enum ItemAction {
     /// exist under Fail policy. Eventual execute publishes via
     /// [`helm_vfs::VfsProvider::write`] (task 1.2).
     CreateFile,
+    /// Stream a private OS file to an atomically published VFS target.
+    PublishLocalFile,
     /// Include one source file as a member of a pack job's destination archive.
     ///
     /// `source` is the file to read; `target` is the destination archive path.
@@ -580,7 +596,15 @@ pub(crate) struct TrashPurgePayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LocalFilePayload {
+    pub source: StagedEditFile,
+    pub expected_source_sha256: Option<String>,
+    pub max_source_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ItemPayload {
+    LocalFile(LocalFilePayload),
     Attributes(helm_vfs::SetAttributesRequest),
     SplitPart(crate::split_combine::SplitPartPayload),
     SplitManifest(crate::split_combine::SplitManifestPayload),
@@ -864,6 +888,25 @@ impl PlanItem {
             named_target: false,
             expected_source_kind: None,
             payload: None,
+        }
+    }
+
+    pub(crate) fn publish_local_file(
+        target: VPath,
+        local: Option<LocalFilePayload>,
+        bytes: u64,
+    ) -> Self {
+        let mut item = Self::create_file(target);
+        item.action = ItemAction::PublishLocalFile;
+        item.bytes = bytes;
+        item.payload = local.map(|local| Box::new(ItemPayload::LocalFile(local)));
+        item
+    }
+
+    pub(crate) fn local_file(&self) -> Option<&LocalFilePayload> {
+        match self.payload.as_deref() {
+            Some(ItemPayload::LocalFile(local)) => Some(local),
+            _ => None,
         }
     }
 

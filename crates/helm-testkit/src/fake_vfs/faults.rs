@@ -616,6 +616,10 @@ impl FaultSchedule {
         self.rules.push(rule);
     }
 
+    pub(crate) fn clear_rules(&mut self) {
+        self.rules.clear();
+    }
+
     pub(crate) fn call_count(&self, op: OpKind) -> u64 {
         self.calls.get(&op).copied().unwrap_or(0)
     }

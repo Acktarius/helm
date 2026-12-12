@@ -123,6 +123,7 @@ export function ManagedFoldersSettings(props: {
   const [filter, setFilter] = createSignal("");
   const [adding, setAdding] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
+  const [missing, setMissing] = createSignal<Record<string, string>>();
   const [stopping, setStopping] = createSignal<string>();
   const [reviewing, setReviewing] = createSignal<string>();
   const [failure, setFailure] = createSignal("");
@@ -260,6 +261,7 @@ export function ManagedFoldersSettings(props: {
     handledTargetSeq = target.seq;
     const nextTab = tabForManagedSetting(target.id);
     setAdding(false);
+    setMissing(undefined);
     setFilter("");
     if (nextTab !== "locations") setAdvanced(true);
     setActiveTab(nextTab);
@@ -354,6 +356,12 @@ export function ManagedFoldersSettings(props: {
           }
         }
         setNotice(notes.length ? notes.join(" ") : "Location saved.");
+      } else if (edit.action === "remove-missing") {
+        const count = Object.keys(edit.reviewed ?? {}).length;
+        setMissing(undefined);
+        setFilter("");
+        setExpanded(undefined);
+        setNotice(`Removed ${count} missing ${count === 1 ? "location" : "locations"} from Settings. No files were deleted.`);
       } else if (edit.action === "remove-root") {
         setStopping(undefined);
         setFilter("");
@@ -365,10 +373,33 @@ export function ManagedFoldersSettings(props: {
       setReviewing(undefined);
       await props.onReload();
     } catch (error) {
+      if (edit.action === "remove-missing") setMissing(undefined);
       setFailure(managedSettingsError(error));
     } finally {
       setSaving(false);
       if (notice()) focus(target);
+      else if (edit.action === "remove-missing") focus("managed.missing");
+    }
+  }
+
+  async function checkMissing() {
+    setSaving(true);
+    setFailure("");
+    setNotice("");
+    setOfferScanAfterSave(false);
+    try {
+      const result = await editManagedSettings({ action: "remove-missing" }, true);
+      const paths = result.missingLocations;
+      if (paths && Object.keys(paths).length) {
+        setMissing(paths);
+      } else {
+        setNotice("No missing locations to remove. Helm keeps session locations and skips unavailable parent folders.");
+      }
+    } catch (error) {
+      setFailure(managedSettingsError(error));
+    } finally {
+      setSaving(false);
+      focus(missing() ? "managed.missing.cancel" : "managed.missing");
     }
   }
 
@@ -380,7 +411,7 @@ export function ManagedFoldersSettings(props: {
   }
 
   const isBusyFor = (key?: string) =>
-    saving() || adding() || !!stopping() || (!!reviewing() && reviewing() !== key);
+    saving() || adding() || !!missing() || !!stopping() || (!!reviewing() && reviewing() !== key);
 
   return (
     <section ref={section} class="managed-settings">
@@ -398,7 +429,7 @@ export function ManagedFoldersSettings(props: {
               class="shell-overlay__btn shell-overlay__btn--primary managed-btn-with-icon"
               data-testid="managed-settings-add"
               data-setting-id={ADD_MANAGED_LOCATION}
-              disabled={saving() || !!stopping() || !!reviewing()}
+              disabled={isBusyFor()}
               onClick={openWizard}
             >
               <Glyph name="plus" class="managed-btn-icon" />Add location
@@ -429,8 +460,18 @@ export function ManagedFoldersSettings(props: {
                     {advanced() ? "Automation, tools and protection" : `${locations().length} ${locations().length === 1 ? "location" : "locations"}`}
                     {!advanced() && schedule().installed ? " | Daily check on" : ""}
                   </span>
+                  <Show when={activeTab() === "locations" && locations().length > 0}>
+                    <button
+                      type="button"
+                      class="shell-overlay__btn managed-remove-missing"
+                      data-testid="managed-remove-missing"
+                      data-setting-id="managed.missing"
+                      disabled={isBusyFor()}
+                      onClick={() => void checkMissing()}
+                    >Remove missing locations…</button>
+                  </Show>
                 </div>
-                <Show when={advanced()}>
+                <Show when={advanced() && !missing()}>
                   <div class="managed-summary-strip">
                     <Show when={scheduleDesc()}>
                       <button
@@ -555,8 +596,8 @@ export function ManagedFoldersSettings(props: {
           <Show when={activeTab() === "locations"}>
             <div
               id="managed-tabpanel-locations"
-              role={advanced() && !adding() ? "tabpanel" : undefined}
-              aria-labelledby={advanced() && !adding() ? "managed-tab-locations" : undefined}
+              role={advanced() && !adding() && !missing() ? "tabpanel" : undefined}
+              aria-labelledby={advanced() && !adding() && !missing() ? "managed-tab-locations" : undefined}
               class="managed-tabpanel"
             >
               <Show when={adding()}>
@@ -588,7 +629,7 @@ export function ManagedFoldersSettings(props: {
                     class="shell-overlay__btn shell-overlay__btn--primary managed-btn-with-icon"
                     data-testid="managed-settings-add"
                     data-setting-id={ADD_MANAGED_LOCATION}
-                    disabled={saving() || !!stopping() || !!reviewing()}
+                    disabled={isBusyFor()}
                     onClick={openWizard}
                   >
                     <Glyph name="plus" class="managed-btn-icon" />Add a managed location
@@ -596,7 +637,33 @@ export function ManagedFoldersSettings(props: {
                 </div>
               </Show>
 
-              <Show when={!adding() && locations().length > 1}>
+              <Show when={missing()}>{paths => (
+                <section class="managed-confirm" data-testid="managed-missing-review">
+                  <h4 class="managed-confirm__title">
+                    Remove {Object.keys(paths()).length} missing {Object.keys(paths()).length === 1 ? "location" : "locations"}?
+                  </h4>
+                  <p class="managed-confirm__copy">
+                    Helm checked all saved locations. Only the entries listed below will be removed from Settings.
+                    No files will be deleted. Session locations and folders with unavailable parents are skipped.
+                  </p>
+                  <ul class="managed-missing-list" aria-label="Missing locations" tabIndex={0}>
+                    <For each={Object.entries(paths())}>{([id, path]) => (
+                      <li class="managed-confirm__path"><strong>{id}</strong> {displayPath(path)}</li>
+                    )}</For>
+                  </ul>
+                  <div class="managed-settings__actions">
+                    <button type="button" class="shell-overlay__btn" data-testid="managed-missing-cancel"
+                      data-setting-id="managed.missing.cancel" disabled={saving()}
+                      onClick={() => { setMissing(undefined); focus("managed.missing"); }}>Cancel</button>
+                    <button type="button" class="shell-overlay__btn shell-overlay__btn--danger"
+                      data-testid="managed-missing-confirm" disabled={saving()}
+                      onClick={() => void save({ action: "remove-missing", reviewed: paths() }, ADD_MANAGED_LOCATION)}>
+                      Remove {Object.keys(paths()).length} from Settings
+                    </button>
+                  </div>
+                </section>
+              )}</Show>
+              <Show when={!adding() && !missing() && locations().length > 1}>
                 <input
                   class="shell-overlay__filter"
                   type="search"
@@ -611,7 +678,7 @@ export function ManagedFoldersSettings(props: {
                   <p class="managed-control__help">No matching locations. Try another name or path.</p>
                 </Show>
               </Show>
-              <div class="managed-cards" hidden={adding()}>
+              <div class="managed-cards" hidden={adding() || !!missing()}>
                 <For each={visibleLocations()}>{id => (
                   <ManagedLocationCard
                     id={id}

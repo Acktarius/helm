@@ -511,8 +511,46 @@ pub struct EditorRule {
     pub editor: String,
 }
 
+/// Default maximum size of a file materialized for external editing.
+pub use helm_api::DEFAULT_REMOTE_EDIT_MAX_BYTES;
+
+const REMOTE_EDIT_MAX_BYTES_KEY: &str = "tools.remote_edit_max_bytes";
+
+/// Whether to ask before writing a remotely edited file back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RemoteEditSyncMode {
+    /// Ask for confirmation before writing back.
+    #[default]
+    Prompt,
+    /// Write back automatically when the source has not changed.
+    Auto,
+}
+
+impl RemoteEditSyncMode {
+    /// TOML form of this mode.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Prompt => "prompt",
+            Self::Auto => "auto",
+        }
+    }
+
+    /// Parse a mode string, naming the setting when the value is invalid.
+    pub fn parse(raw: &str) -> Result<Self, SettingsError> {
+        match raw {
+            "prompt" => Ok(Self::Prompt),
+            "auto" => Ok(Self::Auto),
+            other => Err(SettingsError::InvalidChoice {
+                key: "tools.remote_edit_sync_mode".to_owned(),
+                value: other.to_owned(),
+                expected: "prompt | auto".to_owned(),
+            }),
+        }
+    }
+}
+
 /// `[tools]` section.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolsSettings {
     /// Shell executable path or name. Absent means automatic resolution.
     pub shell: Option<String>,
@@ -529,6 +567,25 @@ pub struct ToolsSettings {
     /// Launch the resolved F4 external editor automatically after `file.create`
     /// publishes cleanly; default `false`.
     pub open_created_file_in_editor: bool,
+    /// When to ask before writing a remote or archive edit back; default `prompt`.
+    pub remote_edit_sync_mode: RemoteEditSyncMode,
+    /// Largest file allowed for remote or archive editing, in bytes; default 64 MiB.
+    pub remote_edit_max_bytes: u64,
+}
+
+impl Default for ToolsSettings {
+    fn default() -> Self {
+        Self {
+            shell: None,
+            terminal: None,
+            editor: String::new(),
+            editor_rules: Vec::new(),
+            editor_line_args: None,
+            open_created_file_in_editor: false,
+            remote_edit_sync_mode: RemoteEditSyncMode::default(),
+            remote_edit_max_bytes: DEFAULT_REMOTE_EDIT_MAX_BYTES,
+        }
+    }
 }
 
 /// Default file-viewer mode for `[viewer] default_mode`.
@@ -1076,7 +1133,7 @@ impl SettingsStore {
         settings.history.retention_policy()?;
         settings.ops.undo_limits()?;
         validate_transfer_speed_limit(settings.transfer.speed_limit)?;
-        validate_editor_line_args(settings.tools.editor_line_args.as_deref())?;
+        let tools = to_raw_tools_settings(&settings.tools)?;
         validate_suggestion_exclusions(&settings.navigation.suggestion_exclusions)?;
         validate_pane_split_percent(i64::from(settings.ui.pane_split_percent))?;
         validate_selection_opacity(i64::from(settings.ui.selection_opacity))?;
@@ -1123,14 +1180,7 @@ impl SettingsStore {
                 preset: settings.keymap.preset.as_str(),
                 quick_search: settings.keymap.quick_search,
             },
-            tools: RawToolsSettingsOut {
-                editor: &settings.tools.editor,
-                shell: settings.tools.shell.as_deref().unwrap_or_default(),
-                terminal: settings.tools.terminal.as_deref().unwrap_or_default(),
-                editor_rules: &settings.tools.editor_rules,
-                editor_line_args: settings.tools.editor_line_args.as_deref(),
-                open_created_file_in_editor: settings.tools.open_created_file_in_editor,
-            },
+            tools,
             viewer: RawViewerSettingsOut {
                 default_mode: settings.viewer.default_mode.as_str(),
                 wrap_f3: settings.viewer.wrap_f3,
@@ -1351,6 +1401,8 @@ struct RawToolsSettings {
     editor_line_args: Option<Vec<String>>,
     #[serde(default)]
     open_created_file_in_editor: Option<bool>,
+    remote_edit_sync_mode: Option<String>,
+    remote_edit_max_bytes: Option<i64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1479,10 +1531,33 @@ struct RawToolsSettingsOut<'a> {
     terminal: &'a str,
     editor: &'a str,
     open_created_file_in_editor: bool,
+    remote_edit_sync_mode: &'static str,
+    remote_edit_max_bytes: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     editor_line_args: Option<&'a [String]>,
     #[serde(skip_serializing_if = "slice_is_empty")]
     editor_rules: &'a [EditorRule],
+}
+
+fn to_raw_tools_settings(tools: &ToolsSettings) -> Result<RawToolsSettingsOut<'_>, SettingsError> {
+    validate_editor_line_args(tools.editor_line_args.as_deref())?;
+    let remote_edit_max_bytes =
+        i64::try_from(tools.remote_edit_max_bytes).map_err(|_| SettingsError::InvalidChoice {
+            key: REMOTE_EDIT_MAX_BYTES_KEY.to_owned(),
+            value: tools.remote_edit_max_bytes.to_string(),
+            expected: format!("1..={}", i64::MAX),
+        })?;
+    validate_remote_edit_max_bytes(remote_edit_max_bytes)?;
+    Ok(RawToolsSettingsOut {
+        editor: &tools.editor,
+        shell: tools.shell.as_deref().unwrap_or_default(),
+        terminal: tools.terminal.as_deref().unwrap_or_default(),
+        editor_rules: &tools.editor_rules,
+        editor_line_args: tools.editor_line_args.as_deref(),
+        open_created_file_in_editor: tools.open_created_file_in_editor,
+        remote_edit_sync_mode: tools.remote_edit_sync_mode.as_str(),
+        remote_edit_max_bytes,
+    })
 }
 
 fn slice_is_empty<T>(slice: &[T]) -> bool {
@@ -1571,6 +1646,52 @@ pub(crate) fn validate_column_widths(
         ext: width("ext", ext)?,
         size: width("size", size)?,
         modified: width("modified", modified)?,
+    })
+}
+
+pub(crate) fn validate_remote_edit_max_bytes(value: i64) -> Result<u64, SettingsError> {
+    u64::try_from(value)
+        .ok()
+        .filter(|&bytes| bytes > 0)
+        .ok_or_else(|| SettingsError::InvalidRange {
+            key: REMOTE_EDIT_MAX_BYTES_KEY.to_owned(),
+            value,
+            min: 1,
+            max: i64::MAX,
+        })
+}
+
+fn parse_tools_settings(raw: RawToolsSettings) -> Result<ToolsSettings, SettingsError> {
+    let editor = raw.editor.unwrap_or_default();
+    validate_editor_setting(&editor)?;
+    let editor_rules = validate_editor_rules(
+        &raw.editor_rules
+            .into_iter()
+            .map(|r| helm_api::EditorRuleSnapshot {
+                extensions: r.extensions,
+                editor: r.editor,
+            })
+            .collect::<Vec<_>>(),
+    )?;
+    validate_editor_line_args(raw.editor_line_args.as_deref())?;
+    Ok(ToolsSettings {
+        shell: normalize_program_setting(raw.shell),
+        terminal: normalize_program_setting(raw.terminal),
+        editor,
+        editor_rules,
+        editor_line_args: raw.editor_line_args,
+        open_created_file_in_editor: raw.open_created_file_in_editor.unwrap_or(false),
+        remote_edit_sync_mode: raw
+            .remote_edit_sync_mode
+            .as_deref()
+            .map(RemoteEditSyncMode::parse)
+            .transpose()?
+            .unwrap_or_default(),
+        remote_edit_max_bytes: raw
+            .remote_edit_max_bytes
+            .map(validate_remote_edit_max_bytes)
+            .transpose()?
+            .unwrap_or(DEFAULT_REMOTE_EDIT_MAX_BYTES),
     })
 }
 
@@ -1709,31 +1830,7 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
             preset,
             quick_search: doc.keymap.quick_search.unwrap_or_default(),
         },
-        tools: ToolsSettings {
-            shell: normalize_program_setting(doc.tools.shell),
-            terminal: normalize_program_setting(doc.tools.terminal),
-            editor: {
-                let editor = doc.tools.editor.unwrap_or_default();
-                validate_editor_setting(&editor)?;
-                editor
-            },
-            editor_rules: validate_editor_rules(
-                &doc.tools
-                    .editor_rules
-                    .into_iter()
-                    .map(|r| helm_api::EditorRuleSnapshot {
-                        extensions: r.extensions,
-                        editor: r.editor,
-                    })
-                    .collect::<Vec<_>>(),
-            )?,
-            editor_line_args: {
-                let args = doc.tools.editor_line_args;
-                validate_editor_line_args(args.as_deref())?;
-                args
-            },
-            open_created_file_in_editor: doc.tools.open_created_file_in_editor.unwrap_or(false),
-        },
+        tools: parse_tools_settings(doc.tools)?,
         viewer: ViewerSettings {
             default_mode,
             wrap_f3: doc.viewer.wrap_f3.unwrap_or(false),
@@ -1981,6 +2078,161 @@ mod tests {
         let path = dir.path().join("settings.toml");
         std::fs::write(&path, body).expect("write fixture");
         (dir, SettingsStore::at(path))
+    }
+
+    #[test]
+    fn remote_edit_settings_default_and_persist() {
+        let (_dir, store) = store_with("version = 1\n[tools]\neditor = \"vim\"\n");
+        let command = serde_json::from_value(serde_json::json!({
+            "UpdateSettings": {
+                "remote_edit_sync_mode": "auto",
+                "remote_edit_max_bytes": i64::MAX
+            }
+        }))
+        .expect("update command");
+        let (before, after) = store.preview_update(command).expect("preview");
+        assert_eq!(store.load().expect("unchanged after preview"), before);
+
+        let defaults = tempfile::tempdir().expect("tempdir");
+        let default_store = SettingsStore::at(defaults.path().join("settings.toml"));
+        assert_eq!(
+            before.tools,
+            ToolsSettings {
+                editor: "vim".into(),
+                ..default_store.load().expect("missing file defaults").tools
+            }
+        );
+        default_store.save(&before).expect("save default values");
+        let written = std::fs::read_to_string(default_store.path()).expect("read defaults");
+        assert!(written.contains("remote_edit_sync_mode = \"prompt\""));
+        assert!(written.contains("remote_edit_max_bytes = 67108864"));
+
+        store.save(&after).expect("save non-default values");
+        let written = std::fs::read_to_string(store.path()).expect("read settings");
+        assert!(written.contains("remote_edit_sync_mode = \"auto\""));
+        assert!(written.contains("remote_edit_max_bytes = 9223372036854775807"));
+        assert_eq!(store.load().expect("reload"), after);
+    }
+
+    #[test]
+    fn remote_edit_settings_reject_invalid_toml() {
+        let (_dir, store) =
+            store_with("version = 1\n[tools]\nremote_edit_sync_mode = \"always\"\n");
+        assert_eq!(
+            store.load().expect_err("unknown mode"),
+            SettingsError::InvalidChoice {
+                key: "tools.remote_edit_sync_mode".into(),
+                value: "always".into(),
+                expected: "prompt | auto".into(),
+            }
+        );
+        for value in [0, -1] {
+            std::fs::write(
+                store.path(),
+                format!("version = 1\n[tools]\nremote_edit_max_bytes = {value}\n"),
+            )
+            .expect("write fixture");
+            assert_eq!(
+                store.load().expect_err("invalid byte cap"),
+                SettingsError::InvalidRange {
+                    key: "tools.remote_edit_max_bytes".into(),
+                    value,
+                    min: 1,
+                    max: i64::MAX,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn remote_edit_settings_reject_invalid_preview() {
+        let (_dir, store) = store_with("version = 1\n");
+        let mode = serde_json::from_value(serde_json::json!({
+            "UpdateSettings": { "remote_edit_sync_mode": "always" }
+        }))
+        .expect("update command");
+        let error = store.preview_update(mode).expect_err("unknown mode");
+        assert!(
+            matches!(error, crate::CoreError::SettingsInvalidChoice { key, value, expected }
+                if key == "tools.remote_edit_sync_mode" && value == "always" && expected == "prompt | auto")
+        );
+        for value in [0, -1] {
+            let command = serde_json::from_value(serde_json::json!({
+                "UpdateSettings": { "remote_edit_max_bytes": value }
+            }))
+            .expect("update command");
+            let error = store.preview_update(command).expect_err("invalid byte cap");
+            assert!(
+                matches!(error, crate::CoreError::SettingsInvalidChoice { key, value: raw, expected }
+                    if key == "tools.remote_edit_max_bytes" && raw == value.to_string()
+                        && expected == format!("1..={}", i64::MAX))
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(store.path()).expect("read original"),
+            "version = 1\n"
+        );
+    }
+
+    #[test]
+    fn remote_edit_settings_reject_invalid_save_source() {
+        let original = "version = 1\n";
+        let (_dir, store) = store_with(original);
+        assert_eq!(
+            store
+                .save_source("version = 1\n[tools]\nremote_edit_max_bytes = 0\n")
+                .expect_err("invalid byte cap"),
+            SettingsError::InvalidRange {
+                key: "tools.remote_edit_max_bytes".into(),
+                value: 0,
+                min: 1,
+                max: i64::MAX,
+            }
+        );
+        assert_eq!(
+            std::fs::read_to_string(store.path()).expect("read original"),
+            original
+        );
+    }
+
+    #[test]
+    fn remote_edit_settings_update_persists_and_reports_values() {
+        let (_dir, store) = store_with("version = 1\n");
+        let mut mounts = helm_vfs::MountTable::new();
+        let root = helm_vfs::VPath::from_segments(Vec::new());
+        mounts.mount(
+            root,
+            std::sync::Arc::new(helm_testkit::FakeVfs::builder().dir("/a").build()),
+        );
+        let pane = helm_vfs::VPath::parse("/a").expect("pane path");
+        let mut ws = crate::Workspace::new(mounts, pane.clone(), pane).expect("workspace");
+        ws.set_settings_store(store.clone());
+        let registry = crate::build_registry().expect("registry");
+        let update = |value| {
+            serde_json::from_value(serde_json::json!({ "UpdateSettings": value }))
+                .expect("update command")
+        };
+        crate::handle_command(
+            &mut ws,
+            &registry,
+            update(
+                serde_json::json!({ "remote_edit_sync_mode": "auto", "remote_edit_max_bytes": 1 }),
+            ),
+        )
+        .expect("save settings");
+        let saved = store.load().expect("load saved update");
+        let tools = serde_json::to_value(saved.snapshot().tools).expect("serialize tools snapshot");
+        assert_eq!(tools["remote_edit_sync_mode"], "auto");
+        assert_eq!(tools["remote_edit_max_bytes"], 1);
+        let error = crate::handle_command(
+            &mut ws,
+            &registry,
+            update(serde_json::json!({ "remote_edit_sync_mode": "prompt", "remote_edit_max_bytes": -1 })),
+        )
+        .expect_err("invalid cap");
+        assert_eq!(error.kind, helm_api::ApiErrorKind::SettingsInvalidChoice);
+        assert_eq!(error.target.as_deref(), Some("tools.remote_edit_max_bytes"));
+        assert_eq!(store.load().expect("invalid update left file alone"), saved);
     }
 
     #[test]
@@ -2540,12 +2792,9 @@ mod tests {
         let store = SettingsStore::at(dir.path().join("settings.toml"));
         let settings = Settings {
             tools: ToolsSettings {
-                shell: None,
                 terminal: Some(r"C:\Program Files\Terminal\terminal.exe".to_owned()),
                 editor: "nvim".to_owned(),
-                editor_rules: Vec::new(),
-                editor_line_args: None,
-                open_created_file_in_editor: false,
+                ..Default::default()
             },
             ..Settings::default()
         };
