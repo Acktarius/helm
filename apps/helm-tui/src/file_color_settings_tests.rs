@@ -165,12 +165,15 @@ fn file_color_settings_preview_dims_an_ignored_file_like_the_pane() {
         "version = 1\n[vcs]\ngit = true\ngit_dim_ignored = true\n",
     );
     let settle_by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let ignored = git_changes::pane_git_marker(helm_api::GitMarker::Ignored);
     let pane_color = loop {
         let buffer = screen_buffer(&mut app);
         let row = buffer.content().chunks(120).find_map(|cells| {
             let text: String = cells.iter().map(|cell| cell.symbol()).collect();
             let start = text.find("backup.zip")?;
-            text.contains("!!").then(|| cells[start].fg)
+            text.split_whitespace()
+                .any(|token| token == ignored)
+                .then(|| cells[start].fg)
         });
         if let Some(color) = row {
             break color;
