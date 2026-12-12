@@ -25,10 +25,16 @@ this boundary.
    fresh decision generation on failure. Preserve a finished origin's counts.
    Compute eligibility on bounded failure queries and keep listing work unchanged.
 3. Show exact actions in windows of 128, escaping controls and bidi overrides.
-   Bind the review digest to ordered actions, identities, origin and requester
-   so a fresh apply can compare it before prompting. Bind a separate BLAKE3
-   digest to the complete serialized launch request, including both job IDs,
-   version, fresh 128-bit nonce and 120-second deadline. Split at 4,096
+   Hash one canonical record with BLAKE3 for dry run and `--expect-digest`.
+   Include origin ID, requester and ordered action kinds, absolute paths,
+   attribute values, conflict choices and full source, destination parent
+   and overwrite fingerprints (volume, file ID, kind, size, modification time
+   and link count). Exclude all launch fields. Apply rebuilds the record,
+   compares the review digest before any prompt and stops on mismatch.
+   Embed that record unchanged without taking new fingerprints. Add version,
+   elevated job ID, creation time, fresh 128-bit nonce and 120-second deadline.
+   The helper checks a separate BLAKE3 digest of those exact channel bytes,
+   including the embedded record. Split at 4,096
    actions or 1 MiB. Each part requires its own consent.
 4. Launch the adjacent helper once through Windows UAC (runas) or Linux
    pkexec (auth_admin without retention). Require administrator protection
