@@ -31,7 +31,9 @@ Two unrelated failures remain. Commit `bdbb7cfb` records both on the unmodified 
 - `failure_decisions::failure_above_interrupted_cursor_retains_its_actual_identity` saw Paused instead of AwaitingDecision. The existing cancellable read maps a source-open failure to interruption while paused.
 - `app::file_color_settings_tests::file_color_settings_preview_dims_an_ignored_file_like_the_pane` timed out waiting for the old `!!` marker. The pane renders `I` for ignored files.
 
-## Native checks outstanding
+## Native checks deferred by the owner on 2026-12-12
+
+The owner authorized archiving and delivery without these checks. Closing the tasks does not establish that the checks passed.
 
 The package configuration tests cover the Debian paths, policy and release workflow. The release artifacts, installed permissions and operating system prompts still need verification.
 

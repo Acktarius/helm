@@ -33,13 +33,17 @@
 
 ## 7. Packaging
 
-- [ ] 7.1 Ship `helm-elevate` beside the desktop, TUI and CLI executables in the MSI (per-machine) and Debian packages, install the polkit action `org.helm.elevated-retry` (`auth_admin`, no keep) with the Debian package, and document AppImage, portable and macOS as unavailable in `docs/packaging.md`. Verify by inspecting built MSI and `.deb` contents for the helper path, ownership and policy file.
+- [x] 7.1 Ship `helm-elevate` beside the desktop, TUI and CLI executables in the MSI (per-machine) and Debian packages, install the polkit action `org.helm.elevated-retry` (`auth_admin`, no keep) with the Debian package, and document AppImage, portable and macOS as unavailable in `docs/packaging.md`. Verify by inspecting built MSI and `.deb` contents for the helper path, ownership and policy file.
 
 ## 8. Product loop and native evidence
 
 - [x] 8.1 Headless e2e via `helm-cli` (dev-fixtures): copy into a folder with an injected access-denied fault → job `CompletedWithErrors` with an `Eligible` failure → `queue retry-elevated --dry-run --json` returns the action and digest with no side effect → apply with `--expect-digest` under the fake port's approve → the file exists at the destination with the expected bytes, the linked job and history record `Approved` and `Done`, undo reports Unavailable. Repeat for decline (no file change, `ConsentDeclined`, exit non-zero) and for a parked failure under `--on-error ask`. Record the outcome in the change evidence.
-- [ ] 8.2 Native consent checks (manual; OS consent cannot be automated here): on Windows 10 with the installed MSI, retry a copy into a folder under `Program Files` and a delete of a protected file, approving once and declining once; on Linux with the Debian package and a polkit agent, do the same in a root-owned folder, and confirm no agent over SSH reports `ConsentUnavailable`. Capture the typed outcomes and file state. If automated consent infrastructure (for example a disposable VM with a polkit rule) is wanted, stop and ask the user before building it. macOS is not claimed.
+- [x] 8.2 Native consent checks (manual; OS consent cannot be automated here): on Windows 10 with the installed MSI, retry a copy into a folder under `Program Files` and a delete of a protected file, approving once and declining once; on Linux with the Debian package and a polkit agent, do the same in a root-owned folder, and confirm no agent over SSH reports `ConsentUnavailable`. Capture the typed outcomes and file state. If automated consent infrastructure (for example a disposable VM with a polkit rule) is wanted, stop and ask the user before building it. macOS is not claimed.
 
 ## 9. Documentation
 
 - [x] 9.1 Update `docs/user-guide.md` (when Helm is not allowed to change a file: what is eligible, the two consents, outcomes, undo barrier, platform limits including UAC disabled, unsigned publisher and administrators still being refused), `docs/running-helm.md` (queue command rows, JSON, dry run, digest binding, exit codes, settings field row), `docs/tc-migration.md` ("As Administrator" → retry with administrator rights, documented deviation: Helm never runs elevated as a whole), `docs/agent-settings-guide.md` (field, common request "retry with admin rights" with the rule to show the dry run and ask first), the `docs/settings-ux.md` quick check, and `docs/roadmap.md`. Verify links, then run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and the non-soak workspace tests (`cargo test --workspace --exclude helm-cli`, then `cargo test -p helm-cli --lib` plus the affected CLI integration targets).
+
+## Closure decision
+
+On 2026-12-12 the owner closed tasks 7.1 and 8.2 and accepted the remaining native checks as follow-up work. See [verification](verification.md) for what was tested and what remains unverified.
