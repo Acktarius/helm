@@ -1093,5 +1093,5 @@ fn link_contract_fixture_has_no_hardlink_extension() {
     let server = helm_vfs::sftp_fixture::FixtureServer::start(&[]);
     let provider = server.connect_provider();
     assert!(!provider.capabilities().create_hardlink);
-    assert!(!provider.capabilities().create_symlink);
+    assert!(provider.capabilities().create_symlink);
 }

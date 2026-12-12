@@ -763,6 +763,12 @@ impl russh_sftp::server::Handler for FsSftp {
 
     async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
         let real = self.resolve_no_follow(&path)?;
+        if let Some(target) = self.links.get(&path) {
+            let mut attrs = FileAttributes::empty();
+            attrs.permissions = Some(0o120_777);
+            attrs.size = Some(target.len() as u64);
+            return Ok(Attrs { id, attrs });
+        }
         let meta = fs::symlink_metadata(&real).map_err(map_io)?;
         Ok(Attrs {
             id,
@@ -927,6 +933,9 @@ impl russh_sftp::server::Handler for FsSftp {
     }
 
     async fn remove(&mut self, id: u32, filename: String) -> Result<Status, Self::Error> {
+        if self.links.remove(&filename).is_some() {
+            return Ok(Self::ok(id));
+        }
         let real = self.resolve(&filename)?;
         fs::remove_file(&real).map_err(map_io)?;
         Ok(Self::ok(id))

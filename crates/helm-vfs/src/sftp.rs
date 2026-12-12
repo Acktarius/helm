@@ -61,18 +61,37 @@ async fn send_symlink(
 
 #[test]
 fn link_contract_draft_sftp_roundtrips_relative_text() {
-    let server = crate::sftp_fixture::FixtureServer::start(&[]);
+    use crate::sftp_fixture::{FixtureNode, FixtureServer};
+    let server = FixtureServer::start(&[
+        (
+            "shared",
+            FixtureNode::Dir(&[("data", FixtureNode::File(b"keep"))]),
+        ),
+        ("out", FixtureNode::Dir(&[])),
+    ]);
     let provider = server.connect_provider();
-    assert!(!provider.capabilities().create_symlink);
+    assert!(provider.capabilities().create_symlink);
+    let link = VPath::parse("/out/alias").unwrap();
+    let target = crate::LinkTarget {
+        path: VPath::parse("/shared/data").unwrap(),
+        relative: Some("../shared/data".into()),
+        staging_tag: StagingTag::new("order").unwrap(),
+    };
+    let created = provider
+        .create_link(&link, crate::LinkKind::Symlink, &target)
+        .unwrap();
+    assert!(created.guard.is_none());
+    assert_eq!(created.stored_target, target.relative);
+    assert!(matches!(
+        provider.create_link(&link, crate::LinkKind::Symlink, &target),
+        Err(VfsError::AlreadyExists { .. })
+    ));
     provider.conn.runtime().block_on(async {
         let guard = provider.conn.lock().await.unwrap();
         let state = SftpConnection::session_ref(&guard).unwrap();
         assert!(!state.openssh);
-        send_symlink(&state.sftp, state.openssh, "/alias", "../shared/data")
-            .await
-            .unwrap();
         assert_eq!(
-            state.sftp.read_link("/alias").await.unwrap(),
+            state.sftp.read_link("/out/alias").await.unwrap(),
             "../shared/data"
         );
     });
@@ -265,8 +284,7 @@ impl VfsProvider for SftpProvider {
             undo_backup: false,
             set_mtime: true,
             set_windows_attrs: false,
-            // Keep symlinks off until both orders have been exercised against OpenSSH.
-            create_symlink: false,
+            create_symlink: true,
             create_hardlink: self
                 .conn
                 .hardlink

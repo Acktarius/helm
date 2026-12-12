@@ -2846,7 +2846,7 @@ overwritten.
   or use a junction for a folder or a hard link for a file.
 
 Keep targets and destination on the same provider. SFTP hard links require
-the server extension. Remote symbolic links remain disabled pending OpenSSH
-verification. Undo removes only the recorded link. It refuses a changed link
+the server extension. SFTP symbolic links can store absolute or relative
+paths. Undo removes only the recorded link. It refuses a changed link
 or the last name of a hard-linked file. Without reliable identity, including
 on SFTP, remove the link manually.

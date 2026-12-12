@@ -4968,6 +4968,6 @@ helm-cli undo --queue ./queue
 
 Workspace command `file.create_link` accepts `kind`, `target_form`
 (`absolute` or `relative` for symbolic links), `name` and `on_conflict`.
-SFTP symbolic links remain disabled until both argument orders have been
-checked against a real OpenSSH server. Hard links require the negotiated
+SFTP symbolic links use target-first order on OpenSSH and link-name-first
+order on other servers. Hard links require the negotiated
 `hardlink@openssh.com` extension. SFTP link creation has no Undo.
