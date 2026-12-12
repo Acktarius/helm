@@ -250,40 +250,81 @@ fn parked_attempt_reparks_on_refusal_and_continues_on_success() {
     assert_eq!(engine.wait(id), Some(JobState::Completed));
 }
 
+const CRASH_JOURNAL: &str = "HELM_TEST_ELEVATED_CRASH_JOURNAL";
+const CHECKPOINT_EXIT: i32 = 86;
+
 #[test]
-fn interrupted_elevation_never_relaunches_or_repeats_a_done_action() {
+#[ignore = "spawned once per durable checkpoint by the recovery test"]
+fn elevated_crash_child() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    let Some(path) = std::env::var_os(CRASH_JOURNAL) else {
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let at = path
+        .file_stem()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    // Ensure every checkpoint emits an event, independent of host timing.
+    struct Tick(Instant, AtomicU64);
+    impl helm_ops::Clock for Tick {
+        fn now(&self) -> Instant {
+            self.0 + Duration::from_secs(self.1.fetch_add(1, Ordering::Relaxed))
+        }
+    }
     let vfs = local();
-    let port = Arc::new(FakeElevationPort::new(vfs.clone()));
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("queue.jsonl");
-    let engine = Engine::open(vfs.clone(), Journal::open(&path).unwrap(), |_| {}).unwrap();
-    engine.set_elevation_port(port.clone());
+    let engine = Engine::open(vfs.clone(), Journal::open(&path).unwrap(), move |_| {
+        let log = std::fs::read_to_string(&path).unwrap();
+        if log
+            .lines()
+            .filter(|line| line.contains("\"Elevation\""))
+            .count()
+            == at
+        {
+            // Exit on the worker, before it can return to the helper or
+            // write a terminal record. No Rust destructors run.
+            std::process::exit(CHECKPOINT_EXIT);
+        }
+    })
+    .unwrap()
+    .with_clock(Arc::new(Tick(Instant::now(), AtomicU64::new(0))));
+    engine.set_elevation_port(Arc::new(FakeElevationPort::new(vfs.clone())));
     let id = three_failures(&engine, &vfs);
     let child = engine.retry_elevated(id, &[], None, None).unwrap();
-    assert_eq!(engine.wait(child), Some(JobState::Completed));
-    drop(engine);
-    let log = std::fs::read_to_string(&path).unwrap();
-    let mut checkpoints = 0;
-    for (i, line) in log.lines().enumerate() {
-        if !line.contains("\"Elevation\"") {
-            continue;
-        }
-        checkpoints += 1;
-        let checkpoint = dir.path().join(format!("checkpoint-{i}"));
-        std::fs::write(
-            &checkpoint,
-            log.lines()
-                .take(i + 1)
-                .map(|row| format!("{row}\n"))
-                .collect::<String>(),
-        )
-        .unwrap();
+    engine.wait(child);
+}
+
+#[test]
+fn interrupted_elevation_never_relaunches_or_repeats_a_done_action() {
+    let dir = tempfile::tempdir().unwrap();
+    // Approval, three item results and the final consent record.
+    for checkpoints in 1usize..=5 {
+        let checkpoint = dir.path().join(format!("{checkpoints}.jsonl"));
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "elevated_retry::elevated_crash_child",
+                "--ignored",
+            ])
+            .env(CRASH_JOURNAL, &checkpoint)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(CHECKPOINT_EXIT));
         // Even if somebody removed all targets after the crash, the journal
         // alone must exclude completed items from the next review.
         let restored = local();
         let recovered_port = Arc::new(FakeElevationPort::new(restored.clone()));
         let reopened = Engine::open(restored, Journal::open(checkpoint).unwrap(), |_| {}).unwrap();
         reopened.set_elevation_port(recovered_port.clone());
+        let jobs = reopened.jobs();
+        assert_eq!(jobs.len(), 2);
+        let (id, child) = (jobs[0].id, jobs[1].id);
+        assert_eq!(jobs[1].state, JobState::Failed);
         reopened.resume_recovered();
         let outcomes = reopened.elevation_audit(child).unwrap().outcomes;
         let done = (checkpoints - 1).min(3);
@@ -299,9 +340,7 @@ fn interrupted_elevation_never_relaunches_or_repeats_a_done_action() {
         let next = reopened.elevation_plan(id, &[], None).unwrap();
         assert_eq!(next.indices, (done as u32..3).collect::<Vec<_>>());
         assert!(recovered_port.requests().is_empty());
-        assert_eq!(port.requests().len(), 1);
     }
-    assert_eq!(checkpoints, 5);
 }
 
 fn three_failures(engine: &Engine, vfs: &FakeVfs) -> helm_api::JobId {
