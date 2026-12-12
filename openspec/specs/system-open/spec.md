@@ -1,13 +1,17 @@
 # system-open Specification
 
 ## Purpose
-TBD - created by archiving change quick-view-focus-and-rich-preview. Update Purpose after archive.
+
+Helm opens ordinary files in the user's default application. It routes
+navigation, executable launches and network shares separately so each
+action uses the appropriate platform behavior.
+
 ## Requirements
 ### Requirement: A local file opens with the OS default handler
 
 The command `file.open_system` SHALL open its target path with the
 operating system's default handler (the `xdg-open` family: `xdg-open` on
-Linux, `open` on macOS, `cmd /C start` on Windows) as a detached process
+Linux, `open` on macOS, `explorer.exe` on Windows) as a detached process
 that outlives the workspace, resolving the target from the active cursor
 when no explicit path is given. The spawn MUST NOT block the workspace and
 MUST NOT capture the child's lifetime.
@@ -22,6 +26,11 @@ MUST NOT capture the child's lifetime.
 
 - **WHEN** `file.open_system` targets a local path containing spaces
 - **THEN** the spawned opener receives the exact path as one argument
+
+#### Scenario: Opening a document on Windows shows no command prompt
+
+- **WHEN** the user double-clicks an HTML file or presses Enter on it in a Windows pane
+- **THEN** Helm passes the file path directly to Explorer for the default browser to open, without starting a command prompt
 
 ### Requirement: Non-local and failing targets refuse with typed errors
 

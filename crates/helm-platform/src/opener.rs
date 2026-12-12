@@ -22,7 +22,7 @@
 //! | -- | ----------- | ---------- |
 //! | Linux | `xdg-open <path>` | `xdg-open <url>` |
 //! | macOS | `open <path>` | `open <url>` |
-//! | Windows | `cmd /C start "" <path>` | `explorer.exe <url>` |
+//! | Windows | `explorer.exe <path>` | `explorer.exe <url>` |
 //! | other | none → [`OpenerError::NotConfigured`] |
 //!
 //! Inject either behind `dyn SystemOpener` (or a generic bound). Prefer
@@ -339,10 +339,10 @@ fn opener_command_arg(target: &OsStr) -> Option<Command> {
     }
     #[cfg(target_os = "windows")]
     {
-        let mut cmd = Command::new("cmd");
-        // `cmd /C start "" <path>` — the empty title argument keeps `start`
-        // from mistaking a quoted path for the window title.
-        cmd.arg("/C").arg("start").arg("").arg(target);
+        // Let Explorer resolve the association without flashing a console
+        // or interpreting filename characters as cmd syntax.
+        let mut cmd = Command::new(opener_program_name());
+        cmd.arg(target);
         Some(cmd)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
@@ -364,7 +364,7 @@ fn opener_program_name() -> &'static str {
     }
     #[cfg(target_os = "windows")]
     {
-        "cmd"
+        "explorer.exe"
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
@@ -1060,6 +1060,15 @@ mod tests {
             .filter(|arg| arg.to_string_lossy() == url)
             .collect();
         assert_eq!(matching.len(), 1, "URL must be one exact argv value");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn opening_html_bypasses_the_console_and_preserves_the_exact_path() {
+        let path = Path::new(r"C:\My files\č & 100%\index.html");
+        let cmd = opener_command(path).expect("Windows has a system opener");
+        assert_eq!(cmd.get_program(), "explorer.exe");
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), [path.as_os_str()]);
     }
 
     #[test]
