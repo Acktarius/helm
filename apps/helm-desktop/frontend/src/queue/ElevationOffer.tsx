@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
-import type { ElevationAction, ElevationPlan, ElevationReason, FailureElevation, JobInfo } from "../generated/api";
+import type { ElevationAction, ElevationPlan, ElevationReason, FailureElevation, JobError, JobInfo } from "../generated/api";
 import { displayPathText } from "../nativePath";
 import type { QueueDispatchFn } from "./store";
 
@@ -49,28 +49,43 @@ export function outcomeText(value: unknown): string {
 export function ElevationOffer(props: {
   job: JobInfo;
   item?: number;
+  all?: boolean;
+  issues?: JobError[];
   facts?: FailureElevation | null;
   dispatch?: QueueDispatchFn;
 }) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const [review, setReview] = createSignal<ElevationPlan>();
-  const [waiting, setWaiting] = createSignal(false);
-  async function request(plan?: ElevationPlan) {
+  const [attempt, setAttempt] = createSignal<number>();
+  const waiting = () => {
+    const id = attempt();
+    if (id == null) return false;
+    const link = props.all ? props.issues?.find(row => row.elevation?.job === id)?.elevation : props.facts;
+    return link?.job !== id || !link.consent;
+  };
+  const [start, setStart] = createSignal(0);
+  async function request(plan?: ElevationPlan, page?: number) {
     if (busy() || !props.dispatch) return;
     setBusy(true);
     setError("");
     try {
       const result = await props.dispatch({ RetryElevated: {
         job: props.job.id, items: props.item == null ? [] : [props.item],
-        generation: props.item == null ? props.job.generation : null,
-        dry_run: !plan, expect_digest: plan?.digest ?? null, offset: 0, len: 128,
+        generation: !props.all && props.item == null ? props.job.generation : null,
+        dry_run: !plan || page != null, expect_digest: plan?.digest ?? null, offset: page ?? 0, len: 128,
       }});
-      if (result && "ElevationPlan" in result && result.ElevationPlan.count === 1) {
-        setReview(result.ElevationPlan);
+      if (result && "ElevationPlan" in result) {
+        const next = result.ElevationPlan;
+        if (!next.actions.length || (!props.all && next.count !== 1) ||
+            (plan && (next.digest !== plan.digest || next.count !== plan.count))) {
+          throw new Error("The actions changed. Review the current issues.");
+        }
+        setStart(page ?? 0);
+        setReview(next);
       } else if (result && "ElevatedJob" in result) {
         setReview(undefined);
-        setWaiting(true);
+        setAttempt(result.ElevatedJob);
       } else throw new Error("The action changed. Review the current failure.");
     } catch (e) {
       setReview(undefined);
@@ -84,10 +99,10 @@ export function ElevationOffer(props: {
   return <>
     <Show when={props.facts?.job}>{id => <p>Job #{id()} · {outcomeText(props.facts?.consent)} · {outcomeText(props.facts?.outcome)}</p>}</Show>
     <Show when={unavailable()}>{text => <p>{text()}</p>}</Show>
-    <Show when={waiting() && !props.facts?.consent}><p role="status">Waiting for administrator approval</p></Show>
-    <Show when={props.facts?.eligibility === "Eligible" && props.dispatch && (!waiting() || props.facts?.consent)}>
-      <button type="button" class="conflict-card__btn" data-decision="RetryElevated" disabled={busy()} onClick={() => void request()}>
-        Retry with administrator rights{props.item == null ? " (E)" : ""}
+    <Show when={waiting()}><p role="status">Waiting for administrator approval</p></Show>
+    <Show when={(props.all || props.facts?.eligibility === "Eligible") && props.dispatch && !waiting()}>
+      <button type="button" class="conflict-card__btn" data-decision="RetryElevated" data-elevate-all={props.all ? "" : undefined} disabled={busy()} onClick={() => void request()}>
+        Retry with administrator rights{props.all ? " (all eligible issues)" : props.item == null ? " (E)" : ""}
       </button>
     </Show>
     <Show when={error()}><p role="alert">{error()}</p></Show>
@@ -95,10 +110,20 @@ export function ElevationOffer(props: {
       <dialog class="elevation-review" aria-label="Review administrator retry" ref={el => queueMicrotask(() => { if (el.isConnected) el.showModal(); })}
         onCancel={() => setReview(undefined)} onKeyDown={event => event.stopPropagation()}>
         <h2>Retry with administrator rights</h2>
-        <p>{plan.count} action. Helm cannot undo this change. Your system will ask for approval.</p>
+        <p>{plan.count} {plan.count === 1 ? "action" : "actions"}. Helm cannot undo these changes.
+          Your system will ask for approval{plan.prompts > 1 ? " " + plan.prompts + " times" : ""}.</p>
+        <Show when={plan.ineligible_count}><p>Excluded issues: {plan.ineligible_count}</p></Show>
+        <Show when={plan.count > 128}><p>Showing {start()+1}–{start()+plan.actions.length} of {plan.count}</p></Show>
         <ol><For each={plan.actions}>{action => <li><bdi>{describe(action)}</bdi></li>}</For></ol>
         <button type="button" class="conflict-card__btn" disabled={busy()} onClick={() => setReview(undefined)}>Cancel</button>
-        <button type="button" class="conflict-card__btn" data-approve-elevation disabled={busy()} onClick={() => void request(plan)}>Continue</button>
+        <Show when={start() > 0}>
+          <button type="button" disabled={busy()} onClick={() => void request(plan, Math.max(0, start()-128))}>Previous</button>
+        </Show>
+        <Show when={start()+plan.actions.length < plan.count} fallback={
+          <button type="button" class="conflict-card__btn" data-approve-elevation disabled={busy()} onClick={() => void request(plan)}>Continue</button>
+        }>
+          <button type="button" disabled={busy()} onClick={() => void request(plan, start()+plan.actions.length)}>Next</button>
+        </Show>
       </dialog>
     }</Show>
   </>;

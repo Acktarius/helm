@@ -7177,8 +7177,8 @@ function App(props: AppProps) {
                       // Best-effort: the dialog keeps the last honest page.
                     });
                   }}
-                  onNeedJobErrors={(id) => {
-                    void queue.refreshJobErrors(id).catch(() => {
+                  onNeedJobErrors={(id, offset) => {
+                    void queue.refreshJobErrors(id, offset).catch(() => {
                       // Best-effort: Issues stays empty until a later retry.
                     });
                   }}

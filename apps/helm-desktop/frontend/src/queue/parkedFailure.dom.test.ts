@@ -101,3 +101,54 @@ it("administrator retry shows exact actions and passes the reviewed digest only 
   host.querySelector<HTMLButtonElement>("[data-approve-elevation]")!.click();
   await vi.waitFor(() => expect(sent[1]).toMatchObject({ RetryElevated: { job: 19, dry_run: false, expect_digest: "review" } }));
 });
+
+it("administrator retry reviews every eligible issue in a finished job before approval", async () => {
+  const job = { ...failure(), state: "CompletedWithErrors" as const, failure_count: 2, parked_failure: null, decisions: null };
+  const sent: Command[] = [];
+  HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+  const errors = ["/one","/two"].map(path => ({
+    path, reason: "Access denied", elevation: { eligibility: "Eligible" as const, job: null, consent: null, outcome: null }
+  }));
+  const host = mount(() => createComponent(TransferDetails, { job, observation: undefined,
+    jobErrors: { errors, total: errors.length }, onClose: () => {}, onAction: () => {},
+    onLoadFileOutcomes: () => {}, onNeedJobErrors: () => {}, onAcknowledgeIssues: () => {},
+    onElevate: async c => {
+      sent.push(c);
+      if (typeof c === "object" && "RetryElevated" in c && c.RetryElevated.dry_run) {
+        return { ElevationPlan: {
+          digest: "both", count: 2, items: [0,1], prompts: 1, ineligible: [], ineligible_count: 0,
+          actions: errors.map(({path},i) => ({ RemoveFile: { source: {
+            path, identity: { volume: 1, id: [i,0], directory: false, size: 2, modified: 3, links: 1 }
+          } } }))
+        }};
+      }
+      return { ElevatedJob: 20 };
+    }
+  }));
+  host.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1]!.click();
+  const offer=host.querySelector<HTMLButtonElement>("[data-elevate-all]");
+  expect(offer).not.toBeNull();
+  offer!.click();
+  await vi.waitFor(() => expect(host.querySelectorAll(".elevation-review li")).toHaveLength(2));
+  expect(host.querySelector(".elevation-review")?.textContent).toContain("/two");
+  expect(sent).toHaveLength(1);
+  host.querySelector<HTMLButtonElement>("[data-approve-elevation]")!.click();
+  await vi.waitFor(() => expect(sent[1]).toMatchObject({ RetryElevated: { items: [], generation: null, dry_run: false, expect_digest: "both" } }));
+});
+
+it("administrator retry addresses the actual issue index on a later page", async () => {
+  const job = { ...failure(), state: "CompletedWithErrors" as const, failure_count: 51, parked_failure: null, decisions: null };
+  const sent: Command[] = [];
+  const load = vi.fn();
+  HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+  const host = mount(() => createComponent(TransferDetails, { job, observation: undefined,
+    jobErrors: { offset: 50, errors: [{path:"/last", reason:"Access denied", elevation:{eligibility:"Eligible"}}], total: 51 },
+    onClose: () => {}, onAction: () => {}, onLoadFileOutcomes: () => {}, onNeedJobErrors: load,
+    onAcknowledgeIssues: () => {}, onElevate: async c => { sent.push(c); return null; }
+  }));
+  host.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1]!.click();
+  host.querySelector<HTMLButtonElement>('li [data-decision="RetryElevated"]')!.click();
+  await vi.waitFor(() => expect(sent[0]).toMatchObject({ RetryElevated: {items:[50],dry_run:true} }));
+  host.querySelector<HTMLButtonElement>('[aria-label="Previous issues"]')!.click();
+  expect(load).toHaveBeenCalledWith(19,0);
+});

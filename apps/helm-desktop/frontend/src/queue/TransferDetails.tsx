@@ -1,4 +1,3 @@
-import type { QueueDispatchFn } from "./store";
 import { ElevationOffer, outcomeText } from "./ElevationOffer";
 /**
  * Job-addressed transfer details dialog — OPERATIONS.md "Transfer details
@@ -11,7 +10,7 @@ import { ElevationOffer, outcomeText } from "./ElevationOffer";
 import { displayPath, displayPathText } from "../nativePath";
 import { For, Index, Show, createEffect, createMemo, createSignal, on, onMount } from "solid-js";
 
-import type { FailureDecision, FileOutcomeWindow, JobErrorWindow, JobInfo, Observation, ProviderRecoveryRef } from "../generated/api";
+import type { FailureDecision, FileOutcomeWindow, JobInfo, Observation, ProviderRecoveryRef } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { closeShellDialog } from "../overlays/dialog";
 import { Glyph } from "../overlays/Glyph";
@@ -23,7 +22,7 @@ import { FailureQuestion } from "./FailureQuestion";
 import { parseSpeedLimit, speedLimitText } from "../transferOptions";
 import { transferFacts } from "./transferFacts";
 import { controlsFor, type JobAction } from "./controls";
-import { jobActionBusy, type PendingAction } from "./store";
+import { JOB_ERRORS_WINDOW, jobActionBusy, type IssuePage, type PendingAction, type QueueDispatchFn } from "./store";
 import {
   FILE_OUTCOME_PAGE_SIZE,
   fileOutcomeIcon,
@@ -51,14 +50,14 @@ export interface TransferDetailsProps {
   fileOutcomes?: FileOutcomeWindow;
   /** Absolute file index of `fileOutcomes.rows[0]`. */
   fileOutcomesOffset?: number;
-  jobErrors?: JobErrorWindow;
+  jobErrors?: IssuePage;
   onClose: () => void;
   onSetSpeedLimit?: (job: number, limit: number | null) => Promise<void>;
   onAction: (job: JobInfo, action: JobAction) => void;
   onElevate?: QueueDispatchFn;
   onResolveFailure?: (decision: FailureDecision, observed: JobInfo) => Promise<void>;
   onLoadFileOutcomes: (jobId: number, offset: number, len: number) => void;
-  onNeedJobErrors: (jobId: number) => void;
+  onNeedJobErrors: (jobId: number, offset?: number) => void;
   onAcknowledgeIssues: (jobId: number, version: number) => void;
   /**
    * Resolve the addressed Stop-retrying run for a live waiting ref
@@ -179,6 +178,7 @@ export function TransferDetails(props: TransferDetailsProps) {
         props.observation.file_outcomes.failed +
         props.observation.file_outcomes.pending
       : 0);
+  const issueOffset = () => props.jobErrors?.offset ?? 0;
   const issuesTotal = () => props.jobErrors?.total ?? props.job.failure_count;
 
   onMount(() => {
@@ -613,12 +613,25 @@ export function TransferDetails(props: TransferDetailsProps) {
 
           <Show when={tab() === "issues"}>
             <div class="transfer-details__issues" role="tabpanel">
+              <Show when={isTerminal() && issuesTotal() > 1 && props.jobErrors?.errors.some(row => row.elevation?.eligibility === "Eligible")}>
+                <ElevationOffer job={props.job} all dispatch={props.onElevate} issues={props.jobErrors?.errors} />
+              </Show>
+              <Show when={issuesTotal() > JOB_ERRORS_WINDOW}>
+                <nav aria-label="Issue pages">
+                  <button type="button" aria-label="Previous issues" disabled={!issueOffset()}
+                    onClick={() => props.onNeedJobErrors(props.job.id, Math.max(0, issueOffset()-JOB_ERRORS_WINDOW))}>Previous</button>
+                  <span>{issueOffset()+1}–{issueOffset()+(props.jobErrors?.errors.length ?? 0)} of {issuesTotal()}</span>
+                  <button type="button" aria-label="Next issues"
+                    disabled={(props.jobErrors?.errors.length ?? 0) < JOB_ERRORS_WINDOW || issueOffset()+JOB_ERRORS_WINDOW >= issuesTotal()}
+                    onClick={() => props.onNeedJobErrors(props.job.id, issueOffset()+JOB_ERRORS_WINDOW)}>Next</button>
+                </nav>
+              </Show>
               <ul class="transfer-details__issue-list" aria-label="Job errors">
                 <For each={props.jobErrors?.errors ?? []}>
                   {(err, i) => (
                     <li>
                       {displayPath(err.path)}: {displayPathText(err.reason)}{err.kind ? ` (${err.kind})` : ""}
-                      <ElevationOffer job={props.job} item={i()} facts={err.elevation} dispatch={props.onElevate} />
+                      <ElevationOffer job={props.job} item={issueOffset() + i()} facts={err.elevation} dispatch={props.onElevate} />
                     </li>
                   )}
                 </For>

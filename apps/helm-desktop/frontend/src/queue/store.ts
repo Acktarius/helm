@@ -41,7 +41,8 @@ import {
   type HistoryFilterState,
 } from "./historyFilter";
 
-const JOB_ERRORS_WINDOW = 50;
+export const JOB_ERRORS_WINDOW = 50;
+export type IssuePage = JobErrorWindow & { offset?: number };
 
 /**
  * Command pending/refusal feedback for one job's addressed control
@@ -71,7 +72,7 @@ export interface QueueStore {
   /** Authoritative global undo status; undefined only until the first query lands. */
   undo: Accessor<UndoInfo | undefined>;
   job: (id: number) => Accessor<JobInfo | null | undefined>;
-  jobErrors: (id: number) => Accessor<JobErrorWindow | undefined>;
+  jobErrors: (id: number) => Accessor<IssuePage | undefined>;
   /** `Query::QueueSummary` — the closed band's authority; undefined until the first query lands. */
   queueSummary: Accessor<QueueSummary | undefined>;
   /**
@@ -129,7 +130,7 @@ export interface QueueStore {
   refreshJobs: () => Promise<JobInfo[]>;
   refreshUndo: () => Promise<UndoInfo>;
   refreshJob: (id: number) => Promise<JobInfo | null>;
-  refreshJobErrors: (id: number) => Promise<JobErrorWindow>;
+  refreshJobErrors: (id: number, offset?: number) => Promise<JobErrorWindow>;
   refreshQueueSummary: () => Promise<QueueSummary>;
   refreshTransferDetail: (id: number) => Promise<Observation>;
   /**
@@ -203,7 +204,7 @@ export function createQueueStore(deps: {
   const [jobs, setJobs] = createSignal<JobInfo[]>([]);
   const [undo, setUndo] = createSignal<UndoInfo>();
   const [jobById, setJobById] = createSignal<Record<number, JobInfo | null>>({});
-  const [errorsById, setErrorsById] = createSignal<Record<number, JobErrorWindow>>({});
+  const [errorsById, setErrorsById] = createSignal<Record<number, IssuePage>>({});
   const [queueSummary, setQueueSummary] = createSignal<QueueSummary>();
   const [activeWindow, setActiveWindow] = createSignal<QueueWindowState>();
   const [historyWindow, setHistoryWindow] = createSignal<QueueWindowState>();
@@ -281,15 +282,15 @@ export function createQueueStore(deps: {
     return result.Undo;
   }
 
-  async function refreshJobErrors(id: number): Promise<JobErrorWindow> {
+  async function refreshJobErrors(id: number, offset = 0): Promise<JobErrorWindow> {
     const result = await deps.query({
-      JobErrors: { job: id, offset: 0, len: JOB_ERRORS_WINDOW },
+      JobErrors: { job: id, offset, len: JOB_ERRORS_WINDOW },
     });
     if (!("JobErrors" in result)) {
       throw new Error(`expected a JobErrors result, got ${Object.keys(result)[0]}`);
     }
     visibleErrors.add(id);
-    setErrorsById((prev) => ({ ...prev, [id]: result.JobErrors }));
+    setErrorsById((prev) => ({ ...prev, [id]: offset ? { ...result.JobErrors, offset } : result.JobErrors }));
     return result.JobErrors;
   }
 
@@ -623,7 +624,7 @@ export function createQueueStore(deps: {
     const addressedJob = refreshJob(jobId);
     const tasks: Promise<unknown>[] = [jobs, addressedJob, refreshUndo()];
     if (visibleErrors.has(jobId)) {
-      tasks.push(refreshJobErrors(jobId));
+      tasks.push(refreshJobErrors(jobId, errorsById()[jobId]?.offset));
     }
     if (panelOpen()) {
       const active = activeWindow();
