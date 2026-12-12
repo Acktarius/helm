@@ -18,6 +18,10 @@ pub const CATALOGUE_MAX_LEN: u32 = 256;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CatalogueProtocol {
+    Ftp,
+    Ftps,
+    #[serde(rename = "webdav")]
+    WebDav,
     /// SMB endpoint (server or exact share).
     Smb,
     /// SFTP endpoint Helm can connect to itself.

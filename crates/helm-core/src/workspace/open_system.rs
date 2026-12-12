@@ -60,6 +60,14 @@ fn unavailable_matches_connected(
     location: &crate::Location,
 ) -> bool {
     match remote {
+        Some(helm_api::RemoteRouteIdentity::Transfer {
+            transport,
+            host,
+            port,
+            username,
+            root,
+            ..
+        }) => crate::locations::transfer_id(*transport, username, host, *port, root) == location.id,
         Some(helm_api::RemoteRouteIdentity::Sftp {
             host,
             port,
@@ -85,6 +93,7 @@ fn connected_folder(
     remote: &helm_api::RemoteRouteIdentity,
 ) -> Option<VPath> {
     let (helm_api::RemoteRouteIdentity::Smb { relative_path, .. }
+    | helm_api::RemoteRouteIdentity::Transfer { relative_path, .. }
     | helm_api::RemoteRouteIdentity::Sftp { relative_path, .. }) = remote;
     let mut folder = VPath::from_os_path(&location.root).ok()?;
     for part in relative_path.split('/').filter(|part| !part.is_empty()) {
@@ -318,6 +327,7 @@ impl Workspace {
         let attempt = self.next_routed_attempt();
         self.begin_routed_attempt(
             ConnectionAttemptBeginArgs {
+                transport: Default::default(),
                 attempt,
                 action: None,
                 kind: "smb".to_owned(),

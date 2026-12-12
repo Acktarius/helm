@@ -947,6 +947,7 @@ fn remote_target(
         kind: match descriptor.kind {
             ConnectionKind::Sftp => crate::ConnectionKind::Sftp,
             ConnectionKind::Smb => crate::ConnectionKind::Smb,
+            _ => return Err(Failure::Remote),
         },
         host: descriptor.host.to_ascii_lowercase(),
         port: descriptor.port,

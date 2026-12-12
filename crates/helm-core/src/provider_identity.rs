@@ -31,6 +31,21 @@ pub fn provider_identity(
         VfsProviderKind::Unknown => fallback(ApiProviderKind::Unknown, "Unknown"),
         VfsProviderKind::Local => local_identity(path, locations),
         VfsProviderKind::Sftp => remote_identity(path, locations),
+        VfsProviderKind::Ftp | VfsProviderKind::WebDav => {
+            let mut identity = remote_identity(path, locations);
+            identity.kind = match base {
+                VfsProviderKind::WebDav => ApiProviderKind::WebDav,
+                _ if path
+                    .segments()
+                    .get(1)
+                    .is_some_and(|s| s.as_os_str() == "ftp") =>
+                {
+                    ApiProviderKind::Ftp
+                }
+                _ => ApiProviderKind::Ftps,
+            };
+            identity
+        }
         VfsProviderKind::Archive => fallback(ApiProviderKind::Archive, "Archive"),
         VfsProviderKind::Virtual => fallback(ApiProviderKind::Virtual, "Virtual"),
         _ => fallback(ApiProviderKind::Unknown, "Unknown"),

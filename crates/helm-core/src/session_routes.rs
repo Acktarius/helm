@@ -76,7 +76,15 @@ fn validate_route(path: &Path, route: &PaneRoute) -> Result<(), SessionError> {
                 && helm_platform::drives::SmbIdentity::new(host, share).is_some()
                 && relative_valid(relative_path)
         }
-        Some(RemoteRouteIdentity::Sftp {
+        Some(RemoteRouteIdentity::Transfer {
+            host,
+            port,
+            username,
+            root,
+            relative_path,
+            ..
+        })
+        | Some(RemoteRouteIdentity::Sftp {
             host,
             port,
             username,

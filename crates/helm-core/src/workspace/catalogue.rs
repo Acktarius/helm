@@ -307,6 +307,28 @@ impl Workspace {
                 });
                 continue;
             }
+            if let Some(helm_api::RemoteRouteIdentity::Transfer {
+                transport,
+                host,
+                port,
+                username,
+                root,
+                ..
+            }) = self.remote_route_identities.get(id)
+            {
+                let row = transfer_row(*transport, username, host, *port, root);
+                rows.entry(row.id.clone())
+                    .or_insert(row)
+                    .mounts
+                    .push(CatalogueMount {
+                        location_id: id.clone(),
+                        root: location.root.to_string_lossy().into_owned(),
+                        label: location.label.clone(),
+                        disconnect_supported: true,
+                        disconnect_reason: None,
+                    });
+                continue;
+            }
             let Some(helm_api::RemoteRouteIdentity::Sftp {
                 host,
                 port,
@@ -345,6 +367,19 @@ impl Workspace {
                         .or_insert_with(|| {
                             self.smb_share_row(&identity, &capability, &observations)
                         })
+                        .saved_nicknames
+                        .push(saved.nickname);
+                }
+                ConnectionKind::Transfer(p) => {
+                    let row = transfer_row(
+                        p,
+                        &saved.username,
+                        &saved.host,
+                        saved.port,
+                        saved.remote_root.as_deref().unwrap_or("/"),
+                    );
+                    rows.entry(row.id.clone())
+                        .or_insert(row)
                         .saved_nicknames
                         .push(saved.nickname);
                 }
@@ -442,6 +477,9 @@ impl Workspace {
                         match protocol {
                             CatalogueProtocol::Smb => "smb",
                             CatalogueProtocol::Sftp => "sftp",
+                            CatalogueProtocol::Ftp => "ftp",
+                            CatalogueProtocol::Ftps => "ftps",
+                            CatalogueProtocol::WebDav => "webdav",
                             CatalogueProtocol::OsMount => "os_mount",
                             CatalogueProtocol::External => "external",
                         },
@@ -530,5 +568,37 @@ impl Workspace {
                 reason: None,
             },
         }
+    }
+}
+
+fn transfer_row(
+    p: helm_api::TransferProtocol,
+    user: &str,
+    host: &str,
+    port: u16,
+    root: &str,
+) -> CatalogueRow {
+    let protocol = match p.kind() {
+        helm_api::ConnectionKind::Ftp => CatalogueProtocol::Ftp,
+        helm_api::ConnectionKind::Ftps => CatalogueProtocol::Ftps,
+        _ => CatalogueProtocol::WebDav,
+    };
+    CatalogueRow {
+        id: crate::locations::transfer_id(p, user, host, port, root).replacen("loc:", "ep:", 1),
+        protocol,
+        label: format!("{user}@{host}"),
+        host: host.to_owned(),
+        share: None,
+        address: format!("{}://{user}@{host}:{port}{root}", p.scheme()),
+        saved_nicknames: Vec::new(),
+        mounts: Vec::new(),
+        observation: ObservationState::NotObserved,
+        observed_at_ms: None,
+        capabilities: CatalogueCapabilities {
+            browsable_server: false,
+            connect_supported: true,
+            disconnect_supported: false,
+            reason: None,
+        },
     }
 }

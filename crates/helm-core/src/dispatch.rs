@@ -3230,6 +3230,12 @@ fn locations_snapshot(workspace: &Workspace) -> Vec<LocationInfo> {
                     .and_then(|vp| workspace.cached_location_capabilities(vp))
             };
             LocationInfo {
+                transport: match workspace.remote_route_identities.get(&loc.id) {
+                    Some(helm_api::RemoteRouteIdentity::Transfer {
+                        transport, root, ..
+                    }) => transport.fields(Some(root)),
+                    _ => Default::default(),
+                },
                 id: loc.id,
                 label: loc.label,
                 kind: to_api_location_kind(loc.kind),
@@ -3369,7 +3375,6 @@ fn to_api_location_kind(kind: crate::LocationKind) -> ApiLocationKind {
 /// plus connected / credential-present flags. Secrets never leave the
 /// credential store (`has` only). No store → empty list.
 fn connections_snapshot(workspace: &Workspace) -> Result<Vec<ConnectionInfo>> {
-    use helm_platform::credentials::{sftp_account, SFTP_SERVICE};
     use std::collections::HashSet;
 
     let saved = workspace.list_saved_connections()?;
@@ -3386,10 +3391,18 @@ fn connections_snapshot(workspace: &Workspace) -> Result<Vec<ConnectionInfo>> {
         // and the address every stable-ID command takes.
         let record_id = conn.id.clone();
         let info = match conn.kind {
-            CoreConnectionKind::Sftp => {
+            CoreConnectionKind::Sftp | CoreConnectionKind::Transfer(_) => {
                 let root_for_id = conn.remote_root.as_deref().unwrap_or("/");
-                let location_id =
-                    sftp_location_id(&conn.username, &conn.host, conn.port, root_for_id);
+                let location_id = match conn.kind {
+                    CoreConnectionKind::Transfer(p) => crate::locations::transfer_id(
+                        p,
+                        &conn.username,
+                        &conn.host,
+                        conn.port,
+                        root_for_id,
+                    ),
+                    _ => sftp_location_id(&conn.username, &conn.host, conn.port, root_for_id),
+                };
                 let connected = remote_ids.contains(&location_id);
 
                 // A key record's stored secret is its key file's passphrase.
@@ -3397,18 +3410,22 @@ fn connections_snapshot(workspace: &Workspace) -> Result<Vec<ConnectionInfo>> {
                     Some(key_file) => {
                         helm_platform::credentials::sftp_key_account(std::path::Path::new(key_file))
                     }
-                    None => sftp_account(&conn.username, &conn.host, conn.port),
+                    None => conn
+                        .kind
+                        .account(&conn.username, &conn.host, conn.port, root_for_id),
                 };
-                let credential_present = match workspace.credentials().has(SFTP_SERVICE, &account) {
-                    Ok(present) => present,
-                    Err(err) => {
-                        return Err(CoreError::Vfs(helm_vfs::VfsError::Other {
-                            message: format!("credential store error: {err}"),
-                        }));
-                    }
-                };
+                let credential_present =
+                    match workspace.credentials().has(conn.kind.service(), &account) {
+                        Ok(present) => present,
+                        Err(err) => {
+                            return Err(CoreError::Vfs(helm_vfs::VfsError::Other {
+                                message: format!("credential store error: {err}"),
+                            }));
+                        }
+                    };
 
                 ConnectionInfo {
+                    transport: conn.kind.fields(conn.remote_root.as_deref()),
                     id: record_id,
                     nickname: conn.nickname,
                     kind: to_api_connection_kind(conn.kind),
@@ -3439,6 +3456,7 @@ fn connections_snapshot(workspace: &Workspace) -> Result<Vec<ConnectionInfo>> {
                             None => format!("loc:smb:{}", conn.host),
                         });
                 ConnectionInfo {
+                    transport: conn.kind.fields(conn.remote_root.as_deref()),
                     id: record_id,
                     nickname: conn.nickname,
                     kind: to_api_connection_kind(conn.kind),
@@ -3464,6 +3482,7 @@ fn connections_snapshot(workspace: &Workspace) -> Result<Vec<ConnectionInfo>> {
 
 fn to_api_connection_kind(kind: CoreConnectionKind) -> ApiConnectionKind {
     match kind {
+        CoreConnectionKind::Transfer(p) => p.kind(),
         CoreConnectionKind::Sftp => ApiConnectionKind::Sftp,
         CoreConnectionKind::Smb => ApiConnectionKind::Smb,
     }
@@ -3937,7 +3956,16 @@ fn to_api_attempt_open(open: ConnectionAttemptOpen) -> helm_api::ConnectionAttem
 /// display text.
 fn to_api_attempt_endpoint(endpoint: &ConnectionEndpoint) -> helm_api::ConnectionEndpointInfo {
     helm_api::ConnectionEndpointInfo {
+        transport: endpoint
+            .kind
+            .connection_kind()
+            .fields(Some(&endpoint.remote_root)),
         kind: match endpoint.kind {
+            ConnectionAttemptKind::Transfer(p) => match p.kind() {
+                ApiConnectionKind::Ftp => helm_api::ConnectionAttemptKind::Ftp,
+                ApiConnectionKind::Ftps => helm_api::ConnectionAttemptKind::Ftps,
+                _ => helm_api::ConnectionAttemptKind::WebDav,
+            },
             ConnectionAttemptKind::Sftp => helm_api::ConnectionAttemptKind::Sftp,
             ConnectionAttemptKind::Smb => helm_api::ConnectionAttemptKind::Smb,
         },

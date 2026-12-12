@@ -180,7 +180,7 @@ impl Workspace {
             None => return Err(CoreError::ConnectionsNotFound(nickname.to_owned())),
         };
         match saved.kind {
-            ConnectionKind::Sftp => {
+            ConnectionKind::Sftp | ConnectionKind::Transfer(_) => {
                 // A saved record connects through the same attempt coordinator
                 // every other connect uses: the empty password resolves in the
                 // credential store, the host-key options ride the attempt, the
@@ -189,9 +189,10 @@ impl Workspace {
                 // leaves the panes alone when none was named).
                 let attempt = self.next_routed_attempt();
                 let args = ConnectionAttemptBeginArgs {
+                    transport: saved.kind.fields(saved.remote_root.as_deref()),
                     attempt,
                     action: None,
-                    kind: "sftp".to_owned(),
+                    kind: saved.kind.as_str().to_owned(),
                     host: saved.host,
                     port: Some(saved.port),
                     username: Some(saved.username),
@@ -241,6 +242,7 @@ impl Workspace {
         let share = require_smb_share(&saved)?.to_owned();
         let attempt = self.next_routed_attempt();
         let args = ConnectionAttemptBeginArgs {
+            transport: Default::default(),
             attempt,
             action: None,
             kind: "smb".to_owned(),
@@ -324,7 +326,9 @@ impl Workspace {
         for saved in flagged {
             let nickname = saved.nickname.clone();
             let result = match saved.kind {
-                ConnectionKind::Sftp => self.connect_saved(&nickname, opts),
+                ConnectionKind::Sftp | ConnectionKind::Transfer(_) => {
+                    self.connect_saved(&nickname, opts)
+                }
                 ConnectionKind::Smb => self.connect_saved_smb(
                     saved,
                     false,
@@ -383,7 +387,9 @@ impl Workspace {
         for saved in flagged {
             let nickname = saved.nickname.clone();
             let began = match saved.kind {
-                ConnectionKind::Sftp => self.begin_saved_sftp(&nickname, opts),
+                ConnectionKind::Sftp | ConnectionKind::Transfer(_) => {
+                    self.begin_saved_sftp(&nickname, opts)
+                }
                 ConnectionKind::Smb => self.begin_saved_smb(saved),
             };
             match began {
@@ -486,9 +492,10 @@ impl Workspace {
         };
         let attempt = self.next_routed_attempt();
         let args = ConnectionAttemptBeginArgs {
+            transport: saved.kind.fields(saved.remote_root.as_deref()),
             attempt,
             action: None,
-            kind: "sftp".to_owned(),
+            kind: saved.kind.as_str().to_owned(),
             host: saved.host,
             port: Some(saved.port),
             username: Some(saved.username),
@@ -530,6 +537,7 @@ impl Workspace {
         let share = require_smb_share(&saved)?.to_owned();
         let attempt = self.next_routed_attempt();
         let args = ConnectionAttemptBeginArgs {
+            transport: Default::default(),
             attempt,
             action: None,
             kind: "smb".to_owned(),
@@ -978,6 +986,50 @@ mod tests {
             .rows
             .iter()
             .any(|r| r.name == "conn-marker.txt"));
+    }
+
+    #[test]
+    fn additional_remote_protocols_reconnect_with_matching_credentials() {
+        use helm_api::TransferProtocol as T;
+        use helm_testkit::remote_fixture::{Protocol, Server};
+        for (wire, transport) in [
+            (Protocol::Plain, T::Ftp),
+            (
+                Protocol::Http,
+                T::WebDav {
+                    unencrypted: true,
+                    bearer: true,
+                },
+            ),
+        ] {
+            let server = Server::start(wire);
+            server.seed("/listed.txt", b"from server");
+            let mut ws = system_only_workspace();
+            let (_dir, store) = temp_connection_store();
+            let mut saved = sample("Team", "127.0.0.1", true);
+            saved.kind = ConnectionKind::Transfer(transport);
+            saved.username = "alice".into();
+            saved.port = server.port;
+            let (service, account) = saved.credential_key();
+            store.save(saved).unwrap();
+            ws.set_connection_store(store);
+            let creds = Arc::new(FakeCredentialStore::new());
+            creds.set(service, &account, "fixture").unwrap();
+            ws.set_credential_store(creds);
+            let id = ws.connect_saved("Team", &Default::default()).unwrap();
+            let remote = ws
+                .list_locations(false)
+                .into_iter()
+                .find(|r| r.id == id)
+                .unwrap();
+            assert!(remote.label.contains("Unencrypted"));
+            ws.open_location(&id, PaneSide::Left).unwrap();
+            let session = ws.column(PaneSide::Left).active().file().unwrap().session();
+            wait_complete(session);
+            assert!(session.view_ids().into_iter().any(|id| session
+                .entry(id)
+                .is_some_and(|row| row.name == "listed.txt")));
+        }
     }
 
     #[test]
@@ -2601,6 +2653,7 @@ mod tests {
         // A wire begin with the same endpoint is a real attempt: it does not
         // inherit the legacy route's reuse and must report its own outcome.
         let mut fresh = crate::workspace::ConnectionAttemptBeginArgs {
+            transport: Default::default(),
             attempt: 41,
             action: None,
             kind: "smb".to_owned(),

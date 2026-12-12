@@ -335,6 +335,7 @@ impl Workspace {
             }
             candidate.row.connection = Some(helm_api::FolderConnectionObservation {
                 kind: match connection.kind {
+                    crate::ConnectionKind::Transfer(p) => p.kind(),
                     crate::ConnectionKind::Sftp => helm_api::ConnectionKind::Sftp,
                     crate::ConnectionKind::Smb => helm_api::ConnectionKind::Smb,
                 },

@@ -11,6 +11,14 @@ pub(super) fn saved_identity(
     relative_path: String,
 ) -> RemoteRouteIdentity {
     match saved.kind {
+        ConnectionKind::Transfer(transport) => RemoteRouteIdentity::Transfer {
+            transport,
+            host: saved.host.clone(),
+            port: saved.port,
+            username: saved.username.clone(),
+            root: saved.remote_root.clone().unwrap_or_else(|| "/".into()),
+            relative_path,
+        },
         ConnectionKind::Sftp => RemoteRouteIdentity::Sftp {
             host: saved.host.clone(),
             port: saved.port,
@@ -89,6 +97,23 @@ impl Workspace {
             .into());
         }
         let connection = match identity {
+            RemoteRouteIdentity::Transfer {
+                transport,
+                host,
+                port,
+                username,
+                root,
+                relative_path,
+            } => helm_api::FolderRemoteDraft {
+                transport: transport.fields(Some(&root)),
+                kind: transport.kind(),
+                host,
+                port: Some(port),
+                username: Some(username),
+                remote_root: Some(root),
+                relative_path,
+                share: None,
+            },
             RemoteRouteIdentity::Sftp {
                 host,
                 port,
@@ -96,6 +121,7 @@ impl Workspace {
                 root,
                 relative_path,
             } => helm_api::FolderRemoteDraft {
+                transport: Default::default(),
                 kind: helm_api::ConnectionKind::Sftp,
                 host,
                 port: Some(port),
@@ -109,6 +135,7 @@ impl Workspace {
                 share,
                 relative_path,
             } => helm_api::FolderRemoteDraft {
+                transport: Default::default(),
                 kind: helm_api::ConnectionKind::Smb,
                 host,
                 port: None,
@@ -140,8 +167,12 @@ impl Workspace {
                     saved.host.clone()
                 };
                 return match saved.kind {
-                    ConnectionKind::Sftp => format!(
-                        "sftp://{}@{}:{}/{}{}{}",
+                    ConnectionKind::Sftp | ConnectionKind::Transfer(_) => format!(
+                        "{}://{}@{}:{}/{}{}{}",
+                        match saved.kind {
+                            ConnectionKind::Transfer(p) => p.scheme(),
+                            _ => "sftp",
+                        },
                         encode_uri_component(&saved.username, false),
                         host,
                         saved.port,
@@ -256,7 +287,10 @@ impl Workspace {
         if self.mounts.provider_kind_at(&path).is_ok_and(|kind| {
             !matches!(
                 kind,
-                helm_vfs::ProviderKind::Local | helm_vfs::ProviderKind::Sftp
+                helm_vfs::ProviderKind::Local
+                    | helm_vfs::ProviderKind::Sftp
+                    | helm_vfs::ProviderKind::Ftp
+                    | helm_vfs::ProviderKind::WebDav
             )
         }) {
             return unavailable(Availability::Unsupported {
@@ -380,6 +414,7 @@ impl Workspace {
         let identity = self.remote_identity_at(path)?;
         let relative_path = match &identity {
             RemoteRouteIdentity::Sftp { relative_path, .. }
+            | RemoteRouteIdentity::Transfer { relative_path, .. }
             | RemoteRouteIdentity::Smb { relative_path, .. } => relative_path.clone(),
         };
         let connections = self
@@ -410,20 +445,25 @@ impl Workspace {
         let identity = saved_identity(saved, String::new());
         let mut roots = Vec::new();
         match &identity {
-            RemoteRouteIdentity::Sftp { .. } => {
+            RemoteRouteIdentity::Sftp { .. } | RemoteRouteIdentity::Transfer { .. } => {
                 for (id, live) in &self.remote_route_identities {
                     let mut live = live.clone();
-                    if let RemoteRouteIdentity::Sftp { relative_path, .. } = &mut live {
+                    if let RemoteRouteIdentity::Sftp { relative_path, .. }
+                    | RemoteRouteIdentity::Transfer { relative_path, .. } = &mut live
+                    {
                         relative_path.clear();
                     }
                     if live == identity {
                         if let Some(location) = self.remote_locations.get(id) {
                             let root = VPath::from_os_path(&location.root)?;
-                            if self
-                                .mounts
-                                .provider_kind_at(&root)
-                                .is_ok_and(|kind| kind == helm_vfs::ProviderKind::Sftp)
-                            {
+                            if self.mounts.provider_kind_at(&root).is_ok_and(|kind| {
+                                matches!(
+                                    kind,
+                                    helm_vfs::ProviderKind::Sftp
+                                        | helm_vfs::ProviderKind::Ftp
+                                        | helm_vfs::ProviderKind::WebDav
+                                )
+                            }) {
                                 roots.push(root);
                             }
                         }
@@ -484,6 +524,13 @@ impl Workspace {
             .ok_or_else(|| invalid("path", "Use sftp://, smb:// or a UNC address"))?;
         let kind = match scheme.to_ascii_lowercase().as_str() {
             "sftp" => ConnectionKind::Sftp,
+            "ftp" => ConnectionKind::Transfer(helm_api::TransferProtocol::Ftp),
+            "ftps" => ConnectionKind::Transfer(helm_api::TransferProtocol::Ftps),
+            "ftps-implicit" => ConnectionKind::Transfer(helm_api::TransferProtocol::ImplicitFtps),
+            "dav" | "davs" => ConnectionKind::Transfer(helm_api::TransferProtocol::WebDav {
+                unencrypted: scheme.eq_ignore_ascii_case("dav"),
+                bearer: false,
+            }),
             "smb" => ConnectionKind::Smb,
             _ => {
                 return Err(invalid(
@@ -522,7 +569,7 @@ impl Workspace {
             (
                 &endpoint[1..close],
                 if tail.is_empty() {
-                    22
+                    kind.default_port()
                 } else {
                     parse_port(
                         tail.strip_prefix(':')
@@ -533,7 +580,7 @@ impl Workspace {
         } else if let Some((host, port)) = endpoint.rsplit_once(':') {
             (host, parse_port(port)?)
         } else {
-            (endpoint, 22)
+            (endpoint, kind.default_port())
         };
         if host.is_empty() || host.contains(['@', '%']) || host.chars().any(char::is_whitespace) {
             return Err(invalid("path", "Enter a complete remote host").into());
@@ -563,7 +610,7 @@ impl Workspace {
                 continue;
             }
             let relative = match kind {
-                ConnectionKind::Sftp => {
+                ConnectionKind::Sftp | ConnectionKind::Transfer(_) => {
                     if saved.port != port || saved.username != username {
                         continue;
                     }

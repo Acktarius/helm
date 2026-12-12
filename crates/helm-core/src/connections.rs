@@ -79,6 +79,7 @@ pub const CURRENT_VERSION: i64 = 1;
 /// Saved connection kinds. Unknown values fail at parse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConnectionKind {
+    Transfer(helm_api::TransferProtocol),
     /// SFTP remote.
     Sftp,
     /// SMB share (OS-mounted; Helm does not store an SMB password).
@@ -89,14 +90,83 @@ impl ConnectionKind {
     /// Wire / TOML form of this kind.
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Transfer(p) => p.kind().as_str(),
             Self::Sftp => "sftp",
             Self::Smb => "smb",
         }
     }
 
+    pub fn default_port(self) -> u16 {
+        match self {
+            Self::Sftp => 22,
+            Self::Smb => 445,
+            Self::Transfer(p) => p.default_port(),
+        }
+    }
+    pub fn fields(self, root: Option<&str>) -> helm_api::RemoteFields {
+        match self {
+            Self::Transfer(p) => p.fields(root),
+            _ => Default::default(),
+        }
+    }
+    pub(crate) fn service(self) -> &'static str {
+        match self {
+            Self::Transfer(helm_api::TransferProtocol::WebDav { .. }) => "helm.webdav",
+            Self::Transfer(_) => "helm.ftp",
+            _ => helm_platform::credentials::SFTP_SERVICE,
+        }
+    }
+    pub(crate) fn account(self, user: &str, host: &str, port: u16, root: &str) -> String {
+        match self {
+            Self::Transfer(p) => {
+                let mode = if matches!(p, helm_api::TransferProtocol::WebDav { bearer: true, .. }) {
+                    "bearer"
+                } else {
+                    "password"
+                };
+                format!(
+                    "{}:{mode}:{}:{user}@{host}:{port}#{root}",
+                    p.scheme(),
+                    user.len()
+                )
+            }
+            _ => helm_platform::credentials::sftp_account(user, host, port),
+        }
+    }
     /// Parse a kind string. Unknown values are rejected.
     pub fn parse(raw: &str) -> Result<Self> {
+        Self::with_fields(raw, &Default::default())
+    }
+
+    pub fn with_fields(raw: &str, fields: &helm_api::RemoteFields) -> Result<Self> {
+        use helm_api::{TlsMode as M, TransferProtocol as T};
+        let bad =
+            || CoreError::ConnectionsSyntax("Protocol and encryption settings disagree".into());
+        if raw != "webdav" && (fields.base_path.is_some() || fields.bearer.unwrap_or(false)) {
+            return Err(bad());
+        }
         match raw {
+            "ftp"
+                if matches!(fields.tls_mode, None | Some(M::None))
+                    && fields.unencrypted != Some(false) =>
+            {
+                Ok(Self::Transfer(T::Ftp))
+            }
+            "ftps" if !fields.unencrypted.unwrap_or(false) => {
+                Ok(Self::Transfer(match fields.tls_mode {
+                    Some(M::Implicit) => T::ImplicitFtps,
+                    Some(M::None) => return Err(bad()),
+                    _ => T::Ftps,
+                }))
+            }
+            "webdav" if fields.tls_mode.is_none() => Ok(Self::Transfer(T::WebDav {
+                unencrypted: fields.unencrypted.unwrap_or(false),
+                bearer: fields.bearer.unwrap_or(false),
+            })),
+            "ftp" | "ftps" | "webdav" => Err(bad()),
+            "sftp" | "smb" if fields.tls_mode.is_some() || fields.unencrypted.unwrap_or(false) => {
+                Err(bad())
+            }
             "sftp" => Ok(Self::Sftp),
             "smb" => Ok(Self::Smb),
             other => Err(CoreError::ConnectionsKind {
@@ -182,12 +252,24 @@ pub struct SavedConnection {
 }
 
 impl SavedConnection {
+    /// Key for an explicit CLI password or WebDAV token.
+    pub fn credential_key(&self) -> (&'static str, String) {
+        (
+            self.kind.service(),
+            self.kind.account(
+                &self.username,
+                &self.host,
+                self.port,
+                self.remote_root.as_deref().unwrap_or("/"),
+            ),
+        )
+    }
     /// Protocol port used when matching or exporting a saved endpoint.
     pub(crate) fn effective_port(&self) -> u16 {
         match self.kind {
             ConnectionKind::Smb => 445,
-            ConnectionKind::Sftp if self.port == 0 => 22,
-            ConnectionKind::Sftp => self.port,
+            kind if self.port == 0 => kind.default_port(),
+            _ => self.port,
         }
     }
 
@@ -482,6 +564,14 @@ struct RawConnectionsDoc {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct RawConnection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tls_mode: Option<helm_api::TlsMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unencrypted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bearer: Option<bool>,
     nickname: String,
     kind: String,
     host: String,
@@ -518,8 +608,38 @@ fn nonempty_share(share: Option<String>) -> Option<String> {
     share.filter(|value| !value.trim().is_empty())
 }
 
+pub(crate) fn validate_transfer(
+    host: &str,
+    user: &str,
+    root: &str,
+    incompatible: bool,
+) -> Result<()> {
+    if incompatible
+        || host.is_empty()
+        || host.contains(['@', '/', '\\', '#', '?'])
+        || (host.contains(':') && host.parse::<std::net::Ipv6Addr>().is_err())
+        || host.chars().any(char::is_whitespace)
+        || user.is_empty()
+        || user.contains(':')
+        || !root.starts_with('/')
+        || root.contains(['\\', '?', '#'])
+        || root.split('/').any(|p| matches!(p, "." | ".."))
+        || [host, user, root]
+            .iter()
+            .any(|s| s.chars().any(char::is_control))
+    {
+        return Err(CoreError::ConnectionsSyntax("Enter a host, username and absolute remote folder without credentials, traversal or SSH options".into()));
+    }
+    Ok(())
+}
 fn validate_kind_fields(connection: &SavedConnection) -> Result<()> {
     match connection.kind {
+        ConnectionKind::Transfer(_) => validate_transfer(
+            &connection.host,
+            &connection.username,
+            connection.remote_root.as_deref().unwrap_or("/"),
+            connection.share.is_some() || connection.auth != SavedAuth::Password,
+        ),
         ConnectionKind::Sftp => Ok(()),
         ConnectionKind::Smb => {
             if connection
@@ -602,14 +722,30 @@ fn parse_connections_toml(source: &str) -> Result<ParsedStore> {
         } else {
             raw.id.clone()
         };
+        let fields = helm_api::RemoteFields {
+            tls_mode: raw.tls_mode,
+            base_path: raw.base_path,
+            unencrypted: raw.unencrypted,
+            bearer: raw.bearer,
+        };
+        let kind = ConnectionKind::with_fields(&raw.kind, &fields)?;
+        if fields.base_path.is_some() && raw.remote_root.is_some() {
+            return Err(CoreError::ConnectionsSyntax(
+                "Choose one WebDAV base path".into(),
+            ));
+        }
         let saved = SavedConnection {
             id,
             nickname: raw.nickname,
-            kind: ConnectionKind::parse(&raw.kind)?,
+            kind,
             host: raw.host,
-            port: raw.port,
+            port: if raw.port == 0 && matches!(kind, ConnectionKind::Transfer(_)) {
+                kind.default_port()
+            } else {
+                raw.port
+            },
             username: raw.username,
-            remote_root: raw.remote_root,
+            remote_root: fields.base_path.or(raw.remote_root),
             share: nonempty_share(raw.share),
             auto_reconnect: raw.auto_reconnect,
             auth: SavedAuth::from_wire(raw.auth.unwrap_or_default(), raw.key_file)?,
@@ -710,18 +846,25 @@ fn write_connections_toml_with_legacy(
         version: Some(CURRENT_VERSION),
         connection: entries
             .iter()
-            .map(|c| RawConnection {
-                nickname: c.nickname.clone(),
-                kind: c.kind.as_str().to_owned(),
-                host: c.host.clone(),
-                port: c.port,
-                username: c.username.clone(),
-                remote_root: c.remote_root.clone(),
-                share: c.share.clone(),
-                auto_reconnect: c.auto_reconnect,
-                id: c.id.clone(),
-                auth: Some(c.auth.method()).filter(|method| !method.is_password()),
-                key_file: c.auth.key_file().map(str::to_owned),
+            .map(|c| {
+                let fields = c.kind.fields(c.remote_root.as_deref());
+                RawConnection {
+                    tls_mode: fields.tls_mode,
+                    unencrypted: fields.unencrypted,
+                    bearer: fields.bearer,
+                    base_path: fields.base_path.clone(),
+                    nickname: c.nickname.clone(),
+                    kind: c.kind.as_str().to_owned(),
+                    host: c.host.clone(),
+                    port: c.port,
+                    username: c.username.clone(),
+                    remote_root: c.remote_root.clone().filter(|_| fields.base_path.is_none()),
+                    share: c.share.clone(),
+                    auto_reconnect: c.auto_reconnect,
+                    id: c.id.clone(),
+                    auth: Some(c.auth.method()).filter(|method| !method.is_password()),
+                    key_file: c.auth.key_file().map(str::to_owned),
+                }
             })
             .collect(),
     };
@@ -1189,6 +1332,76 @@ password = "secret"
         match err {
             CoreError::ConnectionsNotFound(name) => assert_eq!(name, "missing"),
             other => panic!("expected ConnectionsNotFound, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn additional_remote_protocols_separate_cleartext_and_token_accounts() {
+        use helm_api::TransferProtocol::*;
+        let keys = [
+            Ftp,
+            Ftps,
+            ImplicitFtps,
+            WebDav {
+                unencrypted: false,
+                bearer: true,
+            },
+            WebDav {
+                unencrypted: true,
+                bearer: true,
+            },
+            WebDav {
+                unencrypted: false,
+                bearer: false,
+            },
+        ]
+        .map(|p| ConnectionKind::Transfer(p).account("alice", "host", 123, "/"));
+        assert_eq!(
+            keys.iter().collect::<std::collections::HashSet<_>>().len(),
+            keys.len()
+        );
+    }
+
+    #[test]
+    fn additional_remote_protocols_round_trip_and_refuse_downgrades() {
+        let (_dir, store) = temp_store();
+        let data = r#"version = 1
+[[connection]]
+id = "alpha"
+nickname = "Secure"
+kind = "ftps"
+host = "example.org"
+username = "alice"
+tls_mode = "implicit"
+[[connection]]
+id = "beta"
+nickname = "Cloud"
+kind = "webdav"
+host = "example.org"
+username = "alice"
+base_path = "/dav/Team Documents"
+bearer = true
+"#;
+        fs::write(store.path(), data).unwrap();
+        let records = store.list().unwrap();
+        assert_eq!(records[0].effective_port(), 990);
+        assert_eq!(records[1].effective_port(), 443);
+        store.rename("alpha", "Work").unwrap();
+        let text = fs::read_to_string(store.path()).unwrap();
+        assert!(
+            text.contains("implicit")
+                && text.contains("/dav/Team Documents")
+                && text.contains("bearer = true")
+        );
+        assert_eq!(store.get_by_id("beta").unwrap(), records[1]);
+        for invalid in [
+            data.replace("implicit", "none"),
+            data.replace("example.org", "alice:password@bad.host"),
+            data.replace("/dav/", "/../"),
+            data.replace("bearer = true", "token = 'secret'"),
+        ] {
+            fs::write(store.path(), invalid).unwrap();
+            assert!(store.list().is_err());
         }
     }
 

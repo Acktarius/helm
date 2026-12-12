@@ -218,8 +218,10 @@ impl Workspace {
                     super::folder_remotes::saved_identity(&saved, remote.relative_path.clone());
                 let captured_matches = saved.host == remote.host
                     && match saved.kind {
-                        crate::ConnectionKind::Sftp => {
-                            remote.kind == helm_api::ConnectionKind::Sftp
+                        crate::ConnectionKind::Sftp | crate::ConnectionKind::Transfer(_) => {
+                            remote.kind.as_str() == saved.kind.as_str()
+                                && remote.transport
+                                    == saved.kind.fields(saved.remote_root.as_deref())
                                 && remote.port == Some(saved.port)
                                 && remote.username.as_deref() == Some(saved.username.as_str())
                                 && remote.remote_root.as_deref()

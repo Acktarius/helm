@@ -3301,10 +3301,105 @@ pub enum LocationAvailability {
     Unknown,
 }
 
-/// Connection kind on the wire (SFTP or SMB).
+/// Transport options are absent on legacy SFTP and SMB records.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RemoteFields {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_mode: Option<TlsMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unencrypted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bearer: Option<bool>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TlsMode {
+    Explicit,
+    Implicit,
+    None,
+}
+
+/// The exact transport, including the credential boundary for insecure profiles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferProtocol {
+    Ftp,
+    Ftps,
+    ImplicitFtps,
+    WebDav { unencrypted: bool, bearer: bool },
+}
+impl TransferProtocol {
+    pub fn fields(self, root: Option<&str>) -> RemoteFields {
+        match self {
+            Self::WebDav {
+                unencrypted,
+                bearer,
+            } => RemoteFields {
+                base_path: Some(root.unwrap_or("/").into()),
+                unencrypted: Some(unencrypted),
+                bearer: Some(bearer),
+                tls_mode: None,
+            },
+            _ => RemoteFields {
+                tls_mode: Some(match self {
+                    Self::Ftp => TlsMode::None,
+                    Self::ImplicitFtps => TlsMode::Implicit,
+                    _ => TlsMode::Explicit,
+                }),
+                unencrypted: Some(self == Self::Ftp),
+                ..Default::default()
+            },
+        }
+    }
+    pub fn kind(self) -> ConnectionKind {
+        match self {
+            Self::Ftp => ConnectionKind::Ftp,
+            Self::Ftps | Self::ImplicitFtps => ConnectionKind::Ftps,
+            Self::WebDav { .. } => ConnectionKind::WebDav,
+        }
+    }
+    pub fn default_port(self) -> u16 {
+        match self {
+            Self::Ftp | Self::Ftps => 21,
+            Self::ImplicitFtps => 990,
+            Self::WebDav {
+                unencrypted: true, ..
+            } => 80,
+            Self::WebDav { .. } => 443,
+        }
+    }
+    pub fn scheme(self) -> &'static str {
+        match self {
+            Self::Ftp => "ftp",
+            Self::Ftps => "ftps",
+            Self::ImplicitFtps => "ftps-implicit",
+            Self::WebDav {
+                unencrypted: true, ..
+            } => "dav",
+            Self::WebDav { .. } => "davs",
+        }
+    }
+}
+impl ConnectionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sftp => "sftp",
+            Self::Smb => "smb",
+            Self::Ftp => "ftp",
+            Self::Ftps => "ftps",
+            Self::WebDav => "webdav",
+        }
+    }
+}
+/// Connection kind on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ConnectionKind {
+    Ftp,
+    Ftps,
+    WebDav,
     /// SFTP remote.
     Sftp,
     /// SMB share.
@@ -3341,6 +3436,8 @@ impl SftpAuthMethod {
 /// appear here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ConnectionInfo {
+    #[serde(flatten)]
+    pub transport: RemoteFields,
     /// Opaque, stable saved-record id — the address `connections.update` /
     /// `connections.rename` / `connections.forget` and
     /// [`Query::ConnectionRecord`] take.
@@ -3493,6 +3590,9 @@ where
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ConnectionAttemptKind {
+    Ftp,
+    Ftps,
+    WebDav,
     /// SSH/SFTP endpoint, authenticated by Helm with an explicit or stored
     /// password.
     Sftp,
@@ -3591,6 +3691,8 @@ pub struct ConnectionAttemptSnapshot {
 /// Non-secret endpoint context of one attempt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ConnectionEndpointInfo {
+    #[serde(flatten)]
+    pub transport: RemoteFields,
     /// `"sftp"` / `"smb"`.
     pub kind: ConnectionAttemptKind,
     /// Hostname or IP.
@@ -6388,6 +6490,9 @@ pub struct HotlistEntry {
 /// than something old clients silently accept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum ProviderKind {
+    Ftp,
+    Ftps,
+    WebDav,
     Unknown,
     System,
     Local,
@@ -6779,6 +6884,8 @@ impl Default for CombineFilesArgs {
 /// optional raw capacity); never a directory listing (ADR-0002).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LocationInfo {
+    #[serde(flatten)]
+    pub transport: RemoteFields,
     pub id: String,
     pub label: String,
     pub kind: LocationKind,
@@ -10354,6 +10461,7 @@ mod tests {
     fn location_info_round_trips_with_bounded_list() {
         let entries = vec![
             LocationInfo {
+                transport: Default::default(),
                 id: "loc:/".into(),
                 label: "/".into(),
                 kind: LocationKind::System,
@@ -10372,6 +10480,7 @@ mod tests {
                 }),
             },
             LocationInfo {
+                transport: Default::default(),
                 id: "loc:/mnt/nas".into(),
                 label: "nas".into(),
                 kind: LocationKind::Network,
@@ -11386,6 +11495,7 @@ mod tests {
                     saved_id: None,
                     target: None,
                     connection: Some(FolderRemoteDraft {
+                        transport: Default::default(),
                         kind: ConnectionKind::Sftp,
                         host: "fixture.local".into(),
                         port: Some(22),
@@ -11841,6 +11951,7 @@ quick_search: None,
                 entry
             }])),
             query_result_locations: QueryResult::Locations(vec![LocationInfo {
+transport: Default::default(),
                 id: "loc:/".into(),
                 label: "/".into(),
                 kind: LocationKind::System,
@@ -12394,6 +12505,7 @@ quick_search: None,
             }),
             query_result_connections: QueryResult::Connections(vec![
                 ConnectionInfo {
+transport: Default::default(),
                     id: "c0a1b2c3d4e5f607".into(),
                     nickname: "nas".into(),
                     kind: ConnectionKind::Sftp,
@@ -12410,6 +12522,7 @@ quick_search: None,
                     auth: Default::default(), key_file: None,
                 },
                 ConnectionInfo {
+transport: Default::default(),
                     id: "c1f2e3d4c5b6a798".into(),
                     nickname: "team".into(),
                     kind: ConnectionKind::Smb,
@@ -12427,6 +12540,7 @@ quick_search: None,
                 },
             ]),
             query_result_connection_record: QueryResult::ConnectionRecord(Some(ConnectionInfo {
+transport: Default::default(),
                 id: "c0a1b2c3d4e5f607".into(),
                 nickname: "nas".into(),
                 kind: ConnectionKind::Sftp,
@@ -12451,6 +12565,7 @@ quick_search: None,
                         registry_generation: 12,
                         stage: ConnectionAttemptStage::AwaitingOs,
                         endpoint: ConnectionEndpointInfo {
+transport: Default::default(),
                             kind: ConnectionAttemptKind::Smb,
                             host: "nas.local".into(),
                             port: 0,
@@ -12468,6 +12583,7 @@ quick_search: None,
                         registry_generation: 12,
                         stage: ConnectionAttemptStage::Finished,
                         endpoint: ConnectionEndpointInfo {
+transport: Default::default(),
                             kind: ConnectionAttemptKind::Sftp,
                             host: "nas.local".into(),
                             port: 22,
@@ -12508,6 +12624,7 @@ quick_search: None,
                     registry_generation: 12,
                     stage: ConnectionAttemptStage::Finished,
                     endpoint: ConnectionEndpointInfo {
+transport: Default::default(),
                         kind: ConnectionAttemptKind::Sftp,
                         host: "nas.local".into(),
                         port: 22,
@@ -14091,6 +14208,7 @@ quick_search: None,
     #[test]
     fn smb_connection_info_round_trips_share_without_password() {
         let info = ConnectionInfo {
+            transport: Default::default(),
             id: "c0a1b2c3d4e5f607".into(),
             nickname: "team".into(),
             kind: ConnectionKind::Smb,

@@ -55,7 +55,52 @@ pub struct Location {
     pub smb_identity: Option<helm_platform::drives::SmbIdentity>,
 }
 
+pub(crate) fn transfer_id(
+    protocol: helm_api::TransferProtocol,
+    username: &str,
+    host: &str,
+    port: u16,
+    root: &str,
+) -> String {
+    let key = crate::ConnectionKind::Transfer(protocol).account(username, host, port, root);
+    format!(
+        "loc:{}:{}",
+        protocol.scheme(),
+        blake3::hash(key.as_bytes()).to_hex()
+    )
+}
 impl Location {
+    pub(crate) fn transfer(
+        protocol: helm_api::TransferProtocol,
+        username: &str,
+        host: &str,
+        port: u16,
+        root: &str,
+        label: Option<String>,
+    ) -> Self {
+        let id = transfer_id(protocol, username, host, port, root);
+        let path = format!(
+            "/remote/{}/{}",
+            protocol.scheme(),
+            id.rsplit(':').next().unwrap_or_default()
+        );
+        let label = label.unwrap_or_else(|| format!("{username}@{host}"));
+        let label = if protocol.fields(None).unencrypted == Some(true) {
+            format!("Unencrypted \u{b7} {label}")
+        } else {
+            label
+        };
+        Self {
+            id,
+            label,
+            kind: LocationKind::Remote,
+            root: path.into(),
+            smb_identity: None,
+            total_bytes: None,
+            available_bytes: None,
+        }
+    }
+
     /// Map one platform drive entry into a [`Location`].
     pub fn from_drive_entry(entry: &DriveEntry) -> Self {
         Self {
@@ -160,6 +205,18 @@ pub(crate) fn saved_connection_connected(
     locations: &[Location],
 ) -> bool {
     match saved.kind {
+        crate::ConnectionKind::Transfer(p) => {
+            let id = transfer_id(
+                p,
+                &saved.username,
+                &saved.host,
+                saved.port,
+                saved.remote_root.as_deref().unwrap_or("/"),
+            );
+            locations
+                .iter()
+                .any(|l| l.kind == LocationKind::Remote && l.id == id)
+        }
         crate::ConnectionKind::Sftp => {
             let id = sftp_location_id(
                 &saved.username,

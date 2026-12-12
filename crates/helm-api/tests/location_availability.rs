@@ -30,6 +30,7 @@ fn availability_has_exact_schema_and_serde_variants() {
 #[test]
 fn location_and_connection_keep_availability_separate_from_action_facts() {
     let location = LocationInfo {
+        transport: Default::default(),
         id: "loc:sftp:alice@nas:22/".into(),
         label: "alice@nas:22".into(),
         kind: LocationKind::Remote,
@@ -41,6 +42,7 @@ fn location_and_connection_keep_availability_separate_from_action_facts() {
         capabilities: None,
     };
     let connection = ConnectionInfo {
+        transport: Default::default(),
         id: "c0a1b2c3d4e5f607".into(),
         nickname: "nas".into(),
         kind: ConnectionKind::Sftp,

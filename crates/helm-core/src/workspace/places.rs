@@ -113,6 +113,18 @@ fn pane_of(side: PairSide) -> PaneSide {
 /// only once it is mounted, so this is a stable stand-in under `/remote/smb`.
 fn placeholder_path(saved: &crate::SavedConnection, relative: &str) -> Result<VPath> {
     let base = match saved.kind {
+        crate::ConnectionKind::Transfer(p) => VPath::from_os_path(
+            &crate::Location::transfer(
+                p,
+                &saved.username,
+                &saved.host,
+                saved.port,
+                saved.remote_root.as_deref().unwrap_or("/"),
+                None,
+            )
+            .root,
+        )
+        .map_err(CoreError::Path)?,
         crate::ConnectionKind::Sftp => VPath::from_os_path(
             &crate::Location::sftp(
                 &saved.username,

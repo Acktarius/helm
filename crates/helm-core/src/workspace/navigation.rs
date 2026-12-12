@@ -272,6 +272,10 @@ impl Workspace {
                         relative_path: relative,
                         ..
                     }
+                    | helm_api::RemoteRouteIdentity::Transfer {
+                        relative_path: relative,
+                        ..
+                    }
                     | helm_api::RemoteRouteIdentity::Sftp {
                         relative_path: relative,
                         ..

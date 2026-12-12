@@ -1695,6 +1695,8 @@ pub struct FolderFavoriteDraft {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderRemoteDraft {
+    #[serde(flatten)]
+    pub transport: crate::RemoteFields,
     pub kind: crate::ConnectionKind,
     pub host: String,
     pub port: Option<u16>,

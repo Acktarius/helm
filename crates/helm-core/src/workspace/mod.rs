@@ -499,7 +499,7 @@ pub struct Workspace {
     drives: DriveCache,
     /// Connected remote Locations (SFTP, …), keyed by Location id.
     remote_locations: HashMap<String, Location>,
-    remote_route_identities: HashMap<String, helm_api::RemoteRouteIdentity>,
+    pub(crate) remote_route_identities: HashMap<String, helm_api::RemoteRouteIdentity>,
     /// Credential store for remote passwords (OS keychain in production).
     credentials: Arc<dyn helm_platform::credentials::CredentialStore>,
     /// The SFTP provider connect an attempt worker runs. Production runs

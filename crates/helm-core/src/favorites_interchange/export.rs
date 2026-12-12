@@ -516,6 +516,7 @@ fn gtk_uri(target: &FavoriteTarget, connections: &Connections<'_>) -> Option<Str
                     )
                 }
                 ConnectionKind::Smb => (format!("smb://{host}"), c.share.as_deref()?),
+                ConnectionKind::Transfer(_) => return None,
             };
             let path = [root, relative_path.as_str()]
                 .into_iter()

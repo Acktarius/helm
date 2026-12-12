@@ -976,11 +976,12 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             let attempt = ws.next_routed_attempt();
             ws.begin_routed_attempt(
                 ConnectionAttemptBeginArgs {
+                    transport: args.transport,
                     attempt,
                     action: None,
-                    kind: "sftp".to_owned(),
+                    kind: args.kind,
                     host: args.host,
-                    port: Some(args.port),
+                    port: (args.port != 0).then_some(args.port),
                     username: Some(args.username),
                     password: Some(args.password),
                     auth: args.auth,
@@ -1050,15 +1051,19 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<ConnectionsSaveArgs, _>(
         CommandId::new("connections.save"),
         |ws, args: ConnectionsSaveArgs| {
-            let kind = ConnectionKind::parse(&args.kind)?;
+            let kind = ConnectionKind::with_fields(&args.kind, &args.transport)?;
             ws.save_connection(SavedConnection {
                 id: String::new(),
                 nickname: args.nickname,
                 kind,
                 host: args.host,
-                port: args.port,
+                port: if args.port == 0 && kind != ConnectionKind::Smb {
+                    kind.default_port()
+                } else {
+                    args.port
+                },
                 username: args.username,
-                remote_root: args.remote_root,
+                remote_root: args.transport.base_path.or(args.remote_root),
                 share: args.share,
                 auto_reconnect: args.auto_reconnect,
                 auth: SavedAuth::from_wire(args.auth, args.key_file)?,
@@ -1087,15 +1092,19 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<ConnectionsCreateArgs, _>(
         CommandId::new("connections.create"),
         |ws, args: ConnectionsCreateArgs| {
-            let kind = ConnectionKind::parse(&args.kind)?;
+            let kind = ConnectionKind::with_fields(&args.kind, &args.transport)?;
             let _created = ws.create_saved_connection(SavedConnection {
                 id: String::new(),
                 nickname: args.nickname,
                 kind,
                 host: args.host,
-                port: args.port,
+                port: if args.port == 0 && kind != ConnectionKind::Smb {
+                    kind.default_port()
+                } else {
+                    args.port
+                },
                 username: args.username,
-                remote_root: args.remote_root,
+                remote_root: args.transport.base_path.or(args.remote_root),
                 share: args.share,
                 auto_reconnect: args.auto_reconnect,
                 auth: SavedAuth::from_wire(args.auth, args.key_file)?,
@@ -1116,11 +1125,21 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                 .connection_store()
                 .ok_or_else(|| CoreError::ConnectionsIo("no connection store configured".into()))?
                 .get_by_id(&args.id)?;
-            let kind = match args.kind {
-                Some(raw) => ConnectionKind::parse(&raw)?,
-                None => existing.kind,
-            };
-            let remote_root = args.remote_root.apply(existing.remote_root);
+            let raw = args
+                .kind
+                .as_deref()
+                .unwrap_or_else(|| existing.kind.as_str());
+            let mut fields = args.transport;
+            if existing.kind.as_str() == raw {
+                let old = existing.kind.fields(None);
+                fields.tls_mode = fields.tls_mode.or(old.tls_mode);
+                fields.unencrypted = fields.unencrypted.or(old.unencrypted);
+                fields.bearer = fields.bearer.or(old.bearer);
+            }
+            let kind = ConnectionKind::with_fields(raw, &fields)?;
+            let remote_root = fields
+                .base_path
+                .or_else(|| args.remote_root.apply(existing.remote_root));
             let share = args.share.apply(existing.share);
             let auth = SavedAuth::from_wire(
                 args.auth.unwrap_or(existing.auth.method()),

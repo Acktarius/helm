@@ -10,9 +10,11 @@ fn connection_kind_includes_smb() {
         .and_then(Value::as_array)
         .expect("ConnectionKind schema is a oneOf enum")
         .iter()
-        .filter_map(|variant| variant.pointer("/enum/0").and_then(Value::as_str))
+        .filter_map(|variant| variant.get("enum").and_then(Value::as_array))
+        .flatten()
+        .filter_map(Value::as_str)
         .collect();
-    assert_eq!(variants, ["sftp", "smb"]);
+    assert_eq!(variants, ["ftp", "ftps", "webdav", "sftp", "smb"]);
     let kind: ConnectionKind = serde_json::from_value(json!("smb")).expect("smb deserializes");
     assert_eq!(
         serde_json::to_value(kind).expect("smb serializes"),

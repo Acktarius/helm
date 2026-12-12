@@ -799,6 +799,8 @@ mod tests {
     #[test]
     fn locations_connect_args_debug_redacts_password() {
         let args = LocationsConnectArgs {
+            transport: Default::default(),
+            kind: "sftp".into(),
             pane: None,
             host: "127.0.0.1".into(),
             port: 22,
@@ -1004,13 +1006,17 @@ pub struct LocationsOpenSmbAssistArgs {
 /// SFTP connection parameters for `locations.connect`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LocationsConnectArgs {
+    #[serde(default = "default_connection_kind")]
+    pub kind: String,
+    #[serde(flatten)]
+    pub transport: helm_api::RemoteFields,
     /// Open the connected root in this pane; omitted preserves connect-only callers.
     #[serde(default)]
     pub pane: Option<PaneSide>,
     /// Hostname or IP.
     pub host: String,
     /// TCP port (defaults to 22).
-    #[serde(default = "default_sftp_port")]
+    #[serde(default)]
     pub port: u16,
     /// SSH username.
     pub username: String,
@@ -1066,10 +1072,6 @@ impl std::fmt::Debug for LocationsConnectArgs {
     }
 }
 
-fn default_sftp_port() -> u16 {
-    22
-}
-
 fn default_remote_root() -> String {
     "/".to_owned()
 }
@@ -1115,6 +1117,8 @@ fn default_connection_kind() -> String {
 /// credentials stay in the OS keychain.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ConnectionsSaveArgs {
+    #[serde(flatten)]
+    pub transport: helm_api::RemoteFields,
     /// Unique nickname within the store.
     pub nickname: String,
     /// Hostname or IP.
@@ -1123,7 +1127,7 @@ pub struct ConnectionsSaveArgs {
     #[serde(default)]
     pub username: String,
     /// TCP port (defaults to 22).
-    #[serde(default = "default_sftp_port")]
+    #[serde(default)]
     pub port: u16,
     /// Connection kind wire form (`"sftp"` or `"smb"`).
     #[serde(default = "default_connection_kind")]
@@ -1179,6 +1183,8 @@ pub struct ConnectionsConnectArgs {
 /// credentials stay in the OS keychain.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ConnectionsCreateArgs {
+    #[serde(flatten)]
+    pub transport: helm_api::RemoteFields,
     /// Nickname to claim. Must not already belong to another record.
     pub nickname: String,
     /// Connection kind wire form (`"sftp"` or `"smb"`).
@@ -1190,7 +1196,7 @@ pub struct ConnectionsCreateArgs {
     #[serde(default)]
     pub username: String,
     /// TCP port (defaults to 22).
-    #[serde(default = "default_sftp_port")]
+    #[serde(default)]
     pub port: u16,
     /// Optional remote start path after connect.
     #[serde(default)]
@@ -1225,6 +1231,8 @@ pub struct ConnectionsCreateArgs {
 /// carry-over finding).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ConnectionsUpdateArgs {
+    #[serde(flatten)]
+    pub transport: helm_api::RemoteFields,
     /// Stable record id from `connections.create` / `Query::Connections`.
     pub id: String,
     /// Replacement nickname. Omitted → keep the current label.

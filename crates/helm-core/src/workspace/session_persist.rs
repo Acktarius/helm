@@ -1359,7 +1359,10 @@ fn open_sftp_session(
     locations: &[crate::Location],
 ) -> Result<crate::ListingSession> {
     let (provider, relative) = mounts.resolve(path)?;
-    if provider.kind() != ProviderKind::Sftp {
+    if !matches!(
+        provider.kind(),
+        ProviderKind::Sftp | ProviderKind::Ftp | ProviderKind::WebDav
+    ) {
         return Err(CoreError::Vfs(helm_vfs::VfsError::Other {
             message: format!(
                 "saved SFTP path resolved through {:?} instead of an SFTP provider",
@@ -1377,7 +1380,14 @@ fn open_sftp_session(
 
 fn is_reserved_sftp_path(path: &VPath) -> bool {
     path.segments()
-        .starts_with(&[VfsName::from("remote"), VfsName::from("sftp")])
+        .first()
+        .is_some_and(|s| s.as_os_str() == "remote")
+        && path.segments().get(1).is_some_and(|s| {
+            matches!(
+                s.display().as_str(),
+                "sftp" | "ftp" | "ftps" | "ftps-implicit" | "dav" | "davs"
+            )
+        })
 }
 
 fn path_has_prefix(path: &VPath, prefix: &VPath) -> bool {
@@ -1437,6 +1447,27 @@ pub(super) fn resolve_remote_route(
                 .collect(),
             relative_path,
         ),
+        RemoteRouteIdentity::Transfer {
+            transport,
+            host,
+            port,
+            username,
+            root,
+            relative_path,
+        } => {
+            let expected = crate::Location::transfer(*transport, username, host, *port, root, None);
+            let registered = remotes
+                .get(&expected.id)
+                .filter(|l| l.root == expected.root)?;
+            let prefix = VPath::from_os_path(&registered.root).ok()?;
+            if !matches!(
+                mounts.provider_kind_at(&prefix).ok()?,
+                ProviderKind::Ftp | ProviderKind::WebDav
+            ) {
+                return None;
+            }
+            (vec![&registered.root], relative_path)
+        }
         RemoteRouteIdentity::Sftp {
             host,
             port,

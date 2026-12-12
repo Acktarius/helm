@@ -17,6 +17,14 @@ pub enum NetworkRouteView {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "protocol", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RemoteRouteIdentity {
+    Transfer {
+        transport: crate::TransferProtocol,
+        host: String,
+        port: u16,
+        username: String,
+        root: String,
+        relative_path: String,
+    },
     /// Exact SMB endpoint and path within the share.
     Smb {
         host: String,

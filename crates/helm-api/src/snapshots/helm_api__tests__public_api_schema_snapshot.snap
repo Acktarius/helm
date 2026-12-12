@@ -3583,6 +3583,14 @@ expression: rendered
       "description": "What a catalogue row speaks, and therefore what Helm may offer for it.",
       "oneOf": [
         {
+          "type": "string",
+          "enum": [
+            "ftp",
+            "ftps",
+            "webdav"
+          ]
+        },
+        {
           "description": "SMB endpoint (server or exact share).",
           "type": "string",
           "enum": [
@@ -7080,6 +7088,14 @@ expression: rendered
       "description": "Which protocol a connection attempt speaks. Wire mirror of `helm_core::ConnectionAttemptKind`.",
       "oneOf": [
         {
+          "type": "string",
+          "enum": [
+            "ftp",
+            "ftps",
+            "webdav"
+          ]
+        },
+        {
           "description": "SSH/SFTP endpoint, authenticated by Helm with an explicit or stored password.",
           "type": "string",
           "enum": [
@@ -7406,6 +7422,18 @@ expression: rendered
         "username"
       ],
       "properties": {
+        "base_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bearer": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "host": {
           "description": "Hostname or IP.",
           "type": "string"
@@ -7435,6 +7463,22 @@ expression: rendered
           "description": "Sanitized SMB share name. `None` for SFTP.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "tls_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TlsMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unencrypted": {
+          "type": [
+            "boolean",
             "null"
           ]
         },
@@ -7478,6 +7522,18 @@ expression: rendered
             {
               "$ref": "#/definitions/LocationAvailability"
             }
+          ]
+        },
+        "base_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bearer": {
+          "type": [
+            "boolean",
+            "null"
           ]
         },
         "connected": {
@@ -7530,14 +7586,38 @@ expression: rendered
             "null"
           ]
         },
+        "tls_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TlsMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unencrypted": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "username": {
           "type": "string"
         }
       }
     },
     "ConnectionKind": {
-      "description": "Connection kind on the wire (SFTP or SMB).",
+      "description": "Connection kind on the wire.",
       "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "ftp",
+            "ftps",
+            "webdav"
+          ]
+        },
         {
           "description": "SFTP remote.",
           "type": "string",
@@ -18135,6 +18215,7 @@ expression: rendered
       ]
     },
     "FolderRemoteDraft": {
+      "description": "Transport options are absent on legacy SFTP and SMB records.",
       "type": "object",
       "required": [
         "host",
@@ -18142,6 +18223,18 @@ expression: rendered
         "relative_path"
       ],
       "properties": {
+        "base_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bearer": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "host": {
           "type": "string"
         },
@@ -18168,6 +18261,22 @@ expression: rendered
         "share": {
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "tls_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TlsMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unencrypted": {
+          "type": [
+            "boolean",
             "null"
           ]
         },
@@ -21781,6 +21890,18 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "base_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bearer": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "capabilities": {
           "description": "Provider attribute-mutation capabilities at this location's root, when known.",
           "anyOf": [
@@ -21815,6 +21936,16 @@ expression: rendered
             }
           ]
         },
+        "tls_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TlsMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "total_bytes": {
           "description": "Raw total capacity reported by the platform, when available.",
           "type": [
@@ -21823,6 +21954,12 @@ expression: rendered
           ],
           "format": "uint64",
           "minimum": 0.0
+        },
+        "unencrypted": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       }
     },
@@ -26719,6 +26856,9 @@ expression: rendered
       "description": "Versioned provider identity exposed across the frontend API boundary.\n\nUnlike the evolving VFS-layer enum, this transport enum is exhaustive. A future wire variant is therefore an explicit schema-version change rather than something old clients silently accept.",
       "type": "string",
       "enum": [
+        "Ftp",
+        "Ftps",
+        "WebDav",
         "Unknown",
         "System",
         "Local",
@@ -32125,6 +32265,47 @@ expression: rendered
       "description": "Authoritative remote identity captured from a provider or OS mount. Never construct this from a friendly label or a guessed legacy path.",
       "oneOf": [
         {
+          "type": "object",
+          "required": [
+            "host",
+            "port",
+            "protocol",
+            "relative_path",
+            "root",
+            "transport",
+            "username"
+          ],
+          "properties": {
+            "host": {
+              "type": "string"
+            },
+            "port": {
+              "type": "integer",
+              "format": "uint16",
+              "minimum": 0.0
+            },
+            "protocol": {
+              "type": "string",
+              "enum": [
+                "transfer"
+              ]
+            },
+            "relative_path": {
+              "type": "string"
+            },
+            "root": {
+              "type": "string"
+            },
+            "transport": {
+              "$ref": "#/definitions/TransferProtocol"
+            },
+            "username": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Exact SMB endpoint and path within the share.",
           "type": "object",
           "required": [
@@ -34858,6 +35039,14 @@ expression: rendered
         }
       }
     },
+    "TlsMode": {
+      "type": "string",
+      "enum": [
+        "explicit",
+        "implicit",
+        "none"
+      ]
+    },
     "ToolsSettingsSnapshot": {
       "description": "The `[tools]` settings section, on the wire — part of [`SettingsSnapshot`].",
       "type": "object",
@@ -35111,6 +35300,43 @@ expression: rendered
           ]
         }
       }
+    },
+    "TransferProtocol": {
+      "description": "The exact transport, including the credential boundary for insecure profiles.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "ftp",
+            "ftps",
+            "implicit_ftps"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "web_dav"
+          ],
+          "properties": {
+            "web_dav": {
+              "type": "object",
+              "required": [
+                "bearer",
+                "unencrypted"
+              ],
+              "properties": {
+                "bearer": {
+                  "type": "boolean"
+                },
+                "unencrypted": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
     },
     "TransferRefusal": {
       "oneOf": [

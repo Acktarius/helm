@@ -2394,6 +2394,7 @@ impl Workspace {
         let attempt = self.next_routed_attempt();
         let options = &self.folder_work.remote_options;
         let request = super::ConnectionAttemptBeginArgs {
+            transport: Default::default(),
             attempt,
             action: None,
             kind: saved.kind.as_str().into(),

@@ -868,7 +868,9 @@ fn local_route(
     let (provider, relative) = mounts.resolve(logical)?;
     let cause = match provider.kind() {
         ProviderKind::Local => return Ok((provider, relative)),
-        ProviderKind::Sftp => UnsupportedLocationCause::Remote,
+        ProviderKind::Sftp | ProviderKind::Ftp | ProviderKind::WebDav => {
+            UnsupportedLocationCause::Remote
+        }
         ProviderKind::Archive => UnsupportedLocationCause::Archive,
         _ => UnsupportedLocationCause::Virtual,
     };

@@ -50,6 +50,7 @@ impl UpdateArgs {
 
 fn sample_info() -> ConnectionInfo {
     ConnectionInfo {
+        transport: Default::default(),
         id: "c0a1b2c3d4e5f607".into(),
         nickname: "nas".into(),
         kind: ConnectionKind::Sftp,
@@ -289,6 +290,7 @@ fn attempt_snapshot_round_trips_typed_stage_and_separate_outcomes() {
         registry_generation: 12,
         stage: ConnectionAttemptStage::Opening,
         endpoint: helm_api::ConnectionEndpointInfo {
+            transport: Default::default(),
             kind: ConnectionAttemptKind::Sftp,
             host: "nas.local".into(),
             port: 22,
@@ -324,6 +326,7 @@ fn attempt_snapshot_round_trips_typed_stage_and_separate_outcomes() {
         registry_generation: 12,
         stage: ConnectionAttemptStage::Finished,
         endpoint: helm_api::ConnectionEndpointInfo {
+            transport: Default::default(),
             kind: ConnectionAttemptKind::Smb,
             host: "nas.local".into(),
             port: 0,

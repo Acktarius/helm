@@ -168,6 +168,7 @@ impl std::fmt::Display for ConnectionAttemptError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ConnectionAttemptKind {
+    Transfer(helm_api::TransferProtocol),
     /// SSH/SFTP endpoint, authenticated by Helm with an explicit or stored
     /// password.
     Sftp,
@@ -181,6 +182,7 @@ impl ConnectionAttemptKind {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Transfer(p) => p.kind().as_str(),
             Self::Sftp => "sftp",
             Self::Smb => "smb",
         }
@@ -190,6 +192,7 @@ impl ConnectionAttemptKind {
     #[must_use]
     pub fn connection_kind(self) -> ConnectionKind {
         match self {
+            Self::Transfer(p) => ConnectionKind::Transfer(p),
             Self::Sftp => ConnectionKind::Sftp,
             Self::Smb => ConnectionKind::Smb,
         }
@@ -200,7 +203,7 @@ impl ConnectionAttemptKind {
     #[must_use]
     pub fn budget(self) -> Duration {
         match self {
-            Self::Sftp => Duration::from_secs(60),
+            Self::Sftp | Self::Transfer(_) => Duration::from_secs(60),
             Self::Smb => SMB_INTERACTIVE_MOUNT_WAIT,
         }
     }
@@ -1685,7 +1688,9 @@ fn retire_group(
 /// it.
 fn initial_stage(endpoint: &ConnectionEndpoint) -> ConnectionAttemptStage {
     match endpoint.kind {
-        ConnectionAttemptKind::Sftp => ConnectionAttemptStage::VerifyingHost,
+        ConnectionAttemptKind::Sftp | ConnectionAttemptKind::Transfer(_) => {
+            ConnectionAttemptStage::VerifyingHost
+        }
         ConnectionAttemptKind::Smb => ConnectionAttemptStage::AwaitingOs,
     }
 }
@@ -1723,6 +1728,13 @@ fn coalesce_key(
 /// same endpoint under a different auth context is an incompatible mutation.
 fn endpoint_key(endpoint: &ConnectionEndpoint) -> String {
     match endpoint.kind {
+        ConnectionAttemptKind::Transfer(p) => crate::locations::transfer_id(
+            p,
+            &endpoint.username,
+            &endpoint.host,
+            endpoint.port,
+            &endpoint.remote_root,
+        ),
         ConnectionAttemptKind::Sftp => format!(
             "sftp://{}@{}:{}#{}",
             endpoint.username, endpoint.host, endpoint.port, endpoint.remote_root
@@ -1861,6 +1873,8 @@ impl Drop for ForceProductionHostKeyPolicy {
 /// [`helm_vfs::SftpConnectOptions`] use.
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct ConnectionAttemptBeginArgs {
+    #[serde(flatten)]
+    pub transport: helm_api::RemoteFields,
     /// Caller-named attempt id.
     pub attempt: u64,
     /// `"connect_and_open"` (default) or `"save_only"`.
@@ -2231,7 +2245,7 @@ fn apply_attempt_completion(ws: &mut Workspace, completion: AppliedCompletion) -
         Some(match &credential {
             Some((account, secret)) => ws
                 .credentials
-                .set(SFTP_SERVICE, account, secret)
+                .set(endpoint.kind.connection_kind().service(), account, secret)
                 .map_err(|err| err.to_string()),
             None => Err("the endpoint connected without a credential to store".to_owned()),
         })
@@ -2637,7 +2651,25 @@ impl Workspace {
                 ),
             ));
         }
-        let kind = ConnectionAttemptKind::from_wire(&args.kind)?;
+        let kind = match ConnectionKind::with_fields(&args.kind, &args.transport)? {
+            ConnectionKind::Transfer(p) => {
+                if let Some(base) = args.transport.base_path.take() {
+                    args.remote_root = Some(base);
+                }
+                crate::connections::validate_transfer(
+                    args.host.trim(),
+                    args.username.as_deref().unwrap_or_default(),
+                    args.remote_root.as_deref().unwrap_or("/"),
+                    args.auth != helm_api::SftpAuthMethod::Password
+                        || args.key_file.is_some()
+                        || args.share.is_some()
+                        || args.port == Some(0),
+                )?;
+                args.port = Some(args.port.unwrap_or_else(|| p.default_port()));
+                ConnectionAttemptKind::Transfer(p)
+            }
+            _ => ConnectionAttemptKind::from_wire(&args.kind)?,
+        };
         if kind == ConnectionAttemptKind::Sftp && args.known_hosts_path.is_none() {
             args.known_hosts_path = self.connection_known_hosts_path().map(ToOwned::to_owned);
         }
@@ -2650,6 +2682,14 @@ impl Workspace {
         // The shortcut signs in the way this attempt does.
         let saved_auth = SavedAuth::from_wire(args.auth, args.key_file.clone())?;
         let save_intent = args.save.clone().map(|save| {
+            if let ConnectionAttemptKind::Transfer(_) = kind {
+                let mut record = save.into_saved(kind.connection_kind(), saved_auth.clone());
+                record.host = endpoint.host.clone();
+                record.username = endpoint.username.clone();
+                record.port = endpoint.port;
+                record.remote_root = Some(endpoint.remote_root.clone());
+                return record;
+            }
             let saved_kind = save
                 .kind
                 .as_deref()
@@ -2818,7 +2858,7 @@ impl Workspace {
         // answer.
         let inline_wait = await_completion
             && match awaited_endpoint.kind {
-                ConnectionAttemptKind::Sftp => await_sftp,
+                ConnectionAttemptKind::Sftp | ConnectionAttemptKind::Transfer(_) => await_sftp,
                 ConnectionAttemptKind::Smb => args.pane.is_none(),
             };
         if inline_wait {
@@ -2995,7 +3035,7 @@ impl Workspace {
         self.credential_account(&terminal.endpoint).ok_or_else(|| {
             begin_argument_error(
                 "connections.attempt.retry_keychain",
-                "only SFTP attempts store a Helm credential; SMB delegates to the operating system",
+                "SMB delegates credentials to the operating system",
             )
         })?;
         // The credential the session authenticated with, never one re-read
@@ -3013,7 +3053,11 @@ impl Workspace {
             })?;
         let outcome = self
             .credentials
-            .set(SFTP_SERVICE, &account, &secret)
+            .set(
+                terminal.endpoint.kind.connection_kind().service(),
+                &account,
+                &secret,
+            )
             .map_err(|err| err.to_string());
         self.connection_attempts
             .update_terminal(attempt, |terminal| {
@@ -3154,6 +3198,12 @@ impl Workspace {
     /// The credential account an endpoint authenticates as, if Helm owns one.
     fn credential_account(&self, endpoint: &ConnectionEndpoint) -> Option<String> {
         match endpoint.kind {
+            ConnectionAttemptKind::Transfer(_) => Some(endpoint.kind.connection_kind().account(
+                &endpoint.username,
+                &endpoint.host,
+                endpoint.port,
+                &endpoint.remote_root,
+            )),
             ConnectionAttemptKind::Sftp => Some(sftp_account(
                 &endpoint.username,
                 &endpoint.host,
@@ -3258,13 +3308,13 @@ fn endpoint_from_args(
     Ok(ConnectionEndpoint {
         kind,
         host: host.to_owned(),
-        port: if kind == ConnectionAttemptKind::Sftp {
+        port: if kind != ConnectionAttemptKind::Smb {
             args.port.unwrap_or(22)
         } else {
             0
         },
         username: args.username.clone().unwrap_or_default(),
-        remote_root: if kind == ConnectionAttemptKind::Sftp {
+        remote_root: if kind != ConnectionAttemptKind::Smb {
             args.remote_root.clone().unwrap_or_else(|| "/".to_owned())
         } else {
             String::new()
@@ -3277,6 +3327,95 @@ fn endpoint_from_args(
         label: args.label.clone(),
         handoff_budget,
     })
+}
+
+fn connect_transfer(
+    endpoint: ConnectionEndpoint,
+    transport: helm_api::TransferProtocol,
+    auth: helm_vfs::SftpAuth,
+    credentials: &dyn CredentialStore,
+    abandoned: &AtomicBool,
+) -> AttemptDone {
+    use helm_api::TransferProtocol as T;
+    use helm_vfs::RemoteProtocol as R;
+    let kind = endpoint.kind.connection_kind();
+    let account = kind.account(
+        &endpoint.username,
+        &endpoint.host,
+        endpoint.port,
+        &endpoint.remote_root,
+    );
+    let password = match auth {
+        helm_vfs::SftpAuth::Password(value) if !value.is_empty() => value,
+        _ => match credentials.get(kind.service(), &account) {
+            Ok(value) => value,
+            Err(helm_platform::credentials::CredentialError::NotFound { .. }) => {
+                return AttemptDone::Failed(ConnectionAttemptFailure::CredentialsRequired {
+                    account,
+                })
+            }
+            Err(err) => {
+                return AttemptDone::Failed(ConnectionAttemptFailure::Provider(format!(
+                    "credential store error: {err}"
+                )))
+            }
+        },
+    };
+    if abandoned.load(Ordering::Acquire) {
+        return AttemptDone::Failed(ConnectionAttemptFailure::Cancelled);
+    }
+    let options = helm_vfs::RemoteOptions {
+        host: endpoint.host.clone(),
+        port: endpoint.port,
+        username: endpoint.username.clone(),
+        root: endpoint.remote_root.clone(),
+        password: password.clone(),
+        trusted_cert: None,
+        protocol: match transport {
+            T::Ftp => R::Ftp,
+            T::Ftps => R::Ftps,
+            T::ImplicitFtps => R::Implicit,
+            T::WebDav {
+                unencrypted: true, ..
+            } => R::Http,
+            T::WebDav { .. } => R::WebDav,
+        },
+        bearer: matches!(transport, T::WebDav { bearer: true, .. }),
+    };
+    let provider = match helm_vfs::RemoteProvider::connect(options) {
+        Ok(provider) => Arc::new(provider),
+        Err(err) => return AttemptDone::Failed(ConnectionAttemptFailure::ProviderTyped(err)),
+    };
+    let location = Location::transfer(
+        transport,
+        &endpoint.username,
+        &endpoint.host,
+        endpoint.port,
+        &endpoint.remote_root,
+        endpoint.label,
+    );
+    let folder = endpoint.folder_requested.then(|| ConnectionAttemptFolder {
+        location: location.id.clone(),
+        root: "/".into(),
+        access: Ok(()),
+    });
+    let identity = helm_api::RemoteRouteIdentity::Transfer {
+        transport,
+        host: endpoint.host,
+        port: endpoint.port,
+        username: endpoint.username,
+        root: endpoint.remote_root,
+        relative_path: String::new(),
+    };
+    AttemptDone::Connected {
+        attempt: Box::new(ConnectedAttempt {
+            provider,
+            identity,
+            location,
+            credential: Some((account, password)),
+        }),
+        folder,
+    }
 }
 
 /// Run one attempt's provider/OS work. Holds no workspace reference.
@@ -3307,6 +3446,16 @@ fn run_attempt(
         });
     };
     match endpoint.kind {
+        ConnectionAttemptKind::Transfer(protocol) => {
+            stage(ConnectionAttemptStage::Authenticating);
+            finish(connect_transfer(
+                endpoint,
+                protocol,
+                request.auth,
+                credentials.as_ref(),
+                &abandoned,
+            ));
+        }
         ConnectionAttemptKind::Sftp => {
             stage(ConnectionAttemptStage::VerifyingHost);
             stage(ConnectionAttemptStage::Authenticating);
@@ -3852,6 +4001,7 @@ mod tests {
 
     fn smb_args(attempt: u64, host: &str, share: &str) -> ConnectionAttemptBeginArgs {
         ConnectionAttemptBeginArgs {
+            transport: Default::default(),
             attempt,
             action: None,
             kind: "smb".to_owned(),
@@ -3884,6 +4034,7 @@ mod tests {
         password: &str,
     ) -> ConnectionAttemptBeginArgs {
         ConnectionAttemptBeginArgs {
+            transport: Default::default(),
             attempt,
             action: None,
             kind: "sftp".to_owned(),
