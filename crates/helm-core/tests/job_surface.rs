@@ -1549,3 +1549,83 @@ fn elevated_retry_reviews_only_failure_evidence_and_checks_the_digest() {
     assert!(wire.send(request(false, Some(plan.digest), 128)).is_err());
     assert!(port.requests().is_empty());
 }
+
+#[test]
+fn elevated_retry_pages_five_hundred_actions_and_reports_other_failures() {
+    use helm_testkit::{FakeElevationPort, FaultRule, OpKind};
+    let root = if cfg!(windows) {
+        r"C:\fixture"
+    } else {
+        "/fixture"
+    };
+    let mut builder = FakeVfs::builder().dir("/panes").dir("/dst");
+    let mut sources = Vec::new();
+    for i in 0..501 {
+        let path = format!("/file-{i}");
+        builder = builder.file_with_content(&path, b"data");
+        sources.push(vp(&path));
+    }
+    let vfs = Arc::new(builder.build().with_native_root(root.into()));
+    for i in 0..501 {
+        let target = vp(&format!("/dst/file-{i}"));
+        let error = if i == 500 {
+            VfsError::Io {
+                message: "access denied".into(),
+            }
+        } else {
+            VfsError::AccessDenied {
+                path: target.display(),
+            }
+        };
+        vfs.schedule(FaultRule::fail(OpKind::Write, error).on_path(&target));
+    }
+    let mut wire = Wire::with_engine(&vfs, vfs.clone());
+    let engine = wire.ws.engine().unwrap().clone();
+    let port = Arc::new(FakeElevationPort::new(vfs.clone()));
+    engine.set_elevation_port(port.clone());
+    let job = engine
+        .submit(
+            helm_ops::JobSpec::new(
+                helm_ops::JobRequest::Copy {
+                    sources,
+                    destination: vp("/dst"),
+                },
+                ConflictPolicy::Fail,
+            )
+            .with_error_policy(ErrorPolicy::Continue),
+        )
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
+    let mut review = |offset| {
+        let Some(QueryResult::ElevationPlan(plan)) = wire
+            .send(Command::RetryElevated {
+                job,
+                items: vec![],
+                generation: None,
+                dry_run: true,
+                expect_digest: None,
+                offset,
+                len: 128,
+            })
+            .unwrap()
+        else {
+            panic!("missing plan")
+        };
+        plan
+    };
+    let first = review(0);
+    assert_eq!(
+        (first.count, first.prompts, first.actions.len()),
+        (500, 1, 128)
+    );
+    assert_eq!(first.ineligible_count, 1);
+    assert_eq!(
+        first.ineligible[0].reason,
+        helm_api::ElevationReason::NotAccessDenied
+    );
+    let last = review(384);
+    assert_eq!(last.digest, first.digest);
+    assert_eq!(last.actions.len(), 116);
+    assert!(port.requests().is_empty());
+    assert!(vfs.metadata(&vp("/dst/file-1")).is_err());
+}
