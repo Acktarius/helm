@@ -7,6 +7,7 @@ use helm_testkit::{
 };
 use helm_vfs::{RemoteProtocol, RemoteProvider, VPath, VfsError, VfsProvider};
 
+#[allow(clippy::expect_used)] // Test-only factory must supply a live loopback provider.
 fn suite(protocol: helm_testkit::remote_fixture::Protocol) {
     let provider = ProviderUnderTest::new(
         "remote",
@@ -18,7 +19,8 @@ fn suite(protocol: helm_testkit::remote_fixture::Protocol) {
         },
         move || {
             let server = Server::start(protocol);
-            let provider = RemoteProvider::connect(server.options()).unwrap();
+            let provider =
+                RemoteProvider::connect(server.options()).expect("connect loopback server");
             ProviderInstance::owning(Box::new(provider), server)
         },
     );
@@ -87,7 +89,7 @@ fn ftp_and_webdav_resume_and_reject_untrusted_certificates() {
 fn ftp_listing_requires_a_directory() {
     let server = Server::start(Plain);
     server.seed("/a", b"");
-    let provider = RemoteProvider::connect(server.options()).unwrap();
+    let provider = RemoteProvider::connect(server.options()).expect("connect loopback server");
     assert!(matches!(
         provider.list(&VPath::parse("/a").unwrap(), Default::default()),
         Err(VfsError::NotADirectory { .. })
