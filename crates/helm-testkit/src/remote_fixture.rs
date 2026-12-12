@@ -208,9 +208,22 @@ impl State {
                         io.get_mut().write_all(b"550 Missing\r\n")?;
                         continue;
                     }
-                    io.get_mut().write_all(b"150 Opening\r\n")?;
                     let (data, _) = passive.take().unwrap().accept()?;
-                    let mut data = self.wrap(data, self.protocol != Plain);
+                    data.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+                    let mut data: Box<dyn Socket> = if self.protocol == Implicit {
+                        // This server completes data TLS before its preliminary reply.
+                        let mut tls = StreamOwned::new(
+                            ServerConnection::new(self.tls.clone()).unwrap(),
+                            data,
+                        );
+                        while tls.conn.is_handshaking() {
+                            tls.conn.complete_io(&mut tls.sock)?;
+                        }
+                        Box::new(tls)
+                    } else {
+                        self.wrap(data, self.protocol != Plain)
+                    };
+                    io.get_mut().write_all(b"150 Opening\r\n")?;
                     if cmd == "STOR" {
                         let mut bytes = Vec::new();
                         data.read_to_end(&mut bytes)?;
@@ -303,6 +316,10 @@ impl State {
                 201
             }
             _ if !tree.contains_key(&path) => 404,
+            "PROPFIND" if self.protocol == Http && tree[&path].is_none() && !uri.ends_with('/') => {
+                extra = format!("Location: {uri}/\r\n");
+                301
+            }
             "PROPFIND" => {
                 let mut xml = String::from("<multistatus xmlns='DAV:'>");
                 item(&mut xml, &path, &tree[&path]);

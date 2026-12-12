@@ -113,10 +113,31 @@ impl WebDavProvider {
         Ok(response)
     }
     fn properties(&self, path: &str, depth: &str) -> Result<(Metadata, Vec<DirEntry>)> {
-        let req=self.request("PROPFIND",path)?.header("Depth",depth).header("Content-Type","application/xml; charset=utf-8")
-            .body("<propfind xmlns='DAV:'><prop><resourcetype/><getcontentlength/><getlastmodified/></prop></propfind>");
-        let response = self.send(path, req, &[207])?;
-        parse(&bounded(response)?, &self.url(path)?)
+        let request = |target: &str| -> Result<RequestBuilder> {
+            Ok(self.request("PROPFIND", target)?
+                .header("Depth", depth)
+                .header("Content-Type", "application/xml; charset=utf-8")
+                .body("<propfind xmlns='DAV:'><prop><resourcetype/><getcontentlength/><getlastmodified/></prop></propfind>"))
+        };
+        let mut response = self.send(path, request(path)?, &[207, 301, 308])?;
+        let mut url = self.url(path)?;
+        if response.status().is_redirection() {
+            // Only replay a read to our own precomputed collection URL. Never
+            // forward credentials to an arbitrary redirect target.
+            let collection = format!("{path}/");
+            let expected = self.url(&collection)?;
+            let target = response
+                .headers()
+                .get("Location")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| url.join(s).ok());
+            if path.ends_with('/') || target.as_ref() != Some(&expected) {
+                return Err(invalid("Unexpected WebDAV collection redirect"));
+            }
+            response = self.send(&collection, request(&collection)?, &[207])?;
+            url = expected;
+        }
+        parse(&bounded(response)?, &url)
     }
 }
 
@@ -165,12 +186,16 @@ pub(super) fn parse(text: &str, url: &Url) -> Result<(Metadata, Vec<DirEntry>)> 
         if target.origin() != url.origin()
             || target.query().is_some()
             || target.fragment().is_some()
+            || !target.username().is_empty()
             || target.password().is_some()
         {
             return Err(malformed());
         }
         let parts = decoded(target.path())?;
         let tail = parts.strip_prefix(base.as_slice()).ok_or_else(malformed)?;
+        if tail.len() > 1 {
+            continue; // Ignore deeper descendants from servers that over-deliver.
+        }
         let name = parts.last().map_or("", String::as_str);
         let mut dir = None;
         let mut size = 0;

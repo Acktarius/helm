@@ -58,3 +58,18 @@ fn webdav_status_refusals_are_typed() {
         ));
     }
 }
+
+#[test]
+fn ftp_symlinks_are_listed_without_following_them() {
+    for (line, machine) in [
+        ("type=OS.unix=symlink;size=0; link", true),
+        ("lrwxrwxrwx 1 a b 2 Jan 12 12:45 link -> /other", false),
+    ] {
+        let row = ftp::entry(line, machine).unwrap().unwrap();
+        assert_eq!(row.name.display(), "link");
+        assert!(matches!(
+            row.metadata.file_type,
+            FileType::Symlink { target: None }
+        ));
+    }
+}

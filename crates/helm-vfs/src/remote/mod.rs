@@ -236,19 +236,21 @@ impl WriteSink for Upload {
         let temp = format!("{parent}/.helm-upload-{:032x}", rand::random::<u128>());
         self.file.rewind().map_err(io)?;
         let transport = &self.provider.transport;
-        let result = transport
-            .put(&temp, self.file.try_clone().map_err(io)?)
-            .and_then(|_| {
-                if let Some(existing) = self.provider.destination(&self.path)? {
-                    if existing.is_dir() {
-                        return Err(VfsError::IsADirectory { path: dest });
-                    }
-                    if !self.overwrite {
-                        return Err(VfsError::AlreadyExists { path: dest });
-                    }
+        let uploaded = transport.put(&temp, self.file.try_clone().map_err(io)?);
+        if matches!(uploaded, Err(VfsError::AlreadyExists { .. })) {
+            return uploaded;
+        }
+        let result = uploaded.and_then(|_| {
+            if let Some(existing) = self.provider.destination(&self.path)? {
+                if existing.is_dir() {
+                    return Err(VfsError::IsADirectory { path: dest });
                 }
-                transport.rename(&temp, &dest, self.overwrite)
-            });
+                if !self.overwrite {
+                    return Err(VfsError::AlreadyExists { path: dest });
+                }
+            }
+            transport.rename(&temp, &dest, self.overwrite)
+        });
         if result.is_err() {
             let _ = transport.remove(&temp, false);
         }
@@ -277,6 +279,11 @@ impl VfsProvider for RemoteProvider {
         }
     }
     fn list(&self, path: &VPath, _: ListOptions) -> Result<ListingStream> {
+        if !matches!(self.protocol, RemoteProtocol::Http | RemoteProtocol::WebDav)
+            && !path.segments().is_empty()
+        {
+            self.require_dir(path)?;
+        }
         self.transport
             .list(&self.path(path)?)
             .map(ListingStream::from_entries)

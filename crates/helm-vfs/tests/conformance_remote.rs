@@ -82,3 +82,30 @@ fn ftp_and_webdav_resume_and_reject_untrusted_certificates() {
         assert_eq!(p.read(&path).unwrap().read_to_end().unwrap(), b"0123456789");
     }
 }
+
+#[test]
+fn ftp_listing_requires_a_directory() {
+    let server = Server::start(Plain);
+    server.seed("/a", b"");
+    let provider = RemoteProvider::connect(server.options()).unwrap();
+    assert!(matches!(
+        provider.list(&VPath::parse("/a").unwrap(), Default::default()),
+        Err(VfsError::NotADirectory { .. })
+    ));
+    assert!(matches!(
+        provider.list(&VPath::parse("/missing").unwrap(), Default::default()),
+        Err(VfsError::NotFound { .. })
+    ));
+}
+#[test]
+fn ftp_early_data_tls_conformance() {
+    suite(Implicit)
+}
+#[test]
+fn ftp_plain_conformance() {
+    suite(Plain)
+}
+#[test]
+fn webdav_http_collection_slash_conformance() {
+    suite(Http)
+}

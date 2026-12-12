@@ -233,10 +233,29 @@ impl FtpProvider {
         if offset > 0 {
             control.command(&format!("REST {offset}"), &[350])?
         }
-        control.command(cmd, &[125, 150])?;
+        let data = if self.options.protocol == RemoteProtocol::Ftp {
+            control.command(cmd, &[125, 150])?;
+            Channel::Plain(socket)
+        } else {
+            // Servers may complete the data handshake before OR after 150.
+            // A refused command must also interrupt a blocked handshake.
+            let interrupt = socket.try_clone().map_err(io)?;
+            std::thread::scope(|scope| {
+                let handshake = std::thread::Builder::new()
+                    .spawn_scoped(scope, || self.channel(socket))
+                    .map_err(io)?;
+                let accepted = control.command(cmd, &[125, 150]);
+                if accepted.is_err() {
+                    let _ = interrupt.shutdown(std::net::Shutdown::Both);
+                }
+                let result = handshake.join().map_err(|_| malformed())?;
+                accepted?;
+                result
+            })?
+        };
         Ok(Transfer {
             control,
-            data: Some(self.channel(socket)?),
+            data: Some(data),
         })
     }
 }
@@ -260,8 +279,11 @@ impl Read for Transfer {
 impl Transport for FtpProvider {
     fn list(&self, path: &str) -> Result<Vec<DirEntry>> {
         let (stream, machine) = match self.transfer(&format!("MLSD {path}"), 0) {
-            Err(VfsError::Unsupported { .. }) => {
-                (self.transfer(&format!("LIST {path}"), 0)?, false)
+            Err(err @ (VfsError::Unsupported { .. } | VfsError::AccessDenied { .. })) => {
+                match self.transfer(&format!("LIST {path}"), 0) {
+                    Err(VfsError::Unsupported { .. }) => return Err(err),
+                    legacy => (legacy?, false),
+                }
             }
             other => (other?, true),
         };
@@ -337,6 +359,7 @@ pub(super) fn entry(line: &str, machine: bool) -> Result<Option<DirEntry>> {
     if line.is_empty() || (!machine && line.starts_with("total ")) {
         return Ok(None);
     }
+    let mut symlink = false;
     let (name, dir, size, mtime) = if machine {
         let (facts, name) = line.split_once(' ').ok_or_else(malformed)?;
         let mut dir = None;
@@ -349,6 +372,12 @@ pub(super) fn entry(line: &str, machine: bool) -> Result<Option<DirEntry>> {
                     "cdir" | "pdir" => return Ok(None),
                     "file" => dir = Some(false),
                     "dir" => dir = Some(true),
+                    kind if kind.starts_with("os.unix=symlink")
+                        || kind.starts_with("os.unix=slink") =>
+                    {
+                        symlink = true;
+                        dir = Some(false);
+                    }
                     _ => return Err(malformed()),
                 },
                 "modify" => {
@@ -366,14 +395,20 @@ pub(super) fn entry(line: &str, machine: bool) -> Result<Option<DirEntry>> {
         (name, dir.ok_or_else(malformed)?, size, mtime)
     } else {
         static UNIX: LazyLock<Option<Regex>> = LazyLock::new(|| {
-            Regex::new(r"^([d-])\S+\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\d+\s+\S+\s+(.+)$").ok()
+            Regex::new(r"^([dl-])\S+\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\d+\s+\S+\s+(.+)$").ok()
         });
         static DOS: LazyLock<Option<Regex>> = LazyLock::new(|| {
             Regex::new(r"(?i)^\d{2}-\d{2}-\d{2,4}\s+\d+:\d+(?:AM|PM)?\s+(<DIR>|\d+)\s+(.+)$").ok()
         });
         if let Some(c) = UNIX.as_ref().and_then(|r| r.captures(line)) {
+            symlink = &c[1] == "l";
+            let name = c.get(3).ok_or_else(malformed)?.as_str();
             (
-                c.get(3).ok_or_else(malformed)?.as_str(),
+                if symlink {
+                    name.split_once(" -> ").map_or(name, |(link, _)| link)
+                } else {
+                    name
+                },
                 &c[1] == "d",
                 c[2].parse().map_err(|_| malformed())?,
                 None,
@@ -395,8 +430,12 @@ pub(super) fn entry(line: &str, machine: bool) -> Result<Option<DirEntry>> {
     if !valid_segment(name) {
         return Err(malformed());
     }
+    let mut metadata = meta(name, dir, size, mtime);
+    if symlink {
+        metadata.file_type = FileType::Symlink { target: None };
+    }
     Ok(Some(DirEntry {
         name: name.into(),
-        metadata: meta(name, dir, size, mtime),
+        metadata,
     }))
 }
