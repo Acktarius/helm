@@ -26,6 +26,7 @@ fn approval_bypasses_the_denial_but_keeps_identity_and_no_replace() {
     let vfs = Arc::new(
         FakeVfs::builder()
             .dir("/protected")
+            .symlink("/protected/link", None)
             .file_with_content("/source", b"data".to_vec())
             .build()
             .with_native_root(root.into()),
@@ -90,6 +91,20 @@ fn approval_bypasses_the_denial_but_keeps_identity_and_no_replace() {
             ..
         })
     ));
+    if let Action::CopyFile { destination, .. } = &mut review.actions[0] {
+        destination.path.set_file_name("link");
+    }
+    port.launch(&review.launch(8, 0).unwrap(), &mut events);
+    assert!(matches!(
+        events.0.last(),
+        Some(Event::Item {
+            outcome: Outcome::LinkOnPath,
+            ..
+        })
+    ));
+    if let Action::CopyFile { destination, .. } = &mut review.actions[0] {
+        destination.path.set_file_name("changed");
+    }
     vfs.set_attributes(
         &VPath::parse("/source").unwrap(),
         &helm_vfs::SetAttributesRequest {
@@ -105,6 +120,10 @@ fn approval_bypasses_the_denial_but_keeps_identity_and_no_replace() {
             outcome: Outcome::Changed { .. },
             ..
         })
+    ));
+    assert!(matches!(
+        vfs.metadata(&VPath::parse("/protected/changed").unwrap()),
+        Err(VfsError::NotFound { .. })
     ));
     review.actions.push(review.actions[0].clone());
     port.script(ElevationScript {
@@ -124,7 +143,18 @@ fn approval_bypasses_the_denial_but_keeps_identity_and_no_replace() {
         })
     );
     port.script(ElevationScript {
-        latency: Duration::from_secs(121),
+        latency: Duration::from_secs(45),
+        ..Default::default()
+    });
+    let early = review.launch(9, 50).unwrap();
+    assert_eq!(
+        port.launch(&early, &mut events),
+        Consent::HelperRefused {
+            reason: Refusal::Expired
+        }
+    );
+    port.script(ElevationScript {
+        latency: Duration::from_secs(75),
         ..Default::default()
     });
     assert_eq!(
@@ -132,6 +162,14 @@ fn approval_bypasses_the_denial_but_keeps_identity_and_no_replace() {
         Consent::HelperRefused {
             reason: Refusal::Expired
         }
+    );
+    port.script(ElevationScript {
+        latency: Duration::from_secs(121),
+        ..Default::default()
+    });
+    assert_eq!(
+        port.launch(&review.launch(10, 200).unwrap(), &mut events),
+        Consent::Approved
     );
     port.set_availability(Err(Unavailable::HelperMissing));
     assert_eq!(port.requester(), Err(Unavailable::HelperMissing));

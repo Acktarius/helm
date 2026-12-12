@@ -165,7 +165,10 @@ impl FakeElevationPort {
 }
 fn target(tree: &Tree, path: &VPath, dst: &Destination) -> Result<(), Outcome> {
     match (tree.metadata_no_follow(path), &dst.replace) {
-        (Ok(_), None) => return Err(Outcome::DestinationOccupied),
+        (Ok(_), None) => {
+            identity(tree, path)?;
+            return Err(Outcome::DestinationOccupied);
+        }
         (Ok(_), Some(expected)) if identity(tree, path)? == *expected => {}
         (Err(VfsError::NotFound { .. }), None) => {}
         _ => return Err(changed()),
@@ -199,6 +202,17 @@ fn verify(tree: &Tree, path: &VPath, source: &Source) -> Result<(), Outcome> {
     Ok(())
 }
 impl ElevationPort for FakeElevationPort {
+    fn now(&self) -> u64 {
+        self.vfs.clock.now().duration_since(self.start).as_secs()
+    }
+    fn inspect(&self, path: &Path) -> Result<Option<Fingerprint>, Outcome> {
+        let p = self.path(path)?;
+        let tree = lock_or_recover(&self.vfs.tree);
+        match tree.metadata_no_follow(&p) {
+            Err(VfsError::NotFound { .. }) => Ok(None),
+            _ => identity(&tree, &p).map(Some),
+        }
+    }
     fn requester(&self) -> Result<String, Unavailable> {
         lock_or_recover(&self.availability).clone()
     }
@@ -232,9 +246,7 @@ impl ElevationPort for FakeElevationPort {
         if m.review.user != user {
             return refused(Refusal::WrongUser);
         }
-        if self.vfs.clock.now().duration_since(self.start).as_secs() >= m.deadline
-            || script.latency.as_secs() >= LIFETIME
-        {
+        if !(m.created..m.deadline).contains(&self.now()) {
             return refused(Refusal::Expired);
         }
         let crash = || Consent::LaunchFailed {
