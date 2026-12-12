@@ -269,7 +269,7 @@ fn linux_new_entries_inherit_the_destination_owner_and_group() {
         };
         assert_eq!(execute(&action, |_| true), Outcome::Done);
         let owner = std::fs::metadata(&dir).unwrap();
-        let entry = std::fs::metadata(path).unwrap();
+        let entry = std::fs::metadata(&path).unwrap();
         assert_eq!((owner.uid(), owner.gid()), (entry.uid(), entry.gid()));
         // SAFETY: geteuid reads process credentials without pointers.
         if !folder && unsafe { libc::geteuid() } == 0 {
