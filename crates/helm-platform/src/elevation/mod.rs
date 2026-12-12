@@ -304,6 +304,80 @@ impl Action {
     }
 }
 
+/// Preserve the UTF-8 native projection used for a later review. The
+/// provider may supply a Windows verbatim prefix for a local drive.
+pub fn projected_path(projected: &std::path::Path) -> Option<String> {
+    let text = projected.to_str()?;
+    // LocalProvider projects ordinary drives with a verbatim prefix.
+    // Keep the remaining bytes intact for strict local_path validation.
+    // Never convert UNC or device namespaces to drive paths.
+    #[cfg(windows)]
+    if let Some(drive) = text.strip_prefix(r"\\?\") {
+        if drive.as_bytes().get(1) == Some(&b':') {
+            return Some(drive.to_owned());
+        }
+    }
+    Some(text.to_owned())
+}
+
+fn classify(outcome: Outcome) -> Unavailable {
+    match outcome {
+        Outcome::LinkOnPath => Unavailable::LinkOnPath,
+        Outcome::MultipleHardLinks => Unavailable::MultipleHardLinks,
+        _ => Unavailable::EvidenceUnavailable,
+    }
+}
+
+impl Source {
+    pub fn review(port: &dyn ElevationPort, name: &str) -> Result<Self, Unavailable> {
+        let path = std::path::Path::new(name);
+        if !local_path(path) {
+            return Err(Unavailable::NotLocal);
+        }
+        let identity = port
+            .inspect(path)
+            .map_err(classify)?
+            .ok_or(Unavailable::EvidenceUnavailable)?;
+        Ok(Self {
+            path: path.to_owned(),
+            identity,
+        })
+    }
+}
+
+impl Destination {
+    pub fn review(
+        port: &dyn ElevationPort,
+        name: &str,
+        overwrite: bool,
+    ) -> Result<Self, Unavailable> {
+        use Unavailable::*;
+        let path = std::path::Path::new(name);
+        if !local_path(path) {
+            return Err(NotLocal);
+        }
+        let parent = port
+            .inspect(path.parent().ok_or(NotLocal)?)
+            .map_err(classify)?
+            .filter(|m| m.directory)
+            .ok_or(EvidenceUnavailable)?;
+        let replace = port.inspect(path).map_err(classify)?;
+        if let Some(m) = &replace {
+            if !overwrite || m.directory {
+                return Err(PartialEffectPossible);
+            }
+            if m.links != 1 {
+                return Err(MultipleHardLinks);
+            }
+        }
+        Ok(Self {
+            path: path.to_owned(),
+            parent,
+            replace,
+        })
+    }
+}
+
 pub fn local_path(path: &std::path::Path) -> bool {
     let Some(s) = path.to_str() else { return false };
     if s.contains('\0') || !path.is_absolute() || path.file_name().is_none() {

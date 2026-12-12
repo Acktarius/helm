@@ -4,7 +4,6 @@ use helm_api::ConflictPolicy;
 use helm_platform::elevation::Attributes;
 use helm_vfs::{VfsError, VfsProvider};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FailureStage {
@@ -24,8 +23,8 @@ pub struct FailureEvidence {
     pub local: bool,
     pub stage: FailureStage,
     pub proof: RetryProof,
-    pub source: Option<PathBuf>,
-    pub target: Option<PathBuf>,
+    pub source: Option<String>,
+    pub target: Option<String>,
     pub conflict: ConflictPolicy,
     pub attributes: Option<Attributes>,
 }
@@ -68,17 +67,7 @@ impl FailureEvidence {
             && item.source().is_none_or(|path| provider.is_local_at(path));
         let project = |path: &helm_vfs::VPath| {
             let projected = provider.project_os_path(path).ok()?;
-            let text = projected.to_str()?;
-            // LocalProvider projects ordinary drives with a verbatim prefix.
-            // Keep the remaining bytes intact for strict local_path validation.
-            // Never convert UNC or device namespaces to drive paths.
-            #[cfg(windows)]
-            if let Some(drive) = text.strip_prefix(r"\\?\") {
-                if drive.as_bytes().get(1) == Some(&b':') {
-                    return Some(PathBuf::from(drive));
-                }
-            }
-            Some(PathBuf::from(text))
+            helm_platform::elevation::projected_path(&projected)
         };
         let access_denied = matches!(error, VfsError::AccessDenied { .. });
         // Only single, indivisible local operations can supply additional
@@ -202,13 +191,6 @@ impl ElevationAudit {
     }
 }
 
-fn classify(outcome: Outcome) -> Unavailable {
-    match outcome {
-        Outcome::LinkOnPath => Unavailable::LinkOnPath,
-        Outcome::MultipleHardLinks => Unavailable::MultipleHardLinks,
-        _ => Unavailable::EvidenceUnavailable,
-    }
-}
 impl FailureEvidence {
     pub(crate) fn check(&self, completed: bool) -> Result<(), Unavailable> {
         use Unavailable::*;
@@ -231,44 +213,12 @@ impl FailureEvidence {
         use FailureStage::*;
         use Unavailable::*;
         let target = self.target.as_ref().ok_or(EvidenceUnavailable)?;
-        if !helm_platform::elevation::local_path(target) {
-            return Err(NotLocal);
-        }
-        let source = |path: &PathBuf| -> Result<Source, Unavailable> {
-            if !helm_platform::elevation::local_path(path) {
-                return Err(NotLocal);
-            }
-            Ok(Source {
-                path: path.clone(),
-                identity: port
-                    .inspect(path)
-                    .map_err(classify)?
-                    .ok_or(EvidenceUnavailable)?,
-            })
-        };
-        let destination = || -> Result<Destination, Unavailable> {
-            let parent = port
-                .inspect(target.parent().ok_or(NotLocal)?)
-                .map_err(classify)?
-                .filter(|m| m.directory)
-                .ok_or(EvidenceUnavailable)?;
-            let replace = port.inspect(target).map_err(classify)?;
-            if let Some(m) = &replace {
-                if self.conflict != ConflictPolicy::Overwrite
-                    || self.stage == CreateDirectory
-                    || m.directory
-                {
-                    return Err(PartialEffectPossible);
-                }
-                if m.links != 1 {
-                    return Err(MultipleHardLinks);
-                }
-            }
-            Ok(Destination {
-                path: target.clone(),
-                parent,
-                replace,
-            })
+        let destination = || {
+            Destination::review(
+                port,
+                target,
+                self.conflict == ConflictPolicy::Overwrite && self.stage != CreateDirectory,
+            )
         };
         Ok(match self.stage {
             Unsupported => return Err(UnsupportedOperation),
@@ -276,7 +226,8 @@ impl FailureEvidence {
                 destination: destination()?,
             },
             CopyFile | Rename => {
-                let source = source(self.source.as_ref().ok_or(EvidenceUnavailable)?)?;
+                let source =
+                    Source::review(port, self.source.as_deref().ok_or(EvidenceUnavailable)?)?;
                 let destination = destination()?;
                 if self.stage == CopyFile && !source.identity.directory {
                     Action::CopyFile {
@@ -296,7 +247,7 @@ impl FailureEvidence {
                 }
             }
             RemoveMoveSource | RemoveFile | RemoveEmptyDirectory => {
-                let source = source(target)?;
+                let source = Source::review(port, target)?;
                 if source.identity.directory != (self.stage == RemoveEmptyDirectory) {
                     return Err(EvidenceUnavailable);
                 }
@@ -307,7 +258,7 @@ impl FailureEvidence {
                 }
             }
             SetAttributes => {
-                let source = source(target)?;
+                let source = Source::review(port, target)?;
                 if !source.identity.directory && source.identity.links != 1 {
                     return Err(MultipleHardLinks);
                 }

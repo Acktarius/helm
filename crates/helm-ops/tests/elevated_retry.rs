@@ -120,7 +120,10 @@ fn evidence_for_a_move_with_a_landed_copy_only_authorizes_cleanup() {
         .unwrap();
     assert_eq!(evidence.stage, helm_ops::FailureStage::RemoveMoveSource);
     assert!(evidence.access_denied);
-    assert_eq!(evidence.target, Some(vfs.to_os_path(&source).unwrap()));
+    assert_eq!(
+        evidence.target.as_deref(),
+        vfs.to_os_path(&source).unwrap().to_str()
+    );
     assert_eq!(evidence.source, None);
 }
 
