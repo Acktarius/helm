@@ -1665,6 +1665,10 @@ impl Record {
     fn requires_elevation_format(&self) -> bool {
         match self {
             Self::Elevation { .. }
+            | Self::FailureResolved {
+                decision: helm_api::FailureDecision::RetryElevated,
+                ..
+            }
             | Self::Submitted {
                 request: RequestRecord::ElevatedRetry(_),
                 ..
@@ -5625,12 +5629,14 @@ fn fold(records: Vec<Record>) -> Recovered {
                                 entry.pending_failures.insert(identity, failure);
                             }
                         } else {
-                            if let Some(error) = failure.verify_error {
-                                entry
-                                    .transfer_history
-                                    .record_failure(entry.failures, error.kind);
+                            if decision != FailureDecision::RetryElevated {
+                                if let Some(error) = failure.verify_error {
+                                    entry
+                                        .transfer_history
+                                        .record_failure(entry.failures, error.kind);
+                                }
+                                entry.failures += 1;
                             }
-                            entry.failures += 1;
                             if let crate::FailureIdentity::Item { index, end } = identity {
                                 for at in index..end {
                                     state.finish(&mut entry.cursor, at, Vec::new());

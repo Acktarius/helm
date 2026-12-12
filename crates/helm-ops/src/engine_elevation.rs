@@ -399,6 +399,22 @@ pub(super) fn run(shared: Arc<Shared>, id: u64) {
             .is_some_and(|a| a.outcomes == [Outcome::Done]);
         (state, done)
     };
+    // The child can be dismissed while its origin is parked on another
+    // item. Give the origin its own durable resolution before the child
+    // becomes terminal. Recovery also handles a crash between Done and here.
+    if let Some(identity) = request.parked.as_ref().filter(|_| done) {
+        if let Err(error) = journal_write(&shared, |journal| {
+            journal.failure_resolved(
+                JobId::new(origin),
+                helm_api::FailureDecision::RetryElevated,
+                std::slice::from_ref(identity),
+            )
+        }) {
+            drop(guard);
+            fail_job(&shared, id, &error);
+            return;
+        }
+    }
     if let Err(error) = journal_terminal(&shared, id, state) {
         drop(guard);
         fail_job(&shared, id, &error);
@@ -416,6 +432,9 @@ pub(super) fn run(shared: Arc<Shared>, id: u64) {
                     && parent.pending_failures.remove(&identity).is_some()
                 {
                     if let FailureIdentity::Item { index, end } = identity {
+                        if parent.named_once == Some(index) {
+                            parent.named_once = None;
+                        }
                         settle_index(parent, index, end - index);
                         parent.progress.items_done += (end - index) as u64;
                     }

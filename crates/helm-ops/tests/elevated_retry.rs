@@ -299,6 +299,10 @@ fn interrupted_elevation_never_relaunches_or_repeats_a_done_action() {
 }
 
 fn three_failures(engine: &Engine, vfs: &FakeVfs) -> helm_api::JobId {
+    three_copies(engine, vfs, ErrorPolicy::Continue)
+}
+
+fn three_copies(engine: &Engine, vfs: &FakeVfs, policy: ErrorPolicy) -> helm_api::JobId {
     let sources = ["source", "second", "third"].map(|name| {
         let target = VPath::parse(&format!("/dst/{name}")).unwrap();
         vfs.schedule(
@@ -321,10 +325,17 @@ fn three_failures(engine: &Engine, vfs: &FakeVfs) -> helm_api::JobId {
                 },
                 ConflictPolicy::Fail,
             )
-            .with_error_policy(ErrorPolicy::Continue),
+            .with_error_policy(policy),
         )
         .unwrap();
-    assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
+    assert_eq!(
+        engine.wait(job),
+        Some(if policy == ErrorPolicy::Ask {
+            JobState::AwaitingDecision
+        } else {
+            JobState::CompletedWithErrors
+        })
+    );
     job
 }
 
@@ -444,4 +455,38 @@ fn single_local_attribute_write_can_be_reviewed_but_a_partial_patch_cannot() {
             );
         }
     }
+}
+
+#[test]
+fn dismissing_an_elevated_child_cannot_repark_its_completed_item() {
+    let vfs = local();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.jsonl");
+    let engine = Engine::open(vfs.clone(), Journal::open(&path).unwrap(), |_| {}).unwrap();
+    engine.set_elevation_port(Arc::new(FakeElevationPort::new(vfs.clone())));
+    let origin = three_copies(&engine, &vfs, ErrorPolicy::Ask);
+    let first = engine
+        .pending_failures(origin, 0, 1)
+        .unwrap()
+        .remove(0)
+        .identity;
+    let generation = engine.job(origin).unwrap().generation;
+    let child = engine
+        .retry_elevated(origin, &[], Some(generation), None)
+        .unwrap();
+    assert_eq!(engine.wait(child), Some(JobState::Completed));
+    assert_eq!(engine.wait(origin), Some(JobState::AwaitingDecision));
+    let pending = engine.pending_failures(origin, 0, 128).unwrap();
+    assert!(!pending.is_empty());
+    assert!(pending.iter().all(|row| row.identity != first));
+    engine.dismiss_history_job(child).unwrap();
+    drop(engine);
+    Journal::open(&path).unwrap().compact().unwrap();
+    let reopened = Engine::open(vfs, Journal::open(&path).unwrap(), |_| {}).unwrap();
+    let actual = reopened.pending_failures(origin, 0, 128).unwrap();
+    assert_eq!(
+        actual.iter().map(|r| &r.identity).collect::<Vec<_>>(),
+        pending.iter().map(|r| &r.identity).collect::<Vec<_>>()
+    );
+    assert_eq!(reopened.job(origin).unwrap().progress.items_done, 1);
 }
