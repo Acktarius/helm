@@ -15,6 +15,8 @@ mod local_write;
 mod mount;
 pub mod name;
 mod provider;
+mod remote;
+pub use remote::{RemoteOptions, RemoteProtocol, RemoteProvider};
 mod sftp;
 mod sftp_conn;
 /// Embedded SFTP server for tests and CI product loops.

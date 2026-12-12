@@ -1,0 +1,24 @@
+<!-- forge-brief-specs-hash:a2bd18cac63c30af -->
+<!doctype html><meta charset="utf-8"><title>FTP and WebDAV in Helm</title>
+<style>body{margin:3rem auto;max-width:46rem;padding:0 1rem;font:17px/1.6 system-ui;color:#192838}h2{font-size:1.2em}</style>
+<h1>Connect to FTP and WebDAV servers</h1>
+<p>Browse web hosting, shared storage and WebDAV folders in either pane. Use the same transfer queue you use for local files.</p>
+<h2>What you'll get</h2>
+<ul><li>FTPS and HTTPS check server certificates. Plain FTP and HTTP carry a warning.</li>
+<li>Saved profiles remember addresses and folders. You choose whether to save a password or token in the system keychain.</li>
+<li>Reads can continue at a byte offset. Uploads use a temporary name until publication.</li></ul>
+<h2>How it works</h2>
+<p>Helm checks the address and asks for missing credentials. After it connects, the folder appears alongside your other locations. Saved connections can reconnect when you reopen a folder.</p>
+<pre class="mermaid">flowchart LR
+ Address --> Credentials --> Connect --> Pane
+ Connect -->|Failure| Retry
+ Retry --> Credentials</pre>
+<h2>What changes for you</h2>
+<p>Select a protocol in Connect to Server or supply it on the command line. Choose implicit FTPS if your server requires it.</p>
+<h2>Risks and open questions</h2>
+<p>Older servers can omit dates or refuse renames. Plain connections expose credentials and file contents to the network.</p>
+<h2>Out of scope</h2>
+<p>Active FTP, cloud object stores and changes to SMB.</p>
+<h2>Work overview</h2>
+<ul><li>Choose libraries and test both providers on local servers (3 tasks).</li><li>Integrate saved connections and connection attempts (1 task).</li><li>Update the command line, desktop, terminal and guides (4 tasks).</li></ul>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script><script>mermaid.initialize({startOnLoad:true})</script>

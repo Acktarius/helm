@@ -328,6 +328,8 @@ fn provider_kind_label(kind: crate::ProviderKind) -> &'static str {
         crate::ProviderKind::Unknown => "unknown",
         crate::ProviderKind::Local => "local",
         crate::ProviderKind::Sftp => "sftp",
+        crate::ProviderKind::Ftp => "ftp",
+        crate::ProviderKind::WebDav => "webdav",
         crate::ProviderKind::Archive => "archive",
         crate::ProviderKind::Virtual => "virtual",
     }

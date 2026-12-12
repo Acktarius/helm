@@ -1,0 +1,42 @@
+{
+  "change": "additional-remote-protocols",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "ftp-provider",
+      "library": "crates/helm-vfs/src/remote/ftp.rs",
+      "runtimeOwner": "connect_transfer → RemoteProvider::connect",
+      "writes": "remote FTP entries and uploaded bytes",
+      "reads": "passive data stream",
+      "uiConsumer": "pane listings and transfer queue",
+      "evidence": "crates/helm-vfs/tests/conformance_remote.rs"
+    },
+    {
+      "capability": "webdav-provider",
+      "library": "crates/helm-vfs/src/remote/webdav.rs",
+      "runtimeOwner": "connect_transfer → RemoteProvider::connect",
+      "writes": "WebDAV resources",
+      "reads": "bounded PROPFIND and ranged GET",
+      "uiConsumer": "pane listings and transfer queue",
+      "evidence": "crates/helm-vfs/tests/conformance_remote.rs"
+    },
+    {
+      "capability": "remote-connect and connection-manager",
+      "library": "crates/helm-core/src/workspace/connection_attempts.rs",
+      "runtimeOwner": "connections.attempt.begin and locations.connect",
+      "writes": "mounted location, saved shortcut and consented keychain entry",
+      "reads": "credentials, server, transport selection",
+      "uiConsumer": "helm-cli workspace, desktop and terminal",
+      "evidence": "apps/helm-cli/tests/workspace_network_connections.rs"
+    },
+    {
+      "capability": "frontend-api and desktop-connections",
+      "library": "apps/helm-desktop/frontend/src/overlays/addNetworkLocation.ts",
+      "runtimeOwner": "AddNetworkLocationOverlay and connectionAttempt",
+      "writes": "typed connection request",
+      "reads": "address, saved record and API schema",
+      "uiConsumer": "Connect to server",
+      "evidence": "apps/helm-desktop/frontend/src/overlays/addNetworkLocation.test.ts"
+    }
+  ]
+}

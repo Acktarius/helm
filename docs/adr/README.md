@@ -197,3 +197,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0191](0191-tracked-remote-and-archive-edit-sessions.md) | Track remote and archive edits as private sessions | Accepted | 2026-12-11 |
 | [0192](0192-queue-link-creation-and-guard-undo-by-node-identity.md) | Queue link creation and guard Undo by node identity | Accepted | 2026-12-12 |
 | [0193](0193-elevated-retry-uses-a-one-shot-digest-bound-helper.md) | Elevated retry uses a one-shot, digest-bound helper | Accepted | 2026-12-12 |
+| [0194](0194-isolate-ftp-and-webdav-transports.md) | Keep FTP and WebDAV behind the synchronous VFS | Accepted | 2026-12-12 |

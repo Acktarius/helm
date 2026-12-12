@@ -11,6 +11,7 @@ mod archive_password;
 mod archive_verify;
 mod conformance_archive;
 mod conformance_local;
+mod conformance_remote;
 mod conformance_sftp;
 mod guarded_relocation;
 mod hostile_local;

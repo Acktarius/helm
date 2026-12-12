@@ -1,8 +1,8 @@
 ## 1. Dependency evaluation and VFS providers (`helm-vfs`)
 
-- [ ] 1.1 Evaluate pure-Rust/rustls FTP and WebDAV client crates against `docs/tech-stack.md` and record an ADR on protocol crate choices and TLS/XML security boundaries.
-- [ ] 1.2 Implement `FtpProvider` (explicit/implicit FTPS + opt-in FTP, passive mode, MLSD/LIST, offset resume, staged write, no TLS downgrade) plus embedded loopback FTPS/FTP fixture passing the provider conformance suite; verify `cargo test -p helm-vfs ftp`.
-- [ ] 1.3 Implement `WebDavProvider` (HTTPS + opt-in HTTP, bounded XXE-safe XML `PROPFIND`, `Range` reads, `PUT`/`MKCOL`/`MOVE`/`DELETE`) plus embedded loopback WebDAV fixture passing the provider conformance suite; verify `cargo test -p helm-vfs webdav`.
+- [x] 1.1 Evaluate pure-Rust/rustls FTP and WebDAV client crates against `docs/tech-stack.md` and record an ADR on protocol crate choices and TLS/XML security boundaries.
+- [x] 1.2 Implement `FtpProvider` (explicit/implicit FTPS + opt-in FTP, passive mode, MLSD/LIST, offset resume, staged write, no TLS downgrade) plus embedded loopback FTPS/FTP fixture passing the provider conformance suite; verify `cargo test -p helm-vfs ftp`.
+- [x] 1.3 Implement `WebDavProvider` (HTTPS + opt-in HTTP, bounded XXE-safe XML `PROPFIND`, `Range` reads, `PUT`/`MKCOL`/`MOVE`/`DELETE`) plus embedded loopback WebDAV fixture passing the provider conformance suite; verify `cargo test -p helm-vfs webdav`.
 
 ## 2. Core Connection Manager, attempts, and API
 

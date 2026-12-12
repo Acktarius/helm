@@ -211,6 +211,7 @@ fn err_variant(err: &VfsError) -> &'static str {
         VfsError::Unsupported { .. } => "Unsupported",
         VfsError::NotFound { .. } => "NotFound",
         VfsError::AccessDenied { .. } => "AccessDenied",
+        VfsError::Tls { .. } => "Tls",
         VfsError::AuthenticationFailed { .. } => "AuthenticationFailed",
         VfsError::AlreadyExists { .. } => "AlreadyExists",
         VfsError::DirectoryNotEmpty { .. } => "DirectoryNotEmpty",

@@ -1,0 +1,12 @@
+{
+  "change": "additional-remote-protocols",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "Connect to both embedded servers and inspect the mounted pane and saved records",
+      "cmd": "cargo test -p helm-cli --jobs 2 --test integration workspace_network_connections::additional_remote_protocols_mount_list_and_store_only_with_consent -- --exact --test-threads=2",
+      "expect": "1 passed",
+      "timeoutMs": 900000
+    }
+  ]
+}

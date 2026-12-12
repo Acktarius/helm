@@ -16,6 +16,13 @@ unrar = ["dep:unrar", "dep:unrar_sys"]
 soak-diag = []
 
 [dependencies]
+rustls = "0.23"
+webpki-roots = "1"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+roxmltree = "0.21"
+percent-encoding = "2"
+chrono.workspace = true
+regex.workspace = true
 serde = { workspace = true }
 notify = "8"
 thiserror = { workspace = true }

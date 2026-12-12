@@ -71,9 +71,12 @@ pub enum VfsError {
         path: String,
     },
 
+    #[error("TLS connection failed for {host}:{port}")]
+    Tls { host: String, port: u16 },
+
     /// The server explicitly rejected supplied authentication credentials.
     /// Transport/protocol failures during authentication remain generic errors.
-    #[error("SFTP authentication rejected for {host}:{port}")]
+    #[error("Remote authentication rejected for {host}:{port}")]
     AuthenticationFailed {
         /// Server name, without credentials.
         host: String,

@@ -6,6 +6,9 @@ description = "Helm test harness: fake VFS, fault injection, fixtures"
 autotests = false  # tests/*.rs are modules of tests/integration.rs (see AGENTS.md, "Tests")
 
 [dependencies]
+rustls = "0.23"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+percent-encoding = "2"
 helm-core = { path = "../helm-core" }
 helm-platform = { path = "../helm-platform" }
 helm-vfs = { path = "../helm-vfs" }

@@ -1590,6 +1590,8 @@ pub enum ProviderKind {
     Local,
     /// SFTP-backed remote filesystem.
     Sftp,
+    Ftp,
+    WebDav,
     /// Archive mounted as a filesystem.
     Archive,
     /// Synthetic or in-memory filesystem.

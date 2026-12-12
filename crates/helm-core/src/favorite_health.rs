@@ -42,7 +42,8 @@ impl FavoriteFailureEvidence {
             VfsError::HostKeyUntrusted { .. } | VfsError::HostKeyMismatch { .. } => {
                 Self::HostKeyRejected
             }
-            VfsError::Io { .. }
+            VfsError::Tls { .. }
+            | VfsError::Io { .. }
             | VfsError::Other { .. }
             | VfsError::IsADirectory { .. }
             | VfsError::NotRegularFile { .. }
