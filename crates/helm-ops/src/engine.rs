@@ -1305,6 +1305,9 @@ struct JobRecord {
     /// when its item settles. Seeded by [`Engine::open`]; empty for every
     /// other job.
     recovered_in_flight: BTreeSet<usize>,
+    /// Set once a batched `MoveEntry` observes cross-device expansion so the
+    /// remainder of this job runs moves serially instead of halting batches.
+    disable_move_batching: bool,
     recovered_verified_copies: BTreeMap<usize, crate::journal::VerifiedCopy>,
     recovered_move_sources: Option<HashMap<helm_vfs::VPath, helm_vfs::MutationProof>>,
     state: JobState,
@@ -2862,6 +2865,7 @@ impl JobRecord {
             finished_ahead: job.finished_beyond_cursor,
             recreated_parents: job.recreated_parents,
             recovered_in_flight: BTreeSet::new(),
+            disable_move_batching: false,
             recovered_verified_copies: job.verified_copies,
             recovered_move_sources: Some(job.verified_move_sources),
             state,
@@ -3969,6 +3973,7 @@ fn reverse_job_record(
         finished_ahead: BTreeSet::new(),
         recreated_parents: Vec::new(),
         recovered_in_flight: BTreeSet::new(),
+        disable_move_batching: false,
         recovered_verified_copies: BTreeMap::new(),
         recovered_move_sources: None,
         state: JobState::Queued,
@@ -5444,7 +5449,7 @@ impl Engine {
                     },
                 )
             } else {
-                crate::plan::scan(&*self.shared.provider, &spec)
+                crate::plan::scan_until_sync(&*self.shared.provider, &spec, &|| false)
             };
             let plan = match scanned {
                 Err(OpsError::Vfs(error)) if archive_password::Question::read(&error).is_some() => {
@@ -5512,6 +5517,7 @@ impl Engine {
             finished_ahead: BTreeSet::new(),
             recreated_parents: Vec::new(),
             recovered_in_flight: BTreeSet::new(),
+            disable_move_batching: false,
             recovered_verified_copies: BTreeMap::new(),
             recovered_move_sources: None,
             state: JobState::Queued,
@@ -7614,7 +7620,7 @@ fn prepare_deferred_plan(shared: &Arc<Shared>, id: u64) -> bool {
             archive_password::access(shared, id, path)
         })
     } else {
-        crate::plan::scan_until(&*shared.provider, &spec, &stop)
+        crate::plan::scan_until_sync(&*shared.provider, &spec, &stop)
     };
     // Cancellation wins over a scan error and cannot be lost while storage
     // was blocked. Paused/abandoned jobs retain pending intent for resumption.
@@ -8186,42 +8192,142 @@ const MAX_BATCH_COPY_BYTES: u64 = 16 * 1024 * 1024;
 /// Most items one batch takes — the bound on how many staging records one
 /// durable write covers and on how long a batch can keep a later barrier
 /// waiting.
-const MAX_BATCH_ITEMS: usize = 64;
+const MAX_BATCH_ITEMS: usize = 256;
 
-/// Whether `item` is an independent small item (`operation-engine` spec,
-/// "Small independent items run in parallel within a job"): a file copy of at
-/// most [`MAX_BATCH_COPY_BYTES`] with no collision known at planning, or a
-/// file delete. Everything else is a barrier that runs alone once every
-/// earlier item has settled — directory creation (so nothing inside a
-/// directory starts before it exists) and directory removal (post-order, so
-/// only after its contents), moves and renames (which may expand), trash,
-/// pack members, create-file, a guarded item (which reads what the job has
-/// done so far) and a copy whose destination was occupied when planned.
+/// Homogeneous batch categories allowed to run concurrently in [`batch_step`].
 ///
-/// A copy whose destination is found occupied only at publication under the
-/// `Overwrite` policy stashes a backup inside the batch: that backup is
-/// tag-scoped to its own item (`j{id}-i{index}`) and journaled through the
-/// journal lock, so it needs no barrier.
-fn batch_eligible(item: &PlanItem) -> bool {
+/// Keeping batches homogeneous guarantees that directory creation (`EnsureDir`)
+/// always completes before file copies inside those directories start, and file
+/// deletes always complete before directory removal (`RemoveDir`) starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BatchKind {
+    FileWork,
+    Move,
+    EnsureDir,
+    RemoveDir,
+}
+
+fn batch_kind(record: &JobRecord, item: &PlanItem) -> Option<BatchKind> {
     if item.is_guarded() {
-        return false;
+        return None;
     }
     match item.action() {
-        crate::ItemAction::CopyFile => {
-            item.bytes() <= MAX_BATCH_COPY_BYTES && item.collision().is_none()
+        crate::ItemAction::CopyFile
+            if item.bytes() <= MAX_BATCH_COPY_BYTES && item.collision().is_none() =>
+        {
+            Some(BatchKind::FileWork)
         }
-        crate::ItemAction::Remove => !item.is_directory_step(),
-        _ => false,
+        crate::ItemAction::Remove if !item.is_directory_step() => Some(BatchKind::FileWork),
+        crate::ItemAction::Remove if item.is_directory_step() => Some(BatchKind::RemoveDir),
+        crate::ItemAction::EnsureDir if item.collision().is_none() => Some(BatchKind::EnsureDir),
+        crate::ItemAction::MoveEntry
+            if !record.disable_move_batching
+                && !matches!(record.spec.request, JobRequest::MultiRename { .. })
+                && item.collision().is_none() =>
+        {
+            Some(BatchKind::Move)
+        }
+        _ => None,
+    }
+}
+
+/// Linear-time (`O(depth)` per path) detector for exact or ancestor/descendant
+/// overlap among paths in a parallel move or directory batch.
+#[derive(Default)]
+struct PathOverlapTracker {
+    exact: std::collections::HashSet<Vec<u8>>,
+    ancestors: std::collections::HashSet<Vec<u8>>,
+}
+
+impl PathOverlapTracker {
+    fn encode_prefix(
+        segments: &[helm_vfs::VfsName],
+        len: usize,
+        case_insensitive: bool,
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        for seg in &segments[..len] {
+            out.push(0);
+            let bytes = seg.as_os_str().as_encoded_bytes();
+            if case_insensitive {
+                out.extend(bytes.iter().map(u8::to_ascii_lowercase));
+            } else {
+                out.extend_from_slice(bytes);
+            }
+        }
+        out
+    }
+
+    fn conflicts(&self, path: &helm_vfs::VPath, case_insensitive: bool) -> bool {
+        let segs = path.segments();
+        let full = Self::encode_prefix(segs, segs.len(), case_insensitive);
+        if self.exact.contains(&full) || self.ancestors.contains(&full) {
+            return true;
+        }
+        for len in 1..segs.len() {
+            if self
+                .exact
+                .contains(&Self::encode_prefix(segs, len, case_insensitive))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn insert(&mut self, path: &helm_vfs::VPath, case_insensitive: bool) {
+        let segs = path.segments();
+        self.exact
+            .insert(Self::encode_prefix(segs, segs.len(), case_insensitive));
+        for len in 1..segs.len() {
+            self.ancestors
+                .insert(Self::encode_prefix(segs, len, case_insensitive));
+        }
+    }
+
+    fn try_add_pair(
+        &mut self,
+        first: &helm_vfs::VPath,
+        second: Option<&helm_vfs::VPath>,
+        case_insensitive: bool,
+    ) -> bool {
+        if self.conflicts(first, case_insensitive) {
+            return false;
+        }
+        if let Some(second) = second {
+            if self.conflicts(second, case_insensitive) {
+                return false;
+            }
+            // Reject identical or nested source/target pair.
+            let a = Self::encode_prefix(first.segments(), first.segments().len(), case_insensitive);
+            let b =
+                Self::encode_prefix(second.segments(), second.segments().len(), case_insensitive);
+            if a == b {
+                return false;
+            }
+            let min_len = first.segments().len().min(second.segments().len());
+            if min_len > 0
+                && Self::encode_prefix(first.segments(), min_len, case_insensitive)
+                    == Self::encode_prefix(second.segments(), min_len, case_insensitive)
+            {
+                return false;
+            }
+            self.insert(first, case_insensitive);
+            self.insert(second, case_insensitive);
+        } else {
+            self.insert(first, case_insensitive);
+        }
+        true
     }
 }
 
 /// The batch starting at `cursor`, if one is worth running: the maximal run of
-/// consecutive eligible items (stepping over items already finished ahead),
-/// capped at [`MAX_BATCH_ITEMS`], and the width to run it at — the smallest
-/// width any of its items allows, capped at its length; an item whose width is
-/// one ends the run like a barrier. `None` — run the cursor item serially —
-/// when the run is shorter than two items, so a provider that reports one
-/// executes exactly sequentially.
+/// consecutive homogeneous eligible items (stepping over items already finished
+/// ahead), capped at [`MAX_BATCH_ITEMS`], and the width to run it at — the
+/// smallest width any of its items allows, capped at its length; an item whose
+/// width is one ends the run like a barrier. `None` — run the cursor item
+/// serially — when the run is shorter than two items, so a provider that
+/// reports one executes exactly sequentially.
 fn parallel_batch(
     shared: &Shared,
     record: &JobRecord,
@@ -8230,18 +8336,36 @@ fn parallel_batch(
     let mut indices = Vec::new();
     let mut width = usize::MAX;
     let mut index = cursor;
+    let mut kind: Option<BatchKind> = None;
+    let mut overlap = PathOverlapTracker::default();
+    let mut case_insensitive = None;
     while index < record.items.len() && indices.len() < MAX_BATCH_ITEMS {
         if record.finished_ahead.contains(&index) {
             index += 1;
             continue;
         }
         let item = &record.items[index];
-        if !batch_eligible(item) {
+        let Some(item_kind) = batch_kind(record, item) else {
             break;
+        };
+        match kind {
+            None => kind = Some(item_kind),
+            Some(expected) if expected != item_kind => break,
+            Some(_) => {}
         }
         let item_width = engine_unpack::item_width(&*shared.provider, item, &record.spec.request);
         if item_width <= 1 {
             break;
+        }
+        if matches!(
+            item_kind,
+            BatchKind::Move | BatchKind::EnsureDir | BatchKind::RemoveDir
+        ) {
+            let fold = *case_insensitive
+                .get_or_insert_with(|| shared.provider.case_insensitive_names(item.target()));
+            if !overlap.try_add_pair(item.target(), item.source(), fold) {
+                break;
+            }
         }
         width = width.min(item_width);
         indices.push(index);
@@ -10091,16 +10215,16 @@ fn batch_step(
                         break;
                     }
                 };
-                // Only a move expands, and moves are barriers. Were one ever
-                // to expand here, splicing mid-batch would shift the indices
-                // of items still running: leave it unfinished instead, so it
-                // runs again serially once the batch drains.
-                debug_assert!(
-                    !matches!(outcome, Executed::Expanded(_)),
-                    "a move expanded inside a parallel batch"
-                );
+                // If a batched same-volume move unexpectedly hits cross-device
+                // and wants to expand, splicing mid-batch would shift sibling
+                // indices: halt the batch, disable move batching for the rest
+                // of this job, and leave this item unfinished so `run_job` runs
+                // it serially and expands it cleanly once the batch drains.
                 let outcome = match outcome {
                     Executed::Expanded(_) => {
+                        if let Some(record) = lock(&shared.jobs).get_mut(&id) {
+                            record.disable_move_batching = true;
+                        }
                         halt.store(true, Ordering::SeqCst);
                         Executed::Interrupted
                     }

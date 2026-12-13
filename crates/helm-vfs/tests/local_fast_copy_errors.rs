@@ -241,16 +241,48 @@ fn mounted_provider_routes_native_copy_and_refuses_cross_mount_copy() {
         provider_os_path(&first.path().join("destination"))
     );
 
-    assert!(matches!(
-        as_provider.fast_copy(
+    // Distinct LocalProvider mounts bridge via native local fast copy (e.g.
+    // Windows C: -> S: or separate local mounts), including proof-producing
+    // small copies.
+    let cross_report = as_provider
+        .fast_copy(
             &vp("/first/source"),
             &vp("/second/destination"),
+            FastCopyOptions {
+                require_proof: true,
+                ..FastCopyOptions::default()
+            },
+            &mut continue_copy,
+        )
+        .expect("cross-mount local-to-local fast copy");
+    assert_eq!(cross_report.bytes_copied, 13);
+    #[cfg(any(target_os = "linux", windows))]
+    assert!(
+        cross_report.proof.is_some(),
+        "cross-mount local small copy must derive an inline proof"
+    );
+    assert_eq!(
+        std::fs::read(second.path().join("destination")).expect("cross-mount destination"),
+        b"mounted bytes"
+    );
+
+    // Non-local cross-mount copies remain fail-closed (`Unsupported`).
+    let mut mixed_table = MountTable::new();
+    mixed_table.mount(
+        vp("/local"),
+        Arc::new(LocalProvider::new(first.path().to_path_buf())),
+    );
+    mixed_table.mount(vp("/fake"), Arc::new(helm_testkit::FakeVfs::empty()));
+    let mixed = MountedProvider::new(mixed_table).as_provider();
+    assert!(matches!(
+        mixed.fast_copy(
+            &vp("/local/source"),
+            &vp("/fake/destination"),
             FastCopyOptions::default(),
             &mut continue_copy,
         ),
         Err(VfsError::Unsupported { op: "fast_copy" })
     ));
-    assert!(!second.path().join("destination").exists());
 }
 
 #[test]

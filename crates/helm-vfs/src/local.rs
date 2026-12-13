@@ -127,6 +127,10 @@ pub struct LocalProvider {
     /// Serializes Helm-owned backup transitions with destructive ancestor
     /// checks inside this provider instance.
     mutation_lock: MutationLock,
+    /// Lazily detected storage media tier for this root's volume, used to
+    /// scale [`VfsProvider::parallel_items`] without thrashing HDDs or USB
+    /// media.
+    storage_tier: std::sync::OnceLock<helm_platform::drives::StorageTier>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -204,7 +208,28 @@ fn discard_quarantine_paths(paths: &BackupPaths) -> Result<DiscardQuarantine> {
 /// = 914/1065/1219. Small files are flat from 2 to 8 (the serialising
 /// same-directory rename caps them); larger files keep gaining up to 8, so 8
 /// stays, on every platform (Linux and macOS were not re-measured).
+/// Default local parallelism for SSD/NVMe/unknown volumes.
 const LOCAL_PARALLEL_ITEMS: usize = 8;
+
+/// Process-wide cached drive probe so multiple [`LocalProvider`] mounts on the
+/// same volume share one OS storage-tier probe.
+fn shared_drive_cache() -> &'static helm_platform::drives::DriveCache {
+    static CACHE: std::sync::OnceLock<helm_platform::drives::DriveCache> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(helm_platform::drives::DriveCache::native)
+}
+
+/// Map a volume [`helm_platform::drives::StorageTier`] to safe item concurrency.
+/// Always returns `>= 2` so local providers keep parallel-batch capability,
+/// while throttling rotational/removable media and network mounts.
+fn parallel_items_for_storage_tier(tier: helm_platform::drives::StorageTier) -> usize {
+    use helm_platform::drives::StorageTier;
+    match tier {
+        StorageTier::Hdd | StorageTier::Removable => 2,
+        StorageTier::Network => 4,
+        StorageTier::Nvme | StorageTier::Ssd | StorageTier::Unknown => LOCAL_PARALLEL_ITEMS,
+    }
+}
 
 /// Recovery is exceptional, but remains bounded even on hostile directory trees.
 #[cfg(any(target_os = "linux", windows))]
@@ -1143,7 +1168,86 @@ impl LocalProvider {
             stat_pool: PoolConfig::detect(),
             live_watchers: Arc::new(AtomicUsize::new(0)),
             mutation_lock,
+            storage_tier: std::sync::OnceLock::new(),
         }
+    }
+
+    fn storage_tier(&self) -> helm_platform::drives::StorageTier {
+        *self
+            .storage_tier
+            .get_or_init(|| shared_drive_cache().storage_tier(&self.root))
+    }
+
+    /// Execute a native local fast copy reading from `source_provider` and
+    /// staging/publishing under `self`, enforcing both roots' confinement.
+    pub(crate) fn fast_copy_from_local(
+        &self,
+        source_provider: &LocalProvider,
+        source: &VPath,
+        dest: &VPath,
+        opts: crate::provider::FastCopyOptions,
+        on_segment: &mut dyn FnMut(crate::provider::FastCopyProgress) -> bool,
+    ) -> Result<crate::provider::FastCopyReport> {
+        if !self.capabilities().fast_copy || !source_provider.capabilities().fast_copy {
+            return crate::provider::unsupported("fast_copy");
+        }
+        let source_bound = source_provider.bind_root()?;
+        let source_os = source_bound.resolve(source)?;
+        let dest_bound = self.bind_root()?;
+        let dest_os = dest_bound.resolve(dest)?;
+        self.fast_copy_resolved(
+            &source_os,
+            source,
+            &dest_os,
+            dest,
+            &dest_bound,
+            opts,
+            on_segment,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fast_copy_resolved(
+        &self,
+        source_os: &Path,
+        source: &VPath,
+        dest_os: &Path,
+        dest: &VPath,
+        dest_bound: &BoundRoot,
+        opts: crate::provider::FastCopyOptions,
+        on_segment: &mut dyn FnMut(crate::provider::FastCopyProgress) -> bool,
+    ) -> Result<crate::provider::FastCopyReport> {
+        if dest.segments().is_empty() {
+            return Err(VfsError::InvalidInput {
+                message: "cannot fast-copy over the provider root".to_owned(),
+            });
+        }
+        let prechecks = crate::local_write::prechecks_before_acting(opts.no_replace);
+        if prechecks {
+            // Source must be a readable file (not a directory).
+            #[cfg(test)]
+            crate::local_write::record_precheck(crate::local_write::PrecheckTestEvent::Source);
+            let src_meta =
+                fs::symlink_metadata(source_os).map_err(|err| map_io_error(&err, source))?;
+            if src_meta.is_dir() {
+                return Err(VfsError::IsADirectory {
+                    path: source.display(),
+                });
+            }
+        }
+        let copied = crate::local_fast_copy::fast_copy_local(
+            source_os,
+            dest_os,
+            dest,
+            &opts,
+            &self.mutation_lock,
+            dest_bound,
+            on_segment,
+        );
+        if prechecks {
+            return copied;
+        }
+        copied.map_err(|err| type_unchecked_copy_failure(err, source, source_os, dest_os))
     }
 
     /// How many `notify` watchers created by [`Self::watch`] are still
@@ -2528,7 +2632,11 @@ impl VfsProvider for LocalProvider {
     /// obligation (`local-provider` spec, "Local provider runs independent
     /// items in parallel").
     fn parallel_items(&self) -> usize {
-        LOCAL_PARALLEL_ITEMS
+        parallel_items_for_storage_tier(self.storage_tier())
+    }
+
+    fn local_provider_ref(&self) -> Option<&crate::LocalProvider> {
+        Some(self)
     }
 
     /// Windows file systems resolve names case-insensitively by default;
@@ -2835,37 +2943,15 @@ impl VfsProvider for LocalProvider {
         let bound_root = self.bind_root()?;
         let source_os = bound_root.resolve(source)?;
         let dest_os = bound_root.resolve(dest)?;
-        if dest.segments().is_empty() {
-            return Err(VfsError::InvalidInput {
-                message: "cannot fast-copy over the provider root".to_owned(),
-            });
-        }
-        let prechecks = crate::local_write::prechecks_before_acting(opts.no_replace);
-        if prechecks {
-            // Source must be a readable file (not a directory).
-            #[cfg(test)]
-            crate::local_write::record_precheck(crate::local_write::PrecheckTestEvent::Source);
-            let src_meta =
-                fs::symlink_metadata(&source_os).map_err(|err| map_io_error(&err, source))?;
-            if src_meta.is_dir() {
-                return Err(VfsError::IsADirectory {
-                    path: source.display(),
-                });
-            }
-        }
-        let copied = crate::local_fast_copy::fast_copy_local(
+        self.fast_copy_resolved(
             &source_os,
+            source,
             &dest_os,
             dest,
-            &opts,
-            &self.mutation_lock,
             &bound_root,
+            opts,
             on_segment,
-        );
-        if prechecks {
-            return copied;
-        }
-        copied.map_err(|err| type_unchecked_copy_failure(err, source, &source_os, &dest_os))
+        )
     }
 
     /// Removes any staging artefact left beside `dest` under `tag`.
@@ -6095,5 +6181,16 @@ mod windows_bulk_listing_tests {
         let list = |name| provider.list(&VPath::parse(name).unwrap(), ListOptions::default());
         assert!(matches!(list("/missing"), Err(VfsError::NotFound { .. })));
         assert!(matches!(list("/file"), Err(VfsError::NotADirectory { .. })));
+    }
+
+    #[test]
+    fn parallel_items_scales_with_storage_tier() {
+        use helm_platform::drives::StorageTier;
+        assert_eq!(parallel_items_for_storage_tier(StorageTier::Hdd), 2);
+        assert_eq!(parallel_items_for_storage_tier(StorageTier::Removable), 2);
+        assert_eq!(parallel_items_for_storage_tier(StorageTier::Network), 4);
+        assert_eq!(parallel_items_for_storage_tier(StorageTier::Ssd), 8);
+        assert_eq!(parallel_items_for_storage_tier(StorageTier::Nvme), 8);
+        assert_eq!(parallel_items_for_storage_tier(StorageTier::Unknown), 8);
     }
 }

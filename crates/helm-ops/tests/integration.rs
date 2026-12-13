@@ -48,6 +48,7 @@ mod parallel_batch;
 mod parallel_batch_stop;
 mod parallel_batch_undo;
 mod performance_phase_1;
+mod performance_phase_2;
 mod persisted_outcomes;
 mod phase3_skip;
 mod phase3_workers;

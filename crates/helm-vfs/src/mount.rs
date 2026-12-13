@@ -922,9 +922,20 @@ impl VfsProvider for MountedProvider {
         let (from_provider, from_relative) = self.route(source)?;
         let (to_provider, to_relative) = self.route(dest)?;
         if !Arc::ptr_eq(&from_provider, &to_provider) {
-            // Cross-mount is not a same-provider fast copy; fail closed so the
-            // engine falls back to the generic path (or plans a cross-provider
-            // copy) rather than claiming a fast path that cannot exist.
+            if let (Some(src_local), Some(dst_local)) = (
+                from_provider.local_provider_ref(),
+                to_provider.local_provider_ref(),
+            ) {
+                return dst_local.fast_copy_from_local(
+                    src_local,
+                    &from_relative,
+                    &to_relative,
+                    opts,
+                    on_segment,
+                );
+            }
+            // Non-local cross-mount is not a native fast copy; fail closed so
+            // the engine falls back to the generic path.
             return crate::provider::unsupported("fast_copy");
         }
         from_provider.fast_copy(&from_relative, &to_relative, opts, on_segment)

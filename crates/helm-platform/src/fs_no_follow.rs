@@ -167,6 +167,45 @@ pub fn node_info(file: &File) -> io::Result<NodeInfo> {
     })
 }
 
+/// Lightweight handle identity (`(volume_serial, file_id, attributes)`) on
+/// Windows using only `FileIdInfo` and `FileBasicInfo` (skipping
+/// `FileStandardInfo` and separate metadata/reparse queries).
+#[cfg(windows)]
+pub fn node_identity(file: &File) -> io::Result<(u64, u128, u32)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FileBasicInfo, FileIdInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO, FILE_ID_INFO,
+        FILE_INFO_BY_HANDLE_CLASS,
+    };
+
+    fn query<T: Default>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result<T> {
+        let mut info = T::default();
+        // SAFETY: `file` owns a live handle; `info` matches `class`.
+        unsafe {
+            GetFileInformationByHandleEx(
+                HANDLE(file.as_raw_handle()),
+                class,
+                std::ptr::from_mut(&mut info).cast(),
+                std::mem::size_of::<T>() as u32,
+            )
+        }
+        .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))?;
+        Ok(info)
+    }
+
+    let id: FILE_ID_INFO = query(file, FileIdInfo)?;
+    let basic: FILE_BASIC_INFO = query(file, FileBasicInfo)?;
+    let file_id = u128::from_le_bytes(id.FileId.Identifier);
+    if file_id == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this volume reports no file ID",
+        ));
+    }
+    Ok((id.VolumeSerialNumber, file_id, basic.FileAttributes))
+}
+
 /// Why a no-follow regular-file open was refused.
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
@@ -443,5 +482,16 @@ mod identity_tests {
         assert!(!file.exists());
         assert!(super::remove_file_fast(&subdir).is_err());
         assert!(subdir.exists());
+    }
+
+    #[test]
+    fn node_identity_matches_node_info() {
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let file_path = dir.path().join("id.txt");
+        std::fs::write(&file_path, b"hello").expect("write");
+        let handle = super::open_node(&file_path, false).expect("open");
+        let full = super::node_info(&handle).expect("node_info");
+        let light = super::node_identity(&handle).expect("node_identity");
+        assert_eq!(light, (full.volume_serial, full.file_id, full.attributes));
     }
 }

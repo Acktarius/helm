@@ -26,7 +26,7 @@ use helm_testkit::{FakeVfs, FaultRule, OpKind};
 use helm_vfs::{LocalProvider, UndoBackupTag, VPath, VfsError, VfsProvider};
 use parallel_support::{
     content, effect_shapes, expected_batches, file_rows, open_engine, read_journal, tree, vp,
-    JournalView, BATCH_COPY_LIMIT,
+    JournalView, BATCH_COPY_LIMIT, BATCH_ITEM_CAP,
 };
 use tempfile::TempDir;
 
@@ -53,7 +53,7 @@ fn nested_tree(width: usize) -> Arc<FakeVfs> {
     files.extend((0..6).map(|n| format!("/src/tree/a{n}.txt")));
     files.extend((0..5).map(|n| format!("/src/tree/sub/b{n}.txt")));
     files.extend((0..3).map(|n| format!("/src/tree/sub/deep/c{n}.txt")));
-    files.extend((0..70).map(|n| format!("/src/tree/wide/w{n:02}.txt")));
+    files.extend((0..260).map(|n| format!("/src/tree/wide/w{n:03}.txt")));
     for file in &files {
         builder = builder.file_with_content(file, content(file));
     }
@@ -319,7 +319,7 @@ fn each_batch_journals_one_started_batch_record_and_every_item_finishes_once() {
 
     let expected = expected_batches(&parallel.plan);
     assert!(
-        expected.iter().any(|batch| batch.len() == 64),
+        expected.iter().any(|batch| batch.len() == BATCH_ITEM_CAP),
         "the fixture must exercise the item cap"
     );
     assert_eq!(parallel.journal.batch_indices(), expected);

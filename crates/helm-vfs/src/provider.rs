@@ -1893,6 +1893,14 @@ pub trait VfsProvider {
         1
     }
 
+    /// Internal handle used by [`crate::MountedProvider`] to bridge cross-mount
+    /// local-to-local [`Self::fast_copy`] calls while keeping non-local
+    /// cross-mount copies fail-closed.
+    #[doc(hidden)]
+    fn local_provider_ref(&self) -> Option<&crate::LocalProvider> {
+        None
+    }
+
     /// [`Self::parallel_items`] for work that reads under `source` and writes
     /// under `dest`.
     ///

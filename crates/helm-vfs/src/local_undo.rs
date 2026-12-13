@@ -627,22 +627,41 @@ fn open_fingerprint(file: &fs::File) -> std::io::Result<Option<MetadataFingerpri
 /// when the node exists but its identity cannot be proved.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn observe_identity(real: &Path) -> std::io::Result<Option<(u64, u64, u32)>> {
-    Ok(observe(real)?
-        .fingerprint
-        .map(|fingerprint| (fingerprint.device, fingerprint.inode, fingerprint.mode)))
+    #[cfg(windows)]
+    {
+        let file = helm_platform::fs_no_follow::open_node(real, false)?;
+        Ok(handle_identity(&file))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(observe(real)?
+            .fingerprint
+            .map(|fingerprint| (fingerprint.device, fingerprint.inode, fingerprint.mode)))
+    }
 }
 
 /// `(device, inode, mode)` of `real`, resolving a final link when `follow`.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn node_identity(real: &Path, follow: bool) -> Option<(u64, u64, u32)> {
-    let fingerprint = observe_node(real, follow).ok()?.fingerprint?;
-    Some((fingerprint.device, fingerprint.inode, fingerprint.mode))
+    #[cfg(windows)]
+    {
+        let file = helm_platform::fs_no_follow::open_node(real, follow).ok()?;
+        handle_identity(&file)
+    }
+    #[cfg(not(windows))]
+    {
+        let fingerprint = observe_node(real, follow).ok()?.fingerprint?;
+        Some((fingerprint.device, fingerprint.inode, fingerprint.mode))
+    }
 }
 
 #[cfg(windows)]
 pub(crate) fn handle_identity(file: &fs::File) -> Option<(u64, u64, u32)> {
-    let fingerprint = open_fingerprint(file).ok()??;
-    Some((fingerprint.device, fingerprint.inode, fingerprint.mode))
+    const FILE_ATTRIBUTE_ARCHIVE: u32 = 0x20;
+    let (volume_serial, file_id, attributes) =
+        helm_platform::fs_no_follow::node_identity(file).ok()?;
+    let inode = u64::try_from(file_id).ok()?;
+    Some((volume_serial, inode, attributes & !FILE_ATTRIBUTE_ARCHIVE))
 }
 
 fn ensure_same_observation(

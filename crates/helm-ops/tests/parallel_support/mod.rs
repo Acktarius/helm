@@ -22,8 +22,8 @@ use helm_vfs::{FileType, ListOptions, VPath, VfsProvider};
 
 /// Largest copy the engine may run inside a batch (design D6).
 pub const BATCH_COPY_LIMIT: u64 = 16 * 1024 * 1024;
-/// Most items one batch takes (design D6).
-pub const BATCH_ITEM_CAP: usize = 64;
+/// Most items one batch takes (Phase 2: raised from 64 to 256).
+pub const BATCH_ITEM_CAP: usize = 256;
 
 pub fn vp(path: &str) -> VPath {
     VPath::parse(path).expect("valid test path")
@@ -41,42 +41,81 @@ pub fn content(name: &str) -> Vec<u8> {
         .collect()
 }
 
-/// Whether the engine may run `item` inside a batch — the spec's
-/// "independent small item": a copy of at most 16 MiB with no collision known
-/// at planning, or a file delete. Everything else is a barrier.
-pub fn batch_eligible(item: &PlanItem) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TestBatchKind {
+    FileWork,
+    Move,
+    EnsureDir,
+    RemoveDir,
+}
+
+fn test_batch_kind(item: &PlanItem) -> Option<TestBatchKind> {
     if item.is_guarded() {
-        return false;
+        return None;
     }
     match item.action() {
-        ItemAction::CopyFile => item.bytes() <= BATCH_COPY_LIMIT && item.collision().is_none(),
-        ItemAction::Remove => !item.is_directory_step(),
-        _ => false,
+        ItemAction::CopyFile if item.bytes() <= BATCH_COPY_LIMIT && item.collision().is_none() => {
+            Some(TestBatchKind::FileWork)
+        }
+        ItemAction::Remove if !item.is_directory_step() => Some(TestBatchKind::FileWork),
+        ItemAction::Remove if item.is_directory_step() => Some(TestBatchKind::RemoveDir),
+        ItemAction::EnsureDir if item.collision().is_none() => Some(TestBatchKind::EnsureDir),
+        ItemAction::MoveEntry if item.collision().is_none() => Some(TestBatchKind::Move),
+        _ => None,
     }
 }
 
+fn paths_overlap(a: &VPath, b: &VPath) -> bool {
+    let sa = a.segments();
+    let sb = b.segments();
+    let min = sa.len().min(sb.len());
+    min > 0 && sa[..min] == sb[..min]
+}
+
 /// The batches a width > 1 run of `items` must journal, in order: every
-/// maximal run of consecutive eligible items, split at the item cap, keeping
-/// the pieces of two or more (a lone eligible item runs serially).
+/// maximal homogeneous run of eligible items (with non-nested path checks for
+/// directories and moves), split at [`BATCH_ITEM_CAP`], keeping pieces of two
+/// or more (a lone eligible item runs serially).
 pub fn expected_batches(items: &[PlanItem]) -> Vec<Vec<usize>> {
     let mut batches = Vec::new();
-    let mut run: Vec<usize> = Vec::new();
-    let flush = |run: &mut Vec<usize>, batches: &mut Vec<Vec<usize>>| {
-        for chunk in run.chunks(BATCH_ITEM_CAP) {
-            if chunk.len() >= 2 {
-                batches.push(chunk.to_vec());
+    let mut index = 0;
+    while index < items.len() {
+        let Some(kind) = test_batch_kind(&items[index]) else {
+            index += 1;
+            continue;
+        };
+        let mut run = Vec::new();
+        let mut touched: Vec<&VPath> = Vec::new();
+        while index < items.len() && run.len() < BATCH_ITEM_CAP {
+            let item = &items[index];
+            if test_batch_kind(item) != Some(kind) {
+                break;
             }
-        }
-        run.clear();
-    };
-    for (index, item) in items.iter().enumerate() {
-        if batch_eligible(item) {
+            if matches!(
+                kind,
+                TestBatchKind::Move | TestBatchKind::EnsureDir | TestBatchKind::RemoveDir
+            ) {
+                let target = item.target();
+                let source = item.source();
+                let conflict = touched.iter().any(|p| paths_overlap(p, target))
+                    || source.is_some_and(|s| {
+                        paths_overlap(s, target) || touched.iter().any(|p| paths_overlap(p, s))
+                    });
+                if conflict {
+                    break;
+                }
+                touched.push(target);
+                if let Some(s) = source {
+                    touched.push(s);
+                }
+            }
             run.push(index);
-        } else {
-            flush(&mut run, &mut batches);
+            index += 1;
+        }
+        if run.len() >= 2 {
+            batches.push(run);
         }
     }
-    flush(&mut run, &mut batches);
     batches
 }
 

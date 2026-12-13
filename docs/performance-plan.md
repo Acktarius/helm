@@ -1,7 +1,7 @@
 # Helm performance plan (2026-12-13)
 
 Updated: **2026-12-13**, from live Windows release baselines at `d67c73af` and a three-model audit (Lead, Astra 6.3, Opus 5.5).
-Status: **Phase 0 & Phase 1 completed and verified** (archived in [`openspec/changes/archive/2026-12-13-performance-phase-0-1/`](../openspec/changes/archive/2026-12-13-performance-phase-0-1/proposal.md)); Phases 2–4 follow in separate OpenSpec changes (Phase 4 includes dedicated ADRs).
+Status: **Phase 0, Phase 1, and Phase 2 completed and verified** (archived in [`openspec/changes/archive/2026-12-13-performance-phase-0-1/`](../openspec/changes/archive/2026-12-13-performance-phase-0-1/proposal.md) and [`openspec/changes/archive/2026-12-13-performance-phase-2/`](../openspec/changes/archive/2026-12-13-performance-phase-2/proposal.md)); Phases 3–4 follow in separate OpenSpec changes (Phase 4 includes dedicated ADRs).
 
 ## 1. Baseline measurements (2026-12-13, Windows 10 VMware guest, NTFS `S:`/`C:`)
 
@@ -30,6 +30,18 @@ Status: **Phase 0 & Phase 1 completed and verified** (archived in [`openspec/cha
 | `helm-cli bench --space-usage` deep (80 levels) | **72.9 ms** | **22.9 ms** | **3.19× faster** |
 | 200 individual files same-volume move (`move --queue`) | **900.7 ms** (222.0 files/s) | **729.4 ms** (274.2 files/s) | **1.23× faster** (still serial; parallelized in Phase 2) |
 | Warm `S:\archive` listing (`ls --len 50`, 135,318 entries) | **746.3 ms** | **766.1 ms** | Neutral (64 KiB saves 960 KiB/handle; Phase 3 targets ~350 ms) |
+
+### 1.2 Phase 2 verified results (interleaved same-session OLD `d67c73af` vs Phase 2 NEW)
+
+| Workload | Baseline (`d67c73af`) | Phase 2 (NEW) | OS reference (same run) | Speedup / status |
+|---|---:|---:|---:|---|
+| Cross-drive `C: -> S:` (256 MiB, `copy --queue`) | **1,571.2 ms (162.9 MB/s)** | **348.3 ms (735.0 MB/s)** | `robocopy`: **441.6 ms (579.7 MB/s)** | **4.51× faster** — **beats `robocopy` by +27%** |
+| `helm-cli bench --space-usage` wide (10,000 subfolders) | **13,051.3 ms** | **832.0 ms** | Dec 2 record: **1,884 ms** | **15.69× faster** (2.26× faster than historical record) |
+| `helm-cli bench --space-usage` deep (80 levels) | **149.0 ms** | **37.4 ms** | — | **3.98× faster** |
+| 200 individual files same-volume move (engine / `--ops-matrix`) | **2,161.5 ms (92.5/s)** CLI | **228.8 ms (874.0/s)** engine · **740.4 ms** CLI | Native `File.Move`: **238.7 ms (837.9/s)** | **Engine beats native `File.Move`**; CLI **2.92× faster** |
+| 10,000 × 5 KiB across 100 subdirs (`copy --queue`) | **100,736 ms (99.3/s)** | **30,466 ms (328.2/s)** · `--ops-matrix`: **20.39 s (490/s)** | `robocopy /E /MT:8`: **13,066 ms (765/s)** | **3.31× faster**; gap to `robocopy` cut from **13.5× → 2.33×** |
+| 10,000 permanent recursive delete (`delete --queue`) | **49,087 ms (203.7/s)** | **9,046 ms (1,105.5/s)** · `--ops-matrix`: **5.38 s (1,858/s)** | `cmd rmdir /s /q`: **2,708 ms (3,693/s)** | **5.43×–7.14× faster** |
+| `helm-cli bench --small-files --check` (10k × 5 KB flat) | **459.8 files/s** (FAIL) | **761.6 files/s** (loaded disk) · **969.2/s** (quiet) | Strict floor: **705 files/s** | **PASS** even on loaded disk |
 
 ## 2. Sequenced roadmap
 

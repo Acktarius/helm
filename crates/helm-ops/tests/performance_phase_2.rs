@@ -1,0 +1,348 @@
+//! Deterministic correctness and batching regressions for Performance Phase 2.
+
+#![allow(clippy::expect_used, clippy::panic)]
+
+use std::sync::Arc;
+
+use helm_ops::{
+    ConflictPolicy, Engine, EngineUndoStatus, JobRequest, JobSpec, JobState, Journal,
+    ProviderIdentity,
+};
+use helm_testkit::FakeVfs;
+use helm_vfs::{
+    Capabilities, DeleteMode, FastCopyOptions, FastCopyProgress, FastCopyReport,
+    GuardedDeleteOutcome, ListOptions, ListingStream, LocalProvider, Metadata, MountTable,
+    MountedProvider, MutationProof, ProviderKind, ReadHandle, RenameOptions, StagingTag,
+    UndoBackupTag, VPath, VfsError, VfsProvider, WriteHandle, WriteOptions,
+};
+
+use crate::parallel_support::{effect_shapes, open_engine, read_journal, tree, vp};
+
+struct CrossDeviceMoveProvider {
+    inner: Arc<dyn VfsProvider + Send + Sync>,
+}
+
+impl VfsProvider for CrossDeviceMoveProvider {
+    fn kind(&self) -> ProviderKind {
+        self.inner.kind()
+    }
+
+    fn parallel_items(&self) -> usize {
+        self.inner.parallel_items()
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn list(&self, path: &VPath, opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+        self.inner.list(path, opts)
+    }
+
+    fn metadata(&self, path: &VPath) -> helm_vfs::Result<Metadata> {
+        self.inner.metadata(path)
+    }
+
+    fn read(&self, path: &VPath) -> helm_vfs::Result<ReadHandle> {
+        self.inner.read(path)
+    }
+
+    fn write(&self, path: &VPath, opts: WriteOptions) -> helm_vfs::Result<WriteHandle> {
+        self.inner.write(path, opts)
+    }
+
+    fn mkdir(&self, path: &VPath) -> helm_vfs::Result<()> {
+        self.inner.mkdir(path)
+    }
+
+    fn delete(&self, path: &VPath, mode: DeleteMode) -> helm_vfs::Result<()> {
+        self.inner.delete(path, mode)
+    }
+
+    fn rename(&self, from: &VPath, to: &VPath, _opts: RenameOptions) -> helm_vfs::Result<()> {
+        Err(VfsError::CrossDevice {
+            from: from.display(),
+            to: to.display(),
+        })
+    }
+
+    fn discard_incomplete(&self, dest: &VPath, tag: &StagingTag) -> helm_vfs::Result<()> {
+        self.inner.discard_incomplete(dest, tag)
+    }
+
+    fn fast_copy(
+        &self,
+        source: &VPath,
+        dest: &VPath,
+        opts: FastCopyOptions,
+        on_segment: &mut dyn FnMut(FastCopyProgress) -> bool,
+    ) -> helm_vfs::Result<FastCopyReport> {
+        self.inner.fast_copy(source, dest, opts, on_segment)
+    }
+
+    fn capture_mutation_proof(&self, path: &VPath) -> helm_vfs::Result<MutationProof> {
+        self.inner.capture_mutation_proof(path)
+    }
+
+    fn mutation_proof_matches(
+        &self,
+        path: &VPath,
+        proof: &MutationProof,
+    ) -> helm_vfs::Result<bool> {
+        self.inner.mutation_proof_matches(path, proof)
+    }
+
+    fn delete_if_proof_matches(
+        &self,
+        path: &VPath,
+        mode: DeleteMode,
+        proof: &MutationProof,
+        tag: &UndoBackupTag,
+    ) -> helm_vfs::Result<GuardedDeleteOutcome> {
+        self.inner.delete_if_proof_matches(path, mode, proof, tag)
+    }
+}
+
+#[test]
+fn disjoint_same_volume_moves_run_in_one_parallel_batch_and_undo_cleanly() {
+    let build = |width: usize| {
+        let mut b = FakeVfs::builder()
+            .dir("/src")
+            .dir("/dst")
+            .parallel_items(width);
+        let mut sources = Vec::new();
+        for i in 0..16usize {
+            let p = format!("/src/f_{i:02}.txt");
+            b = b.file_with_content(&p, format!("payload-{i:02}").into_bytes());
+            sources.push(vp(&p));
+        }
+        (Arc::new(b.build()), sources)
+    };
+
+    let (vfs_serial, sources_serial) = build(1);
+    let (vfs_par, sources_par) = build(4);
+
+    let dir_s = tempfile::tempdir().expect("tempdir");
+    let eng_s = open_engine(
+        Arc::clone(&vfs_serial) as Arc<_>,
+        &dir_s.path().join("q.jsonl"),
+    );
+    let id_s = eng_s
+        .submit(JobSpec::new(
+            JobRequest::Move {
+                sources: sources_serial,
+                destination: vp("/dst"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit serial");
+    assert_eq!(eng_s.wait(id_s), Some(JobState::Completed));
+    let serial_effects = effect_shapes(eng_s.undo_facts(id_s).expect("facts").effects());
+
+    let dir_p = tempfile::tempdir().expect("tempdir");
+    let journal_p = dir_p.path().join("q.jsonl");
+    let eng_p = open_engine(Arc::clone(&vfs_par) as Arc<_>, &journal_p);
+    let id_p = eng_p
+        .submit(JobSpec::new(
+            JobRequest::Move {
+                sources: sources_par,
+                destination: vp("/dst"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit parallel");
+    assert_eq!(eng_p.wait(id_p), Some(JobState::Completed));
+    let par_effects = effect_shapes(eng_p.undo_facts(id_p).expect("facts").effects());
+    assert_eq!(par_effects, serial_effects);
+    assert_eq!(
+        tree(&*vfs_par, &vp("/dst")),
+        tree(&*vfs_serial, &vp("/dst"))
+    );
+    assert_eq!(
+        tree(&*vfs_par, &vp("/src")),
+        tree(&*vfs_serial, &vp("/src"))
+    );
+
+    let journal = read_journal(&journal_p, id_p);
+    assert_eq!(
+        journal.batch_indices(),
+        vec![(0..16).collect::<Vec<usize>>()],
+        "16 disjoint moves must execute in one StartedBatch"
+    );
+    assert!(journal.serial_started.is_empty());
+
+    assert!(matches!(eng_p.undo_status(), EngineUndoStatus::Ready(_)));
+    let undo = eng_p.submit_undo().expect("undo");
+    assert_eq!(eng_p.wait(undo), Some(JobState::Completed));
+    for i in 0..16usize {
+        assert!(vfs_par.metadata(&vp(&format!("/src/f_{i:02}.txt"))).is_ok());
+        assert!(vfs_par
+            .metadata(&vp(&format!("/dst/f_{i:02}.txt")))
+            .is_err());
+    }
+}
+
+#[test]
+fn cross_device_moves_in_parallel_batch_fall_back_cleanly_to_serial_expansion() {
+    let mut b = FakeVfs::builder().dir("/src").dir("/dst").parallel_items(4);
+    let mut sources = Vec::new();
+    for i in 0..6usize {
+        let p = format!("/src/item_{i}.bin");
+        b = b.file_with_content(&p, format!("cross-{i}").into_bytes());
+        sources.push(vp(&p));
+    }
+    let inner = Arc::new(b.build());
+    let provider: Arc<dyn VfsProvider + Send + Sync> = Arc::new(CrossDeviceMoveProvider {
+        inner: Arc::clone(&inner) as Arc<_>,
+    });
+    let dir = tempfile::tempdir().expect("tempdir");
+    let engine = open_engine(provider, &dir.path().join("q.jsonl"));
+    let id = engine
+        .submit(JobSpec::new(
+            JobRequest::Move {
+                sources,
+                destination: vp("/dst"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit");
+    assert_eq!(engine.wait(id), Some(JobState::Completed));
+    for i in 0..6usize {
+        assert!(inner.metadata(&vp(&format!("/src/item_{i}.bin"))).is_err());
+        assert!(inner.metadata(&vp(&format!("/dst/item_{i}.bin"))).is_ok());
+    }
+}
+
+#[test]
+fn sibling_dirs_batch_in_parallel_for_copy_and_delete_preserving_order() {
+    let mut b = FakeVfs::builder()
+        .dir("/src")
+        .dir("/src/root")
+        .dir("/dst")
+        .parallel_items(4);
+    for d in 0..8usize {
+        b = b.dir(&format!("/src/root/sub_{d:02}"));
+        for f in 0..3usize {
+            b = b.file_with_content(
+                &format!("/src/root/sub_{d:02}/f_{f}.txt"),
+                format!("d{d}-f{f}").into_bytes(),
+            );
+        }
+    }
+    let vfs = Arc::new(b.build());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let journal_path = dir.path().join("q.jsonl");
+    let engine = open_engine(Arc::clone(&vfs) as Arc<_>, &journal_path);
+
+    let copy_id = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![vp("/src/root")],
+                destination: vp("/dst"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("copy");
+    assert_eq!(engine.wait(copy_id), Some(JobState::Completed));
+
+    let copy_journal = read_journal(&journal_path, copy_id);
+    // Item 0 is EnsureDir(/dst/root) serial; items 1..=8 are 8 sibling EnsureDir
+    // batched together; items 9..=32 are 24 CopyFile batched together.
+    assert_eq!(
+        copy_journal.batch_indices(),
+        vec![(1..9).collect::<Vec<_>>(), (9..33).collect::<Vec<_>>()],
+        "sibling EnsureDirs and files must form two clean parallel batches"
+    );
+
+    let del_id = engine
+        .submit(JobSpec::new(
+            JobRequest::Delete {
+                targets: vec![vp("/dst/root")],
+                recursive: true,
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("delete");
+    assert_eq!(engine.wait(del_id), Some(JobState::Completed));
+    assert!(vfs.metadata(&vp("/dst/root")).is_err());
+
+    let del_journal = read_journal(&journal_path, del_id);
+    // Items 0..=23 are 24 RemoveFile batched together; items 24..=31 are 8
+    // sibling RemoveDir batched together; item 32 is RemoveDir(/dst/root) serial.
+    assert_eq!(
+        del_journal.batch_indices(),
+        vec![(0..24).collect::<Vec<_>>(), (24..32).collect::<Vec<_>>()],
+        "files and sibling RemoveDirs must form two clean parallel batches"
+    );
+}
+
+#[test]
+#[cfg(any(target_os = "linux", windows))]
+fn cross_mount_local_copy_uses_fast_copy_and_remains_undoable() {
+    let first = tempfile::tempdir().expect("first mount");
+    let second = tempfile::tempdir().expect("second mount");
+    std::fs::write(first.path().join("small.txt"), b"hello cross mount").expect("write");
+    std::fs::write(first.path().join("large.bin"), vec![0xAB_u8; 128 * 1024]).expect("write");
+
+    let mut table = MountTable::new();
+    table.mount(
+        vp("/a"),
+        Arc::new(LocalProvider::new(first.path().to_path_buf())),
+    );
+    table.mount(
+        vp("/b"),
+        Arc::new(LocalProvider::new(second.path().to_path_buf())),
+    );
+    let mounted = MountedProvider::new(table);
+    let identity = ProviderIdentity::new(
+        mounted
+            .stable_undo_identity()
+            .expect("mounted local identity"),
+    );
+    let queue = tempfile::tempdir().expect("queue");
+    let engine = Engine::open_with_provider_identity(
+        mounted.as_provider(),
+        identity,
+        Journal::open(queue.path().join("queue.jsonl")).expect("journal"),
+        |_| {},
+    )
+    .expect("engine");
+
+    // Job 1: small cross-mount file (<= 64 KiB) uses proof-producing fast_copy
+    // and remains fully undoable.
+    let small_job = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![vp("/a/small.txt")],
+                destination: vp("/b"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit small");
+    assert_eq!(engine.wait(small_job), Some(JobState::Completed));
+    assert_eq!(
+        std::fs::read(second.path().join("small.txt")).expect("read small"),
+        b"hello cross mount"
+    );
+    assert!(matches!(engine.undo_status(), EngineUndoStatus::Ready(_)));
+    let undo = engine.submit_undo().expect("undo");
+    assert_eq!(engine.wait(undo), Some(JobState::Completed));
+    assert!(!second.path().join("small.txt").exists());
+
+    // Job 2: large cross-mount file (> 64 KiB) takes the native cross-mount
+    // fast_copy path without streaming-hash overhead and lands byte-exact.
+    let large_job = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![vp("/a/large.bin")],
+                destination: vp("/b"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit large");
+    assert_eq!(engine.wait(large_job), Some(JobState::Completed));
+    assert_eq!(
+        std::fs::read(second.path().join("large.bin")).expect("read large"),
+        vec![0xAB_u8; 128 * 1024]
+    );
+}

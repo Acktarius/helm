@@ -97,6 +97,28 @@ pub fn scan_until(
     spec: &JobSpec,
     stop: &dyn Fn() -> bool,
 ) -> Result<Plan> {
+    scan_until_inner(provider, None, spec, stop, None)
+}
+
+/// [`scan_until`] for `Sync` providers (e.g. [`crate::Engine`]), enumerating
+/// multi-directory copy and delete levels in parallel up to
+/// `provider.parallel_items().min(8)` while producing bit-for-bit identical
+/// output to [`scan_until`].
+pub(crate) fn scan_until_sync(
+    provider: &(dyn VfsProvider + Send + Sync),
+    spec: &JobSpec,
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Result<Plan> {
+    scan_until_inner(provider, Some(provider), spec, stop, Some(stop))
+}
+
+fn scan_until_inner(
+    provider: &dyn VfsProvider,
+    sync_provider: Option<&(dyn VfsProvider + Send + Sync)>,
+    spec: &JobSpec,
+    stop: &dyn Fn() -> bool,
+    sync_stop: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Result<Plan> {
     if let Some(filter) = spec
         .transfer_options
         .filter
@@ -136,8 +158,9 @@ pub fn scan_until(
                     destination: destination.clone(),
                 },
             };
-            return scan_until(
+            return scan_until_inner(
                 provider,
+                sync_provider,
                 &JobSpec {
                     request,
                     conflict_policy: spec.conflict_policy,
@@ -147,6 +170,7 @@ pub fn scan_until(
                     transfer_options: spec.transfer_options.clone(),
                 },
                 stop,
+                sync_stop,
             );
         }
         JobRequest::Copy {
@@ -162,10 +186,12 @@ pub fn scan_until(
                 }
                 scan_copy(
                     provider,
+                    sync_provider,
                     source,
                     destination,
                     &mut known,
                     stop,
+                    sync_stop,
                     &mut items,
                     &mut errors,
                 );
@@ -194,17 +220,21 @@ pub fn scan_until(
         }
         JobRequest::CopyTo { source, target } => scan_exact_transfer(
             provider,
+            sync_provider,
             TransferOperation::Copy,
             (source, target),
             stop,
+            sync_stop,
             &mut items,
             &mut errors,
         )?,
         JobRequest::MoveTo { source, target } => scan_exact_transfer(
             provider,
+            sync_provider,
             TransferOperation::Move,
             (source, target),
             stop,
+            sync_stop,
             &mut items,
             &mut errors,
         )?,
@@ -237,9 +267,11 @@ pub fn scan_until(
                 }
                 scan_exact_transfer(
                     provider,
+                    sync_provider,
                     *op,
                     (source, target),
                     stop,
+                    sync_stop,
                     &mut items,
                     &mut errors,
                 )?;
@@ -251,7 +283,16 @@ pub fn scan_until(
                 if stop() {
                     break;
                 }
-                scan_delete(provider, target, *recursive, stop, &mut items, &mut errors);
+                scan_delete(
+                    provider,
+                    sync_provider,
+                    target,
+                    *recursive,
+                    stop,
+                    sync_stop,
+                    &mut items,
+                    &mut errors,
+                );
             }
         }
         JobRequest::Trash { targets } => {
@@ -484,11 +525,14 @@ pub fn scan_until(
     Ok(Plan::new(items, errors))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_exact_transfer(
     provider: &dyn VfsProvider,
+    sync_provider: Option<&(dyn VfsProvider + Send + Sync)>,
     op: TransferOperation,
     (source, target): (&VPath, &VPath),
     stop: &dyn Fn() -> bool,
+    sync_stop: Option<&(dyn Fn() -> bool + Sync)>,
     items: &mut Vec<PlanItem>,
     errors: &mut Vec<ScanError>,
 ) -> Result<()> {
@@ -498,10 +542,12 @@ fn scan_exact_transfer(
             let first = items.len();
             scan_copy_to_with(
                 provider,
+                sync_provider,
                 source,
                 target,
                 Known::default(),
                 stop,
+                sync_stop,
                 items,
                 errors,
             );
@@ -1087,12 +1133,15 @@ pub(crate) fn multi_rename_temps(pairs: &[(VPath, VPath)]) -> Vec<Option<VPath>>
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_copy(
     provider: &dyn VfsProvider,
+    sync_provider: Option<&(dyn VfsProvider + Send + Sync)>,
     source: &VPath,
     destination: &VPath,
     known: &mut KnownEntries,
     stop: &dyn Fn() -> bool,
+    sync_stop: Option<&(dyn Fn() -> bool + Sync)>,
     items: &mut Vec<PlanItem>,
     errors: &mut Vec<ScanError>,
 ) {
@@ -1109,7 +1158,81 @@ fn scan_copy(
         meta: known.source(provider, source),
         occupant: known.destination(&target),
     };
-    scan_copy_to_with(provider, source, &target, known_target, stop, items, errors);
+    scan_copy_to_with(
+        provider,
+        sync_provider,
+        source,
+        &target,
+        known_target,
+        stop,
+        sync_stop,
+        items,
+        errors,
+    );
+}
+
+type ListedDir = (Vec<helm_vfs::DirEntry>, Vec<ScanError>);
+
+/// Enumerate every directory in `dirs` in deterministic index order, using
+/// scoped worker threads when `sync_provider` supports concurrency and there
+/// are multiple directories at this level.
+fn read_children_level(
+    provider: &dyn VfsProvider,
+    sync_provider: Option<&(dyn VfsProvider + Send + Sync)>,
+    dirs: &[VPath],
+    stop: &dyn Fn() -> bool,
+    sync_stop: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Vec<ListedDir> {
+    let workers = sync_provider
+        .map_or(1, |p| p.parallel_items().min(8))
+        .min(dirs.len());
+    if workers <= 1 || sync_provider.is_none() || sync_stop.is_none() {
+        let mut results = Vec::with_capacity(dirs.len());
+        for dir in dirs {
+            if stop() {
+                break;
+            }
+            let mut errs = Vec::new();
+            let entries = read_children(provider, dir, &mut errs);
+            results.push((entries, errs));
+        }
+        return results;
+    }
+
+    let Some(sync_provider) = sync_provider else {
+        return Vec::new();
+    };
+    let Some(sync_stop) = sync_stop else {
+        return Vec::new();
+    };
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<std::sync::Mutex<Option<ListedDir>>> = (0..dirs.len())
+        .map(|_| std::sync::Mutex::new(None))
+        .collect();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                if sync_stop() {
+                    break;
+                }
+                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(dir) = dirs.get(index) else {
+                    break;
+                };
+                let mut errs = Vec::new();
+                let entries = read_children(sync_provider, dir, &mut errs);
+                if let Some(slot) = slots.get(index) {
+                    *slot
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((entries, errs));
+                }
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .filter_map(|slot| slot.into_inner().ok().flatten())
+        .collect()
 }
 
 /// What a caller already knows about one top-level copy: the source's
@@ -1121,12 +1244,15 @@ struct Known {
     occupant: Option<Option<Collision>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_copy_to_with(
     provider: &dyn VfsProvider,
+    sync_provider: Option<&(dyn VfsProvider + Send + Sync)>,
     source: &VPath,
     target: &VPath,
     known: Known,
     stop: &dyn Fn() -> bool,
+    sync_stop: Option<&(dyn Fn() -> bool + Sync)>,
     items: &mut Vec<PlanItem>,
     errors: &mut Vec<ScanError>,
 ) {
@@ -1153,78 +1279,94 @@ fn scan_copy_to_with(
         return;
     }
 
-    // Pre-order: a directory's own item is pushed before anything that lands
-    // inside it, which is the ordering `operation-engine`'s spec requires and
-    // the only one a provider can actually execute.
+    // Level-by-level pre-order (BFS): every directory precedes its children,
+    // sibling directories at each depth are contiguous (enabling parallel
+    // EnsureDir batches), and files at each depth are contiguous across
+    // sibling directories (enabling full 256-item parallel copy batches).
+    // Both width-1 and width>1 produce the exact same item order.
     let target_absent = occupant.is_none();
     items.push(collided(PlanItem::ensure_dir(target.clone()), occupant));
-    // Source paired with where its contents are going, and whether that
-    // target directory was absent at scan time: nothing can sit inside a
-    // directory that does not exist, so its subtree skips the per-entry
-    // collision probe — one stat per entry, the bulk of a scan into a fresh
-    // folder. Collisions are advisory (module docs); the runner re-checks. A
-    // delete walk carries only the source, so the two loops keep their own
-    // shapes.
-    let mut pending = vec![(source.clone(), target, target_absent)];
-    while let Some((dir_source, dir_target, absent)) = pending.pop() {
+    let mut level = vec![(source.clone(), target, target_absent)];
+    while !level.is_empty() {
         if stop() {
             return;
         }
-        let probe = |path: &VPath| {
-            if absent {
-                None
-            } else {
-                look_for_collision(provider, path)
-            }
-        };
-        for entry in read_children(provider, &dir_source, errors) {
-            let mut child_source = dir_source.clone();
-            child_source.push(entry.name.clone());
-            let mut child_target = dir_target.clone();
-            child_target.push(entry.name.clone());
-
-            match entry.metadata.file_type {
-                FileType::Dir => {
-                    let occupant = probe(&child_target);
-                    let child_absent = occupant.is_none();
-                    items.push(collided(
-                        PlanItem::ensure_dir(child_target.clone()),
-                        occupant,
-                    ));
-                    pending.push((child_source, child_target, child_absent));
+        let dir_paths: Vec<VPath> = level.iter().map(|(src, _, _)| src.clone()).collect();
+        let listed = read_children_level(provider, sync_provider, &dir_paths, stop, sync_stop);
+        let mut next_level = Vec::new();
+        let mut level_dirs = Vec::new();
+        let mut level_files = Vec::new();
+        for ((dir_source, dir_target, absent), (entries, mut dir_errors)) in
+            level.into_iter().zip(listed)
+        {
+            errors.append(&mut dir_errors);
+            let probe = |path: &VPath| {
+                if absent {
+                    None
+                } else {
+                    look_for_collision(provider, path)
                 }
-                FileType::Symlink { target: link } => {
-                    // A symlink to a directory is refused rather than
-                    // followed: this VFS has no way to reproduce the link
-                    // itself, and copying *through* it would silently
-                    // duplicate a tree that lives somewhere else. A link to a
-                    // file is copied through, producing an ordinary file —
-                    // which is what `cp` does by default and what a user
-                    // dragging a file expects.
-                    if matches!(link, Some(helm_vfs::TargetKind::Dir)) {
-                        errors.push(ScanError {
-                            path: child_source,
-                            error: helm_vfs::VfsError::Unsupported {
-                                op: "copying a symlink to a directory",
-                            },
-                        });
-                    } else {
+            };
+            for entry in entries {
+                let mut child_source = dir_source.clone();
+                child_source.push(entry.name.clone());
+                let mut child_target = dir_target.clone();
+                child_target.push(entry.name.clone());
+
+                match entry.metadata.file_type {
+                    FileType::Dir => {
                         let occupant = probe(&child_target);
-                        items.push(collided(
+                        let child_absent = occupant.is_none();
+                        level_dirs.push(collided(
+                            PlanItem::ensure_dir(child_target.clone()),
+                            occupant,
+                        ));
+                        next_level.push((child_source, child_target, child_absent));
+                    }
+                    FileType::Symlink { target: link } => {
+                        // A symlink to a directory is refused rather than
+                        // followed: this VFS has no way to reproduce the link
+                        // itself, and copying *through* it would silently
+                        // duplicate a tree that lives somewhere else. A link
+                        // to a file is copied through, producing an ordinary
+                        // file — which is what `cp` does by default and what a
+                        // user dragging a file expects.
+                        if matches!(link, Some(helm_vfs::TargetKind::Dir)) {
+                            errors.push(ScanError {
+                                path: child_source,
+                                error: helm_vfs::VfsError::Unsupported {
+                                    op: "copying a symlink to a directory",
+                                },
+                            });
+                        } else {
+                            let occupant = probe(&child_target);
+                            level_files.push(collided(
+                                PlanItem::copy_file(
+                                    child_source,
+                                    child_target,
+                                    entry.metadata.size,
+                                ),
+                                occupant,
+                            ));
+                        }
+                    }
+                    FileType::File => {
+                        let occupant = probe(&child_target);
+                        level_files.push(collided(
                             PlanItem::copy_file(child_source, child_target, entry.metadata.size),
                             occupant,
                         ));
                     }
                 }
-                FileType::File => {
-                    let occupant = probe(&child_target);
-                    items.push(collided(
-                        PlanItem::copy_file(child_source, child_target, entry.metadata.size),
-                        occupant,
-                    ));
-                }
             }
         }
+        // Emit files at this depth (whose parent directories already exist)
+        // before sibling directories of the next depth. Sibling EnsureDirs stay
+        // contiguous for parallel directory batching, and files at every depth
+        // stay contiguous across all sibling folders for 256-item copy batches.
+        items.append(&mut level_files);
+        items.append(&mut level_dirs);
+        level = next_level;
     }
 }
 
@@ -1372,11 +1514,14 @@ fn scan_move(
 /// puts every child before its parent, which is exactly the property required
 /// — and it costs one `Vec::reverse` instead of a second traversal with a
 /// visited-marker stack.
+#[allow(clippy::too_many_arguments)]
 fn scan_delete(
     provider: &dyn VfsProvider,
+    sync_provider: Option<&(dyn VfsProvider + Send + Sync)>,
     target: &VPath,
     recursive: bool,
     stop: &dyn Fn() -> bool,
+    sync_stop: Option<&(dyn Fn() -> bool + Sync)>,
     items: &mut Vec<PlanItem>,
     errors: &mut Vec<ScanError>,
 ) {
@@ -1407,29 +1552,47 @@ fn scan_delete(
         return;
     }
 
+    // Level-by-level pre-order reversed into bottom-up post-order: every file
+    // and child directory precedes its parent directory, sibling files are
+    // contiguous for 256-item delete batches, and sibling directories at each
+    // depth are contiguous for parallel RemoveDir batches.
     let mut pre_order = vec![PlanItem::remove(target.clone(), meta.size).as_directory()];
-    let mut pending = vec![target.clone()];
-    while let Some(dir) = pending.pop() {
+    let mut level = vec![target.clone()];
+    while !level.is_empty() {
         if stop() {
             return;
         }
-        for entry in read_children(provider, &dir, errors) {
-            if stop() {
-                return;
+        let listed = read_children_level(provider, sync_provider, &level, stop, sync_stop);
+        let mut next_level = Vec::new();
+        let mut level_dirs = Vec::new();
+        let mut level_files = Vec::new();
+        for (dir, (entries, mut dir_errors)) in level.into_iter().zip(listed) {
+            errors.append(&mut dir_errors);
+            for entry in entries {
+                if stop() {
+                    return;
+                }
+                let mut child = dir.clone();
+                child.push(entry.name.clone());
+                // Only a real directory is descended into. A symlink pointing
+                // at one is removed as the link it is; following it would
+                // delete somebody else's files.
+                let child_is_dir = matches!(entry.metadata.file_type, FileType::Dir);
+                let mut child_item = PlanItem::remove(child.clone(), entry.metadata.size);
+                if child_is_dir {
+                    child_item = child_item.as_directory();
+                    next_level.push(child);
+                    level_dirs.push(child_item);
+                } else {
+                    level_files.push(child_item);
+                }
             }
-            let mut child = dir.clone();
-            child.push(entry.name.clone());
-            // Only a real directory is descended into. A symlink pointing at
-            // one is removed as the link it is; following it would delete
-            // somebody else's files.
-            let child_is_dir = matches!(entry.metadata.file_type, FileType::Dir);
-            let mut child_item = PlanItem::remove(child.clone(), entry.metadata.size);
-            if child_is_dir {
-                child_item = child_item.as_directory();
-                pending.push(child);
-            }
-            pre_order.push(child_item);
         }
+        // Push dirs before files in pre-order so reversing puts files before
+        // their directories and keeps sibling dirs contiguous.
+        pre_order.append(&mut level_dirs);
+        pre_order.append(&mut level_files);
+        level = next_level;
     }
     pre_order.reverse();
     items.append(&mut pre_order);

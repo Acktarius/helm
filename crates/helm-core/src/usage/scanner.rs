@@ -19,8 +19,10 @@ use crate::usage::tree::{CompletedDir, DirId, UsageRunState, UsageState, UsageTr
 use crate::usage::tree::{DirRecord, MAX_DIR_RECORDS};
 use crate::workspace::TaggedEvent;
 
-/// Fixed concurrency bound for background space-usage scans (`design.md` §3).
+/// Baseline concurrency bound for background space-usage scans (used for
+/// serial/virtual providers; local SSD/NVMe scales up to [`MAX_WORKERS`]).
 pub(crate) const WORKERS: usize = 2;
+const MAX_WORKERS: usize = 8;
 
 fn list_for_usage(
     provider: &dyn VfsProvider,
@@ -518,6 +520,7 @@ impl From<&DirRecord> for DirSnapshot {
 /// Remembered workspace space-usage scan.
 pub(crate) struct UsageScan {
     provider: Arc<dyn VfsProvider + Send + Sync>,
+    worker_limit: usize,
     #[allow(dead_code)] // Used for subtree/path checks in tasks 2.4–3.3.
     root_logical: VPath,
     #[allow(dead_code)] // Used for subtree rescans in task 2.4.
@@ -572,8 +575,10 @@ impl UsageScan {
             generation: initial_gen,
         });
 
+        let worker_limit = provider.parallel_items().clamp(WORKERS, MAX_WORKERS);
         let scan = Arc::new(Self {
             provider,
+            worker_limit,
             root_logical: root_logical.clone(),
             root_provider,
             check_cross_volume,
@@ -1071,7 +1076,7 @@ impl UsageScan {
     fn ensure_workers(self: &Arc<Self>) {
         let to_spawn = {
             let mut q = lock(&self.queue);
-            let missing = WORKERS.saturating_sub(q.active_workers);
+            let missing = self.worker_limit.saturating_sub(q.active_workers);
             q.active_workers = q.active_workers.saturating_add(missing);
             missing
         };
