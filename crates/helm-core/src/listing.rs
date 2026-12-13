@@ -349,6 +349,34 @@ struct Columns {
     occupied: Vec<bool>,
 }
 
+impl Columns {
+    fn reserve(&mut self, additional: usize) {
+        self.raw_names.reserve(additional);
+        self.display_names.reserve(additional);
+        self.casefolded.reserve(additional);
+        self.keys.reserve(additional);
+        self.sizes.reserve(additional);
+        self.size_state.reserve(additional);
+        self.mtimes.reserve(additional);
+        self.flags.reserve(additional);
+        self.attributes.reserve(additional);
+        self.stamps.reserve(additional);
+        self.object_identities.reserve(additional);
+        self.occupied.reserve(additional);
+    }
+}
+
+/// Fast ASCII-accelerated casefold matching `str::to_lowercase()` exactly for
+/// all ASCII strings (99%+ of filenames) while falling back to full Unicode
+/// `to_lowercase()` for non-ASCII names.
+fn fast_casefold(display: &str) -> String {
+    if display.is_ascii() {
+        display.to_ascii_lowercase()
+    } else {
+        display.to_lowercase()
+    }
+}
+
 /// Optional insert-time lookup for already-known recursive directory totals
 /// (e.g. a retained workspace space-usage scan). Consulted only for directory
 /// entries, and only when installed (`Some`).
@@ -636,8 +664,14 @@ impl ListingTable {
     /// that equivalence for every sort key/direction, batch size, and
     /// active filter.
     pub(crate) fn insert_batch(&mut self, entries: impl IntoIterator<Item = DirEntry>) {
-        let mut landed = Vec::new();
-        for entry in entries {
+        let iter = entries.into_iter();
+        let (lower, _) = iter.size_hint();
+        let grow = lower.saturating_sub(self.free_list.len());
+        if grow > 0 {
+            self.columns.reserve(grow);
+        }
+        let mut landed = Vec::with_capacity(lower);
+        for entry in iter {
             landed.push(self.push_entry(entry));
         }
         if landed.is_empty() {
@@ -1796,9 +1830,13 @@ impl ListingTable {
     fn push_entry(&mut self, entry: DirEntry) -> EntryId {
         let DirEntry { name, metadata } = entry;
         let display = name.display();
-        let casefolded = display.to_lowercase();
+        let casefolded = fast_casefold(&display);
         let flags = EntryFlags::from(&metadata);
         let key = NameKey::new(flags.is_dir(), &casefolded);
+        let raw_size = metadata.size;
+        let mtime = metadata.mtime;
+        let attributes: PackedAttributes = metadata.attributes.into();
+        let object_identity = metadata.object_identity;
         let (size, size_state) = if flags.is_dir() {
             if let Some(lookup) = self.known_dir_size.0.as_ref() {
                 #[cfg(test)]
@@ -1807,16 +1845,14 @@ impl ListingTable {
                 }
                 match lookup(&name) {
                     Some((known, precision)) => (known, SizeState::from(precision)),
-                    None => (metadata.size, SizeState::Unknown),
+                    None => (raw_size, SizeState::Unknown),
                 }
             } else {
-                (metadata.size, SizeState::Unknown)
+                (raw_size, SizeState::Unknown)
             }
         } else {
-            (metadata.size, SizeState::Exact)
+            (raw_size, SizeState::Exact)
         };
-        let mtime = metadata.mtime;
-        let attributes = metadata.attributes.into();
 
         // One stamp per insert, for both the recycled and the fresh branch —
         // this is the single place a slot ever starts naming a new object.
@@ -1835,7 +1871,7 @@ impl ListingTable {
                 *v = stamp;
             }
             if let Some(v) = self.columns.object_identities.get_mut(i) {
-                *v = metadata.object_identity;
+                *v = object_identity;
             }
             i
         } else {
@@ -1849,9 +1885,7 @@ impl ListingTable {
             self.columns.flags.push(flags);
             self.columns.attributes.push(attributes);
             self.columns.stamps.push(stamp);
-            self.columns
-                .object_identities
-                .push(metadata.object_identity);
+            self.columns.object_identities.push(object_identity);
             self.columns.occupied.push(true);
             self.columns.occupied.len().saturating_sub(1)
         };

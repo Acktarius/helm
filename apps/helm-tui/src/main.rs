@@ -84,20 +84,34 @@ fn run_loop(
     events: helm_core::EventSubscription,
     attached: &AttachedTerminal,
 ) -> io::Result<()> {
+    let mut active_ticks: u8 = 0;
     loop {
-        app.handle_events(
-            events
-                .drain()
-                .into_iter()
-                .filter_map(helm_core::to_api_event),
-        );
+        let drained: Vec<_> = events
+            .drain()
+            .into_iter()
+            .filter_map(helm_core::to_api_event)
+            .collect();
+        if !drained.is_empty() {
+            active_ticks = 8;
+        }
+        app.handle_events(drained);
         app.render_live(terminal)?;
 
         if app.should_quit {
             break;
         }
 
-        if event::poll(Duration::from_millis(100))? {
+        // Poll at 60 Hz (16 ms) while core events are arriving so listings and
+        // jobs update smoothly without the old 100 ms stall; relax to 50 ms
+        // when idle.
+        let poll_timeout = if active_ticks > 0 {
+            active_ticks -= 1;
+            Duration::from_millis(16)
+        } else {
+            Duration::from_millis(50)
+        };
+        if event::poll(poll_timeout)? {
+            active_ticks = 8;
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
                     app.handle_key(key);

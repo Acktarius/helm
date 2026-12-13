@@ -728,11 +728,19 @@ pub struct DirEntry {
     pub metadata: Metadata,
 }
 
+enum StreamInner {
+    Single(Box<dyn Iterator<Item = Result<DirEntry>> + Send>),
+    Chunked {
+        iter: Box<dyn Iterator<Item = Vec<Result<DirEntry>>> + Send>,
+        current: std::vec::IntoIter<Result<DirEntry>>,
+    },
+}
+
 /// Streaming directory listing.
 ///
 /// Phase 0 backs this with an in-memory iterator. True async streaming lands later.
 pub struct ListingStream {
-    inner: Box<dyn Iterator<Item = Result<DirEntry>> + Send>,
+    inner: StreamInner,
 }
 
 impl std::fmt::Debug for ListingStream {
@@ -745,14 +753,14 @@ impl ListingStream {
     /// Build a stream from an already-materialized entry list.
     pub fn from_entries(entries: Vec<DirEntry>) -> Self {
         Self {
-            inner: Box::new(entries.into_iter().map(Ok)),
+            inner: StreamInner::Single(Box::new(entries.into_iter().map(Ok))),
         }
     }
 
     /// Build a stream from precomputed fallible results.
     pub fn from_results(results: Vec<Result<DirEntry>>) -> Self {
         Self {
-            inner: Box::new(results.into_iter()),
+            inner: StreamInner::Single(Box::new(results.into_iter())),
         }
     }
 
@@ -773,7 +781,60 @@ impl ListingStream {
         I: Iterator<Item = Result<DirEntry>> + Send + 'static,
     {
         Self {
-            inner: Box::new(iter),
+            inner: StreamInner::Single(Box::new(iter)),
+        }
+    }
+
+    /// Build a stream backed by pre-batched chunks (e.g. Windows
+    /// `BulkDirReader`, where a single kernel query already yields hundreds of
+    /// entries in memory). Consumers may either iterate item-by-item via
+    /// [`Iterator`] or drain whole chunks via [`Self::next_chunk`] to amortize
+    /// cross-thread channel traffic.
+    pub fn from_chunks<I>(iter: I) -> Self
+    where
+        I: Iterator<Item = Vec<Result<DirEntry>>> + Send + 'static,
+    {
+        Self {
+            inner: StreamInner::Chunked {
+                iter: Box::new(iter),
+                current: Vec::new().into_iter(),
+            },
+        }
+    }
+
+    /// Whether this stream yields pre-batched chunks from [`Self::next_chunk`].
+    pub fn is_chunked(&self) -> bool {
+        matches!(self.inner, StreamInner::Chunked { .. })
+    }
+
+    /// Pull the next available chunk of items into `out` without issuing more
+    /// than one underlying batch step. Returns `false` once the stream ends.
+    pub fn next_chunk(&mut self, out: &mut Vec<Result<DirEntry>>) -> bool {
+        match &mut self.inner {
+            StreamInner::Single(iter) => match iter.next() {
+                Some(item) => {
+                    out.push(item);
+                    true
+                }
+                None => false,
+            },
+            StreamInner::Chunked { iter, current } => {
+                if current.len() > 0 {
+                    out.extend(current.by_ref());
+                    return true;
+                }
+                for chunk in iter.by_ref() {
+                    if !chunk.is_empty() {
+                        if out.is_empty() {
+                            *out = chunk;
+                        } else {
+                            out.extend(chunk);
+                        }
+                        return true;
+                    }
+                }
+                false
+            }
         }
     }
 }
@@ -782,7 +843,16 @@ impl Iterator for ListingStream {
     type Item = Result<DirEntry>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.inner.next()
+        match &mut self.inner {
+            StreamInner::Single(iter) => iter.next(),
+            StreamInner::Chunked { iter, current } => loop {
+                if let Some(item) = current.next() {
+                    return Some(item);
+                }
+                let next_chunk = iter.next()?;
+                *current = next_chunk.into_iter();
+            },
+        }
     }
 
     /// Forwarded from the wrapped iterator rather than left at `Iterator`'s
@@ -797,7 +867,10 @@ impl Iterator for ListingStream {
     /// batching *strategy*, because a genuinely lazy source (`std::fs::ReadDir`
     /// behind [`Self::from_iter`]) still legitimately reports `(0, None)`.
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.inner.size_hint()
+        match &self.inner {
+            StreamInner::Single(iter) => iter.size_hint(),
+            StreamInner::Chunked { current, .. } => (current.len(), None),
+        }
     }
 }
 

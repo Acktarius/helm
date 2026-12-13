@@ -1,7 +1,7 @@
 # Helm performance plan (2026-12-13)
 
 Updated: **2026-12-13**, from live Windows release baselines at `d67c73af` and a three-model audit (Lead, Astra 6.3, Opus 5.5).
-Status: **Phase 0, Phase 1, and Phase 2 completed and verified** (archived in [`openspec/changes/archive/2026-12-13-performance-phase-0-1/`](../openspec/changes/archive/2026-12-13-performance-phase-0-1/proposal.md) and [`openspec/changes/archive/2026-12-13-performance-phase-2/`](../openspec/changes/archive/2026-12-13-performance-phase-2/proposal.md)); Phases 3–4 follow in separate OpenSpec changes (Phase 4 includes dedicated ADRs).
+Status: **Phases 0, 1, 2, and 3 completed and verified** (archived in [`openspec/changes/archive/2026-12-13-performance-phase-0-1/`](../openspec/changes/archive/2026-12-13-performance-phase-0-1/proposal.md), [`openspec/changes/archive/2026-12-13-performance-phase-2/`](../openspec/changes/archive/2026-12-13-performance-phase-2/proposal.md), and [`openspec/changes/archive/2026-12-13-performance-phase-3/`](../openspec/changes/archive/2026-12-13-performance-phase-3/proposal.md)); Phase 4 follows with dedicated ADRs (streaming copy-while-scanning, opt-in elevated NTFS MFT/USN fast scanner, plus closing remaining gaps vs `robocopy`/`rmdir`/`tar`).
 
 ## 1. Baseline measurements (2026-12-13, Windows 10 VMware guest, NTFS `S:`/`C:`)
 
@@ -42,6 +42,23 @@ Status: **Phase 0, Phase 1, and Phase 2 completed and verified** (archived in [`
 | 10,000 × 5 KiB across 100 subdirs (`copy --queue`) | **100,736 ms (99.3/s)** | **30,466 ms (328.2/s)** · `--ops-matrix`: **20.39 s (490/s)** | `robocopy /E /MT:8`: **13,066 ms (765/s)** | **3.31× faster**; gap to `robocopy` cut from **13.5× → 2.33×** |
 | 10,000 permanent recursive delete (`delete --queue`) | **49,087 ms (203.7/s)** | **9,046 ms (1,105.5/s)** · `--ops-matrix`: **5.38 s (1,858/s)** | `cmd rmdir /s /q`: **2,708 ms (3,693/s)** | **5.43×–7.14× faster** |
 | `helm-cli bench --small-files --check` (10k × 5 KB flat) | **459.8 files/s** (FAIL) | **761.6 files/s** (loaded disk) · **969.2/s** (quiet) | Strict floor: **705 files/s** | **PASS** even on loaded disk |
+
+### 1.3 Phase 3 verified results (interleaved same-session OLD `d67c73af` vs Phase 3 NEW & best OS tools)
+
+| Operation / Workload | Baseline (`d67c73af`) | Phase 3 (NEW) | Best OS / CLI tool | Helm vs Best Tool |
+|---|---:|---:|---:|---|
+| **Listing** (`S:\archive`, 135,318 entries, warm) | **726.6–846.1 ms** | **499.5 ms** (best **491.8 ms**) | `cmd /c dir /b`: **3,591.4 ms** · `fd -d 1`: **4,523.5 ms** | **7.19× faster than `dir`**, **9.06× faster than `fd -d 1`** |
+| **Listing empty dir** (startup / VCS pre-check) | **378.3 ms** | **123.6 ms** (best **108.8 ms**) | — | **3.06× faster** (eliminated 250 ms `git.exe` spawn outside repos) |
+| **Find** (`S:\archive`, 261,320 recursive entries, `*999*`) | **1,307.7–1,536.7 ms** | **671.0 ms** (best **669.5 ms**, 389k/s) | `fd -g *999*`: **883.9 ms** · `rg --files`: **1,093.3 ms** | **1.32× faster than `fd`**, **1.63× faster than `rg`** |
+| **Space Usage** (`bench --space-usage` wide, 10k subdirs) | **7,362.3 ms** (earlier 13,051 ms) | **640.6 ms** (deep: **31.0 ms**) | Dec 2 record: **1,884 ms** | **11.49× faster** (2.94× faster than historical record) |
+| **Large Copy (same drive)** 512 MiB `S: -> S:` (`--queue`) | **665.3 ms (769.6 MB/s)** | **665.3 ms (769.6 MB/s)** | `robocopy`: **961.1 ms (532.7 MB/s)** | **1.44× faster than `robocopy`** |
+| **Large Copy (cross drive)** 256 MiB `C: -> S:` (`--queue`) | **1,571.2 ms (162.9 MB/s)** | **348.3 ms (735.0 MB/s)** | `robocopy`: **441.6 ms (579.7 MB/s)** | **1.27× faster than `robocopy`** |
+| **Move** (200 files, same volume, engine `--ops-matrix`) | **2,161.5 ms** CLI | **228.8 ms (874/s)** engine · **740.4 ms** CLI | Native `File.Move`: **238.7 ms (838/s)** | **Engine beats native `File.Move`** |
+| **Small-file Copy** (`bench --small-files --check`, 100k × 5 KB) | **459.8 files/s** (FAIL) | **925.2 files/s** (best **108.1 s**) | Strict floor: **705 files/s** | **PASS (+31% over floor)** |
+| **10k Tree Copy** (10k × 5 KB, 100 subdirs, `--queue`) | **100.7 s** (baseline 58–100 s) | **20.4 s** engine / **30.5 s** CLI | `robocopy /E /MT:8`: **13.1 s** (no journal/undo) | **3.3×–4.2× faster**; Phase 4 target: beat `robocopy` |
+| **10k Permanent Delete** (100 subdirs, `--queue`) | **41.3–49.1 s** | **5.38 s** engine / **9.05 s** CLI | `cmd rmdir /s /q`: **1.81–2.71 s** | **5.4×–7.1× faster**; Phase 4 target: beat `rmdir` |
+| **ZIP Unpack** (1,000 files, 20 MiB Deflate / Stored) | **7,607 / 8,060 ms** | **4,334 / 5,058 ms** | `tar -xf`: **611 / 647 ms** | **1.76× / 1.59× faster**; Phase 4 target: parallel unpack to beat `tar` |
+| **Desktop / TUI perceived latency** | 150 ms filter debounce · uncoalesced `ListingUpdated` · 100 ms TUI poll | **0 ms** first-keystroke filter · per-tab coalesced `ListingUpdated` · **16 ms** active TUI poll | — | Instant filter response & zero UI frame backlog |
 
 ## 2. Sequenced roadmap
 

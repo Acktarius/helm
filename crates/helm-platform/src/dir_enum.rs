@@ -150,6 +150,54 @@ impl BulkDirReader {
         self.queries
     }
 
+    /// Reads the next full kernel batch of directory entries into `out` with
+    /// at most one directory query syscall. Returns `Ok(true)` if one or more
+    /// entries were appended, or `Ok(false)` at end-of-directory.
+    pub fn next_batch(&mut self, out: &mut Vec<RawDirEntry>) -> io::Result<bool> {
+        let initial_len = out.len();
+        loop {
+            match std::mem::replace(&mut self.position, Position::End) {
+                Position::End => {
+                    self.release_buffer();
+                    return Ok(out.len() > initial_len);
+                }
+                Position::Query => match self.query() {
+                    Ok(Position::End) => {
+                        self.release_buffer();
+                        return Ok(out.len() > initial_len);
+                    }
+                    Ok(position) => self.position = position,
+                    Err(error) => {
+                        self.release_buffer();
+                        return Err(error);
+                    }
+                },
+                Position::Record(mut offset) => {
+                    loop {
+                        let (entry, next) = match parse_record(&self.buffer[offset..]) {
+                            Ok(record) => record,
+                            Err(error) => {
+                                self.release_buffer();
+                                return Err(error);
+                            }
+                        };
+                        if let Some(entry) = entry {
+                            out.push(entry);
+                        }
+                        if next == 0 {
+                            self.position = Position::Query;
+                            break;
+                        }
+                        offset += next;
+                    }
+                    if out.len() > initial_len {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+    }
+
     fn query(&mut self) -> io::Result<Position> {
         let class = if self.queries == 0 {
             FileFullDirectoryRestartInfo
@@ -189,8 +237,9 @@ fn invalid_record() -> io::Error {
     )
 }
 
-/// Returns an entry and the distance in words to its successor (zero at batch end).
-fn parse_record(words: &[u64]) -> io::Result<(RawDirEntry, usize)> {
+/// Returns an entry (or `None` for `.` / `..`) and the distance in words to
+/// its successor (zero at batch end).
+fn parse_record(words: &[u64]) -> io::Result<(Option<RawDirEntry>, usize)> {
     let bytes = size_of_val(words);
     if bytes < size_of::<FILE_FULL_DIR_INFO>() {
         return Err(invalid_record());
@@ -225,8 +274,12 @@ fn parse_record(words: &[u64]) -> io::Result<(RawDirEntry, usize)> {
             name_bytes / 2,
         )
     };
+    // Skip `.` and `..` directly on UTF-16 code units before allocating an `OsString`.
+    if matches!(name, [0x002E] | [0x002E, 0x002E]) {
+        return Ok((None, next / 8));
+    }
     Ok((
-        RawDirEntry {
+        Some(RawDirEntry {
             name: OsString::from_wide(name),
             attributes: header.FileAttributes,
             reparse_tag: if header.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
@@ -236,7 +289,7 @@ fn parse_record(words: &[u64]) -> io::Result<(RawDirEntry, usize)> {
             },
             size: u64::try_from(header.EndOfFile).map_err(|_| invalid_record())?,
             last_write: header.LastWriteTime,
-        },
+        }),
         next / 8,
     ))
 }
@@ -262,7 +315,7 @@ impl Iterator for BulkDirReader {
                     } else {
                         Position::Record(offset + next)
                     };
-                    if entry.name != "." && entry.name != ".." {
+                    if let Some(entry) = entry {
                         return Some(Ok(entry));
                     }
                 }
@@ -470,7 +523,7 @@ mod tests {
                 .collect();
             let result = parse_record(&words);
             match expected {
-                Some(tag) => assert_eq!(result.unwrap().0.reparse_tag, tag),
+                Some(tag) => assert_eq!(result.unwrap().0.unwrap().reparse_tag, tag),
                 None => assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData),
             }
         }

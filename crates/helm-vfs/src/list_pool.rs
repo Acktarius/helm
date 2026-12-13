@@ -1,6 +1,7 @@
 //! Order-preserving parallel `map` over a lazily-pulled source, used by
 //! `<LocalProvider as VfsProvider>::list` to fan per-entry
 //! `stat` work across a small worker pool (Task 7.3).
+#![cfg_attr(windows, allow(dead_code))]
 //!
 //! # Why this exists
 //! Enumeration of a 100k-entry directory splits into two very different

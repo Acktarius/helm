@@ -1,9 +1,9 @@
 //! Zip-backed [`VfsProvider`] with rewrite-on-commit publish.
 
-use std::collections::BTreeMap;
-use std::io::{Cursor, Read, Write};
+use std::collections::{BTreeMap, HashMap};
+use std::io::{BufReader, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use zip::read::HasZipMetadata;
 use zip::result::ZipError;
@@ -21,10 +21,31 @@ use crate::provider::{
 use crate::vpath::VPath;
 use crate::{ArchiveKey, ArchivePassword, ArchivePasswordScope, ArchivePasswordSource};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ArchiveStamp {
+    size: u64,
+    mtime: Option<i64>,
+}
+
+struct CachedMember {
+    metadata: Metadata,
+    zip_index: Option<usize>,
+    is_dir: bool,
+    is_file: bool,
+    encrypted: bool,
+}
+
+struct CachedZipIndex {
+    stamp: ArchiveStamp,
+    dirs: HashMap<String, Vec<DirEntry>>,
+    entries: HashMap<String, CachedMember>,
+}
+
 /// Shared state for [`ZipArchiveProvider`] and in-flight write sinks.
 struct ZipInner {
     parent: Arc<dyn VfsProvider + Send + Sync>,
     archive_path: VPath,
+    cache: Mutex<Option<Arc<CachedZipIndex>>>,
 }
 
 /// Archive provider over a zip file living on a parent [`VfsProvider`].
@@ -45,9 +66,54 @@ impl ZipArchiveProvider {
             inner: Arc::new(ZipInner {
                 parent,
                 archive_path,
+                cache: Mutex::new(None),
             }),
             passwords: None,
         }
+    }
+
+    fn invalidate_cache(inner: &ZipInner) {
+        *inner
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    fn ensure_index(inner: &ZipInner) -> Result<Arc<CachedZipIndex>> {
+        let meta = inner.parent.metadata(&inner.archive_path)?;
+        let stamp = ArchiveStamp {
+            size: meta.size,
+            mtime: meta.mtime,
+        };
+        {
+            let guard = inner
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(cached) = guard.as_ref() {
+                if cached.stamp == stamp {
+                    return Ok(Arc::clone(cached));
+                }
+            }
+        }
+        let built = if let Ok(os_path) = inner.parent.to_os_path(&inner.archive_path) {
+            let file = std::fs::File::open(&os_path).map_err(|err| VfsError::Io {
+                message: format!("{}: {err}", inner.archive_path.display()),
+            })?;
+            let mut archive =
+                ZipArchive::new(BufReader::new(file)).map_err(|err| map_zip_error(&err, "/"))?;
+            build_zip_index(&mut archive, stamp)?
+        } else {
+            let bytes = Self::load_bytes(inner)?;
+            let mut archive = Self::open_archive(bytes)?;
+            build_zip_index(&mut archive, stamp)?
+        };
+        let built = Arc::new(built);
+        *inner
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&built));
+        Ok(built)
     }
 
     /// Attach the mount's password source. `archive` is the full virtual path,
@@ -157,7 +223,9 @@ impl ZipArchiveProvider {
             .parent
             .write(&inner.archive_path, WriteOptions::default())?;
         handle.write_all(bytes)?;
-        handle.finish()
+        let result = handle.finish();
+        Self::invalidate_cache(inner);
+        result
     }
 
     /// Rebuild the archive applying `edit`, then atomically replace the parent blob.
@@ -232,9 +300,24 @@ impl VfsProvider for ZipArchiveProvider {
     }
 
     fn list(&self, path: &VPath, _opts: ListOptions) -> Result<ListingStream> {
-        let bytes = Self::load_bytes(&self.inner)?;
-        let mut archive = Self::open_archive(bytes)?;
-        let entries = list_entries(&mut archive, path)?;
+        let index = Self::ensure_index(&self.inner)?;
+        let prefix = Self::member_key(path);
+        if !prefix.is_empty() {
+            match index.entries.get(&prefix) {
+                Some(entry) if entry.is_dir => {}
+                Some(_) => {
+                    return Err(VfsError::NotADirectory {
+                        path: path.display(),
+                    });
+                }
+                None => {
+                    return Err(VfsError::NotFound {
+                        path: path.display(),
+                    });
+                }
+            }
+        }
+        let entries = index.dirs.get(&prefix).cloned().unwrap_or_default();
         Ok(ListingStream::from_entries(entries))
     }
 
@@ -249,19 +332,21 @@ impl VfsProvider for ZipArchiveProvider {
                 mtime: None,
             });
         }
-        let bytes = Self::load_bytes(&self.inner)?;
-        let mut archive = Self::open_archive(bytes)?;
+        let index = Self::ensure_index(&self.inner)?;
         let key = Self::member_key(path);
-        lookup_metadata(&mut archive, path, &key)
+        index
+            .entries
+            .get(&key)
+            .map(|entry| entry.metadata.clone())
+            .ok_or_else(|| VfsError::NotFound {
+                path: path.display(),
+            })
     }
 
     fn archive_member_encrypted(&self, path: &VPath, _: &VPath) -> Result<bool> {
-        let mut archive = Self::open_archive(Self::load_bytes(&self.inner)?)?;
+        let index = Self::ensure_index(&self.inner)?;
         let key = Self::member_key(path);
-        let Some(index) = entry_index(&mut archive, &key) else {
-            return Ok(false);
-        };
-        open_entry(&mut archive, index).map(|file| file.encrypted())
+        Ok(index.entries.get(&key).is_some_and(|entry| entry.encrypted))
     }
 
     fn read(&self, path: &VPath) -> Result<ReadHandle> {
@@ -270,10 +355,67 @@ impl VfsProvider for ZipArchiveProvider {
                 path: path.display(),
             });
         }
+        let cached = Self::ensure_index(&self.inner)?;
+        let key = Self::member_key(path);
+        let member = cached.entries.get(&key).ok_or_else(|| VfsError::NotFound {
+            path: path.display(),
+        })?;
+        if member.is_dir && !member.is_file {
+            return Err(VfsError::IsADirectory {
+                path: path.display(),
+            });
+        }
+        if !member.encrypted {
+            if let (Some(zip_index), Ok(os_path)) = (
+                member.zip_index,
+                self.inner.parent.to_os_path(&self.inner.archive_path),
+            ) {
+                let file = std::fs::File::open(&os_path).map_err(|err| VfsError::Io {
+                    message: format!("{}: {err}", path.display()),
+                })?;
+                let mut archive = ZipArchive::new(BufReader::new(file))
+                    .map_err(|err| map_zip_error(&err, "/"))?;
+                let raw = open_entry(&mut archive, zip_index)?;
+                if !raw.encrypted() && !EncryptedZipMember::unsupported_flags(&raw) {
+                    if raw.compression() == CompressionMethod::Stored {
+                        if let Some(start) = raw.data_start() {
+                            let len = raw.size();
+                            drop(raw);
+                            let mut file =
+                                std::fs::File::open(&os_path).map_err(|err| VfsError::Io {
+                                    message: format!("{}: {err}", path.display()),
+                                })?;
+                            file.seek(SeekFrom::Start(start))
+                                .map_err(|err| VfsError::Io {
+                                    message: format!("{}: {err}", path.display()),
+                                })?;
+                            return Ok(ReadHandle::new(Box::new(BoundedFileSource {
+                                file,
+                                remaining: len,
+                            })));
+                        }
+                    }
+                    drop(raw);
+                    let mut entry = archive
+                        .by_index(zip_index)
+                        .map_err(|err| map_zip_error(&err, &path.display()))?;
+                    let mut content =
+                        Vec::with_capacity(usize::try_from(member.metadata.size).unwrap_or(0));
+                    entry
+                        .read_to_end(&mut content)
+                        .map_err(|err| VfsError::Io {
+                            message: format!("{}: {err}", path.display()),
+                        })?;
+                    return Ok(ReadHandle::new(Box::new(BytesSource {
+                        bytes: content,
+                        pos: 0,
+                    })));
+                }
+            }
+        }
         let bytes = Self::load_bytes(&self.inner)?;
         let mut archive = ZipArchive::new(Cursor::new(bytes.as_slice()))
             .map_err(|err| map_zip_error(&err, "/"))?;
-        let key = Self::member_key(path);
         if dir_exists(&mut archive, &key) && !file_exists(&mut archive, &key) {
             return Err(VfsError::IsADirectory {
                 path: path.display(),
@@ -600,6 +742,217 @@ impl ReadSource for BytesSource {
     }
 }
 
+/// Zero-copy streaming reader for Stored (uncompressed) local ZIP members.
+struct BoundedFileSource {
+    file: std::fs::File,
+    remaining: u64,
+}
+
+impl ReadSource for BoundedFileSource {
+    fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize> {
+        if self.remaining == 0 || buf.is_empty() {
+            return Ok(0);
+        }
+        let cap = usize::try_from(self.remaining.min(buf.len() as u64)).unwrap_or(buf.len());
+        let n = self
+            .file
+            .read(&mut buf[..cap])
+            .map_err(|err| VfsError::Io {
+                message: format!("zip member read: {err}"),
+            })?;
+        self.remaining = self.remaining.saturating_sub(n as u64);
+        Ok(n)
+    }
+}
+
+/// Build the full directory + member index from the ZIP central directory in
+/// one pass so repeated `list()` and `metadata()` calls require zero I/O.
+fn build_zip_index<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    stamp: ArchiveStamp,
+) -> Result<CachedZipIndex> {
+    let mut dir_maps: HashMap<String, BTreeMap<String, ChildKind>> = HashMap::new();
+    dir_maps.insert(String::new(), BTreeMap::new());
+    let mut entries: HashMap<String, CachedMember> = HashMap::new();
+
+    for i in 0..archive.len() {
+        let file = open_entry(archive, i)?;
+        let raw_name = member_name(&file);
+        let entry_is_dir = is_dir_name(&raw_name);
+        let size = file.size();
+        let mtime = member_mtime(&file);
+        let encrypted = file.encrypted();
+        drop(file);
+
+        let trimmed = raw_name.trim_end_matches('/');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let segments: Vec<&str> = trimmed.split('/').collect();
+        if segments.iter().any(|s| matches!(*s, "" | "." | "..")) {
+            continue;
+        }
+
+        // Register all implied parent directories along the path.
+        let mut parent_key = String::new();
+        for &seg in segments.iter().take(segments.len().saturating_sub(1)) {
+            let child_key = if parent_key.is_empty() {
+                seg.to_owned()
+            } else {
+                format!("{parent_key}/{seg}")
+            };
+            insert_child(
+                dir_maps.entry(parent_key.clone()).or_default(),
+                seg,
+                ChildKind::Dir { mtime: None },
+            );
+            dir_maps.entry(child_key.clone()).or_default();
+            entries
+                .entry(child_key.clone())
+                .and_modify(|e| {
+                    e.is_dir = true;
+                    e.metadata.file_type = FileType::Dir;
+                    e.metadata.size = 0;
+                    e.metadata.mtime = None;
+                })
+                .or_insert_with(|| CachedMember {
+                    metadata: Metadata {
+                        attributes: Default::default(),
+                        object_identity: None,
+                        file_type: FileType::Dir,
+                        is_hidden: seg.starts_with('.'),
+                        size: 0,
+                        mtime: None,
+                    },
+                    zip_index: None,
+                    is_dir: true,
+                    is_file: false,
+                    encrypted: false,
+                });
+            parent_key = child_key;
+        }
+
+        let Some(&leaf) = segments.last() else {
+            continue;
+        };
+        let full_key = trimmed.to_owned();
+        if entry_is_dir {
+            insert_child(
+                dir_maps.entry(parent_key).or_default(),
+                leaf,
+                ChildKind::Dir { mtime },
+            );
+            dir_maps.entry(full_key.clone()).or_default();
+            entries
+                .entry(full_key)
+                .and_modify(|e| {
+                    e.is_dir = true;
+                    e.metadata.file_type = FileType::Dir;
+                    e.metadata.size = 0;
+                    e.metadata.mtime = None;
+                })
+                .or_insert_with(|| CachedMember {
+                    metadata: Metadata {
+                        attributes: Default::default(),
+                        object_identity: None,
+                        file_type: FileType::Dir,
+                        is_hidden: leaf.starts_with('.'),
+                        size: 0,
+                        mtime: None,
+                    },
+                    zip_index: None,
+                    is_dir: true,
+                    is_file: false,
+                    encrypted: false,
+                });
+        } else {
+            insert_child(
+                dir_maps.entry(parent_key).or_default(),
+                leaf,
+                ChildKind::File { size, mtime },
+            );
+            entries
+                .entry(full_key)
+                .and_modify(|e| {
+                    e.is_file = true;
+                    if e.zip_index.is_none() {
+                        e.zip_index = Some(i);
+                        e.encrypted = encrypted;
+                    }
+                    if !e.is_dir {
+                        e.metadata.file_type = FileType::File;
+                        e.metadata.size = size;
+                        e.metadata.mtime = mtime;
+                    }
+                })
+                .or_insert_with(|| CachedMember {
+                    metadata: Metadata {
+                        attributes: Default::default(),
+                        object_identity: None,
+                        file_type: FileType::File,
+                        is_hidden: leaf.starts_with('.'),
+                        size,
+                        mtime,
+                    },
+                    zip_index: Some(i),
+                    is_dir: false,
+                    is_file: true,
+                    encrypted,
+                });
+        }
+    }
+
+    let dirs = dir_maps
+        .into_iter()
+        .map(|(dir_key, children)| {
+            let list = children
+                .into_iter()
+                .map(|(name, kind)| DirEntry {
+                    name: VfsName::from(name.as_str()),
+                    metadata: match kind {
+                        ChildKind::Dir { mtime } => Metadata {
+                            attributes: Default::default(),
+                            object_identity: None,
+                            file_type: FileType::Dir,
+                            is_hidden: name.starts_with('.'),
+                            size: 0,
+                            mtime,
+                        },
+                        ChildKind::File { size, mtime } => Metadata {
+                            attributes: Default::default(),
+                            object_identity: None,
+                            file_type: FileType::File,
+                            is_hidden: name.starts_with('.'),
+                            size,
+                            mtime,
+                        },
+                    },
+                })
+                .collect();
+            (dir_key, list)
+        })
+        .collect();
+
+    Ok(CachedZipIndex {
+        stamp,
+        dirs,
+        entries,
+    })
+}
+
+fn insert_child(children: &mut BTreeMap<String, ChildKind>, child: &str, kind: ChildKind) {
+    match (children.get(child), kind) {
+        (Some(ChildKind::Dir { mtime: None }), ChildKind::Dir { mtime: Some(_) }) => {
+            children.insert(child.to_owned(), kind);
+        }
+        (Some(ChildKind::Dir { .. }), _) => {}
+        (Some(ChildKind::File { .. }), ChildKind::Dir { .. }) | (None, _) => {
+            children.insert(child.to_owned(), kind);
+        }
+        (Some(ChildKind::File { .. }), ChildKind::File { .. }) => {}
+    }
+}
+
 fn apply_edit<R: Read + std::io::Seek, W: Write + std::io::Seek>(
     src: &mut ZipArchive<R>,
     writer: &mut ZipWriter<W>,
@@ -715,165 +1068,6 @@ enum ChildKind {
         size: u64,
         mtime: Option<i64>,
     },
-}
-
-fn list_entries<R: Read + std::io::Seek>(
-    archive: &mut ZipArchive<R>,
-    path: &VPath,
-) -> Result<Vec<DirEntry>> {
-    let prefix = ZipArchiveProvider::member_key(path);
-    if !prefix.is_empty() {
-        if file_exists(archive, &prefix) && !dir_exists(archive, &prefix) {
-            return Err(VfsError::NotADirectory {
-                path: path.display(),
-            });
-        }
-        if !dir_exists(archive, &prefix) {
-            return Err(VfsError::NotFound {
-                path: path.display(),
-            });
-        }
-    }
-
-    let prefix_slash = if prefix.is_empty() {
-        String::new()
-    } else {
-        format!("{prefix}/")
-    };
-
-    let mut children: BTreeMap<String, ChildKind> = BTreeMap::new();
-    for i in 0..archive.len() {
-        let file = open_entry(archive, i)?;
-        let name = member_name(&file);
-        let rest = if prefix_slash.is_empty() {
-            name.as_str()
-        } else if let Some(r) = name.strip_prefix(&prefix_slash) {
-            r
-        } else {
-            continue;
-        };
-        if rest.is_empty() {
-            continue;
-        }
-        let Some((child, kind)) =
-            child_from_rest(rest, is_dir_name(&name), file.size(), member_mtime(&file))
-        else {
-            continue;
-        };
-        match (children.get(child), kind) {
-            // An explicit directory entry supplies the mtime an implied one lacks.
-            (Some(ChildKind::Dir { mtime: None }), ChildKind::Dir { mtime: Some(_) }) => {
-                children.insert(child.to_owned(), kind);
-            }
-            (Some(ChildKind::Dir { .. }), _) => {}
-            (Some(ChildKind::File { .. }), ChildKind::Dir { .. }) | (None, _) => {
-                children.insert(child.to_owned(), kind);
-            }
-            (Some(ChildKind::File { .. }), ChildKind::File { .. }) => {}
-        }
-    }
-
-    Ok(children
-        .into_iter()
-        .map(|(name, kind)| DirEntry {
-            name: VfsName::from(name.as_str()),
-            metadata: match kind {
-                ChildKind::Dir { mtime } => Metadata {
-                    attributes: Default::default(),
-                    object_identity: None,
-                    file_type: FileType::Dir,
-                    is_hidden: name.starts_with('.'),
-                    size: 0,
-                    mtime,
-                },
-                ChildKind::File { size, mtime } => Metadata {
-                    attributes: Default::default(),
-                    object_identity: None,
-                    file_type: FileType::File,
-                    is_hidden: name.starts_with('.'),
-                    size,
-                    mtime,
-                },
-            },
-        })
-        .collect())
-}
-
-/// Map a zip-relative remainder under the listed directory to one child name.
-///
-/// `photos/` → dir `photos`; `photos/a.jpg` → dir `photos`; `a.jpg` → file.
-///
-/// Absolute (`/x`; `\x` after separator normalization) and dot (`.`, `..`)
-/// first segments are dropped, so a hostile member never surfaces a child
-/// that would escape or alias the listed directory.
-fn child_from_rest(
-    rest: &str,
-    entry_is_dir: bool,
-    size: u64,
-    mtime: Option<i64>,
-) -> Option<(&str, ChildKind)> {
-    let (child, kind) = match rest.split_once('/') {
-        Some((first, "")) => (first, ChildKind::Dir { mtime }),
-        Some((first, _)) => (first, ChildKind::Dir { mtime: None }),
-        None if entry_is_dir => (rest, ChildKind::Dir { mtime }),
-        None => (rest, ChildKind::File { size, mtime }),
-    };
-    if matches!(child, "" | "." | "..") {
-        return None;
-    }
-    Some((child, kind))
-}
-
-fn lookup_metadata<R: Read + std::io::Seek>(
-    archive: &mut ZipArchive<R>,
-    path: &VPath,
-    key: &str,
-) -> Result<Metadata> {
-    if dir_exists(archive, key) {
-        return Ok(Metadata {
-            attributes: Default::default(),
-            object_identity: None,
-            file_type: FileType::Dir,
-            is_hidden: path
-                .segments()
-                .last()
-                .is_some_and(|n| n.display().starts_with('.')),
-            size: 0,
-            mtime: None,
-        });
-    }
-    match open_entry_by_name(archive, key) {
-        Ok(file) => {
-            if is_dir_name(&member_name(&file)) {
-                return Ok(Metadata {
-                    attributes: Default::default(),
-                    object_identity: None,
-                    file_type: FileType::Dir,
-                    is_hidden: path
-                        .segments()
-                        .last()
-                        .is_some_and(|n| n.display().starts_with('.')),
-                    size: 0,
-                    mtime: None,
-                });
-            }
-            Ok(Metadata {
-                attributes: Default::default(),
-                object_identity: None,
-                file_type: FileType::File,
-                is_hidden: path
-                    .segments()
-                    .last()
-                    .is_some_and(|n| n.display().starts_with('.')),
-                size: file.size(),
-                mtime: member_mtime(&file),
-            })
-        }
-        Err(VfsError::NotFound { .. }) => Err(VfsError::NotFound {
-            path: path.display(),
-        }),
-        Err(err) => Err(err),
-    }
 }
 
 fn open_entry<'a, R: Read + std::io::Seek>(
@@ -1014,5 +1208,117 @@ pub(super) fn map_zip_error(err: &ZipError, path: &str) -> VfsError {
         other => VfsError::Other {
             message: format!("{path}: {other}"),
         },
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingReadParent {
+        inner: Arc<crate::LocalProvider>,
+        reads: AtomicUsize,
+    }
+
+    impl VfsProvider for CountingReadParent {
+        fn kind(&self) -> crate::ProviderKind {
+            self.inner.kind()
+        }
+        fn capabilities(&self) -> Capabilities {
+            self.inner.capabilities()
+        }
+        fn list(&self, path: &VPath, opts: ListOptions) -> Result<ListingStream> {
+            self.inner.list(path, opts)
+        }
+        fn metadata(&self, path: &VPath) -> Result<Metadata> {
+            self.inner.metadata(path)
+        }
+        fn read(&self, path: &VPath) -> Result<ReadHandle> {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            self.inner.read(path)
+        }
+        fn write(&self, path: &VPath, opts: WriteOptions) -> Result<WriteHandle> {
+            self.inner.write(path, opts)
+        }
+        fn mkdir(&self, path: &VPath) -> Result<()> {
+            self.inner.mkdir(path)
+        }
+        fn delete(&self, path: &VPath, mode: DeleteMode) -> Result<()> {
+            self.inner.delete(path, mode)
+        }
+        fn rename(&self, from: &VPath, to: &VPath, opts: RenameOptions) -> Result<()> {
+            self.inner.rename(from, to, opts)
+        }
+        fn watch(&self, path: &VPath) -> Result<WatchStream> {
+            self.inner.watch(path)
+        }
+        fn to_os_path(&self, path: &VPath) -> Result<PathBuf> {
+            self.inner.to_os_path(path)
+        }
+    }
+
+    #[test]
+    fn zip_index_caches_list_metadata_and_invalidates_on_mutation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let zip_file = dir.path().join("sample.zip");
+        {
+            let f = std::fs::File::create(&zip_file).expect("create");
+            let mut writer = ZipWriter::new(f);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            writer.start_file("sub/hello.txt", opts).expect("start");
+            writer.write_all(b"cached zip payload").expect("write");
+            writer.finish().expect("finish");
+        }
+        let local = Arc::new(crate::LocalProvider::new(dir.path().to_path_buf()));
+        let parent = Arc::new(CountingReadParent {
+            inner: local,
+            reads: AtomicUsize::new(0),
+        });
+        let zip = ZipArchiveProvider::new(
+            Arc::clone(&parent) as Arc<_>,
+            VPath::parse("/sample.zip").expect("vpath"),
+        );
+
+        let root_entries: Vec<_> = zip
+            .list(&VPath::root(), ListOptions::default())
+            .expect("list root")
+            .collect::<Result<Vec<_>>>()
+            .expect("entries");
+        assert_eq!(root_entries.len(), 1);
+        let sub_meta = zip
+            .metadata(&VPath::parse("/sub/hello.txt").expect("vpath"))
+            .expect("meta");
+        assert_eq!(sub_meta.size, 18);
+
+        // Local parent fast path reads via direct File (zero parent.read full-blob loads).
+        let mut handle = zip
+            .read(&VPath::parse("/sub/hello.txt").expect("vpath"))
+            .expect("read");
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 64];
+        loop {
+            let n = handle.read(&mut chunk).expect("chunk");
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        assert_eq!(buf, b"cached zip payload");
+        assert_eq!(parent.reads.load(Ordering::Relaxed), 0);
+
+        // Mutation invalidates the cached index so the new entry is immediately visible.
+        let mut w = zip
+            .write(
+                &VPath::parse("/sub/added.txt").expect("vpath"),
+                WriteOptions::default(),
+            )
+            .expect("write");
+        w.write_all(b"new").expect("write bytes");
+        w.finish().expect("finish");
+        let added = zip
+            .metadata(&VPath::parse("/sub/added.txt").expect("vpath"))
+            .expect("added meta");
+        assert_eq!(added.size, 3);
     }
 }

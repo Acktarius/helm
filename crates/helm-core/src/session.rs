@@ -84,38 +84,17 @@ const BATCH_SIZE: usize = 1024;
 
 /// How long a partially-filled batch waits through provider SILENCE before
 /// it is landed anyway (Task 7.1).
-///
-/// Measured from the last entry that arrived, not from the batch's first
-/// entry: a provider that keeps delivering is never interrupted mid-batch
-/// just because the batching thread momentarily caught up with it, which is
-/// what keeps the landed-batch count at ⌈entries / [`BATCH_SIZE`]⌉ for any
-/// steadily-producing provider regardless of how the two threads happen to
-/// interleave. [`MAX_BATCH_AGE`] is the backstop for the other direction.
 const BATCH_IDLE_FLUSH: Duration = Duration::from_millis(4);
 
 /// Hard cap on how long an open batch may accumulate before being landed,
 /// however steadily entries keep arriving.
-///
-/// Without it, a provider trickling one entry every
-/// `BATCH_IDLE_FLUSH - ε` could hold a batch open for
-/// `BATCH_SIZE ×` that interval — minutes of invisible partial results.
-/// Deliberately far above the ~1.5 ms a local directory takes to fill a
-/// whole [`BATCH_SIZE`] batch, so it never fires on the fast path; it only
-/// bounds the pathological one.
 const MAX_BATCH_AGE: Duration = Duration::from_millis(32);
 
-/// Capacity of the channel between the enumeration pump and the batching
-/// loop — a BOUNDED channel, deliberately.
-///
-/// The pump can outrun the batching thread (pulling a `readdir` entry is
-/// cheaper than merging it into a sorted view), and an unbounded channel
-/// would let it buffer an entire directory in memory ahead of the table.
-/// Blocking the pump instead costs nothing in throughput (the batcher is
-/// the bottleneck by construction whenever the queue is full) and keeps the
-/// in-flight entry count flat no matter how large the directory is.
-/// Several batches deep, so a brief hiccup on either side never starves the
-/// other.
+/// Keep `PUMP_QUEUE_DEPTH` at `BATCH_SIZE * 4` for single-item streams, and
+/// bound pre-batched chunked streams via a fixed pool of `PUMP_CHUNK_TOKENS`
+/// reusable `Vec` buffers (~4,000 entries in flight, zero per-chunk heap churn).
 const PUMP_QUEUE_DEPTH: usize = BATCH_SIZE * 4;
+const PUMP_CHUNK_TOKENS: usize = 8;
 
 /// How long the batching loop blocks waiting for the FIRST entry of a batch
 /// before re-checking [`Shared::cancel`]. Nothing is pending at that point,
@@ -3089,6 +3068,11 @@ impl Drop for ListingSession {
 /// [`Clock`] for the indicator/stall thresholds throughout, measured from
 /// the enumeration's last progress rather than from this `started` instant
 /// (Task 2.7) — `started` only seeds that clock before anything has landed.
+enum PumpItem {
+    One(helm_vfs::Result<DirEntry>),
+    Chunk(Vec<helm_vfs::Result<DirEntry>>),
+}
+
 fn enumerate_worker(
     shared: &Arc<Shared>,
     provider: Arc<dyn VfsProvider + Send + Sync>,
@@ -3098,7 +3082,12 @@ fn enumerate_worker(
     provider_worker: Option<Arc<()>>,
 ) {
     let started = clock.now();
-    let (tx, rx) = mpsc::sync_channel(PUMP_QUEUE_DEPTH);
+    let (tx, rx) = mpsc::sync_channel::<PumpItem>(PUMP_QUEUE_DEPTH);
+    let (recycle_tx, recycle_rx) =
+        mpsc::sync_channel::<Vec<helm_vfs::Result<DirEntry>>>(PUMP_CHUNK_TOKENS);
+    for _ in 0..PUMP_CHUNK_TOKENS {
+        let _ = recycle_tx.try_send(Vec::new());
+    }
     let list_shared = Arc::clone(shared);
     thread::spawn(move || {
         let is_tree = provider_worker.is_some();
@@ -3116,7 +3105,7 @@ fn enumerate_worker(
             };
             match listing {
                 Ok(stream) => {
-                    pump_loop(stream, &tx);
+                    pump_loop(stream, &tx, &recycle_rx);
                     None
                 }
                 Err(error) => Some(error),
@@ -3133,7 +3122,7 @@ fn enumerate_worker(
             list_shared.fail_enumeration(CoreError::from(error));
         }
     });
-    batch_loop(shared, &rx, clock, policy, started);
+    batch_loop(shared, &rx, &recycle_tx, clock, policy, started);
 }
 
 /// Pull `stream` to exhaustion, forwarding every item (entry or per-entry
@@ -3145,14 +3134,29 @@ fn enumerate_worker(
 /// side is gone (session dropped / cancelled / timed out), which is the
 /// signal to stop pulling.
 ///
-/// `send` on a full ([`PUMP_QUEUE_DEPTH`]) channel blocks until the
-/// batching thread drains one — deliberate backpressure, not a stall: the
-/// queue only fills when the batcher is already the bottleneck, and
-/// blocking here is what keeps in-flight memory flat instead of buffering a
-/// whole directory ahead of the table.
-fn pump_loop(stream: ListingStream, tx: &SyncSender<helm_vfs::Result<DirEntry>>) {
+/// For pre-batched chunked streams (e.g. Windows `BulkDirReader`), each
+/// kernel buffer is forwarded as a single [`PumpItem::Chunk`] gated by the
+/// bounded `recycle_rx` buffer pool so in-flight memory stays flat while
+/// cutting cross-thread channel traffic by ~500×.
+fn pump_loop(
+    mut stream: ListingStream,
+    tx: &SyncSender<PumpItem>,
+    recycle_rx: &Receiver<Vec<helm_vfs::Result<DirEntry>>>,
+) {
+    if stream.is_chunked() {
+        while let Ok(mut chunk) = recycle_rx.recv() {
+            chunk.clear();
+            if !stream.next_chunk(&mut chunk) {
+                return;
+            }
+            if tx.send(PumpItem::Chunk(chunk)).is_err() {
+                return;
+            }
+        }
+        return;
+    }
     for item in stream {
-        if tx.send(item).is_err() {
+        if tx.send(PumpItem::One(item)).is_err() {
             return;
         }
     }
@@ -3182,7 +3186,8 @@ fn pump_loop(stream: ListingStream, tx: &SyncSender<helm_vfs::Result<DirEntry>>)
 /// they never enter a batch and never delay a flush.
 fn batch_loop(
     shared: &Arc<Shared>,
-    rx: &Receiver<helm_vfs::Result<DirEntry>>,
+    rx: &Receiver<PumpItem>,
+    recycle_tx: &SyncSender<Vec<helm_vfs::Result<DirEntry>>>,
     clock: &dyn Clock,
     policy: ListingDeadlinePolicy,
     started: Instant,
@@ -3216,6 +3221,7 @@ fn batch_loop(
         if !first_batch_landed && !buffer.is_empty() {
             land_batch(shared, &mut buffer);
             first_batch_landed = true;
+            batch_opened = None;
         }
 
         if apply_deadlines(shared, clock, policy, &mut last_progress) {
@@ -3225,23 +3231,46 @@ fn batch_loop(
             return;
         }
 
-        // Fast path: take whatever is already queued without consulting the
-        // clock at all. Only when the channel drains does timing matter.
-        match rx.try_recv() {
-            Ok(item) => {
-                if accept(shared, item, &mut buffer, &mut batch_opened) {
-                    first_batch_landed = true;
+        // Fast path: drain everything already queued in a tight loop without
+        // consulting `clock.now()` on every single entry. Check cancellation
+        // periodically so large directories still cancel promptly.
+        let mut drained_any = false;
+        let mut drained_since_cancel = 0usize;
+        loop {
+            match rx.try_recv() {
+                Ok(pump_item) => {
+                    drained_any = true;
+                    let (landed, count) = accept_pump_item(
+                        shared,
+                        pump_item,
+                        &mut buffer,
+                        &mut batch_opened,
+                        recycle_tx,
+                    );
+                    if landed {
+                        first_batch_landed = true;
+                        break;
+                    }
+                    drained_since_cancel += count;
+                    if drained_since_cancel >= 256 {
+                        drained_since_cancel = 0;
+                        if shared.cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
+                    }
                 }
-                continue;
-            }
-            Err(mpsc::TryRecvError::Disconnected) => {
-                if shared.phase() == EnumerationPhase::Failed {
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    if shared.phase() == EnumerationPhase::Failed {
+                        return;
+                    }
+                    finish(shared, &mut buffer);
                     return;
                 }
-                finish(shared, &mut buffer);
-                return;
+                Err(mpsc::TryRecvError::Empty) => break,
             }
-            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        if drained_any {
+            continue;
         }
 
         let timeout = match batch_opened {
@@ -3250,8 +3279,15 @@ fn batch_loop(
         };
 
         match rx.recv_timeout(timeout) {
-            Ok(item) => {
-                if accept(shared, item, &mut buffer, &mut batch_opened) {
+            Ok(pump_item) => {
+                let (landed, _) = accept_pump_item(
+                    shared,
+                    pump_item,
+                    &mut buffer,
+                    &mut batch_opened,
+                    recycle_tx,
+                );
+                if landed {
                     first_batch_landed = true;
                 }
             }
@@ -3269,6 +3305,29 @@ fn batch_loop(
                 finish(shared, &mut buffer);
                 return;
             }
+        }
+    }
+}
+
+fn accept_pump_item(
+    shared: &Arc<Shared>,
+    pump_item: PumpItem,
+    buffer: &mut Vec<DirEntry>,
+    batch_opened: &mut Option<Instant>,
+    recycle_tx: &SyncSender<Vec<helm_vfs::Result<DirEntry>>>,
+) -> (bool, usize) {
+    match pump_item {
+        PumpItem::One(item) => (accept(shared, item, buffer, batch_opened), 1),
+        PumpItem::Chunk(mut chunk) => {
+            let mut landed_any = false;
+            let count = chunk.len();
+            for item in chunk.drain(..) {
+                if accept(shared, item, buffer, batch_opened) {
+                    landed_any = true;
+                }
+            }
+            let _ = recycle_tx.try_send(chunk);
+            (landed_any, count)
         }
     }
 }
@@ -3376,7 +3435,7 @@ fn accept(
     // A cancelled listing publishes no later rows: an entry the provider
     // yields after cancellation is dropped (rows accepted before it still
     // land when the loop exits).
-    if shared.cancel.load(Ordering::SeqCst) {
+    if shared.cancel.load(Ordering::Relaxed) {
         return false;
     }
     match item {

@@ -2015,8 +2015,9 @@ fn list_dir(
     let relative_dir = (context.filters.name_target == helm_api::FindNameTarget::RelativePath)
         .then(|| relative_prefix(context.root_paths.get(task.root), &task.dir));
     let mut relative = String::new();
+    let mut local_scanned = 0u64;
     for item in stream {
-        if shared.cancelled() {
+        if shared.cancel.load(Ordering::Relaxed) {
             break;
         }
         let entry = match item {
@@ -2035,7 +2036,11 @@ fn list_dir(
                 continue;
             }
         };
-        shared.scanned.fetch_add(1, Ordering::SeqCst);
+        local_scanned += 1;
+        if local_scanned >= 256 {
+            shared.scanned.fetch_add(local_scanned, Ordering::Relaxed);
+            local_scanned = 0;
+        }
 
         // Borrowed, not copied, for any name that is valid Unicode.
         let display = entry.name.as_os_str().to_string_lossy();
@@ -2167,6 +2172,9 @@ fn list_dir(
             scans.push((outcome.hits.len(), child.clone()));
         }
         outcome.hits.push(Some(FindHit::from_entry(child, &entry)));
+    }
+    if local_scanned > 0 {
+        shared.scanned.fetch_add(local_scanned, Ordering::SeqCst);
     }
     outcome.pending_scans = scans.len();
     Ok((outcome, scans))

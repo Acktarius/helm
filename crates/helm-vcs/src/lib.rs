@@ -52,9 +52,28 @@ fn rev_parse_path(directory: &Path, arg: &str, cancel: &AtomicBool) -> io::Resul
     std::fs::canonicalize(path(root)?)
 }
 
+/// Cheap filesystem pre-check for `discover_optional`: because [`git_command`]
+/// clears all `GIT_*` environment overrides, `git rev-parse --show-toplevel`
+/// can only succeed when some ancestor of `directory` contains a `.git` entry
+/// (directory or gitdir link file) and `directory` itself is not inside `.git`.
+fn has_git_ancestor(directory: &Path) -> bool {
+    for ancestor in directory.ancestors() {
+        if ancestor.file_name().is_some_and(|name| name == ".git") {
+            return false;
+        }
+        if std::fs::symlink_metadata(ancestor.join(".git")).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
 /// Discover a worktree while distinguishing an ordinary directory from a
 /// failure that the pane needs to report.
 pub fn discover_optional(directory: &Path, cancel: &AtomicBool) -> io::Result<Option<PathBuf>> {
+    if !has_git_ancestor(directory) {
+        return Ok(None);
+    }
     match discover(directory, cancel) {
         Ok(root) => Ok(Some(root)),
         Err(error)
@@ -423,6 +442,36 @@ mod tests {
         assert_eq!(status.changes[2].markers, *b".D");
         assert!(status.changes[3].conflict);
         assert_eq!(status.changes[4].markers, *b"??");
+    }
+
+    #[test]
+    fn has_git_ancestor_detects_worktree_and_rejects_git_dir_or_plain_dir() {
+        let root =
+            std::env::temp_dir().join(format!("helm-vcs-has-git-ancestor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let plain = root.join("plain/nested");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert!(!has_git_ancestor(&plain));
+
+        let repo = root.join("repo");
+        let nested = repo.join("a/b");
+        let inside_git = repo.join(".git/objects");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(&inside_git).unwrap();
+        assert!(has_git_ancestor(&repo));
+        assert!(has_git_ancestor(&nested));
+        assert!(!has_git_ancestor(&inside_git));
+
+        let linked = root.join("linked");
+        std::fs::create_dir_all(&linked).unwrap();
+        std::fs::write(
+            linked.join(".git"),
+            "gitdir: ../repo/.git/worktrees/linked\n",
+        )
+        .unwrap();
+        assert!(has_git_ancestor(&linked));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

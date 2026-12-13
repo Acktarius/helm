@@ -201,15 +201,8 @@ pub(crate) const STAGING_PREFIX: &str = ".helm-staging.";
 /// lossy conversion; `to_string_lossy` would let a name whose bytes are not
 /// the prefix *render* as if it were.
 pub(crate) fn is_staging_name(name: &OsStr) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        name.as_bytes().starts_with(STAGING_PREFIX.as_bytes())
-    }
-    #[cfg(not(unix))]
-    {
-        name.to_string_lossy().starts_with(STAGING_PREFIX)
-    }
+    name.as_encoded_bytes()
+        .starts_with(STAGING_PREFIX.as_bytes())
 }
 
 /// Marker separating a tagged staging name from an untagged one.

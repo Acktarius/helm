@@ -14,7 +14,9 @@ use notify::event::{ModifyKind, RenameMode};
 use notify::{EventKind, RecursiveMode, Watcher};
 
 use crate::error::{Result, VfsError};
-use crate::list_pool::{parallel_map, PoolConfig};
+#[cfg(not(windows))]
+use crate::list_pool::parallel_map;
+use crate::list_pool::PoolConfig;
 use crate::local_undo::{
     backup_paths, capture_entry_state, capture_marker_fingerprint, cheap_entry_identity,
     contains_owned_backup, create_or_validate_marker, discard_quarantine_path, is_internal_name,
@@ -2390,56 +2392,38 @@ impl LocalProvider {
         // rather than surfacing as an empty stream later. Opening the
         // directory reads none of its entries.
         #[cfg(not(windows))]
-        let (read_dir, map) = (
-            fs::read_dir(&dir).map_err(|err| map_io_error(&err, path))?,
-            entry_result_from_fs,
-        );
-        #[cfg(windows)]
-        let (read_dir, map) = {
-            let mut reader = open_bulk_reader(&dir).map_err(|err| map_io_error(&err, path))?;
-            let source = windows_listing_source(dir.clone(), move || {
-                let item = reader.next();
-                let queries = reader.queries();
-                #[cfg(test)]
-                windows_bulk_listing_tests::SMALL_BUFFER_QUERIES.with(|observed| {
-                    if observed.get().is_some() {
-                        observed.set(Some(queries));
-                    }
-                });
-                (item, queries)
-            });
-            let parent = dir.clone();
-            (source, move |item| windows_listing_entry(&parent, item))
-        };
-        // Staging files are dropped *after* the stat fan-out rather than
-        // before it, so the filter reads the `VfsName` the mapper already
-        // built. Filtering the `read_dir` items instead would mean an
-        // `OsString` allocation per entry to ask for the name a second time,
-        // on the path where 100k of them measurably cost ~44 ms (see
-        // `classify_file_type`). Staging entries are normally absent, so
-        // stat-ing the occasional one is the cheaper trade by far. The name
-        // alone rules out an undo backup or marker for nearly every entry,
-        // so the joined path is only built for a name shaped like one.
-        let ownership_dir = dir;
-        let listed = move |item: &Result<DirEntry>| {
-            item.as_ref().map_or(true, |entry| {
-                let name = entry.name.as_os_str();
-                !is_staging_name(name)
-                    && (!is_internal_name(name)
-                        || !is_owned_internal_path(&ownership_dir.join(name)))
-            })
-        };
-        // No helper threads left: the caller is already one of several
-        // listing side by side, so the entries are mapped as it pulls them.
-        if opts.max_workers == Some(0) {
-            let entries = read_dir.map(map).filter(listed);
-            return Ok(ListingStream::from_iter(entries));
+        {
+            let read_dir = fs::read_dir(&dir).map_err(|err| map_io_error(&err, path))?;
+            let map = entry_result_from_fs;
+            let ownership_dir = dir;
+            let listed = move |item: &Result<DirEntry>| {
+                item.as_ref().map_or(true, |entry| {
+                    let name = entry.name.as_os_str();
+                    !is_staging_name(name)
+                        && (!is_internal_name(name)
+                            || !is_owned_internal_path(&ownership_dir.join(name)))
+                })
+            };
+            // No helper threads left: the caller is already one of several
+            // listing side by side, so the entries are mapped as it pulls them.
+            if opts.max_workers == Some(0) {
+                let entries = read_dir.map(map).filter(listed);
+                return Ok(ListingStream::from_iter(entries));
+            }
+            let pool = opts
+                .max_workers
+                .map_or(self.stat_pool, |max| self.stat_pool.capped(max));
+            let entries = parallel_map(read_dir, map, pool, liveness).filter(listed);
+            Ok(ListingStream::from_iter(entries))
         }
-        let pool = opts
-            .max_workers
-            .map_or(self.stat_pool, |max| self.stat_pool.capped(max));
-        let entries = parallel_map(read_dir, map, pool, liveness).filter(listed);
-        Ok(ListingStream::from_iter(entries))
+        #[cfg(windows)]
+        {
+            let _ = opts;
+            let reader = open_bulk_reader(&dir).map_err(|err| map_io_error(&err, path))?;
+            Ok(ListingStream::from_chunks(windows_listing_chunk_source(
+                dir, reader, liveness,
+            )))
+        }
     }
 
     /// Resolve a [`VPath`] to a real filesystem path under `root`, in a form
@@ -3968,14 +3952,14 @@ fn open_bulk_reader(dir: &Path) -> io::Result<BulkDirReader> {
     BulkDirReader::open(dir)
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 enum WindowsEntry {
     Bulk(RawDirEntry),
     // The Windows std entry contains a full WIN32_FIND_DATAW. Keep bulk items compact.
     Standard(Box<fs::DirEntry>),
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn windows_listing_source(
     dir: PathBuf,
     mut next_bulk: impl FnMut() -> (Option<io::Result<RawDirEntry>>, usize),
@@ -4005,12 +3989,103 @@ fn windows_listing_source(
 }
 
 #[cfg(windows)]
-fn windows_listing_entry(dir: &Path, item: io::Result<WindowsEntry>) -> Result<DirEntry> {
-    let raw = match item {
-        Ok(WindowsEntry::Bulk(entry)) => entry,
-        Ok(WindowsEntry::Standard(entry)) => return entry_result_from_fs(Ok(*entry)),
-        Err(error) => return entry_result_from_fs(Err(error)),
-    };
+fn is_listed_local_entry(ownership_dir: &Path, entry: &DirEntry) -> bool {
+    let name = entry.name.as_os_str();
+    !is_staging_name(name)
+        && (!is_internal_name(name) || !is_owned_internal_path(&ownership_dir.join(name)))
+}
+
+/// Chunked Windows directory stream: each pull executes at most one
+/// `FileFullDirectoryInfo` kernel query via [`BulkDirReader::next_batch`],
+/// filters Helm-owned internal/staging names inline, and returns the entire
+/// batch as one `Vec<Result<DirEntry>>` so `ListingSession` transfers ~400–550
+/// entries per channel send instead of one entry per send.
+#[cfg(windows)]
+fn windows_listing_chunk_source(
+    dir: PathBuf,
+    mut reader: BulkDirReader,
+    liveness: Arc<()>,
+) -> impl Iterator<Item = Vec<Result<DirEntry>>> {
+    let mut raw_batch: Vec<RawDirEntry> = Vec::with_capacity(512);
+    let mut fallback: Option<fs::ReadDir> = None;
+    let mut first = true;
+    let mut done = false;
+    std::iter::from_fn(move || {
+        let _keep = &liveness;
+        if done {
+            return None;
+        }
+        loop {
+            if let Some(read_dir) = fallback.as_mut() {
+                let mut out = Vec::with_capacity(64);
+                for item in read_dir.by_ref().take(64) {
+                    let mapped = entry_result_from_fs(item);
+                    if mapped
+                        .as_ref()
+                        .map_or(true, |entry| is_listed_local_entry(&dir, entry))
+                    {
+                        out.push(mapped);
+                    }
+                }
+                if out.is_empty() {
+                    done = true;
+                    return None;
+                }
+                return Some(out);
+            }
+            raw_batch.clear();
+            let batch_result = reader.next_batch(&mut raw_batch);
+            let queries = reader.queries();
+            #[cfg(test)]
+            windows_bulk_listing_tests::SMALL_BUFFER_QUERIES.with(|observed| {
+                if observed.get().is_some() {
+                    observed.set(Some(queries));
+                }
+            });
+            match batch_result {
+                Ok(true) => {
+                    first = false;
+                    let mut out = Vec::with_capacity(raw_batch.len());
+                    for raw in raw_batch.drain(..) {
+                        let entry = raw_dir_entry_to_dir_entry(&dir, raw);
+                        if is_listed_local_entry(&dir, &entry) {
+                            out.push(Ok(entry));
+                        }
+                    }
+                    if !out.is_empty() {
+                        return Some(out);
+                    }
+                }
+                Ok(false) => {
+                    done = true;
+                    return None;
+                }
+                Err(error) => {
+                    let refused = std::mem::take(&mut first)
+                        && queries == 1
+                        && is_bulk_query_unsupported(&error);
+                    if refused {
+                        match fs::read_dir(&dir) {
+                            Ok(entries) => {
+                                fallback = Some(entries);
+                                continue;
+                            }
+                            Err(err) => {
+                                done = true;
+                                return Some(vec![entry_result_from_fs(Err(err))]);
+                            }
+                        }
+                    }
+                    done = true;
+                    return Some(vec![entry_result_from_fs(Err(error))]);
+                }
+            }
+        }
+    })
+}
+
+#[cfg(windows)]
+fn raw_dir_entry_to_dir_entry(dir: &Path, raw: RawDirEntry) -> DirEntry {
     const NAME_SURROGATE: u32 = 0x2000_0000;
     let file_type = if raw.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
         && raw.reparse_tag & NAME_SURROGATE != 0
@@ -4021,7 +4096,7 @@ fn windows_listing_entry(dir: &Path, item: io::Result<WindowsEntry>) -> Result<D
     } else {
         FileType::File
     };
-    Ok(DirEntry {
+    DirEntry {
         name: VfsName::from(raw.name),
         metadata: Metadata {
             attributes: windows_entry_attributes(raw.attributes),
@@ -4031,16 +4106,25 @@ fn windows_listing_entry(dir: &Path, item: io::Result<WindowsEntry>) -> Result<D
             size: raw.size,
             mtime: filetime_secs(raw.last_write),
         },
-    })
+    }
+}
+
+#[cfg(all(windows, test))]
+fn windows_listing_entry(dir: &Path, item: io::Result<WindowsEntry>) -> Result<DirEntry> {
+    let raw = match item {
+        Ok(WindowsEntry::Bulk(entry)) => entry,
+        Ok(WindowsEntry::Standard(entry)) => return entry_result_from_fs(Ok(*entry)),
+        Err(error) => return entry_result_from_fs(Err(error)),
+    };
+    Ok(raw_dir_entry_to_dir_entry(dir, raw))
 }
 
 #[cfg(windows)]
 fn filetime_secs(ticks: i64) -> Option<i64> {
-    use std::time::Duration;
+    const WINDOWS_EPOCH_OFFSET_SECS: u64 = 11_644_473_600;
     let ticks = u64::try_from(ticks).ok()?;
-    let windows_epoch = UNIX_EPOCH - Duration::from_secs(11_644_473_600);
-    let elapsed = Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100);
-    unix_seconds(windows_epoch.checked_add(elapsed)?)
+    let secs = (ticks / 10_000_000).checked_sub(WINDOWS_EPOCH_OFFSET_SECS)?;
+    i64::try_from(secs).ok()
 }
 
 /// Map one raw `read_dir` item to a listing item, exactly as the previous

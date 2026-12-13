@@ -1428,6 +1428,9 @@ enum InternalKind {
 }
 
 fn parse_internal_name(name: &OsStr) -> Option<(InternalKind, &str)> {
+    if name.as_encoded_bytes().first() != Some(&b'.') {
+        return None;
+    }
     let name = name.to_str()?;
     if !name.is_ascii() {
         return None;

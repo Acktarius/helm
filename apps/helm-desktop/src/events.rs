@@ -63,7 +63,7 @@ fn pump(app: &AppHandle) {
         // events per file, and forwarding each one had the webview re-query
         // the queue thousands of times a second — long enough to bury a click
         // on Pause behind the backlog.
-        let batch = coalesce_job_updates(
+        let batch = coalesce_burst_events(
             std::iter::once(first)
                 .chain(events.drain())
                 .filter_map(helm_core::to_api_event)
@@ -90,22 +90,30 @@ fn pump(app: &AppHandle) {
 /// How long job events accumulate before the next batch goes out — one frame.
 const JOB_BATCH_WINDOW: std::time::Duration = std::time::Duration::from_millis(16);
 
-/// Keep only the newest `JobUpdated` per job, at the position of that newest
-/// one; every other event passes through in order. Safe because a job event is
-/// an invalidation (ADR-0010): the frontend re-queries the job, so the latest
-/// generation says everything the earlier ones did.
-fn coalesce_job_updates(batch: Vec<Event>) -> Vec<Event> {
-    let mut newest = std::collections::HashMap::new();
+/// Keep only the newest `JobUpdated` per job and the newest `ListingUpdated`
+/// per tab, at the position of that newest one; every other event passes
+/// through in order. Safe because both events are invalidations (ADR-0010):
+/// the frontend re-queries the latest generation.
+fn coalesce_burst_events(batch: Vec<Event>) -> Vec<Event> {
+    let mut newest_job = std::collections::HashMap::new();
+    let mut newest_listing = std::collections::HashMap::new();
     for (index, event) in batch.iter().enumerate() {
-        if let Event::JobUpdated { job, .. } = event {
-            newest.insert(*job, index);
+        match event {
+            Event::JobUpdated { job, .. } => {
+                newest_job.insert(*job, index);
+            }
+            Event::ListingUpdated { tab, .. } => {
+                newest_listing.insert(*tab, index);
+            }
+            _ => {}
         }
     }
     batch
         .into_iter()
         .enumerate()
         .filter(|(index, event)| match event {
-            Event::JobUpdated { job, .. } => newest.get(job) == Some(index),
+            Event::JobUpdated { job, .. } => newest_job.get(job) == Some(index),
+            Event::ListingUpdated { tab, .. } => newest_listing.get(tab) == Some(index),
             _ => true,
         })
         .map(|(_, event)| event)
@@ -222,7 +230,7 @@ mod tests {
     #[test]
     fn a_burst_keeps_only_the_newest_update_per_job() {
         let locations = Event::LocationsChanged { generation: 1 };
-        let out = coalesce_job_updates(vec![
+        let out = coalesce_burst_events(vec![
             job(1, 1),
             job(2, 1),
             job(1, 2),
@@ -233,11 +241,28 @@ mod tests {
     }
 
     #[test]
+    fn a_burst_keeps_only_the_newest_listing_update_per_tab() {
+        let listing = |tab: u64, generation: u64| Event::ListingUpdated {
+            pane: helm_api::PaneSide::Left,
+            tab: helm_api::TabId::new(tab),
+            generation,
+            total: 10,
+        };
+        let out = coalesce_burst_events(vec![
+            listing(1, 1),
+            listing(2, 1),
+            listing(1, 2),
+            listing(1, 3),
+        ]);
+        assert_eq!(out, vec![listing(2, 1), listing(1, 3)]);
+    }
+
+    #[test]
     fn events_without_job_updates_pass_through_unchanged() {
         let batch = vec![
             Event::LocationsChanged { generation: 1 },
             Event::LocationsChanged { generation: 2 },
         ];
-        assert_eq!(coalesce_job_updates(batch.clone()), batch);
+        assert_eq!(coalesce_burst_events(batch.clone()), batch);
     }
 }

@@ -1443,34 +1443,43 @@ export function FilePanel(props: FilePanelProps) {
     await sortOrchestrator.activate(key, request);
   }
 
-  // One debounced commit per typing burst. Every keystroke used to enqueue
-  // its own SetFilter through the serialized addressed pipeline (activate +
-  // workspace refresh per attempt, ~2 round trips each); under normal typing
-  // each attempt was superseded by the next before it could dispatch, so the
-  // committed filter lagged the input by seconds. The draft is the display —
-  // the listing only needs the pattern once the burst pauses. All callers of
-  // one burst resolve with the final commit's outcome.
-  const FILTER_DEBOUNCE_MS = 150;
-  let filterTimer: ReturnType<typeof setTimeout> | undefined;
+  // Single-flight leading-edge commit with latest-wins trailing coalesce.
+  // The first keystroke dispatches immediately (0 ms delay instead of waiting
+  // behind a fixed debounce timer). Any additional keystrokes arriving while a
+  // SetFilter round-trip is in flight coalesce into one trailing commit with
+  // the latest pattern as soon as the active request resolves, so rapid typing
+  // never builds a queue backlog.
+  let filterInFlight = false;
+  let filterPending = false;
   let filterPattern = "";
   let filterWaiters: Array<(outcome: Awaited<ReturnType<typeof sortOrchestrator.filter>>) => void> = [];
   function applyFilter(pattern: string) {
     filterPattern = pattern;
-    if (filterTimer !== undefined) clearTimeout(filterTimer);
     const settled = new Promise<Awaited<ReturnType<typeof sortOrchestrator.filter>>>((resolve) =>
       filterWaiters.push(resolve),
     );
-    filterTimer = setTimeout(() => void commitFilter(), FILTER_DEBOUNCE_MS);
+    if (filterInFlight) {
+      filterPending = true;
+    } else {
+      void commitFilter();
+    }
     return settled;
   }
 
-  function commitFilter() {
-    if (filterTimer !== undefined) clearTimeout(filterTimer);
-    filterTimer = undefined;
+  function commitFilter(): Promise<Awaited<ReturnType<typeof sortOrchestrator.filter>>> {
+    filterInFlight = true;
+    filterPending = false;
     const waiters = filterWaiters;
     filterWaiters = [];
     const request = held() ?? windowFor(currentViewport(), listingTotal());
     return sortOrchestrator.filter(filterPattern, request).then((outcome) => {
+      filterInFlight = false;
+      if (filterPending) {
+        return commitFilter().then((latest) => {
+          for (const resolve of waiters) resolve(latest);
+          return latest;
+        });
+      }
       for (const resolve of waiters) resolve(outcome);
       return outcome;
     });

@@ -11,13 +11,66 @@ pub(crate) fn is_glob_pattern(pattern: &str) -> bool {
     pattern.contains('*') || pattern.contains('?')
 }
 
+/// Compiled glob simplified to a direct string predicate when the wildcard
+/// structure has no interior `*` or `?` characters (e.g. `*`, `*lit*`,
+/// `*lit`, `lit*`, `lit`). Matches `glob_match` identically without allocating
+/// or converting each candidate name to `Vec<char>`.
+#[derive(Clone)]
+enum SimpleGlob {
+    Any,
+    Exact(String),
+    Prefix(String),
+    Suffix(String),
+    Substring(String),
+    Full(Vec<char>),
+}
+
+impl SimpleGlob {
+    fn compile(pattern: &str) -> Self {
+        if pattern.is_empty() {
+            return Self::Exact(String::new());
+        }
+        let trimmed_start = pattern.trim_start_matches('*');
+        if trimmed_start.is_empty() {
+            return Self::Any;
+        }
+        let leading_star = trimmed_start.len() < pattern.len();
+        let core = trimmed_start.trim_end_matches('*');
+        let trailing_star = core.len() < trimmed_start.len();
+        if !core.contains('*') && !core.contains('?') {
+            let owned = core.to_owned();
+            return match (leading_star, trailing_star) {
+                (true, true) => Self::Substring(owned),
+                (true, false) => Self::Suffix(owned),
+                (false, true) => Self::Prefix(owned),
+                (false, false) => Self::Exact(owned),
+            };
+        }
+        Self::Full(pattern.chars().collect())
+    }
+
+    fn matches(&self, candidate: &str, name_chars: &mut Vec<char>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Exact(lit) => candidate == lit,
+            Self::Prefix(lit) => candidate.starts_with(lit.as_str()),
+            Self::Suffix(lit) => candidate.ends_with(lit.as_str()),
+            Self::Substring(lit) => candidate.contains(lit.as_str()),
+            Self::Full(pattern) => {
+                name_chars.clear();
+                name_chars.extend(candidate.chars());
+                glob_match(pattern, name_chars)
+            }
+        }
+    }
+}
+
 /// One compiled name pattern, matched against many casefolded display names.
 ///
 /// Pattern state is prepared once; glob mode reuses a scratch `char` buffer
 /// so matching does not allocate per entry.
 pub(crate) struct NameMatcher {
-    casefolded_pattern: String,
-    pattern_chars: Option<Vec<char>>,
+    pattern: SimpleGlob,
     name_chars: Vec<char>,
 }
 
@@ -30,34 +83,28 @@ impl NameMatcher {
     #[cfg(test)]
     pub(crate) fn new(pattern: &str) -> Self {
         let casefolded_pattern = pattern.to_lowercase();
-        let pattern_chars = is_glob_pattern(pattern).then(|| casefolded_pattern.chars().collect());
-        Self {
-            casefolded_pattern,
-            pattern_chars,
-            name_chars: Vec::new(),
-        }
+        Self::from_casefolded(&casefolded_pattern, is_glob_pattern(pattern))
     }
 
     /// Build from an already-casefolded pattern and an explicit glob flag —
     /// the listing filter path casefolds once in `set_filter` and reuses it.
     pub(crate) fn from_casefolded(casefolded_pattern: &str, is_glob: bool) -> Self {
+        let pattern = if is_glob {
+            SimpleGlob::compile(casefolded_pattern)
+        } else if casefolded_pattern.is_empty() {
+            SimpleGlob::Any
+        } else {
+            SimpleGlob::Substring(casefolded_pattern.to_owned())
+        };
         Self {
-            casefolded_pattern: casefolded_pattern.to_owned(),
-            pattern_chars: is_glob.then(|| casefolded_pattern.chars().collect()),
+            pattern,
             name_chars: Vec::new(),
         }
     }
 
     /// Whether `casefolded_name` (already lowercased) matches this pattern.
     pub(crate) fn matches(&mut self, casefolded_name: &str) -> bool {
-        match self.pattern_chars.as_ref() {
-            Some(pattern) => {
-                self.name_chars.clear();
-                self.name_chars.extend(casefolded_name.chars());
-                glob_match(pattern, &self.name_chars)
-            }
-            None => casefolded_name.contains(&self.casefolded_pattern),
-        }
+        self.pattern.matches(casefolded_name, &mut self.name_chars)
     }
 }
 
@@ -68,8 +115,8 @@ enum FindNamePattern {
     Substring(String),
     /// The whole name, literally (`exact` mode; casefolded when insensitive).
     Exact(String),
-    /// Whole-name glob as `char`s (casefolded when insensitive).
-    Glob(Vec<char>),
+    /// Whole-name glob (simplified when possible, otherwise `Vec<char>`).
+    Glob(SimpleGlob),
     /// Compiled regex, matched substring-style (`is_match`) against the
     /// ORIGINAL display name; case handling is baked in at compile time.
     Regex(regex::Regex),
@@ -165,8 +212,10 @@ impl FindNameMatcher {
                 };
                 match mode {
                     FindNameMode::Exact => FindNamePattern::Exact(prepared),
-                    FindNameMode::Wildcard => FindNamePattern::Glob(prepared.chars().collect()),
-                    _ if is_glob_pattern(part) => FindNamePattern::Glob(prepared.chars().collect()),
+                    FindNameMode::Wildcard => FindNamePattern::Glob(SimpleGlob::compile(&prepared)),
+                    _ if is_glob_pattern(part) => {
+                        FindNamePattern::Glob(SimpleGlob::compile(&prepared))
+                    }
                     _ => FindNamePattern::Substring(prepared),
                 }
             };
@@ -210,11 +259,7 @@ impl FindNameMatcher {
         parts.iter().any(|part| match part {
             FindNamePattern::Substring(needle) => name.contains(needle.as_str()),
             FindNamePattern::Exact(whole) => name == whole,
-            FindNamePattern::Glob(pattern) => {
-                name_chars.clear();
-                name_chars.extend(name.chars());
-                glob_match(pattern, name_chars)
-            }
+            FindNamePattern::Glob(glob) => glob.matches(name, name_chars),
             FindNamePattern::Regex(re) => re.is_match(display_name),
         })
     }
@@ -320,6 +365,38 @@ mod tests {
             }
             Err(other) => panic!("expected InvalidNameRegex, got {other:?}"),
             Ok(_) => panic!("an invalid regex part must fail construction"),
+        }
+    }
+
+    #[test]
+    fn simple_glob_matches_reference_glob_match() {
+        let patterns = [
+            "*", "**", "foo", "*foo*", "**foo**", "*.rs", "**.rs", "foo*", "foo**", "a*b", "f?o",
+            "*?.txt", "",
+        ];
+        let names = [
+            "",
+            "foo",
+            "foobar",
+            "barfoo",
+            "xfooy",
+            "main.rs",
+            "main.rs.bak",
+            "ab",
+            "axb",
+            "fao",
+            "a.txt",
+            ".txt",
+        ];
+        let mut scratch = Vec::new();
+        for pat in patterns {
+            let compiled = SimpleGlob::compile(pat);
+            let pat_chars: Vec<char> = pat.chars().collect();
+            for name in names {
+                let expected = glob_match(&pat_chars, &name.chars().collect::<Vec<_>>());
+                let actual = compiled.matches(name, &mut scratch);
+                assert_eq!(actual, expected, "pattern={pat:?} name={name:?}");
+            }
         }
     }
 }

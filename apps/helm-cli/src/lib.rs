@@ -4436,14 +4436,125 @@ fn open_workspace_at(os_path: &Path) -> Result<(Workspace, DispatchContext, TabI
 
 /// [`open_workspace_at`] with a settings store attached (and so the preset
 /// store beside it).
+/// Zero-I/O empty directory provider used for unused panes in single-directory
+/// CLI invocations (`ls`, `sort`, `filter`, `find`), avoiding redundant
+/// 100k-entry enumerations on panes the command never queries.
+struct IdleEmptyProvider;
+
+impl helm_vfs::VfsProvider for IdleEmptyProvider {
+    fn kind(&self) -> helm_vfs::ProviderKind {
+        helm_vfs::ProviderKind::Virtual
+    }
+
+    fn capabilities(&self) -> helm_vfs::Capabilities {
+        helm_vfs::Capabilities {
+            list: true,
+            metadata: true,
+            ..helm_vfs::Capabilities::default()
+        }
+    }
+
+    fn list(
+        &self,
+        _path: &VPath,
+        _opts: helm_vfs::ListOptions,
+    ) -> helm_vfs::Result<helm_vfs::ListingStream> {
+        Ok(helm_vfs::ListingStream::from_entries(Vec::new()))
+    }
+
+    fn metadata(&self, _path: &VPath) -> helm_vfs::Result<helm_vfs::Metadata> {
+        Ok(helm_vfs::Metadata {
+            attributes: Default::default(),
+            object_identity: None,
+            file_type: helm_vfs::FileType::Dir,
+            is_hidden: false,
+            size: 0,
+            mtime: None,
+        })
+    }
+
+    fn read(&self, _path: &VPath) -> helm_vfs::Result<helm_vfs::ReadHandle> {
+        Err(helm_vfs::VfsError::Unsupported { op: "read" })
+    }
+
+    fn write(
+        &self,
+        _path: &VPath,
+        _opts: helm_vfs::WriteOptions,
+    ) -> helm_vfs::Result<helm_vfs::WriteHandle> {
+        Err(helm_vfs::VfsError::Unsupported { op: "write" })
+    }
+
+    fn mkdir(&self, _path: &VPath) -> helm_vfs::Result<()> {
+        Err(helm_vfs::VfsError::Unsupported { op: "mkdir" })
+    }
+
+    fn delete(&self, _path: &VPath, _mode: helm_vfs::DeleteMode) -> helm_vfs::Result<()> {
+        Err(helm_vfs::VfsError::Unsupported { op: "delete" })
+    }
+
+    fn rename(
+        &self,
+        _from: &VPath,
+        _to: &VPath,
+        _opts: helm_vfs::RenameOptions,
+    ) -> helm_vfs::Result<()> {
+        Err(helm_vfs::VfsError::Unsupported { op: "rename" })
+    }
+
+    fn watch(&self, _path: &VPath) -> helm_vfs::Result<helm_vfs::WatchStream> {
+        Err(helm_vfs::VfsError::Unsupported { op: "watch" })
+    }
+}
+
+fn cli_idle_vpath() -> VPath {
+    VPath::parse("/__helm_cli_idle").unwrap_or_else(|_| VPath::root())
+}
+
+fn open_workspace_single_pane_with_drives(
+    left_path: VPath,
+    right_path: VPath,
+    drives: DriveCache,
+    settings: Option<&helm_core::SettingsStore>,
+) -> Result<(Workspace, DispatchContext), CliError> {
+    let mut mounts = MountTable::platform_local();
+    mounts.mount(cli_idle_vpath(), Arc::new(IdleEmptyProvider));
+    let mut ws = Workspace::new_with_drives_and_settings(
+        mounts,
+        left_path,
+        right_path,
+        drives,
+        settings.cloned(),
+    )?;
+    ws.set_name_index(helm_platform::name_index::NativeNameIndex::shared());
+    let ctx = workspace_dispatch_context(&mut ws, settings)?;
+    Ok((ws, ctx))
+}
+
 fn open_workspace_at_with_settings(
     os_path: &Path,
     settings: Option<&helm_core::SettingsStore>,
 ) -> Result<(Workspace, DispatchContext, TabId), CliError> {
-    let (mut ws, ctx) = open_workspace_pair_with_drives(os_path, DriveCache::native(), settings)?;
+    let vpath = canonicalize_to_vpath(os_path)?;
+    let (mut ws, ctx) = open_workspace_single_pane_with_drives(
+        vpath,
+        cli_idle_vpath(),
+        DriveCache::native(),
+        settings,
+    )?;
     wait_workspace_ready(&mut ws, &ctx)?;
     let tab_id = active_tab_id(&mut ws, &ctx, PaneSide::Left)?;
     Ok((ws, ctx, tab_id))
+}
+
+fn open_workspace_for_find(
+    settings: Option<&helm_core::SettingsStore>,
+) -> Result<(Workspace, DispatchContext), CliError> {
+    let idle = cli_idle_vpath();
+    let (mut ws, ctx) =
+        open_workspace_single_pane_with_drives(idle.clone(), idle, DriveCache::native(), settings)?;
+    wait_workspace_ready(&mut ws, &ctx)?;
+    Ok((ws, ctx))
 }
 
 /// Render an [`ApiError`] for stderr: `kind`, `target` (if any), `reason`,
@@ -4794,18 +4905,18 @@ fn run_find_with_output(
         }
         None => settings_store_from_flag(None).ok(),
     };
-    let (mut ws, ctx, _tab_id) = open_workspace_at_with_settings(first, settings.as_ref())?;
+    let first_vpath = canonicalize_to_vpath(first)?;
+    let (mut ws, ctx) = open_workspace_for_find(settings.as_ref())?;
     output.configure_workspace(&mut ws)?;
     let mut args = serde_json::json!({ "name": name });
-    // One root keeps the legacy wire (the workspace opens there and the
-    // search is its current pane); several go as `roots`, and core decides
-    // whether it can search them.
     if roots.len() > 1 {
         let mut wire_roots = Vec::with_capacity(roots.len());
         for root in roots {
             wire_roots.push(serde_json::json!({ "path": canonicalize_to_vpath(root)?.display() }));
         }
         args["roots"] = serde_json::Value::Array(wire_roots);
+    } else {
+        args["root"] = serde_json::Value::String(first_vpath.display());
     }
     criteria.apply(&mut args)?;
     if let Some(content) = content {
