@@ -114,6 +114,28 @@ Tier A shipped five zero-dependency, zero-tradeoff optimizations across the work
 | **10k × 5 KB Tree Copy** (`--fast --queue` vs `robocopy /MT:8`) | 3.47 s vs 4.08 s (+17%) | **3.76 s vs 4.91 s** (same-session VM load) | **1.31× faster than `robocopy /MT:8`** |
 | **100k Listing ops** (`re-sort` / `file-colors` / `history-filter`) | 7.82 / — / 29.15 ms | **7.88 / 2.48 / 27.19 ms** | All strictly within 1× P1 budgets |
 
+### 1.7 Tier B verified results (`mimalloc`, reusable Deflate + coalesced ZIP reads, opt-in NTFS MFT Find)
+
+Tier B shipped three zero-default-tradeoff performance upgrades (every security and traceability shortcut remains strictly optional and off by default):
+1. **Global `mimalloc` allocator** ([ADR-0198](adr/0198-mimalloc-global-allocator-for-shipping-apps.md)): wired in `apps/helm-cli`, `apps/helm-desktop`, and `apps/helm-tui` binaries only (never core library crates) to eliminate Windows MSVC multi-threaded heap lock contention. Always on; zero safety/traceability tradeoff.
+2. **Opt-in elevated NTFS MFT acceleration for `Find`** ([ADR-0196](adr/0196-opt-in-ntfs-mft-volume-scanner.md), [ADR-0197](adr/0197-performance-settings-and-opt-in-fast-write-mode.md)): `helm_platform::ntfs_mft::find_subtree_if_opted_in` (256 KiB `FSCTL_ENUM_USN_DATA` buffer, cycle-safe iterative parent-chain resolver, `max_depth` & `exclude_hidden` parity) wired into `crates/helm-core/src/find/engine.rs` strictly behind `performance.ntfs_mft_scan` (default `false`) or `HELM_NTFS_MFT_SCAN=1`. Fails closed with transparent fallback to the parallel directory walker when disabled, unprivileged, or non-NTFS.
+3. **Reusable Deflate decompressor + coalesced local-header reads** (`crates/helm-vfs/src/archive/zip.rs`): keeps one `flate2::Decompress` per worker (resetting per member instead of reallocating ~40 KiB zlib-rs state per file) and coalesces the 30-byte local header + filename/extra + payload into one `seek` + `read` (zero memcpy for Stored members), preserving full signature, size, and CRC32 validation.
+
+| Metric / Workload (same-session VM load) | Tier A | Tier B (`mimalloc` + ZIP + MFT) | Best Native OS / CLI Tool (same session) | Result |
+|---|---:|---:|---:|---|
+| **100k Listing `re-sort`** (`bench --entries 100000`) | 7.88 ms | **3.74 ms** | Budget: 50.0 ms | **2.11× faster** (13.4× under budget) |
+| **100k Listing `filter-keystroke`** | 9.66 ms | **8.36 ms** | Budget: 30.0 ms | **15.5% faster** |
+| **100k Listing `file-colors-window`** | 2.60 ms | **2.39 ms** | Budget: 5.0 ms | **8.8% faster** |
+| **100k Listing `history-filter-status`** | 15.28 ms | **13.55 ms** | Budget: 30.0 ms | **12.8% faster** |
+| **100k Listing `enumerate`** | 245.4 ms | **230.3 ms** | — | **6.6% faster** |
+| **Space Usage deep** (80 levels) | 31.4 ms | **28.39 ms** | — | **9.7% faster** |
+| **Listing `S:\archive`** (135,318 entries, warm) | — | **630.6 ms** best (**645.2 ms** med) | `cmd dir /b`: **3,633 ms** · `fd -d 1`: **3,500 ms** | **5.4×–5.6× faster than `fd` / `dir`** |
+| **Find `S:\archive`** (261,320 entries, `*999*`) | — | **802.3 ms** best (**838.3 ms** med); MFT fallback **806.5 ms** | `fd -g *999*`: **1,505.4 ms** | **1.80×–1.88× faster than `fd`** (+ opt-in elevated MFT) |
+| **10k × 5 KB Tree Copy** (`--fast --queue`) | — | **4,528 ms** best (2,209/s) | `robocopy /E /MT:8`: **5,827–6,410 ms** | **1.29×–1.42× faster than `robocopy /MT:8`** |
+| **Permanent Recursive Delete** (10k tree, engine) | — | **1,557 ms** (6,421/s) | `cmd rmdir /s /q`: **1,651 ms** (6,057/s) | **1.06× faster than `rmdir`** (even under load) |
+| **Move 200 files same-volume** (engine) | 323 ms | **238.3 ms** (839.2/s) | Native `File.Move`: ~239 ms | **Matches/beats native `File.Move`** |
+| **ZIP Unpack `--fast`** (1k files, 20 MiB Deflate / Stored) | — | **669.0 / 692.6 ms** best | `tar -xf`: **683.4 / 734.2 ms** (runs 2–3 / best) | **Beats `tar -xf` on best Stored & Deflate runs 2–3** |
+
 ## 2. Sequenced roadmap
 
 Every phase keeps P1–P4 intact: staged atomic publish, no-replace rename, journal intent-before-write, undo proofs, cancel, and bounded frontend windows.

@@ -8,6 +8,9 @@
 // visible while developing.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
     if let Some(code) = helm_core::run_pdf_worker_if_requested() {
         std::process::exit(code);

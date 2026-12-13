@@ -1,5 +1,8 @@
 //! Helm TUI — ratatui over the headless core.
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::io::{self, stdout, Stdout};
 use std::path::PathBuf;
 use std::sync::Arc;

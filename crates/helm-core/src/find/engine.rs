@@ -1790,6 +1790,11 @@ fn walk_worker(context: &Arc<WalkContext>) {
                     .map(|plan| index::search(context, &mut matchers, &list, plan));
                 let listed = if shared.cancelled() || index_result == Some(index::Next::Done) {
                     Ok((DirOutcome::default(), Vec::new()))
+                } else if list.depth == 0 && helm_platform::ntfs_mft::is_opted_in() {
+                    match try_ntfs_mft_find(context, &mut matchers, &list) {
+                        Some(outcome) => Ok((outcome, Vec::new())),
+                        None => list_dir(context, &mut matchers, &list, spare),
+                    }
                 } else {
                     list_dir(context, &mut matchers, &list, spare)
                 };
@@ -1988,6 +1993,142 @@ fn git_listing_failed(
         ));
     }
     ListingStream::from_entries(Vec::new())
+}
+
+/// Opt-in elevated Windows NTFS MFT fast path for recursive Find (ADR-0196 /
+/// ADR-0197). Only attempted when `performance.ntfs_mft_scan` (or
+/// `HELM_NTFS_MFT_SCAN=1`) is enabled; returns `None` on any ineligible search
+/// or unprivileged/non-NTFS probe so the caller falls back transparently to
+/// the parallel directory walker.
+fn try_ntfs_mft_find(
+    context: &WalkContext,
+    matchers: &mut Matchers,
+    task: &DirTask,
+) -> Option<DirOutcome> {
+    if context.git_ignore.is_some()
+        || context.filters.search_archives
+        || context.content_matcher.is_some()
+        || context.filters.name_target == helm_api::FindNameTarget::RelativePath
+        || context
+            .nested_roots
+            .get(task.root)
+            .is_some_and(|nested| !nested.is_empty())
+    {
+        return None;
+    }
+    let native_root = context.provider.to_os_path(&task.dir).ok()?;
+    let shared = &context.shared;
+    let filters = &context.filters;
+    let max_depth = filters.max_depth.map(|cap| cap as usize);
+
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+    let scan = helm_platform::ntfs_mft::find_subtree_if_opted_in(
+        &native_root,
+        &shared.cancel,
+        max_depth,
+        filters.exclude_hidden,
+        |os_name, is_dir, attrs| {
+            let display = os_name.to_string_lossy();
+            let is_reparse = attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+            let is_hidden = attrs & FILE_ATTRIBUTE_HIDDEN != 0;
+            if filters.exclude_hidden && is_hidden {
+                return false;
+            }
+            if !is_reparse {
+                match filters.target {
+                    FindTarget::All => {}
+                    FindTarget::Files if is_dir => return false,
+                    FindTarget::Dirs if !is_dir => return false,
+                    _ => {}
+                }
+            }
+            if !filters.extensions.is_empty()
+                && (is_dir || !has_extension(&display, &filters.extensions))
+            {
+                return false;
+            }
+            matchers.name.matches(&display)
+        },
+    )
+    .ok()?;
+
+    if scan.scanned > 0 {
+        shared.scanned.fetch_add(scan.scanned, Ordering::SeqCst);
+    }
+    if scan.cancelled || shared.cancelled() {
+        return Some(DirOutcome::default());
+    }
+
+    let mut outcome = DirOutcome::default();
+    for matched in scan.matches {
+        if shared.cancelled() {
+            break;
+        }
+        let Some((leaf_os, dir_components)) = matched.relative_components.split_last() else {
+            continue;
+        };
+        // Check folder exclusions across every ancestor component first.
+        let mut ancestor_excluded = false;
+        let mut child = task.dir.clone();
+        for dir_os in dir_components {
+            let dir_display = dir_os.to_string_lossy();
+            if matchers.exclude_folders.matches(&dir_display) {
+                ancestor_excluded = true;
+                break;
+            }
+            if dir_os.is_empty() || dir_display == "." || dir_display == ".." {
+                ancestor_excluded = true;
+                break;
+            }
+            child.push(VfsName::from(dir_os.clone()));
+        }
+        if ancestor_excluded {
+            continue;
+        }
+        if leaf_os.is_empty() || leaf_os == "." || leaf_os == ".." {
+            continue;
+        }
+        let leaf_name = VfsName::from(leaf_os.clone());
+        child.push(leaf_name.clone());
+
+        // Verify candidate on the live filesystem (exact metadata, symlinks,
+        // hidden flags, size, mtime, and exclusions).
+        let Ok(metadata) = context.provider.metadata_no_follow(&child) else {
+            continue;
+        };
+        let entry = DirEntry {
+            name: leaf_name,
+            metadata,
+        };
+        let display = entry.name.as_os_str().to_string_lossy();
+        if let Some(folder) = excluded(context, matchers, &entry, &display) {
+            let counter = if folder {
+                &shared.excluded_folders
+            } else {
+                &shared.excluded_files
+            };
+            counter.fetch_add(1, Ordering::SeqCst);
+            continue;
+        }
+        match entry_passes_metadata_filters(&display, &entry, filters) {
+            Verdict::Pass => {
+                outcome.hits.push(Some(FindHit::from_entry(child, &entry)));
+            }
+            Verdict::Fail => {}
+            Verdict::UnknownMetadata => {
+                outcome.skips.push(Skip::new(
+                    shared,
+                    (outcome.hits.len(), 0),
+                    || child.clone(),
+                    FindSkipReason::UnknownMetadata,
+                    None,
+                ));
+            }
+        }
+    }
+    Some(outcome)
 }
 
 /// List one directory with at most `spare` helper threads: count its

@@ -201,3 +201,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0195](0195-shared-exclusive-local-mutation-lock.md) | Shared/exclusive local mutation lock for parallel leaf operations | Accepted | 2026-12-13 |
 | [0196](0196-opt-in-ntfs-mft-volume-scanner.md) | Opt-in elevated NTFS MFT/USN fast volume scanner | Accepted | 2026-12-13 |
 | [0197](0197-performance-settings-and-opt-in-fast-write-mode.md) | Performance settings section and opt-in fast write mode | Accepted | 2026-12-13 |
+| [0198](0198-mimalloc-global-allocator-for-shipping-apps.md) | Use `mimalloc` as the global allocator in shipping Helm apps | Accepted | 2026-12-13 |

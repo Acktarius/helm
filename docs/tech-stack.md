@@ -70,6 +70,7 @@
 | `helm-desktop` | **Tauri 2** + **SolidJS** + TypeScript | First shipping UI; CSS design tokens (no heavy UI kit) |
 | Desktop icon encoding | `png` 0.18.1 (already in Cargo.lock) | Encode bounded native RGBA type icons as PNG data URLs for the webview; no file content reads |
 | `helm-tui` | **ratatui** | Second frontend; core in-process |
+| Global allocator (apps) | `mimalloc` 0.1 (MIT, `default-features = false`) | [ADR-0198](adr/0198-mimalloc-global-allocator-for-shipping-apps.md). Pinned in workspace root and wired as `#[global_allocator]` only in `helm-cli`, `helm-desktop`, and `helm-tui` binaries (never in core library crates) to eliminate multi-threaded heap lock contention. |
 
 ### Testing & CI
 

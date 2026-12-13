@@ -1297,14 +1297,16 @@ impl LocalZipUnpackIndex {
     }
 }
 
-/// Per-worker seekable ZIP handle reusing a single open file descriptor and
-/// reusable compressed-read buffer across all members assigned to that worker
-/// thread, with zero central-directory re-parsing.
+/// Per-worker seekable ZIP handle reusing a single open file descriptor,
+/// reusable read/output buffers, and a reusable raw-Deflate decompressor across
+/// all members assigned to that worker thread, with zero central-directory
+/// re-parsing.
 pub struct LocalZipUnpackWorker {
     index: Arc<LocalZipUnpackIndex>,
     file: std::fs::File,
     comp_buf: Vec<u8>,
     out_buf: Vec<u8>,
+    decompress: flate2::Decompress,
 }
 
 impl LocalZipUnpackWorker {
@@ -1318,16 +1320,21 @@ impl LocalZipUnpackWorker {
             file,
             comp_buf: Vec::new(),
             out_buf: Vec::new(),
+            decompress: flate2::Decompress::new(false),
         })
     }
 
     /// Decode an indexed in-memory member directly into this worker's reusable
-    /// output buffer (zero per-file heap allocation). Returns `Ok(None)` when
-    /// the member is an oversized Stored entry that must stream from disk via
-    /// [`Self::read_member`].
+    /// buffer (zero per-file heap or inflate-state allocation). Returns
+    /// `Ok(None)` when the member is an oversized Stored entry that must stream
+    /// from disk via [`Self::read_member`].
     pub fn read_member_into_buf(&mut self, segments: &[VfsName]) -> Result<Option<&[u8]>> {
         const LOCAL_HEADER_SIG: [u8; 4] = [0x50, 0x4b, 0x03, 0x04];
         const LOCAL_HEADER_LEN: usize = 30;
+        // Slack bytes fetched alongside the 30-byte local header in one read so
+        // typical filename + extra fields + payload complete in 1 seek + 1 read.
+        const HEADER_OVERREAD_SLACK: usize = 256;
+        const COALESCED_MAX_PAYLOAD: usize = 256 * 1024;
 
         let &spec = self
             .index
@@ -1340,36 +1347,6 @@ impl LocalZipUnpackWorker {
             return Ok(None);
         }
 
-        self.file
-            .seek(SeekFrom::Start(spec.header_start))
-            .map_err(|err| VfsError::Io {
-                message: format!("{}: {err}", self.index.os_path.display()),
-            })?;
-        let mut hdr = [0u8; LOCAL_HEADER_LEN];
-        self.file.read_exact(&mut hdr).map_err(|err| VfsError::Io {
-            message: format!("{}: {err}", self.index.os_path.display()),
-        })?;
-        if hdr[..4] != LOCAL_HEADER_SIG {
-            return Err(VfsError::InvalidInput {
-                message: format!(
-                    "corrupt zip local header in {}",
-                    self.index.os_path.display()
-                ),
-            });
-        }
-        let name_len = u64::from(u16::from_le_bytes([hdr[26], hdr[27]]));
-        let extra_len = u64::from(u16::from_le_bytes([hdr[28], hdr[29]]));
-        let data_start = spec
-            .header_start
-            .saturating_add(LOCAL_HEADER_LEN as u64)
-            .saturating_add(name_len)
-            .saturating_add(extra_len);
-
-        self.file
-            .seek(SeekFrom::Start(data_start))
-            .map_err(|err| VfsError::Io {
-                message: format!("{}: {err}", self.index.os_path.display()),
-            })?;
         let comp_len =
             usize::try_from(spec.compressed_size).map_err(|_| VfsError::InvalidInput {
                 message: "zip member compressed size exceeds address space".to_owned(),
@@ -1378,33 +1355,164 @@ impl LocalZipUnpackWorker {
             usize::try_from(spec.uncompressed_size).map_err(|_| VfsError::InvalidInput {
                 message: "zip member uncompressed size exceeds address space".to_owned(),
             })?;
-
-        self.out_buf.clear();
-        if !spec.is_deflate {
-            self.out_buf.resize(uncomp_len, 0);
-            self.file
-                .read_exact(&mut self.out_buf[..uncomp_len])
-                .map_err(|err| VfsError::Io {
-                    message: format!("{}: {err}", self.index.os_path.display()),
-                })?;
+        let payload_len = if spec.is_deflate {
+            comp_len
         } else {
-            self.comp_buf.resize(comp_len, 0);
-            self.file
-                .read_exact(&mut self.comp_buf[..comp_len])
-                .map_err(|err| VfsError::Io {
-                    message: format!("{}: {err}", self.index.os_path.display()),
-                })?;
-            if self.out_buf.capacity() < uncomp_len {
-                self.out_buf
-                    .reserve(uncomp_len.saturating_sub(self.out_buf.len()));
+            uncomp_len
+        };
+
+        self.file
+            .seek(SeekFrom::Start(spec.header_start))
+            .map_err(|err| VfsError::Io {
+                message: format!("{}: {err}", self.index.os_path.display()),
+            })?;
+
+        let payload_range = if payload_len <= COALESCED_MAX_PAYLOAD {
+            let want = LOCAL_HEADER_LEN
+                .saturating_add(HEADER_OVERREAD_SLACK)
+                .saturating_add(payload_len);
+            self.comp_buf.resize(want, 0);
+            let mut got = 0usize;
+            while got < LOCAL_HEADER_LEN {
+                let n = self
+                    .file
+                    .read(&mut self.comp_buf[got..want])
+                    .map_err(|err| VfsError::Io {
+                        message: format!("{}: {err}", self.index.os_path.display()),
+                    })?;
+                if n == 0 {
+                    return Err(VfsError::Io {
+                        message: format!(
+                            "{}: unexpected EOF reading zip local header",
+                            self.index.os_path.display()
+                        ),
+                    });
+                }
+                got += n;
             }
-            let mut decoder = flate2::read::DeflateDecoder::new(&self.comp_buf[..comp_len]);
-            let mut bounded = (&mut decoder).take(spec.uncompressed_size.saturating_add(1));
-            bounded
-                .read_to_end(&mut self.out_buf)
+            if self.comp_buf[..4] != LOCAL_HEADER_SIG {
+                return Err(VfsError::InvalidInput {
+                    message: format!(
+                        "corrupt zip local header in {}",
+                        self.index.os_path.display()
+                    ),
+                });
+            }
+            let name_len = usize::from(u16::from_le_bytes([self.comp_buf[26], self.comp_buf[27]]));
+            let extra_len = usize::from(u16::from_le_bytes([self.comp_buf[28], self.comp_buf[29]]));
+            let payload_off = LOCAL_HEADER_LEN
+                .saturating_add(name_len)
+                .saturating_add(extra_len);
+            let needed = payload_off.saturating_add(payload_len);
+            if needed > got {
+                if needed > self.comp_buf.len() {
+                    self.comp_buf.resize(needed, 0);
+                }
+                self.file
+                    .read_exact(&mut self.comp_buf[got..needed])
+                    .map_err(|err| VfsError::Io {
+                        message: format!("{}: {err}", self.index.os_path.display()),
+                    })?;
+            }
+            payload_off..needed
+        } else {
+            let mut hdr = [0u8; LOCAL_HEADER_LEN];
+            self.file.read_exact(&mut hdr).map_err(|err| VfsError::Io {
+                message: format!("{}: {err}", self.index.os_path.display()),
+            })?;
+            if hdr[..4] != LOCAL_HEADER_SIG {
+                return Err(VfsError::InvalidInput {
+                    message: format!(
+                        "corrupt zip local header in {}",
+                        self.index.os_path.display()
+                    ),
+                });
+            }
+            let name_len = u64::from(u16::from_le_bytes([hdr[26], hdr[27]]));
+            let extra_len = u64::from(u16::from_le_bytes([hdr[28], hdr[29]]));
+            let data_start = spec
+                .header_start
+                .saturating_add(LOCAL_HEADER_LEN as u64)
+                .saturating_add(name_len)
+                .saturating_add(extra_len);
+            self.file
+                .seek(SeekFrom::Start(data_start))
                 .map_err(|err| VfsError::Io {
                     message: format!("{}: {err}", self.index.os_path.display()),
                 })?;
+            self.comp_buf.resize(payload_len, 0);
+            self.file
+                .read_exact(&mut self.comp_buf[..payload_len])
+                .map_err(|err| VfsError::Io {
+                    message: format!("{}: {err}", self.index.os_path.display()),
+                })?;
+            0..payload_len
+        };
+
+        let result_slice: &[u8] = if !spec.is_deflate {
+            &self.comp_buf[payload_range]
+        } else {
+            self.out_buf.clear();
+            let target_cap = uncomp_len.saturating_add(1);
+            if self.out_buf.capacity() < target_cap {
+                self.out_buf
+                    .reserve(target_cap.saturating_sub(self.out_buf.len()));
+            }
+            self.decompress.reset(false);
+            let input = &self.comp_buf[payload_range];
+            let mut consumed = 0usize;
+            loop {
+                let before_in = self.decompress.total_in();
+                let before_out = self.decompress.total_out();
+                // Ensure spare capacity so `decompress_vec` can write directly
+                // into `self.out_buf` without intermediate copies.
+                if self.out_buf.len() == self.out_buf.capacity() {
+                    if self.out_buf.len() > uncomp_len {
+                        break;
+                    }
+                    self.out_buf.reserve(4096);
+                }
+                let status = self
+                    .decompress
+                    .decompress_vec(
+                        &input[consumed..],
+                        &mut self.out_buf,
+                        flate2::FlushDecompress::Finish,
+                    )
+                    .map_err(|err| VfsError::Io {
+                        message: format!("{}: {err}", self.index.os_path.display()),
+                    })?;
+                consumed += (self.decompress.total_in() - before_in) as usize;
+                let produced = self.decompress.total_out() - before_out;
+                if (self.out_buf.len() as u64) > spec.uncompressed_size {
+                    break;
+                }
+                match status {
+                    flate2::Status::StreamEnd => break,
+                    flate2::Status::Ok => {
+                        if produced == 0 && consumed == input.len() {
+                            return Err(VfsError::InvalidInput {
+                                message: format!(
+                                    "truncated deflate stream in {}",
+                                    self.index.os_path.display()
+                                ),
+                            });
+                        }
+                    }
+                    flate2::Status::BufError => {
+                        if self.out_buf.len() == self.out_buf.capacity() {
+                            self.out_buf.reserve(4096);
+                        } else if consumed == input.len() {
+                            return Err(VfsError::InvalidInput {
+                                message: format!(
+                                    "truncated deflate stream in {}",
+                                    self.index.os_path.display()
+                                ),
+                            });
+                        }
+                    }
+                }
+            }
             if (self.out_buf.len() as u64) != spec.uncompressed_size {
                 return Err(VfsError::InvalidInput {
                     message: format!(
@@ -1414,15 +1522,17 @@ impl LocalZipUnpackWorker {
                     ),
                 });
             }
-        }
+            &self.out_buf
+        };
+
         let mut crc = flate2::Crc::new();
-        crc.update(&self.out_buf);
+        crc.update(result_slice);
         if crc.sum() != spec.crc32 {
             return Err(VfsError::InvalidInput {
                 message: format!("zip CRC32 mismatch in {}", self.index.os_path.display()),
             });
         }
-        Ok(Some(&self.out_buf))
+        Ok(Some(result_slice))
     }
 
     /// Read a single indexed member as a lightweight [`DirectZipMember`]

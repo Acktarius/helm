@@ -40,6 +40,7 @@ sha2 = { version = "0.10", optional = true }
 # `ephemeral_queue_dir`), which is production behaviour in every build.
 tempfile = "3"
 thiserror = { workspace = true }
+mimalloc = { workspace = true }
 zeroize = "1.9"
 
 # Unix-only: `sftp-fixture` SIGUSR1 → FixtureServer::disconnect_clients for

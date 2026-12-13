@@ -1,5 +1,8 @@
 //! Binary entry for `helm-cli`.
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
     helm_platform::shell::prevent_stdio_inheritance();
     if let Some(code) = helm_core::run_pdf_worker_if_requested() {
