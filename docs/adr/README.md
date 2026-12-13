@@ -198,3 +198,5 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0192](0192-queue-link-creation-and-guard-undo-by-node-identity.md) | Queue link creation and guard Undo by node identity | Accepted | 2026-12-12 |
 | [0193](0193-elevated-retry-uses-a-one-shot-digest-bound-helper.md) | Elevated retry uses a one-shot, digest-bound helper | Accepted | 2026-12-12 |
 | [0194](0194-isolate-ftp-and-webdav-transports.md) | Keep FTP and WebDAV behind the synchronous VFS | Accepted | 2026-12-12 |
+| [0195](0195-shared-exclusive-local-mutation-lock.md) | Shared/exclusive local mutation lock for parallel leaf operations | Accepted | 2026-12-13 |
+| [0196](0196-opt-in-ntfs-mft-volume-scanner.md) | Opt-in elevated NTFS MFT/USN fast volume scanner | Accepted | 2026-12-13 |

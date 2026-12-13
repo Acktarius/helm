@@ -174,6 +174,7 @@ pub mod namespace_lock;
 #[cfg(windows)]
 pub mod native_copy;
 pub mod native_names;
+pub mod ntfs_mft;
 pub mod opener;
 pub mod paths;
 pub mod pdf_process;

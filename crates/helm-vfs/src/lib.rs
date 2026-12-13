@@ -37,8 +37,9 @@ pub use archive::{
     ArchiveEncryptionMethod, ArchiveIndexStatus, ArchiveInspectLimits, ArchiveInspectOutcome,
     ArchiveKey, ArchiveKind, ArchiveMemberInfo, ArchivePassword, ArchivePasswordScope,
     ArchivePasswordSource, ArchiveVerifyError, ArchiveVerifyFailure, ArchiveVisitor, ArchiveWalk,
-    MemberAction, PackEncryption, PackInput, PackOptions, PackPublication, SevenZArchiveProvider,
-    TarArchiveProvider, WalkMember, ZipArchiveProvider,
+    DirectZipMember, LocalZipUnpackIndex, LocalZipUnpackWorker, MemberAction, PackEncryption,
+    PackInput, PackOptions, PackPublication, SevenZArchiveProvider, TarArchiveProvider, WalkMember,
+    ZipArchiveProvider,
 };
 pub use error::{Result, VfsError};
 pub use local::LocalProvider;

@@ -1,16 +1,69 @@
-use helm_vfs::{ArchiveWalk, MountedProvider, WalkMember};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use helm_vfs::{
+    ArchiveWalk, LocalZipUnpackIndex, LocalZipUnpackWorker, MountedProvider, VPath, WalkMember,
+};
 
 use super::*;
 use crate::unpack;
 
-/// Unpack consumes one ordered member stream. Other items use the width
-/// negotiated between the providers serving their source and target.
+/// Pre-index eligible local unencrypted `.zip` sources for an unpack job so
+/// parallel workers can extract members by central-directory index without
+/// holding `shared.jobs` during archive I/O.
+pub(super) fn build_parallel_zip_indices(
+    provider: &dyn VfsProvider,
+    request: Option<&JobRequest>,
+) -> HashMap<VPath, Arc<LocalZipUnpackIndex>> {
+    let mut out = HashMap::new();
+    let Some(JobRequest::Unpack { sources, .. }) = request else {
+        return out;
+    };
+    for source in sources {
+        if out.contains_key(source) {
+            continue;
+        }
+        if let Some(index) = LocalZipUnpackIndex::try_open(provider, source) {
+            out.insert(source.clone(), index);
+        }
+    }
+    out
+}
+
+/// Unpack uses parallel worker width for pre-indexed local random-access ZIP
+/// archives (ADR-0195 + Phase 4 parallel unpack), and width `1` for streaming
+/// or duplicate-member archives.
 pub(super) fn item_width(
     provider: &dyn VfsProvider,
     item: &PlanItem,
     request: &JobRequest,
+    cache: &JobExecutionCache,
 ) -> usize {
-    if matches!(request, JobRequest::Unpack { .. }) {
+    if let JobRequest::Unpack {
+        sources,
+        destination,
+        each_to_separate_subdir,
+        ..
+    } = request
+    {
+        if item.action() == crate::ItemAction::EnsureDir {
+            return provider.parallel_items_between(item.target(), item.target());
+        }
+        let Some(member) = item.source() else {
+            return 1;
+        };
+        let archive = sources
+            .iter()
+            .filter(|archive| {
+                member.segments().starts_with(archive.segments()) && *archive != member
+            })
+            .max_by_key(|archive| archive.segments().len());
+        let _ = (destination, each_to_separate_subdir);
+        if let Some(archive) = archive {
+            if cache.local_zip_index(archive).is_some() {
+                return provider.parallel_items_between(item.target(), item.target());
+            }
+        }
         return 1;
     }
     let target = item.target();
@@ -29,6 +82,7 @@ pub(super) fn stream_failure(ctx: &ItemContext<'_>, error: VfsError) -> Executed
 pub(super) struct ItemStreams {
     pub split: Option<crate::split_combine::SplitReadStream>,
     unpack: Option<UnpackStream>,
+    zip_workers: HashMap<VPath, LocalZipUnpackWorker>,
 }
 
 struct UnpackStream {
@@ -44,6 +98,7 @@ impl ItemStreams {
         request: Option<&JobRequest>,
         item: &PlanItem,
         ctx: &ItemContext<'_>,
+        cache: &JobExecutionCache,
     ) -> helm_vfs::Result<Option<MountedProvider>> {
         let Some(JobRequest::Unpack {
             sources,
@@ -64,12 +119,30 @@ impl ItemStreams {
         else {
             return Ok(None);
         };
+        let member = item.source().ok_or_else(|| missing_member(item.target()))?;
+        if let Some(zip_index) = cache.local_zip_index(archive) {
+            let segments = member
+                .segments()
+                .strip_prefix(archive.segments())
+                .ok_or_else(|| missing_member(member))?;
+            let worker = match self.zip_workers.entry(archive.clone()) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(LocalZipUnpackWorker::open(Arc::clone(zip_index))?)
+                }
+            };
+            let direct = worker.read_member(segments)?;
+            return Ok(Some(unpack::mount_direct_member(
+                &shared.provider,
+                member.clone(),
+                direct,
+            )));
+        }
         let stream = self.select_stream(shared, id, archive, index, ctx.control.clone())?;
         let drained = |bytes| report_drained(shared, id, bytes);
         for earlier in replay_prefix(shared, id, stream, index) {
             stream.find(&earlier, drained)?;
         }
-        let member = item.source().ok_or_else(|| missing_member(item.target()))?;
         let current = stream.find(member, drained)?;
         stream.next_index = index + 1;
         Ok(Some(unpack::mount_member(

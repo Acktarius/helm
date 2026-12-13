@@ -44,7 +44,7 @@ pub use verify::{
     verify_archive, verify_archive_with_access, ArchiveVerifyError, ArchiveVerifyFailure,
 };
 pub use walk::{ArchiveWalk, WalkMember};
-pub use zip::ZipArchiveProvider;
+pub use zip::{DirectZipMember, LocalZipUnpackIndex, LocalZipUnpackWorker, ZipArchiveProvider};
 
 use std::sync::Arc;
 

@@ -401,3 +401,16 @@ pub(crate) fn mount_member(
     mounts.mount(member_path, Arc::new(member));
     MountedProvider::new(mounts)
 }
+
+/// Mount a direct random-access ZIP member as the copy source for parallel
+/// unpack workers.
+pub(crate) fn mount_direct_member(
+    provider: &Arc<dyn VfsProvider + Send + Sync>,
+    member_path: VPath,
+    member: helm_vfs::DirectZipMember,
+) -> MountedProvider {
+    let mut mounts = MountTable::new();
+    mounts.mount(VPath::root(), Arc::clone(provider));
+    mounts.mount(member_path, Arc::new(member));
+    MountedProvider::new(mounts)
+}

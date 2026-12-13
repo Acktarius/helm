@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 #[cfg(windows)]
@@ -143,7 +143,6 @@ const RELOCATE_AFTER_QUARANTINE: u8 = 1;
 const RELOCATE_BEFORE_PUBLISH: u8 = 2;
 
 pub(crate) struct RootMutationLock {
-    thread_lock: Mutex<()>,
     #[cfg(debug_assertions)]
     contention_hook: Mutex<Option<Box<dyn FnMut() + Send>>>,
 }
@@ -383,11 +382,14 @@ pub(crate) struct BoundRoot {
     accepted_directory: RootIdentity,
     #[cfg(target_os = "linux")]
     accepted_mount_id: Option<u64>,
-    /// Held without delete sharing, so the root cannot be renamed or
+    /// Held without delete sharing, so non-drive roots cannot be renamed or
     /// removed while bound; NTFS also refuses to rename an ancestor of an
-    /// open handle, which pins the whole textual path.
+    /// open handle, which pins the whole textual path. `None` for fixed drive
+    /// roots (`C:\`, `S:\`), which cannot be renamed or replaced.
     #[cfg(windows)]
-    _handle: fs::File,
+    _handle: Option<fs::File>,
+    #[cfg(windows)]
+    is_drive_root: bool,
     #[cfg(windows)]
     accepted_entry: RootIdentity,
     #[cfg(windows)]
@@ -621,6 +623,58 @@ fn current_relocation_identity(path: &Path, vpath: &VPath) -> Result<Option<Stri
 }
 
 #[cfg(windows)]
+fn is_windows_drive_root(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let mut comps = path.components();
+    matches!(
+        (comps.next(), comps.next(), comps.next()),
+        (
+            Some(Component::Prefix(prefix)),
+            Some(Component::RootDir),
+            None
+        ) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    )
+}
+
+#[cfg(windows)]
+fn cached_windows_drive_root(root: &Path) -> Option<(RootIdentity, bool)> {
+    static CACHE: std::sync::OnceLock<
+        Mutex<std::collections::HashMap<PathBuf, (RootIdentity, bool)>>,
+    > = std::sync::OnceLock::new();
+    let map = CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let key = root.to_path_buf();
+    if let Some(hit) = map
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+        .copied()
+    {
+        return Some(hit);
+    }
+    use std::os::windows::fs::OpenOptionsExt;
+    let handle = fs::OpenOptions::new()
+        .access_mode(0x80)
+        .share_mode(0x1 | 0x2 | 0x4)
+        .custom_flags(0x0200_0000)
+        .open(root)
+        .ok()?;
+    let (device, inode, mode) = crate::local_undo::handle_identity(&handle)?;
+    if mode & 0x10 == 0 {
+        return None;
+    }
+    let id = RootIdentity {
+        device,
+        inode,
+        mode,
+    };
+    let ntfs = windows_volume_is_ntfs(device, &handle);
+    map.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(key, (id, ntfs));
+    Some((id, ntfs))
+}
+
+#[cfg(windows)]
 fn windows_volume_is_ntfs(volume_serial: u64, handle: &fs::File) -> bool {
     static CACHE: std::sync::OnceLock<Mutex<std::collections::HashMap<u64, bool>>> =
         std::sync::OnceLock::new();
@@ -726,6 +780,21 @@ impl BoundRoot {
         {
             use std::os::windows::fs::OpenOptionsExt;
 
+            if is_windows_drive_root(root) {
+                if let Some((accepted, ntfs)) = cached_windows_drive_root(root) {
+                    return Ok(Self {
+                        sync_prefix: None,
+                        _handle: None,
+                        is_drive_root: true,
+                        accepted_entry: accepted,
+                        accepted_directory: accepted,
+                        ntfs,
+                        textual_root: root.to_path_buf(),
+                        base: root.to_path_buf(),
+                    });
+                }
+            }
+
             let cannot_bind = |err: io::Error| VfsError::Io {
                 message: format!("cannot bind local provider root {}: {err}", root.display()),
             };
@@ -763,7 +832,8 @@ impl BoundRoot {
             let ntfs = windows_volume_is_ntfs(accepted.device, &handle);
             Ok(Self {
                 sync_prefix: None,
-                _handle: handle,
+                _handle: Some(handle),
+                is_drive_root: false,
                 accepted_entry,
                 accepted_directory: accepted,
                 ntfs,
@@ -820,6 +890,9 @@ impl BoundRoot {
         }
         #[cfg(windows)]
         {
+            if self.is_drive_root {
+                return Ok(());
+            }
             let current_entry = windows_root_identity(&self.textual_root, false);
             let entry_matches = current_entry == Some(self.accepted_entry);
             // When the accepted root is a plain (non-reparse) directory,
@@ -890,10 +963,12 @@ impl BoundRoot {
                 .take(path.segments().len().saturating_sub(1))
             {
                 current.push(segment.as_os_str());
-                match crate::local_undo::observe_identity(&current) {
-                    Ok(Some((device, _, mode)))
-                        if windows_plain_directory(mode)
-                            && device == self.accepted_directory.device => {}
+                // A Windows directory cannot cross volumes or alias another
+                // path without `FILE_ATTRIBUTE_REPARSE_POINT`, so a single
+                // `GetFileAttributesW` proves a plain same-volume ancestor
+                // without opening a handle per segment.
+                match helm_platform::fs_no_follow::windows_file_attributes(&current) {
+                    Ok(attrs) if windows_plain_directory(attrs) => {}
                     Ok(_) => return StrongPathGeometry::Unsupported,
                     Err(err) if err.kind() == io::ErrorKind::NotFound => {
                         return StrongPathGeometry::Missing;
@@ -933,7 +1008,6 @@ impl BoundRoot {
 impl RootMutationLock {
     pub(crate) fn new(_root: PathBuf) -> Self {
         Self {
-            thread_lock: Mutex::new(()),
             #[cfg(debug_assertions)]
             contention_hook: Mutex::new(None),
         }
@@ -963,12 +1037,20 @@ impl RootMutationLock {
     }
 }
 
-pub(crate) struct MutationGuard<'a> {
-    _thread_guard: MutexGuard<'a, ()>,
+pub(crate) struct MutationGuard {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     _namespace_lock: UnixNamespaceLock,
     #[cfg(windows)]
     _namespace_lock: helm_platform::namespace_lock::NamespaceLock,
+    #[cfg(debug_assertions)]
+    _work_scope: MutationWorkScope,
+}
+
+pub(crate) struct SharedMutationGuard {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    _namespace_lock: UnixSharedNamespaceLock,
+    #[cfg(windows)]
+    _namespace_lock: helm_platform::namespace_lock::SharedNamespaceLock,
     #[cfg(debug_assertions)]
     _work_scope: MutationWorkScope,
 }
@@ -1001,11 +1083,8 @@ pub(crate) fn mutation_lock_is_held() -> bool {
     MUTATION_LOCK_DEPTH.with(|depth| depth.get() != 0)
 }
 
-pub(crate) fn acquire_mutation_lock(lock: &RootMutationLock) -> Result<MutationGuard<'_>> {
-    let thread_guard = lock
-        .thread_lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+#[cfg_attr(not(debug_assertions), allow(unused_variables))]
+pub(crate) fn acquire_mutation_lock(lock: &RootMutationLock) -> Result<MutationGuard> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let namespace_lock = lock_local_namespace(lock)?;
     #[cfg(windows)]
@@ -1016,8 +1095,33 @@ pub(crate) fn acquire_mutation_lock(lock: &RootMutationLock) -> Result<MutationG
     .map_err(|error| VfsError::Io {
         message: format!("cannot acquire Helm local namespace lock: {error}"),
     })?;
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    let _ = lock;
     Ok(MutationGuard {
-        _thread_guard: thread_guard,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        _namespace_lock: namespace_lock,
+        #[cfg(windows)]
+        _namespace_lock: namespace_lock,
+        #[cfg(debug_assertions)]
+        _work_scope: MutationWorkScope::enter(),
+    })
+}
+
+#[cfg_attr(not(debug_assertions), allow(unused_variables))]
+pub(crate) fn acquire_shared_mutation_lock(lock: &RootMutationLock) -> Result<SharedMutationGuard> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let namespace_lock = lock_local_namespace_shared(lock)?;
+    #[cfg(windows)]
+    let namespace_lock = helm_platform::namespace_lock::acquire_shared(|| {
+        #[cfg(debug_assertions)]
+        lock.report_contention();
+    })
+    .map_err(|error| VfsError::Io {
+        message: format!("cannot acquire shared Helm local namespace lock: {error}"),
+    })?;
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    let _ = lock;
+    Ok(SharedMutationGuard {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         _namespace_lock: namespace_lock,
         #[cfg(windows)]
@@ -1028,8 +1132,31 @@ pub(crate) fn acquire_mutation_lock(lock: &RootMutationLock) -> Result<MutationG
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Default)]
+struct UnixLockState {
+    readers: usize,
+    writer: bool,
+    waiting_writers: usize,
+    acquiring_os_shared: bool,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct UnixCoordinator {
+    state: Mutex<UnixLockState>,
+    cvar: std::sync::Condvar,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn unix_coordinator() -> &'static UnixCoordinator {
+    static COORD: std::sync::OnceLock<UnixCoordinator> = std::sync::OnceLock::new();
+    COORD.get_or_init(|| UnixCoordinator {
+        state: Mutex::new(UnixLockState::default()),
+        cvar: std::sync::Condvar::new(),
+    })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 struct UnixNamespaceLock {
-    _process_guard: MutexGuard<'static, ()>,
     anchor_fd: std::os::fd::RawFd,
 }
 
@@ -1040,6 +1167,37 @@ impl Drop for UnixNamespaceLock {
         // exclusively when this guard was constructed.
         unsafe {
             let _ = libc::flock(self.anchor_fd, libc::LOCK_UN);
+        }
+        let coord = unix_coordinator();
+        let mut state = coord
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.writer = false;
+        coord.cvar.notify_all();
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct UnixSharedNamespaceLock {
+    anchor_fd: std::os::fd::RawFd,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Drop for UnixSharedNamespaceLock {
+    fn drop(&mut self) {
+        let coord = unix_coordinator();
+        let mut state = coord
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.readers = state.readers.saturating_sub(1);
+        if state.readers == 0 {
+            // SAFETY: `anchor_fd` is the cached `/` descriptor locked shared.
+            unsafe {
+                let _ = libc::flock(self.anchor_fd, libc::LOCK_UN);
+            }
+            coord.cvar.notify_all();
         }
     }
 }
@@ -1064,37 +1222,28 @@ fn unix_namespace_anchor() -> Result<&'static fs::File> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn lock_local_namespace(_lock: &RootMutationLock) -> Result<UnixNamespaceLock> {
-    use std::os::fd::AsRawFd;
-
-    static PROCESS_LOCK: Mutex<()> = Mutex::new(());
-    let process_guard = match PROCESS_LOCK.try_lock() {
-        Ok(guard) => guard,
-        Err(std::sync::TryLockError::WouldBlock) => {
-            #[cfg(debug_assertions)]
-            _lock.report_contention();
-            PROCESS_LOCK
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        }
-        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-    };
-    let anchor = unix_namespace_anchor()?;
-    let anchor_fd = anchor.as_raw_fd();
+fn unix_flock_acquire(
+    anchor_fd: std::os::fd::RawFd,
+    op: libc::c_int,
+    lock: &RootMutationLock,
+    reported: &mut bool,
+) -> Result<()> {
+    #[cfg(not(debug_assertions))]
+    let _ = (lock, reported);
     #[cfg(debug_assertions)]
     loop {
         // SAFETY: `anchor_fd` is a live process-wide directory descriptor.
-        if unsafe { libc::flock(anchor_fd, libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Ok(UnixNamespaceLock {
-                _process_guard: process_guard,
-                anchor_fd,
-            });
+        if unsafe { libc::flock(anchor_fd, op | libc::LOCK_NB) } == 0 {
+            return Ok(());
         }
         let error = io::Error::last_os_error();
         match error.kind() {
             io::ErrorKind::Interrupted => continue,
             io::ErrorKind::WouldBlock => {
-                _lock.report_contention();
+                if !*reported {
+                    *reported = true;
+                    lock.report_contention();
+                }
                 break;
             }
             _ => return Err(namespace_lock_error(error)),
@@ -1102,15 +1251,114 @@ fn lock_local_namespace(_lock: &RootMutationLock) -> Result<UnixNamespaceLock> {
     }
     loop {
         // SAFETY: `anchor_fd` is a live process-wide directory descriptor.
-        if unsafe { libc::flock(anchor_fd, libc::LOCK_EX) } == 0 {
-            return Ok(UnixNamespaceLock {
-                _process_guard: process_guard,
-                anchor_fd,
-            });
+        if unsafe { libc::flock(anchor_fd, op) } == 0 {
+            return Ok(());
         }
         let error = io::Error::last_os_error();
         if error.kind() != io::ErrorKind::Interrupted {
             return Err(namespace_lock_error(error));
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn lock_local_namespace(lock: &RootMutationLock) -> Result<UnixNamespaceLock> {
+    use std::os::fd::AsRawFd;
+
+    let anchor_fd = unix_namespace_anchor()?.as_raw_fd();
+    let coord = unix_coordinator();
+    let mut reported = false;
+    let mut state = coord
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    state.waiting_writers += 1;
+    while state.writer || state.readers > 0 || state.acquiring_os_shared {
+        if !reported {
+            reported = true;
+            drop(state);
+            #[cfg(debug_assertions)]
+            lock.report_contention();
+            state = coord
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            continue;
+        }
+        state = coord
+            .cvar
+            .wait(state)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
+    state.waiting_writers -= 1;
+    state.writer = true;
+    drop(state);
+
+    if let Err(err) = unix_flock_acquire(anchor_fd, libc::LOCK_EX, lock, &mut reported) {
+        let mut state = coord
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.writer = false;
+        coord.cvar.notify_all();
+        return Err(err);
+    }
+    Ok(UnixNamespaceLock { anchor_fd })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn lock_local_namespace_shared(lock: &RootMutationLock) -> Result<UnixSharedNamespaceLock> {
+    use std::os::fd::AsRawFd;
+
+    let anchor_fd = unix_namespace_anchor()?.as_raw_fd();
+    let coord = unix_coordinator();
+    let mut reported = false;
+    let mut state = coord
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    loop {
+        if state.writer || state.waiting_writers > 0 || state.acquiring_os_shared {
+            if !reported && (state.writer || state.waiting_writers > 0) {
+                reported = true;
+                drop(state);
+                #[cfg(debug_assertions)]
+                lock.report_contention();
+                state = coord
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                continue;
+            }
+            state = coord
+                .cvar
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            continue;
+        }
+        if state.readers > 0 {
+            state.readers += 1;
+            return Ok(UnixSharedNamespaceLock { anchor_fd });
+        }
+        state.acquiring_os_shared = true;
+        drop(state);
+
+        let acquired = unix_flock_acquire(anchor_fd, libc::LOCK_SH, lock, &mut reported);
+        let mut state = coord
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.acquiring_os_shared = false;
+        match acquired {
+            Ok(()) => {
+                state.readers = 1;
+                coord.cvar.notify_all();
+                return Ok(UnixSharedNamespaceLock { anchor_fd });
+            }
+            Err(err) => {
+                coord.cvar.notify_all();
+                return Err(err);
+            }
         }
     }
 }
@@ -1650,8 +1898,12 @@ impl LocalProvider {
         self.mutation_lock.set_contention_hook(hook);
     }
 
-    fn lock_mutations(&self) -> Result<MutationGuard<'_>> {
+    fn lock_mutations(&self) -> Result<MutationGuard> {
         acquire_mutation_lock(&self.mutation_lock)
+    }
+
+    fn lock_mutations_shared(&self) -> Result<SharedMutationGuard> {
+        acquire_shared_mutation_lock(&self.mutation_lock)
     }
 
     fn bind_root(&self) -> Result<BoundRoot> {
@@ -2948,9 +3200,8 @@ impl VfsProvider for LocalProvider {
     /// reach an artefact by naming one directly, only by naming the
     /// destination it belongs to.
     fn discard_incomplete(&self, dest: &VPath, tag: &StagingTag) -> Result<()> {
-        let _guard = self.lock_mutations()?;
-        let bound_root = self.bind_root()?;
-        let real = bound_root.resolve(dest)?;
+        let _guard = self.lock_mutations_shared()?;
+        let real = self.resolve(dest)?;
         crate::local_write::discard_staged(&real, dest, tag)
     }
 
@@ -3274,10 +3525,8 @@ impl VfsProvider for LocalProvider {
     }
 
     fn mkdir(&self, path: &VPath) -> Result<()> {
-        let bound_root = self.bind_root()?;
-        let _guard = self.lock_mutations()?;
-        bound_root.revalidate()?;
-        let real = bound_root.resolve(path)?;
+        let _guard = self.lock_mutations_shared()?;
+        let real = self.resolve(path)?;
         if path.segments().is_empty() {
             return Err(VfsError::AlreadyExists {
                 path: path.display(),
@@ -3306,22 +3555,31 @@ impl VfsProvider for LocalProvider {
     }
 
     fn delete(&self, path: &VPath, mode: DeleteMode) -> Result<()> {
-        let _guard = self.lock_mutations()?;
-        let bound_root = self.bind_root()?;
-        let real = bound_root.resolve(path)?;
         if path.segments().is_empty() {
             return Err(VfsError::InvalidInput {
                 message: "cannot delete the provider root".to_owned(),
             });
         }
-        if mode == DeleteMode::Recursive && contains_owned_backup(&real, path)? {
-            return Err(VfsError::InvalidInput {
-                message: format!(
-                    "cannot recursively delete {} while it contains a private undo backup",
-                    path.display()
-                ),
-            });
+        if mode == DeleteMode::Recursive {
+            let _guard = self.lock_mutations()?;
+            let bound_root = self.bind_root()?;
+            let real = bound_root.resolve(path)?;
+            if contains_owned_backup(&real, path)? {
+                return Err(VfsError::InvalidInput {
+                    message: format!(
+                        "cannot recursively delete {} while it contains a private undo backup",
+                        path.display()
+                    ),
+                });
+            }
+            return delete_resolved(&real, path, mode);
         }
+        // Leaf `Single` and `EmptyDirectory` deletes run concurrently under
+        // the shared namespace lock without redundant per-file `bind_root`
+        // opens (ADR-0195), while still blocking against any exclusive undo
+        // backup transition or recursive delete.
+        let _guard = self.lock_mutations_shared()?;
+        let real = self.resolve(path)?;
         delete_resolved(&real, path, mode)
     }
 

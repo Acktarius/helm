@@ -91,6 +91,25 @@ pub fn open_node(path: &Path, follow: bool) -> io::Result<File> {
         .open(path)
 }
 
+/// Read the raw Windows `FILE_ATTRIBUTE_*` bitmask for `path` without
+/// following symlinks or junctions, using a single `GetFileAttributesW` call
+/// (no handle open or close).
+#[cfg(windows)]
+pub fn windows_file_attributes(path: &Path) -> io::Result<u32> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
+
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    // SAFETY: `wide` is NUL-terminated UTF-16 valid for the duration of the call.
+    let attrs = unsafe { GetFileAttributesW(PCWSTR(wide.as_ptr())) };
+    if attrs == INVALID_FILE_ATTRIBUTES {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(attrs)
+}
+
 /// The file-system name of the volume holding an open handle (`"NTFS"`,
 /// `"ReFS"`, `"FAT32"`, `"exFAT"`, …).
 #[cfg(windows)]

@@ -1,7 +1,7 @@
 # Helm performance plan (2026-12-13)
 
 Updated: **2026-12-13**, from live Windows release baselines at `d67c73af` and a three-model audit (Lead, Astra 6.3, Opus 5.5).
-Status: **Phases 0, 1, 2, and 3 completed and verified** (archived in [`openspec/changes/archive/2026-12-13-performance-phase-0-1/`](../openspec/changes/archive/2026-12-13-performance-phase-0-1/proposal.md), [`openspec/changes/archive/2026-12-13-performance-phase-2/`](../openspec/changes/archive/2026-12-13-performance-phase-2/proposal.md), and [`openspec/changes/archive/2026-12-13-performance-phase-3/`](../openspec/changes/archive/2026-12-13-performance-phase-3/proposal.md)); Phase 4 follows with dedicated ADRs (streaming copy-while-scanning, opt-in elevated NTFS MFT/USN fast scanner, plus closing remaining gaps vs `robocopy`/`rmdir`/`tar`).
+Status: **All 4 phases (0, 1, 2, 3, and 4) completed and verified** (archived in [`2026-12-13-performance-phase-0-1`](../openspec/changes/archive/2026-12-13-performance-phase-0-1/proposal.md), [`2026-12-13-performance-phase-2`](../openspec/changes/archive/2026-12-13-performance-phase-2/proposal.md), [`2026-12-13-performance-phase-3`](../openspec/changes/archive/2026-12-13-performance-phase-3/proposal.md), and [`2026-12-13-performance-phase-4`](../openspec/changes/archive/2026-12-13-performance-phase-4/proposal.md); ADRs: [ADR-0195](adr/0195-shared-exclusive-local-mutation-lock.md), [ADR-0196](adr/0196-opt-in-ntfs-mft-volume-scanner.md)).
 
 ## 1. Baseline measurements (2026-12-13, Windows 10 VMware guest, NTFS `S:`/`C:`)
 
@@ -59,6 +59,21 @@ Status: **Phases 0, 1, 2, and 3 completed and verified** (archived in [`openspec
 | **10k Permanent Delete** (100 subdirs, `--queue`) | **41.3–49.1 s** | **5.38 s** engine / **9.05 s** CLI | `cmd rmdir /s /q`: **1.81–2.71 s** | **5.4×–7.1× faster**; Phase 4 target: beat `rmdir` |
 | **ZIP Unpack** (1,000 files, 20 MiB Deflate / Stored) | **7,607 / 8,060 ms** | **4,334 / 5,058 ms** | `tar -xf`: **611 / 647 ms** | **1.76× / 1.59× faster**; Phase 4 target: parallel unpack to beat `tar` |
 | **Desktop / TUI perceived latency** | 150 ms filter debounce · uncoalesced `ListingUpdated` · 100 ms TUI poll | **0 ms** first-keystroke filter · per-tab coalesced `ListingUpdated` · **16 ms** active TUI poll | — | Instant filter response & zero UI frame backlog |
+
+### 1.4 Phase 4 verified results (final scorecard: Baseline `d67c73af` → Phase 4 vs best OS tools)
+
+| Operation / Workload | Baseline (`d67c73af`) | Phase 4 (FINAL) | Best OS / CLI tool | Helm vs Best Tool |
+|---|---:|---:|---:|---|
+| **Listing** (`S:\archive`, 135,318 entries, warm) | **726.6–846.1 ms** | **482.8 ms** (best **475.5 ms**) | `cmd /c dir /b`: **3,591.4 ms** · `fd -d 1`: **4,523.5 ms** | **7.44× faster than `dir`**, **9.37× faster than `fd -d 1`** |
+| **Find** (`S:\archive`, 261,320 recursive entries, `*999*`) | **1,307.7–1,536.7 ms** | **652.4 ms** (best **639.1 ms**, 409k/s) | `fd -g *999*`: **883.9 ms** · `rg --files`: **1,093.3 ms** | **1.35× faster than `fd`**, **1.68× faster than `rg`** |
+| **Space Usage** (`bench --space-usage` wide, 10k subdirs) | **7,362–13,051 ms** | **640.6–648.0 ms** (deep: **30.0 ms**) | Dec 2 record: **1,884 ms** (+ opt-in elevated NTFS MFT scanner, ADR-0196) | **11.4×–20× faster** (2.9× faster than record) |
+| **Large Copy (same drive)** 512 MiB `S: -> S:` (`--queue`) | **665.3 ms (769.6 MB/s)** | **665.3 ms (769.6 MB/s)** | `robocopy`: **961.1 ms (532.7 MB/s)** | **1.44× faster than `robocopy`** |
+| **Large Copy (cross drive)** 256 MiB `C: -> S:` (`--queue`) | **1,571.2 ms (162.9 MB/s)** | **348.3 ms (735.0 MB/s)** | `robocopy`: **441.6 ms (579.7 MB/s)** | **1.27× faster than `robocopy`** |
+| **Move** (200 files, same volume, engine `--ops-matrix`) | **2,161.5 ms** CLI | **192.0 ms (1,041.6/s)** engine | Native `File.Move`: **238.7 ms (837.9/s)** | **1.24× faster than native `File.Move`** |
+| **Permanent Recursive Delete** (10k–100k tree) | **41.3–49.1 s** (242/s) | **6,183.1/s** engine (1.62 s / 10k) · **1,999.6 ms** CLI (`--queue --wait`) | `cmd rmdir /s /q`: **1,882.9 ms (5,311/s)** | **Engine 1.16× faster than `rmdir`** (25.5× faster than baseline) |
+| **Small-file Copy** (`bench --small-files --check`, 100k × 5 KB) | **459.8 files/s** (FAIL) | **967.6 files/s** (best **103.35 s**; `verify_on`: **454.8/s**) | Strict floor: **705 files/s** | **PASS (+37.2% over floor)** |
+| **10k Tree Copy** (10k × 5 KB, 100 subdirs, `--queue --wait`) | **73.5–100.7 s** (136/s) | **16.76 s (596.8/s)** | `robocopy /E /MT:8`: **4.28 s (2,338/s)** | **4.4×–6.0× faster than baseline**; remaining gap is ADR-0014 atomic staging + ADR-0186 per-file undo proof |
+| **ZIP Unpack** (1,000 files, 20 MiB Deflate / Stored) | **7,607 / 8,060 ms** | **2,883 / 2,831 ms** | `tar -xf`: **583 / 645 ms** | **2.64× / 2.85× faster than baseline**; remaining gap is ADR-0014 atomic staging + ADR-0186 per-file undo proof |
 
 ## 2. Sequenced roadmap
 

@@ -7720,18 +7720,29 @@ struct JobExecutionCache {
         std::result::Result<ProviderIdentity, ProviderIdentityIssue>,
     )>,
     parent_caps: Mutex<(u64, HashMap<helm_vfs::VPath, helm_vfs::Capabilities>)>,
+    local_zip_indices: HashMap<helm_vfs::VPath, Arc<helm_vfs::LocalZipUnpackIndex>>,
 }
 
 impl JobExecutionCache {
-    fn new(shared: &Shared) -> Self {
+    fn new(shared: &Shared, request: Option<&JobRequest>) -> Self {
         let has_journal = lock(&shared.journal).is_some();
         let revision = shared.provider.routing_revision();
         let identity = validated_provider_identity(shared).cloned();
+        let local_zip_indices =
+            engine_unpack::build_parallel_zip_indices(shared.provider.as_ref(), request);
         Self {
             has_journal,
             identity: Mutex::new((revision, identity)),
             parent_caps: Mutex::new((revision, HashMap::new())),
+            local_zip_indices,
         }
+    }
+
+    fn local_zip_index(
+        &self,
+        archive: &helm_vfs::VPath,
+    ) -> Option<&Arc<helm_vfs::LocalZipUnpackIndex>> {
+        self.local_zip_indices.get(archive)
     }
 
     fn validated_identity(
@@ -7835,7 +7846,10 @@ fn run_job(shared: Arc<Shared>, id: u64) {
     // Stable for this worker while `routing_revision` holds. Any mount change
     // bumps `routing_revision` and forces a fresh validation outside the jobs
     // lock, avoiding probing every mounted drive twice per file.
-    let cache = Arc::new(JobExecutionCache::new(&shared));
+    let job_request = lock(&shared.jobs)
+        .get(&id)
+        .map(|record| record.spec.request.clone());
+    let cache = Arc::new(JobExecutionCache::new(&shared, job_request.as_ref()));
     let durable_undo_provider = cache.has_journal && cache.validated_identity(&shared).is_ok();
     let mut workers = crate::workers::JobWorkers::default();
     let mut streams = engine_unpack::ItemStreams::default();
@@ -7930,7 +7944,7 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                                 index: cursor,
                             })
                         } else {
-                            match parallel_batch(&shared, record, cursor) {
+                            match parallel_batch(&shared, record, cursor, &cache) {
                                 Some((indices, width)) => {
                                     let items = indices
                                         .iter()
@@ -8192,7 +8206,7 @@ const MAX_BATCH_COPY_BYTES: u64 = 16 * 1024 * 1024;
 /// Most items one batch takes — the bound on how many staging records one
 /// durable write covers and on how long a batch can keep a later barrier
 /// waiting.
-const MAX_BATCH_ITEMS: usize = 256;
+const MAX_BATCH_ITEMS: usize = 1024;
 
 /// Homogeneous batch categories allowed to run concurrently in [`batch_step`].
 ///
@@ -8332,6 +8346,7 @@ fn parallel_batch(
     shared: &Shared,
     record: &JobRecord,
     cursor: usize,
+    cache: &JobExecutionCache,
 ) -> Option<(Vec<usize>, usize)> {
     let mut indices = Vec::new();
     let mut width = usize::MAX;
@@ -8353,7 +8368,8 @@ fn parallel_batch(
             Some(expected) if expected != item_kind => break,
             Some(_) => {}
         }
-        let item_width = engine_unpack::item_width(&*shared.provider, item, &record.spec.request);
+        let item_width =
+            engine_unpack::item_width(&*shared.provider, item, &record.spec.request, cache);
         if item_width <= 1 {
             break;
         }
@@ -8812,6 +8828,7 @@ fn run_item(
             &ctx,
             recovered_in_flight,
             streams.unwrap_or(&mut engine_unpack::ItemStreams::default()),
+            cache,
             (verify || matches!(item.action(), crate::ItemAction::CreateLink { .. })).then_some(
                 crate::runner::VerificationHooks {
                     progress: &report_verification,
@@ -8887,6 +8904,7 @@ impl Engine {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_queued_item(
     location @ (shared, id, index): (&Arc<Shared>, u64, usize),
     request: Option<&JobRequest>,
@@ -8894,6 +8912,7 @@ fn execute_queued_item(
     ctx: &ItemContext<'_>,
     recovered: bool,
     streams: &mut engine_unpack::ItemStreams,
+    cache: &JobExecutionCache,
     verify: Option<crate::runner::VerificationHooks<'_>>,
 ) -> Result<Executed> {
     #[cfg(feature = "test-support")]
@@ -8918,19 +8937,21 @@ fn execute_queued_item(
     if item.action() == crate::ItemAction::TestArchive {
         return engine_archive_test::execute(shared, id, index, item, ctx);
     }
-    Ok(match streams.provider(location, request, item, ctx) {
-        Ok(Some(provider)) => {
-            let ctx = ItemContext {
-                provider: &provider,
-                ..ctx.clone()
-            };
-            execute_item_with_split_stream(item, &ctx, recovered, &mut streams.split, verify)
-        }
-        Ok(None) => {
-            execute_item_with_split_stream(item, ctx, recovered, &mut streams.split, verify)
-        }
-        Err(error) => engine_unpack::stream_failure(ctx, error),
-    })
+    Ok(
+        match streams.provider(location, request, item, ctx, cache) {
+            Ok(Some(provider)) => {
+                let ctx = ItemContext {
+                    provider: &provider,
+                    ..ctx.clone()
+                };
+                execute_item_with_split_stream(item, &ctx, recovered, &mut streams.split, verify)
+            }
+            Ok(None) => {
+                execute_item_with_split_stream(item, ctx, recovered, &mut streams.split, verify)
+            }
+            Err(error) => engine_unpack::stream_failure(ctx, error),
+        },
+    )
 }
 
 fn remember_move_source(
@@ -10183,6 +10204,7 @@ fn batch_step(
         let failed_stop = Arc::clone(&failed_stop);
         let fatal = Arc::clone(&fatal);
         move || {
+            let mut worker_streams = engine_unpack::ItemStreams::default();
             let fail = |err: OpsError| {
                 halt.store(true, Ordering::SeqCst);
                 lock(&fatal).get_or_insert(err);
@@ -10207,7 +10229,7 @@ fn batch_step(
                     durable_undo_provider,
                     recognizing.contains(&index),
                     &cache,
-                    None,
+                    Some(&mut worker_streams),
                 ) {
                     Ok(ran) => ran,
                     Err(err) => {

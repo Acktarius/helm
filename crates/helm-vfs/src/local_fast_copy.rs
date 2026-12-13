@@ -14,7 +14,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use crate::error::{Result, VfsError};
-use crate::local::{acquire_mutation_lock, BoundRoot, RootMutationLock};
+use crate::local::{acquire_shared_mutation_lock, BoundRoot, RootMutationLock};
 use crate::local_undo::is_owned_internal_path;
 use crate::local_write::{
     prechecks_before_acting, publish_unless_refused, refuse_directory_destination,
@@ -256,7 +256,7 @@ fn fast_copy_small_with_proof(
     let strong_before = bound_root.strong_path_supported(dest_vpath);
 
     {
-        let _guard = match acquire_mutation_lock(mutation_lock) {
+        let _guard = match acquire_shared_mutation_lock(mutation_lock) {
             Ok(guard) => guard,
             Err(err) => {
                 drop(staged);
@@ -312,7 +312,7 @@ fn publish_staged(
     mutation_lock: &RootMutationLock,
     bound_root: &BoundRoot,
 ) -> Result<()> {
-    let _guard = match acquire_mutation_lock(mutation_lock) {
+    let _guard = match acquire_shared_mutation_lock(mutation_lock) {
         Ok(guard) => guard,
         Err(err) => {
             let _ = fs::remove_file(staging);

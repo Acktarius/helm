@@ -1211,6 +1211,223 @@ pub(super) fn map_zip_error(err: &ZipError, path: &str) -> VfsError {
     }
 }
 
+/// Largest compressed ZIP member unpacked into an in-memory buffer by the
+/// parallel local ZIP unpacker. Larger compressed members fall back to
+/// streaming [`crate::ArchiveWalk`] so memory stays bounded.
+const PARALLEL_ZIP_COMPRESSED_MAX_BYTES: u64 = 4 * 1024 * 1024;
+const PARALLEL_ZIP_STORED_STREAM_THRESHOLD: u64 = 256 * 1024;
+
+/// Shared central-directory index for parallel random-access local ZIP unpack.
+///
+/// Built once per unpack job when the archive is a local unencrypted `.zip`
+/// with unique normalized file member paths (and bounded compressed member
+/// sizes). Each worker thread opens one [`LocalZipUnpackWorker`] against this
+/// shared index instead of re-opening the archive per member.
+pub struct LocalZipUnpackIndex {
+    os_path: PathBuf,
+    members: HashMap<Vec<VfsName>, usize>,
+}
+
+impl LocalZipUnpackIndex {
+    /// Inspect `archive` on `provider` and return a shared index when it is
+    /// eligible for parallel random-access local extraction. Returns `None`
+    /// for non-local, non-ZIP, encrypted, duplicate-name, or oversized
+    /// compressed archives so callers fall back transparently to sequential
+    /// [`crate::ArchiveWalk`].
+    pub fn try_open(provider: &dyn VfsProvider, archive: &VPath) -> Option<Arc<Self>> {
+        let os_path = provider.to_os_path(archive).ok()?;
+        let file = std::fs::File::open(&os_path).ok()?;
+        let mut zip = ZipArchive::new(BufReader::new(file)).ok()?;
+        let mut members = HashMap::with_capacity(zip.len());
+        for i in 0..zip.len() {
+            let raw = zip.by_index_raw(i).ok()?;
+            if raw.encrypted() {
+                return None;
+            }
+            let is_symlink = raw
+                .unix_mode()
+                .is_some_and(|mode| (mode & 0o170000) == 0o120000);
+            if is_symlink {
+                continue;
+            }
+            let Some((segments, _name, _rel, is_dir_hint)) =
+                super::inspect::normalize_member_segments(raw.name())
+            else {
+                continue;
+            };
+            if is_dir_hint || raw.is_dir() {
+                continue;
+            }
+            let stored = raw.compression() == CompressionMethod::Stored;
+            if !stored && raw.size() > PARALLEL_ZIP_COMPRESSED_MAX_BYTES {
+                return None;
+            }
+            // Duplicate normalized member names require sequential replay order.
+            if members.insert(segments, i).is_some() {
+                return None;
+            }
+        }
+        Some(Arc::new(Self { os_path, members }))
+    }
+}
+
+/// Per-worker seekable ZIP handle reusing a single open file descriptor and
+/// central directory across all members assigned to that worker thread.
+pub struct LocalZipUnpackWorker {
+    index: Arc<LocalZipUnpackIndex>,
+    archive: ZipArchive<BufReader<std::fs::File>>,
+}
+
+impl LocalZipUnpackWorker {
+    /// Open one seekable ZIP handle for a worker thread.
+    pub fn open(index: Arc<LocalZipUnpackIndex>) -> Result<Self> {
+        let file = std::fs::File::open(&index.os_path).map_err(|err| VfsError::Io {
+            message: format!("{}: {err}", index.os_path.display()),
+        })?;
+        let archive = ZipArchive::new(BufReader::new(file))
+            .map_err(|err| map_zip_error(&err, &index.os_path.display().to_string()))?;
+        Ok(Self { index, archive })
+    }
+
+    /// Read a single indexed member as a lightweight [`DirectZipMember`]
+    /// usable as the source provider for normal copy/staging/undo execution.
+    pub fn read_member(&mut self, segments: &[VfsName]) -> Result<DirectZipMember> {
+        let &zip_index = self
+            .index
+            .members
+            .get(segments)
+            .ok_or_else(|| VfsError::NotFound {
+                path: VPath::from_segments(segments.to_vec()).display(),
+            })?;
+        let is_hidden = segments
+            .last()
+            .is_some_and(|name| name.as_os_str().as_encoded_bytes().starts_with(b"."));
+        let (declared_size, mtime, stored_range) = {
+            let raw = self
+                .archive
+                .by_index_raw(zip_index)
+                .map_err(|err| map_zip_error(&err, &self.index.os_path.display().to_string()))?;
+            let size = raw.size();
+            let mtime = member_mtime(&raw);
+            let range = if raw.compression() == CompressionMethod::Stored
+                && size > PARALLEL_ZIP_STORED_STREAM_THRESHOLD
+            {
+                raw.data_start().map(|start| (start, size))
+            } else {
+                None
+            };
+            (size, mtime, range)
+        };
+        let metadata = Metadata {
+            object_identity: None,
+            file_type: FileType::File,
+            is_hidden,
+            attributes: Default::default(),
+            size: declared_size,
+            mtime,
+        };
+        if let Some((start, len)) = stored_range {
+            return Ok(DirectZipMember {
+                metadata,
+                content: DirectZipContent::StoredRange {
+                    os_path: self.index.os_path.clone(),
+                    start,
+                    len,
+                },
+            });
+        }
+        let file = self
+            .archive
+            .by_index(zip_index)
+            .map_err(|err| map_zip_error(&err, &self.index.os_path.display().to_string()))?;
+        let cap = usize::try_from(declared_size).unwrap_or(0);
+        let mut bytes = Vec::with_capacity(cap);
+        let mut bounded = file.take(declared_size.saturating_add(1));
+        bounded
+            .read_to_end(&mut bytes)
+            .map_err(|err| VfsError::Io {
+                message: format!("{}: {err}", self.index.os_path.display()),
+            })?;
+        if (bytes.len() as u64) > declared_size {
+            return Err(VfsError::InvalidInput {
+                message: format!(
+                    "zip member exceeded declared uncompressed size ({declared_size} bytes)"
+                ),
+            });
+        }
+        Ok(DirectZipMember {
+            metadata,
+            content: DirectZipContent::Bytes(Arc::new(bytes)),
+        })
+    }
+}
+
+enum DirectZipContent {
+    Bytes(Arc<Vec<u8>>),
+    StoredRange {
+        os_path: PathBuf,
+        start: u64,
+        len: u64,
+    },
+}
+
+struct SharedBytesSource {
+    bytes: Arc<Vec<u8>>,
+    pos: usize,
+}
+
+impl ReadSource for SharedBytesSource {
+    fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize> {
+        let remaining = &self.bytes[self.pos..];
+        let n = remaining.len().min(buf.len());
+        buf[..n].copy_from_slice(&remaining[..n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+/// Lightweight single-member [`VfsProvider`] produced by [`LocalZipUnpackWorker`].
+pub struct DirectZipMember {
+    metadata: Metadata,
+    content: DirectZipContent,
+}
+
+impl VfsProvider for DirectZipMember {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
+    }
+
+    fn metadata(&self, _path: &VPath) -> Result<Metadata> {
+        Ok(self.metadata.clone())
+    }
+
+    fn read(&self, path: &VPath) -> Result<ReadHandle> {
+        match &self.content {
+            DirectZipContent::Bytes(bytes) => Ok(ReadHandle::new(Box::new(SharedBytesSource {
+                bytes: Arc::clone(bytes),
+                pos: 0,
+            }))),
+            DirectZipContent::StoredRange {
+                os_path,
+                start,
+                len,
+            } => {
+                let mut file = std::fs::File::open(os_path).map_err(|err| VfsError::Io {
+                    message: format!("{}: {err}", path.display()),
+                })?;
+                file.seek(SeekFrom::Start(*start))
+                    .map_err(|err| VfsError::Io {
+                        message: format!("{}: {err}", path.display()),
+                    })?;
+                Ok(ReadHandle::new(Box::new(BoundedFileSource {
+                    file,
+                    remaining: *len,
+                })))
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod cache_tests {
     use super::*;

@@ -46,7 +46,7 @@ use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::{Result, VfsError};
-use crate::local::{acquire_mutation_lock, BoundRoot, MutationLock};
+use crate::local::{acquire_shared_mutation_lock, BoundRoot, MutationLock};
 use crate::local_undo::is_owned_internal_path;
 use crate::provider::{
     CheckVerdict, ReadSource, StagedCheck, StagingTag, WritePublication, WriteSink,
@@ -718,7 +718,7 @@ impl StagedFile {
             needs_proof && self.bound_root.strong_path_supported(&self.dest_vpath);
 
         {
-            let _guard = match acquire_mutation_lock(&self.mutation_lock) {
+            let _guard = match acquire_shared_mutation_lock(&self.mutation_lock) {
                 Ok(guard) => guard,
                 Err(err) => {
                     drop(file);

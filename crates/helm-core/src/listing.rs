@@ -328,9 +328,11 @@ struct Columns {
     /// Raw OS-native name — exact round-trip, keyed for `remove_by_name`.
     raw_names: Vec<VfsName>,
     /// Cached lossy UTF-8 display form (`Row::name`, sort/render source).
-    display_names: Vec<String>,
+    /// `None` when `raw_names[i]` is already valid UTF-8 and borrowed directly.
+    display_names: Vec<Option<Box<str>>>,
     /// Cached casefolded display form (case-insensitive sort key, Task 4.2).
-    casefolded: Vec<String>,
+    /// `None` when the display form is already lowercase ASCII.
+    casefolded: Vec<Option<Box<str>>>,
     /// Cached [`NameKey`] — everything a view-order comparison needs for
     /// the common case, in one contiguous 28-byte record (Task 7.4).
     keys: Vec<NameKey>,
@@ -364,16 +366,33 @@ impl Columns {
         self.object_identities.reserve(additional);
         self.occupied.reserve(additional);
     }
+    fn display_name(&self, idx: usize) -> Option<&str> {
+        if let Some(Some(owned)) = self.display_names.get(idx) {
+            return Some(owned);
+        }
+        self.raw_names.get(idx).and_then(|n| n.as_os_str().to_str())
+    }
+
+    fn casefolded_name(&self, idx: usize) -> &str {
+        if let Some(Some(owned)) = self.casefolded.get(idx) {
+            return owned;
+        }
+        self.display_name(idx).unwrap_or("")
+    }
 }
 
-/// Fast ASCII-accelerated casefold matching `str::to_lowercase()` exactly for
-/// all ASCII strings (99%+ of filenames) while falling back to full Unicode
-/// `to_lowercase()` for non-ASCII names.
-fn fast_casefold(display: &str) -> String {
+/// Fast ASCII-accelerated casefold returning `None` when `display` is already
+/// lowercase ASCII (avoiding a heap allocation for 95%+ of filenames) and
+/// falling back to `to_ascii_lowercase` / full Unicode `to_lowercase` otherwise.
+fn fast_casefold_optional(display: &str) -> Option<Box<str>> {
     if display.is_ascii() {
-        display.to_ascii_lowercase()
+        if display.bytes().any(|b| b.is_ascii_uppercase()) {
+            Some(display.to_ascii_lowercase().into_boxed_str())
+        } else {
+            None
+        }
     } else {
-        display.to_lowercase()
+        Some(display.to_lowercase().into_boxed_str())
     }
 }
 
@@ -533,7 +552,7 @@ impl ListingTable {
             if self.columns.occupied[index] && flags.is_tree_folder() {
                 visit(
                     &self.columns.raw_names[index],
-                    &self.columns.casefolded[index],
+                    self.columns.casefolded_name(index),
                     flags.is_hidden(),
                     flags.is_symlink(),
                 );
@@ -907,7 +926,7 @@ impl ListingTable {
             return None;
         }
         Some(RowRef {
-            name: self.columns.display_names.get(idx)?.as_str(),
+            name: self.columns.display_name(idx)?,
             size: *self.columns.sizes.get(idx)?,
             size_cached: *self.columns.size_state.get(idx)? == SizeState::Exact,
             mtime: *self.columns.mtimes.get(idx)?,
@@ -1148,9 +1167,12 @@ impl ListingTable {
             );
         }
         let target_name = if case_insensitive {
-            self.columns.casefolded[cursor_idx].as_bytes()
+            self.columns.casefolded_name(cursor_idx).as_bytes()
         } else {
-            self.columns.display_names[cursor_idx].as_bytes()
+            self.columns
+                .display_name(cursor_idx)
+                .unwrap_or("")
+                .as_bytes()
         };
         let target_ext = extension_of(target_name);
         let mut matched = Vec::new();
@@ -1162,9 +1184,9 @@ impl ListingTable {
                 continue;
             }
             let candidate_name = if case_insensitive {
-                self.columns.casefolded[idx].as_bytes()
+                self.columns.casefolded_name(idx).as_bytes()
             } else {
-                self.columns.display_names[idx].as_bytes()
+                self.columns.display_name(idx).unwrap_or("").as_bytes()
             };
             if extension_of(candidate_name) == target_ext {
                 matched.push(id);
@@ -1829,10 +1851,22 @@ impl ListingTable {
     /// call this in a loop and rebuild the view once at the end.
     fn push_entry(&mut self, entry: DirEntry) -> EntryId {
         let DirEntry { name, metadata } = entry;
-        let display = name.display();
-        let casefolded = fast_casefold(&display);
         let flags = EntryFlags::from(&metadata);
-        let key = NameKey::new(flags.is_dir(), &casefolded);
+        let (display, casefolded, key) = match name.as_os_str().to_str() {
+            Some(valid_utf8) => {
+                let casefolded = fast_casefold_optional(valid_utf8);
+                let folded_str = casefolded.as_deref().unwrap_or(valid_utf8);
+                let key = NameKey::new(flags.is_dir(), folded_str);
+                (None, casefolded, key)
+            }
+            None => {
+                let display = name.display().into_boxed_str();
+                let casefolded = fast_casefold_optional(&display);
+                let folded_str = casefolded.as_deref().unwrap_or(&display);
+                let key = NameKey::new(flags.is_dir(), folded_str);
+                (Some(display), casefolded, key)
+            }
+        };
         let raw_size = metadata.size;
         let mtime = metadata.mtime;
         let attributes: PackedAttributes = metadata.attributes.into();
@@ -1898,8 +1932,8 @@ impl ListingTable {
         &mut self,
         i: usize,
         name: VfsName,
-        display: String,
-        casefolded: String,
+        display: Option<Box<str>>,
+        casefolded: Option<Box<str>>,
         key: NameKey,
         size: u64,
         size_state: SizeState,
@@ -1980,9 +2014,14 @@ impl ListingTable {
             .columns
             .display_names
             .iter()
-            .map(String::capacity)
+            .filter_map(|s| s.as_deref().map(str::len))
             .sum();
-        let casefolded_bytes: usize = self.columns.casefolded.iter().map(String::capacity).sum();
+        let casefolded_bytes: usize = self
+            .columns
+            .casefolded
+            .iter()
+            .filter_map(|s| s.as_deref().map(str::len))
+            .sum();
         let raw_name_bytes: usize = self
             .columns
             .raw_names
@@ -2686,11 +2725,7 @@ fn entry_from_row(row: Row) -> DirEntry {
 
 /// Cached casefolded display name for `id`, or `""` if out of range.
 fn casefolded_name(columns: &Columns, id: EntryId) -> &str {
-    columns
-        .casefolded
-        .get(id.index())
-        .map(String::as_str)
-        .unwrap_or("")
+    columns.casefolded_name(id.index())
 }
 
 /// Filter `source` (assumed already in view order) down to ids whose cached
