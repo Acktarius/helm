@@ -5173,6 +5173,15 @@ impl Engine {
             if *options == crate::TransferOptions::default() {
                 return Ok(());
             }
+            // Opt-in fast write mode (ADR-0197) is valid on Unpack in addition
+            // to Copy/Move; other transfer options still require Copy/Move.
+            if matches!(&spec.request, JobRequest::Unpack { .. })
+                && options.filter.is_none()
+                && !options.verify
+                && options.speed_limit.is_none()
+            {
+                return Ok(());
+            }
             return Err(OpsError::InvalidRequest {
                 message: "transfer options require a copy or move request".into(),
             });
@@ -8673,7 +8682,14 @@ fn run_item(
         ownership,
         checkpoint: &checkpoint,
     });
-    let require_copy_proof = wants_copy_proof
+    let spec = lock(&shared.jobs)
+        .get(&id)
+        .map(|record| record.spec.clone());
+    let fast_write = spec
+        .as_deref()
+        .is_some_and(|spec| spec.transfer_options.fast_write);
+    let require_copy_proof = !fast_write
+        && wants_copy_proof
         && target_caps.is_some_and(|capabilities| capabilities.strong_mutation_proof);
     let ctx = ItemContext {
         provider: &*shared.provider,
@@ -8684,14 +8700,12 @@ fn run_item(
         on_copy_path: None,
         force_generic_copy: false,
         require_copy_proof,
+        fast_write,
         trash: &*shared.trash,
         overwrite_backup,
     };
     // An explicit rename observes its source before mutation. Bulk moves and
     // copies do not open an identity handle per item.
-    let spec = lock(&shared.jobs)
-        .get(&id)
-        .map(|record| record.spec.clone());
     let request = spec.as_deref().map(|spec| &spec.request);
     let observe_arrival = matches!(request, Some(JobRequest::Rename { .. }));
     let arrival_identity = if observe_arrival {
@@ -10066,6 +10080,7 @@ fn trash_group_step(
         on_copy_path: None,
         force_generic_copy: false,
         require_copy_proof: false,
+        fast_write: false,
         trash: &*shared.trash,
         overwrite_backup: None,
     };

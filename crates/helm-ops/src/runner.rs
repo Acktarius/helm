@@ -301,6 +301,8 @@ pub enum ItemMutation {
 /// and free of internal paths and error text.
 pub(crate) const UNPROVEN_RESULT_REASON: &str =
     "Undo is unavailable here: this location cannot prove the new item is unchanged";
+const FAST_WRITE_UNPROVEN_REASON: &str =
+    "Undo is unavailable: Fast write mode skips per-file undo proofs";
 const UNKEPT_REPLACEMENT_REASON: &str = "Undo is unavailable: the replaced item could not be kept";
 const ATTRIBUTES_UNDO_UNAVAILABLE_REASON: &str = "Undo is unavailable for attribute changes";
 /// Undo barrier reason published after a restore-from-trash job settles.
@@ -325,6 +327,11 @@ fn created_or_unavailable(
 }
 
 fn created_directory_facts(target: &VPath, ctx: &ItemContext<'_>) -> Vec<ItemMutation> {
+    if ctx.fast_write {
+        return vec![ItemMutation::Irreversible {
+            reason: FAST_WRITE_UNPROVEN_REASON.to_owned(),
+        }];
+    }
     let mut facts = created_or_unavailable(target, ctx.provider.capture_mutation_proof(target));
     if let Ok(Some(identity)) = ctx.provider.observe_identity(target) {
         facts.push(ItemMutation::ObservedEntry {
@@ -343,7 +350,11 @@ pub(crate) fn published_mutation(
 ) -> Vec<ItemMutation> {
     let Some(proof) = proof else {
         return vec![ItemMutation::Irreversible {
-            reason: UNPROVEN_RESULT_REASON.to_owned(),
+            reason: if ctx.fast_write {
+                FAST_WRITE_UNPROVEN_REASON.to_owned()
+            } else {
+                UNPROVEN_RESULT_REASON.to_owned()
+            },
         }];
     };
     if !overwrite {
@@ -467,6 +478,9 @@ pub struct ItemContext<'a> {
     /// this only for durable work whose live provider identity is valid and
     /// whose target provider advertises strong proof support.
     pub require_copy_proof: bool,
+    /// Opt-in fast write mode (ADR-0197): create brand-new unverified files
+    /// directly without staging, rename, or per-file undo proofs.
+    pub fast_write: bool,
     /// Platform trash port for [`ItemAction::Trash`]. Production injects
     /// [`helm_platform::trash::OsTrash`]; tests inject
     /// [`helm_platform::trash::FakeTrash`].
@@ -904,6 +918,7 @@ fn execute_pack_members_inner(
                 // Naming an archive grants no overwrite permission, including
                 // when an occupant arrives after encoding began.
                 no_replace: items[0].has_named_target() && !overwrite,
+                direct_new_file: false,
             },
         },
     ) {
@@ -1153,10 +1168,11 @@ fn publish_empty_file(
         WriteOptions {
             staging_tag: ctx.staging_tag.clone(),
             // The empty file's proof becomes its undo fact.
-            require_proof: true,
+            require_proof: !ctx.fast_write,
             // A supplied name grants no replacement permission. Explicit
             // Overwrite retains its normal stashed/replacing publication.
             no_replace,
+            direct_new_file: ctx.fast_write && no_replace,
         },
     )?;
     writer
@@ -2553,10 +2569,11 @@ fn copy_bytes_evidenced(
             target,
             FastCopyOptions {
                 staging_tag: ctx.staging_tag.clone(),
-                require_proof: ctx.require_copy_proof,
+                require_proof: !ctx.fast_write && ctx.require_copy_proof,
                 // `execute_copy` decides: no-replace for a destination planned
                 // free, replacing once the policy has been applied.
                 no_replace,
+                direct_new_file: ctx.fast_write && no_replace && verify.is_none(),
             },
             &mut on_segment,
         ) {
@@ -2640,12 +2657,14 @@ fn copy_bytes_generic(
     if verify.is_some_and(|hooks| hooks.move_source) {
         reader.enable_mutation_proof();
     }
+    let direct_new_file = ctx.fast_write && no_replace && verify.is_none();
     // The selected destination's contract governs this attempt, not a router's
     // conservative pathless capability intersection.
-    let proof = if ctx
-        .provider
-        .capabilities_at(target)
-        .is_ok_and(|caps| caps.atomic_publish)
+    let proof = if !direct_new_file
+        && ctx
+            .provider
+            .capabilities_at(target)
+            .is_ok_and(|caps| caps.atomic_publish)
     {
         crate::RetryProof::AtomicStagingAbandoned
     } else {
@@ -2658,21 +2677,53 @@ fn copy_bytes_generic(
             target,
             WriteOptions {
                 staging_tag: ctx.staging_tag.clone(),
-                // Always requested, unlike `FastCopyOptions::require_proof`:
+                // Always requested in safe mode, unlike `FastCopyOptions::require_proof`:
                 // `ctx.require_copy_proof` decides whether a proof is worth giving
-                // up the native fast path for, not whether one is consumed. Every
-                // streamed proof becomes the item's undo fact via
-                // `published_mutation` — including large files and cross-mount
-                // copies that stream because no fast path exists — so skipping it
-                // here would turn undoable copies into undo barriers.
-                require_proof: true,
+                // up the native fast path for, not whether one is consumed. In opt-in
+                // fast write mode (ADR-0197), per-file undo proofs are intentionally
+                // skipped for brand-new unverified files.
+                require_proof: !ctx.fast_write,
                 // As for the fast copy above: chosen by `execute_copy`.
                 no_replace,
+                direct_new_file,
             },
         )
         .map_err(failed)?;
 
-    let mut buf = vec![0u8; CHUNK];
+    std::thread_local! {
+        static GENERIC_COPY_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let buf = GENERIC_COPY_BUF.with(|cell| {
+        let mut v = cell.borrow_mut().split_off(0);
+        if v.len() != CHUNK {
+            v.resize(CHUNK, 0);
+        }
+        v
+    });
+    struct ReturnBuf(Vec<u8>);
+    impl std::ops::Deref for ReturnBuf {
+        type Target = [u8];
+        fn deref(&self) -> &[u8] {
+            &self.0
+        }
+    }
+    impl std::ops::DerefMut for ReturnBuf {
+        fn deref_mut(&mut self) -> &mut [u8] {
+            &mut self.0
+        }
+    }
+    impl Drop for ReturnBuf {
+        fn drop(&mut self) {
+            let buf = std::mem::take(&mut self.0);
+            GENERIC_COPY_BUF.with(|cell| {
+                let mut slot = cell.borrow_mut();
+                if slot.is_empty() {
+                    *slot = buf;
+                }
+            });
+        }
+    }
+    let mut buf = ReturnBuf(buf);
     let mut source_hash = verify.map(|_| Sha256Hasher::new());
     let mut moved: u64 = 0;
     let mut announced: u64 = 0;
@@ -2684,14 +2735,14 @@ fn copy_bytes_generic(
         if ctx.control.interrupted() {
             return Err(failed(INTERRUPTED));
         }
-        let read = read_transfer_chunk(&ctx.control, &mut reader, &mut buf)
+        let read = read_transfer_chunk(&ctx.control, &mut reader, &mut buf.0)
             .map_err(|error| failed(read_error(error)))?;
         if read == 0 {
             break;
         }
-        writer.write_all(&buf[..read]).map_err(failed)?;
+        writer.write_all(&buf.0[..read]).map_err(failed)?;
         if let Some(hash) = &mut source_hash {
-            hash.update(&buf[..read]);
+            hash.update(&buf.0[..read]);
         }
         moved = moved.saturating_add(read as u64);
 
@@ -3348,6 +3399,7 @@ mod tests {
             on_copy_path: None,
             force_generic_copy: false,
             require_copy_proof: false,
+            fast_write: false,
             trash: &trash,
             overwrite_backup: None,
         };
@@ -3383,6 +3435,7 @@ mod tests {
             on_copy_path: None,
             force_generic_copy: false,
             require_copy_proof: false,
+            fast_write: false,
             trash: &trash,
             overwrite_backup: None,
         };

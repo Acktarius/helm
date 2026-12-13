@@ -254,3 +254,80 @@ fn rejected_index_defaults_return_a_typed_error_and_fix() {
         assert!(!store.exists());
     }
 }
+
+#[test]
+fn performance_settings_preview_save_and_reject_invalid_write_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("settings.toml");
+
+    // Defaults
+    assert_eq!(
+        success(settings(
+            &store,
+            &["get", "performance.write_mode", "--json"]
+        )),
+        json!({"field": "performance.write_mode", "value": "safe"})
+    );
+    assert_eq!(
+        success(settings(
+            &store,
+            &["get", "performance.ntfs_mft_scan", "--json"]
+        )),
+        json!({"field": "performance.ntfs_mft_scan", "value": false})
+    );
+
+    // Dry-run preview writes nothing
+    assert_eq!(
+        success(settings(
+            &store,
+            &[
+                "set",
+                "performance.write_mode",
+                "fast",
+                "--dry-run",
+                "--json"
+            ]
+        )),
+        json!({"field": "performance.write_mode", "before": "safe", "value": "fast", "dry_run": true})
+    );
+    assert!(!store.exists());
+
+    // Invalid write_mode returns typed refusal with fix
+    let invalid = settings(
+        &store,
+        &[
+            "set",
+            "performance.write_mode",
+            "turbo",
+            "--dry-run",
+            "--json",
+        ],
+    );
+    assert_eq!(invalid.status.code(), Some(1));
+    let invalid_json: Value = serde_json::from_slice(&invalid.stderr).unwrap();
+    assert_eq!(invalid_json["kind"], "SettingsInvalidChoice");
+    assert_eq!(invalid_json["target"], "performance.write_mode");
+    assert!(invalid_json["action"]
+        .as_str()
+        .unwrap()
+        .contains("safe or fast"));
+
+    // Save both settings and read them back
+    assert_eq!(
+        success(settings(
+            &store,
+            &["set", "performance.write_mode", "fast", "--json"]
+        )),
+        json!({"field": "performance.write_mode", "value": "fast", "dry_run": false})
+    );
+    assert_eq!(
+        success(settings(
+            &store,
+            &["set", "performance.ntfs_mft_scan", "true", "--json"]
+        )),
+        json!({"field": "performance.ntfs_mft_scan", "value": true, "dry_run": false})
+    );
+    let shown = success(settings(&store, &["show", "--json"]));
+    assert_eq!(shown["performance"]["write_mode"], "fast");
+    assert_eq!(shown["performance"]["ntfs_mft_scan"], true);
+}

@@ -85,6 +85,8 @@ fn run_post_publish_test_hook() {
 pub(crate) enum PublishTestEvent {
     /// The staged artefact was renamed onto its final name.
     Rename,
+    /// A direct-new-file write completed in place without staging or rename (ADR-0197).
+    DirectComplete,
 }
 
 #[cfg(test)]
@@ -617,12 +619,139 @@ pub(crate) fn parent_refusal(parent: &Path, display: impl FnOnce() -> String) ->
 /// After an unchecked no-replace publish failed: is a directory in the way?
 /// Answers the occupant outcome [`refuse_directory_destination`] gives it
 /// under no-replace.
-fn directory_occupant(dest: &Path, dest_vpath: &VPath) -> Option<VfsError> {
+pub(crate) fn directory_occupant(dest: &Path, dest_vpath: &VPath) -> Option<VfsError> {
     fs::symlink_metadata(dest)
         .is_ok_and(|meta| meta.is_dir())
         .then(|| VfsError::AlreadyExists {
             path: dest_vpath.display(),
         })
+}
+
+/// Map a failed exclusive direct-create (`File::create_new`) onto the same
+/// VFS error variants a no-replace staged publish produces, without touching
+/// any existing occupant.
+pub(crate) fn map_direct_create_err(err: io::Error, dest: &Path, dest_vpath: &VPath) -> VfsError {
+    if err.kind() == io::ErrorKind::AlreadyExists {
+        return VfsError::AlreadyExists {
+            path: dest_vpath.display(),
+        };
+    }
+    if let Some(dir_err) = directory_occupant(dest, dest_vpath) {
+        return dir_err;
+    }
+    VfsError::Io {
+        message: format!("cannot create {}: {err}", dest_vpath.display()),
+    }
+}
+
+/// Writes directly into a brand-new destination file without staging or
+/// rename (ADR-0197 opt-in fast write mode).
+///
+/// Only constructed when `WriteOptions::direct_new_file && no_replace && !require_proof`.
+/// Uses `File::create_new` so an existing occupant is refused atomically with
+/// `AlreadyExists` without ever modifying or deleting it; if abandoned or
+/// dropped before `finish`, removes the partial file this handle created.
+pub(crate) struct DirectFile {
+    /// `None` once finished or abandoned so cleanup only removes a partial
+    /// file created by this handle.
+    file: Option<fs::File>,
+    dest: PathBuf,
+    dest_vpath: VPath,
+    /// Keeps the bound provider root alive across the write lifetime.
+    _bound_root: BoundRoot,
+}
+
+impl DirectFile {
+    pub(crate) fn create(
+        dest: PathBuf,
+        dest_vpath: VPath,
+        mutation_lock: MutationLock,
+        bound_root: BoundRoot,
+    ) -> Result<Self> {
+        let file = {
+            let _guard = acquire_shared_mutation_lock(&mutation_lock)?;
+            bound_root.revalidate()?;
+            if is_owned_internal_path(&dest) {
+                return Err(VfsError::InvalidInput {
+                    message: format!(
+                        "cannot publish {} over a private undo backup",
+                        dest_vpath.display()
+                    ),
+                });
+            }
+            fs::File::create_new(&dest)
+                .map_err(|err| map_direct_create_err(err, &dest, &dest_vpath))?
+        };
+        Ok(Self {
+            file: Some(file),
+            dest,
+            dest_vpath,
+            _bound_root: bound_root,
+        })
+    }
+
+    fn discard(&mut self) {
+        if self.file.take().is_some() {
+            let _ = fs::remove_file(&self.dest);
+        }
+    }
+
+    fn complete(&mut self) -> Result<()> {
+        let mut file = self.file.take().ok_or_else(|| VfsError::Other {
+            message: format!(
+                "write handle for {} completed twice",
+                self.dest_vpath.display()
+            ),
+        })?;
+        if let Err(err) = file.flush() {
+            drop(file);
+            let _ = fs::remove_file(&self.dest);
+            return Err(VfsError::Io {
+                message: format!("flushing {}: {err}", self.dest_vpath.display()),
+            });
+        }
+        drop(file);
+        #[cfg(test)]
+        record_publish_event(PublishTestEvent::DirectComplete);
+        Ok(())
+    }
+}
+
+impl Drop for DirectFile {
+    fn drop(&mut self) {
+        self.discard();
+    }
+}
+
+impl WriteSink for DirectFile {
+    fn write_chunk(&mut self, buf: &[u8]) -> Result<usize> {
+        let file = self.file.as_mut().ok_or_else(|| VfsError::Other {
+            message: format!(
+                "write handle for {} used after it was completed or abandoned",
+                self.dest_vpath.display()
+            ),
+        })?;
+        file.write(buf).map_err(|err| VfsError::Io {
+            message: format!("write {}: {err}", self.dest_vpath.display()),
+        })
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        self.complete()
+    }
+
+    fn finish_with_proof(&mut self) -> Result<WritePublication> {
+        self.complete()?;
+        Ok(WritePublication { proof: None })
+    }
+
+    fn check_staged(&mut self, _check: &mut StagedCheck<'_>) -> Result<CheckVerdict> {
+        Err(VfsError::Unsupported { op: "check_staged" })
+    }
+
+    fn abandon(&mut self) {
+        self.discard();
+    }
 }
 
 /// Refuse a directory destination, then publish — or, where
@@ -1089,6 +1218,199 @@ mod precheck_tests {
                 PrecheckTestEvent::Destination,
             ],
             "a replacing write checks parent and destination at open and publish"
+        );
+    }
+
+    #[test]
+    fn direct_new_file_write_completes_without_staging_or_rename() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        let dest = VPath::parse("/direct.bin").expect("vpath");
+
+        observe_publish_events();
+        let mut handle = provider
+            .write(
+                &dest,
+                WriteOptions {
+                    no_replace: true,
+                    direct_new_file: true,
+                    ..Default::default()
+                },
+            )
+            .expect("open direct write");
+        handle.write_all(b"direct payload").expect("write");
+        let publication = handle.finish_with_proof().expect("finish");
+        let events = take_publish_events();
+
+        assert!(publication.proof.is_none());
+        assert_eq!(events, vec![PublishTestEvent::DirectComplete]);
+        assert_eq!(
+            fs::read(dir.path().join("direct.bin")).expect("read"),
+            b"direct payload"
+        );
+        assert_eq!(staging_leftovers(dir.path()), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn direct_new_file_write_refuses_existing_file_and_cleans_up_abandoned() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("existing.bin"), b"original").expect("seed");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+
+        let err = provider
+            .write(
+                &VPath::parse("/existing.bin").expect("vpath"),
+                WriteOptions {
+                    no_replace: true,
+                    direct_new_file: true,
+                    ..Default::default()
+                },
+            )
+            .expect_err("must refuse existing file");
+        assert!(matches!(err, VfsError::AlreadyExists { .. }), "{err:?}");
+        assert_eq!(
+            fs::read(dir.path().join("existing.bin")).expect("read existing"),
+            b"original",
+            "existing occupant must remain untouched"
+        );
+
+        let abandoned = VPath::parse("/abandoned.bin").expect("vpath");
+        let mut handle = provider
+            .write(
+                &abandoned,
+                WriteOptions {
+                    no_replace: true,
+                    direct_new_file: true,
+                    ..Default::default()
+                },
+            )
+            .expect("open");
+        handle.write_all(b"partial").expect("write");
+        drop(handle);
+        assert!(
+            !dir.path().join("abandoned.bin").exists(),
+            "dropping an unfinished direct write must remove its partial file"
+        );
+    }
+
+    #[test]
+    fn direct_new_file_still_stages_overwrites_and_proof_writes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("target.bin"), b"before").expect("seed");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+
+        observe_publish_events();
+        let mut handle = provider
+            .write(
+                &VPath::parse("/target.bin").expect("vpath"),
+                WriteOptions {
+                    no_replace: false,
+                    direct_new_file: true,
+                    ..Default::default()
+                },
+            )
+            .expect("open overwrite");
+        handle.write_all(b"after").expect("write");
+        handle.finish().expect("finish");
+        assert_eq!(
+            take_publish_events(),
+            vec![PublishTestEvent::Rename],
+            "overwrites must always stay staged and atomic even when direct_new_file is set"
+        );
+        assert_eq!(fs::read(dir.path().join("target.bin")).unwrap(), b"after");
+
+        observe_publish_events();
+        let mut handle = provider
+            .write(
+                &VPath::parse("/proved.bin").expect("vpath"),
+                WriteOptions {
+                    no_replace: true,
+                    require_proof: true,
+                    direct_new_file: true,
+                    ..Default::default()
+                },
+            )
+            .expect("open proved");
+        handle.write_all(b"proved").expect("write");
+        let publication = handle.finish_with_proof().expect("finish");
+        assert!(publication.proof.is_some());
+        assert_eq!(
+            take_publish_events(),
+            vec![PublishTestEvent::Rename],
+            "proof-requiring writes must stay staged"
+        );
+    }
+
+    #[test]
+    fn direct_new_file_fast_copy_copies_directly_and_refuses_occupant() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("src.bin"), b"small direct copy").expect("seed src");
+        fs::write(dir.path().join("taken.bin"), b"keep me").expect("seed taken");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        if !provider.capabilities().fast_copy {
+            return;
+        }
+
+        observe_publish_events();
+        let report = provider
+            .fast_copy(
+                &VPath::parse("/src.bin").expect("vpath"),
+                &VPath::parse("/dst.bin").expect("vpath"),
+                FastCopyOptions {
+                    no_replace: true,
+                    direct_new_file: true,
+                    ..Default::default()
+                },
+                &mut |_| true,
+            )
+            .expect("direct fast_copy");
+        assert_eq!(report.bytes_copied, b"small direct copy".len() as u64);
+        assert!(report.proof.is_none());
+        assert_eq!(
+            take_publish_events(),
+            vec![PublishTestEvent::DirectComplete]
+        );
+        assert_eq!(
+            fs::read(dir.path().join("dst.bin")).expect("read dst"),
+            b"small direct copy"
+        );
+
+        let err = provider
+            .fast_copy(
+                &VPath::parse("/src.bin").expect("vpath"),
+                &VPath::parse("/taken.bin").expect("vpath"),
+                FastCopyOptions {
+                    no_replace: true,
+                    direct_new_file: true,
+                    ..Default::default()
+                },
+                &mut |_| true,
+            )
+            .expect_err("must refuse existing file");
+        assert!(matches!(err, VfsError::AlreadyExists { .. }), "{err:?}");
+        assert_eq!(
+            fs::read(dir.path().join("taken.bin")).expect("read taken"),
+            b"keep me"
+        );
+
+        // Overwrite with direct_new_file: true MUST still stage and rename!
+        observe_publish_events();
+        provider
+            .fast_copy(
+                &VPath::parse("/src.bin").expect("vpath"),
+                &VPath::parse("/taken.bin").expect("vpath"),
+                FastCopyOptions {
+                    no_replace: false,
+                    direct_new_file: true,
+                    ..Default::default()
+                },
+                &mut |_| true,
+            )
+            .expect("overwrite fast_copy");
+        assert_eq!(take_publish_events(), vec![PublishTestEvent::Rename]);
+        assert_eq!(
+            fs::read(dir.path().join("taken.bin")).expect("read overwritten"),
+            b"small direct copy"
         );
     }
 }

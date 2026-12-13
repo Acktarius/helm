@@ -103,6 +103,7 @@ impl TransferDialog {
                 self.validation.as_ref().and_then(|v| v.verify.as_ref()),
             ),
             speed_limit: self.speed_limit.as_ref().ok().copied().flatten(),
+            fast_write: None,
         }
     }
 

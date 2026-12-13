@@ -2339,6 +2339,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some(key.clone()),
             Some("Set archive.remember_passwords to while_open or until_exit."),
         ),
+        CoreError::SettingsInvalidChoice { key, .. } if key == "performance.write_mode" => (
+            Kind::SettingsInvalidChoice,
+            Some(key.clone()),
+            Some("Set performance.write_mode to safe or fast."),
+        ),
         CoreError::SettingsInvalidChoice { key, .. } => (
             Kind::SettingsInvalidChoice,
             Some(key.clone()),

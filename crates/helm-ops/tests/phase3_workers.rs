@@ -34,6 +34,7 @@ impl VfsProvider for ThreadRecordingProvider {
                 staging_tag: opts.staging_tag,
                 require_proof: opts.require_proof,
                 no_replace: opts.no_replace,
+                direct_new_file: opts.direct_new_file,
             },
         )?;
         let mut bytes = 0;

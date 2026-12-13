@@ -67,6 +67,7 @@ fn publish(item: &PlanItem, ctx: &ItemContext<'_>) -> Result<Option<u64>, VfsErr
                 no_replace: false,
                 staging_tag: ctx.staging_tag.clone(),
                 require_proof: false,
+                direct_new_file: false,
             },
         )
         .map_err(|error| {

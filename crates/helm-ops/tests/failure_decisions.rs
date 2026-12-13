@@ -119,6 +119,7 @@ impl VfsProvider for TransientRead {
                 staging_tag: opts.staging_tag,
                 require_proof: opts.require_proof,
                 no_replace: opts.no_replace,
+                direct_new_file: opts.direct_new_file,
             },
         )?;
         writer.write_all(&bytes)?;

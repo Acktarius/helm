@@ -2185,6 +2185,11 @@ impl Workspace {
         );
         let options = if request.transfer_destination().is_some() {
             self.resolve_transfer_options(&helm_api::TransferOptions::default())
+        } else if matches!(&request, helm_ops::JobRequest::Unpack { .. }) {
+            helm_ops::TransferOptions {
+                fast_write: self.resolve_fast_write(None),
+                ..helm_ops::TransferOptions::default()
+            }
         } else {
             helm_ops::TransferOptions::default()
         };

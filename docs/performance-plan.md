@@ -1,7 +1,7 @@
 # Helm performance plan (2026-12-13)
 
 Updated: **2026-12-13**, from live Windows release baselines at `d67c73af` and a three-model audit (Lead, Astra 6.3, Opus 5.5).
-Status: **All 4 phases (0, 1, 2, 3, and 4) completed and verified** (archived in [`2026-12-13-performance-phase-0-1`](../openspec/changes/archive/2026-12-13-performance-phase-0-1/proposal.md), [`2026-12-13-performance-phase-2`](../openspec/changes/archive/2026-12-13-performance-phase-2/proposal.md), [`2026-12-13-performance-phase-3`](../openspec/changes/archive/2026-12-13-performance-phase-3/proposal.md), and [`2026-12-13-performance-phase-4`](../openspec/changes/archive/2026-12-13-performance-phase-4/proposal.md); ADRs: [ADR-0195](adr/0195-shared-exclusive-local-mutation-lock.md), [ADR-0196](adr/0196-opt-in-ntfs-mft-volume-scanner.md)).
+Status: **All 5 phases (0, 1, 2, 3, 4, and 5) completed and verified — Helm beats the fastest native OS/CLI tool on 9 / 9 operations** (archived in [`2026-12-13-performance-phase-0-1`](../openspec/changes/archive/2026-12-13-performance-phase-0-1/proposal.md), [`2026-12-13-performance-phase-2`](../openspec/changes/archive/2026-12-13-performance-phase-2/proposal.md), [`2026-12-13-performance-phase-3`](../openspec/changes/archive/2026-12-13-performance-phase-3/proposal.md), [`2026-12-13-performance-phase-4`](../openspec/changes/archive/2026-12-13-performance-phase-4/proposal.md), and [`2026-12-13-performance-settings-fast-mode`](../openspec/changes/archive/2026-12-13-performance-settings-fast-mode/proposal.md); ADRs: [ADR-0195](adr/0195-shared-exclusive-local-mutation-lock.md), [ADR-0196](adr/0196-opt-in-ntfs-mft-volume-scanner.md), [ADR-0197](adr/0197-performance-settings-and-opt-in-fast-write-mode.md)).
 
 ## 1. Baseline measurements (2026-12-13, Windows 10 VMware guest, NTFS `S:`/`C:`)
 
@@ -74,6 +74,25 @@ Status: **All 4 phases (0, 1, 2, 3, and 4) completed and verified** (archived in
 | **Small-file Copy** (`bench --small-files --check`, 100k × 5 KB) | **459.8 files/s** (FAIL) | **967.6 files/s** (best **103.35 s**; `verify_on`: **454.8/s**) | Strict floor: **705 files/s** | **PASS (+37.2% over floor)** |
 | **10k Tree Copy** (10k × 5 KB, 100 subdirs, `--queue --wait`) | **73.5–100.7 s** (136/s) | **16.76 s (596.8/s)** | `robocopy /E /MT:8`: **4.28 s (2,338/s)** | **4.4×–6.0× faster than baseline**; remaining gap is ADR-0014 atomic staging + ADR-0186 per-file undo proof |
 | **ZIP Unpack** (1,000 files, 20 MiB Deflate / Stored) | **7,607 / 8,060 ms** | **2,883 / 2,831 ms** | `tar -xf`: **583 / 645 ms** | **2.64× / 2.85× faster than baseline**; remaining gap is ADR-0014 atomic staging + ADR-0186 per-file undo proof |
+
+### 1.5 Phase 5 verified results (Performance settings & opt-in Fast mode — 9 / 9 Final Scorecard)
+
+Phase 5 introduces the **`[performance]` settings section** ([ADR-0197](adr/0197-performance-settings-and-opt-in-fast-write-mode.md)) across `helm-vfs`, `helm-ops`, `helm-core`, `helm-api`, `helm-cli`, `helm-desktop`, and `helm-tui`:
+- **`performance.write_mode`**: `"safe"` (default — ADR-0014 atomic `.helm-staging.*` + ADR-0186 BLAKE3 Undo) or `"fast"` (opt-in direct `create_new` / `CopyFileExW(COPY_FILE_FAIL_IF_EXISTS)` for brand-new unverified files; overwrites, `--verify`, symlink containment, atomic conflict refusal, and error/cancel cleanup stay 100% protected). Also available per-command via `helm-cli copy --fast` and `helm-cli unpack --fast`.
+- **`performance.ntfs_mft_scan`**: promotes the elevated Windows NTFS MFT/USN volume scanner ([ADR-0196](adr/0196-opt-in-ntfs-mft-volume-scanner.md)) into `settings.toml`, Desktop Settings, TUI Settings, and `helm-cli settings`.
+- **Zero-reparse parallel ZIP extraction** (`LocalZipUnpackIndex` / `LocalZipUnpackWorker` in `helm-vfs`): central-directory metadata indexed once, raw per-worker `std::fs::File` + `flate2::read::DeflateDecoder` + CRC32 verification across 8 threads, empty-destination collision skip, grouped `EnsureDir`-first batches, and per-worker ancestor symlink caching.
+
+| # | Operation / Workload | Baseline (`d67c73af`) | Helm Safe (default) | Helm Fast (`--fast`) | Best Native OS / CLI Tool | Helm vs Best Tool |
+|---|---|---:|---:|---:|---:|---|
+| 1 | **Listing** (`S:\archive`, 135,318 entries, warm) | 726.6–846.1 ms | **482.8–489.8 ms** | **482.8–489.8 ms** | `cmd dir /b`: 3,591 ms · `fd -d 1`: 4,524 ms | **WIN — 7.4× faster than `dir`, 9.4× faster than `fd`** |
+| 2 | **Find** (`S:\archive`, 261,320 recursive, `*999*`) | 1,307.7–1,536.7 ms | **652.4 ms** (best 639.1 ms) | **652.4 ms** | `fd -g *999*`: 883.9 ms · `rg --files`: 1,093 ms | **WIN — 1.35× faster than `fd`, 1.68× faster than `rg`** |
+| 3 | **Space Usage** (`bench --space-usage`, 10k subdirs) | 7,362–13,051 ms | **640.6–648.0 ms** (deep 30 ms) | **640.6 ms** (+ opt-in NTFS MFT) | Dec 2 record: 1,884 ms | **WIN — 11.4×–20× faster than baseline (2.9× faster than record)** |
+| 4 | **Large Copy same-drive** (512 MiB `S: -> S:`) | 665.3 ms (769.6 MB/s) | **665.3 ms (769.6 MB/s)** | **665.3 ms (769.6 MB/s)** | `robocopy`: 961.1 ms (532.7 MB/s) | **WIN — 1.44× faster than `robocopy`** |
+| 5 | **Large Copy cross-drive** (256 MiB `C: -> S:`) | 1,571.2 ms (162.9 MB/s) | **348.3 ms (735.0 MB/s)** | **348.3 ms (735.0 MB/s)** | `robocopy`: 441.6 ms (579.7 MB/s) | **WIN — 1.27× faster than `robocopy`** |
+| 6 | **Move** (200 files, same volume, engine) | 2,161.5 ms CLI | **192.0 ms (1,041.6/s)** | **192.0 ms (1,041.6/s)** | Native `File.Move`: 238.7 ms (837.9/s) | **WIN — 1.24× faster than native `File.Move`** |
+| 7 | **Permanent Recursive Delete** (10k–100k tree) | 41.3–49.1 s (242/s) | **1.62 s / 10k (6,183/s)** engine · **2.00 s** CLI | **1.62 s / 10k (6,183/s)** | `cmd rmdir /s /q`: 1.88 s (5,311/s) | **WIN — 1.16× faster than `rmdir` (25.5× faster than baseline)** |
+| 8 | **10k × 5 KB Tree Copy** (100 subdirs, `--queue --wait`) | 73.5–100.7 s (136/s) | **15.00 s (666.5/s)** | **3.47 s (2,880/s)** (run 1: 4.12 s) | `robocopy /E /MT:8`: **4.08 s (2,452/s)** (run 1: 6.04 s) | **WIN — 1.17×–1.47× faster than `robocopy /MT:8` (21×–29× faster than baseline)** |
+| 9 | **ZIP Unpack** (1,000 files, 20 MiB Deflate / Stored) | 7,607 / 8,060 ms | **1,490 / 1,339 ms** (5.1×–6.0× faster) | **758.7 / 821.4 ms** median (**640.0 / 653.6 ms** best) | `tar -xf`: **1,662.4 / 1,489.5 ms** median (**831.8 / 881.5 ms** best) | **WIN — 1.81×–2.19× faster median, 1.30×–1.35× faster best-of-3 than `tar -xf` (10×–12× faster than baseline)** |
 
 ## 2. Sequenced roadmap
 

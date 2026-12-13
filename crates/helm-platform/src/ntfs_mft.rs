@@ -9,9 +9,18 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Environment toggle that enables opt-in elevated NTFS MFT/USN scanning.
 pub const OPT_IN_ENV: &str = "HELM_NTFS_MFT_SCAN";
+
+/// Settings-driven opt-in (`performance.ntfs_mft_scan`, ADR-0197).
+static SETTINGS_OPT_IN: AtomicBool = AtomicBool::new(false);
+
+/// Update the in-process settings opt-in for elevated NTFS MFT volume scans.
+pub fn set_settings_opt_in(enabled: bool) {
+    SETTINGS_OPT_IN.store(enabled, Ordering::Relaxed);
+}
 
 /// One NTFS Master File Table entry yielded by `FSCTL_ENUM_USN_DATA`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,8 +43,12 @@ impl NtfsMftEntry {
     }
 }
 
-/// Whether the user explicitly opted in via [`OPT_IN_ENV`] (`1` / `true`).
+/// Whether the user explicitly opted in via `performance.ntfs_mft_scan` or
+/// [`OPT_IN_ENV`] (`1` / `true`).
 pub fn is_opted_in() -> bool {
+    if SETTINGS_OPT_IN.load(Ordering::Relaxed) {
+        return true;
+    }
     std::env::var(OPT_IN_ENV)
         .ok()
         .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))

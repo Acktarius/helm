@@ -45,6 +45,7 @@ fn proof_required_fast_copy_falls_back_before_publishing_without_a_proof() {
                 staging_tag: None,
                 require_proof: true,
                 no_replace: false,
+                direct_new_file: false,
             },
             &mut |_| true,
         )
@@ -78,6 +79,7 @@ fn proof_required_fast_copy_falls_back_before_publishing_without_a_proof() {
                 staging_tag: None,
                 require_proof: true,
                 no_replace: true,
+                direct_new_file: false,
             },
             &mut |_| true,
         )

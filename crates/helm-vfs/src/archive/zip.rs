@@ -1222,18 +1222,31 @@ const PARALLEL_ZIP_STORED_STREAM_THRESHOLD: u64 = 256 * 1024;
 /// Built once per unpack job when the archive is a local unencrypted `.zip`
 /// with unique normalized file member paths (and bounded compressed member
 /// sizes). Each worker thread opens one [`LocalZipUnpackWorker`] against this
-/// shared index instead of re-opening the archive per member.
+#[derive(Debug, Clone, Copy)]
+struct ZipDirectSpec {
+    header_start: u64,
+    compressed_size: u64,
+    uncompressed_size: u64,
+    crc32: u32,
+    is_deflate: bool,
+    mtime: Option<i64>,
+}
+
+/// Shared index for parallel random-access extraction of a local unencrypted
+/// `.zip` archive. Built once when an unpack job starts from central-directory
+/// metadata alone (zero local-header seeks during indexing), so worker threads
+/// open a single raw `std::fs::File` without re-parsing the central directory.
 pub struct LocalZipUnpackIndex {
     os_path: PathBuf,
-    members: HashMap<Vec<VfsName>, usize>,
+    members: HashMap<Vec<VfsName>, ZipDirectSpec>,
 }
 
 impl LocalZipUnpackIndex {
     /// Inspect `archive` on `provider` and return a shared index when it is
     /// eligible for parallel random-access local extraction. Returns `None`
-    /// for non-local, non-ZIP, encrypted, duplicate-name, or oversized
-    /// compressed archives so callers fall back transparently to sequential
-    /// [`crate::ArchiveWalk`].
+    /// for non-local, non-ZIP, encrypted, duplicate-name, exotic-codec, or
+    /// oversized compressed archives so callers fall back transparently to
+    /// sequential [`crate::ArchiveWalk`].
     pub fn try_open(provider: &dyn VfsProvider, archive: &VPath) -> Option<Arc<Self>> {
         let os_path = provider.to_os_path(archive).ok()?;
         let file = std::fs::File::open(&os_path).ok()?;
@@ -1258,12 +1271,25 @@ impl LocalZipUnpackIndex {
             if is_dir_hint || raw.is_dir() {
                 continue;
             }
-            let stored = raw.compression() == CompressionMethod::Stored;
-            if !stored && raw.size() > PARALLEL_ZIP_COMPRESSED_MAX_BYTES {
+            let is_deflate = match raw.compression() {
+                CompressionMethod::Stored => false,
+                CompressionMethod::Deflated => true,
+                _ => return None,
+            };
+            let uncompressed_size = raw.size();
+            if is_deflate && uncompressed_size > PARALLEL_ZIP_COMPRESSED_MAX_BYTES {
                 return None;
             }
+            let spec = ZipDirectSpec {
+                header_start: raw.header_start(),
+                compressed_size: raw.compressed_size(),
+                uncompressed_size,
+                crc32: raw.crc32(),
+                is_deflate,
+                mtime: member_mtime(&raw),
+            };
             // Duplicate normalized member names require sequential replay order.
-            if members.insert(segments, i).is_some() {
+            if members.insert(segments, spec).is_some() {
                 return None;
             }
         }
@@ -1272,27 +1298,34 @@ impl LocalZipUnpackIndex {
 }
 
 /// Per-worker seekable ZIP handle reusing a single open file descriptor and
-/// central directory across all members assigned to that worker thread.
+/// reusable compressed-read buffer across all members assigned to that worker
+/// thread, with zero central-directory re-parsing.
 pub struct LocalZipUnpackWorker {
     index: Arc<LocalZipUnpackIndex>,
-    archive: ZipArchive<BufReader<std::fs::File>>,
+    file: std::fs::File,
+    comp_buf: Vec<u8>,
 }
 
 impl LocalZipUnpackWorker {
-    /// Open one seekable ZIP handle for a worker thread.
+    /// Open one raw file handle for a worker thread (no central-directory scan).
     pub fn open(index: Arc<LocalZipUnpackIndex>) -> Result<Self> {
         let file = std::fs::File::open(&index.os_path).map_err(|err| VfsError::Io {
             message: format!("{}: {err}", index.os_path.display()),
         })?;
-        let archive = ZipArchive::new(BufReader::new(file))
-            .map_err(|err| map_zip_error(&err, &index.os_path.display().to_string()))?;
-        Ok(Self { index, archive })
+        Ok(Self {
+            index,
+            file,
+            comp_buf: Vec::new(),
+        })
     }
 
     /// Read a single indexed member as a lightweight [`DirectZipMember`]
     /// usable as the source provider for normal copy/staging/undo execution.
     pub fn read_member(&mut self, segments: &[VfsName]) -> Result<DirectZipMember> {
-        let &zip_index = self
+        const LOCAL_HEADER_SIG: [u8; 4] = [0x50, 0x4b, 0x03, 0x04];
+        const LOCAL_HEADER_LEN: usize = 30;
+
+        let &spec = self
             .index
             .members
             .get(segments)
@@ -1302,59 +1335,110 @@ impl LocalZipUnpackWorker {
         let is_hidden = segments
             .last()
             .is_some_and(|name| name.as_os_str().as_encoded_bytes().starts_with(b"."));
-        let (declared_size, mtime, stored_range) = {
-            let raw = self
-                .archive
-                .by_index_raw(zip_index)
-                .map_err(|err| map_zip_error(&err, &self.index.os_path.display().to_string()))?;
-            let size = raw.size();
-            let mtime = member_mtime(&raw);
-            let range = if raw.compression() == CompressionMethod::Stored
-                && size > PARALLEL_ZIP_STORED_STREAM_THRESHOLD
-            {
-                raw.data_start().map(|start| (start, size))
-            } else {
-                None
-            };
-            (size, mtime, range)
-        };
         let metadata = Metadata {
             object_identity: None,
             file_type: FileType::File,
             is_hidden,
             attributes: Default::default(),
-            size: declared_size,
-            mtime,
+            size: spec.uncompressed_size,
+            mtime: spec.mtime,
         };
-        if let Some((start, len)) = stored_range {
+
+        self.file
+            .seek(SeekFrom::Start(spec.header_start))
+            .map_err(|err| VfsError::Io {
+                message: format!("{}: {err}", self.index.os_path.display()),
+            })?;
+        let mut hdr = [0u8; LOCAL_HEADER_LEN];
+        self.file.read_exact(&mut hdr).map_err(|err| VfsError::Io {
+            message: format!("{}: {err}", self.index.os_path.display()),
+        })?;
+        if hdr[..4] != LOCAL_HEADER_SIG {
+            return Err(VfsError::InvalidInput {
+                message: format!(
+                    "corrupt zip local header in {}",
+                    self.index.os_path.display()
+                ),
+            });
+        }
+        let name_len = u64::from(u16::from_le_bytes([hdr[26], hdr[27]]));
+        let extra_len = u64::from(u16::from_le_bytes([hdr[28], hdr[29]]));
+        let data_start = spec
+            .header_start
+            .saturating_add(LOCAL_HEADER_LEN as u64)
+            .saturating_add(name_len)
+            .saturating_add(extra_len);
+
+        if !spec.is_deflate && spec.uncompressed_size > PARALLEL_ZIP_STORED_STREAM_THRESHOLD {
             return Ok(DirectZipMember {
                 metadata,
                 content: DirectZipContent::StoredRange {
                     os_path: self.index.os_path.clone(),
-                    start,
-                    len,
+                    start: data_start,
+                    len: spec.uncompressed_size,
                 },
             });
         }
-        let file = self
-            .archive
-            .by_index(zip_index)
-            .map_err(|err| map_zip_error(&err, &self.index.os_path.display().to_string()))?;
-        let cap = usize::try_from(declared_size).unwrap_or(0);
-        let mut bytes = Vec::with_capacity(cap);
-        let mut bounded = file.take(declared_size.saturating_add(1));
-        bounded
-            .read_to_end(&mut bytes)
+
+        self.file
+            .seek(SeekFrom::Start(data_start))
             .map_err(|err| VfsError::Io {
                 message: format!("{}: {err}", self.index.os_path.display()),
             })?;
-        if (bytes.len() as u64) > declared_size {
-            return Err(VfsError::InvalidInput {
-                message: format!(
-                    "zip member exceeded declared uncompressed size ({declared_size} bytes)"
-                ),
-            });
-        }
+        let comp_len =
+            usize::try_from(spec.compressed_size).map_err(|_| VfsError::InvalidInput {
+                message: "zip member compressed size exceeds address space".to_owned(),
+            })?;
+        let uncomp_len =
+            usize::try_from(spec.uncompressed_size).map_err(|_| VfsError::InvalidInput {
+                message: "zip member uncompressed size exceeds address space".to_owned(),
+            })?;
+
+        let bytes = if !spec.is_deflate {
+            let mut out = vec![0u8; uncomp_len];
+            self.file.read_exact(&mut out).map_err(|err| VfsError::Io {
+                message: format!("{}: {err}", self.index.os_path.display()),
+            })?;
+            let mut crc = flate2::Crc::new();
+            crc.update(&out);
+            if crc.sum() != spec.crc32 {
+                return Err(VfsError::InvalidInput {
+                    message: format!("zip CRC32 mismatch in {}", self.index.os_path.display()),
+                });
+            }
+            out
+        } else {
+            self.comp_buf.resize(comp_len, 0);
+            self.file
+                .read_exact(&mut self.comp_buf[..comp_len])
+                .map_err(|err| VfsError::Io {
+                    message: format!("{}: {err}", self.index.os_path.display()),
+                })?;
+            let mut out = Vec::with_capacity(uncomp_len);
+            let mut decoder = flate2::read::DeflateDecoder::new(&self.comp_buf[..comp_len]);
+            let mut bounded = (&mut decoder).take(spec.uncompressed_size.saturating_add(1));
+            bounded.read_to_end(&mut out).map_err(|err| VfsError::Io {
+                message: format!("{}: {err}", self.index.os_path.display()),
+            })?;
+            if (out.len() as u64) != spec.uncompressed_size {
+                return Err(VfsError::InvalidInput {
+                    message: format!(
+                        "zip member size mismatch (expected {} bytes, decoded {})",
+                        spec.uncompressed_size,
+                        out.len()
+                    ),
+                });
+            }
+            let mut crc = flate2::Crc::new();
+            crc.update(&out);
+            if crc.sum() != spec.crc32 {
+                return Err(VfsError::InvalidInput {
+                    message: format!("zip CRC32 mismatch in {}", self.index.os_path.display()),
+                });
+            }
+            out
+        };
+
         Ok(DirectZipMember {
             metadata,
             content: DirectZipContent::Bytes(Arc::new(bytes)),

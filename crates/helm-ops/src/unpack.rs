@@ -40,6 +40,9 @@ pub(crate) fn scan_with_access(
     };
     require_sources(sources)?;
     require_directory(provider, destination)?;
+    let destination_empty = provider
+        .list(destination, helm_vfs::ListOptions::default())
+        .is_ok_and(|mut stream| stream.next().is_none());
     let filter = filter
         .as_ref()
         .map(|pattern| pattern.chars().collect::<Vec<_>>());
@@ -73,6 +76,8 @@ pub(crate) fn scan_with_access(
             items: &mut items,
             errors: &mut errors,
             directories: &mut directories,
+            verified_ancestors: HashSet::new(),
+            destination_empty,
         };
         if let Err(error) = planner.scan(kind, stop, &access(source)) {
             if !skipped_password(&error, access) {
@@ -102,6 +107,13 @@ struct ArchivePlanner<'a> {
     items: &'a mut Vec<PlanItem>,
     errors: &'a mut Vec<ScanError>,
     directories: &'a mut HashSet<VPath>,
+    /// Ancestor paths already checked for symlinks during this archive scan,
+    /// avoiding redundant `metadata_no_follow` syscalls on shared parent dirs.
+    verified_ancestors: HashSet<VPath>,
+    /// True when `destination` had zero entries when scanning began; skips
+    /// redundant per-file `look_for_collision` disk probes during scan while
+    /// preserving atomic `no_replace` conflict detection at execution time.
+    destination_empty: bool,
 }
 
 impl ArchivePlanner<'_> {
@@ -143,6 +155,21 @@ impl ArchivePlanner<'_> {
         if let Some(message) = outcome.message {
             self.refuse(VfsError::Io { message });
         }
+        // Stably group all EnsureDir items ahead of CopyFile items for this
+        // archive so directory creation and file extraction each run in a
+        // single contiguous parallel batch (preserving parent-before-child
+        // directory order and original file order).
+        let mut dirs = Vec::new();
+        let mut rest = Vec::with_capacity(self.items.len().saturating_sub(start));
+        for item in self.items.drain(start..) {
+            if item.action() == crate::ItemAction::EnsureDir {
+                dirs.push(item);
+            } else {
+                rest.push(item);
+            }
+        }
+        self.items.extend(dirs);
+        self.items.extend(rest);
         Ok(())
     }
 
@@ -178,7 +205,12 @@ impl ArchivePlanner<'_> {
                 .unwrap_or_default()
         };
         let target = append(&self.root, segments);
-        validate_target(self.provider, self.destination, &target)?;
+        validate_target_cached(
+            self.provider,
+            self.destination,
+            &target,
+            &mut self.verified_ancestors,
+        )?;
         let end = target.segments().len() - usize::from(!member.is_dir);
         for depth in self.destination.segments().len() + 1..=end {
             let directory = VPath::from_segments(target.segments()[..depth].to_vec());
@@ -189,7 +221,11 @@ impl ArchivePlanner<'_> {
         if !member.is_dir {
             let source = append(self.archive, &member.segments);
             let item = PlanItem::copy_file(source, target, member.size);
-            let collision = look_for_collision(self.provider, item.target());
+            let collision = if self.destination_empty {
+                None
+            } else {
+                look_for_collision(self.provider, item.target())
+            };
             self.items.push(match collision {
                 Some(collision) => item.with_collision(collision),
                 None => item,
@@ -294,10 +330,11 @@ fn extraction_root(
     Ok(append(destination, &[VfsName::from(stem)]))
 }
 
-fn validate_target(
+fn validate_target_cached(
     provider: &dyn VfsProvider,
     destination: &VPath,
     target: &VPath,
+    verified_ancestors: &mut HashSet<VPath>,
 ) -> helm_vfs::Result<()> {
     let tail = target
         .segments()
@@ -311,14 +348,23 @@ fn validate_target(
         Err(error) => return Err(error),
     }
     let mut prefix = destination.clone();
-    refuse_existing_link(provider, &prefix)?;
-    for segment in tail {
+    if verified_ancestors.insert(prefix.clone()) {
+        refuse_existing_link(provider, &prefix)?;
+    }
+    let last_index = tail.len() - 1;
+    for (idx, segment) in tail.iter().enumerate() {
         let name = segment.display();
         if name.is_empty() || name == "." || unsafe_segment(&name) {
             return Err(traversal(target.display()));
         }
         prefix.push(segment.clone());
-        refuse_existing_link(provider, &prefix)?;
+        if idx < last_index {
+            if verified_ancestors.insert(prefix.clone()) {
+                refuse_existing_link(provider, &prefix)?;
+            }
+        } else {
+            refuse_existing_link(provider, &prefix)?;
+        }
     }
     Ok(())
 }
@@ -339,15 +385,16 @@ fn refuse_existing_link(provider: &dyn VfsProvider, path: &VPath) -> helm_vfs::R
     }
 }
 
-pub(crate) fn item_archive<'a>(
+pub(crate) fn item_archive_cached<'a>(
     provider: &dyn VfsProvider,
     item: &PlanItem,
     sources: &'a [VPath],
     destination: &VPath,
     separate: bool,
+    verified_ancestors: &mut HashSet<VPath>,
 ) -> helm_vfs::Result<Option<&'a VPath>> {
     let target = item.target();
-    validate_target(provider, destination, target)?;
+    validate_target_cached(provider, destination, target, verified_ancestors)?;
     if sources
         .iter()
         .any(|source| target.segments().starts_with(source.segments()))

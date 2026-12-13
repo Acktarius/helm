@@ -39,6 +39,12 @@ pub struct TransferArgs {
     /// Skip verification even if it is enabled in settings.
     #[arg(long)]
     no_verify: bool,
+    /// Write brand-new unverified files directly without staging or per-file undo proofs (ADR-0197).
+    #[arg(long, conflicts_with = "no_fast")]
+    fast: bool,
+    /// Force staged safe writes even if performance.write_mode is set to fast.
+    #[arg(long)]
+    no_fast: bool,
     /// Cap this job in bytes/s (K, M and G use powers of 1024), or use off.
     #[arg(long, value_name = "RATE")]
     speed_limit: Option<String>,
@@ -87,6 +93,7 @@ impl TransferArgs {
                 .map(parse_speed_limit)
                 .transpose()?
                 .flatten(),
+            fast_write: self.fast.then_some(true).or(self.no_fast.then_some(false)),
         })
     }
 }

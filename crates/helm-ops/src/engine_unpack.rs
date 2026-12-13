@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use helm_vfs::{
@@ -83,6 +83,7 @@ pub(super) struct ItemStreams {
     pub split: Option<crate::split_combine::SplitReadStream>,
     unpack: Option<UnpackStream>,
     zip_workers: HashMap<VPath, LocalZipUnpackWorker>,
+    verified_ancestors: HashSet<VPath>,
 }
 
 struct UnpackStream {
@@ -109,12 +110,13 @@ impl ItemStreams {
         else {
             return Ok(None);
         };
-        let Some(archive) = unpack::item_archive(
+        let Some(archive) = unpack::item_archive_cached(
             shared.provider.as_ref(),
             item,
             sources,
             destination,
             *each_to_separate_subdir,
+            &mut self.verified_ancestors,
         )?
         else {
             return Ok(None);

@@ -159,3 +159,67 @@ fn review4_configure_prepared_transfer_requires_its_owner() {
     assert!(owner.jobs().is_empty());
     assert!(other.jobs().is_empty());
 }
+
+#[test]
+fn fast_write_copy_succeeds_and_accepts_unpack_requests() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src_dir = dir.path().join("src");
+    let dst_dir = dir.path().join("dst");
+    std::fs::create_dir_all(&src_dir).expect("mkdir src");
+    std::fs::create_dir_all(&dst_dir).expect("mkdir dst");
+    std::fs::write(src_dir.join("a.txt"), b"fast-mode payload").expect("seed src");
+
+    let provider = Arc::new(helm_vfs::LocalProvider::new(dir.path().to_path_buf()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let engine = Engine::new(provider, move |ev| {
+        let _ = tx.send(ev);
+    });
+
+    let spec = JobSpec::new(
+        JobRequest::Copy {
+            sources: vec![path("/src/a.txt")],
+            destination: path("/dst"),
+        },
+        ConflictPolicy::Fail,
+    )
+    .with_transfer_options(TransferOptions {
+        fast_write: true,
+        ..TransferOptions::default()
+    });
+    let id = engine.submit(spec).expect("submit fast copy");
+    while let Ok(ev) = rx.recv_timeout(std::time::Duration::from_secs(5)) {
+        if ev.job == id
+            && engine
+                .job(id)
+                .is_some_and(|info| matches!(info.state, helm_api::JobState::Completed))
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        std::fs::read(dst_dir.join("a.txt")).expect("read dst"),
+        b"fast-mode payload"
+    );
+
+    // Unpack accepts fast_write=true while still rejecting verify/filter/speed_limit.
+    let unpack_spec = JobSpec::new(
+        JobRequest::Unpack {
+            sources: vec![path("/missing.zip")],
+            destination: path("/dst"),
+            each_to_separate_subdir: false,
+            preserve_paths: true,
+            filter: None,
+        },
+        ConflictPolicy::Fail,
+    )
+    .with_transfer_options(TransferOptions {
+        fast_write: true,
+        ..TransferOptions::default()
+    });
+    // Validation must pass (it fails later during scan on missing.zip, not with InvalidRequest).
+    let err = engine.submit(unpack_spec).expect_err("missing zip");
+    assert!(
+        !matches!(err, OpsError::InvalidRequest { .. }),
+        "fast_write must be accepted on Unpack requests, got {err:?}"
+    );
+}

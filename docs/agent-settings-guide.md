@@ -70,6 +70,8 @@ Store commands accept a path override such as `--store PATH` or
 | "Undo my key changes" | `helm-cli keymap reset` (all) or `keymap reset --chord <CHORD>` |
 | "Stop asking before deleting" | Explain the risk first. Only on an explicit yes: `settings set safety.confirm_permanent_delete false` |
 | "Check my copies" | Preview with `helm-cli settings set transfer.verify true --dry-run --json`. New copy and move requests start with verification enabled. Helm reads the copied data back before publishing it, which takes about twice as long. Reset with `transfer.verify false`. In the app, the palette command **Toggle Verify Copies** (`transfer.verify_toggle`) flips it. |
+| "Make bulk copies and archive extraction as fast as possible" | Explain the tradeoff first (Fast mode skips hidden temporary staging and per-file Undo for brand-new unverified files; overwrites and `--verify` still stay atomic). Only on an explicit yes: preview with `helm-cli settings set performance.write_mode fast --dry-run --json`, then apply without `--dry-run`. For one command only without changing settings, pass `--fast` to `helm-cli copy` or `helm-cli unpack`. Reset with `helm-cli settings set performance.write_mode safe --json` or **Settings → Performance → Write mode for new files → Reset to default**. |
+| "Use fast NTFS volume scanning for space usage on Windows" | Preview with `helm-cli settings set performance.ntfs_mft_scan true --dry-run --json`, then apply without `--dry-run`. Uses the NTFS Master File Table directly when Helm runs as administrator on NTFS drives, and falls back cleanly to the normal parallel scanner otherwise. Reset with `helm-cli settings set performance.ntfs_mft_scan false --json`. |
 | "Limit transfer bandwidth" | Preview with `helm-cli settings set transfer.speed_limit 20M --dry-run --json`. The limit caps the combined speed of all copies and moves, including running transfers. Use `off` or 64 KiB/s through 100 GiB/s. Numbers are bytes per second. `K`, `M`, and `G` use powers of 1024. Reset with `transfer.speed_limit off`. |
 | "Let me undo more steps" / "Undo uses too much space" | Preview with `helm-cli settings set ops.undo_max_steps 50 --dry-run --json` (or `ops.undo_backup_max_mb`). See [Undo history size](#undo-history-size). |
 | "Keep fewer operations in History" | Read `history.keep_days` and `history.keep_jobs` with `helm-cli settings get <field> --json`. Preview a lower limit before saving. See [Operations History retention](#operations-history-retention). |
@@ -98,6 +100,17 @@ edited copy back. `auto` saves back automatically only if the source has not
 changed. A conflict still requires confirmation. `tools.remote_edit_max_bytes`
 limits the size of one file opened for editing this way. It accepts a positive
 integer in bytes and defaults to `67108864` (64 MiB).
+
+## Performance
+
+`performance.write_mode` controls how Helm writes brand-new files during copy and archive extraction:
+
+- `safe` (default): writes to a hidden temporary file, renames atomically, and captures per-file Undo proofs.
+- `fast` (opt-in): writes brand-new unverified files directly for maximum speed on many small files. Overwriting existing files and `--verify` transfers always stay staged and atomic, conflict checks stay atomic, and cancelled writes clean up partial files, but Undo is unavailable for files created in Fast mode and an abrupt process crash can leave a partial new file.
+
+Preview with `helm-cli settings set performance.write_mode fast --dry-run --json` and verify after saving with `helm-cli settings get performance.write_mode --json`. For a single CLI transfer without changing saved settings, pass `--fast` (or `--no-fast` to force Safe mode) to `helm-cli copy` or `helm-cli unpack`. In desktop and terminal Settings, open **Settings → Performance**.
+
+`performance.ntfs_mft_scan` accepts `false` (default) or `true`. When enabled on Windows NTFS drives running with administrator privileges (or when `HELM_NTFS_MFT_SCAN=1` is set), Helm can scan the volume MFT directly; unprivileged runs, non-NTFS drives, and macOS/Linux fall back transparently to the normal parallel scanner.
 
 ## Operations History retention
 

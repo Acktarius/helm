@@ -127,6 +127,15 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
         settings.archive.remember_passwords =
             crate::settings::parse_archive_password_retention(&retention)?;
     }
+    if let Some(performance) = dock.performance {
+        if let Some(write_mode) = performance.write_mode {
+            settings.performance.write_mode =
+                crate::settings::parse_performance_write_mode(&write_mode)?;
+        }
+        if let Some(ntfs_mft_scan) = performance.ntfs_mft_scan {
+            settings.performance.ntfs_mft_scan = ntfs_mft_scan;
+        }
+    }
     if let Some(visible) = dock.cmdline.command_dock {
         settings.ui.command_dock = visible;
     }
@@ -676,6 +685,9 @@ impl Workspace {
             self.apply_archive_password_retention(
                 published.settings.archive.remember_passwords,
                 published.archive_tightening > consumed,
+            );
+            helm_platform::ntfs_mft::set_settings_opt_in(
+                published.settings.performance.ntfs_mft_scan,
             );
             self.cmdline
                 .configure_shell(published.settings.tools.shell.as_deref());

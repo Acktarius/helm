@@ -6270,6 +6270,17 @@ expression: rendered
                   ],
                   "format": "int64"
                 },
+                "performance": {
+                  "description": "`[performance]` speed-vs-reliability choices (ADR-0197).",
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/PerformanceSettingsUpdate"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "preset": {
                   "description": "`[keymap] preset` — `helm-default | vanilla-tc`. `String`, not [`KeymapPreset`], for the same reason as `theme`: an out-of-set value must survive deserialization and earn [`ApiErrorKind::SettingsInvalidChoice`] instead of failing at the transport with no typed error.",
                   "default": null,
@@ -21409,6 +21420,13 @@ expression: rendered
                   "default": false,
                   "type": "boolean"
                 },
+                "fast_write": {
+                  "description": "None uses the saved `performance.write_mode` default; Some(true/false) overrides for this job.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
                 "filter": {
                   "type": [
                     "string",
@@ -26168,6 +26186,46 @@ expression: rendered
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        }
+      }
+    },
+    "PerformanceSettings": {
+      "description": "The `[performance]` settings section (ADR-0197).",
+      "type": "object",
+      "properties": {
+        "ntfs_mft_scan": {
+          "description": "Allow elevated Windows NTFS MFT/USN volume scans for space usage (ADR-0196).",
+          "default": false,
+          "type": "boolean"
+        },
+        "write_mode": {
+          "description": "How Helm writes brand-new files during copy and archive extraction.",
+          "default": "safe",
+          "allOf": [
+            {
+              "$ref": "#/definitions/WriteMode"
+            }
+          ]
+        }
+      }
+    },
+    "PerformanceSettingsUpdate": {
+      "description": "Patch for the `[performance]` settings section inside `Command::UpdateSettings`.",
+      "type": "object",
+      "properties": {
+        "ntfs_mft_scan": {
+          "description": "Omit to keep the current setting.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "write_mode": {
+          "description": "Omit to keep the current mode. Core validates `safe` or `fast`.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
@@ -33717,6 +33775,18 @@ expression: rendered
         "panel": {
           "$ref": "#/definitions/PanelSettingsSnapshot"
         },
+        "performance": {
+          "description": "Performance speed-vs-reliability choices (ADR-0197). Older snapshots use safe defaults.",
+          "default": {
+            "ntfs_mft_scan": false,
+            "write_mode": "safe"
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/PerformanceSettings"
+            }
+          ]
+        },
         "safety": {
           "$ref": "#/definitions/SafetySettingsSnapshot"
         },
@@ -35316,6 +35386,13 @@ expression: rendered
       "description": "Optional overrides for a copy or move.",
       "type": "object",
       "properties": {
+        "fast_write": {
+          "description": "None uses the saved `performance.write_mode` default. Some(true) enables direct new-file writes (ADR-0197); Some(false) forces staged safe writes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "filter": {
           "anyOf": [
             {
@@ -37908,6 +37985,25 @@ expression: rendered
           "$ref": "#/definitions/PaneSnapshot"
         }
       }
+    },
+    "WriteMode": {
+      "description": "Reliability-vs-speed mode for writing brand-new files during copy and unpack (ADR-0197).",
+      "oneOf": [
+        {
+          "description": "Stage into a hidden temporary file, rename atomically, and capture per-file undo proofs.",
+          "type": "string",
+          "enum": [
+            "safe"
+          ]
+        },
+        {
+          "description": "Write brand-new unverified files directly without staging or per-file undo proofs; overwrites stay atomic.",
+          "type": "string",
+          "enum": [
+            "fast"
+          ]
+        }
+      ]
     }
   }
 }

@@ -5,8 +5,8 @@ use std::path::Path;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use helm_api::{
     ArchivePasswordRetention, CmdlineSettingsUpdate, Command, DensityChoice, FindIndexSetting,
-    IconSizeChoice, KeymapPreset, SettingsSnapshot, SortDirection, SortKey, ThemeChoice,
-    ViewerDefaultMode,
+    IconSizeChoice, KeymapPreset, PerformanceSettingsUpdate, SettingsSnapshot, SortDirection,
+    SortKey, ThemeChoice, ViewerDefaultMode, WriteMode,
 };
 use ratatui::layout::Rect;
 use ratatui::widgets::Paragraph;
@@ -21,6 +21,10 @@ const SAMPLE_SELECTED: &str = "* Sample notes.txt";
 const SAMPLE_PLAIN: &str = "  Sample plans";
 pub(crate) const ARCHIVE_PASSWORD_RETENTION_NOTE: &str =
     "Passwords are kept only in memory and are never saved to disk.";
+pub(crate) const PERFORMANCE_WRITE_MODE_NOTE: &str =
+    "Safe stages new files atomically with Undo. Fast writes brand-new unverified files directly for maximum speed (overwrites stay atomic, Undo unavailable).";
+pub(crate) const PERFORMANCE_NTFS_MFT_NOTE: &str =
+    "Read the Windows NTFS MFT directly for space usage when elevated. Falls back cleanly to the normal parallel scanner otherwise.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -28,15 +32,17 @@ enum Section {
     Keymap,
     Tools,
     General,
+    Performance,
     Archives,
     Managed,
 }
 
-const SECTIONS: [Section; 6] = [
+const SECTIONS: [Section; 7] = [
     Section::Appearance,
     Section::Keymap,
     Section::Tools,
     Section::General,
+    Section::Performance,
     Section::Archives,
     Section::Managed,
 ];
@@ -48,6 +54,7 @@ impl Section {
             Self::Keymap => "Keymap",
             Self::Tools => "Tools",
             Self::General => "General",
+            Self::Performance => "Performance",
             Self::Archives => "Archives",
             Self::Managed => "Managed Folders",
         }
@@ -116,6 +123,8 @@ enum FieldId {
     ElevatedRetry,
     IndexDefault,
     ArchivePasswords,
+    PerformanceWriteMode,
+    PerformanceNtfsMftScan,
     VerifyCopies,
     GlobalTransferLimit,
 }
@@ -126,6 +135,8 @@ struct Edits {
     offer_elevated_retry: Option<bool>,
     index_default: Option<FindIndexSetting>,
     archive_passwords: Option<ArchivePasswordRetention>,
+    performance_write_mode: Option<WriteMode>,
+    performance_ntfs_mft_scan: Option<bool>,
     transfer: helm_api::TransferSettingsUpdate,
     preset: Option<KeymapPreset>,
     quick_search: Option<helm_api::QuickSearchMode>,
@@ -350,6 +361,14 @@ impl SettingsScreen {
                 self.edits.archive_passwords = Some(ArchivePasswordRetention::default());
                 return SettingsAction::Save;
             }
+            KeyCode::Char('0') if self.focused_id() == Some(FieldId::PerformanceWriteMode) => {
+                self.edits.performance_write_mode = Some(WriteMode::default());
+                return SettingsAction::Save;
+            }
+            KeyCode::Char('0') if self.focused_id() == Some(FieldId::PerformanceNtfsMftScan) => {
+                self.edits.performance_ntfs_mft_scan = Some(false);
+                return SettingsAction::Save;
+            }
             KeyCode::Char('0') if self.focused_id() == Some(FieldId::ElevatedRetry) => {
                 self.edits.offer_elevated_retry = Some(true);
                 return SettingsAction::Save;
@@ -514,6 +533,38 @@ impl SettingsScreen {
                 });
                 fields
             }
+            Section::Performance => {
+                let write_mode = self
+                    .edits
+                    .performance_write_mode
+                    .unwrap_or(snapshot.performance.write_mode);
+                let write_mode_label = match write_mode {
+                    WriteMode::Safe => "Safe (default)",
+                    WriteMode::Fast => "Fast (direct new files)",
+                };
+                let ntfs_mft = self
+                    .edits
+                    .performance_ntfs_mft_scan
+                    .unwrap_or(snapshot.performance.ntfs_mft_scan);
+                vec![
+                    Field {
+                        id: FieldId::PerformanceWriteMode,
+                        label: "Write mode for new files",
+                        value: format!("[{write_mode_label}]"),
+                        note: PERFORMANCE_WRITE_MODE_NOTE,
+                    },
+                    Field {
+                        id: FieldId::PerformanceNtfsMftScan,
+                        label: "Fast Windows NTFS volume scan (administrator)",
+                        value: if ntfs_mft {
+                            "[On]".to_owned()
+                        } else {
+                            "[Off]".to_owned()
+                        },
+                        note: PERFORMANCE_NTFS_MFT_NOTE,
+                    },
+                ]
+            }
             Section::Archives => {
                 let setting = self
                     .edits
@@ -590,6 +641,31 @@ impl SettingsScreen {
                     ArchivePasswordRetention::WhileOpen => ArchivePasswordRetention::UntilExit,
                     ArchivePasswordRetention::UntilExit => ArchivePasswordRetention::WhileOpen,
                 });
+                return SettingsAction::Save;
+            }
+            Some(FieldId::PerformanceWriteMode) => {
+                let Some(snapshot) = &self.loaded else {
+                    return SettingsAction::Stay;
+                };
+                let current = self
+                    .edits
+                    .performance_write_mode
+                    .unwrap_or(snapshot.performance.write_mode);
+                self.edits.performance_write_mode = Some(match current {
+                    WriteMode::Safe => WriteMode::Fast,
+                    WriteMode::Fast => WriteMode::Safe,
+                });
+                return SettingsAction::Save;
+            }
+            Some(FieldId::PerformanceNtfsMftScan) => {
+                let Some(snapshot) = &self.loaded else {
+                    return SettingsAction::Stay;
+                };
+                let current = self
+                    .edits
+                    .performance_ntfs_mft_scan
+                    .unwrap_or(snapshot.performance.ntfs_mft_scan);
+                self.edits.performance_ntfs_mft_scan = Some(!current);
                 return SettingsAction::Save;
             }
             Some(FieldId::IndexDefault) => {
@@ -829,6 +905,22 @@ fn matches_query(field: &Field, query: &str) -> bool {
             .any(|word| word.contains(&query)))
         || (field.id == FieldId::ArchivePasswords
             && ["archive.remember_passwords", "zip", "7z"]
+                .iter()
+                .any(|word| word.contains(&query)))
+        || (field.id == FieldId::PerformanceWriteMode
+            && [
+                "performance.write_mode",
+                "fast",
+                "safe",
+                "speed",
+                "turbo",
+                "staging",
+                "direct",
+            ]
+            .iter()
+            .any(|word| word.contains(&query)))
+        || (field.id == FieldId::PerformanceNtfsMftScan
+            && ["performance.ntfs_mft_scan", "ntfs", "mft", "usn", "speed"]
                 .iter()
                 .any(|word| word.contains(&query)))
         || (field.id == FieldId::IndexDefault
@@ -1242,7 +1334,13 @@ fn sort_direction_id(direction: SortDirection) -> &'static str {
 fn field_line(field: &Field, selected: bool) -> String {
     let marker = if selected { '>' } else { ' ' };
     let note = if field.note.is_empty()
-        || matches!(field.id, FieldId::IndexDefault | FieldId::ArchivePasswords)
+        || matches!(
+            field.id,
+            FieldId::IndexDefault
+                | FieldId::ArchivePasswords
+                | FieldId::PerformanceWriteMode
+                | FieldId::PerformanceNtfsMftScan
+        )
         || is_transfer_field(field.id)
     {
         String::new()
@@ -1419,8 +1517,13 @@ impl SettingsScreen {
                     Role::Normal
                 },
             });
-            if matches!(field.id, FieldId::IndexDefault | FieldId::ArchivePasswords)
-                || transfer_field
+            if matches!(
+                field.id,
+                FieldId::IndexDefault
+                    | FieldId::ArchivePasswords
+                    | FieldId::PerformanceWriteMode
+                    | FieldId::PerformanceNtfsMftScan
+            ) || transfer_field
             {
                 rows.extend(
                     presentation::wrap(field.note, usize::from(width))
@@ -1542,6 +1645,15 @@ impl SettingsScreen {
                     .edits
                     .archive_passwords
                     .map(|value| value.as_str().into()),
+                performance: (self.edits.performance_write_mode.is_some()
+                    || self.edits.performance_ntfs_mft_scan.is_some())
+                .then(|| PerformanceSettingsUpdate {
+                    write_mode: self
+                        .edits
+                        .performance_write_mode
+                        .map(|value| value.as_str().into()),
+                    ntfs_mft_scan: self.edits.performance_ntfs_mft_scan,
+                }),
                 transfer: (self.edits.transfer.verify.is_some()
                     || self.edits.transfer.speed_limit.is_some())
                 .then(|| self.edits.transfer.clone()),
@@ -1652,6 +1764,8 @@ impl SettingsScreen {
             || self.edits.offer_elevated_retry.is_some()
             || self.edits.index_default.is_some()
             || self.edits.archive_passwords.is_some()
+            || self.edits.performance_write_mode.is_some()
+            || self.edits.performance_ntfs_mft_scan.is_some()
             || self.edits.preset.is_some()
             || self.edits.quick_search.is_some()
             || self.edits.editor.is_some()
@@ -1690,6 +1804,14 @@ impl SettingsScreen {
                 .edits
                 .archive_passwords
                 .is_some_and(|value| value != snapshot.archive.remember_passwords)
+            || self
+                .edits
+                .performance_write_mode
+                .is_some_and(|value| value != snapshot.performance.write_mode)
+            || self
+                .edits
+                .performance_ntfs_mft_scan
+                .is_some_and(|value| value != snapshot.performance.ntfs_mft_scan)
         {
             return false;
         }

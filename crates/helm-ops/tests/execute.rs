@@ -34,6 +34,7 @@ fn ctx<'a>(vfs: &'a FakeVfs, policy: ConflictPolicy, trash: &'a dyn Trash) -> It
         on_copy_path: None,
         force_generic_copy: false,
         require_copy_proof: false,
+        fast_write: false,
         trash,
     }
 }
@@ -280,6 +281,7 @@ fn trash_execute_moves_via_platform_port_without_vfs_delete() {
                 on_copy_path: None,
                 force_generic_copy: false,
                 require_copy_proof: false,
+                fast_write: false,
                 trash: &trash,
             },
         )
@@ -340,6 +342,7 @@ fn refused_trash_leaves_the_path_and_never_calls_delete() {
                 on_copy_path: None,
                 force_generic_copy: false,
                 require_copy_proof: false,
+                fast_write: false,
                 trash: &trash,
             },
         )
@@ -426,6 +429,7 @@ fn trash_of_zip_member_deletes_without_os_path() {
                 on_copy_path: None,
                 force_generic_copy: false,
                 require_copy_proof: false,
+                fast_write: false,
                 trash: &trash,
             },
         )
@@ -838,6 +842,7 @@ fn a_copy_stages_under_the_tag_it_was_given() {
         on_copy_path: None,
         force_generic_copy: false,
         require_copy_proof: false,
+        fast_write: false,
         trash: &trash,
     };
     let outcome = helm_ops::execute(

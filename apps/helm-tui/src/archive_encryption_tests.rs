@@ -265,7 +265,7 @@ fn iso_bridge_warns_about_udf_in_the_pane() {
 fn archive_password_retention_can_be_changed_in_settings() {
     let (_dir, mut app) = fixture("source.txt", b"");
     modified(&mut app, KeyCode::Char(','), KeyModifiers::CONTROL);
-    for _ in 0..4 {
+    for _ in 0..5 {
         key(&mut app, KeyCode::Right);
     }
     wait_screen(&mut app, "Remember archive passwords");

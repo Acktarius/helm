@@ -118,6 +118,16 @@ use_system_index = "off"
 # Use "until_exit" to keep them available when reopening an archive in this session.
 remember_passwords = "while_open"
 
+[performance]
+# How Helm writes brand-new files during copy and archive extraction:
+# "safe" (default) stages each file, renames atomically, and keeps per-file Undo proofs.
+# "fast" writes brand-new unverified files directly (much faster on many small files;
+# skips per-file Undo and can leave a partial new file on abrupt crash). Overwrites stay atomic.
+write_mode = "safe"
+# Allow elevated Windows NTFS MFT/USN volume scans for space usage (ADR-0196).
+# Falls back cleanly to the normal parallel scanner when not running as administrator or non-NTFS.
+ntfs_mft_scan = false
+
 [history]
 # Days to keep finished jobs in the queue's History tab (0 to 3650).
 # 0 keeps them regardless of age; keep_jobs still applies.

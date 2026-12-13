@@ -400,13 +400,18 @@ impl TransferFilter {
     }
 }
 
-/// Options shared by all copy and move requests.
+/// Options shared by all copy and move requests (and opt-in fast write for unpack).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransferOptions {
     pub filter: Option<TransferFilter>,
     pub verify: bool,
     /// Bytes per second. `None` turns off the per-job limit.
     pub speed_limit: Option<u64>,
+    /// Opt-in fast write mode (ADR-0197): write brand-new unverified files
+    /// directly without staging, rename, or per-file undo proofs. Overwrites
+    /// and verified transfers always stay staged and atomic.
+    #[serde(default)]
+    pub fast_write: bool,
 }
 
 pub const MIN_TRANSFER_SPEED_LIMIT: u64 = 64 * 1024;

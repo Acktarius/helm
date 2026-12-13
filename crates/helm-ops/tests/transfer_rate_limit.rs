@@ -219,6 +219,7 @@ impl VfsProvider for SegmentedCopy {
                 staging_tag: options.staging_tag,
                 require_proof: options.require_proof,
                 no_replace: options.no_replace,
+                direct_new_file: options.direct_new_file,
             },
         )?;
         let mut buf = vec![0; (2 * CHUNK) as usize];

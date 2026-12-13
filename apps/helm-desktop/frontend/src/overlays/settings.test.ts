@@ -19,6 +19,7 @@ describe("SETTINGS_SECTIONS", () => {
       "tools",
       "vcs",
       "general",
+      "performance",
       "archives",
       "managed",
     ]);
@@ -29,6 +30,7 @@ describe("SETTINGS_SECTIONS", () => {
       "Tools",
       "Version control",
       "General",
+      "Performance",
       "Archives",
       "Managed Folders",
     ]);

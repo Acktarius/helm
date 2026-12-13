@@ -3148,6 +3148,22 @@ impl VfsProvider for LocalProvider {
                 });
             }
         }
+        if opts.direct_new_file && opts.no_replace && !opts.require_proof {
+            let direct = crate::local_write::DirectFile::create(
+                real,
+                path.clone(),
+                Arc::clone(&self.mutation_lock),
+                bound_root,
+            )
+            .map_err(|err| match unchecked_parent {
+                Some(parent) => {
+                    crate::local_write::parent_refusal(&parent, || parent_display(path))
+                        .unwrap_or(err)
+                }
+                None => err,
+            })?;
+            return Ok(WriteHandle::new(Box::new(direct)));
+        }
         let staged = StagedFile::create(
             real,
             path.clone(),

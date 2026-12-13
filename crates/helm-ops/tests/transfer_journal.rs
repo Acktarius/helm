@@ -55,6 +55,7 @@ fn copy_filtered() -> JobSpec {
         }),
         verify: true,
         speed_limit: Some(RATE),
+        fast_write: false,
     })
 }
 

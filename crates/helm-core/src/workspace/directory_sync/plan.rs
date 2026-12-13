@@ -828,6 +828,7 @@ impl ReviewedStep {
                 staging_tag: ctx.staging_tag.clone(),
                 require_proof: ctx.require_copy_proof,
                 no_replace: true,
+                direct_new_file: false,
             },
         )?;
         let mut hash = blake3::Hasher::new();

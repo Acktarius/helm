@@ -247,6 +247,7 @@ fn item_ctx<'a>(
         on_copy_path: None,
         force_generic_copy: false,
         require_copy_proof: false,
+        fast_write: false,
         trash,
     }
 }
@@ -795,6 +796,7 @@ fn pack_publish_stages_under_ctx_tag_so_discard_incomplete_cleans_a_mid_publish_
         on_copy_path: None,
         force_generic_copy: false,
         require_copy_proof: false,
+        fast_write: false,
         trash: &trash,
     };
 

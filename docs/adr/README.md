@@ -200,3 +200,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0194](0194-isolate-ftp-and-webdav-transports.md) | Keep FTP and WebDAV behind the synchronous VFS | Accepted | 2026-12-12 |
 | [0195](0195-shared-exclusive-local-mutation-lock.md) | Shared/exclusive local mutation lock for parallel leaf operations | Accepted | 2026-12-13 |
 | [0196](0196-opt-in-ntfs-mft-volume-scanner.md) | Opt-in elevated NTFS MFT/USN fast volume scanner | Accepted | 2026-12-13 |
+| [0197](0197-performance-settings-and-opt-in-fast-write-mode.md) | Performance settings section and opt-in fast write mode | Accepted | 2026-12-13 |

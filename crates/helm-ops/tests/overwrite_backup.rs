@@ -270,6 +270,7 @@ fn publication_checkpoint_failure_guardedly_restores_old_bytes() {
             on_copy_path: None,
             force_generic_copy: false,
             require_copy_proof: false,
+            fast_write: false,
             trash: &trash,
             overwrite_backup: Some(OverwriteBackupContext {
                 ownership: ownership.clone(),
@@ -340,6 +341,7 @@ fn failed_guarded_publication_rollback_emits_an_irreversible_barrier() {
             on_copy_path: None,
             force_generic_copy: false,
             require_copy_proof: false,
+            fast_write: false,
             trash: &trash,
             overwrite_backup: Some(OverwriteBackupContext {
                 ownership,
@@ -403,6 +405,7 @@ fn pack_publication_failure_restores_old_archive_bytes() {
             on_copy_path: None,
             force_generic_copy: false,
             require_copy_proof: false,
+            fast_write: false,
             trash: &trash,
             overwrite_backup: Some(OverwriteBackupContext {
                 ownership: ownership.clone(),
@@ -466,6 +469,7 @@ fn ownership_journal_failure_happens_before_stash_and_preserves_old_bytes() {
             on_copy_path: None,
             force_generic_copy: false,
             require_copy_proof: false,
+            fast_write: false,
             trash: &trash,
             overwrite_backup: Some(OverwriteBackupContext {
                 ownership: ownership.clone(),

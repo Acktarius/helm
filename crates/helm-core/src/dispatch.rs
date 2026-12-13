@@ -823,6 +823,10 @@ fn handle_command_core(
                 | JobSubmission::MoveTo { options, .. } => {
                     workspace.resolve_transfer_options(options)
                 }
+                JobSubmission::Unpack { fast_write, .. } => helm_ops::TransferOptions {
+                    fast_write: workspace.resolve_fast_write(*fast_write),
+                    ..helm_ops::TransferOptions::default()
+                },
                 _ => helm_ops::TransferOptions::default(),
             };
             let mut submission = submission;
@@ -2745,6 +2749,7 @@ impl crate::Settings {
 fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSnapshot {
     helm_api::SettingsSnapshot {
         archive: settings.archive,
+        performance: settings.performance,
         history: helm_api::HistorySettingsSnapshot {
             keep_days: settings.history.keep_days,
             keep_jobs: settings.history.keep_jobs,
@@ -4220,6 +4225,7 @@ fn to_job_request(submission: JobSubmission) -> Result<helm_ops::JobRequest> {
             each_to_separate_subdir,
             preserve_paths,
             filter,
+            ..
         } => to_unpack_request(
             &sources,
             &destination,
@@ -8989,6 +8995,7 @@ mod dispatch_tests {
     ) -> helm_api::SettingsSnapshot {
         helm_api::SettingsSnapshot {
             archive: Default::default(),
+            performance: Default::default(),
             history: Default::default(),
             ops: Default::default(),
             transfer: Some(helm_api::TransferSettingsSnapshot::default()),

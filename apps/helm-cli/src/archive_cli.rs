@@ -58,6 +58,12 @@ pub struct UnpackArgs {
     /// What to do when a destination already exists.
     #[arg(long, value_enum, default_value_t = CliConflictPolicy::Fail)]
     on_conflict: CliConflictPolicy,
+    /// Extract brand-new files directly without staging or per-file undo proofs (ADR-0197).
+    #[arg(long, conflicts_with = "no_fast")]
+    fast: bool,
+    /// Force staged safe extraction even if performance.write_mode is set to fast.
+    #[arg(long)]
+    no_fast: bool,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -113,6 +119,7 @@ pub(super) fn unpack(args: UnpackArgs) -> Result<(), CliError> {
         each_to_separate_subdir: args.each_subdir,
         preserve_paths: !args.flat,
         filter: args.filter,
+        fast_write: args.fast.then_some(true).or(args.no_fast.then_some(false)),
     };
     let password = args
         .archives

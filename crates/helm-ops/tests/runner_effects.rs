@@ -27,6 +27,7 @@ fn context<'a>(provider: &'a dyn VfsProvider, trash: &'a FakeTrash) -> ItemConte
         on_copy_path: None,
         force_generic_copy: true,
         require_copy_proof: false,
+        fast_write: false,
         trash,
         overwrite_backup: None,
     }

@@ -20,6 +20,10 @@ export const ELEVATED_RETRY_LABEL = "Offer to retry with administrator rights";
 export const ELEVATED_RETRY_HELP = "When Helm is not allowed to change a file, offer to try again with administrator approval. Helm always shows what will change and the system always asks first.";
 export const ARCHIVE_RETENTION_LABEL = "Remember archive passwords";
 export const ARCHIVE_RETENTION_HELP = "Passwords are kept only in memory and are never saved to disk.";
+export const PERFORMANCE_WRITE_MODE_LABEL = "Write mode for new files";
+export const PERFORMANCE_WRITE_MODE_HELP = "Safe (default) writes to a hidden temporary file, renames atomically, and keeps per-file Undo. Fast writes brand-new unverified files directly for maximum speed on many small files; overwrites still stay atomic, but Undo is unavailable and an abrupt crash can leave a partial new file.";
+export const PERFORMANCE_NTFS_MFT_LABEL = "Fast Windows NTFS volume scan (administrator)";
+export const PERFORMANCE_NTFS_MFT_HELP = "Read the NTFS Master File Table directly for faster space usage when Helm runs as administrator on NTFS drives. Falls back cleanly to the normal parallel scanner otherwise.";
 export const REMOTE_EDIT_MODE_LABEL = "Save changes to remote files and archives";
 export const REMOTE_EDIT_MODE_HELP = "When you save in an external editor, Helm can ask first or write changes back automatically if the original has not changed.";
 export const REMOTE_EDIT_LIMIT_LABEL = "External edit size limit (MB)";
@@ -276,6 +280,20 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     label: ARCHIVE_RETENTION_LABEL,
     description: ARCHIVE_RETENTION_HELP,
     keywords: ["password", "archive", "zip", "7z", "retention", "encryption"],
+  },
+  {
+    id: "performance.write_mode",
+    section: "performance",
+    label: PERFORMANCE_WRITE_MODE_LABEL,
+    description: PERFORMANCE_WRITE_MODE_HELP,
+    keywords: ["fast", "safe", "speed", "turbo", "staging", "direct", "copy", "unpack", "undo", "write mode", "performance.write_mode"],
+  },
+  {
+    id: "performance.ntfs_mft_scan",
+    section: "performance",
+    label: PERFORMANCE_NTFS_MFT_LABEL,
+    description: PERFORMANCE_NTFS_MFT_HELP,
+    keywords: ["ntfs", "mft", "usn", "wiztree", "space usage", "volume scan", "admin", "speed", "performance.ntfs_mft_scan"],
   },
   {
     id: "history.keep_days",

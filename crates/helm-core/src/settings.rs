@@ -874,12 +874,28 @@ pub(crate) fn parse_archive_password_retention(
         })
 }
 
+pub(crate) fn parse_performance_write_mode(
+    raw: &str,
+) -> Result<helm_api::WriteMode, SettingsError> {
+    use helm_api::WriteMode::{Fast, Safe};
+    [Safe, Fast]
+        .into_iter()
+        .find(|choice| choice.as_str() == raw)
+        .ok_or_else(|| SettingsError::InvalidChoice {
+            key: "performance.write_mode".to_owned(),
+            value: raw.to_owned(),
+            expected: "safe or fast".to_owned(),
+        })
+}
+
 /// Typed user settings (schema v1). `version` is a schema constant
 /// ([`SCHEMA_VERSION`]), not runtime state: saving always writes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     /// How long archive passwords stay in session memory.
     pub archive: helm_api::ArchiveSettings,
+    /// `[performance]` speed-vs-reliability choices (ADR-0197).
+    pub performance: helm_api::PerformanceSettings,
     /// Copy and move defaults.
     pub transfer: TransferSettings,
     /// Independently enabled version control integrations.
@@ -1160,6 +1176,7 @@ impl SettingsStore {
 
         let doc = RawSettingsDocOut {
             archive: settings.archive,
+            performance: settings.performance,
             history: settings.history,
             ops: settings.ops,
             transfer: settings.transfer,
@@ -1253,6 +1270,8 @@ impl SettingsStore {
 struct RawSettingsDoc {
     #[serde(default)]
     archive: RawArchiveSettings,
+    #[serde(default)]
+    performance: RawPerformanceSettings,
     #[serde(default)]
     transfer: RawTransferSettings,
     #[serde(default)]
@@ -1471,11 +1490,18 @@ struct RawArchiveSettings {
     remember_passwords: Option<toml::Value>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct RawPerformanceSettings {
+    write_mode: Option<toml::Value>,
+    ntfs_mft_scan: Option<bool>,
+}
+
 /// Serialization writes every field — the file is meant to be hand-edited,
 /// so defaults are spelled out, never omitted.
 #[derive(Debug, Serialize)]
 struct RawSettingsDocOut<'a> {
     archive: helm_api::ArchiveSettings,
+    performance: helm_api::PerformanceSettings,
     #[serde(skip_serializing_if = "transfer_settings_are_default")]
     transfer: TransferSettings,
     vcs: &'a VcsSettings,
@@ -1812,6 +1838,14 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
                 Some(raw) => parse_archive_password_retention(&raw.to_string())?,
                 None => helm_api::ArchivePasswordRetention::default(),
             },
+        },
+        performance: helm_api::PerformanceSettings {
+            write_mode: match doc.performance.write_mode {
+                Some(toml::Value::String(raw)) => parse_performance_write_mode(&raw)?,
+                Some(raw) => parse_performance_write_mode(&raw.to_string())?,
+                None => helm_api::WriteMode::default(),
+            },
+            ntfs_mft_scan: doc.performance.ntfs_mft_scan.unwrap_or(false),
         },
         history: doc.history.try_into()?,
         ops: doc.ops.try_into()?,

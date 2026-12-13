@@ -17,8 +17,8 @@ use crate::error::{Result, VfsError};
 use crate::local::{acquire_shared_mutation_lock, BoundRoot, RootMutationLock};
 use crate::local_undo::is_owned_internal_path;
 use crate::local_write::{
-    prechecks_before_acting, publish_unless_refused, refuse_directory_destination,
-    staging_basename, STAGING_PREFIX,
+    directory_occupant, map_direct_create_err, prechecks_before_acting, publish_unless_refused,
+    refuse_directory_destination, staging_basename, STAGING_PREFIX,
 };
 use crate::provider::{FastCopyMechanism, FastCopyOptions, FastCopyProgress, FastCopyReport};
 use crate::vpath::VPath;
@@ -131,6 +131,17 @@ pub(crate) fn fast_copy_local(
         // found by the publishing rename itself, which is the one check that
         // cannot race.
         refuse_directory_destination(dest_os, dest_vpath, opts.no_replace)?;
+    }
+
+    if opts.direct_new_file && opts.no_replace && !opts.require_proof {
+        return fast_copy_direct_new_file(
+            source_os,
+            dest_os,
+            dest_vpath,
+            mutation_lock,
+            bound_root,
+            on_segment,
+        );
     }
 
     let staging = parent.join(staging_basename(opts.staging_tag.as_ref()));
@@ -302,6 +313,319 @@ fn fast_copy_small_with_proof(
         mechanism: FastCopyMechanism::ReadWrite,
         proof,
     })
+}
+
+/// Opt-in fast write mode (ADR-0197): copy directly into a brand-new `dest_os`
+/// using exclusive creation (`create_new` / `COPY_FILE_FAIL_IF_EXISTS` /
+/// `clonefile`), skipping `.helm-staging.*` staging, rename, and BLAKE3 undo
+/// proofs. Existing occupants are refused atomically with `AlreadyExists` and
+/// left untouched; partial files created by this attempt are removed on error
+/// or cancellation.
+fn fast_copy_direct_new_file(
+    source_os: &Path,
+    dest_os: &Path,
+    dest_vpath: &VPath,
+    mutation_lock: &RootMutationLock,
+    bound_root: &BoundRoot,
+    on_segment: &mut dyn FnMut(FastCopyProgress) -> bool,
+) -> Result<FastCopyReport> {
+    let _guard = acquire_shared_mutation_lock(mutation_lock)?;
+    bound_root.revalidate()?;
+    if is_owned_internal_path(dest_os) {
+        return Err(VfsError::InvalidInput {
+            message: format!(
+                "cannot publish {} over a private undo backup",
+                dest_vpath.display()
+            ),
+        });
+    }
+
+    #[cfg(windows)]
+    let report = windows_fast_copy_direct(source_os, dest_os, dest_vpath, on_segment)?;
+    #[cfg(target_os = "linux")]
+    let report = linux_fast_copy_direct(source_os, dest_os, dest_vpath, on_segment)?;
+    #[cfg(target_os = "macos")]
+    let report = macos_fast_copy_direct(source_os, dest_os, dest_vpath, on_segment)?;
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    let report: FastCopyReport = {
+        let _ = (source_os, dest_os, dest_vpath, on_segment);
+        return Err(VfsError::Unsupported { op: "fast_copy" });
+    };
+
+    #[cfg(test)]
+    crate::local_write::record_publish_event(crate::local_write::PublishTestEvent::DirectComplete);
+    Ok(report)
+}
+
+#[cfg(windows)]
+fn windows_fast_copy_direct(
+    source_os: &Path,
+    dest_os: &Path,
+    dest_vpath: &VPath,
+    on_segment: &mut dyn FnMut(FastCopyProgress) -> bool,
+) -> Result<FastCopyReport> {
+    use helm_platform::native_copy::{copy_file, is_local_drive_path, NativeCopyOutcome};
+
+    if is_local_drive_path(source_os) && is_local_drive_path(dest_os) {
+        let mut source = fs::File::open(source_os).map_err(|err| VfsError::Io {
+            message: format!("open source {}: {err}", source_os.display()),
+        })?;
+        let meta = source.metadata().map_err(|err| VfsError::Io {
+            message: format!("stat source {}: {err}", source_os.display()),
+        })?;
+        if meta.is_dir() {
+            return Err(VfsError::IsADirectory {
+                path: source_os.display().to_string(),
+            });
+        }
+        let len = meta.len();
+        if len <= SMALL_FILE_READ_WRITE_MAX_BYTES {
+            let mtime = meta.modified().ok();
+            let copied = with_small_copy_buffer(usize::try_from(len).unwrap_or(0), |bytes| {
+                source.read_to_end(bytes).map_err(|err| VfsError::Io {
+                    message: format!("read source {}: {err}", source_os.display()),
+                })?;
+                drop(source);
+                let mut dst = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(dest_os)
+                    .map_err(|err| map_direct_create_err(err, dest_os, dest_vpath))?;
+                if let Err(err) = dst.write_all(bytes) {
+                    drop(dst);
+                    let _ = fs::remove_file(dest_os);
+                    return Err(VfsError::Io {
+                        message: format!("write {}: {err}", dest_vpath.display()),
+                    });
+                }
+                if let Some(mtime) = mtime {
+                    let _ = dst.set_modified(mtime);
+                }
+                drop(dst);
+                Ok(bytes.len() as u64)
+            })?;
+            if !on_segment(FastCopyProgress {
+                bytes_copied: copied,
+            }) {
+                let _ = fs::remove_file(dest_os);
+                return Err(interrupted());
+            }
+            return Ok(FastCopyReport {
+                bytes_copied: copied,
+                mechanism: FastCopyMechanism::ReadWrite,
+                proof: None,
+            });
+        }
+    }
+
+    let mut forwarded = 0u64;
+    let mut transferred = 0u64;
+    let outcome = copy_file(source_os, dest_os, &mut |total| {
+        transferred = total;
+        if total.saturating_sub(forwarded) < FAST_COPY_SEGMENT_BYTES {
+            return true;
+        }
+        forwarded = total;
+        on_segment(FastCopyProgress {
+            bytes_copied: total,
+        })
+    })
+    .map_err(|err| {
+        if err.kind() == io::ErrorKind::AlreadyExists {
+            return VfsError::AlreadyExists {
+                path: dest_vpath.display(),
+            };
+        }
+        if let Some(dir_err) = directory_occupant(dest_os, dest_vpath) {
+            return dir_err;
+        }
+        map_copy_file_ex_err(err, source_os, dest_vpath)
+    })?;
+
+    let bytes = match outcome {
+        NativeCopyOutcome::Cancelled => return Err(interrupted()),
+        NativeCopyOutcome::Completed { bytes } => bytes,
+    };
+    if (forwarded < transferred || transferred == 0)
+        && !on_segment(FastCopyProgress {
+            bytes_copied: transferred,
+        })
+    {
+        let _ = fs::remove_file(dest_os);
+        return Err(interrupted());
+    }
+    Ok(FastCopyReport {
+        bytes_copied: bytes,
+        mechanism: FastCopyMechanism::CopyFileEx,
+        proof: None,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn linux_fast_copy_direct(
+    source_os: &Path,
+    dest_os: &Path,
+    dest_vpath: &VPath,
+    on_segment: &mut dyn FnMut(FastCopyProgress) -> bool,
+) -> Result<FastCopyReport> {
+    let src = File::open(source_os).map_err(|err| map_io(err, source_os, "open source"))?;
+    let src_meta = src
+        .metadata()
+        .map_err(|err| map_io(err, source_os, "stat source"))?;
+    let len = src_meta.len();
+
+    let dst = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest_os)
+        .map_err(|err| map_direct_create_err(err, dest_os, dest_vpath))?;
+
+    let result = (|| -> Result<FastCopyReport> {
+        if try_ficlone(&src, &dst) {
+            if !on_segment(FastCopyProgress { bytes_copied: len }) {
+                return Err(interrupted());
+            }
+            return Ok(FastCopyReport {
+                bytes_copied: len,
+                mechanism: FastCopyMechanism::Reflink,
+                proof: None,
+            });
+        }
+
+        let _ = advise_sequential(&src);
+        let mut offset_src: u64 = 0;
+        let mut offset_dst: u64 = 0;
+        while offset_dst < len {
+            let want = (len - offset_dst).min(FAST_COPY_SEGMENT_BYTES);
+            let copied =
+                copy_file_range_loop(&src, &mut offset_src, &dst, &mut offset_dst, want)
+                    .map_err(|err| map_copy_file_range_err(err, source_os, dest_os, dest_vpath))?;
+            if copied == 0 {
+                return Err(VfsError::Io {
+                    message: format!(
+                        "copy_file_range returned 0 before completing {} ({} of {} bytes)",
+                        dest_vpath.display(),
+                        offset_dst,
+                        len
+                    ),
+                });
+            }
+            if !on_segment(FastCopyProgress {
+                bytes_copied: offset_dst,
+            }) {
+                return Err(interrupted());
+            }
+        }
+        Ok(FastCopyReport {
+            bytes_copied: offset_dst,
+            mechanism: FastCopyMechanism::CopyFileRange,
+            proof: None,
+        })
+    })();
+
+    if result.is_err() {
+        drop(dst);
+        let _ = fs::remove_file(dest_os);
+    }
+    result
+}
+
+#[cfg(target_os = "macos")]
+fn macos_fast_copy_direct(
+    source_os: &Path,
+    dest_os: &Path,
+    dest_vpath: &VPath,
+    on_segment: &mut dyn FnMut(FastCopyProgress) -> bool,
+) -> Result<FastCopyReport> {
+    let src_c = std::ffi::CString::new(source_os.as_os_str().as_encoded_bytes()).map_err(|_| {
+        VfsError::InvalidInput {
+            message: format!(
+                "source path is not a valid C string: {}",
+                source_os.display()
+            ),
+        }
+    })?;
+    let dst_c = std::ffi::CString::new(dest_os.as_os_str().as_encoded_bytes()).map_err(|_| {
+        VfsError::InvalidInput {
+            message: format!("dest path is not a valid C string: {}", dest_os.display()),
+        }
+    })?;
+
+    // SAFETY: null-terminated paths we just built; clonefile fails with EEXIST
+    // if `dest_os` already exists.
+    let rc = unsafe { libc::clonefile(src_c.as_ptr(), dst_c.as_ptr(), 0) };
+    if rc == 0 {
+        let len = fs::metadata(dest_os)
+            .map(|m| m.len())
+            .map_err(|err| map_io(err, dest_os, "stat clonefile result"))?;
+        if !on_segment(FastCopyProgress { bytes_copied: len }) {
+            let _ = fs::remove_file(dest_os);
+            return Err(interrupted());
+        }
+        return Ok(FastCopyReport {
+            bytes_copied: len,
+            mechanism: FastCopyMechanism::CloneFile,
+            proof: None,
+        });
+    }
+    let clone_err = io::Error::last_os_error();
+    if clone_err.kind() == io::ErrorKind::AlreadyExists {
+        return Err(VfsError::AlreadyExists {
+            path: dest_vpath.display(),
+        });
+    }
+    if let Some(dir_err) = directory_occupant(dest_os, dest_vpath) {
+        return dir_err;
+    }
+
+    let mut src = File::open(source_os).map_err(|err| map_io(err, source_os, "open source"))?;
+    let mut dst = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest_os)
+        .map_err(|err| map_direct_create_err(err, dest_os, dest_vpath))?;
+    let result = (|| -> Result<FastCopyReport> {
+        let mut buf = vec![0u8; (FAST_COPY_SEGMENT_BYTES as usize).min(1024 * 1024)];
+        let mut copied = 0u64;
+        let mut since_cb = 0u64;
+        loop {
+            let n = src
+                .read(&mut buf)
+                .map_err(|err| map_io(err, source_os, "read"))?;
+            if n == 0 {
+                break;
+            }
+            dst.write_all(&buf[..n])
+                .map_err(|err| map_io(err, dest_os, "write"))?;
+            copied += n as u64;
+            since_cb += n as u64;
+            if since_cb >= FAST_COPY_SEGMENT_BYTES {
+                since_cb = 0;
+                if !on_segment(FastCopyProgress {
+                    bytes_copied: copied,
+                }) {
+                    return Err(interrupted());
+                }
+            }
+        }
+        if (since_cb > 0 || copied == 0)
+            && !on_segment(FastCopyProgress {
+                bytes_copied: copied,
+            })
+        {
+            return Err(interrupted());
+        }
+        Ok(FastCopyReport {
+            bytes_copied: copied,
+            mechanism: FastCopyMechanism::ReadWrite,
+            proof: None,
+        })
+    })();
+    if result.is_err() {
+        drop(dst);
+        let _ = fs::remove_file(dest_os);
+    }
+    result
 }
 
 fn publish_staged(
@@ -1138,6 +1462,7 @@ mod tests {
                 staging_tag: Some(tag.clone()),
                 require_proof: false,
                 no_replace: false,
+                direct_new_file: false,
             },
             &RootMutationLock::new(dir.path().to_path_buf()),
             &BoundRoot::open(dir.path()).expect("bound root"),
@@ -1183,6 +1508,7 @@ mod tests {
                 staging_tag: Some(tag),
                 require_proof: false,
                 no_replace: false,
+                direct_new_file: false,
             },
             &RootMutationLock::new(dir.path().to_path_buf()),
             &BoundRoot::open(dir.path()).expect("bound root"),

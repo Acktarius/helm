@@ -436,6 +436,7 @@ fn run(v: V, cx: &Ctx<'_>) -> (Duration, Extra) {
                             staging_tag: Some(StagingTag::new(format!("j1-i{i}")).unwrap()),
                             require_proof: false,
                             no_replace: true,
+                            direct_new_file: false,
                         },
                         &mut |_| {
                             let c = Instant::now();

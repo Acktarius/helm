@@ -61,6 +61,7 @@ fn engine_write_options(index: usize) -> WriteOptions {
         staging_tag: Some(engine_tag(index)),
         require_proof: true,
         no_replace: true,
+        direct_new_file: false,
     }
 }
 
@@ -410,6 +411,7 @@ fn local_concurrent_no_replace_fast_copies_publish_and_refuse_only_the_occupied_
                                 staging_tag: Some(engine_tag(index)),
                                 require_proof: false,
                                 no_replace: true,
+                                direct_new_file: false,
                             },
                             &mut |_| true,
                         )

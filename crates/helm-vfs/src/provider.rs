@@ -522,6 +522,14 @@ pub struct WriteOptions {
     /// point of the option is to replace a pre-copy existence probe, not to
     /// add one. Mirrors [`FastCopyOptions::no_replace`].
     pub no_replace: bool,
+    /// Opt-in fast write mode (ADR-0197): create brand-new destinations
+    /// directly via exclusive creation (`create_new`) without a hidden
+    /// `.helm-staging.*` file, rename, or per-file undo proof.
+    ///
+    /// Providers ONLY honor this when `no_replace` is `true` and
+    /// `require_proof` is `false`. Overwriting an existing file
+    /// (`no_replace == false`) ALWAYS uses atomic staged publication.
+    pub direct_new_file: bool,
 }
 
 /// Options for [`VfsProvider::fast_copy`].
@@ -544,6 +552,11 @@ pub struct FastCopyOptions {
     /// occupant untouched and the staged copy removed. See
     /// [`WriteOptions::no_replace`].
     pub no_replace: bool,
+    /// Opt-in fast write mode (ADR-0197): copy brand-new destinations directly
+    /// via exclusive creation without a hidden `.helm-staging.*` file or
+    /// rename. Only honored when `no_replace` is `true` and `require_proof` is
+    /// `false`; overwrites ALWAYS stay staged and atomic.
+    pub direct_new_file: bool,
 }
 
 /// Cumulative progress after one bounded segment of a [`VfsProvider::fast_copy`].

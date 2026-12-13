@@ -91,6 +91,12 @@ const CONTRACT_CONTROLS: readonly {
   { id: "safety.offer_elevated_retry", section: "general", label: "Offer to retry with administrator rights" },
   { id: "general.confirm-trash", section: "general", label: "Ask before sending to the trash" },
   { id: "archive.remember_passwords", section: "archives", label: "Remember archive passwords" },
+  { id: "performance.write_mode", section: "performance", label: "Write mode for new files" },
+  {
+    id: "performance.ntfs_mft_scan",
+    section: "performance",
+    label: "Fast Windows NTFS volume scan (administrator)",
+  },
   { id: "history.keep_days", section: "general", label: "Keep history for" },
   { id: "history.keep_jobs", section: "general", label: "Keep at most" },
   { id: "vcs.git", section: "vcs", label: "Git integration" },

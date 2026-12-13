@@ -21,6 +21,7 @@ import { FileColorsSection, type FileColorsCloseGuard } from "./FileColorsSectio
 import { Glyph } from "./Glyph";
 import { closeShellDialog } from "./dialog";
 import { ArchiveSettingsSection } from "./ArchiveSettingsSection";
+import { PerformanceSettingsSection } from "./PerformanceSettingsSection";
 import { GeneralSection } from "./GeneralSection";
 import { KeymapSection } from "./KeymapSection";
 import { ManagedFoldersSettings } from "./ManagedFoldersSettings";
@@ -52,6 +53,7 @@ const SECTION_ICONS: Record<SettingsSectionId, PhosphorIconName> = {
   tools: "wrench",
   vcs: "gitBranch",
   general: "gear",
+  performance: "gear",
   archives: "file",
   managed: "folderPlus",
 };
@@ -463,6 +465,9 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
                 onSvnChange={props.onSvnSettingChange}
                 trackWrite={(write) => saveTracker.track(write)}
               />
+            </Match>
+            <Match when={activeSection() === "performance"}>
+              <PerformanceSettingsSection />
             </Match>
             <Match when={activeSection() === "archives"}>
               <ArchiveSettingsSection />

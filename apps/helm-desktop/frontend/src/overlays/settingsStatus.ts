@@ -17,6 +17,7 @@ export const FOOTER_IDLE_COPY: Record<SettingsSectionId, string> = {
   vcs: "Changes apply immediately.",
   archives: "Changes apply immediately.",
   general: "Changes apply immediately.",
+  performance: "Changes apply immediately to new transfers and scans.",
   managed: "Adding a location leaves existing files in place.",
 };
 

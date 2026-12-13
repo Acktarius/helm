@@ -456,6 +456,7 @@ fn cancellation_mid_split_and_mid_combine_leaves_no_partial_or_leaked_staging() 
         on_copy_path: None,
         force_generic_copy: false,
         require_copy_proof: false,
+        fast_write: false,
         trash: &trash,
         overwrite_backup: None,
     };
@@ -490,6 +491,7 @@ fn cancellation_mid_split_and_mid_combine_leaves_no_partial_or_leaked_staging() 
         on_copy_path: None,
         force_generic_copy: false,
         require_copy_proof: false,
+        fast_write: false,
         trash: &trash,
         overwrite_backup: None,
     };
@@ -521,6 +523,7 @@ fn cancellation_mid_split_and_mid_combine_leaves_no_partial_or_leaked_staging() 
         on_copy_path: None,
         force_generic_copy: false,
         require_copy_proof: false,
+        fast_write: false,
         trash: &trash,
         overwrite_backup: None,
     };
@@ -556,6 +559,7 @@ fn cancellation_mid_split_and_mid_combine_leaves_no_partial_or_leaked_staging() 
         on_copy_path: None,
         force_generic_copy: false,
         require_copy_proof: false,
+        fast_write: false,
         trash: &trash,
         overwrite_backup: None,
     };
@@ -1252,6 +1256,7 @@ fn crash_recovery_mid_second_part_discards_staging_and_completes_without_rerunni
                     staging_tag: Some(orphan_tag),
                     require_proof: true,
                     no_replace: true,
+                    direct_new_file: false,
                 },
             )
             .expect("open orphan stage");
@@ -1912,6 +1917,7 @@ fn refuses_output_path_equal_to_source_or_input_even_under_overwrite() {
         on_copy_path: None,
         force_generic_copy: false,
         require_copy_proof: false,
+        fast_write: false,
         trash: &trash,
         overwrite_backup: None,
     };

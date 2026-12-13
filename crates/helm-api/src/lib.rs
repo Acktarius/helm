@@ -7425,6 +7425,10 @@ pub struct TransferOptions {
     /// Bytes per second. None means no per-job limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed_limit: Option<u64>,
+    /// None uses the saved `performance.write_mode` default. Some(true) enables
+    /// direct new-file writes (ADR-0197); Some(false) forces staged safe writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_write: Option<bool>,
 }
 
 impl TransferOptions {
@@ -7542,6 +7546,9 @@ pub enum JobSubmission {
         preserve_paths: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filter: Option<String>,
+        /// None uses the saved `performance.write_mode` default; Some(true/false) overrides for this job.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fast_write: Option<bool>,
     },
     /// Verify the integrity of archives named by explicit paths.
     TestArchive {
@@ -8608,6 +8615,9 @@ pub struct SettingsUpdateExtras {
     /// Archive password retention. Core validates the input and names the allowed choices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remember_passwords: Option<String>,
+    /// `[performance]` speed-vs-reliability choices (ADR-0197).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub performance: Option<PerformanceSettingsUpdate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transfer: Option<TransferSettingsUpdate>,
     /// `[ops]` undo stack limits. Lowering one drops the oldest undo steps
@@ -8870,6 +8880,51 @@ pub struct SettingsSnapshot {
     /// Session-only archive password retention. Older snapshots use the default.
     #[serde(default)]
     pub archive: ArchiveSettings,
+    /// Performance speed-vs-reliability choices (ADR-0197). Older snapshots use safe defaults.
+    #[serde(default)]
+    pub performance: PerformanceSettings,
+}
+
+/// The `[performance]` settings section (ADR-0197).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct PerformanceSettings {
+    /// How Helm writes brand-new files during copy and archive extraction.
+    pub write_mode: WriteMode,
+    /// Allow elevated Windows NTFS MFT/USN volume scans for space usage (ADR-0196).
+    pub ntfs_mft_scan: bool,
+}
+
+/// Reliability-vs-speed mode for writing brand-new files during copy and unpack (ADR-0197).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WriteMode {
+    /// Stage into a hidden temporary file, rename atomically, and capture per-file undo proofs.
+    #[default]
+    Safe,
+    /// Write brand-new unverified files directly without staging or per-file undo proofs; overwrites stay atomic.
+    Fast,
+}
+
+impl WriteMode {
+    /// The spelling used in settings files and the CLI.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Safe => "safe",
+            Self::Fast => "fast",
+        }
+    }
+}
+
+/// Patch for the `[performance]` settings section inside `Command::UpdateSettings`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PerformanceSettingsUpdate {
+    /// Omit to keep the current mode. Core validates `safe` or `fast`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_mode: Option<String>,
+    /// Omit to keep the current setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ntfs_mft_scan: Option<bool>,
 }
 
 /// The `[archive]` settings section.
@@ -12163,6 +12218,7 @@ transport: Default::default(),
             query_result_job_queued: QueryResult::JobQueued(JobId::new(5)),
             query_result_settings: QueryResult::Settings(SettingsSnapshot {
                 archive: ArchiveSettings::default(),
+                performance: PerformanceSettings::default(),
                 history: Default::default(),
                 ops: Default::default(),
                 transfer: None,
@@ -13523,6 +13579,7 @@ quick_search: None,
     fn settings_query_result_round_trips_theme_and_first_run() {
         let result = QueryResult::Settings(SettingsSnapshot {
             archive: ArchiveSettings::default(),
+            performance: PerformanceSettings::default(),
             history: Default::default(),
             ops: Default::default(),
             transfer: None,
@@ -13655,6 +13712,7 @@ quick_search: None,
             archive: ArchiveSettings {
                 remember_passwords: ArchivePasswordRetention::UntilExit,
             },
+            performance: PerformanceSettings::default(),
             history: Default::default(),
             ops: Default::default(),
             transfer: None,

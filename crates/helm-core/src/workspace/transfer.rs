@@ -194,6 +194,17 @@ impl TransferValidationOutcome {
     }
 }
 impl Workspace {
+    pub(crate) fn resolve_fast_write(&self, override_fast: Option<bool>) -> bool {
+        override_fast.unwrap_or_else(|| {
+            self.favorite_health
+                .settings_publications
+                .latest()
+                .is_some_and(|published| {
+                    published.settings.performance.write_mode == helm_api::WriteMode::Fast
+                })
+        })
+    }
+
     pub(crate) fn resolve_transfer_options(
         &self,
         options: &helm_api::TransferOptions,
@@ -215,6 +226,7 @@ impl Workspace {
                     .is_some_and(|published| published.settings.transfer.verify)
             }),
             speed_limit: options.speed_limit,
+            fast_write: self.resolve_fast_write(options.fast_write),
         }
     }
 

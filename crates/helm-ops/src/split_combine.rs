@@ -555,6 +555,7 @@ fn open_writer(
         staging_tag: ctx.staging_tag.clone(),
         require_proof: true,
         no_replace,
+        direct_new_file: false,
     };
     match ctx.provider.write(target, opts) {
         Err(err) if no_replace && allow_no_replace_fallback && err.is_no_replace_unsupported() => {
@@ -564,6 +565,7 @@ fn open_writer(
                     staging_tag: ctx.staging_tag.clone(),
                     require_proof: true,
                     no_replace: false,
+                    direct_new_file: false,
                 },
             )
         }
