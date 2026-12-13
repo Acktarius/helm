@@ -28,10 +28,14 @@ fn provider_os_path(path: &std::path::Path) -> std::path::PathBuf {
 #[test]
 fn proof_required_fast_copy_falls_back_before_publishing_without_a_proof() {
     let dir = tempfile::tempdir().expect("tempdir");
-    fs::write(dir.path().join("source.bin"), b"proof-required").expect("source");
+    // Files above the small-file proof threshold (64 KiB) cannot derive a
+    // proof in CopyFileExW / copy_file_range / clonefile and must negotiate
+    // streaming fallback before touching the destination.
+    let large = vec![0xA5u8; 64 * 1024 + 1];
+    fs::write(dir.path().join("large.bin"), &large).expect("large source");
     let provider = LocalProvider::new(dir.path().to_path_buf());
-    let source = VPath::parse("/source.bin").expect("source path");
-    let destination = VPath::parse("/destination.bin").expect("destination path");
+    let source = VPath::parse("/large.bin").expect("source path");
+    let destination = VPath::parse("/large-dest.bin").expect("destination path");
 
     let error = provider
         .fast_copy(
@@ -44,16 +48,77 @@ fn proof_required_fast_copy_falls_back_before_publishing_without_a_proof() {
             },
             &mut |_| true,
         )
-        .expect_err("fast path cannot promise a proof it did not derive");
+        .expect_err("large fast path cannot promise a proof it did not derive");
 
     assert!(
         matches!(error, VfsError::FastCopyFallback { .. }),
         "proof negotiation must request the generic path, got {error:?}"
     );
     assert!(
-        !dir.path().join("destination.bin").exists(),
+        !dir.path().join("large-dest.bin").exists(),
         "fallback must be negotiated before publication"
     );
+
+    // Small files (<= 256 KiB) derive their strong proof inline on the fast
+    // path and preserve source modification time.
+    let small_src = dir.path().join("small.bin");
+    fs::write(&small_src, b"proof-required-small").expect("small source");
+    let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    fs::File::options()
+        .write(true)
+        .open(&small_src)
+        .expect("open small source")
+        .set_modified(past)
+        .expect("set past mtime");
+    let small_report = provider
+        .fast_copy(
+            &VPath::parse("/small.bin").expect("small source path"),
+            &VPath::parse("/small-dest.bin").expect("small dest path"),
+            FastCopyOptions {
+                staging_tag: None,
+                require_proof: true,
+                no_replace: true,
+            },
+            &mut |_| true,
+        )
+        .expect("small local file fast-copy with proof should succeed");
+    assert_eq!(
+        small_report.bytes_copied,
+        b"proof-required-small".len() as u64
+    );
+    assert_eq!(
+        fs::read(dir.path().join("small-dest.bin")).expect("read copied small file"),
+        b"proof-required-small"
+    );
+    let copied_mtime = fs::metadata(dir.path().join("small-dest.bin"))
+        .expect("stat copied small file")
+        .modified()
+        .expect("copied mtime");
+    assert_eq!(
+        copied_mtime
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .expect("unix secs")
+            .as_secs(),
+        1_700_000_000
+    );
+    if provider
+        .capabilities_at(&VPath::parse("/small-dest.bin").expect("small dest"))
+        .expect("caps")
+        .strong_mutation_proof
+    {
+        let proof = small_report
+            .proof
+            .expect("small proof-required fast copy must return a proof");
+        assert!(
+            provider
+                .mutation_proof_matches(
+                    &VPath::parse("/small-dest.bin").expect("small dest"),
+                    &proof,
+                )
+                .expect("proof match check"),
+            "returned proof must match the published destination"
+        );
+    }
 }
 
 fn vp(path: &str) -> VPath {

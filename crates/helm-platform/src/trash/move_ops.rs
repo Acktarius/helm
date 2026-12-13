@@ -106,37 +106,55 @@ pub(super) fn linux_trash_many(paths: &[PathBuf]) -> Vec<Result<TrashMoveOutcome
         Ok(Vec::new())
     };
 
+    let after_index = match (&before, &after) {
+        (Ok(before_items), Ok(after_items)) => {
+            let before_ids: std::collections::HashSet<&std::ffi::OsStr> = before_items
+                .iter()
+                .map(|item| item.id.as_os_str())
+                .collect();
+            let mut by_original: std::collections::HashMap<PathBuf, Vec<&trash::TrashItem>> =
+                std::collections::HashMap::new();
+            for item in after_items {
+                if !before_ids.contains(item.id.as_os_str()) {
+                    by_original
+                        .entry(item.original_path())
+                        .or_default()
+                        .push(item);
+                }
+            }
+            Some(by_original)
+        }
+        _ => None,
+    };
+
     moved
         .into_iter()
         .map(|moved| {
             let (original_path, held_entry) = moved?;
-            let before = match &before {
-                Ok(items) => items.as_slice(),
-                Err(err) => {
-                    return Ok(TrashMoveOutcome::MovedWithoutReceipt {
-                        reason: bounded_unavailable_reason(format!(
-                            "Undo is unavailable here ({err}); {LINUX_TRASH_UNDO_RECOVERY_HINT}"
-                        )),
-                    });
-                }
-            };
-            let after = match &after {
-                Ok(items) => items.as_slice(),
-                Err(err) => {
-                    return Ok(TrashMoveOutcome::MovedWithoutReceipt {
-                        reason: bounded_unavailable_reason(format!(
-                            "Undo is unavailable here ({err}); {LINUX_TRASH_UNDO_RECOVERY_HINT}"
-                        )),
-                    });
-                }
-            };
+            if let Err(err) = &before {
+                return Ok(TrashMoveOutcome::MovedWithoutReceipt {
+                    reason: bounded_unavailable_reason(format!(
+                        "Undo is unavailable here ({err}); {LINUX_TRASH_UNDO_RECOVERY_HINT}"
+                    )),
+                });
+            }
+            if let Err(err) = &after {
+                return Ok(TrashMoveOutcome::MovedWithoutReceipt {
+                    reason: bounded_unavailable_reason(format!(
+                        "Undo is unavailable here ({err}); {LINUX_TRASH_UNDO_RECOVERY_HINT}"
+                    )),
+                });
+            }
+            let candidates = after_index
+                .as_ref()
+                .and_then(|map| map.get(&original_path))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             Ok(
-                match discover_native_receipt(
-                    &original_path,
+                match discover_native_receipt_from_candidates(
                     NativeTrashPlatform::current(),
                     held_entry.as_ref().map_err(String::as_str),
-                    Ok(before),
-                    Ok(after),
+                    candidates,
                 ) {
                     Ok(native) => {
                         TrashMoveOutcome::Restorable(TrashReceipt::native(original_path, native))
@@ -257,6 +275,39 @@ fn linux_entry_identity(path: &Path) -> Result<LinuxEntryIdentity, String> {
 }
 
 #[cfg(target_os = "linux")]
+fn discover_native_receipt_from_candidates(
+    platform: NativeTrashPlatform,
+    held_entry: Result<&HeldLinuxEntry, &str>,
+    candidates: &[&trash::TrashItem],
+) -> Result<NativeTrashReceipt, String> {
+    let held_entry = held_entry.map_err(|err| {
+        bounded_unavailable_reason(format!(
+            "Undo is unavailable here ({err}); {LINUX_TRASH_UNDO_RECOVERY_HINT}"
+        ))
+    })?;
+    let mut matched = candidates.iter().copied().filter(|item| {
+        let Ok(paths) = freedesktop_trash_paths(item) else {
+            return false;
+        };
+        matches!(
+            linux_entry_identity(&paths.data),
+            Ok(identity) if identity == held_entry.identity
+        )
+    });
+    let Some(candidate) = matched.next() else {
+        return Err(bounded_unavailable_reason(format!(
+            "Undo is unavailable here; {LINUX_TRASH_UNDO_RECOVERY_HINT}"
+        )));
+    };
+    if matched.next().is_some() {
+        return Err(bounded_unavailable_reason(format!(
+            "Undo is unavailable here; {LINUX_TRASH_UNDO_RECOVERY_HINT}"
+        )));
+    }
+    Ok(NativeTrashReceipt::from_item(platform, candidate))
+}
+
+#[cfg(target_os = "linux")]
 pub(super) fn discover_native_receipt(
     original_path: &Path,
     platform: NativeTrashPlatform,
@@ -274,37 +325,15 @@ pub(super) fn discover_native_receipt(
             "Undo is unavailable here ({err}); {LINUX_TRASH_UNDO_RECOVERY_HINT}"
         ))
     })?;
-    let held_entry = held_entry.map_err(|err| {
-        bounded_unavailable_reason(format!(
-            "Undo is unavailable here ({err}); {LINUX_TRASH_UNDO_RECOVERY_HINT}"
-        ))
-    })?;
-
-    let mut candidates = after.iter().filter(|item| {
-        if item.original_path() != original_path
-            || before.iter().any(|old_item| old_item.id == item.id)
-        {
-            return false;
-        }
-        let Ok(paths) = freedesktop_trash_paths(item) else {
-            return false;
-        };
-        matches!(
-            linux_entry_identity(&paths.data),
-            Ok(identity) if identity == held_entry.identity
-        )
-    });
-    let Some(candidate) = candidates.next() else {
-        return Err(bounded_unavailable_reason(format!(
-            "Undo is unavailable here; {LINUX_TRASH_UNDO_RECOVERY_HINT}"
-        )));
-    };
-    if candidates.next().is_some() {
-        return Err(bounded_unavailable_reason(format!(
-            "Undo is unavailable here; {LINUX_TRASH_UNDO_RECOVERY_HINT}"
-        )));
-    }
-    Ok(NativeTrashReceipt::from_item(platform, candidate))
+    let before_ids: std::collections::HashSet<&std::ffi::OsStr> =
+        before.iter().map(|item| item.id.as_os_str()).collect();
+    let candidates: Vec<&trash::TrashItem> = after
+        .iter()
+        .filter(|item| {
+            item.original_path() == original_path && !before_ids.contains(item.id.as_os_str())
+        })
+        .collect();
+    discover_native_receipt_from_candidates(platform, held_entry, &candidates)
 }
 
 /// Map `trash` crate errors into Helm's fail-closed [`TrashError`] variants.

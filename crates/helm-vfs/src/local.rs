@@ -594,6 +594,27 @@ fn current_relocation_identity(path: &Path, vpath: &VPath) -> Result<Option<Stri
 }
 
 #[cfg(windows)]
+fn windows_volume_is_ntfs(volume_serial: u64, handle: &fs::File) -> bool {
+    static CACHE: std::sync::OnceLock<Mutex<std::collections::HashMap<u64, bool>>> =
+        std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    if let Some(&cached) = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&volume_serial)
+    {
+        return cached;
+    }
+    let ntfs =
+        helm_platform::fs_no_follow::volume_file_system(handle).is_ok_and(|name| name == "NTFS");
+    cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(volume_serial, ntfs);
+    ntfs
+}
+
+#[cfg(windows)]
 fn windows_root_identity(path: &Path, follow: bool) -> Option<RootIdentity> {
     crate::local_undo::node_identity(path, follow).map(|(device, inode, mode)| RootIdentity {
         device,
@@ -695,19 +716,24 @@ impl BoundRoot {
                 .custom_flags(0x0200_0000)
                 .open(root)
                 .map_err(cannot_bind)?;
-            let accepted = windows_root_identity(root, true).ok_or_else(|| {
-                cannot_bind(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "the root has no stable identity",
-                ))
-            })?;
+            let accepted = crate::local_undo::handle_identity(&handle)
+                .map(|(device, inode, mode)| RootIdentity {
+                    device,
+                    inode,
+                    mode,
+                })
+                .ok_or_else(|| {
+                    cannot_bind(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "the root has no stable identity",
+                    ))
+                })?;
             if accepted.mode & 0x10 == 0 {
                 return Err(VfsError::NotADirectory {
                     path: root.display().to_string(),
                 });
             }
-            let ntfs = helm_platform::fs_no_follow::volume_file_system(&handle)
-                .is_ok_and(|name| name == "NTFS");
+            let ntfs = windows_volume_is_ntfs(accepted.device, &handle);
             Ok(Self {
                 sync_prefix: None,
                 _handle: handle,
@@ -767,9 +793,20 @@ impl BoundRoot {
         }
         #[cfg(windows)]
         {
-            if windows_root_identity(&self.textual_root, false) != Some(self.accepted_entry)
-                || windows_root_identity(&self.textual_root, true) != Some(self.accepted_directory)
+            let current_entry = windows_root_identity(&self.textual_root, false);
+            let entry_matches = current_entry == Some(self.accepted_entry);
+            // When the accepted root is a plain (non-reparse) directory,
+            // `accepted_entry == accepted_directory` and matching the no-follow
+            // node already proves the resolved directory has not changed.
+            let dir_matches = if entry_matches
+                && self.accepted_entry == self.accepted_directory
+                && windows_plain_directory(self.accepted_entry.mode)
             {
+                true
+            } else {
+                windows_root_identity(&self.textual_root, true) == Some(self.accepted_directory)
+            };
+            if !entry_matches || !dir_matches {
                 return Err(VfsError::InvalidInput {
                     message: format!(
                         "local provider root {} changed while waiting for the mutation lock",
@@ -902,7 +939,7 @@ impl RootMutationLock {
 pub(crate) struct MutationGuard<'a> {
     _thread_guard: MutexGuard<'a, ()>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    _namespace_anchor: fs::File,
+    _namespace_lock: UnixNamespaceLock,
     #[cfg(windows)]
     _namespace_lock: helm_platform::namespace_lock::NamespaceLock,
     #[cfg(debug_assertions)]
@@ -943,7 +980,7 @@ pub(crate) fn acquire_mutation_lock(lock: &RootMutationLock) -> Result<MutationG
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let namespace_anchor = lock_local_namespace(lock)?;
+    let namespace_lock = lock_local_namespace(lock)?;
     #[cfg(windows)]
     let namespace_lock = helm_platform::namespace_lock::acquire(|| {
         #[cfg(debug_assertions)]
@@ -955,7 +992,7 @@ pub(crate) fn acquire_mutation_lock(lock: &RootMutationLock) -> Result<MutationG
     Ok(MutationGuard {
         _thread_guard: thread_guard,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        _namespace_anchor: namespace_anchor,
+        _namespace_lock: namespace_lock,
         #[cfg(windows)]
         _namespace_lock: namespace_lock,
         #[cfg(debug_assertions)]
@@ -964,26 +1001,67 @@ pub(crate) fn acquire_mutation_lock(lock: &RootMutationLock) -> Result<MutationG
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn lock_local_namespace(_lock: &RootMutationLock) -> Result<fs::File> {
+struct UnixNamespaceLock {
+    _process_guard: MutexGuard<'static, ()>,
+    anchor_fd: std::os::fd::RawFd,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Drop for UnixNamespaceLock {
+    fn drop(&mut self) {
+        // SAFETY: `anchor_fd` is the process-wide cached `/` descriptor locked
+        // exclusively when this guard was constructed.
+        unsafe {
+            let _ = libc::flock(self.anchor_fd, libc::LOCK_UN);
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn unix_namespace_anchor() -> Result<&'static fs::File> {
+    static ANCHOR: std::sync::OnceLock<std::result::Result<fs::File, String>> =
+        std::sync::OnceLock::new();
+    match ANCHOR.get_or_init(|| {
+        let anchor = fs::File::open("/").map_err(|err| err.to_string())?;
+        let metadata = anchor.metadata().map_err(|err| err.to_string())?;
+        if !metadata.is_dir() {
+            return Err("Helm local namespace lock anchor / is not a directory".to_owned());
+        }
+        Ok(anchor)
+    }) {
+        Ok(file) => Ok(file),
+        Err(message) => Err(VfsError::Io {
+            message: format!("cannot acquire Helm local namespace lock on /: {message}"),
+        }),
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn lock_local_namespace(_lock: &RootMutationLock) -> Result<UnixNamespaceLock> {
     use std::os::fd::AsRawFd;
 
-    // This deliberately serializes all short Helm local mutation sections.
-    // Provider paths can cross descendant symlinks and mounts, so a narrower
-    // path-shaped lock cannot cover the physical namespace. Streaming and
-    // copying bytes stay outside this lock; only publication and the existing
-    // short mutation sections hold it.
-    let anchor = fs::File::open("/").map_err(namespace_lock_error)?;
-    let metadata = anchor.metadata().map_err(namespace_lock_error)?;
-    if !metadata.is_dir() {
-        return Err(VfsError::Io {
-            message: "Helm local namespace lock anchor / is not a directory".to_owned(),
-        });
-    }
+    static PROCESS_LOCK: Mutex<()> = Mutex::new(());
+    let process_guard = match PROCESS_LOCK.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::WouldBlock) => {
+            #[cfg(debug_assertions)]
+            _lock.report_contention();
+            PROCESS_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+    };
+    let anchor = unix_namespace_anchor()?;
+    let anchor_fd = anchor.as_raw_fd();
     #[cfg(debug_assertions)]
     loop {
-        // SAFETY: `anchor` owns this live directory descriptor.
-        if unsafe { libc::flock(anchor.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Ok(anchor);
+        // SAFETY: `anchor_fd` is a live process-wide directory descriptor.
+        if unsafe { libc::flock(anchor_fd, libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(UnixNamespaceLock {
+                _process_guard: process_guard,
+                anchor_fd,
+            });
         }
         let error = io::Error::last_os_error();
         match error.kind() {
@@ -996,9 +1074,12 @@ fn lock_local_namespace(_lock: &RootMutationLock) -> Result<fs::File> {
         }
     }
     loop {
-        // SAFETY: `anchor` owns this live directory descriptor.
-        if unsafe { libc::flock(anchor.as_raw_fd(), libc::LOCK_EX) } == 0 {
-            return Ok(anchor);
+        // SAFETY: `anchor_fd` is a live process-wide directory descriptor.
+        if unsafe { libc::flock(anchor_fd, libc::LOCK_EX) } == 0 {
+            return Ok(UnixNamespaceLock {
+                _process_guard: process_guard,
+                anchor_fd,
+            });
         }
         let error = io::Error::last_os_error();
         if error.kind() != io::ErrorKind::Interrupted {
@@ -2751,12 +2832,6 @@ impl VfsProvider for LocalProvider {
         if !self.capabilities().fast_copy {
             return crate::provider::unsupported("fast_copy");
         }
-        if opts.require_proof {
-            return Err(VfsError::FastCopyFallback {
-                message: "local fast copy cannot derive a strong mutation proof while copying; use the proof-producing streaming path"
-                    .to_owned(),
-            });
-        }
         let bound_root = self.bind_root()?;
         let source_os = bound_root.resolve(source)?;
         let dest_os = bound_root.resolve(dest)?;
@@ -2803,9 +2878,8 @@ impl VfsProvider for LocalProvider {
     /// reach an artefact by naming one directly, only by naming the
     /// destination it belongs to.
     fn discard_incomplete(&self, dest: &VPath, tag: &StagingTag) -> Result<()> {
-        let bound_root = self.bind_root()?;
         let _guard = self.lock_mutations()?;
-        bound_root.revalidate()?;
+        let bound_root = self.bind_root()?;
         let real = bound_root.resolve(dest)?;
         crate::local_write::discard_staged(&real, dest, tag)
     }
@@ -3162,9 +3236,8 @@ impl VfsProvider for LocalProvider {
     }
 
     fn delete(&self, path: &VPath, mode: DeleteMode) -> Result<()> {
-        let bound_root = self.bind_root()?;
         let _guard = self.lock_mutations()?;
-        bound_root.revalidate()?;
+        let bound_root = self.bind_root()?;
         let real = bound_root.resolve(path)?;
         if path.segments().is_empty() {
             return Err(VfsError::InvalidInput {
@@ -3199,9 +3272,8 @@ impl VfsProvider for LocalProvider {
     /// a caller never widens it further by doing its own `metadata`-then-
     /// `rename` across an IPC boundary.
     fn rename(&self, from: &VPath, to: &VPath, opts: RenameOptions) -> Result<()> {
-        let bound_root = self.bind_root()?;
         let _guard = self.lock_mutations()?;
-        bound_root.revalidate()?;
+        let bound_root = self.bind_root()?;
         let real_from = bound_root.resolve(from)?;
         let real_to = bound_root.resolve(to)?;
         if from.segments().is_empty() || to.segments().is_empty() {
@@ -3664,6 +3736,24 @@ fn is_descendant(from: &VPath, to: &VPath) -> bool {
 }
 
 fn delete_resolved(real: &Path, path: &VPath, mode: DeleteMode) -> Result<()> {
+    if mode == DeleteMode::Single {
+        match helm_platform::fs_no_follow::remove_file_fast(real) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return Err(map_io_error(&err, path));
+            }
+            Err(first_err) => {
+                // Only stat on failure: directories (and directory symlinks on
+                // Windows) refuse file unlinking and need `fs::remove_dir`.
+                if let Ok(meta) = fs::symlink_metadata(real) {
+                    if meta.is_dir() {
+                        return fs::remove_dir(real).map_err(|err| map_io_error(&err, path));
+                    }
+                }
+                return Err(map_io_error(&first_err, path));
+            }
+        }
+    }
     let meta = fs::symlink_metadata(real).map_err(|err| map_io_error(&err, path))?;
     if mode == DeleteMode::EmptyDirectory && !meta.is_dir() {
         return Err(VfsError::NotADirectory {

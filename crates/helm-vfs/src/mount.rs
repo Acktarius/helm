@@ -731,6 +731,10 @@ impl VfsProvider for MountedProvider {
         self.mounted_undo_identity()
     }
 
+    fn routing_revision(&self) -> u64 {
+        Self::routing_revision(self)
+    }
+
     fn recovery_attempt(&self, path: &VPath) -> Option<crate::provider::ProviderRecoveryRef> {
         let (provider, relative) = self.route(path).ok()?;
         provider.recovery_attempt(&relative)

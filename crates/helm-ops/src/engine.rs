@@ -7701,6 +7701,84 @@ fn prepare_deferred_plan(shared: &Arc<Shared>, id: u64) -> bool {
     true
 }
 
+/// Per-job cache of mount-fenced storage identity and per-parent capabilities.
+///
+/// Re-checks [`validated_provider_identity`] when `provider.routing_revision()`
+/// advances (always outside `shared.jobs`), and caches `capabilities_at` by
+/// parent directory under the same routing revision so bulk copies/deletes do
+/// not probe every mounted drive and walk every ancestor folder per file.
+struct JobExecutionCache {
+    has_journal: bool,
+    identity: Mutex<(
+        u64,
+        std::result::Result<ProviderIdentity, ProviderIdentityIssue>,
+    )>,
+    parent_caps: Mutex<(u64, HashMap<helm_vfs::VPath, helm_vfs::Capabilities>)>,
+}
+
+impl JobExecutionCache {
+    fn new(shared: &Shared) -> Self {
+        let has_journal = lock(&shared.journal).is_some();
+        let revision = shared.provider.routing_revision();
+        let identity = validated_provider_identity(shared).cloned();
+        Self {
+            has_journal,
+            identity: Mutex::new((revision, identity)),
+            parent_caps: Mutex::new((revision, HashMap::new())),
+        }
+    }
+
+    fn validated_identity(
+        &self,
+        shared: &Shared,
+    ) -> std::result::Result<ProviderIdentity, ProviderIdentityIssue> {
+        let revision = shared.provider.routing_revision();
+        {
+            let guard = lock(&self.identity);
+            if guard.0 == revision {
+                return guard.1.clone();
+            }
+        }
+        let fresh = validated_provider_identity(shared).cloned();
+        let mut guard = lock(&self.identity);
+        if guard.0 != revision {
+            *guard = (revision, fresh.clone());
+        }
+        fresh
+    }
+
+    fn capabilities_at(
+        &self,
+        shared: &Shared,
+        target: &helm_vfs::VPath,
+    ) -> helm_vfs::Result<helm_vfs::Capabilities> {
+        let revision = shared.provider.routing_revision();
+        let segments = target.segments();
+        let parent =
+            helm_vfs::VPath::from_segments(segments[..segments.len().saturating_sub(1)].to_vec());
+        {
+            let guard = lock(&self.parent_caps);
+            if guard.0 == revision {
+                if let Some(caps) = guard.1.get(&parent) {
+                    return Ok(*caps);
+                }
+            }
+        }
+        let caps = shared.provider.capabilities_at(target)?;
+        let mut guard = lock(&self.parent_caps);
+        if guard.0 != revision {
+            guard.0 = revision;
+            guard.1.clear();
+        }
+        // Only cache once the path's parent chain is settled (avoid caching a
+        // transient `strong_mutation_proof == false` before a parent folder exists).
+        if caps.strong_mutation_proof || !shared.provider.capabilities().strong_mutation_proof {
+            guard.1.insert(parent, caps);
+        }
+        Ok(caps)
+    }
+}
+
 /// One job's worker.
 fn run_job(shared: Arc<Shared>, id: u64) {
     if let Some(question) = archive_password::require_create_password(&shared, id) {
@@ -7748,12 +7826,11 @@ fn run_job(shared: Arc<Shared>, id: u64) {
         run_reverse_job(shared, id);
         return;
     }
-    // Stable for this worker. A dynamic mount-map change after this check is
-    // still caught when the receipt is armed/queried; re-hashing the whole
-    // provider identity for every copied item would turn a large copy into
-    // avoidable per-item mount work.
-    let durable_undo_provider =
-        lock(&shared.journal).is_some() && validated_provider_identity(&shared).is_ok();
+    // Stable for this worker while `routing_revision` holds. Any mount change
+    // bumps `routing_revision` and forces a fresh validation outside the jobs
+    // lock, avoiding probing every mounted drive twice per file.
+    let cache = Arc::new(JobExecutionCache::new(&shared));
+    let durable_undo_provider = cache.has_journal && cache.validated_identity(&shared).is_ok();
     let mut workers = crate::workers::JobWorkers::default();
     let mut streams = engine_unpack::ItemStreams::default();
     loop {
@@ -7897,6 +7974,7 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 &items,
                 index,
                 durable_undo_provider,
+                &cache,
                 &mut streams,
             ),
             Some(Step::Serial {
@@ -7910,16 +7988,22 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 policy,
                 index,
                 durable_undo_provider,
+                &cache,
                 &mut streams,
             ),
-            Some(Step::Batch(batch)) => {
-                batch_step(&mut workers, &shared, id, batch, durable_undo_provider)
-            }
+            Some(Step::Batch(batch)) => batch_step(
+                &mut workers,
+                &shared,
+                id,
+                batch,
+                durable_undo_provider,
+                &cache,
+            ),
             Some(Step::TrashGroup {
                 indices,
                 items,
                 policy,
-            }) => trash_group_step(&shared, id, &indices, &items, policy),
+            }) => trash_group_step(&shared, id, &indices, &items, policy, &cache),
         };
         if !keep_going {
             return;
@@ -7997,6 +8081,7 @@ fn skip_step(
     items: &[PlanItem],
     start: usize,
     durable_undo_provider: bool,
+    cache: &Arc<JobExecutionCache>,
     streams: &mut engine_unpack::ItemStreams,
 ) -> bool {
     let control = match lock(&shared.jobs).get(&id) {
@@ -8024,6 +8109,7 @@ fn skip_step(
             ConflictPolicy::Skip,
             start,
             durable_undo_provider,
+            cache,
             streams,
         );
     }
@@ -8034,6 +8120,7 @@ fn skip_step(
         fail_job(shared, id, &error);
         return false;
     }
+    let identity = cache.validated_identity(shared);
     let event = {
         let mut jobs = lock(&shared.jobs);
         let Some(record) = jobs.get_mut(&id) else {
@@ -8047,6 +8134,7 @@ fn skip_step(
                 std::slice::from_ref(item),
                 Executed::Skipped,
                 0,
+                &identity,
             );
         }
         evict_global_outcomes(shared, &mut jobs);
@@ -8181,6 +8269,7 @@ fn run_item(
     control: Control,
     durable_undo_provider: bool,
     journal_start: bool,
+    cache: &JobExecutionCache,
     streams: Option<&mut engine_unpack::ItemStreams>,
 ) -> Result<(Executed, u64)> {
     let item = &members[0];
@@ -8393,13 +8482,22 @@ fn run_item(
     };
     // A target that cannot hold an undo backup (e.g. a local disk off
     // Linux) still overwrites; the runner records it as irreversible.
-    let backup_identity = (lock(&shared.journal).is_some()
-        && shared
-            .provider
-            .capabilities_at(item.target())
-            .is_ok_and(|caps| caps.undo_backup))
-    .then(|| validated_provider_identity(shared).cloned())
-    .and_then(std::result::Result::ok);
+    let can_overwrite = matches!(
+        policy,
+        ConflictPolicy::Overwrite | ConflictPolicy::OverwriteOlder | ConflictPolicy::Ask
+    );
+    let wants_copy_proof = item.action() == crate::ItemAction::CopyFile
+        && item.bytes() <= UNDO_PROOF_STREAM_LIMIT_BYTES
+        && durable_undo_provider;
+    let target_caps = if cache.has_journal && (can_overwrite || wants_copy_proof) {
+        cache.capabilities_at(shared, item.target()).ok()
+    } else {
+        None
+    };
+    let backup_identity =
+        (cache.has_journal && can_overwrite && target_caps.is_some_and(|caps| caps.undo_backup))
+            .then(|| cache.validated_identity(shared))
+            .and_then(std::result::Result::ok);
     let backup_ownership = if let Some(provider_identity) = backup_identity {
         let backup_tag = UndoBackupTag::new(format!("j{id}-i{index}")).map_err(OpsError::Vfs)?;
         Some(BackupOwnership::new(
@@ -8435,13 +8533,8 @@ fn run_item(
         ownership,
         checkpoint: &checkpoint,
     });
-    let require_copy_proof = item.action() == crate::ItemAction::CopyFile
-        && item.bytes() <= UNDO_PROOF_STREAM_LIMIT_BYTES
-        && durable_undo_provider
-        && shared
-            .provider
-            .capabilities_at(item.target())
-            .is_ok_and(|capabilities| capabilities.strong_mutation_proof);
+    let require_copy_proof = wants_copy_proof
+        && target_caps.is_some_and(|capabilities| capabilities.strong_mutation_proof);
     let ctx = ItemContext {
         provider: &*shared.provider,
         policy,
@@ -8625,7 +8718,9 @@ fn run_item(
         if let Some(record) = lock(&shared.jobs).get_mut(&id) {
             take_entry_observations(record, &mut mutations);
         }
-        let mut facts = bind_item_mutations(|| validated_provider_identity(shared), mutations);
+        let identity = cache.validated_identity(shared);
+        let mut facts =
+            bind_item_mutations(|| identity.as_ref().map_err(|&issue| issue), mutations);
         facts
             .unavailable_reasons
             .push("an item checkpoint failed; filesystem state requires recovery".to_owned());
@@ -8903,6 +8998,7 @@ fn checkpoint_item(
     members: &[PlanItem],
     outcome: Executed,
     announced_bytes: u64,
+    provider_identity: &std::result::Result<ProviderIdentity, ProviderIdentityIssue>,
 ) -> Settled {
     let item = &members[0];
     record.pending_failures.retain(|_, failure| {
@@ -8994,7 +9090,10 @@ fn checkpoint_item(
                 settled.transfer = Some(crate::journal::TransferOutcome::SourceFolderKept);
             }
             settled.recreated_parents = take_entry_observations(record, &mut mutations);
-            let facts = bind_item_mutations(|| validated_provider_identity(shared), mutations);
+            let facts = bind_item_mutations(
+                || provider_identity.as_ref().map_err(|&issue| issue),
+                mutations,
+            );
             record_undo_facts(record, index, &facts);
             let mut facts = facts;
             let file_count = (batch_len as u64).saturating_sub(encrypted_skips.len() as u64);
@@ -9235,7 +9334,10 @@ fn checkpoint_item(
             mut mutations,
         } => {
             settled.recreated_parents = take_entry_observations(record, &mut mutations);
-            let facts = bind_item_mutations(|| validated_provider_identity(shared), mutations);
+            let facts = bind_item_mutations(
+                || provider_identity.as_ref().map_err(|&issue| issue),
+                mutations,
+            );
             record_undo_facts(record, index, &facts);
             settle_failure(
                 shared,
@@ -9591,10 +9693,21 @@ fn checkpoint_locked(
     members: &[PlanItem],
     outcome: Executed,
     announced_bytes: u64,
+    cache: &JobExecutionCache,
 ) -> Option<(Settled, Option<JobEvent>)> {
+    // Validate identity outside `shared.jobs` so mount probes never block queue queries.
+    let provider_identity = cache.validated_identity(shared);
     let mut jobs = lock(&shared.jobs);
     let record = jobs.get_mut(&id)?;
-    let settled = checkpoint_item(shared, record, index, members, outcome, announced_bytes);
+    let settled = checkpoint_item(
+        shared,
+        record,
+        index,
+        members,
+        outcome,
+        announced_bytes,
+        &provider_identity,
+    );
     // `record`'s borrow ends above; only `jobs` itself is touched from here,
     // so this may reach into any job's ring, not only the one just
     // checkpointed — exactly what engine-wide (as opposed to per-job) eviction
@@ -9607,6 +9720,7 @@ fn checkpoint_locked(
 
 /// One barrier item — or one pack batch — alone, after every earlier item
 /// settled. Returns whether the job's loop goes on.
+#[allow(clippy::too_many_arguments)]
 fn serial_step(
     shared: &Arc<Shared>,
     id: u64,
@@ -9614,6 +9728,7 @@ fn serial_step(
     policy: ConflictPolicy,
     cursor: usize,
     durable_undo_provider: bool,
+    cache: &JobExecutionCache,
     streams: &mut engine_unpack::ItemStreams,
 ) -> bool {
     let item = &members[0];
@@ -9688,6 +9803,7 @@ fn serial_step(
             control,
             durable_undo_provider,
             true,
+            cache,
             Some(streams),
         ) {
             Ok(ran) => ran,
@@ -9714,7 +9830,7 @@ fn serial_step(
     };
 
     let Some((settled, event)) =
-        checkpoint_locked(shared, id, cursor, members, outcome, announced_bytes)
+        checkpoint_locked(shared, id, cursor, members, outcome, announced_bytes, cache)
     else {
         return false;
     };
@@ -9757,6 +9873,7 @@ fn trash_group_step(
     indices: &[usize],
     items: &[PlanItem],
     policy: ConflictPolicy,
+    cache: &JobExecutionCache,
 ) -> bool {
     let tags: Vec<(usize, StagingTag, &helm_vfs::VPath)> = indices
         .iter()
@@ -9812,9 +9929,15 @@ fn trash_group_step(
     let mut failed_stop = false;
     let mut parked = None;
     for ((&index, item), outcome) in indices.iter().zip(items).zip(outcomes) {
-        let Some((settled, event)) =
-            checkpoint_locked(shared, id, index, std::slice::from_ref(item), outcome, 0)
-        else {
+        let Some((settled, event)) = checkpoint_locked(
+            shared,
+            id,
+            index,
+            std::slice::from_ref(item),
+            outcome,
+            0,
+            cache,
+        ) else {
             return false;
         };
         failed_stop |= settled.failed_stop;
@@ -9879,6 +10002,7 @@ fn batch_step(
     id: u64,
     batch: ItemBatch,
     durable_undo_provider: bool,
+    cache: &Arc<JobExecutionCache>,
 ) -> bool {
     let ItemBatch {
         indices,
@@ -9929,6 +10053,7 @@ fn batch_step(
     let fatal = Arc::new(Mutex::new(None));
     let operation = {
         let shared = Arc::clone(shared);
+        let cache = Arc::clone(cache);
         let halt = Arc::clone(&halt);
         let parks = Arc::clone(&parks);
         let failed_stop = Arc::clone(&failed_stop);
@@ -9957,6 +10082,7 @@ fn batch_step(
                     control.clone(),
                     durable_undo_provider,
                     recognizing.contains(&index),
+                    &cache,
                     None,
                 ) {
                     Ok(ran) => ran,
@@ -9980,9 +10106,15 @@ fn batch_step(
                     }
                     other => other,
                 };
-                let Some((settled, event)) =
-                    checkpoint_locked(&shared, id, index, members, outcome, announced_bytes)
-                else {
+                let Some((settled, event)) = checkpoint_locked(
+                    &shared,
+                    id,
+                    index,
+                    members,
+                    outcome,
+                    announced_bytes,
+                    &cache,
+                ) else {
                     halt.store(true, Ordering::SeqCst);
                     break;
                 };

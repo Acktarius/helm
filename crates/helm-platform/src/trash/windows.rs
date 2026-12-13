@@ -168,17 +168,66 @@ fn compose_original_path_os(deleted_from: Option<&OsStr>, native_name: &OsStr) -
     Some(PathBuf::from(parent).join(native_name))
 }
 
+struct RecycleRequest {
+    paths: Vec<PathBuf>,
+    reply: std::sync::mpsc::Sender<Result<Vec<Outcome>>>,
+}
+
+fn sta_recycle_sender() -> std::result::Result<std::sync::mpsc::Sender<RecycleRequest>, String> {
+    static WORKER: std::sync::OnceLock<
+        std::result::Result<std::sync::mpsc::Sender<RecycleRequest>, String>,
+    > = std::sync::OnceLock::new();
+    WORKER
+        .get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<RecycleRequest>();
+            let (ready_tx, ready_rx) =
+                std::sync::mpsc::sync_channel::<std::result::Result<(), String>>(1);
+            std::thread::Builder::new()
+                .name("helm-recycle-sta".into())
+                .spawn(move || {
+                    let apartment = match init_sta() {
+                        Ok(apartment) => {
+                            let _ = ready_tx.send(Ok(()));
+                            apartment
+                        }
+                        Err(err) => {
+                            let _ = ready_tx.send(Err(err.to_string()));
+                            return;
+                        }
+                    };
+                    while let Ok(request) = rx.recv() {
+                        let outcome = recycle_on_sta(&request.paths);
+                        let _ = request.reply.send(outcome);
+                    }
+                    drop(apartment);
+                })
+                .map_err(|e| e.to_string())?;
+            ready_rx
+                .recv()
+                .map_err(|_| "Windows Recycle Bin worker stopped".to_string())??;
+            Ok(tx)
+        })
+        .clone()
+}
+
 pub(super) fn recycle(paths: &[PathBuf]) -> Vec<Outcome> {
     // Shell operations require an STA, even if the caller already belongs to an MTA.
-    let result = std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("helm-recycle".into())
-            .spawn_scoped(scope, || recycle_in_apartment(paths))
-            .map_err(|e| e.to_string())?
-            .join()
+    // Reuse one persistent STA worker across groups instead of creating a new
+    // thread and COM apartment per 64-item batch.
+    let result = (|| -> std::result::Result<Vec<Outcome>, String> {
+        let sender = sta_recycle_sender()?;
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        sender
+            .send(RecycleRequest {
+                paths: paths.to_vec(),
+                reply: reply_tx,
+            })
+            .map_err(|_| "Windows Recycle Bin worker stopped".to_string())?;
+        reply_rx
+            .recv()
             .map_err(|_| "Windows Recycle Bin worker stopped".to_string())?
             .map_err(|e| e.to_string())
-    });
+    })();
     result.unwrap_or_else(|reason| {
         paths
             .iter()
@@ -789,8 +838,7 @@ fn purge_in_apartment(
     })
 }
 
-fn recycle_in_apartment(paths: &[PathBuf]) -> Result<Vec<Outcome>> {
-    let _apartment = init_sta()?;
+fn recycle_on_sta(paths: &[PathBuf]) -> Result<Vec<Outcome>> {
     let operation: IFileOperation = unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL)? };
     unsafe { operation.SetOperationFlags(FLAGS)? };
     let items: Vec<_> = paths.iter().map(|p| queue(&operation, p)).collect();

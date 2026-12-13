@@ -1,0 +1,65 @@
+# Helm performance plan (2026-12-13)
+
+Updated: **2026-12-13**, from live Windows release baselines at `d67c73af` and a three-model audit (Lead, Astra 6.3, Opus 5.5).
+Status: **Phase 0 & Phase 1 completed and verified** (archived in [`openspec/changes/archive/2026-12-13-performance-phase-0-1/`](../openspec/changes/archive/2026-12-13-performance-phase-0-1/proposal.md)); Phases 2–4 follow in separate OpenSpec changes (Phase 4 includes dedicated ADRs).
+
+## 1. Baseline measurements (2026-12-13, Windows 10 VMware guest, NTFS `S:`/`C:`)
+
+| Area | Workload | Helm (`d67c73af`) | OS / CLI reference | Gap |
+|---|---|---:|---:|---|
+| Listing | Warm `S:\archive` (135,318 entries) | **809.4 ms** | Raw `FileFullDirectoryInfo` (64 KiB): **325.3 ms** · `cmd dir /b`: **3,193.8 ms** · `fd --max-depth 1`: **3,366.1 ms** | Beats `dir` (3.9×) and `fd` (4.2×); **484 ms (60%)** is post-read Helm overhead |
+| Listing | `helm-cli bench --entries 100000` | `enumerate` **224.5 ms** · `re-sort` **7.82 ms** · `filter` **9.47 ms** · `history-filter-path` **29.15 ms** | Strict 1× budgets: 150 / 50 / 30 / 30 ms | `enumerate` over 1× budget on VM; desktop adds a **150 ms** filter debounce |
+| Copy | 10,000 × 5 KiB across 100 subdirs (`--queue`) | **58.1 s (172 files/s)** | `robocopy /E /MT:8`: **4.29 s (2,329 files/s)** · `/MT:1`: **9.41 s (1,063 files/s)** | **13.5× slower** than `robocopy /MT:8` |
+| Copy | `helm-cli bench --small-files` (10k flat) | **21.75 s (459.8 files/s) — FAILED** | Strict floor: **705 files/s** (Nov 18 measured 1,081.5 files/s) | **2.35× regression** since Nov 18 |
+| Copy | Large same-drive `S: -> S:` (512 MiB, `--queue`) | **665.3 ms (769.6 MB/s)** | `robocopy` (buf): **961.1 ms (532.7 MB/s)** | Helm ahead by **1.44×** |
+| Copy | Large **cross-drive** `C: -> S:` (256 MiB) | `--queue`: **509.4 MB/s** · no `--queue`: **776.7 MB/s** | `robocopy` (buf): **1,049.5 MB/s** | **2.06× slower** (`--queue`) |
+| Move | 10k-file folder (same vol) | **117.4 ms** | Instant rename | Healthy |
+| Move | 200 individual files (same vol, `--queue`) | **2,215.5 ms (90 files/s)** | Native `File.Move`: **159.1 ms (1,257 files/s)** | **13.9× slower** |
+| Delete | Permanent recursive 10k tree (100 subdirs) | `--queue`: **34.4 s (291 files/s)** · no `--queue`: **37.4 s (268 files/s)** | `cmd rmdir /s /q`: **2.02 s (4,960 files/s)** · Parallel POSIX ×8: **3.65 s (2,740 files/s)** | **17.1× slower** than `rmdir /s /q` |
+| Space usage | `helm-cli bench --space-usage` (10k subdirs) | **6,682.3 ms (1,497 folders/s)** | Dec 2 baseline: **1,884 ms (5,300 folders/s)** | **3.55× regression** from 1 MiB zero-fill per folder in `BulkDirReader` |
+| Find | `helm-cli find --root S:\archive` | **1,456.4 ms** | `fd`: **783.7 ms** | **1.86× slower** |
+
+### 1.1 Phase 0 & Phase 1 verified results (interleaved same-session OLD `d67c73af` vs NEW)
+
+| Workload | Baseline (`d67c73af`) | Phase 1 (NEW) | Speedup / status |
+|---|---:|---:|---|
+| `helm-cli bench --small-files --check` (10k × 5 KB flat, 3 iters) | **459.8 files/s** (FAIL; 705 floor) | **969.2 files/s** (best 10.32 s, median 11.52 s) | **2.11× faster — PASS (+37.5% over floor)** |
+| 10,000 × 5 KiB across 100 subdirs (`copy --queue`) | **73,450 ms** (136.1 files/s) | **17,521 ms** (570.7 files/s) | **4.19× faster** (`robocopy /E /MT:8`: 4,269 ms) |
+| 10,000 permanent recursive delete (`delete --recursive --yes --queue`) | **41,276 ms** (242.3 files/s) | **5,780 ms** (1,730.0 files/s) | **7.14× faster** (`cmd rmdir /s /q`: 1,807 ms) |
+| `helm-cli bench --space-usage` wide (10,000 subfolders) | **9,134.9 ms** (earlier 6,682 ms) | **1,482.2 ms** | **6.16× faster** (beats Dec 2 record 1,884 ms by 21%) |
+| `helm-cli bench --space-usage` deep (80 levels) | **72.9 ms** | **22.9 ms** | **3.19× faster** |
+| 200 individual files same-volume move (`move --queue`) | **900.7 ms** (222.0 files/s) | **729.4 ms** (274.2 files/s) | **1.23× faster** (still serial; parallelized in Phase 2) |
+| Warm `S:\archive` listing (`ls --len 50`, 135,318 entries) | **746.3 ms** | **766.1 ms** | Neutral (64 KiB saves 960 KiB/handle; Phase 3 targets ~350 ms) |
+
+## 2. Sequenced roadmap
+
+Every phase keeps P1–P4 intact: staged atomic publish, no-replace rename, journal intent-before-write, undo proofs, cancel, and bounded frontend windows.
+
+### Phase 0 — Instrumentation & expanded benchmark coverage (`performance-phase-0-1`)
+- Add deterministic work counters (identity probes, capability probes, lock acquisitions, fsyncs, copy mechanism) so unit tests guard algorithmic work instead of relying only on stopwatches.
+- Fix macOS fallback telemetry (`local_fast_copy.rs` misreporting `CloneFile` after fallback).
+- Add multi-subdir copy, cross-drive large-file copy, recursive permanent delete, and multi-file move benchmarks to `helm-cli bench`.
+
+### Phase 1 — Remove per-file and quadratic overhead (`performance-phase-0-1`)
+1. **Reusable 64 KiB `BulkDirReader` buffer** (`helm-platform/src/dir_enum.rs`): eliminates 10 GB of `VirtualAlloc` + zero-page faults in 10k-folder scans; Windows NTFS issues the exact same 395 queries at 64 KiB vs 1 MiB.
+2. **Job-scoped mount identity** (`helm-vfs/src/mount.rs`, `helm-ops/src/engine.rs`): stop probing every mounted drive twice per file (and never inside the `jobs` mutex); validate at job start and on `routing_revision` / batch boundaries, keeping persisted token compatibility.
+3. **Cached process namespace lock handle + batched root revalidation** (`helm-platform/src/namespace_lock.rs`, `helm-vfs/src/local.rs`): keep one Windows named-mutex handle and one Unix `/` fd per process instead of open/close per file; shrink lock hold sections.
+4. **Per-parent capability caching** (`helm-ops/src/engine.rs`): cache `capabilities_at` per parent folder within a job instead of walking ancestors up to 3× per file.
+5. **Proof-producing small-file fast copy + `mtime`/attribute preservation** (`helm-vfs/src/local_fast_copy.rs`, `local.rs`, `helm-ops/src/runner.rs`): copy ≤ 256 KiB local files in one open + worker-reused buffer + in-memory BLAKE3 proof + staging write + timestamp/attribute preservation instead of falling back to generic streaming.
+6. **Fast direct delete + Windows POSIX delete semantics + cancellable delete scan** (`helm-vfs/src/local.rs`, `helm-platform`, `helm-ops/src/plan.rs`): remove redundant `symlink_metadata` before `remove_file`; use `SetFileInformationByHandle(FileDispositionInfoEx)` with `FILE_DISPOSITION_POSIX_SEMANTICS` on Windows; propagate `stop` into `scan_delete`.
+7. **Fix quadratic traps:** hash-mapped watch-patch removals (`helm-core/src/listing.rs`), indexed Linux Trash receipt lookup (`helm-platform/src/trash/move_ops.rs`), reusable Windows STA Trash thread (`trash/windows.rs`), single-pass `expand_move` (`helm-ops/src/plan.rs`), and non-quadratic move expansion.
+
+### Phase 2 — Throughput engine & native OS primitives
+1. **Cross-drive local fast copy:** bridge distinct `LocalProvider` mounts in `MountedProvider::fast_copy` using `CopyFileExW`/`CopyFile2`, `copy_file_range`, or `fcopyfile`.
+2. **Rolling parent-dependency scheduler:** replace drained 64-item and per-folder barriers with parent-tracked dispatch, parallel same-volume multi-file moves, pipelined journal batches, and deferred sync on `EnsureDir`/`RemoveDir` (after crash tests).
+3. **Storage-tier-aware I/O (FastCopy-inspired):** drive worker concurrency and buffer strategy from `StorageTier` (NVMe/SSD parallel + overlapped/unbuffered large-file I/O; HDD sequential; ReFS block cloning / `FICLONE` / `fclonefileat` CoW).
+4. **Parallel tree scans:** parallelize `plan::scan` and `directory_sync::scan` (with a small content-hashing pool and ordered merge), and scale `space-usage` workers by `StorageTier`.
+
+### Phase 3 — Listing floor, instant UI & archive/find speed
+1. **Listing pipeline:** bypass `list_pool` for metadata-complete Windows bulk reads, implement macOS `getattrlistbulk` and Linux `getdents64`+`statx`, fix `is_staging_name` without `to_string_lossy()`, send entry chunks across `pump_loop`, prepare rows/keys outside the table lock, use adaptive batch merges (512 → 64k), and pack name strings in an arena.
+2. **Desktop & TUI perceived speed:** remove the 150 ms desktop filter debounce (immediate first keystroke + latest-wins coalescing), add a bounded recent-listing LRU cache for instant Back/Parent with background reconcile, stop re-reading `settings.toml` on every navigation, coalesce `ListingUpdated` per tab per frame, use count-only queries while initial load hides rows, add scroll-ahead prefetch, add compound navigate/sort/filter queries, wake TUI on core events instead of 100 ms polling, and show the desktop window before pane restore + code-split heavy overlays.
+3. **ZIP index, Find & Journal startup:** generation-keyed ZIP central-directory index + streaming reads, eliminate `helm-cli find` root double-enumeration and metadata work on name-rejected entries, and compacted journal startup checkpoints.
+
+### Phase 4 — Architectural extensions (dedicated ADRs)
+1. **Streaming copy-while-scanning:** journal plan chunks durably and start copying finished chunks immediately on 100k–1M+ trees (requires an ADR for incremental totals and conflict timing).
+2. **Opt-in NTFS MFT / USN fast volume scanner:** WizTree/Everything-class sub-second volume space usage on NTFS when opted in with elevation or helper service, with transparent fallback to the parallel walker.

@@ -1769,6 +1769,16 @@ pub trait VfsProvider {
         None
     }
 
+    /// Monotonic routing revision for dynamic mount providers.
+    ///
+    /// Providers whose mount table can change at runtime override this to bump
+    /// whenever routes change so callers can fence cached provider-level facts
+    /// without re-probing every mounted root on every item. Static providers
+    /// return `0`.
+    fn routing_revision(&self) -> u64 {
+        0
+    }
+
     /// Return this provider's coarse storage-layer identity.
     ///
     /// The default preserves source compatibility for existing and third-party

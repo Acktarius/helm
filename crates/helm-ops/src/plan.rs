@@ -251,7 +251,7 @@ pub fn scan_until(
                 if stop() {
                     break;
                 }
-                scan_delete(provider, target, *recursive, &mut items, &mut errors);
+                scan_delete(provider, target, *recursive, stop, &mut items, &mut errors);
             }
         }
         JobRequest::Trash { targets } => {
@@ -1112,29 +1112,6 @@ fn scan_copy(
     scan_copy_to_with(provider, source, &target, known_target, stop, items, errors);
 }
 
-/// Reproduce `source` at exactly `target`.
-///
-/// Split from [`scan_copy`] because a cross-device move needs the same walk
-/// against a destination it already knows, rather than one derived from a
-/// containing directory.
-fn scan_copy_to(
-    provider: &dyn VfsProvider,
-    source: &VPath,
-    target: &VPath,
-    items: &mut Vec<PlanItem>,
-    errors: &mut Vec<ScanError>,
-) {
-    scan_copy_to_with(
-        provider,
-        source,
-        target,
-        Known::default(),
-        &|| false,
-        items,
-        errors,
-    );
-}
-
 /// What a caller already knows about one top-level copy: the source's
 /// metadata (else it is stat'ed) and the target's occupant (`Some(None)` =
 /// known free, `None` = probe).
@@ -1399,9 +1376,13 @@ fn scan_delete(
     provider: &dyn VfsProvider,
     target: &VPath,
     recursive: bool,
+    stop: &dyn Fn() -> bool,
     items: &mut Vec<PlanItem>,
     errors: &mut Vec<ScanError>,
 ) {
+    if stop() {
+        return;
+    }
     let meta = match provider.metadata(target) {
         Ok(meta) => meta,
         Err(error) => {
@@ -1429,7 +1410,13 @@ fn scan_delete(
     let mut pre_order = vec![PlanItem::remove(target.clone(), meta.size).as_directory()];
     let mut pending = vec![target.clone()];
     while let Some(dir) = pending.pop() {
+        if stop() {
+            return;
+        }
         for entry in read_children(provider, &dir, errors) {
+            if stop() {
+                return;
+            }
             let mut child = dir.clone();
             child.push(entry.name.clone());
             // Only a real directory is descended into. A symlink pointing at
@@ -1809,21 +1796,86 @@ pub(crate) fn expand_move(
     target: &VPath,
 ) -> std::result::Result<Vec<PlanItem>, Vec<ScanError>> {
     let mut items = Vec::new();
+    let mut removals_pre_order = Vec::new();
     let mut errors = Vec::new();
-    scan_copy_to(provider, source, target, &mut items, &mut errors);
 
-    // The removals are **guarded**: they run only if the copy phase was
-    // clean. Without that, the default continue-past-errors policy deletes the
-    // source of a file whose copy failed — which the test named
-    // `a_failed_fallback_copy_leaves_the_source_intact` found, and which is
-    // the worst outcome available to this whole change.
-    let mut removals = Vec::new();
-    scan_delete(provider, source, true, &mut removals, &mut errors);
-    items.extend(removals.into_iter().map(PlanItem::guarded));
+    // Single-pass traversal: emit pre-order copy/mkdir items while recording
+    // matching source removals in pre-order, then reverse the removals to get
+    // guarded post-order cleanup without walking the source tree a second time.
+    let meta = match provider.metadata(source) {
+        Ok(meta) => meta,
+        Err(error) => {
+            return Err(vec![ScanError {
+                path: source.clone(),
+                error,
+            }]);
+        }
+    };
+    let occupant = look_for_collision(provider, target);
+
+    if !meta.is_dir() {
+        items.push(collided(
+            PlanItem::copy_file(source.clone(), target.clone(), meta.size),
+            occupant,
+        ));
+        items.push(PlanItem::remove(source.clone(), meta.size).guarded());
+        return Ok(items);
+    }
+
+    let target_absent = occupant.is_none();
+    items.push(collided(PlanItem::ensure_dir(target.clone()), occupant));
+    removals_pre_order.push(PlanItem::remove(source.clone(), meta.size).as_directory());
+
+    let mut pending = vec![(source.clone(), target.clone(), target_absent)];
+    while let Some((dir_source, dir_target, absent)) = pending.pop() {
+        let probe = |path: &VPath| {
+            if absent {
+                None
+            } else {
+                look_for_collision(provider, path)
+            }
+        };
+        for entry in read_children(provider, &dir_source, &mut errors) {
+            let mut child_source = dir_source.clone();
+            child_source.push(entry.name.clone());
+            let mut child_target = dir_target.clone();
+            child_target.push(entry.name.clone());
+
+            match entry.metadata.file_type {
+                FileType::Dir => {
+                    let child_occupant = probe(&child_target);
+                    let child_absent = absent || child_occupant.is_none();
+                    items.push(collided(
+                        PlanItem::ensure_dir(child_target.clone()),
+                        child_occupant,
+                    ));
+                    removals_pre_order.push(
+                        PlanItem::remove(child_source.clone(), entry.metadata.size).as_directory(),
+                    );
+                    pending.push((child_source, child_target, child_absent));
+                }
+                FileType::File | FileType::Symlink { .. } => {
+                    let child_occupant = probe(&child_target);
+                    items.push(collided(
+                        PlanItem::copy_file(
+                            child_source.clone(),
+                            child_target,
+                            entry.metadata.size,
+                        ),
+                        child_occupant,
+                    ));
+                    removals_pre_order.push(PlanItem::remove(child_source, entry.metadata.size));
+                }
+            }
+        }
+    }
 
     if !errors.is_empty() {
         return Err(errors);
     }
+    // Guarded post-order removals: children before parents, running only if
+    // the copy phase completed cleanly.
+    items.extend(removals_pre_order.into_iter().rev().map(PlanItem::guarded));
     Ok(items)
 }
 

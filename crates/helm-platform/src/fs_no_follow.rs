@@ -180,6 +180,73 @@ pub enum OpenError {
     Io(#[from] io::Error),
 }
 
+/// Remove one regular file or non-directory symlink without a preceding stat.
+///
+/// On Windows this opens the final node with `DELETE` access and
+/// `FILE_FLAG_OPEN_REPARSE_POINT` (without `FILE_FLAG_BACKUP_SEMANTICS`, so
+/// directories are refused rather than unlinked) and sets
+/// `FileDispositionInfoEx` with `FILE_DISPOSITION_FLAG_POSIX_SEMANTICS` so
+/// NTFS removes the directory entry immediately on handle close. If the
+/// volume refuses `FileDispositionInfoEx` (for example FAT32/exFAT or older
+/// SMB), it falls back to [`std::fs::remove_file`].
+pub fn remove_file_fast(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows::Win32::Foundation::{
+            ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, HANDLE,
+            WIN32_ERROR,
+        };
+        use windows::Win32::Storage::FileSystem::{
+            FileDispositionInfoEx, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_INFO_EX,
+            FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+
+        const FILE_DISPOSITION_DELETE: u32 = 0x0000_0001;
+        const FILE_DISPOSITION_POSIX_SEMANTICS: u32 = 0x0000_0002;
+
+        let file = fs::OpenOptions::new()
+            .access_mode(DELETE.0)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(path)?;
+        let info = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_INFO_EX_FLAGS(
+                FILE_DISPOSITION_DELETE | FILE_DISPOSITION_POSIX_SEMANTICS,
+            ),
+        };
+        // SAFETY: `file` owns a live handle; `info` matches `FileDispositionInfoEx`.
+        let set_result = unsafe {
+            SetFileInformationByHandle(
+                HANDLE(file.as_raw_handle()),
+                FileDispositionInfoEx,
+                std::ptr::from_ref(&info).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+            )
+        };
+        match set_result {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let code = WIN32_ERROR::from_error(&error);
+                drop(file);
+                if matches!(
+                    code,
+                    Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED)
+                ) {
+                    fs::remove_file(path)
+                } else {
+                    Err(io::Error::from_raw_os_error(error.code().0 & 0xffff))
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        fs::remove_file(path)
+    }
+}
+
 /// Metadata of the final node and whether it is a link-type node.
 /// No following target-kind lookup is performed, including for reparse points.
 pub fn metadata(path: &Path) -> io::Result<(Metadata, bool)> {
@@ -362,5 +429,19 @@ mod identity_tests {
             super::entry_identity(&first).expect("replacement identity"),
             identity
         );
+    }
+
+    #[test]
+    fn remove_file_fast_unlinks_files_and_refuses_directories() {
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let file = dir.path().join("victim.txt");
+        let subdir = dir.path().join("folder");
+        std::fs::write(&file, b"payload").expect("write");
+        std::fs::create_dir(&subdir).expect("mkdir");
+
+        super::remove_file_fast(&file).expect("remove file");
+        assert!(!file.exists());
+        assert!(super::remove_file_fast(&subdir).is_err());
+        assert!(subdir.exists());
     }
 }

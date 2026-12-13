@@ -639,6 +639,12 @@ pub(crate) fn node_identity(real: &Path, follow: bool) -> Option<(u64, u64, u32)
     Some((fingerprint.device, fingerprint.inode, fingerprint.mode))
 }
 
+#[cfg(windows)]
+pub(crate) fn handle_identity(file: &fs::File) -> Option<(u64, u64, u32)> {
+    let fingerprint = open_fingerprint(file).ok()??;
+    Some((fingerprint.device, fingerprint.inode, fingerprint.mode))
+}
+
 fn ensure_same_observation(
     path: &VPath,
     expected: &MetadataFingerprint,

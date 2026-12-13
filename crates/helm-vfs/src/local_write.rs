@@ -720,43 +720,48 @@ impl StagedFile {
             return Err(err);
         }
 
-        let _guard = match acquire_mutation_lock(&self.mutation_lock) {
-            Ok(guard) => guard,
-            Err(err) => {
+        let needs_proof = with_proof && self.proof_hasher.is_some();
+        let strong_proof_before_publish =
+            needs_proof && self.bound_root.strong_path_supported(&self.dest_vpath);
+
+        {
+            let _guard = match acquire_mutation_lock(&self.mutation_lock) {
+                Ok(guard) => guard,
+                Err(err) => {
+                    drop(file);
+                    let _ = fs::remove_file(&self.staging);
+                    return Err(err);
+                }
+            };
+            if let Err(err) = self.bound_root.revalidate() {
                 drop(file);
                 let _ = fs::remove_file(&self.staging);
                 return Err(err);
             }
-        };
-        if let Err(err) = self.bound_root.revalidate() {
-            drop(file);
-            let _ = fs::remove_file(&self.staging);
-            return Err(err);
-        }
-        let strong_proof_before_publish = self.bound_root.strong_path_supported(&self.dest_vpath);
-        if is_owned_internal_path(&self.dest) {
-            drop(file);
-            let _ = fs::remove_file(&self.staging);
-            return Err(VfsError::InvalidInput {
-                message: format!(
-                    "cannot publish {} over a private undo backup",
-                    self.dest_vpath.display()
-                ),
-            });
-        }
+            if is_owned_internal_path(&self.dest) {
+                drop(file);
+                let _ = fs::remove_file(&self.staging);
+                return Err(VfsError::InvalidInput {
+                    message: format!(
+                        "cannot publish {} over a private undo backup",
+                        self.dest_vpath.display()
+                    ),
+                });
+            }
 
-        // A directory at the destination is not something a file write may
-        // replace: `fs::rename` would either fail obscurely or, on some
-        // platforms with an empty directory, succeed and discard it.
-        if let Err(err) =
-            publish_unless_refused(&self.staging, &self.dest, &self.dest_vpath, self.no_replace)
-        {
-            drop(file);
-            let _ = fs::remove_file(&self.staging);
-            return Err(err);
+            // A directory at the destination is not something a file write may
+            // replace: `fs::rename` would either fail obscurely or, on some
+            // platforms with an empty directory, succeed and discard it.
+            if let Err(err) =
+                publish_unless_refused(&self.staging, &self.dest, &self.dest_vpath, self.no_replace)
+            {
+                drop(file);
+                let _ = fs::remove_file(&self.staging);
+                return Err(err);
+            }
+            #[cfg(test)]
+            record_publish_event(PublishTestEvent::Rename);
         }
-        #[cfg(test)]
-        record_publish_event(PublishTestEvent::Rename);
 
         #[cfg(debug_assertions)]
         run_post_publish_test_hook();

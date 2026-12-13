@@ -5,11 +5,13 @@
 //! cancel latency; calibrated on the host that runs soak (see module constant
 //! docs). Mechanism is reported for soak notes (reflink vs range-copy).
 
+use std::cell::RefCell;
 use std::fs;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::Path;
+use std::time::SystemTime;
 
 use crate::error::{Result, VfsError};
 use crate::local::{acquire_mutation_lock, BoundRoot, RootMutationLock};
@@ -38,24 +40,38 @@ pub(crate) const FAST_COPY_SEGMENT_BYTES: u64 = 64 * 1024 * 1024;
 /// the staged artefact instead of `CopyFileExW` (reported as
 /// [`FastCopyMechanism::ReadWrite`]).
 ///
-/// **Measured basis** (task 6b.2 of `copy-engine-throughput`; probe
-/// `engine_overhead_probe::copy_size_cutover`, NTFS on the F9 host, warm
-/// cache, staging + no-replace rename included, medians of 3): read + write
-/// beats `CopyFileExW` by 49 % at 4 KiB, 41 % at 16 KiB, 34 % at 64 KiB,
-/// 37 % at 128 KiB and 29 % at 256 KiB from one thread (4–14 % from eight),
-/// and loses from 1 MiB (−11 % ×1, −12 % ×8; −44 % at 4 MiB). The crossover
-/// lies between 256 KiB and 1 MiB. The cut-over sits at 64 KiB, inside the
-/// measured win and well clear of the crossover, because a file taking this
-/// path gives up what `CopyFileExW` carries onto the copy — the source's
-/// attributes (read-only) and last-write time (finding F3) — and the gain
-/// that matters is on the small files that dominate a tree copy (the soak
-/// small-file mix is ≤ 4 KiB). Raising it to 256 KiB is measured-safe and
-/// would widen that behaviour change to more files.
-///
-/// Network volumes keep `CopyFileExW` at every size: there it can offload
-/// the copy to the server (`helm_platform::native_copy::is_local_drive_path`).
+/// Measured crossover against `CopyFileExW` lies between 256 KiB and 1 MiB
+/// (+29% at 256 KiB single-threaded, +4–14% at 8 threads). Now also preserves
+/// last-write time and supports inline BLAKE3 undo proofs without falling back
+/// to the generic streaming path.
 #[cfg(windows)]
 pub(crate) const SMALL_FILE_READ_WRITE_MAX_BYTES: u64 = 64 * 1024;
+
+/// Largest file eligible for proof-producing small-file fast copy (single
+/// source open + reusable thread-local buffer + inline BLAKE3 hash + staged
+/// publish). Matches `UNDO_PROOF_STREAM_LIMIT_BYTES` (64 KiB); larger files
+/// with `require_proof` fall back to streaming so RAM stays bounded.
+pub(crate) const SMALL_FILE_PROOF_MAX_BYTES: u64 = 64 * 1024;
+
+thread_local! {
+    static SMALL_COPY_BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+fn with_small_copy_buffer<R>(capacity: usize, f: impl FnOnce(&mut Vec<u8>) -> R) -> R {
+    SMALL_COPY_BUFFER.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        buf.clear();
+        if buf.capacity() < capacity {
+            buf.reserve(capacity);
+        }
+        let result = f(&mut buf);
+        // Cap retained thread-local memory to the small-file limit.
+        if buf.capacity() > (SMALL_FILE_PROOF_MAX_BYTES as usize).saturating_add(4096) {
+            *buf = Vec::new();
+        }
+        result
+    })
+}
 
 /// Copy `source_os` into a new staging file beside `dest_os`, then publish.
 ///
@@ -125,6 +141,19 @@ pub(crate) fn fast_copy_local(
         "staging basename must keep the hidden prefix contract"
     );
 
+    if opts.require_proof {
+        return fast_copy_small_with_proof(
+            source_os,
+            &staging,
+            dest_os,
+            dest_vpath,
+            opts,
+            mutation_lock,
+            bound_root,
+            on_segment,
+        );
+    }
+
     let result = fast_copy_into_staging(source_os, &staging, dest_vpath, on_segment);
     match result {
         Ok(report) => {
@@ -143,6 +172,136 @@ pub(crate) fn fast_copy_local(
             Err(err)
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fast_copy_small_with_proof(
+    source_os: &Path,
+    staging: &Path,
+    dest_os: &Path,
+    dest_vpath: &VPath,
+    opts: &FastCopyOptions,
+    mutation_lock: &RootMutationLock,
+    bound_root: &BoundRoot,
+    on_segment: &mut dyn FnMut(FastCopyProgress) -> bool,
+) -> Result<FastCopyReport> {
+    #[cfg(windows)]
+    if !helm_platform::native_copy::is_local_drive_path(source_os)
+        || !helm_platform::native_copy::is_local_drive_path(staging)
+    {
+        return Err(VfsError::FastCopyFallback {
+            message: "proof-required fast copy uses streaming on non-local Windows paths"
+                .to_owned(),
+        });
+    }
+
+    let mut source = fs::File::open(source_os).map_err(|err| VfsError::Io {
+        message: format!("open source {}: {err}", source_os.display()),
+    })?;
+    let meta = source.metadata().map_err(|err| VfsError::Io {
+        message: format!("stat source {}: {err}", source_os.display()),
+    })?;
+    if meta.is_dir() {
+        return Err(VfsError::IsADirectory {
+            path: source_os.display().to_string(),
+        });
+    }
+    let len = meta.len();
+    if len > SMALL_FILE_PROOF_MAX_BYTES {
+        return Err(VfsError::FastCopyFallback {
+            message: "local fast copy cannot derive a strong mutation proof for large files; use the proof-producing streaming path"
+                .to_owned(),
+        });
+    }
+    let mtime = meta.modified().ok();
+
+    let mut hasher = crate::local_undo::file_proof_hasher();
+    let (staged, copied) = with_small_copy_buffer(usize::try_from(len).unwrap_or(0), |bytes| {
+        source.read_to_end(bytes).map_err(|err| VfsError::Io {
+            message: format!("read source {}: {err}", source_os.display()),
+        })?;
+        drop(source);
+        // Hash outside the mutation lock so all worker threads run BLAKE3 in parallel.
+        hasher.update(bytes);
+        let mut staged = fs::File::create_new(staging).map_err(|err| VfsError::Io {
+            message: format!(
+                "cannot stage a fast-copy for {}: {err}",
+                dest_vpath.display()
+            ),
+        })?;
+        if let Err(err) = staged.write_all(bytes).and_then(|()| staged.flush()) {
+            drop(staged);
+            let _ = fs::remove_file(staging);
+            return Err(VfsError::Io {
+                message: format!("write staged copy of {}: {err}", dest_vpath.display()),
+            });
+        }
+        if let Some(mtime) = mtime {
+            let _ = staged.set_modified(mtime);
+        }
+        Ok((staged, bytes.len() as u64))
+    })?;
+
+    if !on_segment(FastCopyProgress {
+        bytes_copied: copied,
+    }) {
+        drop(staged);
+        let _ = fs::remove_file(staging);
+        return Err(interrupted());
+    }
+
+    // Check ancestor geometry outside the global mutation lock so all worker
+    // threads run path checks in parallel. Re-checked after publication to
+    // catch any concurrent ancestor replacement.
+    let strong_before = bound_root.strong_path_supported(dest_vpath);
+
+    {
+        let _guard = match acquire_mutation_lock(mutation_lock) {
+            Ok(guard) => guard,
+            Err(err) => {
+                drop(staged);
+                let _ = fs::remove_file(staging);
+                return Err(err);
+            }
+        };
+        if let Err(err) = bound_root.revalidate() {
+            drop(staged);
+            let _ = fs::remove_file(staging);
+            return Err(err);
+        }
+        if is_owned_internal_path(dest_os) {
+            drop(staged);
+            let _ = fs::remove_file(staging);
+            return Err(VfsError::InvalidInput {
+                message: format!(
+                    "cannot publish {} over a private undo backup",
+                    dest_vpath.display()
+                ),
+            });
+        }
+        if let Err(err) = publish_unless_refused(staging, dest_os, dest_vpath, opts.no_replace) {
+            drop(staged);
+            let _ = fs::remove_file(staging);
+            return Err(err);
+        }
+        #[cfg(test)]
+        crate::local_write::record_publish_event(crate::local_write::PublishTestEvent::Rename);
+    }
+
+    // Finish proof observation outside the global mutation lock so all worker
+    // threads close and verify published files concurrently.
+    let proof = if strong_before && bound_root.strong_path_supported(dest_vpath) {
+        crate::local_undo::streamed_file_proof(hasher, staged, dest_os)
+    } else {
+        drop(staged);
+        None
+    };
+
+    Ok(FastCopyReport {
+        bytes_copied: copied,
+        mechanism: FastCopyMechanism::ReadWrite,
+        proof,
+    })
 }
 
 fn publish_staged(
@@ -512,7 +671,7 @@ fn macos_fast_copy(
         let len = segmented_std_copy(source_os, staging, dest_vpath, on_segment)?;
         return Ok(FastCopyReport {
             bytes_copied: len,
-            mechanism: FastCopyMechanism::CloneFile,
+            mechanism: FastCopyMechanism::ReadWrite,
             proof: None,
         });
     };
@@ -544,14 +703,15 @@ fn windows_fast_copy(
         let source = fs::File::open(source_os).map_err(|err| VfsError::Io {
             message: format!("open source {}: {err}", source_os.display()),
         })?;
-        let len = source
-            .metadata()
-            .map_err(|err| VfsError::Io {
-                message: format!("stat source {}: {err}", source_os.display()),
-            })?
-            .len();
+        let meta = source.metadata().map_err(|err| VfsError::Io {
+            message: format!("stat source {}: {err}", source_os.display()),
+        })?;
+        let len = meta.len();
         if len <= SMALL_FILE_READ_WRITE_MAX_BYTES {
-            return windows_read_write(source, len, source_os, staging, dest_vpath, on_segment);
+            let mtime = meta.modified().ok();
+            return windows_read_write(
+                source, len, mtime, source_os, staging, dest_vpath, on_segment,
+            );
         }
     }
 
@@ -611,33 +771,36 @@ fn windows_fast_copy(
 fn windows_read_write(
     mut source: fs::File,
     len: u64,
+    mtime: Option<SystemTime>,
     source_os: &Path,
     staging: &Path,
     dest_vpath: &VPath,
     on_segment: &mut dyn FnMut(FastCopyProgress) -> bool,
 ) -> Result<FastCopyReport> {
-    use std::io::{Read, Write};
-
-    let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
-    source.read_to_end(&mut bytes).map_err(|err| VfsError::Io {
-        message: format!("read source {}: {err}", source_os.display()),
-    })?;
-    drop(source);
-    let mut staged = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(staging)
-        .map_err(|err| VfsError::Io {
-            message: format!(
-                "cannot stage a fast-copy for {}: {err}",
-                dest_vpath.display()
-            ),
+    let copied = with_small_copy_buffer(usize::try_from(len).unwrap_or(0), |bytes| {
+        source.read_to_end(bytes).map_err(|err| VfsError::Io {
+            message: format!("read source {}: {err}", source_os.display()),
         })?;
-    staged.write_all(&bytes).map_err(|err| VfsError::Io {
-        message: format!("write staged copy of {}: {err}", dest_vpath.display()),
+        drop(source);
+        let mut staged = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(staging)
+            .map_err(|err| VfsError::Io {
+                message: format!(
+                    "cannot stage a fast-copy for {}: {err}",
+                    dest_vpath.display()
+                ),
+            })?;
+        staged.write_all(bytes).map_err(|err| VfsError::Io {
+            message: format!("write staged copy of {}: {err}", dest_vpath.display()),
+        })?;
+        if let Some(mtime) = mtime {
+            let _ = staged.set_modified(mtime);
+        }
+        drop(staged);
+        Ok(bytes.len() as u64)
     })?;
-    drop(staged);
-    let copied = bytes.len() as u64;
     if !on_segment(FastCopyProgress {
         bytes_copied: copied,
     }) {

@@ -1407,27 +1407,39 @@ impl ListingTable {
         removals: impl IntoIterator<Item = VfsName>,
         upserts: impl IntoIterator<Item = DirEntry>,
     ) {
-        for name in removals {
-            if let Some(idx) = self
+        use std::collections::HashSet;
+
+        // Collect affected names once so removal runs in one O(n) pass instead
+        // of scanning `raw_names` linearly per event (O(k * n)).
+        let mut to_remove_names: HashSet<VfsName> = removals.into_iter().collect();
+        let mut deduped_upserts: Vec<Option<DirEntry>> = Vec::new();
+        let mut last_upsert_slot: HashMap<VfsName, usize> = HashMap::new();
+        for entry in upserts {
+            to_remove_names.insert(entry.name.clone());
+            let slot = deduped_upserts.len();
+            if let Some(prev) = last_upsert_slot.insert(entry.name.clone(), slot) {
+                if let Some(prev_entry) = deduped_upserts.get_mut(prev) {
+                    *prev_entry = None;
+                }
+            }
+            deduped_upserts.push(Some(entry));
+        }
+        if !to_remove_names.is_empty() {
+            let matching_ids: Vec<EntryId> = self
                 .columns
                 .raw_names
                 .iter()
                 .zip(self.columns.occupied.iter())
-                .position(|(n, occupied)| *occupied && *n == name)
-            {
-                self.remove_at(EntryId(idx as u32));
+                .enumerate()
+                .filter_map(|(idx, (name, occupied))| {
+                    (*occupied && to_remove_names.contains(name)).then_some(EntryId(idx as u32))
+                })
+                .collect();
+            for id in matching_ids {
+                self.remove_at(id);
             }
         }
-        for entry in upserts {
-            if let Some(idx) = self
-                .columns
-                .raw_names
-                .iter()
-                .zip(self.columns.occupied.iter())
-                .position(|(n, occupied)| *occupied && *n == entry.name)
-            {
-                self.remove_at(EntryId(idx as u32));
-            }
+        for entry in deduped_upserts.into_iter().flatten() {
             self.push_entry(entry);
         }
         self.rebuild_view();
@@ -6157,5 +6169,50 @@ mod tests {
                 prop_assert_eq!(with_clear.view, never_filtered.view);
             }
         }
+    }
+
+    #[test]
+    fn apply_patch_batch_removes_and_deduplicates_upserts_in_one_pass() {
+        let mut table = ListingTable::empty();
+        let initial: Vec<DirEntry> = (0..1000)
+            .map(|i| dir_entry(&format!("file_{i:04}.txt"), i as u64, false, false))
+            .collect();
+        table.insert_batch(initial);
+        assert_eq!(table.len(), 1000);
+
+        let removals: Vec<VfsName> = (0..250)
+            .map(|i| VfsName::from(format!("file_{i:04}.txt").as_str()))
+            .collect();
+        let mut upserts = Vec::new();
+        // Update 250..500 twice; the last upsert must win.
+        for pass in [10_000u64, 20_000u64] {
+            for i in 250..500 {
+                upserts.push(dir_entry(
+                    &format!("file_{i:04}.txt"),
+                    pass + i as u64,
+                    false,
+                    false,
+                ));
+            }
+        }
+        // Add 50 brand-new entries.
+        for i in 1000..1050 {
+            upserts.push(dir_entry(
+                &format!("file_{i:04}.txt"),
+                i as u64,
+                false,
+                false,
+            ));
+        }
+
+        table.apply_patch_batch(removals, upserts);
+        assert_eq!(table.len(), 800);
+        let page = table.query_window(0, 800);
+        assert_eq!(page.total, 800);
+        assert_eq!(page.rows[0].name, "file_0250.txt");
+        assert_eq!(page.rows[0].size, 20_250);
+        assert_eq!(page.rows[249].name, "file_0499.txt");
+        assert_eq!(page.rows[249].size, 20_499);
+        assert_eq!(page.rows[799].name, "file_1049.txt");
     }
 }

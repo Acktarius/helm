@@ -103,6 +103,7 @@ mod folder_tree_bench;
 mod history_bench;
 mod hotlist;
 mod managed;
+mod ops_matrix_bench;
 mod project_places;
 mod settings_cli;
 #[cfg(feature = "dev-fixtures")]
@@ -1586,9 +1587,16 @@ pub enum Commands {
         /// pane listing with the shared tree off and on.
         #[arg(long, conflicts_with = "check", group = "bench_measurement")]
         folder_tree: bool,
+        /// Measure multi-subdir durable tree copy, recursive permanent delete,
+        /// and multi-file same-volume move on local temp storage.
+        #[arg(long, conflicts_with = "check", group = "bench_measurement")]
+        ops_matrix: bool,
         /// Existing parent for an owned temporary small-file fixture.
         #[arg(long, requires = "small_files")]
         small_files_root: Option<PathBuf>,
+        /// Existing parent for an owned temporary ops-matrix fixture.
+        #[arg(long, requires = "ops_matrix")]
+        ops_matrix_root: Option<PathBuf>,
         /// Distinct stored dynamic favorites for `--dynamic-targets`.
         #[arg(long, default_value_t = 1000, requires = "dynamic_targets")]
         favorites: usize,
@@ -2797,6 +2805,12 @@ fn run_main_inner() -> Result<i32, CliError> {
         Commands::Bench {
             folder_tree: true, ..
         } => folder_tree_bench::run(),
+        Commands::Bench {
+            ops_matrix: true,
+            entries,
+            ops_matrix_root,
+            ..
+        } => ops_matrix_bench::run(entries, ops_matrix_root.as_deref()),
         Commands::Bench {
             newest_file: true,
             entries,
@@ -17611,6 +17625,18 @@ mod tests {
         assert!(report.deep.peak_records <= report.deep.record_limit);
         assert_eq!(report.deep.total_bytes, 10 * 64);
         assert!(report.deep.detail_retained);
+    }
+
+    #[test]
+    fn ops_matrix_bench_runs_copy_move_and_delete() {
+        let report = crate::ops_matrix_bench::measure_with_sizes(3, 4, 5, None)
+            .expect("ops-matrix bench succeeds");
+        assert_eq!(report.copy_tree.items, 12);
+        assert_eq!(report.delete_tree.items, 12);
+        assert_eq!(report.move_same_volume.items, 5);
+        assert!(report.copy_tree.items_per_second > 0.0);
+        assert!(report.delete_tree.items_per_second > 0.0);
+        assert!(report.move_same_volume.items_per_second > 0.0);
     }
 }
 
