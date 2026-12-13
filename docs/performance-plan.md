@@ -94,6 +94,26 @@ Phase 5 introduces the **`[performance]` settings section** ([ADR-0197](adr/0197
 | 8 | **10k × 5 KB Tree Copy** (100 subdirs, `--queue --wait`) | 73.5–100.7 s (136/s) | **15.00 s (666.5/s)** | **3.47 s (2,880/s)** (run 1: 4.12 s) | `robocopy /E /MT:8`: **4.08 s (2,452/s)** (run 1: 6.04 s) | **WIN — 1.17×–1.47× faster than `robocopy /MT:8` (21×–29× faster than baseline)** |
 | 9 | **ZIP Unpack** (1,000 files, 20 MiB Deflate / Stored) | 7,607 / 8,060 ms | **1,490 / 1,339 ms** (5.1×–6.0× faster) | **758.7 / 821.4 ms** median (**640.0 / 653.6 ms** best) | `tar -xf`: **1,662.4 / 1,489.5 ms** median (**831.8 / 881.5 ms** best) | **WIN — 1.81×–2.19× faster median, 1.30×–1.35× faster best-of-3 than `tar -xf` (10×–12× faster than baseline)** |
 
+### 1.6 Tier A verified results (zero-ADR compiler, engine, listing & UI polish)
+
+Tier A shipped five zero-dependency, zero-tradeoff optimizations across the workspace:
+1. **Release build profile (`Cargo.toml`)**: `lto = "thin"`, `codegen-units = 4`, `strip = "symbols"` for cross-crate inlining and smaller shipping executables.
+2. **Leaf `LocalProvider::rename` fast path (`crates/helm-vfs/src/local.rs`)**: skips per-file `bind_root()` and destination pre-stat on non-directory `!overwrite` renames using `helm_platform::rename_no_replace` (`MoveFileExW(..., 0)`). Keeps the exclusive mutation lock on Windows (benchmarking proved 8 concurrent `MoveFileExW` threads on NTFS cause **20× kernel ERESOURCE lock convoying**: 1,351 ms vs 66 ms single-threaded for 200 files) while using the shared lock for leaf renames on Linux/macOS.
+3. **Zero-wrapper direct ZIP unpack (`crates/helm-vfs/src/archive/zip.rs`, `crates/helm-ops/src/{runner,engine_unpack,engine}.rs`)**: decodes Stored/Deflate members into a per-worker reusable `out_buf` and writes directly to `shared.provider` without per-file `MountTable`, `MountedProvider`, or `Arc<Vec<u8>>` allocations.
+4. **Deferred streaming `ListingTable` merge (`crates/helm-core/src/{listing,session}.rs`)**: `stage_batch` stages unfiltered streaming entries without intermediate `splice_sorted` memmoves, keeps `query_window(0, 0)` count-only queries O(1), and `flush_pending_view` adopts already-sorted streams in O(n) with zero `SortRow` allocation (falling back to one cache-warm `SortRow` sort on unsorted streams).
+5. **Desktop JS code-splitting (`apps/helm-desktop/frontend/src/main.tsx`)**: SolidJS `lazy()` for 12 heavy overlays (`SettingsOverlay`, `HotlistOverlay`, `ManagedFoldersOverlay`, `ConnectionsOverlay`, `SvnChangesOverlay`, `GitChangesOverlay`, `ComparisonOverlay`, `HelpOverlay`, `MultiRenameOverlay`, `FileToolsOverlay`, `ViewerOverlay`, `HistoryOverlay`).
+
+| Metric / Workload | Pre-Tier-A (Phase 5) | Tier A (verified) | Delta |
+|---|---:|---:|---|
+| **Desktop startup JS bundle** (`vite build`) | 1,639.64 kB (CSS 338.52 kB) | **1,169.74 kB** (CSS **295.00 kB**) | **−470 kB (−28.7%)** main JS |
+| **Release executables** (`desktop` / `cli` / `tui`) | 61.80 / 62.50 / 54.70 MB | **57.63 / 57.90 / 50.98 MB** | **−6.7% to −7.4%** smaller |
+| **Permanent Recursive Delete** (10k tree, engine) | 1.62 s (6,183/s) | **1.31 s (7,645/s)** | **+23.6% faster** (**1.44×** faster than `cmd rmdir`) |
+| **Move 200 files same-volume** (`helm-cli move --queue`) | 740.4 ms | **475.5 ms** median (**401.4 ms** best) | **1.56×–1.84× faster** (avoided 20× NTFS parallel convoy) |
+| **ZIP Unpack `--fast` Deflate** (1,000 files, 20 MiB) | 758.7 ms median (640.0 ms best) | **672.1 ms** median (**602.5 ms** best) | **−11.4% faster** median |
+| **ZIP Unpack `--fast` Stored** (1,000 files, 20 MiB) | 821.4 ms median (653.6 ms best) | **641.0 ms** median (**593.5 ms** best) | **−22.0% faster** median (beats `tar -xf` 672.2 ms) |
+| **10k × 5 KB Tree Copy** (`--fast --queue` vs `robocopy /MT:8`) | 3.47 s vs 4.08 s (+17%) | **3.76 s vs 4.91 s** (same-session VM load) | **1.31× faster than `robocopy /MT:8`** |
+| **100k Listing ops** (`re-sort` / `file-colors` / `history-filter`) | 7.82 / — / 29.15 ms | **7.88 / 2.48 / 27.19 ms** | All strictly within 1× P1 budgets |
+
 ## 2. Sequenced roadmap
 
 Every phase keeps P1–P4 intact: staged atomic publish, no-replace rename, journal intent-before-write, undo proofs, cancel, and bounded frontend windows.

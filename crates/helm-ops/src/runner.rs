@@ -342,6 +342,94 @@ fn created_directory_facts(target: &VPath, ctx: &ItemContext<'_>) -> Vec<ItemMut
     facts
 }
 
+pub(crate) fn write_direct_bytes(
+    item: &PlanItem,
+    ctx: &ItemContext<'_>,
+    bytes: &[u8],
+) -> Option<Executed> {
+    if ctx.control.interrupted() {
+        return Some(Executed::Interrupted);
+    }
+    let len = bytes.len() as u64;
+    if ctx
+        .control
+        .rate()
+        .is_some_and(|rate| !rate.account_segment(&ctx.control, len))
+    {
+        return Some(Executed::Interrupted);
+    }
+    let target = item.target();
+    let direct_new_file = ctx.fast_write;
+    let mut writer = match ctx.provider.write(
+        target,
+        WriteOptions {
+            staging_tag: ctx.staging_tag.clone(),
+            require_proof: !ctx.fast_write,
+            no_replace: true,
+            direct_new_file,
+        },
+    ) {
+        Ok(writer) => writer,
+        Err(err)
+            if matches!(
+                err,
+                VfsError::AlreadyExists { .. } | VfsError::IsADirectory { .. }
+            ) || err.is_no_replace_unsupported() =>
+        {
+            return None;
+        }
+        Err(err) if is_interrupt(&err) => return Some(Executed::Interrupted),
+        Err(error) => {
+            let proof = if !direct_new_file
+                && ctx
+                    .provider
+                    .capabilities_at(target)
+                    .is_ok_and(|caps| caps.atomic_publish)
+            {
+                crate::RetryProof::AtomicStagingAbandoned
+            } else {
+                crate::RetryProof::Unknown
+            };
+            return Some(if proof == crate::RetryProof::Unknown {
+                Executed::Failed(error)
+            } else {
+                Executed::RetryableFailed { error, proof }
+            });
+        }
+    };
+    if let Err(err) = writer.write_all(bytes) {
+        return Some(if is_interrupt(&err) {
+            Executed::Interrupted
+        } else {
+            Executed::Failed(err)
+        });
+    }
+    if ctx.control.interrupted() {
+        return Some(Executed::Interrupted);
+    }
+    match writer.finish_with_proof() {
+        Ok(publication) => {
+            if let Some(sink) = ctx.progress {
+                sink(len);
+            }
+            Some(Executed::Done {
+                bytes: len,
+                mutations: published_mutation(ctx, target, false, publication.proof),
+            })
+        }
+        Err(err)
+            if matches!(
+                err,
+                VfsError::AlreadyExists { .. } | VfsError::IsADirectory { .. }
+            ) || err.is_no_replace_unsupported() =>
+        {
+            None
+        }
+        Err(err) if is_interrupt(&err) => Some(Executed::Interrupted),
+        Err(error) => Some(Executed::Failed(error)),
+    }
+}
+
 pub(crate) fn published_mutation(
     ctx: &ItemContext<'_>,
     target: &VPath,

@@ -52,3 +52,12 @@ panic = "deny"
 # gets it; see also .cargo/config.toml.
 [profile.dev]
 debug = false
+
+
+# Shipping release executables: thin LTO enables cross-crate inlining across
+# helm-platform/helm-vfs/helm-ops/helm-core while keeping link time bounded,
+# and symbol stripping shrinks binaries substantially.
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "symbols"

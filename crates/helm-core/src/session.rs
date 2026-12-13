@@ -170,6 +170,14 @@ fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Lock the listing table and flush any lazily staged streaming entries so
+/// ordered view queries observe the exact sorted order (Tier A #4).
+fn lock_table_ready(mutex: &Mutex<ListingTable>) -> MutexGuard<'_, ListingTable> {
+    let mut table = lock_or_recover(mutex);
+    table.flush_pending_view();
+    table
+}
+
 /// The one-shot closure [`BEFORE_VIEW_RESOLVE`] holds — see that static.
 #[cfg(test)]
 type ViewResolveInterleave = Box<dyn FnOnce(&ListingSession)>;
@@ -725,7 +733,7 @@ impl Shared {
     fn bump_and_emit_locked(&self, table: &ListingTable) {
         self.bump_generation();
         let generation = self.generation.load(Ordering::SeqCst);
-        let total = table.query_window(0, 0).total;
+        let total = table.active_view_len() as u64;
         let _ = self.event_tx.send(ListingUpdated { generation, total });
     }
 
@@ -1375,8 +1383,15 @@ impl ListingSession {
     /// of reaching for `Self::is_complete` directly — the wire-level answer
     /// to "is this listing still streaming?" (ADR-0004).
     pub fn query_window(&self, offset: u64, len: u32) -> WindowResult {
-        let table = lock_or_recover(&self.shared.table);
+        let table = if len == 0 {
+            lock_or_recover(&self.shared.table)
+        } else {
+            lock_table_ready(&self.shared.table)
+        };
         let mut result = table.query_window(offset, len);
+        if len == 0 {
+            result.total = table.active_view_len() as u64;
+        }
         self.run_window_snapshot_interleave();
         result.source_id = self.shared.source_id;
         result.generation = self.generation();
@@ -1426,8 +1441,15 @@ impl ListingSession {
         pending: Option<(u64, &HashMap<EntryId, u64>)>,
         mut colors: Option<crate::file_colors::FileColorEvaluator<'_>>,
     ) -> (WindowResult, Vec<EntryId>) {
-        let table = lock_or_recover(&self.shared.table);
+        let table = if len == 0 {
+            lock_or_recover(&self.shared.table)
+        } else {
+            lock_table_ready(&self.shared.table)
+        };
         let (mut result, ids) = table.query_window_with_ids(offset, len);
+        if len == 0 {
+            result.total = table.active_view_len() as u64;
+        }
         if let Some((epoch, stamps)) = pending {
             if self.shared.enumeration_epoch.load(Ordering::SeqCst) == epoch {
                 for (row, id) in result.rows.iter_mut().zip(&ids) {
@@ -1560,7 +1582,7 @@ impl ListingSession {
     /// recomputed after every `set_sort`/`set_filter` instead of going
     /// stale. See [`ListingTable::position_of`].
     pub fn position_of(&self, id: EntryId) -> Option<u64> {
-        lock_or_recover(&self.shared.table)
+        lock_table_ready(&self.shared.table)
             .position_of(id)
             .map(|index| index as u64)
     }
@@ -1575,7 +1597,7 @@ impl ListingSession {
     /// entry it is about to look up again immediately, plus this crate's own
     /// fixtures; kept rather than deleted for exactly that reason.
     pub fn id_at(&self, index: u64) -> Option<EntryId> {
-        lock_or_recover(&self.shared.table).id_at(index as usize)
+        lock_table_ready(&self.shared.table).id_at(index as usize)
     }
 
     /// Every id in the current active view (post sort and filter). See
@@ -1584,7 +1606,7 @@ impl ListingSession {
     /// **No production caller** — see [`Self::id_at`]'s note; the storing
     /// callers use [`Self::resolve_view_ids`].
     pub fn view_ids(&self) -> Vec<EntryId> {
-        lock_or_recover(&self.shared.table).view_ids()
+        lock_table_ready(&self.shared.table).view_ids()
     }
 
     /// Ids in the current active view matching `pattern`. See
@@ -1593,7 +1615,7 @@ impl ListingSession {
     /// **No production caller** — see [`Self::id_at`]'s note; the storing
     /// callers use [`Self::resolve_matching_view_ids`].
     pub fn matching_view_ids(&self, pattern: &str) -> Vec<EntryId> {
-        lock_or_recover(&self.shared.table).matching_view_ids(pattern)
+        lock_table_ready(&self.shared.table).matching_view_ids(pattern)
     }
 
     /// Run (and disarm) this thread's [`BEFORE_VIEW_RESOLVE`] hook, if one is
@@ -1712,7 +1734,7 @@ impl ListingSession {
         ids: &[EntryId],
         fallback_index: Option<u64>,
     ) -> Result<Vec<(helm_vfs::VfsName, helm_api::Row)>> {
-        let table = lock_or_recover(&self.shared.table);
+        let table = lock_table_ready(&self.shared.table);
         if source_id == 0 || source_id != self.shared.source_id {
             return Err(CoreError::InvalidArguments {
                 id: "file.export".into(),
@@ -2027,7 +2049,7 @@ impl ListingSession {
         limit: usize,
         mut select: impl FnMut(&str, bool) -> Option<T>,
     ) -> Vec<T> {
-        let table = lock_or_recover(&self.shared.table);
+        let table = lock_table_ready(&self.shared.table);
         table
             .visible_entries()
             .filter_map(|(_, entry)| select(entry.name.as_os_str().to_str()?, entry.flags.is_dir()))
@@ -2041,7 +2063,7 @@ impl ListingSession {
         cursor: Option<EntryId>,
         cycle: i8,
     ) -> (Option<EntryId>, u64) {
-        let table = lock_or_recover(&self.shared.table);
+        let table = lock_table_ready(&self.shared.table);
         (
             table.find_prefix(prefix, cursor, cycle).0,
             self.shared.enumeration_epoch.load(Ordering::SeqCst),
@@ -2417,7 +2439,7 @@ impl ListingSession {
     /// the enumeration worker, the watch worker) blocks for the whole call.
     pub fn resolve_view_ids(&self) -> (Vec<EntryId>, u64) {
         self.run_view_resolve_interleave();
-        let table = lock_or_recover(&self.shared.table);
+        let table = lock_table_ready(&self.shared.table);
         let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
         (table.view_ids(), epoch)
     }
@@ -2427,7 +2449,7 @@ impl ListingSession {
             .provider
             .upgrade()
             .is_some_and(|provider| provider.case_insensitive_names(&self.path));
-        let table = lock_or_recover(&self.shared.table);
+        let table = lock_table_ready(&self.shared.table);
         DirectoryCompareView {
             epoch: self.enumeration_epoch(),
             generation: self.generation(),
@@ -2472,7 +2494,7 @@ impl ListingSession {
     /// in a single pass over the active view.
     pub fn resolve_matching_view_ids(&self, pattern: &str) -> (Vec<EntryId>, u64) {
         self.run_view_resolve_interleave();
-        let table = lock_or_recover(&self.shared.table);
+        let table = lock_table_ready(&self.shared.table);
         let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
         (table.matching_view_ids(pattern), epoch)
     }
@@ -2487,7 +2509,7 @@ impl ListingSession {
         case_insensitive: bool,
     ) -> (crate::listing::SameExtensionResolution, u64) {
         self.run_view_resolve_interleave();
-        let table = lock_or_recover(&self.shared.table);
+        let table = lock_table_ready(&self.shared.table);
         let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
         if epoch != expected_epoch {
             return (
@@ -2521,7 +2543,7 @@ impl ListingSession {
     /// from one table-lock hold. Reads the listing in memory only.
     pub(crate) fn resolve_newest_file(&self) -> (Option<EntryId>, u64, u64) {
         self.run_view_resolve_interleave();
-        let table = lock_or_recover(&self.shared.table);
+        let table = lock_table_ready(&self.shared.table);
         let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
         let (id, visited) = table.newest_file_in_view();
         (id, epoch, visited)
@@ -2535,7 +2557,7 @@ impl ListingSession {
         cursor_epoch: u64,
     ) -> KeyboardRangeView {
         self.run_view_resolve_interleave();
-        let table = lock_or_recover(&self.shared.table);
+        let table = lock_table_ready(&self.shared.table);
         let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
         let view_ids = table.view_ids();
         let markable = view_ids
@@ -2561,7 +2583,7 @@ impl ListingSession {
     /// rather than issuing a separate total query.
     pub(crate) fn resolve_id_at_with_total(&self, index: u64) -> (Option<EntryId>, u64, u64) {
         self.run_view_resolve_interleave();
-        let table = lock_or_recover(&self.shared.table);
+        let table = lock_table_ready(&self.shared.table);
         let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
         let total = table.query_window(0, 0).total;
         let id = (index < total)
@@ -2580,7 +2602,7 @@ impl ListingSession {
         expected_generation: Option<u64>,
     ) -> Result<(Option<EntryId>, u64, u64)> {
         self.run_view_resolve_interleave();
-        let table = lock_or_recover(&self.shared.table);
+        let table = lock_table_ready(&self.shared.table);
         let actual = self.generation();
         if let Some(expected) = expected_generation {
             if expected != actual {
@@ -2617,7 +2639,7 @@ impl ListingSession {
             CapturedToken::Follow(token) => (Some(token), true),
         };
         self.run_view_resolve_interleave();
-        let table = lock_or_recover(&self.shared.table);
+        let table = lock_table_ready(&self.shared.table);
         let actual_generation = self.generation();
         // Checked after the source: a captured token may still relocate the
         // row across generations (see `relocated` below).
@@ -3493,6 +3515,7 @@ fn finish(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
             table.reconcile(entries);
         }
     }
+    table.flush_pending_view();
     shared.set_phase(EnumerationPhase::Complete);
     let initial = if lock_or_recover(&shared.errors).initial_partial {
         Err(FavoriteFailureEvidence::Unclassified)
@@ -3550,7 +3573,7 @@ fn land_batch(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
     if let Some(sink) = &shared.batch_sink {
         sink(buffer);
     } else {
-        table.insert_batch(buffer.drain(..));
+        table.stage_batch(buffer.drain(..));
     }
     // This is the enumeration's progress signal (Task 2.7) — every landed
     // batch resets the indicator/stall thresholds in `apply_deadlines`.

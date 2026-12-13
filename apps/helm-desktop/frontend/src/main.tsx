@@ -29,7 +29,7 @@ import type { DropTargetFeedback } from "./panel/dropTargetFeedback";
  */
 import { render } from "solid-js/web";
 import { createStore } from "solid-js/store";
-import { createEffect, createMemo, createResource, createRoot, createSignal, ErrorBoundary, For, Match, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
+import { createEffect, createMemo, createResource, createRoot, createSignal, ErrorBoundary, For, lazy, Match, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
 
 import { hydratePaneCapacity, query, queueStatus, refreshPaneCapacity, CoreError } from "./api";
 import { coreCommands, dispatch, execute } from "./coreCommandGateway";
@@ -132,8 +132,8 @@ import { isCursorOrSelectionOnly, paneChromeIdentity, reordersActiveWindow } fro
 import { createSingleFlightTrailingRequest } from "./listingRefreshGate";
 import { ChordResolver, type ExecutedPane } from "./keys/resolver";
 import { fileTabSnapshot, isTrashRoute, paneRouteLabel } from "./paneRoutes";
-import { HistoryOverlay } from "./overlays/HistoryOverlay";
-import { HotlistOverlay } from "./overlays/HotlistOverlay";
+const HistoryOverlay = lazy(() => import("./overlays/HistoryOverlay").then((m) => ({ default: m.HistoryOverlay })));
+const HotlistOverlay = lazy(() => import("./overlays/HotlistOverlay").then((m) => ({ default: m.HotlistOverlay })));
 import { FavoritesQuickMenu } from "./overlays/FavoritesQuickMenu";
 import { FavoriteChordFeedback, type FavoriteChordFailure, type FavoriteChordProgress } from "./overlays/FavoriteChordFeedback";
 import { finishFavoriteChordOpen } from "./overlays/favoriteChordCompletion";
@@ -149,7 +149,7 @@ import { pickerBindingHint } from "./overlays/pickerHint";
 import type { FavoriteMutationResult, FolderOpenContext, FolderOpenMode, HotlistGoArgs } from "./generated/api";
 import { executePaletteCommand, loadPaletteCommands } from "./overlays/palette";
 import { PaletteOverlay } from "./overlays/PaletteOverlay";
-import { HelpOverlay } from "./overlays/HelpOverlay";
+const HelpOverlay = lazy(() => import("./overlays/HelpOverlay").then((m) => ({ default: m.HelpOverlay })));
 import {
   createHelpFocusRestorer,
   createHelpOverlayLifecycle,
@@ -176,18 +176,18 @@ import { createPropertiesRouter } from "./overlays/propertiesRoute";
 import { showSystemProperties } from "./overlays/systemProperties";
 import { hotlistPickerSource, routeExecutedShellOverlay } from "./overlays/routing";
 import { createShellCommandActivator } from "./shellCommandRoute";
-import { GitChangesOverlay } from "./overlays/GitChangesOverlay";
-import { SvnChangesOverlay } from "./overlays/SvnChangesOverlay";
-import { ManagedFoldersOverlay } from "./overlays/ManagedFoldersOverlay";
-import { SettingsOverlay } from "./overlays/SettingsOverlay";
+const GitChangesOverlay = lazy(() => import("./overlays/GitChangesOverlay").then((m) => ({ default: m.GitChangesOverlay })));
+const SvnChangesOverlay = lazy(() => import("./overlays/SvnChangesOverlay").then((m) => ({ default: m.SvnChangesOverlay })));
+const ManagedFoldersOverlay = lazy(() => import("./overlays/ManagedFoldersOverlay").then((m) => ({ default: m.ManagedFoldersOverlay })));
+const SettingsOverlay = lazy(() => import("./overlays/SettingsOverlay").then((m) => ({ default: m.SettingsOverlay })));
 import { loadSettingsSnapshot, updateSettings } from "./overlays/setting-controls";
 import { findSourceLabels } from "./overlays/findIndex";
 import type { SettingsSectionId } from "./overlays/settings";
 import { FindBackgroundStatus } from "./overlays/FindBackgroundStatus";
 import { createWorkspaceFindController, FindOverlay } from "./overlays/FindOverlay";
-import { MultiRenameOverlay } from "./overlays/MultiRenameOverlay";
-import { ViewerOverlay } from "./overlays/ViewerOverlay";
-import { ComparisonOverlay } from "./overlays/ComparisonOverlay";
+const MultiRenameOverlay = lazy(() => import("./overlays/MultiRenameOverlay").then((m) => ({ default: m.MultiRenameOverlay })));
+const ViewerOverlay = lazy(() => import("./overlays/ViewerOverlay").then((m) => ({ default: m.ViewerOverlay })));
+const ComparisonOverlay = lazy(() => import("./overlays/ComparisonOverlay").then((m) => ({ default: m.ComparisonOverlay })));
 import { QuickView } from "./overlays/QuickViewPane";
 import {
   isQuickViewEditableShortcut,
@@ -206,12 +206,12 @@ import {
   dismissConnections,
   sftpLocationId,
 } from "./overlays/connections";
-import { ConnectionsOverlay } from "./overlays/ConnectionsOverlay";
+const ConnectionsOverlay = lazy(() => import("./overlays/ConnectionsOverlay").then((m) => ({ default: m.ConnectionsOverlay })));
 import {
   addLocationDraft,
   editLocationDraft,
 } from "./overlays/savedLocationDrafts";
-import { FileToolsOverlay } from "./overlays/FileToolsOverlay";
+const FileToolsOverlay = lazy(() => import("./overlays/FileToolsOverlay").then((m) => ({ default: m.FileToolsOverlay })));
 import { ReconnectNotice } from "./overlays/ReconnectNotice";
 import {
   dismissReconnectNotice,

@@ -3616,21 +3616,10 @@ impl VfsProvider for LocalProvider {
     /// a caller never widens it further by doing its own `metadata`-then-
     /// `rename` across an IPC boundary.
     fn rename(&self, from: &VPath, to: &VPath, opts: RenameOptions) -> Result<()> {
-        let _guard = self.lock_mutations()?;
-        let bound_root = self.bind_root()?;
-        let real_from = bound_root.resolve(from)?;
-        let real_to = bound_root.resolve(to)?;
         if from.segments().is_empty() || to.segments().is_empty() {
             return Err(VfsError::InvalidInput {
                 message: "cannot rename the provider root".to_owned(),
             });
-        }
-        // Same path: a no-op that succeeds, per the trait (POSIX agrees, and
-        // the platforms do not split here).
-        if real_from == real_to {
-            return fs::symlink_metadata(&real_from)
-                .map(|_| ())
-                .map_err(|err| map_io_error(&err, from));
         }
         if is_descendant(from, to) {
             return Err(VfsError::InvalidInput {
@@ -3641,36 +3630,76 @@ impl VfsProvider for LocalProvider {
                 ),
             });
         }
+        // On Unix, start under the shared mutation lock (ADR-0195) so parallel
+        // leaf file moves execute concurrently without serializing on the
+        // process lock, escalating only directory renames to exclusive.
+        // On Windows NTFS, concurrent `MoveFileExW` calls across threads on
+        // the same directory trigger severe kernel ERESOURCE lock convoying
+        // (~20x slower on 8 threads vs 1 thread: 1,351 ms vs 66 ms measured
+        // for 200 files), so hold the exclusive lock on Windows while still
+        // avoiding `bind_root()` and destination pre-stat on leaf renames.
+        #[cfg(not(windows))]
+        let shared_guard = self.lock_mutations_shared()?;
+        #[cfg(windows)]
+        let _exclusive_guard = self.lock_mutations()?;
+        let real_from = self.resolve(from)?;
+        let real_to = self.resolve(to)?;
+        // Same path: a no-op that succeeds, per the trait (POSIX agrees, and
+        // the platforms do not split here).
+        if real_from == real_to {
+            return fs::symlink_metadata(&real_from)
+                .map(|_| ())
+                .map_err(|err| map_io_error(&err, from));
+        }
         // `from` must exist, and the error must say so about `from`.
-        fs::symlink_metadata(&real_from).map_err(|err| map_io_error(&err, from))?;
+        let from_meta = fs::symlink_metadata(&real_from).map_err(|err| map_io_error(&err, from))?;
 
         // Do not scan a directory tree here. A same-provider rename carries
         // owned backup/marker pairs with their physical parent directory, so
         // they remain private without descendant work. The operation/journal
         // layer must undo or clean a later ancestor rename before addressing
         // an earlier sibling backup, restoring its recorded path first.
+        if from_meta.is_dir() {
+            #[cfg(not(windows))]
+            let _exclusive = {
+                drop(shared_guard);
+                self.lock_mutations()?
+            };
+            let bound_root = self.bind_root()?;
+            let real_from = bound_root.resolve(from)?;
+            let real_to = bound_root.resolve(to)?;
+            fs::symlink_metadata(&real_from).map_err(|err| map_io_error(&err, from))?;
+            return rename_resolved(&real_from, &real_to, from, to, opts);
+        }
 
-        if let Ok(existing) = fs::symlink_metadata(&real_to) {
-            // A directory destination is never replaced, even with
-            // `overwrite`: discarding a whole tree is not something a flag
-            // should buy.
-            if existing.is_dir() || !opts.overwrite {
-                return Err(VfsError::AlreadyExists { path: to.display() });
+        // Leaf file / symlink fast path under the shared lock: when overwrite
+        // is false, use the OS atomic no-replace rename directly in one
+        // syscall (avoiding a separate `symlink_metadata(&real_to)` stat).
+        if !opts.overwrite {
+            match helm_platform::rename_no_replace(&real_from, &real_to) {
+                Ok(()) => return Ok(()),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                    return Err(VfsError::AlreadyExists { path: to.display() });
+                }
+                Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {
+                    return Err(VfsError::CrossDevice {
+                        from: from.display(),
+                        to: to.display(),
+                    });
+                }
+                Err(err) if err.kind() == io::ErrorKind::Unsupported => {
+                    // Fall through to check-then-rename on filesystems without
+                    // a native no-replace primitive.
+                }
+                Err(err) => {
+                    if fs::symlink_metadata(&real_to).is_ok_and(|meta| meta.is_dir()) {
+                        return Err(VfsError::AlreadyExists { path: to.display() });
+                    }
+                    return Err(map_io_error(&err, to));
+                }
             }
         }
-        fs::rename(&real_from, &real_to).map_err(|err| {
-            // `EXDEV` is the one rename failure that is not a failure: the
-            // engine answers it by copying instead. Mapped here rather than
-            // left as `Io` so that a caller can tell it apart from a
-            // permission denial without matching on message text.
-            if err.kind() == io::ErrorKind::CrossesDevices {
-                return VfsError::CrossDevice {
-                    from: from.display(),
-                    to: to.display(),
-                };
-            }
-            map_io_error(&err, to)
-        })
+        rename_resolved(&real_from, &real_to, from, to, opts)
     }
 
     /// Watch `path` (a directory) non-recursively via the `notify` crate.
@@ -4077,6 +4106,35 @@ fn parent_display(path: &VPath) -> String {
 fn is_descendant(from: &VPath, to: &VPath) -> bool {
     let (from, to) = (from.segments(), to.segments());
     to.len() > from.len() && to[..from.len()] == *from
+}
+
+fn rename_resolved(
+    real_from: &Path,
+    real_to: &Path,
+    from: &VPath,
+    to: &VPath,
+    opts: RenameOptions,
+) -> Result<()> {
+    if let Ok(existing) = fs::symlink_metadata(real_to) {
+        // A directory destination is never replaced, even with `overwrite`:
+        // discarding a whole tree is not something a flag should buy.
+        if existing.is_dir() || !opts.overwrite {
+            return Err(VfsError::AlreadyExists { path: to.display() });
+        }
+    }
+    fs::rename(real_from, real_to).map_err(|err| {
+        // `EXDEV` is the one rename failure that is not a failure: the
+        // engine answers it by copying instead. Mapped here rather than
+        // left as `Io` so that a caller can tell it apart from a
+        // permission denial without matching on message text.
+        if err.kind() == io::ErrorKind::CrossesDevices {
+            return VfsError::CrossDevice {
+                from: from.display(),
+                to: to.display(),
+            };
+        }
+        map_io_error(&err, to)
+    })
 }
 
 fn delete_resolved(real: &Path, path: &VPath, mode: DeleteMode) -> Result<()> {

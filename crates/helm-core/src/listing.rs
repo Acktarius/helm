@@ -481,6 +481,11 @@ pub struct ListingTable {
     /// One maintained view (sort/filter, Task 4.2+ is a `rebuild_view`-shaped
     /// extension), ordered per `sort`.
     view: Vec<EntryId>,
+    /// Visible entry ids staged by streaming `stage_batch` calls and not yet
+    /// merged into `view` (Tier A #4). Flushed lazily on the first view read,
+    /// mutation, or enumeration completion so 100k+ listings avoid ~100+
+    /// intermediate `splice_sorted` shifts.
+    pending_view: Vec<EntryId>,
     /// Active sort key/direction; default `(Name, Asc)`.
     sort: (SortKey, SortDirection),
     /// Active filter pattern/mode, if any (Task 4.3). See struct invariants.
@@ -570,6 +575,7 @@ impl ListingTable {
             free_list: Vec::new(),
             live_count: 0,
             view: Vec::new(),
+            pending_view: Vec::new(),
             sort: (SortKey::Name, SortDirection::Asc),
             filter_state: None,
             filtered: None,
@@ -683,6 +689,7 @@ impl ListingTable {
     /// that equivalence for every sort key/direction, batch size, and
     /// active filter.
     pub(crate) fn insert_batch(&mut self, entries: impl IntoIterator<Item = DirEntry>) {
+        self.flush_pending_view();
         let iter = entries.into_iter();
         let (lower, _) = iter.size_hint();
         let grow = lower.saturating_sub(self.free_list.len());
@@ -697,6 +704,76 @@ impl ListingTable {
             return;
         }
         self.merge_into_view(landed);
+    }
+
+    /// Stage a streaming enumeration batch into columns without paying an
+    /// immediate `splice_sorted` merge when no filter is active (Tier A #4).
+    /// Callers flush lazily via [`Self::flush_pending_view`] before reading
+    /// ordered view rows or on enumeration completion.
+    pub(crate) fn stage_batch(&mut self, entries: impl IntoIterator<Item = DirEntry>) {
+        if self.filter_state.is_some() {
+            self.insert_batch(entries);
+            return;
+        }
+        let iter = entries.into_iter();
+        let (lower, _) = iter.size_hint();
+        let grow = lower.saturating_sub(self.free_list.len());
+        if grow > 0 {
+            self.columns.reserve(grow);
+        }
+        self.pending_view.reserve(lower);
+        let show_hidden = self.show_hidden;
+        for entry in iter {
+            let id = self.push_entry(entry);
+            if show_hidden || self.is_visible(id) {
+                self.pending_view.push(id);
+            }
+        }
+    }
+
+    /// Merge any staged entries from [`Self::stage_batch`] into the sorted
+    /// `view`. When `view` is still empty (the common case on initial directory
+    /// load), runs one cache-warm decorated `SortRow` sort instead of ~100+
+    /// incremental `splice_sorted` shifts.
+    pub(crate) fn flush_pending_view(&mut self) {
+        if self.pending_view.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending_view);
+        if self.view.is_empty() {
+            let (key, direction) = self.sort;
+            let columns = &self.columns;
+            // Fast path for already-ordered streams (e.g. NTFS B-tree returns):
+            // verify order in one scan and move `pending` straight into `view`
+            // with zero `SortRow` allocation. Fails on the first out-of-order
+            // pair when unsorted.
+            if pending
+                .windows(2)
+                .all(|w| view_order_total(columns, key, direction, w[0], w[1]) != Ordering::Greater)
+            {
+                self.view = pending;
+            } else {
+                let mut rows: Vec<SortRow> = pending
+                    .into_iter()
+                    .map(|id| SortRow::for_id(columns, id))
+                    .collect();
+                rows.sort_unstable_by(|a, b| sort_row_order(columns, key, direction, a, b));
+                self.view.reserve(rows.len());
+                self.view.extend(rows.iter().map(|row| EntryId(row.id)));
+            }
+            self.rederive_filter();
+        } else {
+            self.merge_into_view(pending);
+        }
+    }
+
+    /// Total visible entries in the active view, including staged entries not
+    /// yet flushed into `view` (O(1), no flush required).
+    pub(crate) fn active_view_len(&self) -> usize {
+        match &self.filtered {
+            Some(filtered) => filtered.len(),
+            None => self.view.len() + self.pending_view.len(),
+        }
     }
 
     /// Splice `landed` (ids already pushed into `columns`, in push order,
@@ -1270,6 +1347,7 @@ impl ListingTable {
     /// transition (a shorter pattern, a switch into/out of glob mode, or no
     /// prior filter) recomputes from the full sorted view.
     pub fn set_filter(&mut self, pattern: &str) {
+        self.flush_pending_view();
         if pattern.is_empty() {
             self.clear_filter();
             return;
@@ -1412,6 +1490,7 @@ impl ListingTable {
     /// [`Self::rebuild_view`], so nothing else downstream re-checks
     /// visibility.
     pub(crate) fn insert_sorted(&mut self, entry: DirEntry) -> EntryId {
+        self.flush_pending_view();
         let id = self.push_entry(entry);
         if self.is_visible(id) {
             let pos = self.view_insert_position(id);
@@ -1429,6 +1508,7 @@ impl ListingTable {
     /// otherwise (same lookup, same `None` on a stale/absent name, same
     /// stable-id guarantee for every other live entry).
     pub(crate) fn remove_by_name_sorted(&mut self, name: &VfsName) -> Option<EntryId> {
+        self.flush_pending_view();
         let idx = self
             .columns
             .raw_names
@@ -2084,6 +2164,7 @@ impl ListingTable {
     /// keys' primary comparison — those read a contiguous
     /// `Vec<u64>`/`Vec<Option<i64>>`, not a scattered `String`.
     fn rebuild_view(&mut self) {
+        self.pending_view.clear();
         #[cfg(test)]
         {
             self.rebuild_count.0 += 1;

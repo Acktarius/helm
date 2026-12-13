@@ -93,6 +93,63 @@ struct UnpackStream {
 }
 
 impl ItemStreams {
+    /// Zero-wrapper fast path for pre-indexed local ZIP members (Tier A #3):
+    /// decodes directly into this worker's reusable buffer and writes straight
+    /// to `shared.provider` without allocating a per-file `MountTable`,
+    /// `MountedProvider`, or `Arc<Vec<u8>>`. Returns `Ok(None)` when the
+    /// member should use the general mounted provider path (collisions,
+    /// streaming/large stored members, non-ZIP archives, etc.).
+    pub(super) fn try_extract_direct_zip(
+        &mut self,
+        shared: &Arc<Shared>,
+        request: Option<&JobRequest>,
+        item: &PlanItem,
+        ctx: &ItemContext<'_>,
+        cache: &JobExecutionCache,
+    ) -> helm_vfs::Result<Option<Executed>> {
+        let Some(JobRequest::Unpack {
+            sources,
+            destination,
+            each_to_separate_subdir,
+            ..
+        }) = request
+        else {
+            return Ok(None);
+        };
+        if item.action() != crate::ItemAction::CopyFile || item.collision().is_some() {
+            return Ok(None);
+        }
+        let Some(archive) = unpack::item_archive_cached(
+            shared.provider.as_ref(),
+            item,
+            sources,
+            destination,
+            *each_to_separate_subdir,
+            &mut self.verified_ancestors,
+        )?
+        else {
+            return Ok(None);
+        };
+        let Some(zip_index) = cache.local_zip_index(archive) else {
+            return Ok(None);
+        };
+        let member = item.source().ok_or_else(|| missing_member(item.target()))?;
+        let segments = member
+            .segments()
+            .strip_prefix(archive.segments())
+            .ok_or_else(|| missing_member(member))?;
+        let worker = match self.zip_workers.entry(archive.clone()) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(LocalZipUnpackWorker::open(Arc::clone(zip_index))?)
+            }
+        };
+        let Some(bytes) = worker.read_member_into_buf(segments)? else {
+            return Ok(None);
+        };
+        Ok(crate::runner::write_direct_bytes(item, ctx, bytes))
+    }
+
     pub(super) fn provider(
         &mut self,
         (shared, id, index): (&Arc<Shared>, u64, usize),

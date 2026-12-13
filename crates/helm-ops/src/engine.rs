@@ -8951,6 +8951,13 @@ fn execute_queued_item(
     if item.action() == crate::ItemAction::TestArchive {
         return engine_archive_test::execute(shared, id, index, item, ctx);
     }
+    if !recovered && verify.is_none() {
+        match streams.try_extract_direct_zip(shared, request, item, ctx, cache) {
+            Ok(Some(outcome)) => return Ok(outcome),
+            Ok(None) => {}
+            Err(error) => return Ok(engine_unpack::stream_failure(ctx, error)),
+        }
+    }
     Ok(
         match streams.provider(location, request, item, ctx, cache) {
             Ok(Some(provider)) => {

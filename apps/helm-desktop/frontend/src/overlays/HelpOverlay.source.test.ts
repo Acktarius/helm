@@ -208,7 +208,7 @@ describe("Keyboard Help load and recovery states", () => {
 
 describe("Help ↔ Settings/Keymap handoff wiring", () => {
   it("mounts Help from shell state with its remembered filters and focus target", () => {
-    expect(main).toContain('import { HelpOverlay } from "./overlays/HelpOverlay"');
+    expect(main).toContain('import("./overlays/HelpOverlay")');
     expect(main).toContain("<Show when={helpOpen()}>");
     expect(main).toContain("initialFilters={helpFilters()}");
     expect(main).toContain("focusCommandId={helpFocusCommandId()}");
