@@ -14,6 +14,7 @@ import {
   USER_COMMAND_PIN_PREFIX,
   USER_COMMAND_PRESETS,
   formatArgsLines,
+  isUserCommandRunId,
   mergeUserCommandsForPalette,
   parseArgsLines,
   splitPinnedToolbarActions,
@@ -150,5 +151,33 @@ describe("userCommands helpers", () => {
       userCommandOutcome: confirmOutcome,
     });
     expect(outcomes).toEqual([confirmOutcome]);
+
+    // Detached/terminal launches set a status notice in onUserCommandOutcome;
+    // the post-execute hook must preserve it when id === "user_command.run".
+    let statusMessage: string | null = null;
+    const detachedOutcome: UserCommandRunOutcome = {
+      kind: "launched_detached",
+      plan: { ...confirmOutcome.plan, run_mode: "detached" },
+    };
+    const detachedResolver = new ChordResolver({
+      execute: async () => ({ UserCommandOutcome: detachedOutcome }) as QueryResult,
+      onUserCommandOutcome: (outcome) => {
+        if (outcome.kind === "launched_detached" || outcome.kind === "launched_terminal") {
+          statusMessage = `Launched ${outcome.plan.title}`;
+        }
+      },
+    });
+    const detachedResult = await detachedResolver.feed({
+      key: "p",
+      ctrlKey: true,
+      altKey: true,
+      shiftKey: false,
+      metaKey: false,
+      repeat: false,
+    });
+    if (detachedResult.kind === "executed" && !isUserCommandRunId(detachedResult.id)) {
+      statusMessage = null;
+    }
+    expect(statusMessage).toBe("Launched Git: Push");
   });
 });

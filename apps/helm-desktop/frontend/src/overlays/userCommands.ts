@@ -5,7 +5,13 @@ import type {
 } from "../generated/api";
 
 export const USER_COMMAND_PIN_PREFIX = "user:";
+export const USER_COMMAND_RUN_ID = "user_command.run";
 export const MAX_INLINE_PINNED_TOOLBAR = 4;
+
+/** True when `id` owns its own status feedback and `handleExecutedCommand` must not wipe it. */
+export function isUserCommandRunId(id: string): boolean {
+  return id === USER_COMMAND_RUN_ID;
+}
 
 export interface PinnedToolbarAction {
   id: string;

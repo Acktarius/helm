@@ -17,7 +17,7 @@ import { FavoriteDropMenu } from "./panel/FavoriteDropMenuView";
 import { FavoriteDropTransfers } from "./panel/favoriteDropTransfer";
 import { DroppedFavoriteOffer, type DroppedFavoriteState } from "./overlays/droppedFavorite";
 import { DroppedFavoriteOverlay } from "./overlays/DroppedFavoriteOverlay";
-import { splitPinnedToolbarActions, USER_COMMAND_PIN_PREFIX } from "./overlays/userCommands";
+import { isUserCommandRunId, splitPinnedToolbarActions, USER_COMMAND_PIN_PREFIX } from "./overlays/userCommands";
 import type { DropFolder, DropTargetResolver } from "./panel/dropDestination";
 import type { DropTargetFeedback } from "./panel/dropTargetFeedback";
 /**
@@ -1071,8 +1071,10 @@ function App(props: AppProps) {
     scope?: ContextScope,
   ) {
     if (outcome.kind === "confirmation_required") {
+      setMessage(null);
       setPendingUserCommandConfirm({ plan: outcome.plan, scope });
     } else if (outcome.kind === "started_capture") {
+      setMessage(null);
       void dockRuns.refresh();
       dockRuns.setSelected(outcome.run_id);
     } else if (outcome.kind === "launched_detached" || outcome.kind === "launched_terminal") {
@@ -5654,8 +5656,16 @@ function App(props: AppProps) {
     pane?: ExecutedPane,
     options: { refresh?: boolean; comparisonArgs?: Record<string, unknown> } = {},
   ) {
-    // Undo and Redo own their status feedback; their job events refresh affected panes.
-    if (isClipboardCommand(id) || id === "file.undo" || id === "file.redo") return;
+    // Undo, Redo, and user_command.run own their status feedback; their job
+    // events or UserCommandOutcome handler drive follow-up updates directly.
+    if (
+      isClipboardCommand(id) ||
+      id === "file.undo" ||
+      id === "file.redo" ||
+      isUserCommandRunId(id)
+    ) {
+      return;
+    }
     setMessage(null);
     // Any executed command may have moved the cursor or the selection, and so
     // what a permanent delete would resolve to. The chord path witnesses this
