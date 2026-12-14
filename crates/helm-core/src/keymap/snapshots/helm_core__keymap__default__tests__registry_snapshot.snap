@@ -14224,6 +14224,7 @@ expression: rendered
     },
     "binding_args_schema": null,
     "bindings": [
+      "Ctrl+<",
       "Ctrl+\\"
     ]
   },

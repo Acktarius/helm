@@ -37,6 +37,7 @@ describe("transcribing a key event", () => {
     ["t", { ctrlKey: true }, "Ctrl+T"],
     ["a", { ctrlKey: true }, "Ctrl+A"],
     ["\\", { ctrlKey: true }, "Ctrl+\\"],
+    ["<", { ctrlKey: true }, "Ctrl+<"],
     [" ", {}, "Space"],
   ])("%s%o becomes %s", (key, mods, expected) => {
     expect(chordFromEvent(press(key, mods))).toBe(expected);

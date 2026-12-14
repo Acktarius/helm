@@ -38,8 +38,8 @@ allowlisted archive under the cursor; a regular file is a no-op). Shared
 activation targets only the current row, or a click that still matches the
 rendered listing. Remote paths, archive members, missing files, and
 unsupported runnables refuse with a typed error instead of guessing a shell
-command. **Backspace** / **Ctrl+PgUp** go to the parent; **Ctrl+\\** jumps to
-the pane root.
+command. **Backspace** / **Ctrl+PgUp** go to the parent; **Ctrl+\\** (or
+**Ctrl+<** where `\` needs AltGr) jumps to the drive root.
 
 With a file list focused, type the start of a filename to jump to it. This
 moves the cursor and keeps your marks and filter. After a one-second pause,
