@@ -68,24 +68,44 @@ it("phase4 retains an actionable parent row above the empty-folder hint", async 
   expect(panel.activate).toHaveBeenCalledWith(expect.objectContaining({ index: 0, source_id: 7, tab: 3 }));
 });
 
-it.each(["Enter", "ArrowDown"])("phase4 %s from quick filter commits the latest text and focuses its result without opening it", async key => {
+it.each([
+  ["Enter", "Enter"],
+  ["ArrowDown", "Down"],
+  ["ArrowUp", "Up"],
+  ["PageDown", "PgDn"],
+  ["F3", "F3"],
+  ["F5", "F5"],
+  ["F8", "F8"],
+  ["Insert", "Insert"],
+])("phase4 %s from quick filter commits once, focuses results, and forwards %s", async (key, chord) => {
   current = { ...current, total: 2, rows: [parent, apple, beta] };
   const panel = mount(); await settle();
+  const received: (string | null)[] = [];
+  function onKey(event: KeyboardEvent) {
+    if (event.target === panel.list() && document.activeElement === panel.list() && chrome.filter === "beta") {
+      received.push(chordFromEvent(event));
+    }
+  }
   panel.host.querySelector<HTMLButtonElement>(".panel__filter-toggle")!.click();
   await settle();
   const input = panel.input();
   input.focus(); input.value = "beta"; input.dispatchEvent(new Event("input", { bubbles: true }));
   const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
-  input.dispatchEvent(event);
-  await vi.advanceTimersByTimeAsync(200); await settle();
+  window.addEventListener("keydown", onKey);
+  try {
+    input.dispatchEvent(event);
+    await vi.advanceTimersByTimeAsync(200); await settle();
+  } finally {
+    window.removeEventListener("keydown", onKey);
+  }
   expect(event.defaultPrevented).toBe(true);
   expect(document.activeElement).toBe(panel.list());
   expect(panel.host.querySelector(".row--cursor")?.getAttribute("aria-label")).toBe("beta.txt");
-  expect(panel.activate).not.toHaveBeenCalled();
+  expect(received).toEqual([chord]);
   expect(panel.send.mock.calls.filter(([command]) => typeof command === "object" && "SetFilter" in command)).toEqual([[{ SetFilter: { pattern: "beta" } }]]);
 });
 
-it.each([["ArrowDown", "Down"], ["ArrowUp", "Up"]])("Right Alt quick filter forwards the first %s to the focused results exactly once", async (key, chord) => {
+it.each([["Enter", "Enter"], ["ArrowDown", "Down"], ["ArrowUp", "Up"]])("Right Alt quick filter forwards the first %s to the focused results exactly once", async (key, chord) => {
   current = { ...current, total: 2, rows: [parent, apple, beta] };
   const panel = mount(); await settle();
   const received: (string | null)[] = [];

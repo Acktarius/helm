@@ -44,7 +44,7 @@ export function auditFilePanelQuickFilterWiring(panelSource: string, orchestrato
   if (clearBody !== '{if(event.key!=="Escape")return;event.preventDefault();event.stopPropagation();projectionState.editDraft("");constoutcome=awaitapplyFilter("");if(outcome==="published")scroller?.focus();}') issues.push("Escape must stop, clear its tab-bound draft, and focus rows only after publish");
   const keys = live.body?.statements.find((item): item is ts.FunctionDeclaration => ts.isFunctionDeclaration(item) && item.name?.text === "handleFilterKey");
   const keyBody = compact(keys?.body?.getText(panel) ?? "");
-  for (const required of ['if(event.isComposing)return;', 'awaitclearFilter(event);', 'event.preventDefault();', 'event.stopPropagation();', 'voidcommitFilter();', 'props.tab===tab', 'window_()?.source_id===source']) {
+  for (const required of ['if(event.isComposing)return;', 'awaitclearFilter(event);', 'event.preventDefault();', 'event.stopPropagation();', 'ensureFilterCommitted(', 'props.tab===tab', 'window_()?.source_id===source']) {
     if (!keyBody.includes(required)) issues.push(`filter result key routing missing ${required}`);
   }
   if (!panelBody.includes('role="alert"') || !panelBody.includes('tabindex="0"')) issues.push("separate alert and focusable row scroller are required");

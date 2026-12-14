@@ -44,7 +44,12 @@ import {
 } from "./fedPaneRestrictions";
 import { paneEscapeAction } from "./paneEscape";
 import { createFilePanelForcedRefreshEffect } from "./filePanelForcedRefresh";
-import { createStatusController, filterMatchStatus } from "./quickFilter";
+import {
+  cloneForwardedKeyEvent,
+  createStatusController,
+  filterMatchStatus,
+  shouldForwardQuickFilterKey,
+} from "./quickFilter";
 import { registerQuickFilter } from "./quickFilterFocus";
 import { registerPathEdit } from "./pathEditFocus";
 import { crumbMenuStep, fitHiddenCrumbs, isCrumbHidden } from "./breadcrumbFit";
@@ -1460,6 +1465,7 @@ export function FilePanel(props: FilePanelProps) {
   let filterInFlight = false;
   let filterPending = false;
   let filterPattern = "";
+  let filterCommitPromise: Promise<Awaited<ReturnType<typeof sortOrchestrator.filter>>> | null = null;
   let filterWaiters: Array<(outcome: Awaited<ReturnType<typeof sortOrchestrator.filter>>) => void> = [];
   function applyFilter(pattern: string) {
     filterPattern = pattern;
@@ -1469,9 +1475,21 @@ export function FilePanel(props: FilePanelProps) {
     if (filterInFlight) {
       filterPending = true;
     } else {
-      void commitFilter();
+      filterCommitPromise = commitFilter();
     }
     return settled;
+  }
+
+  function ensureFilterCommitted(
+    pattern: string,
+  ): Promise<Awaited<ReturnType<typeof sortOrchestrator.filter>>> {
+    if (filterInFlight && !filterPending && filterPattern === pattern && filterCommitPromise != null) {
+      return filterCommitPromise;
+    }
+    if (!filterInFlight && !filterPending && (chrome()?.filter ?? "") === pattern) {
+      return Promise.resolve("published");
+    }
+    return applyFilter(pattern);
   }
 
   function commitFilter(): Promise<Awaited<ReturnType<typeof sortOrchestrator.filter>>> {
@@ -1480,17 +1498,22 @@ export function FilePanel(props: FilePanelProps) {
     const waiters = filterWaiters;
     filterWaiters = [];
     const request = held() ?? windowFor(currentViewport(), listingTotal());
-    return sortOrchestrator.filter(filterPattern, request).then((outcome) => {
+    const running = sortOrchestrator.filter(filterPattern, request).then((outcome) => {
       filterInFlight = false;
       if (filterPending) {
-        return commitFilter().then((latest) => {
+        const next = commitFilter();
+        filterCommitPromise = next;
+        return next.then((latest) => {
           for (const resolve of waiters) resolve(latest);
           return latest;
         });
       }
+      filterCommitPromise = null;
       for (const resolve of waiters) resolve(outcome);
       return outcome;
     });
+    filterCommitPromise = running;
+    return running;
   }
 
   async function handleFilterKey(event: KeyboardEvent) {
@@ -1502,9 +1525,7 @@ export function FilePanel(props: FilePanelProps) {
       scroller?.focus();
       return;
     }
-    const arrow = (event.key === "ArrowDown" || event.key === "ArrowUp")
-      && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey;
-    if (event.key !== "Enter" && !arrow) {
+    if (!shouldForwardQuickFilterKey(event)) {
       await clearFilter(event);
       return;
     }
@@ -1512,14 +1533,21 @@ export function FilePanel(props: FilePanelProps) {
     event.stopPropagation();
     const tab = props.tab;
     const source = window_()?.source_id;
-    const pending = applyFilter((event.currentTarget as HTMLInputElement).value);
-    void commitFilter();
-    if (await pending === "published" && props.tab === tab && window_()?.source_id === source
-      && document.activeElement === filterInput && scroller) {
+    const pattern = (event.currentTarget as HTMLInputElement).value;
+    const outcome = await ensureFilterCommitted(pattern);
+    if (
+      outcome === "published" &&
+      props.tab === tab &&
+      window_()?.source_id === source &&
+      document.activeElement === filterInput &&
+      scroller
+    ) {
       scroller.focus();
-      // Route the first step through the same keymap and cursor handling as subsequent steps.
-      if (arrow && document.activeElement === scroller) {
-        scroller.dispatchEvent(new KeyboardEvent("keydown", event));
+      // Route navigation, activation (Enter), and file operations directly
+      // through the focused list's normal keymap handling so Quick Filter
+      // never blocks moving, opening, or acting on filtered entries.
+      if (document.activeElement === scroller) {
+        scroller.dispatchEvent(cloneForwardedKeyEvent(event));
       }
     }
   }
