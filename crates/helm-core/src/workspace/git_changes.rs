@@ -143,12 +143,21 @@ fn refused(reason: impl Into<String>) -> CoreError {
 }
 
 impl Workspace {
-    pub(crate) fn app_focused(&self) {
-        let tabs = [PaneSide::Left, PaneSide::Right]
-            .map(|side| self.column(side).active().file().ok().map(|file| file.id()));
-        self.git_changes
-            .markers
-            .rescan_tabs(tabs.into_iter().flatten());
+    pub(crate) fn app_focused(&mut self) {
+        let tabs: Vec<_> = [PaneSide::Left, PaneSide::Right]
+            .into_iter()
+            .filter_map(|side| self.column(side).active().file().ok().map(|file| file.id()))
+            .collect();
+        for &tab in &tabs {
+            self.vcs_ancestry_cache.forget_tab(tab);
+        }
+        self.git_changes.markers.rescan_tabs(tabs);
+        if self.git_enabled() {
+            let _ = self.refresh_git_changes();
+        }
+        if self.svn_enabled() {
+            let _ = self.refresh_svn_changes();
+        }
     }
 
     pub(super) fn git_enabled(&mut self) -> bool {

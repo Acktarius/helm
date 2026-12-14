@@ -251,7 +251,7 @@ fn is_regular_file(path: &Path) -> bool {
 }
 
 impl Workspace {
-    fn svn_enabled(&mut self) -> bool {
+    pub(super) fn svn_enabled(&mut self) -> bool {
         let enabled = self
             .settings_store()
             .and_then(|store| store.load().ok())

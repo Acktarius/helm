@@ -4983,6 +4983,40 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Enable or disable external VCS quick actions (TortoiseGit / TortoiseSVN).",
+          "type": "object",
+          "required": [
+            "SetVcsQuickActionsEnabled"
+          ],
+          "properties": {
+            "SetVcsQuickActionsEnabled": {
+              "type": "object",
+              "required": [
+                "enabled"
+              ],
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Resolve or launch an external VCS quick action against a validated scope or explicit local paths.",
+          "type": "object",
+          "required": [
+            "RunVcsQuickAction"
+          ],
+          "properties": {
+            "RunVcsQuickAction": {
+              "$ref": "#/definitions/VcsQuickActionRequest"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Check the revision and atomically replace the ordered file colour rules.",
           "type": "object",
           "required": [
@@ -6477,6 +6511,13 @@ expression: rendered
                   "description": "`[find] use_system_index` — `off | auto`. A string so an invalid choice can earn [`ApiErrorKind::SettingsInvalidChoice`].",
                   "type": [
                     "string",
+                    "null"
+                  ]
+                },
+                "vcs_quick_actions": {
+                  "description": "Enable or disable external VCS quick actions (`[vcs] quick_actions`).",
+                  "type": [
+                    "boolean",
                     "null"
                   ]
                 },
@@ -27509,6 +27550,13 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Read external VCS quick-actions setting and cached client installation state.",
+          "type": "string",
+          "enum": [
+            "VcsQuickActionsSettings"
+          ]
+        },
+        {
           "type": "object",
           "required": [
             "SvnChanges"
@@ -30156,6 +30204,30 @@ expression: rendered
                   "type": "boolean"
                 }
               }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "VcsQuickActionsSettings"
+          ],
+          "properties": {
+            "VcsQuickActionsSettings": {
+              "$ref": "#/definitions/VcsQuickActionsSettings"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "VcsQuickActionOutcome"
+          ],
+          "properties": {
+            "VcsQuickActionOutcome": {
+              "$ref": "#/definitions/VcsQuickActionPlan"
             }
           },
           "additionalProperties": false
@@ -35078,6 +35150,11 @@ expression: rendered
             "null"
           ]
         },
+        "git_quick_actions_available": {
+          "description": "Bounded cached flag: external Git quick actions are available for this tab's directory.",
+          "default": false,
+          "type": "boolean"
+        },
         "listing_kind": {
           "description": "Whether the pane shows its directory listing or fed find results.",
           "default": null,
@@ -35128,6 +35205,11 @@ expression: rendered
               "type": "null"
             }
           ]
+        },
+        "svn_quick_actions_available": {
+          "description": "Bounded cached flag: external SVN quick actions are available for this tab's directory.",
+          "default": false,
+          "type": "boolean"
         },
         "tab": {
           "description": "This tab's stable identity — the value a later `Query::ListWindow` names to read its rows.",
@@ -37179,6 +37261,154 @@ expression: rendered
           ]
         }
       ]
+    },
+    "VcsQuickActionKind": {
+      "description": "Supported external VCS quick actions (TortoiseGit / TortoiseSVN on Windows in Phase 1).",
+      "type": "string",
+      "enum": [
+        "commit",
+        "pull",
+        "push",
+        "update",
+        "log",
+        "diff",
+        "revert",
+        "fetch",
+        "add",
+        "lock",
+        "unlock"
+      ]
+    },
+    "VcsQuickActionPlan": {
+      "description": "Resolved external VCS quick-action launch plan (returned on dry-run and after launch).",
+      "type": "object",
+      "required": [
+        "action",
+        "args",
+        "client",
+        "dry_run",
+        "executable",
+        "provider",
+        "targets",
+        "uses_path_file"
+      ],
+      "properties": {
+        "action": {
+          "$ref": "#/definitions/VcsQuickActionKind"
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "client": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "executable": {
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/definitions/VcsQuickActionProvider"
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "uses_path_file": {
+          "type": "boolean"
+        }
+      }
+    },
+    "VcsQuickActionProvider": {
+      "description": "External VCS provider targeted by a quick action.",
+      "type": "string",
+      "enum": [
+        "git",
+        "svn"
+      ]
+    },
+    "VcsQuickActionRequest": {
+      "description": "Request payload for [`Command::RunVcsQuickAction`].",
+      "type": "object",
+      "required": [
+        "action",
+        "provider"
+      ],
+      "properties": {
+        "action": {
+          "$ref": "#/definitions/VcsQuickActionKind"
+        },
+        "dry_run": {
+          "description": "When `true`, validate and return the resolved launch plan without spawning a process.",
+          "default": false,
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "Optional explicit native paths (used by `helm-cli vcs run`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "provider": {
+          "$ref": "#/definitions/VcsQuickActionProvider"
+        },
+        "scope": {
+          "description": "Optional captured desktop context scope (row or folder background).",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextScope"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "VcsQuickActionsSettings": {
+      "description": "External VCS quick-actions setting and cached client detection state.",
+      "type": "object",
+      "required": [
+        "enabled",
+        "git_client_installed",
+        "svn_client_installed"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "git_client_installed": {
+          "type": "boolean"
+        },
+        "git_unavailable_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "svn_client_installed": {
+          "type": "boolean"
+        },
+        "svn_unavailable_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
     },
     "VerificationProgress": {
       "description": "Bytes read back from the staged destination during verification.",

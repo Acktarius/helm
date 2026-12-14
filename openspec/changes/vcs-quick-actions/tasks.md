@@ -10,14 +10,14 @@
 
 ## 3. API contract and schema snapshot (`crates/helm-api`)
 
-- [ ] 3.1 Add additive `VcsQuickActionProvider`, `VcsQuickActionKind`, `VcsQuickActionPlan`, `VcsQuickActionsAvailability` fields on `TabSnapshot` / `VcsSettingsSnapshot` (`quick_actions: bool`, default `true`), `SettingsUpdateExtras` support, and command/query payloads; update the `helm-api` public schema snapshot and verify with `cargo test -p helm-api --jobs 2 -- --test-threads=2`.
+- [x] 3.1 Add additive `VcsQuickActionProvider`, `VcsQuickActionKind`, `VcsQuickActionPlan`, `VcsQuickActionsAvailability` fields on `TabSnapshot` / `VcsSettingsSnapshot` (`quick_actions: bool`, default `true`), `SettingsUpdateExtras` support, and command/query payloads; update the `helm-api` public schema snapshot and verify with `cargo test -p helm-api --jobs 2 -- --test-threads=2`.
 
 ## 4. Settings store, command catalog, and target validation (`crates/helm-core`)
 
-- [ ] 4.1 Add additive `[vcs] quick_actions` (default `true`) to `VcsSettings`, `RawVcsSettings`, `settings.toml.example`, `health_settings.rs`, and error hints; verify absent-defaults, round-trip, and independence from `vcs.git`/`vcs.svn` with `cargo test -p helm-core --lib settings --jobs 2 -- --test-threads=2`.
-- [ ] 4.2 Register all primary and secondary `vcs.git.*` and `vcs.svn.*` commands in `crates/helm-core/src/command/catalog.rs` with no default chords, plain-language titles, and bindable argument schemas; verify with `cargo test -p helm-core --lib catalog --jobs 2 -- --test-threads=2`.
-- [ ] 4.3 Implement core target resolution, context-scope validation, gating checks, dry-run plan construction, and detached launch dispatch using `ProcessRunner` and `VcsClientProbe` (refusing non-local/archive/virtual, stale scopes, mixed repo roots, and multi-file `diff`/`log`); verify with fake-runner unit tests via `cargo test -p helm-core --lib vcs_quick_actions --jobs 2 -- --test-threads=2`.
-- [ ] 4.4 Cache per-tab `(git_root, svn_root)` ancestry off the listing/menu path and surface bounded availability flags on tab snapshots without spawning subprocesses on listing or context-menu open; verify with `cargo test -p helm-core --lib --jobs 2 -- --test-threads=2`.
+- [x] 4.1 Add additive `[vcs] quick_actions` (default `true`) to `VcsSettings`, `RawVcsSettings`, `settings.toml.example`, `health_settings.rs`, and error hints; verify absent-defaults, round-trip, and independence from `vcs.git`/`vcs.svn` with `cargo test -p helm-core --lib settings --jobs 2 -- --test-threads=2`.
+- [x] 4.2 Register all primary and secondary `vcs.git.*` and `vcs.svn.*` commands in `crates/helm-core/src/command/catalog.rs` with no default chords, plain-language titles, and bindable argument schemas; verify with `cargo test -p helm-core --lib catalog --jobs 2 -- --test-threads=2`.
+- [x] 4.3 Implement core target resolution, context-scope validation, gating checks, dry-run plan construction, and detached launch dispatch using `ProcessRunner` and `VcsClientProbe` (refusing non-local/archive/virtual, stale scopes, mixed repo roots, and multi-file `diff`/`log`); verify with fake-runner unit tests via `cargo test -p helm-core --lib vcs_quick_actions --jobs 2 -- --test-threads=2`.
+- [x] 4.4 Cache per-tab `(git_root, svn_root)` ancestry off the listing/menu path and surface bounded availability flags on tab snapshots without spawning subprocesses on listing or context-menu open; verify with `cargo test -p helm-core --lib --jobs 2 -- --test-threads=2`.
 
 ## 5. Headless CLI proof (`apps/helm-cli`)
 

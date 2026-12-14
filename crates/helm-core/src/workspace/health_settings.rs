@@ -32,6 +32,9 @@ impl crate::SettingsStore {
                 Workspace::validate_svn_enabled(enabled)?;
                 after.vcs.svn = enabled;
             }
+            Command::SetVcsQuickActionsEnabled { enabled } => {
+                after.vcs.quick_actions = enabled;
+            }
             _ => {
                 return Err(CoreError::InvalidArguments {
                     id: "settings.set".to_owned(),
@@ -131,6 +134,9 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     }
     if let Some(row_hover_color) = dock.row_hover_color {
         settings.ui.row_hover_color = crate::settings::parse_row_hover_color(&row_hover_color)?;
+    }
+    if let Some(quick_actions) = dock.vcs_quick_actions {
+        settings.vcs.quick_actions = quick_actions;
     }
     if let Some(retention) = dock.remember_passwords {
         settings.archive.remember_passwords =
@@ -703,6 +709,8 @@ impl Workspace {
             self.set_record_recent_folders(published.settings.navigation.record_recent_folders);
             self.project_places
                 .set_enabled(published.settings.navigation.project_places);
+            self.vcs_ancestry_cache
+                .set_enabled(published.settings.vcs.quick_actions);
             self.favorite_health
                 .settings_publications
                 .consumed

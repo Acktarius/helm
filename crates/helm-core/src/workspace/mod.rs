@@ -158,6 +158,7 @@ mod tab;
 mod terminal;
 mod transfer;
 mod trash;
+mod vcs_quick_actions;
 mod view;
 
 pub(crate) mod archive_commands;
@@ -654,6 +655,12 @@ pub struct Workspace {
     system_properties: Arc<dyn helm_platform::file_properties::SystemProperties>,
     /// Injectable native OS shell context menu route (`file.system_menu`).
     shell_menu: Arc<dyn helm_platform::shell_menu::ShellMenuService>,
+    /// Injectable shell-free detached process launcher (shared with Phase 2 user commands).
+    process_runner: Arc<dyn helm_platform::process_runner::ProcessRunner>,
+    /// Injectable external VCS GUI client probe (TortoiseGit / TortoiseSVN).
+    vcs_client_probe: Arc<dyn helm_platform::vcs_clients::VcsClientProbe>,
+    /// Bounded per-tab pure-filesystem VCS ancestry cache (off listing/menu path).
+    vcs_ancestry_cache: vcs_quick_actions::VcsAncestryCache,
     multi_rename: multi_rename::MultiRenameState,
     /// Last apply job, used only to compare preview ownership with global undo.
     last_multi_rename_apply_job: Option<helm_api::JobId>,
@@ -1116,6 +1123,13 @@ impl Workspace {
             pending_executable_launch: None,
             system_properties: file_properties::default_system_properties(),
             shell_menu: shell_menu::default_shell_menu(),
+            process_runner: vcs_quick_actions::default_process_runner(),
+            vcs_client_probe: vcs_quick_actions::default_vcs_client_probe(),
+            vcs_ancestry_cache: vcs_quick_actions::VcsAncestryCache::with_enabled(
+                configured_settings
+                    .as_ref()
+                    .is_none_or(|settings| settings.vcs.quick_actions),
+            ),
             multi_rename: Default::default(),
             last_multi_rename_apply_job: None,
             operation_captures: Vec::new(),
@@ -1229,6 +1243,8 @@ impl Workspace {
             .set_enabled(settings.as_ref().is_ok_and(|settings| settings.vcs.git));
         self.git_changes
             .set_svn_panes(settings.as_ref().is_ok_and(|settings| settings.vcs.svn));
+        self.vcs_ancestry_cache
+            .set_enabled(settings.as_ref().is_ok_and(|s| s.vcs.quick_actions) || settings.is_err());
         if let Ok(settings) = settings {
             self.set_folder_tree_layout(settings.ui.folder_tree);
             self.favorite_health.startup_recording = Some(settings.favorites.record_health);

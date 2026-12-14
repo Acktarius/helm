@@ -1102,7 +1102,7 @@ fn invalid_transfer_speed_limit(value: String) -> SettingsError {
 }
 
 /// Version control preferences. Missing entries use the provider's default.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct VcsSettings {
     pub git: bool,
@@ -1111,6 +1111,24 @@ pub struct VcsSettings {
     #[serde(default)]
     pub badge_position: helm_api::VcsBadgePosition,
     pub svn: bool,
+    #[serde(default = "vcs_quick_actions_default")]
+    pub quick_actions: bool,
+}
+
+fn vcs_quick_actions_default() -> bool {
+    true
+}
+
+impl Default for VcsSettings {
+    fn default() -> Self {
+        Self {
+            git: false,
+            git_dim_ignored: false,
+            badge_position: helm_api::VcsBadgePosition::default(),
+            svn: false,
+            quick_actions: true,
+        }
+    }
 }
 
 /// Favorite health preference; identity capture is independent.
@@ -3538,5 +3556,47 @@ mod tests {
         let reloaded = store.load().expect("reload updated settings");
         assert!(reloaded.tools.open_created_file_in_editor);
         assert_eq!(reloaded.tools.editor, "vim");
+    }
+
+    #[test]
+    fn vcs_quick_actions_defaults_true_and_is_independent_of_cli_switches() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+
+        assert!(Settings::default().vcs.quick_actions);
+        assert!(!Settings::default().vcs.git);
+        assert!(!Settings::default().vcs.svn);
+
+        // Legacy settings with no [vcs] section or with only git/svn must default quick_actions = true.
+        std::fs::write(store.path(), "version = 1\n[vcs]\ngit = false\nsvn = false\n")
+            .expect("write legacy vcs settings");
+        let mut settings = store.load().expect("load legacy vcs settings");
+        assert!(settings.vcs.quick_actions);
+        assert!(!settings.vcs.git);
+        assert!(!settings.vcs.svn);
+
+        settings.vcs.quick_actions = false;
+        store.save(&settings).expect("save quick_actions=false");
+        let reloaded = store.load().expect("reload quick_actions=false");
+        assert!(!reloaded.vcs.quick_actions);
+        assert!(!reloaded.vcs.git);
+        assert!(!reloaded.vcs.svn);
+
+        let (before, after) = store
+            .preview_update(helm_api::Command::SetVcsQuickActionsEnabled { enabled: true })
+            .expect("preview SetVcsQuickActionsEnabled");
+        assert!(!before.vcs.quick_actions);
+        assert!(after.vcs.quick_actions);
+
+        let update_cmd: helm_api::Command = serde_json::from_value(serde_json::json!({
+            "UpdateSettings": {
+                "vcs_quick_actions": true
+            }
+        }))
+        .expect("deserialize UpdateSettings with vcs_quick_actions");
+        let (_, after_dock) = store
+            .preview_update(update_cmd)
+            .expect("preview UpdateSettings with dock.vcs_quick_actions");
+        assert!(after_dock.vcs.quick_actions);
     }
 }

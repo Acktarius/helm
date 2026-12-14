@@ -1083,6 +1083,14 @@ fn handle_command_core(
             workspace.jump_svn_change(generation, index)?;
             Ok(None)
         }
+        Command::SetVcsQuickActionsEnabled { enabled } => {
+            workspace.set_vcs_quick_actions_enabled(enabled)?;
+            Ok(None)
+        }
+        Command::RunVcsQuickAction(request) => {
+            let plan = workspace.run_vcs_quick_action(*request)?;
+            Ok(Some(QueryResult::VcsQuickActionOutcome(Box::new(plan))))
+        }
         Command::SessionFlush => {
             workspace.flush_session().map_err(CoreError::from)?;
             Ok(None)
@@ -2099,6 +2107,12 @@ fn handle_query_core(
             let (installed, enabled) = workspace.svn_settings();
             Ok(QueryResult::SvnSettings { installed, enabled })
         }
+        Query::VcsQuickActionsSettings => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::VcsQuickActionsSettings(
+                workspace.vcs_quick_actions_settings(),
+            ))
+        }
         Query::SvnChanges { offset, limit } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::SvnChanges(
@@ -3049,6 +3063,8 @@ fn tab_snapshot(workspace: &Workspace, tab: &Tab, find_total: Option<u64>) -> Ta
     let file = tab.file().ok();
     let sort = file.map(|file| file.session().sort());
     let find_total = tab.find_view().and(find_total);
+    let (git_quick_actions_available, svn_quick_actions_available) =
+        workspace.tab_quick_actions_availability(tab);
     TabSnapshot {
         tab: tab.id(),
         route: tab.route(),
@@ -3068,6 +3084,8 @@ fn tab_snapshot(workspace: &Workspace, tab: &Tab, find_total: Option<u64>) -> Ta
         restore_previous_available: file.is_some()
             && workspace.can_restore_previous_selection(tab.id()),
         locked: tab.is_locked(),
+        git_quick_actions_available,
+        svn_quick_actions_available,
     }
 }
 

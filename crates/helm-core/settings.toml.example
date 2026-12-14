@@ -161,3 +161,6 @@ git_dim_ignored = false
 badge_position = "right"
 # Enable the SVN Changes view when the SVN command-line tools are installed.
 svn = false
+# Enable quick Git/SVN launcher actions in context menus and the command palette
+# when TortoiseGit or TortoiseSVN is installed (independent of git/svn CLI scans).
+quick_actions = true

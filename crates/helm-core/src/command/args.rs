@@ -2377,3 +2377,47 @@ pub struct LocationsBrowseSharesArgs {
     #[serde(default)]
     pub max_results: Option<usize>,
 }
+
+/// Optional target override and dry-run flag for `vcs.git.*` and `vcs.svn.*` commands.
+///
+/// Deserializes from `null` or `{}` so custom keymap bindings and command-palette
+/// invocations require zero arguments while row/folder context menus can pass an
+/// exact captured [`helm_api::ContextScope`] and `helm-cli` can pass `paths`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, JsonSchema)]
+pub struct VcsQuickActionArgs {
+    /// Captured desktop context scope (row selection/focus or folder background).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<helm_api::ContextScope>,
+    /// Explicit local paths (used by headless CLI or scripts).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    /// When `true`, resolve and validate without spawning any external client.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+impl<'de> Deserialize<'de> for VcsQuickActionArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            #[serde(default)]
+            scope: Option<helm_api::ContextScope>,
+            #[serde(default)]
+            paths: Vec<String>,
+            #[serde(default)]
+            dry_run: bool,
+        }
+        let raw = Option::<Raw>::deserialize(deserializer)?;
+        Ok(match raw {
+            None => Self::default(),
+            Some(r) => Self {
+                scope: r.scope,
+                paths: r.paths,
+                dry_run: r.dry_run,
+            },
+        })
+    }
+}

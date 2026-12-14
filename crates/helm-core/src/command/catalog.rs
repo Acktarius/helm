@@ -58,8 +58,8 @@ use super::args::{
     MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, RenameArgs, RevealJobArgs,
     SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs,
     SelectRangeToArgs, SelectToggleAtArgs, SortArgs, SplitFileArgs, TabActivateArgs, TabCloseArgs,
-    TabLockArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs,
-    ViewSearchNavigateArgs, ViewSetModeArgs, ViewTargetArgs,
+    TabLockArgs, TrashArgs, VcsQuickActionArgs, ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs,
+    ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTargetArgs,
 };
 use super::args::{EditSessionCloseArgs, EditSessionDiscardArgs, EditSessionSyncArgs};
 use super::meta::{Category, CommandId, CommandMeta};
@@ -897,6 +897,120 @@ fn build_phase2a_commands() -> Vec<CommandMeta> {
             Category::Panel,
             Some("F9"),
         ),
+        // vcs-quick-actions: external VCS GUI client launchers (TortoiseGit / TortoiseSVN).
+        // All 16 commands ship with no default chords (P3) and accept optional captured scope.
+        CommandMeta::new::<VcsQuickActionArgs>(
+            CommandId::new("vcs.git.commit"),
+            "Git: Commit…",
+            Category::File,
+            None,
+        )
+        .with_description("Opens the installed external Git GUI client to commit the chosen items."),
+        CommandMeta::new::<VcsQuickActionArgs>(
+            CommandId::new("vcs.git.pull"),
+            "Git: Pull…",
+            Category::File,
+            None,
+        )
+        .with_description("Opens the installed external Git GUI client to pull into this repository."),
+        CommandMeta::new::<VcsQuickActionArgs>(
+            CommandId::new("vcs.git.push"),
+            "Git: Push…",
+            Category::File,
+            None,
+        )
+        .with_description("Opens the installed external Git GUI client to push this repository."),
+        CommandMeta::new::<VcsQuickActionArgs>(
+            CommandId::new("vcs.git.log"),
+            "Git: Show Log…",
+            Category::File,
+            None,
+        )
+        .with_description("Opens the installed external Git GUI client to view commit history."),
+        CommandMeta::new::<VcsQuickActionArgs>(
+            CommandId::new("vcs.git.diff"),
+            "Git: Diff…",
+            Category::File,
+            None,
+        )
+        .with_description("Opens the installed external Git GUI client to diff the selected file."),
+        CommandMeta::new::<VcsQuickActionArgs>(
+            CommandId::new("vcs.git.revert"),
+            "Git: Revert…",
+            Category::File,
+            None,
+        )
+        .with_description("Opens the installed external Git GUI client to review and revert changes."),
+        CommandMeta::new::<VcsQuickActionArgs>(
+            CommandId::new("vcs.git.fetch"),
+            "Git: Fetch…",
+            Category::File,
+            None,
+        )
+        .with_description("Opens the installed external Git GUI client to fetch remote updates."),
+        CommandMeta::new::<VcsQuickActionArgs>(
+            CommandId::new("vcs.git.add"),
+            "Git: Add…",
+            Category::File,
+            None,
+        )
+        .with_description("Opens the installed external Git GUI client to add untracked items."),
+        CommandMeta::new::<VcsQuickActionArgs>(
+            CommandId::new("vcs.svn.commit"),
+            "SVN: Commit…",
+            Category::File,
+            None,
+        )
+        .with_description("Opens the installed external SVN GUI client to commit the chosen items."),
+        CommandMeta::new::<VcsQuickActionArgs>(
+            CommandId::new("vcs.svn.update"),
+            "SVN: Update…",
+            Category::File,
+            None,
+        )
+        .with_description("Opens the installed external SVN GUI client to update the working copy."),
+        CommandMeta::new::<VcsQuickActionArgs>(
+            CommandId::new("vcs.svn.log"),
+            "SVN: Show Log…",
+            Category::File,
+            None,
+        )
+        .with_description("Opens the installed external SVN GUI client to view revision history."),
+        CommandMeta::new::<VcsQuickActionArgs>(
+            CommandId::new("vcs.svn.diff"),
+            "SVN: Diff…",
+            Category::File,
+            None,
+        )
+        .with_description("Opens the installed external SVN GUI client to diff the selected file."),
+        CommandMeta::new::<VcsQuickActionArgs>(
+            CommandId::new("vcs.svn.revert"),
+            "SVN: Revert…",
+            Category::File,
+            None,
+        )
+        .with_description("Opens the installed external SVN GUI client to review and revert changes."),
+        CommandMeta::new::<VcsQuickActionArgs>(
+            CommandId::new("vcs.svn.lock"),
+            "SVN: Lock…",
+            Category::File,
+            None,
+        )
+        .with_description("Opens the installed external SVN GUI client to lock the chosen items."),
+        CommandMeta::new::<VcsQuickActionArgs>(
+            CommandId::new("vcs.svn.unlock"),
+            "SVN: Unlock…",
+            Category::File,
+            None,
+        )
+        .with_description("Opens the installed external SVN GUI client to unlock the chosen items."),
+        CommandMeta::new::<VcsQuickActionArgs>(
+            CommandId::new("vcs.svn.add"),
+            "SVN: Add…",
+            Category::File,
+            None,
+        )
+        .with_description("Opens the installed external SVN GUI client to add unversioned items."),
         // confirm-trash-delete task 1.2: `TrashArgs`, not `NoArgs` — a
         // `confirmed` flag defaulting to unconfirmed, gated by `[safety]
         // confirm_trash` (workspace::commands' handler), and independently
@@ -2813,5 +2927,61 @@ mod tests {
             }))
             .expect("host+share without pane must still deserialize");
         assert_eq!(without_pane.pane, None);
+    }
+
+    #[test]
+    fn vcs_quick_action_commands_are_registered_without_default_chords() {
+        let registry = build_registry();
+        let expected = [
+            ("vcs.git.commit", "Git: Commit…"),
+            ("vcs.git.pull", "Git: Pull…"),
+            ("vcs.git.push", "Git: Push…"),
+            ("vcs.git.log", "Git: Show Log…"),
+            ("vcs.git.diff", "Git: Diff…"),
+            ("vcs.git.revert", "Git: Revert…"),
+            ("vcs.git.fetch", "Git: Fetch…"),
+            ("vcs.git.add", "Git: Add…"),
+            ("vcs.svn.commit", "SVN: Commit…"),
+            ("vcs.svn.update", "SVN: Update…"),
+            ("vcs.svn.log", "SVN: Show Log…"),
+            ("vcs.svn.diff", "SVN: Diff…"),
+            ("vcs.svn.revert", "SVN: Revert…"),
+            ("vcs.svn.lock", "SVN: Lock…"),
+            ("vcs.svn.unlock", "SVN: Unlock…"),
+            ("vcs.svn.add", "SVN: Add…"),
+        ];
+        for (id, title) in expected {
+            let meta = registry
+                .enumerate()
+                .into_iter()
+                .find(|m| m.id.as_str() == id)
+                .unwrap_or_else(|| panic!("missing required VCS quick-action command `{id}`"));
+            assert_eq!(meta.title, title);
+            assert_eq!(
+                meta.default_binding, None,
+                "`{id}` must ship without a default chord (P3)"
+            );
+            assert!(
+                meta.description.is_some(),
+                "`{id}` must carry a plain-language description"
+            );
+        }
+
+        let ranked_git = registry.fuzzy_match("Git Commit");
+        assert!(ranked_git.iter().any(|m| m.id.as_str() == "vcs.git.commit"));
+        let ranked_svn = registry.fuzzy_match("SVN Update");
+        assert!(ranked_svn.iter().any(|m| m.id.as_str() == "vcs.svn.update"));
+
+        // VcsQuickActionArgs accepts null (unbound keymap/palette dispatch) and rejects unknown fields.
+        assert_eq!(
+            serde_json::from_value::<VcsQuickActionArgs>(serde_json::Value::Null)
+                .expect("null args deserialize to default"),
+            VcsQuickActionArgs::default()
+        );
+        assert!(
+            serde_json::from_value::<VcsQuickActionArgs>(serde_json::json!({ "unknown": true }))
+                .is_err(),
+            "unknown arguments must be refused"
+        );
     }
 }

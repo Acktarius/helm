@@ -917,6 +917,12 @@ pub enum Command {
     SetVcsBadgePosition {
         position: VcsBadgePosition,
     },
+    /// Enable or disable external VCS quick actions (TortoiseGit / TortoiseSVN).
+    SetVcsQuickActionsEnabled {
+        enabled: bool,
+    },
+    /// Resolve or launch an external VCS quick action against a validated scope or explicit local paths.
+    RunVcsQuickAction(Box<VcsQuickActionRequest>),
     /// Check the revision and atomically replace the ordered file colour rules.
     SetFileColorRules {
         expected_revision: String,
@@ -2125,6 +2131,8 @@ pub enum Query {
         limit: usize,
     },
     SvnSettings,
+    /// Read external VCS quick-actions setting and cached client installation state.
+    VcsQuickActionsSettings,
     SvnChanges {
         offset: usize,
         limit: usize,
@@ -3050,6 +3058,8 @@ pub enum QueryResult {
         installed: bool,
         enabled: bool,
     },
+    VcsQuickActionsSettings(VcsQuickActionsSettings),
+    VcsQuickActionOutcome(Box<VcsQuickActionPlan>),
     SvnChanges(SvnChangesPage),
     /// Answers [`Command::CmdlineSubmit`].
     CmdlineSubmitted(CmdlineSubmitOutcome),
@@ -6391,6 +6401,12 @@ pub struct TabSnapshot {
     /// opens the destination in a new tab beside it. Defaulted (additive).
     #[serde(default)]
     pub locked: bool,
+    /// Bounded cached flag: external Git quick actions are available for this tab's directory.
+    #[serde(default)]
+    pub git_quick_actions_available: bool,
+    /// Bounded cached flag: external SVN quick actions are available for this tab's directory.
+    #[serde(default)]
+    pub svn_quick_actions_available: bool,
 }
 
 /// One pane column's tab strip — answers part of [`Query::Workspace`].
@@ -8735,6 +8751,9 @@ pub struct SettingsUpdateExtras {
     /// Default right-click context menu (`helm` or `system`). Core validates the choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_menu: Option<String>,
+    /// Enable or disable external VCS quick actions (`[vcs] quick_actions`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vcs_quick_actions: Option<bool>,
     /// Show or hide the mouse hover highlight on file rows (`[ui] row_hover`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row_hover: Option<bool>,
@@ -8945,6 +8964,103 @@ impl VcsBadgePosition {
             Self::Left => "left",
         }
     }
+}
+
+/// External VCS provider targeted by a quick action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VcsQuickActionProvider {
+    Git,
+    Svn,
+}
+
+impl VcsQuickActionProvider {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Git => "git",
+            Self::Svn => "svn",
+        }
+    }
+}
+
+/// Supported external VCS quick actions (TortoiseGit / TortoiseSVN on Windows in Phase 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VcsQuickActionKind {
+    Commit,
+    Pull,
+    Push,
+    Update,
+    Log,
+    Diff,
+    Revert,
+    Fetch,
+    Add,
+    Lock,
+    Unlock,
+}
+
+impl VcsQuickActionKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Commit => "commit",
+            Self::Pull => "pull",
+            Self::Push => "push",
+            Self::Update => "update",
+            Self::Log => "log",
+            Self::Diff => "diff",
+            Self::Revert => "revert",
+            Self::Fetch => "fetch",
+            Self::Add => "add",
+            Self::Lock => "lock",
+            Self::Unlock => "unlock",
+        }
+    }
+}
+
+/// Request payload for [`Command::RunVcsQuickAction`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VcsQuickActionRequest {
+    pub provider: VcsQuickActionProvider,
+    pub action: VcsQuickActionKind,
+    /// Optional captured desktop context scope (row or folder background).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ContextScope>,
+    /// Optional explicit native paths (used by `helm-cli vcs run`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    /// When `true`, validate and return the resolved launch plan without spawning a process.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// Resolved external VCS quick-action launch plan (returned on dry-run and after launch).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VcsQuickActionPlan {
+    pub provider: VcsQuickActionProvider,
+    pub action: VcsQuickActionKind,
+    pub client: String,
+    pub executable: String,
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    pub targets: Vec<String>,
+    pub uses_path_file: bool,
+    pub dry_run: bool,
+}
+
+/// External VCS quick-actions setting and cached client detection state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VcsQuickActionsSettings {
+    pub enabled: bool,
+    pub git_client_installed: bool,
+    pub svn_client_installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_unavailable_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svn_unavailable_reason: Option<String>,
 }
 
 /// The `[panel]` settings section, on the wire — part of [`SettingsSnapshot`].
@@ -10782,6 +10898,8 @@ mod tests {
                     listing_kind: Some(ListingKind::Directory),
                     restore_previous_available: true,
                     locked: false,
+                    git_quick_actions_available: false,
+                    svn_quick_actions_available: false,
                 }],
                 active_tab: TabId::new(1),
             },
@@ -10798,6 +10916,8 @@ mod tests {
                     listing_kind: Some(ListingKind::FindResults),
                     restore_previous_available: false,
                     locked: false,
+                    git_quick_actions_available: false,
+                    svn_quick_actions_available: false,
                 }],
                 active_tab: TabId::new(2),
             },
@@ -12032,6 +12152,8 @@ quick_search: None,
                         listing_kind: Some(ListingKind::Directory),
                         restore_previous_available: true,
                         locked: false,
+                        git_quick_actions_available: false,
+                        svn_quick_actions_available: false,
                     }],
                     active_tab: TabId::new(1),
                 },
@@ -12048,6 +12170,8 @@ quick_search: None,
                         listing_kind: Some(ListingKind::FindResults),
                         restore_previous_available: false,
                         locked: false,
+                        git_quick_actions_available: false,
+                        svn_quick_actions_available: false,
                     }],
                     active_tab: TabId::new(2),
                 },
@@ -14411,6 +14535,66 @@ quick_search: None,
             "ConnectionInfo must not include a password field"
         );
         insta::assert_snapshot!(rendered);
+    }
+
+    #[test]
+    fn vcs_quick_actions_contract_round_trips_and_defaults() {
+        let cmd = Command::RunVcsQuickAction(Box::new(VcsQuickActionRequest {
+            provider: VcsQuickActionProvider::Git,
+            action: VcsQuickActionKind::Commit,
+            scope: None,
+            paths: vec![r"S:\repo\file.rs".to_owned()],
+            dry_run: true,
+        }));
+        let val = serde_json::to_value(&cmd).expect("serialize RunVcsQuickAction");
+        assert_eq!(
+            serde_json::from_value::<Command>(val).expect("deserialize RunVcsQuickAction"),
+            cmd
+        );
+
+        let plan = QueryResult::VcsQuickActionOutcome(Box::new(VcsQuickActionPlan {
+            provider: VcsQuickActionProvider::Svn,
+            action: VcsQuickActionKind::Update,
+            client: "TortoiseSVN".to_owned(),
+            executable: r"C:\Program Files\TortoiseSVN\bin\TortoiseProc.exe".to_owned(),
+            args: vec!["/command:update".to_owned()],
+            cwd: Some(r"S:\wc".to_owned()),
+            targets: vec![r"S:\wc".to_owned()],
+            uses_path_file: false,
+            dry_run: true,
+        }));
+        let plan_val = serde_json::to_value(&plan).expect("serialize plan");
+        assert_eq!(
+            serde_json::from_value::<QueryResult>(plan_val).expect("deserialize plan"),
+            plan
+        );
+
+        let settings = QueryResult::VcsQuickActionsSettings(VcsQuickActionsSettings {
+            enabled: true,
+            git_client_installed: true,
+            svn_client_installed: false,
+            git_unavailable_reason: None,
+            svn_unavailable_reason: Some("Install TortoiseSVN".to_owned()),
+        });
+        let settings_val = serde_json::to_value(&settings).expect("serialize settings");
+        assert_eq!(
+            serde_json::from_value::<QueryResult>(settings_val).expect("deserialize settings"),
+            settings
+        );
+
+        // Legacy TabSnapshot JSON without quick-action flags defaults both to false.
+        let legacy_tab = json!({
+            "tab": 1,
+            "route": {"kind": "file", "path": "/a"},
+            "path": "/a",
+            "sort_key": "Name",
+            "sort_direction": "Asc",
+            "filter": null,
+            "total": 0
+        });
+        let parsed: TabSnapshot = serde_json::from_value(legacy_tab).expect("legacy TabSnapshot");
+        assert!(!parsed.git_quick_actions_available);
+        assert!(!parsed.svn_quick_actions_available);
     }
 
     #[test]

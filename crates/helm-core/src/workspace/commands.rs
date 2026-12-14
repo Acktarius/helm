@@ -1428,6 +1428,102 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NoArgs, _>(CommandId::new("shell.open_terminal"), |ws, NoArgs| {
         ws.open_terminal()
     })?;
+    for (id, provider, action) in [
+        (
+            "vcs.git.commit",
+            helm_api::VcsQuickActionProvider::Git,
+            helm_api::VcsQuickActionKind::Commit,
+        ),
+        (
+            "vcs.git.pull",
+            helm_api::VcsQuickActionProvider::Git,
+            helm_api::VcsQuickActionKind::Pull,
+        ),
+        (
+            "vcs.git.push",
+            helm_api::VcsQuickActionProvider::Git,
+            helm_api::VcsQuickActionKind::Push,
+        ),
+        (
+            "vcs.git.log",
+            helm_api::VcsQuickActionProvider::Git,
+            helm_api::VcsQuickActionKind::Log,
+        ),
+        (
+            "vcs.git.diff",
+            helm_api::VcsQuickActionProvider::Git,
+            helm_api::VcsQuickActionKind::Diff,
+        ),
+        (
+            "vcs.git.revert",
+            helm_api::VcsQuickActionProvider::Git,
+            helm_api::VcsQuickActionKind::Revert,
+        ),
+        (
+            "vcs.git.fetch",
+            helm_api::VcsQuickActionProvider::Git,
+            helm_api::VcsQuickActionKind::Fetch,
+        ),
+        (
+            "vcs.git.add",
+            helm_api::VcsQuickActionProvider::Git,
+            helm_api::VcsQuickActionKind::Add,
+        ),
+        (
+            "vcs.svn.commit",
+            helm_api::VcsQuickActionProvider::Svn,
+            helm_api::VcsQuickActionKind::Commit,
+        ),
+        (
+            "vcs.svn.update",
+            helm_api::VcsQuickActionProvider::Svn,
+            helm_api::VcsQuickActionKind::Update,
+        ),
+        (
+            "vcs.svn.log",
+            helm_api::VcsQuickActionProvider::Svn,
+            helm_api::VcsQuickActionKind::Log,
+        ),
+        (
+            "vcs.svn.diff",
+            helm_api::VcsQuickActionProvider::Svn,
+            helm_api::VcsQuickActionKind::Diff,
+        ),
+        (
+            "vcs.svn.revert",
+            helm_api::VcsQuickActionProvider::Svn,
+            helm_api::VcsQuickActionKind::Revert,
+        ),
+        (
+            "vcs.svn.lock",
+            helm_api::VcsQuickActionProvider::Svn,
+            helm_api::VcsQuickActionKind::Lock,
+        ),
+        (
+            "vcs.svn.unlock",
+            helm_api::VcsQuickActionProvider::Svn,
+            helm_api::VcsQuickActionKind::Unlock,
+        ),
+        (
+            "vcs.svn.add",
+            helm_api::VcsQuickActionProvider::Svn,
+            helm_api::VcsQuickActionKind::Add,
+        ),
+    ] {
+        registry.attach_handler::<crate::command::VcsQuickActionArgs, _>(
+            CommandId::new(id),
+            move |ws, args| {
+                let _ = ws.run_vcs_quick_action(helm_api::VcsQuickActionRequest {
+                    provider,
+                    action,
+                    scope: args.scope,
+                    paths: args.paths,
+                    dry_run: args.dry_run,
+                })?;
+                Ok(())
+            },
+        )?;
+    }
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("view.close"), |ws, NoArgs| ws.close_view())?;
     registry.attach_handler::<ViewSetModeArgs, _>(
