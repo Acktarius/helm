@@ -104,6 +104,28 @@ fn vcs_quick_actions_toggle_and_palette_hint_work_independently_of_cli() {
         "expected updated shortcut after disabling, got:\n{after}"
     );
 
+    // Switch to Tools section, then Settings search finds Quick VCS actions (by "history"),
+    // renders its explanation ("Applies immediately.") and "0 Reset to default", and pressing 0 resets it to on.
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    for ch in "history".chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    let searched = draw(&mut app, &mut terminal);
+    assert!(
+        searched.contains("Quick VCS actions")
+            && searched.contains("Applies immediately.")
+            && searched.contains("0 Reset to default"),
+        "expected searchable Quick VCS actions field with explanation and reset hint, got:\n{searched}"
+    );
+    // Focus the filtered field and press '0' to reset to default (true).
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::NONE));
+    assert!(read_enabled(&app), "0 Reset to default must restore true");
+    // Disable again via Enter on the focused field to exercise palette refusal below.
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(!read_enabled(&app));
+
     // Close settings, open palette, filter for `vcs.git.commit`, and confirm:
     // must report a typed hint naming `vcs.quick_actions` without opening a terminal.
     app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));

@@ -3568,8 +3568,11 @@ mod tests {
         assert!(!Settings::default().vcs.svn);
 
         // Legacy settings with no [vcs] section or with only git/svn must default quick_actions = true.
-        std::fs::write(store.path(), "version = 1\n[vcs]\ngit = false\nsvn = false\n")
-            .expect("write legacy vcs settings");
+        std::fs::write(
+            store.path(),
+            "version = 1\n[vcs]\ngit = false\nsvn = false\n",
+        )
+        .expect("write legacy vcs settings");
         let mut settings = store.load().expect("load legacy vcs settings");
         assert!(settings.vcs.quick_actions);
         assert!(!settings.vcs.git);

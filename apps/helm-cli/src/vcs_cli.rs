@@ -100,8 +100,9 @@ pub(super) fn run_vcs(action: VcsAction) -> Result<(), CliError> {
         } => {
             let (mut ws, ctx, _root) = open_settings_workspace(store)?;
             let resolved_paths: Vec<String> = if paths.is_empty() {
-                let cwd = std::env::current_dir()
-                    .map_err(|err| CliError::Msg(format!("cannot read current directory: {err}")))?;
+                let cwd = std::env::current_dir().map_err(|err| {
+                    CliError::Msg(format!("cannot read current directory: {err}"))
+                })?;
                 vec![cwd.to_string_lossy().into_owned()]
             } else {
                 paths

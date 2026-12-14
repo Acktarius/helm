@@ -79,14 +79,21 @@ fn command_id_for(provider: VcsQuickActionProvider, action: VcsQuickActionKind) 
     format!("vcs.{}.{}", provider.as_str(), action.as_str())
 }
 
-fn refused(provider: VcsQuickActionProvider, action: VcsQuickActionKind, msg: impl Into<String>) -> CoreError {
+fn refused(
+    provider: VcsQuickActionProvider,
+    action: VcsQuickActionKind,
+    msg: impl Into<String>,
+) -> CoreError {
     CoreError::InvalidArguments {
         id: command_id_for(provider, action),
         message: msg.into(),
     }
 }
 
-fn tortoise_verb(provider: VcsQuickActionProvider, action: VcsQuickActionKind) -> Result<&'static str> {
+fn tortoise_verb(
+    provider: VcsQuickActionProvider,
+    action: VcsQuickActionKind,
+) -> Result<&'static str> {
     match (provider, action) {
         (VcsQuickActionProvider::Git, VcsQuickActionKind::Commit) => Ok("commit"),
         (VcsQuickActionProvider::Git, VcsQuickActionKind::Pull) => Ok("pull"),
@@ -268,7 +275,9 @@ impl Workspace {
         }
         let ancestry = match self.mounts.project_os_path(path) {
             Ok(os_path) if os_path.is_absolute() => {
-                self.vcs_ancestry_cache.probes.fetch_add(1, Ordering::Relaxed);
+                self.vcs_ancestry_cache
+                    .probes
+                    .fetch_add(1, Ordering::Relaxed);
                 helm_vcs::detect_ancestry(&os_path)
             }
             _ => VcsAncestry::default(),
@@ -310,12 +319,8 @@ impl Workspace {
             ));
         }
 
-        let raw_targets = self.resolve_vcs_targets(
-            provider,
-            action,
-            request.scope.as_ref(),
-            &request.paths,
-        )?;
+        let raw_targets =
+            self.resolve_vcs_targets(provider, action, request.scope.as_ref(), &request.paths)?;
         if raw_targets.is_empty() {
             return Err(refused(
                 provider,
@@ -374,11 +379,7 @@ impl Workspace {
         match action {
             VcsQuickActionKind::Diff => {
                 if raw_targets.len() != 1 {
-                    return Err(refused(
-                        provider,
-                        action,
-                        "Diff requires a single file.",
-                    ));
+                    return Err(refused(provider, action, "Diff requires a single file."));
                 }
                 let is_file = std::fs::symlink_metadata(&raw_targets[0])
                     .is_ok_and(|meta| meta.file_type().is_file());
@@ -695,7 +696,12 @@ mod tests {
         )));
 
         // Mark both files in the active pane.
-        let win = ws.active_tab().file().expect("file").session().query_window(0, 20);
+        let win = ws
+            .active_tab()
+            .file()
+            .expect("file")
+            .session()
+            .query_window(0, 20);
         for (idx, row) in win.rows.iter().enumerate() {
             if row.name == "a one.txt" || row.name == "b & two;3.txt" {
                 ws.toggle_selection_at(idx as u64).expect("mark row");
@@ -789,7 +795,12 @@ mod tests {
             None,
         )));
 
-        let win = ws.active_tab().file().expect("file").session().query_window(0, 20);
+        let win = ws
+            .active_tab()
+            .file()
+            .expect("file")
+            .session()
+            .query_window(0, 20);
         for (idx, row) in win.rows.iter().enumerate() {
             if row.name == "a.txt" || row.name == "b.txt" {
                 ws.toggle_selection_at(idx as u64).expect("mark");
@@ -981,10 +992,7 @@ mod tests {
 
         // Non-local FakeVfs pane -> refused.
         let mut fake_mounts = MountTable::new();
-        fake_mounts.mount(
-            VPath::from_segments(Vec::new()),
-            Arc::new(FakeVfs::empty()),
-        );
+        fake_mounts.mount(VPath::from_segments(Vec::new()), Arc::new(FakeVfs::empty()));
         let root = VPath::from_segments(Vec::new());
         let mut fake_ws = Workspace::new(fake_mounts, root.clone(), root).expect("fake ws");
         fake_ws.set_process_runner(runner.clone());
@@ -1085,8 +1093,11 @@ mod tests {
             Some(fake_git_exe()),
             Some(fake_svn_exe()),
         )));
-        ws.navigate(ws.active_side(), VPath::from_segments(vec!["git-repo".into()]))
-            .expect("nav git-repo");
+        ws.navigate(
+            ws.active_side(),
+            VPath::from_segments(vec!["git-repo".into()]),
+        )
+        .expect("nav git-repo");
 
         let registry = build_registry().expect("registry");
         let keymap = default_keymap().expect("keymap");
@@ -1138,8 +1149,11 @@ mod tests {
         assert!(!snap.left.tabs[0].svn_quick_actions_available);
 
         // Back to git-repo, then disable vcs.quick_actions -> both false.
-        ws.navigate(ws.active_side(), VPath::from_segments(vec!["git-repo".into()]))
-            .expect("nav git-repo");
+        ws.navigate(
+            ws.active_side(),
+            VPath::from_segments(vec!["git-repo".into()]),
+        )
+        .expect("nav git-repo");
         handle_command(
             &mut ws,
             &registry,

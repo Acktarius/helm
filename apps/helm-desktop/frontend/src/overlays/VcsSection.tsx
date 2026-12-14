@@ -458,7 +458,7 @@ function VcsQuickActionsCard(props: {
             Quick VCS actions
           </label>
           <p class="appearance-choice__help" id={`${id}-help`}>
-            Show Git and SVN quick actions (Commit, Pull/Update, Push, Show Log, Diff) in context menus and the command palette using TortoiseGit or TortoiseSVN.
+            Show Git and SVN quick actions (Commit, Pull/Update, Push, Show Log, Diff) in context menus and the command palette using TortoiseGit or TortoiseSVN. Applies immediately.
           </p>
           <p class="appearance-choice__help" data-testid="vcs-quick-actions-status">
             {detectedSummary()}

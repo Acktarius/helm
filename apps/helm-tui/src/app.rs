@@ -2848,6 +2848,7 @@ impl App {
         let probe = self.read_find_index_probe();
         let mut screen = SettingsScreen::from_loaded(loaded, path, keymap_note);
         screen.set_index_availability(probe.as_ref().map(index_availability_label));
+        screen.set_vcs_quick_actions(self.vcs_quick_actions_setting);
         screen.install_managed(
             self.query_managed_settings()
                 .map_err(|error| format_actionable_api_error(&error)),
@@ -3028,7 +3029,10 @@ impl App {
         answer: Option<&helm_api::QueryResult>,
     ) {
         self.filename_search_mode.set(snapshot.keymap.quick_search);
+        let vcs_quick = self.vcs_quick_actions_enabled();
+        self.vcs_quick_actions_setting = vcs_quick;
         if let Some(screen) = self.settings.as_mut() {
+            screen.set_vcs_quick_actions(vcs_quick);
             screen.confirm(snapshot);
             if let Some(message) = suggestion_actions::settings_outcome_message(answer) {
                 screen.suggestion_status(Some(message));

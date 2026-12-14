@@ -398,7 +398,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     section: "vcs",
     label: "Quick VCS actions",
     description: "Show Git and SVN quick actions in context menus and the command palette using TortoiseGit or TortoiseSVN.",
-    keywords: ["quick", "quick vcs", "tortoise", "tortoisegit", "tortoisesvn", "commit", "pull", "push", "update", "vcs.quick_actions", "context menu"],
+    keywords: ["quick", "quick vcs", "tortoise", "tortoisegit", "tortoisesvn", "commit", "pull", "push", "update", "log", "history", "vcs.quick_actions", "context menu"],
   },
 ];
 

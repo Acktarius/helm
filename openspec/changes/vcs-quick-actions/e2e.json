@@ -1,0 +1,21 @@
+{
+  "change": "vcs-quick-actions",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "live-tortoisegit-single-file-commit-dry-run",
+      "cmd": "S:\\tmp\\managed-data\\cache\\cargo\\helm-71b2256e03f2\\debug\\helm-cli.exe vcs run git commit S:\\Projects\\helm\\Cargo.toml --dry-run --json",
+      "expect": "TortoiseGitProc\\.exe[\\s\\S]*/command:commit[\\s\\S]*\"dry_run\": true"
+    },
+    {
+      "name": "live-tortoisegit-nested-pull-resolves-worktree-root",
+      "cmd": "S:\\tmp\\managed-data\\cache\\cargo\\helm-71b2256e03f2\\debug\\helm-cli.exe vcs run git pull S:\\Projects\\helm\\crates\\helm-core\\Cargo.toml --dry-run --json",
+      "expect": "/command:pull[\\s\\S]*\"S:\\\\\\\\Projects\\\\\\\\helm\""
+    },
+    {
+      "name": "headless-cli-settings-and-vcs-run-product-loop",
+      "cmd": "set CARGO_TARGET_DIR=S:\\tmp\\managed-data\\cache\\cargo\\helm-71b2256e03f2&& cargo test -p helm-cli --test integration vcs_quick_actions:: --jobs 2 -- --test-threads=2",
+      "expect": "test result: ok\\. 2 passed; 0 failed"
+    }
+  ]
+}

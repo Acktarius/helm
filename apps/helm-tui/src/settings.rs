@@ -125,6 +125,7 @@ enum FieldId {
     ArchivePasswords,
     PerformanceWriteMode,
     PerformanceNtfsMftScan,
+    VcsQuickActions,
     VerifyCopies,
     GlobalTransferLimit,
 }
@@ -143,6 +144,7 @@ struct Edits {
     editor: Option<String>,
     open_created_file_in_editor: Option<bool>,
     terminal: Option<String>,
+    vcs_quick_actions: Option<bool>,
     folder_suggestions: Option<bool>,
     suggest_network_folders: Option<bool>,
     suggest_removable_folders: Option<bool>,
@@ -178,6 +180,7 @@ pub(crate) struct SettingsScreen {
     suggestion_status: Option<String>,
     suggestions_diagnostic: Option<String>,
     index_availability: Option<String>,
+    vcs_quick_actions: bool,
     managed: ManagedSettings,
 }
 
@@ -212,12 +215,17 @@ impl SettingsScreen {
             suggestion_status: None,
             suggestions_diagnostic: None,
             index_availability: None,
+            vcs_quick_actions: true,
             managed: ManagedSettings::default(),
         }
     }
 
     pub(crate) fn set_index_availability(&mut self, availability: Option<String>) {
         self.index_availability = availability;
+    }
+
+    pub(crate) fn set_vcs_quick_actions(&mut self, enabled: bool) {
+        self.vcs_quick_actions = enabled;
     }
 
     pub(crate) fn handle_key(&mut self, event: KeyEvent) -> SettingsAction {
@@ -369,6 +377,10 @@ impl SettingsScreen {
                 self.edits.performance_ntfs_mft_scan = Some(false);
                 return SettingsAction::Save;
             }
+            KeyCode::Char('0') if self.focused_id() == Some(FieldId::VcsQuickActions) => {
+                self.edits.vcs_quick_actions = Some(true);
+                return SettingsAction::Save;
+            }
             KeyCode::Char('0') if self.focused_id() == Some(FieldId::ElevatedRetry) => {
                 self.edits.offer_elevated_retry = Some(true);
                 return SettingsAction::Save;
@@ -510,6 +522,9 @@ impl SettingsScreen {
                 self.edits.editor.as_deref(),
                 self.edits.open_created_file_in_editor,
                 self.edits.terminal.as_deref(),
+                self.edits
+                    .vcs_quick_actions
+                    .unwrap_or(self.vcs_quick_actions),
             ),
             Section::General => {
                 let mut fields = general_fields(snapshot);
@@ -666,6 +681,14 @@ impl SettingsScreen {
                     .performance_ntfs_mft_scan
                     .unwrap_or(snapshot.performance.ntfs_mft_scan);
                 self.edits.performance_ntfs_mft_scan = Some(!current);
+                return SettingsAction::Save;
+            }
+            Some(FieldId::VcsQuickActions) => {
+                let current = self
+                    .edits
+                    .vcs_quick_actions
+                    .unwrap_or(self.vcs_quick_actions);
+                self.edits.vcs_quick_actions = Some(!current);
                 return SettingsAction::Save;
             }
             Some(FieldId::IndexDefault) => {
@@ -923,6 +946,26 @@ fn matches_query(field: &Field, query: &str) -> bool {
             && ["performance.ntfs_mft_scan", "ntfs", "mft", "usn", "speed"]
                 .iter()
                 .any(|word| word.contains(&query)))
+        || (field.id == FieldId::VcsQuickActions
+            && [
+                "vcs.quick_actions",
+                "vcs",
+                "git",
+                "svn",
+                "tortoise",
+                "tortoisegit",
+                "tortoisesvn",
+                "commit",
+                "pull",
+                "push",
+                "update",
+                "log",
+                "history",
+                "diff",
+                "quick vcs",
+            ]
+            .iter()
+            .any(|word| word.contains(&query)))
         || (field.id == FieldId::IndexDefault
             && [
                 "everything",
@@ -1058,6 +1101,7 @@ fn tools_fields(
     editor: Option<&str>,
     open_created_file_in_editor: Option<bool>,
     terminal: Option<&str>,
+    vcs_quick_actions: bool,
 ) -> Vec<Field> {
     let editor = match editor {
         Some(value) => value.to_string(),
@@ -1112,6 +1156,12 @@ fn tools_fields(
             label: "Maximized F3",
             value: on_off(snapshot.viewer.maximized_f3),
             note: "desktop-only",
+        },
+        Field {
+            id: FieldId::VcsQuickActions,
+            label: "Quick VCS actions",
+            value: on_off(vcs_quick_actions),
+            note: "Show Git and SVN quick actions using TortoiseGit or TortoiseSVN. Applies immediately.",
         },
     ]
 }
@@ -1340,6 +1390,7 @@ fn field_line(field: &Field, selected: bool) -> String {
                 | FieldId::ArchivePasswords
                 | FieldId::PerformanceWriteMode
                 | FieldId::PerformanceNtfsMftScan
+                | FieldId::VcsQuickActions
         )
         || is_transfer_field(field.id)
     {
@@ -1523,6 +1574,7 @@ impl SettingsScreen {
                     | FieldId::ArchivePasswords
                     | FieldId::PerformanceWriteMode
                     | FieldId::PerformanceNtfsMftScan
+                    | FieldId::VcsQuickActions
             ) || transfer_field
             {
                 rows.extend(
@@ -1661,6 +1713,7 @@ impl SettingsScreen {
                     terminal: self.edits.terminal.clone(),
                     ..Default::default()
                 },
+                vcs_quick_actions: self.edits.vcs_quick_actions,
                 ..Default::default()
             }),
             preset: self
@@ -1771,6 +1824,7 @@ impl SettingsScreen {
             || self.edits.editor.is_some()
             || self.edits.open_created_file_in_editor.is_some()
             || self.edits.terminal.is_some()
+            || self.edits.vcs_quick_actions.is_some()
             || self.edits.folder_suggestions.is_some()
             || self.edits.suggest_network_folders.is_some()
             || self.edits.suggest_removable_folders.is_some()
@@ -1812,6 +1866,10 @@ impl SettingsScreen {
                 .edits
                 .performance_ntfs_mft_scan
                 .is_some_and(|value| value != snapshot.performance.ntfs_mft_scan)
+            || self
+                .edits
+                .vcs_quick_actions
+                .is_some_and(|value| value != self.vcs_quick_actions)
         {
             return false;
         }

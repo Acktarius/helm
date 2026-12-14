@@ -461,7 +461,10 @@ mod tests {
 
         let raw_units = [b'S' as u16, b':' as u16, b'\\' as u16, 0xD800, b'a' as u16];
         let odd_path = PathBuf::from(OsString::from_wide(&raw_units));
-        let encoded = encode_path_list(std::slice::from_ref(&odd_path), ListFileEncoding::Utf16LeBom);
+        let encoded = encode_path_list(
+            std::slice::from_ref(&odd_path),
+            ListFileEncoding::Utf16LeBom,
+        );
         assert_eq!(&encoded[..2], &[0xFF, 0xFE]);
         let decoded_units: Vec<u16> = encoded[2..]
             .chunks_exact(2)

@@ -108,7 +108,15 @@ fn vcs_run_dry_run_json_outputs_exact_argv_and_typed_refusals() {
     let commit_out = helm_cli()
         .env("HELM_VCS_TORTOISEGIT_PROC", &fake_git_gui)
         .env("HELM_VCS_TORTOISESVN_PROC", &fake_svn_gui)
-        .args(["vcs", "run", "git", "commit", "--dry-run", "--json", "--store"])
+        .args([
+            "vcs",
+            "run",
+            "git",
+            "commit",
+            "--dry-run",
+            "--json",
+            "--store",
+        ])
         .arg(&store)
         .arg(&file_a)
         .output()
@@ -116,7 +124,10 @@ fn vcs_run_dry_run_json_outputs_exact_argv_and_typed_refusals() {
     let commit_json = success_json(commit_out);
     assert_eq!(commit_json["dry_run"], true);
     assert_eq!(commit_json["uses_path_file"], false);
-    assert_eq!(commit_json["executable"], fake_git_gui.to_string_lossy().as_ref());
+    assert_eq!(
+        commit_json["executable"],
+        fake_git_gui.to_string_lossy().as_ref()
+    );
     assert_eq!(commit_json["args"][0], "/command:commit");
     assert_eq!(
         commit_json["args"][1],
@@ -126,7 +137,15 @@ fn vcs_run_dry_run_json_outputs_exact_argv_and_typed_refusals() {
     // 2. Multi-file Git commit uses /pathfile: + /deletepathfile.
     let multi_out = helm_cli()
         .env("HELM_VCS_TORTOISEGIT_PROC", &fake_git_gui)
-        .args(["vcs", "run", "git", "commit", "--dry-run", "--json", "--store"])
+        .args([
+            "vcs",
+            "run",
+            "git",
+            "commit",
+            "--dry-run",
+            "--json",
+            "--store",
+        ])
         .arg(&store)
         .arg(&file_a)
         .arg(&file_b)
@@ -140,7 +159,15 @@ fn vcs_run_dry_run_json_outputs_exact_argv_and_typed_refusals() {
     // 3. Git pull from nested file targets worktree root.
     let pull_out = helm_cli()
         .env("HELM_VCS_TORTOISEGIT_PROC", &fake_git_gui)
-        .args(["vcs", "run", "git", "pull", "--dry-run", "--json", "--store"])
+        .args([
+            "vcs",
+            "run",
+            "git",
+            "pull",
+            "--dry-run",
+            "--json",
+            "--store",
+        ])
         .arg(&store)
         .arg(&file_a)
         .output()
@@ -152,19 +179,38 @@ fn vcs_run_dry_run_json_outputs_exact_argv_and_typed_refusals() {
     // 4. TortoiseSVN update works even when vcs.svn = false (independent of svn.exe CLI).
     let svn_out = helm_cli()
         .env("HELM_VCS_TORTOISESVN_PROC", &fake_svn_gui)
-        .args(["vcs", "run", "svn", "update", "--dry-run", "--json", "--store"])
+        .args([
+            "vcs",
+            "run",
+            "svn",
+            "update",
+            "--dry-run",
+            "--json",
+            "--store",
+        ])
         .arg(&store)
         .arg(&svn_file)
         .output()
         .unwrap();
     let svn_json = success_json(svn_out);
     assert_eq!(svn_json["args"][0], "/command:update");
-    assert_eq!(svn_json["executable"], fake_svn_gui.to_string_lossy().as_ref());
+    assert_eq!(
+        svn_json["executable"],
+        fake_svn_gui.to_string_lossy().as_ref()
+    );
 
     // 5. Mixed repository roots are refused with typed JSON error on stderr.
     let mixed_out = helm_cli()
         .env("HELM_VCS_TORTOISEGIT_PROC", &fake_git_gui)
-        .args(["vcs", "run", "git", "commit", "--dry-run", "--json", "--store"])
+        .args([
+            "vcs",
+            "run",
+            "git",
+            "commit",
+            "--dry-run",
+            "--json",
+            "--store",
+        ])
         .arg(&store)
         .arg(&file_a)
         .arg(&file_other)
@@ -181,7 +227,15 @@ fn vcs_run_dry_run_json_outputs_exact_argv_and_typed_refusals() {
     // 6. Multi-file diff is refused with typed JSON error.
     let diff_out = helm_cli()
         .env("HELM_VCS_TORTOISEGIT_PROC", &fake_git_gui)
-        .args(["vcs", "run", "git", "diff", "--dry-run", "--json", "--store"])
+        .args([
+            "vcs",
+            "run",
+            "git",
+            "diff",
+            "--dry-run",
+            "--json",
+            "--store",
+        ])
         .arg(&store)
         .arg(&file_a)
         .arg(&file_b)
@@ -202,7 +256,15 @@ fn vcs_run_dry_run_json_outputs_exact_argv_and_typed_refusals() {
     ));
     let disabled_out = helm_cli()
         .env("HELM_VCS_TORTOISEGIT_PROC", &fake_git_gui)
-        .args(["vcs", "run", "git", "commit", "--dry-run", "--json", "--store"])
+        .args([
+            "vcs",
+            "run",
+            "git",
+            "commit",
+            "--dry-run",
+            "--json",
+            "--store",
+        ])
         .arg(&store)
         .arg(&file_a)
         .output()

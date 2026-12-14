@@ -135,7 +135,7 @@ it("finds SVN by name and working-copy terms and focuses its switch", () => {
 });
 
 it("renders Quick VCS actions toggle with reset-to-default and settingsSearch discoverability", async () => {
-  for (const text of ["quick vcs", "tortoisegit", "vcs.quick_actions"]) {
+  for (const text of ["quick vcs", "tortoisegit", "vcs.quick_actions", "log", "history"]) {
     expect(searchSettings(text).map(entry => entry.id)).toContain("vcs.quick-actions");
   }
   const onQuickActionsChange = vi.fn(async () => {});
@@ -155,6 +155,7 @@ it("renders Quick VCS actions toggle with reset-to-default and settingsSearch di
   expect(toggle).not.toBeNull();
   expect(toggle.checked).toBe(false);
   expect(host.textContent).toContain("TortoiseGit");
+  expect(host.textContent).toContain("Applies immediately.");
 
   const resetBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Reset Quick VCS actions to default"]')!;
   expect(resetBtn).not.toBeNull();

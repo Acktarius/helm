@@ -9,8 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use crate::process_runner::{
-    format_prefix_quoted_arg, ListFileEncoding, ProcessSpec, TempListFileSpec,
-    VCS_PATH_LIST_PREFIX,
+    format_prefix_quoted_arg, ListFileEncoding, ProcessSpec, TempListFileSpec, VCS_PATH_LIST_PREFIX,
 };
 
 /// Optional environment override for the TortoiseGit executable path (documented in `.env.example`).

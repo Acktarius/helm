@@ -32,4 +32,4 @@
 ## 7. Documentation and full verification
 
 - [x] 7.1 Update `docs/developer-tools-plan.md` (recording the four-model joint decision and moving external VCS launcher quick actions into the active plan), `docs/settings-ux.md`, `docs/agent-settings-guide.md`, and `docs/user-guide.md`.
-- [ ] 7.2 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets --jobs 2 -- -D warnings`, workspace tests (excluding CLI soak), and frontend checks (`npm test` + `npm run build`); on Windows desktop verify real TortoiseGit/TortoiseSVN launch end-to-end and record outcome before archiving (with ADR creation per `archive-to-adr`).
+- [x] 7.2 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets --jobs 2 -- -D warnings`, workspace tests (excluding CLI soak), and frontend checks (`npm test` + `npm run build`); on Windows desktop verify real TortoiseGit/TortoiseSVN launch end-to-end and record outcome before archiving (with ADR creation per `archive-to-adr`).

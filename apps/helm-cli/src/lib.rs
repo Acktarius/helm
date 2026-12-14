@@ -113,10 +113,10 @@ mod space_usage_bench;
 mod suggestions;
 mod transfer_cli;
 mod trash_bin;
-mod vcs_cli;
 #[cfg(feature = "dev-fixtures")]
 mod trash_inventory_bench;
 mod undo_cli;
+mod vcs_cli;
 pub use suggestions::SuggestionsAction;
 pub use trash_bin::{
     run_trash_bin, run_trash_bin_with_trash, TrashBinAction, TrashConflictArg, TrashDirectionArg,

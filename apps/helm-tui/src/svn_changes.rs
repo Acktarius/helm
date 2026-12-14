@@ -85,7 +85,12 @@ impl App {
     pub(super) fn toggle_vcs_quick_actions_setting(&mut self) {
         let next = !self.vcs_quick_actions_setting;
         match self.svn_command(Command::SetVcsQuickActionsEnabled { enabled: next }) {
-            Ok(()) => self.vcs_quick_actions_setting = next,
+            Ok(()) => {
+                self.vcs_quick_actions_setting = next;
+                if let Some(screen) = self.settings.as_mut() {
+                    screen.set_vcs_quick_actions(next);
+                }
+            }
             Err(error) => {
                 if let Some(screen) = self.settings.as_mut() {
                     screen.fail_validation(error);
