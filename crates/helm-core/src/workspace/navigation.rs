@@ -817,27 +817,18 @@ impl Workspace {
         false
     }
 
-    /// `nav.root`: navigate the active side's active tab to the mount root.
-    /// A no-op if already there.
+    /// `nav.root`: navigate the active side's active tab to the topmost
+    /// folder [`Self::parent`] can reach. That is the drive or share root on
+    /// Windows, where no mount covers `/`. A no-op if already there.
     pub fn root(&mut self) -> Result<()> {
         let side = self.active_side;
         let index = self.column(side).active_index();
-        if self
-            .column(side)
-            .active()
-            .file()?
-            .path()
-            .segments()
-            .is_empty()
-        {
+        let parent = self.parent_target(self.column(side).active().file()?.path());
+        let Some(target) = std::iter::successors(parent, |path| self.parent_target(path)).last()
+        else {
             return Ok(());
-        }
-        self.navigate_tab(
-            side,
-            index,
-            VPath::from_segments(Vec::new()),
-            HistoryMode::Push,
-        )
+        };
+        self.navigate_tab(side, index, target, HistoryMode::Push)
     }
 
     /// `nav.refresh`: re-open the active side's active tab at its current
@@ -1984,6 +1975,24 @@ mod tests {
                 .path(),
             &vp("/")
         );
+    }
+
+    /// Windows mounts one provider per drive and nothing at `/`, so going to
+    /// `/` failed with "no mount covers path" on every drive.
+    #[test]
+    fn root_stops_at_the_drive_when_nothing_is_mounted_at_slash() {
+        let mut table = helm_vfs::MountTable::new();
+        table.mount(
+            vp("/S"),
+            Arc::new(FakeVfs::builder().dir("/a").dir("/a/b").build()),
+        );
+        let mut ws = Workspace::new(table, vp("/S/a/b"), vp("/S/a")).expect("workspace");
+        for _ in 0..2 {
+            ws.root()
+                .expect("root must succeed, and be a no-op once there");
+            let tab = ws.column(PaneSide::Left).active();
+            assert_eq!(tab.file().expect("file fixture").path(), &vp("/S"));
+        }
     }
 
     /// workspace-session spec scenario: swap with left at `/a` and right at

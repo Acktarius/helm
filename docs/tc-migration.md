@@ -38,7 +38,7 @@ helm-cli keymap list
 | Shift+Del / Shift+F8 | Delete permanently | Permanent delete (confirm on desktop and terminal) |
 | Enter | Open / enter | Open / enter dir or archive |
 | Backspace | Parent | Parent |
-| Ctrl+\\ | Root | Pane root |
+| Ctrl+\\ / Ctrl+< | Root | Drive root (Ctrl+< suits layouts where \\ needs AltGr) |
 | Ctrl+PgUp | Parent | Parent |
 | Ctrl+PgDn | Enter archive/dir | Enter dir or archive |
 | Alt+F1 / Alt+F2 | Drive left / right | Locations menu left / right |

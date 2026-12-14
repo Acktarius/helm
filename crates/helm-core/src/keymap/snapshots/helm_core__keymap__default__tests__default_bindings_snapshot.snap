@@ -49,6 +49,7 @@ nav.open_in_other_pane -> Ctrl+Right {"pane":"right"}
 nav.parent -> Backspace
 nav.parent -> Ctrl+PgUp
 nav.refresh -> Ctrl+R
+nav.root -> Ctrl+<
 nav.root -> Ctrl+\
 palette.open -> Ctrl+P
 panel.compare_dirs -> Shift+F2

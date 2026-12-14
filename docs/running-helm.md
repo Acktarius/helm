@@ -3980,7 +3980,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `locations.open` | — | `{"id":"loc:…","pane":"left"\|"right"}` — navigate pane to that Location root |
 | `nav.enter` | `Ctrl+PgDn` | Enter the directory under the cursor or mount and enter a [supported archive](user-guide.md#archives) after checking its format signature. A regular file is a no-op |
 | `nav.parent` | `Backspace` `Ctrl+PgUp` | Parent directory; leaving an unused archive mount root unmounts it |
-| `nav.root` | `Ctrl+\` | Mount root |
+| `nav.root` | `Ctrl+\` `Ctrl+<` | Topmost reachable folder: the drive or share root on Windows, `/` elsewhere |
 | `nav.refresh` | `Ctrl+R` | Re-read the directory; known rows stay visible until the replacement read completes |
 | `nav.open_in_other_pane` | `Ctrl+Left` `Ctrl+Right` | Takes `{"pane":"left"\|"right"}` |
 | `ui.quick_filter_open` | `Ctrl+F` | Desktop focuses the active pane's live filter input without changing its committed filter |

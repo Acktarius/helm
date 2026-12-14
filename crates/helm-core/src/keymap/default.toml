@@ -90,6 +90,12 @@ command = "nav.parent"
 chord = "Ctrl+\\"
 command = "nav.root"
 
+# TC's own alternate for European layouts, where `\` needs AltGr and so
+# Ctrl+\ cannot be typed.
+[[binding]]
+chord = "Ctrl+<"
+command = "nav.root"
+
 [[binding]]
 chord = "Ctrl+R"
 command = "nav.refresh"

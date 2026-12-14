@@ -94,6 +94,8 @@ mod tests {
         assert_eq!(command_id(&resolve_one(&keymap, "Backspace")), "nav.parent");
         assert_eq!(command_id(&resolve_one(&keymap, "Ctrl+PgUp")), "nav.parent");
         assert_eq!(command_id(&resolve_one(&keymap, "Ctrl+PgDn")), "nav.enter");
+        assert_eq!(command_id(&resolve_one(&keymap, "Ctrl+\\")), "nav.root");
+        assert_eq!(command_id(&resolve_one(&keymap, "Ctrl+<")), "nav.root");
         assert_eq!(command_id(&resolve_one(&keymap, "Ctrl+R")), "nav.refresh");
         assert_eq!(command_id(&resolve_one(&keymap, "Ctrl+U")), "panel.swap");
         assert_eq!(command_id(&resolve_one(&keymap, "Ctrl+T")), "tab.new");

@@ -332,6 +332,32 @@ fn two_tabs_on_different_paths_list_independently() {
     );
 }
 
+/// `nav.root` failed with "no mount covers path: /" on Windows, where only
+/// drives are mounted. It must land on the folder's own drive (`/` on Unix).
+#[test]
+fn root_goes_to_the_top_of_the_current_drive() {
+    let dir = sample_dir();
+    let output = run_workspace_script(
+        dir.path(),
+        "query path left\nexec nav.root\nquery path left\n",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let paths: Vec<_> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("path: "))
+        .collect();
+    let [before, after] = paths[..] else {
+        panic!("expected two paths in {stdout}");
+    };
+    let expected = if cfg!(windows) { &before[..2] } else { "/" };
+    assert_eq!(after, expected);
+}
+
 /// helm-cli-ls-workspace-session spec, "History is drivable" scenario:
 /// navigating forward then back reports the previously visited directory —
 /// asserted on the exact set of names, which for this fixture uniquely

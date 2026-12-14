@@ -345,7 +345,7 @@ therefore mechanically enforced rather than aspirational.
 | `Alt+F10` | Focus the active pane's tree. Show a temporary tree if no tree is shown for that pane. |
 | `Enter` | Open / enter directory or archive |
 | `Backspace` | Parent directory |
-| `Ctrl+\` | Root directory |
+| `Ctrl+\` / `Ctrl+<` | Root directory (`Ctrl+<` for layouts where `\` needs AltGr) |
 | `Ctrl+PgUp` | Parent directory |
 | `Ctrl+PgDn` | Enter directory/archive under cursor |
 | `Alt+F1` / `Alt+F2` | Drive/mount menu, left / right pane |
