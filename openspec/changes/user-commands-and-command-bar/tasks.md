@@ -16,7 +16,7 @@
 
 ## 4. Headless CLI (`helm-cli`)
 
-- [ ] 4.1 Add `helm-cli user-commands list|validate|run <id> [--dry-run] [--confirm] [--json]` and `ui.pinned_commands` in `helm-cli settings get/set/show`; add product-loop integration tests in `apps/helm-cli/tests/user_commands.rs` (registered in `tests/integration.rs`) and `settings_json_dry_run.rs`; verify `cargo test -p helm-cli --test integration user_commands::` and `settings_json_dry_run::`.
+- [x] 4.1 Add `helm-cli user-commands list|validate|run <id> [--dry-run] [--confirm] [--json]` and `ui.pinned_commands` in `helm-cli settings get/set/show`; add product-loop integration tests in `apps/helm-cli/tests/user_commands.rs` (registered in `tests/integration.rs`) and `settings_json_dry_run.rs`; verify `cargo test -p helm-cli --test integration user_commands::` and `settings_json_dry_run::`.
 
 ## 5. Desktop UI & TUI
 

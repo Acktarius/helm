@@ -148,6 +148,7 @@ mod undo;
 mod undo_limits;
 mod undo_redo_product_loop;
 mod unpack_cli;
+mod user_commands;
 mod vcs_quick_actions;
 mod viewer;
 mod viewer_previews;

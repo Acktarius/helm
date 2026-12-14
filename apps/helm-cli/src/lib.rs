@@ -116,6 +116,7 @@ mod trash_bin;
 #[cfg(feature = "dev-fixtures")]
 mod trash_inventory_bench;
 mod undo_cli;
+mod user_commands_cli;
 mod vcs_cli;
 pub use suggestions::SuggestionsAction;
 pub use trash_bin::{
@@ -2010,6 +2011,11 @@ poll query group-status or cancel with folders.cancel using that same intent."
         #[command(subcommand)]
         action: vcs_cli::VcsAction,
     },
+    /// List, validate, and run user-owned external commands from `commands.toml`.
+    UserCommands {
+        #[command(subcommand)]
+        action: user_commands_cli::UserCommandsAction,
+    },
 }
 
 /// `helm-cli queue` subcommands (task 10.5).
@@ -2895,6 +2901,7 @@ fn run_main_inner() -> Result<i32, CliError> {
         Commands::Connections { action } => run_connections(action),
         Commands::ShellMenu { action } => shell_menu_cli::run_shell_menu(action),
         Commands::Vcs { action } => vcs_cli::run_vcs(action),
+        Commands::UserCommands { action } => user_commands_cli::run_user_commands(action),
         Commands::Settings {
             store,
             saved_searches_store,
@@ -9761,7 +9768,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
     Ok(format!(
         "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
          ui.fn_bar_hidden={} ui.command_dock={} ui.folder_tree={} ui.context_menu={} ui.density={} ui.icon_size={} ui.cursor_style={} \
-         ui.selection_style={} ui.selection_opacity={} ui.row_hover={} ui.row_hover_color={} ui.column_widths={} \
+         ui.selection_style={} ui.selection_opacity={} ui.row_hover={} ui.row_hover_color={} ui.pinned_commands={:?} ui.column_widths={} \
          keymap.preset={} keymap.quick_search={} tools.editor={:?} tools.shell={:?} tools.terminal={:?} \
          tools.open_created_file_in_editor={} tools.editor_line_args={} \
          viewer.default_mode={} viewer.wrap_f3={} viewer.wrap_quick_view={} \
@@ -9789,6 +9796,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.ui.selection_opacity,
         snapshot.ui.row_hover,
         snapshot.ui.row_hover_color.as_str(),
+        snapshot.ui.pinned_commands,
         snapshot.ui.column_widths.map_or_else(
             || "auto".to_owned(),
             |w| format!("{},{},{}", w.ext, w.size, w.modified)
@@ -9890,7 +9898,7 @@ fn vcs_quick_actions_enabled(ws: &mut Workspace, ctx: &DispatchContext) -> Resul
 /// them — shared by the unknown-field refusal so the two never drift apart.
 const SETTINGS_FIELD_NAMES: &str =
     "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.command_dock, ui.folder_tree, ui.context_menu, ui.density, \
-     ui.icon_size, ui.cursor_style, ui.selection_style, ui.selection_opacity, ui.row_hover, ui.row_hover_color, ui.column_widths, \
+     ui.icon_size, ui.cursor_style, ui.selection_style, ui.selection_opacity, ui.row_hover, ui.row_hover_color, ui.pinned_commands, ui.column_widths, \
      keymap.preset, keymap.quick_search, tools.editor, tools.shell, tools.terminal, tools.editor_rules, tools.editor_line_args, tools.open_created_file_in_editor, tools.remote_edit_sync_mode, tools.remote_edit_max_bytes, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, safety.confirm_trash, safety.offer_elevated_retry, \
@@ -9902,6 +9910,31 @@ const SETTINGS_FIELD_NAMES: &str =
 /// Parse a settings boolean value strictly (`true`/`false`), naming `field`
 /// on refusal. Shared by every boolean settings field rather than repeating
 /// the same parse at each key.
+fn parse_string_array_value(field: &str, value: &str) -> Result<Vec<String>, CliError> {
+    let parsed: serde_json::Value = serde_json::from_str(value).map_err(|_| {
+        CliError::Msg(format!(
+            "invalid value `{value}` for {field}: expected a JSON array of strings"
+        ))
+    })?;
+    let serde_json::Value::Array(items) = parsed else {
+        return Err(CliError::Msg(format!(
+            "invalid value `{value}` for {field}: expected a JSON array of strings"
+        )));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            serde_json::Value::String(entry) => out.push(entry),
+            other => {
+                return Err(CliError::Msg(format!(
+                    "invalid entry `{other}` for {field}: expected a string"
+                )));
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn parse_suggestion_exclusions_value(value: &str) -> Result<Vec<String>, CliError> {
     let parsed: serde_json::Value = serde_json::from_str(value).map_err(|_| {
         CliError::Msg(format!(
@@ -10060,6 +10093,10 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
             }
         };
         return Ok(Command::SetVcsBadgePosition { position });
+    }
+    if field == "ui.pinned_commands" {
+        let pinned_commands = parse_string_array_value(field, value)?;
+        return Ok(Command::SetPinnedCommands { pinned_commands });
     }
     if matches!(
         field,
@@ -10319,6 +10356,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         history_keep_days,
         history_keep_jobs,
         dry_run: None,
+        pinned_commands: None,
     })
 }
 
