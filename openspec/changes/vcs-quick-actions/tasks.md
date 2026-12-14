@@ -1,12 +1,12 @@
 ## 1. Platform process runner and VCS client probe (`crates/helm-platform`)
 
-- [ ] 1.1 Add `crates/helm-platform/src/process_runner.rs` with `ProcessSpec`, `TempListFileSpec` (UTF-16LE BOM / UTF-8 newline-delimited temp files with cleanup on spawn failure and 24 h stale cleanup helper), `ProcessRunner` trait, `OsProcessRunner`, and `FakeProcessRunner`; verify with `cargo test -p helm-platform process_runner --jobs 2 -- --test-threads=2`.
-- [ ] 1.2 Add `crates/helm-platform/src/vcs_clients.rs` with `VcsClientProbe`, Windows registry/ProgramFiles/`PATH` detection for `TortoiseGitProc.exe` and `TortoiseProc.exe` (independent of `git.exe`/`svn.exe`), `Unavailable` on non-Windows hosts, cached lazy lookup, and `FakeVcsClientProbe`; verify with `cargo test -p helm-platform vcs_clients --jobs 2 -- --test-threads=2`.
-- [ ] 1.3 Add Tortoise argv builder unit tests covering single-path `/path:`, multi-path `/pathfile:` + `/deletepathfile`, spaces, quotes, `&`, `;`, Unicode, trailing backslashes, and UNC paths; verify with `cargo test -p helm-platform vcs_clients --jobs 2 -- --test-threads=2`.
+- [x] 1.1 Add `crates/helm-platform/src/process_runner.rs` with `ProcessSpec`, `TempListFileSpec` (UTF-16LE BOM / UTF-8 newline-delimited temp files with cleanup on spawn failure and 24 h stale cleanup helper), `ProcessRunner` trait, `OsProcessRunner`, and `FakeProcessRunner`; verify with `cargo test -p helm-platform process_runner --jobs 2 -- --test-threads=2`.
+- [x] 1.2 Add `crates/helm-platform/src/vcs_clients.rs` with `VcsClientProbe`, Windows registry/ProgramFiles/`PATH` detection for `TortoiseGitProc.exe` and `TortoiseProc.exe` (independent of `git.exe`/`svn.exe`), `Unavailable` on non-Windows hosts, cached lazy lookup, and `FakeVcsClientProbe`; verify with `cargo test -p helm-platform vcs_clients --jobs 2 -- --test-threads=2`.
+- [x] 1.3 Add Tortoise argv builder unit tests covering single-path `/path:`, multi-path `/pathfile:` + `/deletepathfile`, spaces, quotes, `&`, `;`, Unicode, trailing backslashes, and UNC paths; verify with `cargo test -p helm-platform vcs_clients --jobs 2 -- --test-threads=2`.
 
 ## 2. Cached repo ancestry helpers (`crates/helm-vcs`)
 
-- [ ] 2.1 Expose pure-filesystem `git_ancestor_root(dir: &Path) -> Option<PathBuf>` (handling `.git` dir/file and excluding paths inside `.git`) and `svn_ancestor_root(dir: &Path) -> Option<PathBuf>` (checking `.svn/wc.db`) plus nearest-root selection for nested repos without spawning subprocesses; verify with `cargo test -p helm-vcs ancestor --jobs 2 -- --test-threads=2`.
+- [x] 2.1 Expose pure-filesystem `git_ancestor_root(dir: &Path) -> Option<PathBuf>` (handling `.git` dir/file and excluding paths inside `.git`) and `svn_ancestor_root(dir: &Path) -> Option<PathBuf>` (checking `.svn/wc.db`) plus nearest-root selection for nested repos without spawning subprocesses; verify with `cargo test -p helm-vcs ancestor --jobs 2 -- --test-threads=2`.
 
 ## 3. API contract and schema snapshot (`crates/helm-api`)
 

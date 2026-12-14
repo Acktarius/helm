@@ -180,6 +180,7 @@ pub mod paths;
 pub mod pdf_process;
 pub mod process_identity;
 pub mod process_probe;
+pub mod process_runner;
 pub mod quarantine_fs;
 pub mod quick_access;
 mod rename_no_replace;
@@ -192,6 +193,7 @@ pub mod smb_network;
 pub mod terminal;
 pub mod trash;
 pub mod user_env;
+pub mod vcs_clients;
 
 #[cfg(windows)]
 pub use rename_no_replace::rename_checked_directory;

@@ -1,0 +1,24 @@
+{
+  "change": "vcs-quick-actions",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "vcs-quick-actions: shell-free detached launcher and Windows TortoiseGit/TortoiseSVN probe",
+      "library": "crates/helm-platform/src/process_runner.rs, crates/helm-platform/src/vcs_clients.rs, crates/helm-vcs/src/ancestry.rs",
+      "runtimeOwner": "crates/helm-core/src/workspace/vcs_quick_actions.rs via catalog commands vcs.git.* and vcs.svn.* and apps/helm-cli vcs run",
+      "writes": "temporary UTF-16LE path list file (deleted by Tortoise /deletepathfile or on spawn error)",
+      "reads": "active pane context scope, local filesystem .git and .svn/wc.db ancestry, Windows registry/ProgramFiles/PATH Tortoise probe, settings.toml [vcs] quick_actions",
+      "uiConsumer": "desktop flat row/folder context menu (contextMenuModel.ts, folderContextMenu.ts), Ctrl+P command palette, helm-tui palette, helm-cli vcs run --dry-run --json",
+      "evidence": "openspec/changes/vcs-quick-actions/e2e-results.json"
+    },
+    {
+      "capability": "settings-store: [vcs] quick_actions preference",
+      "library": "crates/helm-core/src/settings.rs, crates/helm-core/src/workspace/health_settings.rs",
+      "runtimeOwner": "Command::UpdateSettings and apps/helm-cli settings get/set vcs.quick_actions",
+      "writes": "settings.toml [vcs] quick_actions",
+      "reads": "settings.toml [vcs] quick_actions (default true when absent)",
+      "uiConsumer": "Settings -> Version control (desktop VcsSection.tsx, helm-tui), settingsSearch.ts, helm-cli settings show/get/set --json --dry-run",
+      "evidence": "openspec/changes/vcs-quick-actions/e2e-results.json"
+    }
+  ]
+}

@@ -475,10 +475,14 @@ mod tests {
     }
 }
 
+mod ancestry;
 mod ignore;
 mod ignore_query;
 mod markers;
 mod scans;
+pub use ancestry::{
+    detect_ancestry, git_ancestor_root, svn_ancestor_root, VcsAncestry, VcsRootKind,
+};
 pub use ignore::IgnoreCache;
 pub use ignore_query::IgnoreQuery;
 pub use markers::{EntryMarker, MarkerIndex};

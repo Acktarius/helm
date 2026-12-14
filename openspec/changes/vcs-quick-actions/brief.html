@@ -1,0 +1,103 @@
+<!-- forge-brief-specs-hash:ec4f5940002ad535 -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Operator Brief — Quick Git and SVN Actions</title>
+  <style>
+    body {
+      max-width: 48rem;
+      margin: 2rem auto;
+      padding: 0 1.25rem 3rem;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.55;
+      color: #1c2430;
+      background: #fcfcfd;
+    }
+    h1 { font-size: 1.65rem; margin-bottom: 0.25rem; }
+    h2 { font-size: 1.15rem; margin-top: 1.75rem; border-bottom: 1px solid #dde3ea; padding-bottom: 0.25rem; }
+    p, li { color: #2b3545; }
+    code { background: #eef2f6; padding: 0.1rem 0.3rem; border-radius: 4px; font-size: 0.9em; }
+    .meta { color: #5b6778; font-size: 0.9rem; margin-bottom: 1.5rem; }
+    .callout { background: #f3f6fa; border-left: 3px solid #2a66c9; padding: 0.75rem 1rem; border-radius: 4px; }
+    table { width: 100%; border-collapse: collapse; margin: 0.75rem 0; font-size: 0.92rem; }
+    th, td { text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid #e3e8ee; }
+    th { background: #f5f7fa; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <h1>Quick Git and SVN Actions</h1>
+  <p class="meta">Change: <code>vcs-quick-actions</code> · Joint 4-model design (Astra 6.3, Fable 5.2, Muse Wonder Full 1.0, Gemini 4 Neon)</p>
+
+  <h2>1. TL;DR</h2>
+  <div class="callout">
+    Helm gains fast, repository-aware Git and SVN actions — <strong>Commit, Pull/Update, Push, Show Log, Diff</strong> — directly in Helm's own right-click menu, Command Palette (<code>Ctrl+P</code>), custom keybindings, and <code>helm-cli</code>. Instead of building a full VCS client inside Helm, Helm validates the selected files and launches TortoiseGit or TortoiseSVN directly on Windows, removing the need for Shift+Right-click or nested Explorer submenus.
+  </div>
+
+  <h2>2. What you'll get</h2>
+  <ul>
+    <li><strong>One flat section in Helm's right-click menu</strong> (no nested submenu) whenever you right-click inside a Git or SVN working copy and have TortoiseGit or TortoiseSVN installed.</li>
+    <li><strong>Git quick actions:</strong> Commit…, Pull…, Push…, Show Log…, and Diff… (single file); secondary actions (Revert…, Fetch…, Add…) in <code>Ctrl+P</code> and key bindings.</li>
+    <li><strong>SVN quick actions:</strong> Commit…, Update…, Show Log…, and Diff… (single file); secondary actions (Revert…, Lock…, Unlock…, Add…) in <code>Ctrl+P</code> and key bindings.</li>
+    <li><strong>Works even without <code>svn.exe</code> CLI on PATH:</strong> TortoiseSVN GUI detection is independent of SVN CLI status scanning.</li>
+    <li><strong>Safe multi-file targeting:</strong> Acts on marked files (or the clicked row); background right-click targets the folder. Mixed repositories, archives, and remote folders are refused cleanly.</li>
+    <li><strong>Automatic badge refresh on focus return:</strong> After you finish a commit or update in Tortoise and return to Helm, enabled VCS status badges refresh in the background.</li>
+    <li><strong>One setting to turn it off:</strong> <em>Settings → Version control → Quick VCS actions</em> (<code>vcs.quick_actions</code>, default on).</li>
+    <li><strong>Scriptable dry-run CLI:</strong> <code>helm-cli vcs run &lt;git|svn&gt; &lt;action&gt; [paths...] --dry-run --json</code> shows the exact command that would run (or why it is blocked).</li>
+  </ul>
+
+  <h2>3. How it works</h2>
+  <p>
+    Directory listings and context menus never block on spawning external tools. Helm caches two lightweight facts off the hot path: whether TortoiseGit/TortoiseSVN is installed (registry and standard install folders) and whether the active folder sits inside a <code>.git</code> or <code>.svn/wc.db</code> working copy. When you trigger an action, core validates the captured paths and hands a shell-free argument vector (or a temporary UTF-16LE path list file for multi-select) to a shared detached process runner. Tortoise opens its own dialog and handles commit messages, credentials, and merge conflicts.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  Click["Right-click / Ctrl+P / Key / CLI"] --> Core["helm-core: validate scope & repo root"]
+  Core --> Probe["Cached TortoiseGit / TortoiseSVN probe"]
+  Probe -->|Available| Runner["helm-platform: argv-only detached runner"]
+  Probe -->|Unavailable| Refusal["Disabled with setup hint (no terminal fallback)"]
+  Runner --> Tortoise["TortoiseGitProc.exe / TortoiseProc.exe"]
+  Tortoise -->|Focus returns| Refresh["Background VCS badge rescan"]
+  </pre>
+
+  <h2>4. What changes for you</h2>
+  <ul>
+    <li>Right-clicking inside a Git or SVN repo shows a flat 4–5 item Git or SVN section directly in Helm's fast menu — no Shift+Right-click or Explorer submenu needed.</li>
+    <li>On macOS, Linux, TUI, or Windows without Tortoise installed, context menus stay clean (no VCS items) and <code>Ctrl+P</code> explains what to install or enable instead of unexpectedly opening a terminal.</li>
+    <li>Existing Total Commander keybindings are unchanged; all VCS quick actions ship unbound so you can assign your own chords.</li>
+  </ul>
+
+  <h2>5. Risks and open questions</h2>
+  <ul>
+    <li><strong>Temporary path-list files:</strong> Multi-file Tortoise launches pass <code>/pathfile:</code> with <code>/deletepathfile</code> so Tortoise deletes the file; Helm also removes it on spawn error and sweeps stale files older than 24 hours.</li>
+    <li><strong>Nested repos (Git inside SVN or vice versa):</strong> Context menus pick the nearest (deepest) ancestor root; <code>Ctrl+P</code> and <code>helm-cli</code> let you pick Git or SVN explicitly.</li>
+    <li><strong>Cross-platform / custom GUI clients:</strong> Deferred to Phase 2 (User Commands presets), which will reuse the exact process runner introduced here.</li>
+  </ul>
+
+  <h2>6. Out of scope</h2>
+  <ul>
+    <li>No built-in commit message editor, credential storage or prompts, SSH/auth UI, rebase/stash/branch manager, merge editor, or commit graph.</li>
+    <li>No automatic fallback to spawning interactive <code>git</code> or <code>svn</code> CLI commands in a terminal.</li>
+    <li>Does not change the Windows Explorer shell menu mode (<code>ui.context_menu = "system"</code>).</li>
+  </ul>
+
+  <h2>7. Work overview</h2>
+  <table>
+    <thead>
+      <tr><th>Group</th><th>Summary</th><th>Tasks</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>1. Platform runner &amp; probe</td><td>Shared argv/list-file launcher and Windows TortoiseGit/TortoiseSVN detection</td><td>3</td></tr>
+      <tr><td>2. VCS ancestry helpers</td><td>Pure-filesystem <code>.git</code> and <code>.svn/wc.db</code> root detection off the hot path</td><td>1</td></tr>
+      <tr><td>3. API contract</td><td>Additive DTOs, availability flags, <code>vcs.quick_actions</code>, schema snapshot</td><td>1</td></tr>
+      <tr><td>4. Core settings &amp; commands</td><td><code>vcs.quick_actions</code> setting, 16 catalog commands, validation &amp; dispatch</td><td>4</td></tr>
+      <tr><td>5. Headless CLI</td><td><code>helm-cli vcs run</code> dry-run/JSON and <code>settings</code> integration</td><td>1</td></tr>
+      <tr><td>6. Desktop &amp; TUI</td><td>Flat context-menu section, palette hints, focus refresh, Settings UI</td><td>3</td></tr>
+      <tr><td>7. Docs &amp; verification</td><td>Update developer-tools-plan/settings/user docs, full test/lint/E2E pass</td><td>2</td></tr>
+    </tbody>
+  </table>
+</body>
+</html>
