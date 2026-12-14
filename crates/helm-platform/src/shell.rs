@@ -207,8 +207,19 @@ fn spawn_captured(
     if !env.is_empty() {
         command.envs(env);
     }
+    command.current_dir(cwd);
+    spawn_captured_command(command, Vec::new())
+}
+
+/// Spawn any pre-configured `Command` with captured stdout/stderr pipes,
+/// OS job-object/process-group isolation for process-tree `Stop`, and
+/// automatic deletion of `cleanup_paths` once the supervised child exits
+/// (or immediately if spawning fails).
+pub(crate) fn spawn_captured_command(
+    mut command: Command,
+    cleanup_paths: Vec<PathBuf>,
+) -> io::Result<RunHandle> {
     command
-        .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -218,23 +229,42 @@ fn spawn_captured(
     let (output, events) = mpsc::sync_channel(16);
     let (control, requests) = mpsc::channel();
     let reporter = output.clone();
+    let supervisor_cleanup = cleanup_paths.clone();
     thread::Builder::new()
         .name("helm-shell-wait".into())
         .spawn(move || {
             if let Ok((child, group)) = process.recv() {
-                let _ = reporter.send(supervise(child, group, requests).map(RunEvent::Finished));
+                let result = supervise(child, group, requests).map(RunEvent::Finished);
+                for path in supervisor_cleanup {
+                    let _ = std::fs::remove_file(path);
+                }
+                let _ = reporter.send(result);
             }
         })?;
 
-    let (mut child, group) = process::spawn(&mut command)?;
+    let (mut child, group) = match process::spawn(&mut command) {
+        Ok(pair) => pair,
+        Err(error) => {
+            for path in cleanup_paths {
+                let _ = std::fs::remove_file(path);
+            }
+            return Err(error);
+        }
+    };
     if let Err(error) = start_readers(&mut child, output, &control) {
         let _ = group.stop();
         let _ = child.wait();
+        for path in cleanup_paths {
+            let _ = std::fs::remove_file(path);
+        }
         return Err(error);
     }
     if let Err(mpsc::SendError((mut child, group))) = begin.send((child, group)) {
         let _ = group.stop();
         let _ = child.wait();
+        for path in cleanup_paths {
+            let _ = std::fs::remove_file(path);
+        }
         return Err(io::Error::other("shell supervisor closed during startup"));
     }
     Ok(RunHandle {
@@ -443,36 +473,35 @@ impl ShellRunner for FakeShellRunner {
             state.runs.pop_front()
         };
         let error = |reason| ShellSpawnError::new(shell, cwd, reason);
-        let (chunks, exit) = match script {
-            Some(FakeShellRun::Output { chunks, exit_code }) => {
-                (chunks, Some(RunExit::Exited(exit_code)))
-            }
-            Some(FakeShellRun::Pending { chunks }) => (chunks, None),
-            Some(FakeShellRun::SpawnFailure(reason)) => {
-                return Err(error(io::Error::other(reason)))
-            }
-            None => return Err(error(io::Error::other("no scripted shell run"))),
-        };
-        let (output, events) = mpsc::channel();
-        let (control, requests) = mpsc::channel();
-        for chunk in chunks {
-            let _ = output.send(Ok(RunEvent::Chunk(chunk)));
-        }
-        if let Some(exit) = exit {
-            let _ = output.send(Ok(RunEvent::Finished(exit)));
-        } else {
-            thread::Builder::new()
-                .name("helm-fake-shell".into())
-                .spawn(move || {
-                    if matches!(requests.recv(), Ok(Control::Stop)) {
-                        let _ = output.send(Ok(RunEvent::Finished(RunExit::Stopped)));
-                    }
-                })
-                .map_err(error)?;
-        }
-        Ok(RunHandle {
-            events,
-            stop: RunStop(control),
-        })
+        let script = script.ok_or_else(|| error(io::Error::other("no scripted shell run")))?;
+        fake_run_handle(script).map_err(error)
     }
+}
+
+pub(crate) fn fake_run_handle(script: FakeShellRun) -> io::Result<RunHandle> {
+    let (chunks, exit) = match script {
+        FakeShellRun::Output { chunks, exit_code } => (chunks, Some(RunExit::Exited(exit_code))),
+        FakeShellRun::Pending { chunks } => (chunks, None),
+        FakeShellRun::SpawnFailure(reason) => return Err(io::Error::other(reason)),
+    };
+    let (output, events) = mpsc::channel();
+    let (control, requests) = mpsc::channel();
+    for chunk in chunks {
+        let _ = output.send(Ok(RunEvent::Chunk(chunk)));
+    }
+    if let Some(exit) = exit {
+        let _ = output.send(Ok(RunEvent::Finished(exit)));
+    } else {
+        thread::Builder::new()
+            .name("helm-fake-shell".into())
+            .spawn(move || {
+                if matches!(requests.recv(), Ok(Control::Stop)) {
+                    let _ = output.send(Ok(RunEvent::Finished(RunExit::Stopped)));
+                }
+            })?;
+    }
+    Ok(RunHandle {
+        events,
+        stop: RunStop(control),
+    })
 }

@@ -1,0 +1,41 @@
+<!-- forge-brief-specs-hash:ba26057865176d80 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Helm — User Commands &amp; Pinned Actions (Phase 2)</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 860px; margin: 2rem auto; padding: 0 1.5rem; line-height: 1.55; color: #1b222c; }
+    h1, h2 { color: #0f172a; }
+    code { background: #f1f5f9; padding: 0.1rem 0.35rem; border-radius: 4px; }
+    .box { background: #f8fafc; border-left: 4px solid #2563eb; padding: 0.85rem 1.1rem; margin: 1rem 0; }
+    table { width: 100%; border-collapse: collapse; margin: 1rem 0; }
+    th, td { border: 1px solid #cbd5e1; padding: 0.5rem 0.7rem; text-align: left; }
+    th { background: #f1f5f9; }
+  </style>
+</head>
+<body>
+  <h1>User Commands &amp; Pinned Toolbar Actions (Phase 2)</h1>
+  <div class="box">
+    <strong>Plain-language summary:</strong> Lets you save reusable external commands and cross-platform Git/SVN presets in your personal <code>commands.toml</code>, run them safely with active/inactive folder and selected file arguments (no shell injection), view captured output in the existing Command Dock drawer, bind them to hotkeys, and pin favourites to the toolbar.
+  </div>
+
+  <h2>Why this is shaped this way</h2>
+  <ul>
+    <li><strong>No duplicate command bar:</strong> Helm already ships Command Dock (ADR-0161) for the bottom command line, <code>Ctrl+Enter</code>/<code>Ctrl+Shift+Enter</code>, history, and captured run drawer.</li>
+    <li><strong>One process runner:</strong> Reuses <code>helm-platform::process_runner</code> from Phase 1 (ADR-0199) and adds shell-free <code>spawn_capture</code> feeding straight into Command Dock's run drawer.</li>
+    <li><strong>User-owned only:</strong> Commands load only from your Helm user config directory — never from untrusted repository <code>.helm/</code> folders.</li>
+  </ul>
+
+  <h2>Execution plan</h2>
+  <table>
+    <tr><th>Group</th><th>Scope</th><th>Verification</th></tr>
+    <tr><td>1</td><td><code>helm-platform</code> <code>ProcessRunner::spawn_capture</code> + private UTF-8 list files</td><td>Unit tests with real &amp; fake runners</td></tr>
+    <tr><td>2</td><td><code>helm-core</code> <code>commands.toml</code> store + <code>commands.toml.example</code> + placeholder expander + <code>ui.pinned_commands</code></td><td>Hostile filename, non-local refusal, repo isolation &amp; settings tests</td></tr>
+    <tr><td>3</td><td><code>helm-api</code> contract &amp; snapshot + <code>user_command.run</code> catalog/keymap + Workspace/<code>CmdlineRuns</code> dispatch</td><td>API &amp; registry snapshots + core dispatch tests</td></tr>
+    <tr><td>4</td><td><code>helm-cli</code> <code>user-commands list|validate|run</code> + <code>settings ui.pinned_commands</code></td><td>Headless CLI integration &amp; live E2E product loop</td></tr>
+    <tr><td>5</td><td>Desktop Settings manager, VCS presets, Toolbar pins, palette/context menu, confirm dialog + TUI palette</td><td>Vitest, contrast/motion/toolbar/boundary gates, <code>vite build</code>, <code>helm-tui</code> tests</td></tr>
+    <tr><td>6</td><td>Docs, E2E, workspace Clippy/fmt, independent Grok 4.7 reviews, archive + ADR</td><td><code>forge integrity-check</code> &amp; merged-tree checks</td></tr>
+  </table>
+</body>
+</html>

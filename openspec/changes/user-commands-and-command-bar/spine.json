@@ -1,0 +1,24 @@
+{
+  "change": "user-commands-and-command-bar",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "user-commands: user-owned commands.toml store, shell-free argv expander, and detached/capture/terminal execution",
+      "library": "crates/helm-platform/src/process_runner.rs, crates/helm-core/src/user_commands.rs",
+      "runtimeOwner": "crates/helm-core/src/workspace/user_commands.rs via catalog command user_command.run, CmdlineRuns capture drawer, TerminalLauncher, and apps/helm-cli user-commands",
+      "writes": "commands.toml in Helm user config dir (never repository .helm/), private UTF-8 temp path list file (helm-user-cmd-paths-*)",
+      "reads": "commands.toml, active/inactive pane local paths and selection/context scope, settings.toml [ui] pinned_commands",
+      "uiConsumer": "desktop Ctrl+P palette, context menu, Settings -> User Commands manager, Toolbar pinned actions, CommandDock capture drawer, helm-tui palette and Command Dock output view, helm-cli user-commands list/validate/run --dry-run --json",
+      "evidence": "openspec/changes/user-commands-and-command-bar/e2e-results.json"
+    },
+    {
+      "capability": "settings-store: [ui] pinned_commands preference",
+      "library": "crates/helm-core/src/settings.rs, crates/helm-core/src/workspace/health_settings.rs",
+      "runtimeOwner": "Command::SetPinnedCommands, Command::UpdateSettings, and apps/helm-cli settings get/set ui.pinned_commands",
+      "writes": "settings.toml [ui] pinned_commands",
+      "reads": "settings.toml [ui] pinned_commands (default empty when absent)",
+      "uiConsumer": "desktop Toolbar pinned buttons and overflow menu, Settings -> User Commands pin controls, settingsSearch.ts, helm-cli settings show/get/set --json --dry-run",
+      "evidence": "openspec/changes/user-commands-and-command-bar/e2e-results.json"
+    }
+  ]
+}

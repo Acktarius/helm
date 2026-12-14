@@ -4,6 +4,7 @@
 //! and `user-commands-and-command-bar` (Phase 2). Never invokes a shell (`cmd.exe`
 //! or `/bin/sh`) — arguments are passed directly to the OS process API.
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -15,8 +16,13 @@ use std::time::{Duration, SystemTime};
 use rand::RngExt;
 use thiserror::Error;
 
+use crate::shell::{self, FakeShellRun, RunHandle};
+
 /// Prefix for temporary path-list files created by VCS quick actions.
 pub const VCS_PATH_LIST_PREFIX: &str = "helm-vcs-paths-";
+
+/// Prefix for temporary UTF-8 path-list files created by user commands (`{selected_list_file}`).
+pub const USER_CMD_PATH_LIST_PREFIX: &str = "helm-user-cmd-paths-";
 
 /// Default maximum age before a leftover path-list file is considered stale.
 pub const DEFAULT_STALE_LIST_FILE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -51,6 +57,21 @@ pub struct TempListFileSpec {
     pub trailing_args: Vec<String>,
 }
 
+/// Specification for a temporary newline-delimited path-list file substituted
+/// into `ProcessSpec.args` wherever `token` appears (used by user commands'
+/// `{selected_list_file}` placeholder without touching disk during dry-run).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaceholderListFileSpec {
+    /// Filename prefix inside the OS temp directory (e.g. `"helm-user-cmd-paths-"`).
+    pub prefix: String,
+    /// Text encoding for newline-delimited native paths (UTF-8 for user commands).
+    pub encoding: ListFileEncoding,
+    /// Native OS paths to write, one per line.
+    pub paths: Vec<PathBuf>,
+    /// Sentinel token inside `ProcessSpec.args` replaced with the created file path.
+    pub token: String,
+}
+
 /// Direct argv process launch specification (never executed through a shell).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessSpec {
@@ -63,6 +84,7 @@ pub struct ProcessSpec {
     pub windows_raw_args: Vec<OsString>,
     pub cwd: Option<PathBuf>,
     pub temp_list_file: Option<TempListFileSpec>,
+    pub placeholder_list_file: Option<PlaceholderListFileSpec>,
 }
 
 /// Format `<prefix>"<value>"` with embedded quotes doubled, preserving native
@@ -113,50 +135,110 @@ pub enum ProcessLaunchError {
     Refused { program: String, reason: String },
 }
 
-/// Injectable seam for spawning detached external processes without shell interpolation.
+/// Injectable seam for spawning detached or captured external processes without shell interpolation.
 pub trait ProcessRunner: Send + Sync {
     fn spawn_detached(&self, spec: &ProcessSpec) -> Result<LaunchReceipt, ProcessLaunchError>;
+
+    fn spawn_capture(&self, spec: &ProcessSpec) -> Result<RunHandle, ProcessLaunchError>;
 }
 
-/// Production detached process runner backed by `std::process::Command`.
+/// Production detached/captured process runner backed by `std::process::Command`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OsProcessRunner;
 
+fn replace_token_in_arg(arg: &OsString, token: &str, path: &Path) -> OsString {
+    if arg == token {
+        return path.as_os_str().to_os_string();
+    }
+    if let Some(text) = arg.to_str() {
+        if text.contains(token) {
+            let mut out = OsString::new();
+            let mut first = true;
+            for piece in text.split(token) {
+                if !first {
+                    out.push(path.as_os_str());
+                }
+                out.push(piece);
+                first = false;
+            }
+            return out;
+        }
+    }
+    arg.clone()
+}
+
+fn build_command(
+    spec: &ProcessSpec,
+) -> Result<(Command, Vec<PathBuf>, Option<PathBuf>), ProcessLaunchError> {
+    let mut command = Command::new(&spec.program);
+    let mut cleanup_paths = Vec::new();
+    let mut primary_list_file = None;
+
+    let placeholder_path = if let Some(placeholder) = &spec.placeholder_list_file {
+        let path = write_private_list_file(
+            &std::env::temp_dir(),
+            &placeholder.prefix,
+            &placeholder.paths,
+            placeholder.encoding,
+        )?;
+        cleanup_paths.push(path.clone());
+        primary_list_file = Some(path.clone());
+        Some((placeholder.token.as_str(), path))
+    } else {
+        None
+    };
+
+    for arg in &spec.args {
+        if let Some((token, path)) = &placeholder_path {
+            command.arg(replace_token_in_arg(arg, token, path));
+        } else {
+            command.arg(arg);
+        }
+    }
+
+    for raw in &spec.windows_raw_args {
+        append_windows_raw_arg(&mut command, raw);
+    }
+
+    if let Some(list_spec) = &spec.temp_list_file {
+        let path = match create_temp_list_file(&std::env::temp_dir(), list_spec) {
+            Ok(path) => path,
+            Err(err) => {
+                for created in cleanup_paths {
+                    let _ = fs::remove_file(created);
+                }
+                return Err(err);
+            }
+        };
+        if list_spec.quote_after_prefix {
+            let quoted = format_prefix_quoted_arg(&list_spec.arg_prefix, &path);
+            append_windows_raw_arg(&mut command, &quoted);
+        } else {
+            let mut arg = OsString::from(&list_spec.arg_prefix);
+            arg.push(path.as_os_str());
+            command.arg(arg);
+        }
+        for extra in &list_spec.trailing_args {
+            command.arg(extra);
+        }
+        cleanup_paths.push(path.clone());
+        primary_list_file = Some(path);
+    }
+
+    if let Some(cwd) = &spec.cwd {
+        command.current_dir(cwd);
+    }
+
+    Ok((command, cleanup_paths, primary_list_file))
+}
+
 impl ProcessRunner for OsProcessRunner {
     fn spawn_detached(&self, spec: &ProcessSpec) -> Result<LaunchReceipt, ProcessLaunchError> {
-        let mut command = Command::new(&spec.program);
+        let (mut command, cleanup_paths, list_file_path) = build_command(spec)?;
         command
-            .args(&spec.args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-
-        for raw in &spec.windows_raw_args {
-            append_windows_raw_arg(&mut command, raw);
-        }
-
-        let list_file_path = match &spec.temp_list_file {
-            Some(list_spec) => {
-                let path = create_temp_list_file(&std::env::temp_dir(), list_spec)?;
-                if list_spec.quote_after_prefix {
-                    let quoted = format_prefix_quoted_arg(&list_spec.arg_prefix, &path);
-                    append_windows_raw_arg(&mut command, &quoted);
-                } else {
-                    let mut arg = OsString::from(&list_spec.arg_prefix);
-                    arg.push(path.as_os_str());
-                    command.arg(arg);
-                }
-                for extra in &list_spec.trailing_args {
-                    command.arg(extra);
-                }
-                Some(path)
-            }
-            None => None,
-        };
-
-        if let Some(cwd) = &spec.cwd {
-            command.current_dir(cwd);
-        }
 
         match command.spawn() {
             Ok(child) => Ok(LaunchReceipt {
@@ -164,7 +246,7 @@ impl ProcessRunner for OsProcessRunner {
                 list_file_path,
             }),
             Err(err) => {
-                if let Some(path) = &list_file_path {
+                for path in cleanup_paths {
                     let _ = fs::remove_file(path);
                 }
                 Err(ProcessLaunchError::Spawn {
@@ -173,6 +255,16 @@ impl ProcessRunner for OsProcessRunner {
                 })
             }
         }
+    }
+
+    fn spawn_capture(&self, spec: &ProcessSpec) -> Result<RunHandle, ProcessLaunchError> {
+        let (command, cleanup_paths, _) = build_command(spec)?;
+        shell::spawn_captured_command(command, cleanup_paths).map_err(|err| {
+            ProcessLaunchError::Spawn {
+                program: spec.program.display().to_string(),
+                reason: err.to_string(),
+            }
+        })
     }
 }
 
@@ -236,11 +328,22 @@ fn create_temp_list_file(
     dir: &Path,
     spec: &TempListFileSpec,
 ) -> Result<PathBuf, ProcessLaunchError> {
-    let bytes = encode_path_list(&spec.paths, spec.encoding);
+    write_private_list_file(dir, &spec.prefix, &spec.paths, spec.encoding)
+}
+
+/// Write a private (`0o600` on Unix, exclusive `create_new`) newline-delimited
+/// temporary path-list file in `dir`.
+pub fn write_private_list_file(
+    dir: &Path,
+    prefix: &str,
+    paths: &[PathBuf],
+    encoding: ListFileEncoding,
+) -> Result<PathBuf, ProcessLaunchError> {
+    let bytes = encode_path_list(paths, encoding);
     let mut rng = rand::rng();
     for _ in 0..16 {
         let token: u64 = rng.random();
-        let path = dir.join(format!("{}{token:016x}.txt", spec.prefix));
+        let path = dir.join(format!("{prefix}{token:016x}.txt"));
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -302,10 +405,11 @@ pub fn cleanup_stale_list_files(dir: &Path, prefix: &str, max_age: Duration) -> 
     removed
 }
 
-/// Test double recording launched specs and optionally injecting a refusal.
+/// Test double recording launched specs and optionally injecting refusals or scripted capture runs.
 #[derive(Debug, Default)]
 pub struct FakeProcessRunner {
     recorded: Mutex<Vec<ProcessSpec>>,
+    capture_runs: Mutex<VecDeque<FakeShellRun>>,
     refuse_reason: Option<String>,
 }
 
@@ -314,9 +418,18 @@ impl FakeProcessRunner {
         Self::default()
     }
 
+    pub fn with_capture_runs(runs: impl IntoIterator<Item = FakeShellRun>) -> Self {
+        Self {
+            recorded: Mutex::new(Vec::new()),
+            capture_runs: Mutex::new(runs.into_iter().collect()),
+            refuse_reason: None,
+        }
+    }
+
     pub fn refusing(reason: impl Into<String>) -> Self {
         Self {
             recorded: Mutex::new(Vec::new()),
+            capture_runs: Mutex::new(VecDeque::new()),
             refuse_reason: Some(reason.into()),
         }
     }
@@ -343,6 +456,31 @@ impl ProcessRunner for FakeProcessRunner {
         Ok(LaunchReceipt {
             pid: Some(4242),
             list_file_path: None,
+        })
+    }
+
+    fn spawn_capture(&self, spec: &ProcessSpec) -> Result<RunHandle, ProcessLaunchError> {
+        if let Some(reason) = &self.refuse_reason {
+            return Err(ProcessLaunchError::Refused {
+                program: spec.program.display().to_string(),
+                reason: reason.clone(),
+            });
+        }
+        if let Ok(mut guard) = self.recorded.lock() {
+            guard.push(spec.clone());
+        }
+        let script = self
+            .capture_runs
+            .lock()
+            .ok()
+            .and_then(|mut runs| runs.pop_front())
+            .unwrap_or(FakeShellRun::Output {
+                chunks: Vec::new(),
+                exit_code: 0,
+            });
+        shell::fake_run_handle(script).map_err(|err| ProcessLaunchError::Spawn {
+            program: spec.program.display().to_string(),
+            reason: err.to_string(),
         })
     }
 }
@@ -388,6 +526,7 @@ mod tests {
             )],
             cwd: Some(PathBuf::from(r"S:\Projects\helm")),
             temp_list_file: None,
+            placeholder_list_file: None,
         };
         let receipt = runner.spawn_detached(&spec).expect("fake launch succeeds");
         assert!(receipt.pid.is_some());
@@ -420,6 +559,7 @@ mod tests {
                 quote_after_prefix: true,
                 trailing_args: vec!["/deletepathfile".to_owned()],
             }),
+            placeholder_list_file: None,
         };
         let err = OsProcessRunner
             .spawn_detached(&spec)
@@ -479,5 +619,87 @@ mod tests {
 
         let quoted = format_prefix_quoted_arg("/path:", Path::new(r#"S:\my repo\a"b.txt"#));
         assert_eq!(quoted, OsString::from(r#"/path:"S:\my repo\a""b.txt""#));
+    }
+
+    #[test]
+    fn spawn_capture_streams_output_and_cleans_up_placeholder_list_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let prefix = format!("helm-user-cmd-test-{}-", std::process::id());
+        let fake = FakeProcessRunner::with_capture_runs([crate::shell::FakeShellRun::Output {
+            chunks: vec![crate::shell::OutputChunk {
+                stream: crate::shell::OutputStream::Stdout,
+                bytes: b"hello captured\n".to_vec(),
+            }],
+            exit_code: 0,
+        }]);
+        let spec = ProcessSpec {
+            program: PathBuf::from("tool"),
+            args: vec![
+                OsString::from("--files-from"),
+                OsString::from("__HELM_LIST_FILE__"),
+            ],
+            windows_raw_args: Vec::new(),
+            cwd: Some(dir.path().to_path_buf()),
+            temp_list_file: None,
+            placeholder_list_file: Some(PlaceholderListFileSpec {
+                prefix: prefix.clone(),
+                encoding: ListFileEncoding::Utf8,
+                paths: vec![dir.path().join("a & b.txt")],
+                token: "__HELM_LIST_FILE__".to_owned(),
+            }),
+        };
+        let handle = fake.spawn_capture(&spec).expect("fake capture succeeds");
+        let mut saw_output = Vec::new();
+        let mut exit = None;
+        while let Ok(Ok(event)) = handle.recv() {
+            match event {
+                crate::shell::RunEvent::Chunk(chunk) => saw_output.extend_from_slice(&chunk.bytes),
+                crate::shell::RunEvent::Finished(done) => {
+                    exit = Some(done);
+                    break;
+                }
+            }
+        }
+        assert_eq!(saw_output, b"hello captured\n");
+        assert_eq!(exit, Some(crate::shell::RunExit::Exited(0)));
+        assert_eq!(fake.recorded(), vec![spec]);
+
+        // Real OS capture with current test binary (`--help`) + temp list file cleanup on exit.
+        let real_spec = ProcessSpec {
+            program: std::env::current_exe().expect("current_exe"),
+            args: vec![OsString::from("--help")],
+            windows_raw_args: Vec::new(),
+            cwd: Some(dir.path().to_path_buf()),
+            temp_list_file: None,
+            placeholder_list_file: Some(PlaceholderListFileSpec {
+                prefix: prefix.clone(),
+                encoding: ListFileEncoding::Utf8,
+                paths: vec![dir.path().join("item one.txt")],
+                token: "__UNUSED_TOKEN__".to_owned(),
+            }),
+        };
+        let real_handle = OsProcessRunner
+            .spawn_capture(&real_spec)
+            .expect("real capture succeeds");
+        let mut real_out = Vec::new();
+        let mut real_exit = None;
+        while let Ok(Ok(event)) = real_handle.recv() {
+            match event {
+                crate::shell::RunEvent::Chunk(chunk) => real_out.extend_from_slice(&chunk.bytes),
+                crate::shell::RunEvent::Finished(done) => {
+                    real_exit = Some(done);
+                    break;
+                }
+            }
+        }
+        assert_eq!(real_exit, Some(crate::shell::RunExit::Exited(0)));
+        assert!(!real_out.is_empty(), "expected stdout from --help");
+
+        let leaked: Vec<_> = fs::read_dir(std::env::temp_dir())
+            .expect("read temp dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+            .collect();
+        assert!(leaked.is_empty(), "list file leaked after exit: {leaked:?}");
     }
 }

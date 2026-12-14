@@ -1,6 +1,6 @@
 ## 1. Platform runner capture extension
 
-- [ ] 1.1 Extend `helm-platform::process_runner` (`ProcessRunner`) with shell-free `spawn_capture(&self, spec: &ProcessSpec) -> Result<RunHandle, ProcessLaunchError>` reusing `helm_platform::shell` job-object/process-group isolation, `USER_CMD_PATH_LIST_PREFIX`, private `0600`/exclusive UTF-8 list-file creation helper (`create_temp_list_file`), and `FakeProcessRunner` capture scripting; verify `cargo test -p helm-platform --lib process_runner::`.
+- [x] 1.1 Extend `helm-platform::process_runner` (`ProcessRunner`) with shell-free `spawn_capture(&self, spec: &ProcessSpec) -> Result<RunHandle, ProcessLaunchError>` reusing `helm_platform::shell` job-object/process-group isolation, `USER_CMD_PATH_LIST_PREFIX`, private `0600`/exclusive UTF-8 list-file creation helper (`create_temp_list_file`), and `FakeProcessRunner` capture scripting; verify `cargo test -p helm-platform --lib process_runner::`.
 
 ## 2. Core user-command store, placeholder expander & settings
 

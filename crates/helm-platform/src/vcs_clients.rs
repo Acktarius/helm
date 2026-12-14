@@ -349,6 +349,7 @@ pub fn build_tortoise_spec(
         windows_raw_args,
         cwd,
         temp_list_file,
+        placeholder_list_file: None,
     }
 }
 
