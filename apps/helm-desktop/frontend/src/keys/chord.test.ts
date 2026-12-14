@@ -62,6 +62,23 @@ describe("transcribing a key event", () => {
     expect(chordFromEvent(press(",", { ctrlKey: true }))).toBe("Ctrl+Comma");
   });
 
+  it.each([
+    ["Backslash", "ž", "Ctrl+\\"],
+    ["Backslash", "#", "Ctrl+\\"],
+    ["Equal", "+", "Ctrl+Equal"],
+    ["Backquote", "Dead", "Ctrl+`"],
+    ["Comma", ";", "Ctrl+Comma"],
+  ])("reads Ctrl plus the %s key by position when the layout types %s", (code, key, expected) => {
+    expect(chordFromEvent({ ...press(key, { ctrlKey: true }), code })).toBe(expected);
+  });
+
+  it("keeps layout characters for plain typing, AltGr and letters", () => {
+    expect(chordFromEvent({ ...press("ž"), code: "Backslash" })).toBe("Ž");
+    expect(chordFromEvent({ ...press("Dead"), code: "Backquote" })).toBeNull();
+    expect(chordFromEvent({ ...press("Dead", { ctrlKey: true, altKey: true }), code: "Backquote" })).toBeNull();
+    expect(chordFromEvent({ ...press("w", { ctrlKey: true }), code: "Comma" })).toBe("Ctrl+W");
+  });
+
   it("names the numeric pad by physical code, not by character", () => {
     // `NumpadAdd` and the `+` above a QWERTY row produce the same `key`, and
     // core binds only the pad one (`select.pattern`).
