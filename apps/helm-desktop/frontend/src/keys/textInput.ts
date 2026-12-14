@@ -13,7 +13,9 @@ export interface TextInputKeyEvent {
 }
 
 export function isTextEntryKey(event: TextInputKeyEvent, composing = false): boolean {
-  if (composing || event.isComposing || event.keyCode === 229 || event.key === "Dead" || event.key === "Process") return true;
+  // Ctrl (without AltGr) on a dead key composes nothing; it is a shortcut.
+  const dead = event.key === "Dead" && (!event.ctrlKey || event.altKey);
+  if (composing || event.isComposing || event.keyCode === 229 || dead || event.key === "Process") return true;
   if (event.metaKey || [...event.key].length !== 1) return false;
   const altGraph = event.getModifierState?.("AltGraph") === true || (event.ctrlKey && event.altKey);
   return altGraph && isEditableTarget(event.target);

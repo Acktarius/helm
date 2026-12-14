@@ -39,7 +39,9 @@ activation targets only the current row, or a click that still matches the
 rendered listing. Remote paths, archive members, missing files, and
 unsupported runnables refuse with a typed error instead of guessing a shell
 command. **Backspace** / **Ctrl+PgUp** go to the parent; **Ctrl+\\** (or
-**Ctrl+<** where `\` needs AltGr) jumps to the drive root.
+**Ctrl+<** where `\` needs AltGr) jumps to the drive root. In the desktop app,
+Ctrl shortcuts on the `\`, `=`, `,` and `` ` `` keys go by the key's position on a US
+keyboard, so they work on any layout.
 
 With a file list focused, type the start of a filename to jump to it. This
 moves the cursor and keeps your marks and filter. After a one-second pause,

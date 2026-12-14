@@ -71,6 +71,19 @@ const NUMPAD_CODES: Readonly<Record<string, string>> = {
   NumpadDivide: "Num /",
 };
 
+/**
+ * Punctuation keys identified by position when held with Ctrl, so these
+ * shortcuts do not depend on the keyboard layout. On Slovenian the US `\`, `=`
+ * and `` ` `` keys type `ž`, `+` and a dead key. Covers the punctuation keys
+ * the default keymap binds.
+ */
+const CTRL_PUNCTUATION_CODES: Readonly<Record<string, string>> = {
+  Backquote: "`",
+  Backslash: "\\",
+  Comma: "Comma",
+  Equal: "Equal",
+};
+
 /** Keys that are only modifiers — pressing one is not a chord. */
 const MODIFIER_KEYS: ReadonlySet<string> = new Set([
   "Control",
@@ -137,6 +150,13 @@ function keyName(event: KeyEventLike): string | null {
   const numpad = event.code ? NUMPAD_CODES[event.code] : undefined;
   if (numpad) {
     return numpad;
+  }
+
+  // An ASCII letter or digit still goes by the layout: Dvorak types `w` on the
+  // US comma key, and Ctrl+W must stay Ctrl+W there.
+  const punctuation = event.code ? CTRL_PUNCTUATION_CODES[event.code] : undefined;
+  if (punctuation && event.ctrlKey && !event.altKey && !event.shiftKey && !/^[a-z0-9]$/i.test(event.key)) {
+    return punctuation;
   }
 
   const renamed = DOM_KEY_RENAMES[event.key];
