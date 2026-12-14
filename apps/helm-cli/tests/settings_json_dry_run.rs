@@ -97,6 +97,7 @@ fn preview_reports_the_change_without_touching_the_store() {
         ("vcs.git", "false", json!(false), json!(false)),
         // Merge with SVN Changes: the SVN switch previews like the Git one.
         ("vcs.svn", "false", json!(false), json!(false)),
+        ("vcs.quick_actions", "false", json!(true), json!(false)),
     ] {
         let preview = success(settings(
             &store,

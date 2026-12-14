@@ -21,7 +21,7 @@
 
 ## 5. Headless CLI proof (`apps/helm-cli`)
 
-- [ ] 5.1 Wire `vcs.quick_actions` into `helm-cli settings get/set/show` (`--dry-run --json`) and add `helm-cli vcs run <git|svn> <action> [paths...] [--dry-run] [--json]` printing the resolved executable, argv, working directory, or typed gating reason; verify with CLI integration tests via `cargo test -p helm-cli --test integration vcs_quick_actions:: --jobs 2 -- --test-threads=2` and `settings_json_dry_run::`.
+- [x] 5.1 Wire `vcs.quick_actions` into `helm-cli settings get/set/show` (`--dry-run --json`) and add `helm-cli vcs run <git|svn> <action> [paths...] [--dry-run] [--json]` printing the resolved executable, argv, working directory, or typed gating reason; verify with CLI integration tests via `cargo test -p helm-cli --test integration vcs_quick_actions:: --jobs 2 -- --test-threads=2` and `settings_json_dry_run::`.
 
 ## 6. Desktop and TUI integration (`apps/helm-desktop`, `apps/helm-tui`)
 

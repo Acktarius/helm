@@ -113,6 +113,7 @@ mod space_usage_bench;
 mod suggestions;
 mod transfer_cli;
 mod trash_bin;
+mod vcs_cli;
 #[cfg(feature = "dev-fixtures")]
 mod trash_inventory_bench;
 mod undo_cli;
@@ -2004,6 +2005,11 @@ poll query group-status or cancel with folders.cancel using that same intent."
         #[command(subcommand)]
         action: shell_menu_cli::ShellMenuAction,
     },
+    /// Run or dry-run external VCS quick actions (`git` / `svn`).
+    Vcs {
+        #[command(subcommand)]
+        action: vcs_cli::VcsAction,
+    },
 }
 
 /// `helm-cli queue` subcommands (task 10.5).
@@ -2888,6 +2894,7 @@ fn run_main_inner() -> Result<i32, CliError> {
         }
         Commands::Connections { action } => run_connections(action),
         Commands::ShellMenu { action } => shell_menu_cli::run_shell_menu(action),
+        Commands::Vcs { action } => vcs_cli::run_vcs(action),
         Commands::Settings {
             store,
             saved_searches_store,
@@ -9767,7 +9774,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
          navigation.project_places={} history.keep_days={} history.keep_jobs={} \
          ops.undo_max_steps={} ops.undo_backup_max_mb={} archive.remember_passwords={} \
          performance.write_mode={} performance.ntfs_mft_scan={} \
-         vcs.git={} vcs.git_dim_ignored={} vcs.badge_position={} vcs.svn={}\n",
+         vcs.git={} vcs.git_dim_ignored={} vcs.badge_position={} vcs.svn={} vcs.quick_actions={}\n",
         theme_choice_str(snapshot.ui.theme),
         snapshot.ui.first_run_seen,
         snapshot.ui.pane_split_percent,
@@ -9830,6 +9837,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         git_dim_ignored,
         vcs_badge_position.as_str(),
         svn_enabled(&mut ws, &ctx)?,
+        vcs_quick_actions_enabled(&mut ws, &ctx)?,
     ))
 }
 
@@ -9861,6 +9869,23 @@ fn svn_enabled(ws: &mut Workspace, ctx: &DispatchContext) -> Result<bool, CliErr
     }
 }
 
+/// `[vcs] quick_actions` as core reports it (`Query::VcsQuickActionsSettings`).
+fn vcs_quick_actions_enabled(ws: &mut Workspace, ctx: &DispatchContext) -> Result<bool, CliError> {
+    match handle_query(
+        Some(ws),
+        &ctx.registry,
+        &ctx.keymap,
+        Query::VcsQuickActionsSettings,
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?
+    {
+        QueryResult::VcsQuickActionsSettings(settings) => Ok(settings.enabled),
+        other => unreachable!(
+            "Query::VcsQuickActionsSettings answers with VcsQuickActionsSettings, got {other:?}"
+        ),
+    }
+}
+
 /// Valid `settings set` field names, in the order `run_settings_show` prints
 /// them — shared by the unknown-field refusal so the two never drift apart.
 const SETTINGS_FIELD_NAMES: &str =
@@ -9872,7 +9897,7 @@ const SETTINGS_FIELD_NAMES: &str =
      find.record_recent_searches, find.use_system_index, archive.remember_passwords, performance.write_mode, performance.ntfs_mft_scan, favorites.record_health, navigation.record_recent_folders, \
      navigation.folder_suggestions, navigation.suggest_network_folders, \
      navigation.suggest_removable_folders, navigation.suggestion_exclusions, \
-     navigation.project_places, transfer.verify, transfer.speed_limit, history.keep_days, history.keep_jobs, ops.undo_max_steps, ops.undo_backup_max_mb, vcs.git, vcs.git_dim_ignored, vcs.badge_position, vcs.svn";
+     navigation.project_places, transfer.verify, transfer.speed_limit, history.keep_days, history.keep_jobs, ops.undo_max_steps, ops.undo_backup_max_mb, vcs.git, vcs.git_dim_ignored, vcs.badge_position, vcs.svn, vcs.quick_actions";
 
 /// Parse a settings boolean value strictly (`true`/`false`), naming `field`
 /// on refusal. Shared by every boolean settings field rather than repeating
@@ -10036,12 +10061,16 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         };
         return Ok(Command::SetVcsBadgePosition { position });
     }
-    if matches!(field, "vcs.git" | "vcs.git_dim_ignored" | "vcs.svn") {
+    if matches!(
+        field,
+        "vcs.git" | "vcs.git_dim_ignored" | "vcs.svn" | "vcs.quick_actions"
+    ) {
         // Use the same guarded commands as the desktop and TUI switches.
         let enabled = parse_settings_bool(field, value)?;
         return Ok(match field {
             "vcs.git" => Command::SetGitEnabled { enabled },
             "vcs.git_dim_ignored" => Command::SetGitDimIgnored { enabled },
+            "vcs.quick_actions" => Command::SetVcsQuickActionsEnabled { enabled },
             _ => Command::SetSvnEnabled { enabled },
         });
     }
