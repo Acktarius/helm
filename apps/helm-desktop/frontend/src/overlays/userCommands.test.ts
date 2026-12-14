@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { CommandInfo, UserCommandSnapshot } from "../generated/api";
+import type { CommandInfo, ContextScope, UserCommandSnapshot } from "../generated/api";
+import { projectContextMenu } from "../context-menu/contextMenuModel";
+import { folderMenuAction, projectFolderContextMenu } from "../context-menu/folderContextMenu";
 import {
   MAX_INLINE_PINNED_TOOLBAR,
   USER_COMMAND_PIN_PREFIX,
@@ -61,5 +63,36 @@ describe("userCommands helpers", () => {
   it("round-trips multiline argument lists cleanly without shell parsing", () => {
     const args = ["--inspect", "{cursor_path}", "literal with spaces & quotes \"hi\""];
     expect(parseArgsLines(formatArgsLines(args))).toEqual(args);
+  });
+
+  it("projects saved user commands into item and folder context menus with captured folder scope", () => {
+    const userCommands = [sampleUserCommand("git-status", "Git: Status (short)")];
+    const itemEntries = projectContextMenu([], { userCommands });
+    expect(itemEntries).toEqual([
+      expect.objectContaining({
+        kind: "command",
+        id: "user:git-status",
+        title: "Git: Status (short)",
+      }),
+    ]);
+
+    const folderEntries = projectFolderContextMenu([], { userCommands });
+    const entry = folderEntries.find((e) => e.kind === "command" && e.id === "user:git-status");
+    expect(entry).toBeDefined();
+
+    const scope: ContextScope = {
+      token: 42,
+      revision: 1,
+      name: "repo",
+      count: 1,
+      parent_only: false,
+      folder: { pane: "left", tab: 1, source_id: 1, path: "S:\\Projects\\helm" },
+    };
+    const action = entry && entry.kind === "command" ? folderMenuAction(entry, scope) : null;
+    expect(action).toEqual({
+      kind: "userCommand",
+      id: "git-status",
+      scope,
+    });
   });
 });

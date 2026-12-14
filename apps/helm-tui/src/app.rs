@@ -710,7 +710,7 @@ pub struct App {
     git_setting: Option<bool>,
     svn_setting: Option<bool>,
     vcs_quick_actions_setting: bool,
-    pending_user_command_confirm: Option<String>,
+    pending_user_command_confirm: Option<helm_api::UserCommandRunPlan>,
     help: Option<HelpScreen>,
     help_return: bool,
     connections: Option<ConnectionManagerState>,
@@ -1516,6 +1516,9 @@ impl App {
         args: serde_json::Value,
         binding_chord: Option<String>,
     ) -> FeedOutcome {
+        // Any newly dispatched command cancels any pending user-command confirmation
+        // so a second invocation never silently confirms without explicit y/Enter.
+        self.pending_user_command_confirm = None;
         // File dialogs normally prepare an action before dispatching it. Let
         // core refuse the command before any dialog can use the hidden list.
         if id.starts_with("file.") && id != "file.clipboard_offer_lost" && self.tree_is_focused() {
@@ -1682,59 +1685,7 @@ impl App {
             return self.open_managed_command(id, args, binding_chord);
         }
         if let Some(user_id) = id.strip_prefix("user:") {
-            let confirmed = self
-                .pending_user_command_confirm
-                .as_deref()
-                .is_some_and(|pending| pending == user_id);
-            let result = self.shell.with_workspace(|ws, reg, _| {
-                handle_command(
-                    ws,
-                    reg,
-                    Command::RunUserCommand(Box::new(helm_api::UserCommandRunRequest {
-                        id: user_id.to_owned(),
-                        scope: None,
-                        dry_run: false,
-                        confirmed,
-                    })),
-                )
-            });
-            return match result {
-                Ok(Some(QueryResult::UserCommandOutcome(outcome))) => {
-                    match *outcome {
-                        helm_api::UserCommandRunOutcome::ConfirmationRequired { plan } => {
-                            self.pending_user_command_confirm = Some(plan.id.clone());
-                            self.last_error = Some(format!(
-                                "Confirm `{}` ({} {}): run again to confirm.",
-                                plan.title,
-                                plan.program,
-                                plan.args.join(" ")
-                            ));
-                        }
-                        helm_api::UserCommandRunOutcome::StartedCapture { plan, .. } => {
-                            self.pending_user_command_confirm = None;
-                            self.refresh_dock_output();
-                            self.place_notice = Some(format!("Running {}", plan.title));
-                        }
-                        helm_api::UserCommandRunOutcome::LaunchedDetached { plan }
-                        | helm_api::UserCommandRunOutcome::LaunchedTerminal { plan }
-                        | helm_api::UserCommandRunOutcome::DryRun { plan } => {
-                            self.pending_user_command_confirm = None;
-                            self.place_notice = Some(format!("Launched {}", plan.title));
-                        }
-                    }
-                    self.record_outcome(FeedOutcome::Executed { id })
-                }
-                Ok(_) => {
-                    self.pending_user_command_confirm = None;
-                    self.record_outcome(FeedOutcome::Executed { id })
-                }
-                Err(err) => {
-                    self.pending_user_command_confirm = None;
-                    self.record_outcome(FeedOutcome::Failed {
-                        message: format_actionable_api_error(&err),
-                    })
-                }
-            };
+            return self.execute_user_command(user_id, false);
         }
         if id == "palette.open" {
             return match self.open_palette() {
@@ -3817,6 +3768,15 @@ impl App {
 
         // A place result stays in the status line until the next key.
         self.place_notice = None;
+        if let Some(plan) = self.pending_user_command_confirm.take() {
+            if matches!(event.code, KeyCode::Char('y' | 'Y') | KeyCode::Enter)
+                && event.modifiers.is_empty()
+            {
+                return self.execute_user_command(&plan.id, true);
+            }
+            self.place_notice = Some(format!("Cancelled {}", plan.title));
+            return FeedOutcome::Ignored;
+        }
         if !tree_focused && self.quick_view.is_some() && event.modifiers.is_empty() {
             if let Some(outcome) = self.handle_quick_view_key(event.code) {
                 return outcome;
@@ -14101,6 +14061,20 @@ impl App {
         if let Some(err) = &self.last_error {
             return Some((format!("Error: {err}"), theme.failure));
         }
+        if let Some(plan) = &self.pending_user_command_confirm {
+            let args = if plan.args.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", plan.args.join(" "))
+            };
+            return Some((
+                format!(
+                    "Confirm `{}` [y/Enter run, Esc/n cancel]: {}{}",
+                    plan.title, plan.program, args
+                ),
+                theme.warning,
+            ));
+        }
         if self.folder_open.is_some() {
             return Some(("Opening folder…".into(), theme.muted));
         }
@@ -14147,6 +14121,53 @@ impl App {
             ));
         }
         None
+    }
+
+    fn execute_user_command(&mut self, user_id: &str, confirmed: bool) -> FeedOutcome {
+        let id = format!("user:{user_id}");
+        let result = self.shell.with_workspace(|ws, reg, _| {
+            handle_command(
+                ws,
+                reg,
+                Command::RunUserCommand(Box::new(helm_api::UserCommandRunRequest {
+                    id: user_id.to_owned(),
+                    scope: None,
+                    dry_run: false,
+                    confirmed,
+                })),
+            )
+        });
+        match result {
+            Ok(Some(QueryResult::UserCommandOutcome(outcome))) => {
+                match *outcome {
+                    helm_api::UserCommandRunOutcome::ConfirmationRequired { plan } => {
+                        self.pending_user_command_confirm = Some(plan);
+                    }
+                    helm_api::UserCommandRunOutcome::StartedCapture { plan, .. } => {
+                        self.pending_user_command_confirm = None;
+                        self.refresh_dock_output();
+                        self.place_notice = Some(format!("Running {}", plan.title));
+                    }
+                    helm_api::UserCommandRunOutcome::LaunchedDetached { plan }
+                    | helm_api::UserCommandRunOutcome::LaunchedTerminal { plan }
+                    | helm_api::UserCommandRunOutcome::DryRun { plan } => {
+                        self.pending_user_command_confirm = None;
+                        self.place_notice = Some(format!("Launched {}", plan.title));
+                    }
+                }
+                self.record_outcome(FeedOutcome::Executed { id })
+            }
+            Ok(_) => {
+                self.pending_user_command_confirm = None;
+                self.record_outcome(FeedOutcome::Executed { id })
+            }
+            Err(err) => {
+                self.pending_user_command_confirm = None;
+                self.record_outcome(FeedOutcome::Failed {
+                    message: format_actionable_api_error(&err),
+                })
+            }
+        }
     }
 
     fn record_outcome(&mut self, outcome: FeedOutcome) -> FeedOutcome {

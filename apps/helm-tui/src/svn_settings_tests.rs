@@ -199,3 +199,82 @@ fn user_commands_appear_in_tui_palette_and_run_capture() {
         other => panic!("expected CmdlineRuns, got {other:?}"),
     }
 }
+
+#[test]
+fn user_command_confirm_gate_is_visible_cancels_on_escape_and_runs_only_on_y() {
+    let disk = tempfile::tempdir().unwrap();
+    let mut app = crate::test_support::open_isolated_app_with_settings(
+        disk.path(),
+        "version = 1\n[ui]\npinned_commands = []\n",
+    );
+    let defs = vec![helm_api::UserCommandDefinition {
+        id: "confirm-echo".to_owned(),
+        title: "Confirm Echo".to_owned(),
+        program: std::env::current_exe().unwrap().display().to_string(),
+        args: vec!["--help".to_owned()],
+        cwd: helm_api::UserCommandCwd::ActiveDir,
+        run_mode: helm_api::UserCommandRunMode::Capture,
+        confirm: true,
+    }];
+    app.shell
+        .with_workspace(|ws, registry, _| {
+            helm_core::handle_command(
+                ws,
+                registry,
+                helm_api::Command::SaveUserCommands { commands: defs },
+            )
+        })
+        .unwrap();
+
+    let run_count = |app: &App| -> usize {
+        match app
+            .shell
+            .with_workspace(|ws, registry, keymap| {
+                handle_query(Some(ws), registry, keymap, Query::CmdlineRuns)
+            })
+            .unwrap()
+        {
+            QueryResult::CmdlineRuns(snap) => snap.runs.len(),
+            other => panic!("expected CmdlineRuns, got {other:?}"),
+        }
+    };
+
+    // 1. Trigger via palette: must show visible confirmation banner and NOT spawn.
+    app.open_palette().unwrap();
+    for ch in "Confirm Echo".chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(
+        run_count(&app),
+        0,
+        "confirm=true must not spawn on first trigger"
+    );
+
+    let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
+    let rendered = draw(&mut app, &mut terminal);
+    assert!(
+        rendered.contains("Confirm `Confirm Echo`") && rendered.contains("y/Enter"),
+        "expected visible confirmation prompt in rendered status bar, got:\n{rendered}"
+    );
+
+    // 2. Pressing Esc must cancel the pending confirmation without spawning.
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(run_count(&app), 0, "Esc must cancel without spawning");
+
+    // 3. Running the same command again from palette must ask again, NOT auto-confirm.
+    app.open_palette().unwrap();
+    for ch in "Confirm Echo".chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(
+        run_count(&app),
+        0,
+        "second invocation after cancel must still require confirm"
+    );
+
+    // 4. Pressing 'y' while the banner is active confirms and spawns once.
+    app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+    assert_eq!(run_count(&app), 1, "pressing y must confirm and spawn once");
+}

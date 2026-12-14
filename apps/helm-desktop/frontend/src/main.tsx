@@ -143,6 +143,10 @@ import { placeFeedback } from "./overlays/placeFeedback";
 import { PlaceFeedback } from "./overlays/PlaceFeedbackView";
 import { shouldSuppressChords } from "./overlays/suppress";
 import { LocationsOverlay } from "./overlays/LocationsOverlay";
+import {
+  UserCommandConfirmDialog,
+  type PendingUserCommandConfirm,
+} from "./overlays/UserCommandConfirmDialog";
 import { AddNetworkLocationOverlay } from "./overlays/AddNetworkLocationOverlay";
 import { type NetworkLocationDraft } from "./overlays/addNetworkLocation";
 import { captureFolderContext, loadHotlist } from "./overlays/hotlist";
@@ -6181,6 +6185,8 @@ function App(props: AppProps) {
         includeHelmItems: false,
         fallbackToHelmMenu: false,
       });
+    } else if (action.kind === "userCommand") {
+      await runUserCommand(action.id, { scope: action.scope });
     } else {
       try {
         if (action.id === "hotlist.add") {
@@ -6253,6 +6259,12 @@ function App(props: AppProps) {
         }
         if (id.startsWith("vcs.")) {
           await execute(id, intent.scope ? { scope: intent.scope } : undefined);
+          return;
+        }
+        if (id.startsWith(USER_COMMAND_PIN_PREFIX)) {
+          await runUserCommand(id.slice(USER_COMMAND_PIN_PREFIX.length), {
+            scope: intent.scope,
+          });
           return;
         }
         if (requiresInlineRename(id)) {
@@ -8030,61 +8042,19 @@ function App(props: AppProps) {
           void queue.openDetails(jobId);
         }}
       />
-      <Show when={pendingUserCommandConfirm()}>
+      <Show when={pendingUserCommandConfirm()} keyed>
         {(pending) => (
-          <dialog
-            open
-            class="shell-overlay"
-            aria-modal="true"
-            aria-label={`Confirm ${pending().plan.title}`}
-            data-testid="user-command-confirm-dialog"
-          >
-            <div class="shell-overlay__panel">
-              <div class="shell-overlay__head">
-                <h2 class="shell-overlay__title">Run {pending().plan.title}?</h2>
-              </div>
-              <div class="shell-overlay__body">
-                <p class="appearance-choice__help">
-                  Program: <code>{pending().plan.program}</code>
-                </p>
-                <Show when={pending().plan.args.length > 0}>
-                  <p class="appearance-choice__help">
-                    Arguments: <code>{pending().plan.args.join(" ")}</code>
-                  </p>
-                </Show>
-                <Show when={pending().plan.cwd}>
-                  <p class="appearance-choice__help">
-                    Folder: <code>{pending().plan.cwd}</code>
-                  </p>
-                </Show>
-                <div class="settings-user-commands__bar">
-                  <button
-                    type="button"
-                    class="shell-overlay__btn shell-overlay__btn--primary"
-                    data-testid="user-command-confirm-run"
-                    onClick={() => {
-                      const current = pending();
-                      setPendingUserCommandConfirm(null);
-                      void runUserCommand(current.plan.id, {
-                        scope: current.scope,
-                        confirmed: true,
-                      });
-                    }}
-                  >
-                    Run command
-                  </button>
-                  <button
-                    type="button"
-                    class="shell-overlay__btn"
-                    data-testid="user-command-confirm-cancel"
-                    onClick={() => setPendingUserCommandConfirm(null)}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            </div>
-          </dialog>
+          <UserCommandConfirmDialog
+            pending={pending}
+            onConfirm={(current: PendingUserCommandConfirm) => {
+              setPendingUserCommandConfirm(null);
+              void runUserCommand(current.plan.id, {
+                scope: current.scope,
+                confirmed: true,
+              });
+            }}
+            onCancel={() => setPendingUserCommandConfirm(null)}
+          />
         )}
       </Show>
       <CommandDock dock={dock} runs={dockRuns} bindings={dockBindings()} focusHint={dockBindingHint("cmdline.focus")}
@@ -8220,7 +8190,8 @@ function App(props: AppProps) {
                 const restore = restorePreviousAvailable(intent.side, intent.tab);
                 const system = systemMenuAvailable();
                 const vcs = vcsQuickActionsAvailableFor(workspace(), intent.side, intent.tab);
-                if (!restore && !system && !vcs.git && !vcs.svn) {
+                const userCmds = userCommandsSnapshot()?.commands ?? [];
+                if (!restore && !system && !vcs.git && !vcs.svn && userCmds.length === 0) {
                   return projectContextMenu(fnBarCommands() ?? []);
                 }
                 const singleFileTarget =
@@ -8231,6 +8202,7 @@ function App(props: AppProps) {
                   gitQuickActionsAvailable: vcs.git,
                   svnQuickActionsAvailable: vcs.svn,
                   singleFileTarget,
+                  userCommands: userCmds,
                 });
               })()
             }
@@ -8282,6 +8254,7 @@ function App(props: AppProps) {
                 systemMenuAvailable: systemMenuAvailable(),
                 gitQuickActionsAvailable: vcs.git,
                 svnQuickActionsAvailable: vcs.svn,
+                userCommands: userCommandsSnapshot()?.commands ?? [],
               });
             })()}
             onActivate={(_id, entry) => void activateOpenFolderContextMenu(intent, entry)}

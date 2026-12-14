@@ -58,6 +58,8 @@ export interface FolderMenuAvailability {
   gitQuickActionsAvailable?: boolean;
   /** `TabSnapshot.svn_quick_actions_available` for the captured folder's tab. */
   svnQuickActionsAvailable?: boolean;
+  /** User-defined commands from `commands.toml`, appended as a flat section. */
+  userCommands?: readonly { id: string; title: string }[];
 }
 
 type FolderRosterEntry =
@@ -166,6 +168,17 @@ export function projectFolderContextMenu(
     }
     groups[groups.length - 1]?.push(entry);
   }
+  if (availability.userCommands && availability.userCommands.length > 0) {
+    groups.push(
+      availability.userCommands.map((cmd): ContextMenuCommand => ({
+        kind: "command",
+        id: `user:${cmd.id}`,
+        title: cmd.title,
+        shortcut: "",
+        testId: contextMenuItemTestId(`folder.user.${cmd.id}`),
+      })),
+    );
+  }
   return groups
     .filter((group) => group.length > 0)
     .flatMap((group, index) =>
@@ -181,7 +194,8 @@ export type FolderMenuAction =
   | { kind: "name"; id: string; token: number }
   | { kind: "execute"; id: string; args?: Record<string, unknown> }
   | { kind: "properties"; folder: FolderTarget }
-  | { kind: "systemMenu"; folder: FolderTarget };
+  | { kind: "systemMenu"; folder: FolderTarget }
+  | { kind: "userCommand"; id: string; scope: ContextScope };
 
 /** Map an entry to its folder action; `null` without a typed folder scope. */
 export function folderMenuAction(
@@ -190,6 +204,9 @@ export function folderMenuAction(
 ): FolderMenuAction | null {
   const folder = scope?.folder;
   if (scope == null || folder == null) return null;
+  if (entry.id.startsWith("user:")) {
+    return { kind: "userCommand", id: entry.id.slice("user:".length), scope };
+  }
   switch (entry.id) {
     case "file.clipboard_paste":
       return { kind: "paste", destination: { pane: folder.pane, tab: folder.tab, path: folder.path } };

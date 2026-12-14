@@ -264,6 +264,7 @@ fn try_update(
             project_places: None,
             history_keep_days: None,
             history_keep_jobs: None,
+            pinned_commands: None,
             dry_run: None,
         },
     )

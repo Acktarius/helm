@@ -43,6 +43,8 @@ export interface ContextMenuAvailability {
   svnQuickActionsAvailable?: boolean;
   /** True when the context menu targets a single file row (gates `Diff…`). */
   singleFileTarget?: boolean;
+  /** User-defined commands from `commands.toml`, appended as a flat section. */
+  userCommands?: readonly { id: string; title: string }[];
 }
 
 /** Desktop-owned order; shortcut hints still come from the live registry. */
@@ -261,6 +263,18 @@ export function projectContextMenu(
       shortcut,
       testId: rosterEntry.alias?.testId ?? contextMenuItemTestId(command.id),
     });
+  }
+
+  if (!options?.parentOnly && options?.userCommands && options.userCommands.length > 0) {
+    groups.push(
+      options.userCommands.map((cmd): ContextMenuCommand => ({
+        kind: "command",
+        id: `user:${cmd.id}`,
+        title: cmd.title,
+        shortcut: "",
+        testId: contextMenuItemTestId(`user.${cmd.id}`),
+      })),
+    );
   }
 
   return groups

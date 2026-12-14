@@ -106,6 +106,7 @@ fn update_settings(record_recent_searches: Option<bool>) -> Command {
         project_places: None,
         history_keep_days: None,
         history_keep_jobs: None,
+        pinned_commands: None,
         dry_run: None,
     }
 }

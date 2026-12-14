@@ -191,7 +191,8 @@ export function UserCommandsCard(props: UserCommandsCardProps) {
       </div>
       <p class="appearance-choice__help">
         Run your own external tools and cross-platform Git/SVN presets from commands.toml without shell interpolation.
-        Capture runs stream into the Command Dock drawer. Applies immediately.
+        Capture runs stream into the Command Dock drawer. Applies immediately. Reset to default clears all saved
+        commands in commands.toml and removes user-command pins from the toolbar.
       </p>
       <Show when={props.snapshot.path}>
         <p class="appearance-choice__help" data-testid="user-cmd-store-path">
@@ -276,7 +277,11 @@ export function UserCommandsCard(props: UserCommandsCardProps) {
         <button
           type="button"
           class="shell-overlay__btn"
-          disabled={busy() || props.snapshot.commands.length === 0}
+          disabled={
+            busy() ||
+            (props.snapshot.commands.length === 0 &&
+              !props.pinnedCommands.some((p) => p.startsWith(USER_COMMAND_PIN_PREFIX)))
+          }
           data-testid="user-cmd-reset"
           onClick={() => void resetToDefault()}
         >
