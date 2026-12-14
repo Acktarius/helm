@@ -6121,6 +6121,13 @@ expression: rendered
                     "null"
                   ]
                 },
+                "context_menu": {
+                  "description": "Default right-click context menu (`helm` or `system`). Core validates the choice.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "cursor_style": {
                   "description": "`[ui] cursor_style` — `outline | thin | bar | underline`. `String`, not [`CursorStyleChoice`] — see `preset`'s doc comment.",
                   "default": null,
@@ -7750,6 +7757,25 @@ expression: rendered
               "type": "string"
             }
           }
+        }
+      ]
+    },
+    "ContextMenuMode": {
+      "description": "Which menu opens on a plain right-click in the desktop file panes.",
+      "oneOf": [
+        {
+          "description": "Helm's own fast context menu (default). Shift+Right-click opens Explorer on Windows.",
+          "type": "string",
+          "enum": [
+            "helm"
+          ]
+        },
+        {
+          "description": "Windows Explorer's native context menu with quick Helm actions at the top. Shift+Right-click opens Helm's menu. Ignored on macOS/Linux (Helm's menu is used).",
+          "type": "string",
+          "enum": [
+            "system"
+          ]
         }
       ]
     },
@@ -36456,6 +36482,15 @@ expression: rendered
           "description": "Whether the command dock is shown by default.",
           "default": true,
           "type": "boolean"
+        },
+        "context_menu": {
+          "description": "Which menu opens on a plain right-click in the desktop file panes (`helm` = Helm's menu, `system` = Windows Explorer menu with Helm items).\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",
+          "default": "helm",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ContextMenuMode"
+            }
+          ]
         },
         "cursor_style": {
           "description": "Active row indicator (cursor) style; default `outline`.\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",

@@ -4,6 +4,11 @@ export type DesktopShellMenuTargetKind = "items" | "folder_background";
 
 export type HelmDelegatedVerb = "cut" | "copy" | "paste" | "delete" | "rename";
 
+export interface HelmMenuEntry {
+  id: string;
+  label: string;
+}
+
 export interface DesktopShellMenuRequest {
   target_kind: DesktopShellMenuTargetKind;
   paths: string[];
@@ -13,12 +18,14 @@ export interface DesktopShellMenuRequest {
   extended_verbs: boolean;
   dark_mode: boolean;
   keyboard: boolean;
+  helm_items?: HelmMenuEntry[];
 }
 
 export type DesktopShellMenuOutcome =
   | { kind: "cancelled" }
   | { kind: "invoked"; verb?: string }
-  | { kind: "delegate_to_helm"; verb: HelmDelegatedVerb };
+  | { kind: "delegate_to_helm"; verb: HelmDelegatedVerb }
+  | { kind: "helm_action"; id: string };
 
 export interface ShellMenuCommandError {
   kind: "refused" | "unavailable" | "cancelled" | "timed_out" | "worker_crashed";
@@ -31,6 +38,14 @@ export async function isSystemShellMenuAvailable(): Promise<boolean> {
     return await invoke<boolean>("shell_menu_available");
   } catch {
     return false;
+  }
+}
+
+export async function warmSystemShellMenu(): Promise<void> {
+  try {
+    await invoke("warm_system_shell_menu");
+  } catch {
+    // Best-effort warm-up; ignore when no Tauri bridge or unsupported OS.
   }
 }
 

@@ -33,7 +33,7 @@ pub const MAX_ITEMS: usize = 1_000;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ShellMenuTarget {
-    /// One or more files/folders sharing the same parent directory.
+    /// One or more files/folders (same parent or across folders such as Find results).
     Items { paths: Vec<PathBuf> },
     /// Background of a directory (empty pane area / folder menu).
     FolderBackground { path: PathBuf },
@@ -64,29 +64,20 @@ impl ShellMenuRequest {
     /// Build a validated item-selection request.
     ///
     /// Refuses empty sets, oversized sets, relative paths, paths with NUL
-    /// bytes, paths whose DOS normalization would change the target (trailing
-    /// dots/spaces), and Phase-1 mixed-directory selections.
+    /// bytes, paths without a parent folder, and paths whose DOS normalization
+    /// would change the target (`.` / `..` or trailing dots/spaces). Accepts
+    /// both single-folder selections and multi-folder selections (e.g. Find
+    /// results).
     pub fn items(paths: Vec<PathBuf>) -> Result<Self, ShellMenuError> {
         Self::check_count(paths.len())?;
-        let mut common_parent: Option<PathBuf> = None;
         let mut normalized = Vec::with_capacity(paths.len());
         for path in paths {
             let clean = validate_and_normalize_path(&path)?;
-            let parent = clean.parent().ok_or_else(|| {
-                ShellMenuError::Refused(format!(
+            if clean.parent().is_none() {
+                return Err(ShellMenuError::Refused(format!(
                     "{} has no parent folder for an item shell menu",
                     path.display()
-                ))
-            })?;
-            match &common_parent {
-                None => common_parent = Some(parent.to_path_buf()),
-                Some(expected) if !same_parent_dir(expected, parent) => {
-                    return Err(ShellMenuError::Refused(
-                        "Windows Explorer menu requires all selected items to be in the same folder"
-                            .to_owned(),
-                    ));
-                }
-                Some(_) => {}
+                )));
             }
             normalized.push(clean);
         }
@@ -130,8 +121,18 @@ pub struct ShellMenuAnchor {
     pub exclude_rect: Option<[i32; 4]>,
 }
 
+/// One Helm action prepended above the Windows Explorer items in native-first
+/// (Total Commander-style) mode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelmMenuEntry {
+    /// Command identifier returned in [`ShellMenuOutcome::HelmAction`] if selected.
+    pub id: String,
+    /// Display text inserted into the native Win32 menu (may include `\t` accelerator hint).
+    pub label: String,
+}
+
 /// Presentation flags for a native popup request.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShellMenuOptions {
     /// Request extended verbs (`CMF_EXTENDEDVERBS`, e.g. when Shift is held).
     pub extended_verbs: bool,
@@ -139,6 +140,10 @@ pub struct ShellMenuOptions {
     pub dark_mode: bool,
     /// Opened from keyboard (preselect first item for arrow/accelerator nav).
     pub keyboard: bool,
+    /// Optional Helm commands inserted at the top of the native menu above a
+    /// separator (used when Windows Explorer is the default right-click menu).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub helm_items: Vec<HelmMenuEntry>,
 }
 
 /// One top-level item observed in a native shell context menu (used by `helm-cli`
@@ -193,6 +198,8 @@ pub enum ShellMenuOutcome {
     },
     /// The user picked a standard file verb that Helm should execute itself.
     DelegateToHelm { verb: HelmDelegatedVerb },
+    /// The user picked one of the Helm entries merged at the top of the native menu.
+    HelmAction { id: String },
 }
 
 /// Failure modes for native shell context menus.
@@ -234,6 +241,7 @@ pub(crate) enum WorkerRequest {
         verb: String,
         extended_verbs: bool,
     },
+    WarmUp,
     Shutdown,
 }
 
@@ -256,6 +264,7 @@ pub(crate) enum WorkerEvent {
     Items {
         items: Vec<ShellMenuItemInfo>,
     },
+    Warmed,
     Error {
         kind: WorkerErrorKind,
         message: String,
@@ -564,16 +573,10 @@ fn normalize_windows_verbatim(path: &Path) -> PathBuf {
     dunce::simplified(path).to_path_buf()
 }
 
-fn same_parent_dir(a: &Path, b: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        a.to_string_lossy()
-            .eq_ignore_ascii_case(&b.to_string_lossy())
-    }
-    #[cfg(not(windows))]
-    {
-        a == b
-    }
+#[cfg(windows)]
+pub(crate) fn same_parent_dir(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy()
+        .eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
 #[cfg(test)]
@@ -602,11 +605,12 @@ mod tests {
     }
 
     #[test]
-    fn refuses_mixed_parent_directories_in_phase_1() {
+    fn accepts_multi_folder_item_sets_for_find_results() {
         let a = abs("work/alpha/one.txt");
         let b = abs("work/beta/two.txt");
-        let err = ShellMenuRequest::items(vec![a, b]).expect_err("mixed folders must be refused");
-        assert!(matches!(err, ShellMenuError::Refused(msg) if msg.contains("same folder")));
+        let req = ShellMenuRequest::items(vec![a.clone(), b.clone()])
+            .expect("multi-folder items must be accepted");
+        assert_eq!(req.paths(), &[a, b]);
     }
 
     #[test]

@@ -2334,6 +2334,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some(theme.clone()),
             Some("use one of: system, dark, light, night-helm"),
         ),
+        CoreError::SettingsInvalidChoice { key, .. } if key == "ui.context_menu" => (
+            Kind::SettingsInvalidChoice,
+            Some(key.clone()),
+            Some("Set ui.context_menu to helm or system."),
+        ),
         CoreError::SettingsInvalidChoice { key, .. } if key == "archive.remember_passwords" => (
             Kind::SettingsInvalidChoice,
             Some(key.clone()),

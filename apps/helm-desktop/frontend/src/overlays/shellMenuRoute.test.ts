@@ -4,7 +4,12 @@ import { describe, expect, it, vi } from "vitest";
 import type { FileSource, FolderTarget, Query, QueryResult } from "../generated/api";
 import {
   createShellMenuRouter,
+  HELM_MORE_MENU_ACTION_ID,
   helmCommandForDelegatedVerb,
+  isFindResultsListingKind,
+  mergedHelmItemsForFolder,
+  mergedHelmItemsForSelection,
+  planFindModeCommandAction,
   samePathList,
   SHELL_MENU_LOADING_DELAY_MS,
 } from "./shellMenuRoute";
@@ -277,6 +282,113 @@ describe("shellMenuRoute", () => {
     expect(samePathList(["C:\\work\\a.txt"], ["C:\\work\\a.txt"])).toBe(true);
     expect(samePathList(["C:\\work\\a.txt"], ["C:\\work\\b.txt"])).toBe(false);
     expect(samePathList(["C:\\work\\a.txt"], ["C:\\work\\a.txt", "C:\\work\\b.txt"])).toBe(false);
+  });
+
+  it("passes merged Helm menu items in Explorer-default mode and dispatches helm_action", async () => {
+    const requests: DesktopShellMenuRequest[] = [];
+    const onHelmAction = vi.fn();
+    const router = createShellMenuRouter({
+      query: async () => ({
+        ShellMenuRoute: {
+          route: "System",
+          target_kind: "Items",
+          reason: null,
+          paths: ["C:\\work\\alpha.txt"],
+        },
+      }),
+      showPopup: async (req): Promise<DesktopShellMenuOutcome> => {
+        requests.push(req);
+        return { kind: "helm_action", id: "file.copy" };
+      },
+      isDarkTheme: () => true,
+      onLoadingChange: vi.fn(),
+      onUnavailable: vi.fn(),
+      onError: vi.fn(),
+    });
+
+    const result = await router.routeItems(
+      SOURCE,
+      {
+        clientX: 15,
+        clientY: 25,
+        extendedVerbs: false,
+        keyboard: false,
+        helmItems: (paths) => mergedHelmItemsForSelection(paths.length, false),
+      },
+      { onHelmAction },
+    );
+
+    expect(result).toEqual({ kind: "helm_action", commandId: "file.copy" });
+    expect(onHelmAction).toHaveBeenCalledWith("file.copy", ["C:\\work\\alpha.txt"]);
+    expect(requests[0]?.helm_items?.map((item) => item.id)).toEqual([
+      "view.open",
+      "file.edit",
+      "file.copy",
+      "file.move",
+      "file.pack",
+      HELM_MORE_MENU_ACTION_ID,
+    ]);
+    expect(mergedHelmItemsForSelection(2, false).map((item) => item.id)).toEqual([
+      "file.copy",
+      "file.move",
+      "file.pack",
+      HELM_MORE_MENU_ACTION_ID,
+    ]);
+    expect(mergedHelmItemsForFolder().map((item) => item.id)).toEqual([
+      "file.mkdir",
+      "file.create",
+      "terminal.open",
+      HELM_MORE_MENU_ACTION_ID,
+    ]);
+  });
+
+  it("recognizes find_results listing kind and keeps Find-mode commands aligned with menu targets", () => {
+    expect(isFindResultsListingKind("find_results")).toBe(true);
+    expect(isFindResultsListingKind("directory")).toBe(false);
+    expect(isFindResultsListingKind(null)).toBe(false);
+
+    // Source pin: main.tsx checks the wire listing kind `"find_results"`, never `"find"`.
+    const mainSrc = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
+    expect(mainSrc).toContain("isFindResultsListingKind(activeListingKind())");
+    expect(mainSrc).not.toContain('activeListingKind() === "find"');
+
+    // Find mode omits "More Helm Commands…" (HTML context menu requires directory scope).
+    expect(mergedHelmItemsForSelection(1, true).map((i) => i.id)).toEqual([
+      "file.copy",
+      "file.move",
+      "file.pack",
+    ]);
+
+    const clickedUnmarked: FileSource = { ...SOURCE, fallback_index: 2 };
+    const markedSet = ["C:\\a\\one.txt", "C:\\b\\two.txt"];
+    const unmarkedHit = ["C:\\c\\three.txt"];
+
+    // Shape 1: click an unmarked Find hit while other hits are marked.
+    // Delete / Copy / Move / Pack MUST refuse rather than acting on markedSet.
+    for (const cmd of ["file.trash", "file.copy", "file.move", "file.pack"]) {
+      const plan = planFindModeCommandAction(cmd, clickedUnmarked, unmarkedHit, markedSet);
+      expect(plan.kind).toBe("refuse");
+    }
+    // Single-hit clipboard copy/cut preserves fallback_index so it exports that exact clicked hit.
+    expect(
+      planFindModeCommandAction("file.clipboard_copy", clickedUnmarked, unmarkedHit, markedSet),
+    ).toEqual({ kind: "run_clipboard", source: clickedUnmarked });
+
+    // Shape 2: click a marked hit inside a multi-mark Find set.
+    // Delete / Copy / Move / Pack run on the matching chosen set.
+    for (const cmd of ["file.trash", "file.copy", "file.move", "file.pack"]) {
+      expect(planFindModeCommandAction(cmd, clickedUnmarked, markedSet, markedSet)).toEqual({
+        kind: "run_chosen",
+      });
+    }
+    // Clipboard copy/cut strips fallback_index so core refuses multi-mark export
+    // instead of silently exporting only the one clicked row.
+    expect(
+      planFindModeCommandAction("file.clipboard_copy", clickedUnmarked, markedSet, markedSet),
+    ).toEqual({
+      kind: "run_clipboard",
+      source: { ...clickedUnmarked, fallback_index: null },
+    });
   });
 
   it("opens Shift+Right-click Explorer menu on release and handles Menu key + Ctrl+Shift+F10", () => {

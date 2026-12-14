@@ -124,6 +124,9 @@ pub fn run_shell_menu(action: ShellMenuAction) -> Result<(), CliError> {
                     ShellMenuOutcome::DelegateToHelm { verb } => {
                         println!("delegate-to-helm: {verb:?}");
                     }
+                    ShellMenuOutcome::HelmAction { id } => {
+                        println!("helm-action: {id}");
+                    }
                     ShellMenuOutcome::Cancelled => {
                         println!("cancelled");
                     }

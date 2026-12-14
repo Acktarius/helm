@@ -18,11 +18,103 @@ import type {
   DesktopShellMenuOutcome,
   DesktopShellMenuRequest,
   HelmDelegatedVerb,
+  HelmMenuEntry,
   ShellMenuCommandError,
 } from "./systemShellMenu";
 
 export const SHELL_MENU_LOADING_DELAY_MS = 150;
 export const SHELL_MENU_LOADING_MESSAGE = "Loading Explorer menu… Esc to cancel";
+/** Sentinel command id for the "More Helm Commands…" item merged into the
+ *  native Windows Explorer menu in Explorer-default mode. */
+export const HELM_MORE_MENU_ACTION_ID = "__helm_more_menu__";
+
+/** Whether a pane's `ListingKind` is fed Find results (`"find_results"` on the wire). */
+export function isFindResultsListingKind(kind: string | null | undefined): boolean {
+  return kind === "find_results";
+}
+
+export type FindModeCommandPlan =
+  | { kind: "run_chosen" }
+  | { kind: "run_clipboard"; source: FileSource }
+  | { kind: "refuse"; message: string };
+
+/**
+ * Decide how a delegated or merged Helm command may execute in Find mode so
+ * it can never operate on a different set of files than the Explorer menu was
+ * built for:
+ * - Clipboard Copy/Cut:
+ *   - When the menu targeted a multi-mark Find set (`decidedPaths.length > 1`),
+ *     strip `fallback_index` so core's single-hit clipboard refusal runs rather
+ *     than silently exporting only the one clicked row.
+ *   - When the menu targeted a single hit (clicked unmarked row or single mark),
+ *     keep `source` (with `fallback_index`) so clipboard exports that exact hit.
+ * - Workspace commands (`file.copy`, `file.move`, `file.pack`, `file.trash`):
+ *   - Always execute on core's live chosen Find set (`view.chosen_hits()`).
+ *     Require `chosenPaths` (queried with `fallback_index: null`) to equal
+ *     `decidedPaths`; otherwise refuse rather than touching other marked/cursor hits.
+ */
+export function planFindModeCommandAction(
+  commandId: string,
+  source: FileSource,
+  decidedPaths: readonly string[],
+  chosenPaths: readonly string[] | null,
+): FindModeCommandPlan {
+  if (commandId === "file.rename") {
+    return { kind: "refuse", message: "Rename is unavailable in Find results." };
+  }
+  if (commandId === "file.clipboard_paste") {
+    return { kind: "refuse", message: "Paste is unavailable in Find results." };
+  }
+  if (commandId === "file.clipboard_copy" || commandId === "file.clipboard_cut") {
+    if (decidedPaths.length > 1) {
+      return { kind: "run_clipboard", source: { ...source, fallback_index: null } };
+    }
+    return { kind: "run_clipboard", source };
+  }
+  if (chosenPaths == null || !samePathList(chosenPaths, decidedPaths)) {
+    return {
+      kind: "refuse",
+      message:
+        "Select or move the cursor to that Find result before running this Helm command.",
+    };
+  }
+  return { kind: "run_chosen" };
+}
+
+/** Build the quick Helm action block placed above the native Explorer items
+ *  when Windows Explorer is set as the default right-click menu. */
+export function mergedHelmItemsForSelection(
+  count: number,
+  findMode: boolean,
+): HelmMenuEntry[] {
+  const items: HelmMenuEntry[] = [];
+  if (count === 1 && !findMode) {
+    items.push(
+      { id: "view.open", label: "View\tF3" },
+      { id: "file.edit", label: "Edit\tF4" },
+    );
+  }
+  items.push(
+    { id: "file.copy", label: "Copy to Other Pane…\tF5" },
+    { id: "file.move", label: "Move to Other Pane…\tF6" },
+    { id: "file.pack", label: "Pack…\tAlt+F5" },
+  );
+  if (!findMode) {
+    items.push({ id: HELM_MORE_MENU_ACTION_ID, label: "More Helm Commands…" });
+  }
+  return items;
+}
+
+/** Build the quick Helm action block placed above the native folder-background
+ *  Explorer menu when Windows Explorer is set as the default right-click menu. */
+export function mergedHelmItemsForFolder(): HelmMenuEntry[] {
+  return [
+    { id: "file.mkdir", label: "New Folder…\tF7" },
+    { id: "file.create", label: "New File…\tShift+F4" },
+    { id: "terminal.open", label: "Open Terminal Here\tF9" },
+    { id: HELM_MORE_MENU_ACTION_ID, label: "More Helm Commands…" },
+  ];
+}
 
 export interface ShellMenuOpenRequest {
   clientX: number;
@@ -30,14 +122,21 @@ export interface ShellMenuOpenRequest {
   excludeRect?: [number, number, number, number];
   extendedVerbs: boolean;
   keyboard: boolean;
+  /** Optional Helm items merged above the Explorer items (Explorer-default mode). */
+  helmItems?: HelmMenuEntry[] | ((paths: readonly string[]) => HelmMenuEntry[]);
 }
 
 export interface ShellMenuCallHandlers {
+  onUnavailable?: (reason: string) => void | Promise<void>;
   onCancelled?: () => void;
   onInvoked?: (verb?: string) => void | Promise<void>;
   onDelegateToHelm?: (
     commandId: string,
     verb: HelmDelegatedVerb,
+    paths: readonly string[],
+  ) => void | Promise<void>;
+  onHelmAction?: (
+    commandId: string,
     paths: readonly string[],
   ) => void | Promise<void>;
 }
@@ -48,13 +147,17 @@ export interface ShellMenuRouterDeps {
   isDarkTheme: () => boolean;
   onActiveChange?: (active: boolean) => void;
   onLoadingChange: (loading: boolean) => void;
-  onUnavailable: (reason: string) => void;
+  onUnavailable: (reason: string) => void | Promise<void>;
   onError: (message: string) => void;
   onCancelled?: () => void;
   onInvoked?: (verb?: string) => void | Promise<void>;
   onDelegateToHelm?: (
     commandId: string,
     verb: HelmDelegatedVerb,
+    paths: readonly string[],
+  ) => void | Promise<void>;
+  onHelmAction?: (
+    commandId: string,
     paths: readonly string[],
   ) => void | Promise<void>;
   setTimeout?: typeof setTimeout;
@@ -65,6 +168,7 @@ export type ShellMenuRouteResult =
   | { kind: "cancelled" }
   | { kind: "invoked"; verb?: string }
   | { kind: "delegated"; commandId: string; verb: HelmDelegatedVerb }
+  | { kind: "helm_action"; commandId: string }
   | { kind: "unavailable"; reason: string }
   | { kind: "error"; message: string }
   | { kind: "superseded" };
@@ -116,9 +220,11 @@ export function createShellMenuRouter(deps: ShellMenuRouterDeps) {
     handlers?: ShellMenuCallHandlers,
   ): Promise<ShellMenuRouteResult> {
     const gen = ++generation;
+    const onUnavailable = handlers?.onUnavailable ?? deps.onUnavailable;
     const onCancelled = handlers?.onCancelled ?? deps.onCancelled;
     const onInvoked = handlers?.onInvoked ?? deps.onInvoked;
     const onDelegateToHelm = handlers?.onDelegateToHelm ?? deps.onDelegateToHelm;
+    const onHelmAction = handlers?.onHelmAction ?? deps.onHelmAction;
 
     deps.onActiveChange?.(true);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -142,9 +248,14 @@ export function createShellMenuRouter(deps: ShellMenuRouterDeps) {
       const decided = routeResult.ShellMenuRoute;
       if (decided.route !== "System" || decided.paths.length === 0) {
         const reason = decided.reason ?? "Windows Explorer menu is unavailable for these items.";
-        deps.onUnavailable(reason);
+        await onUnavailable(reason);
         return { kind: "unavailable", reason };
       }
+
+      const helmItems =
+        typeof open.helmItems === "function"
+          ? open.helmItems(decided.paths)
+          : (open.helmItems ?? []);
 
       timer = schedule(() => {
         if (gen !== generation) return;
@@ -161,6 +272,7 @@ export function createShellMenuRouter(deps: ShellMenuRouterDeps) {
         extended_verbs: open.extendedVerbs,
         dark_mode: deps.isDarkTheme(),
         keyboard: open.keyboard,
+        ...(helmItems.length === 0 ? {} : { helm_items: helmItems }),
       });
       if (gen !== generation) return { kind: "superseded" };
       if (outcome.kind === "cancelled") {
@@ -171,6 +283,10 @@ export function createShellMenuRouter(deps: ShellMenuRouterDeps) {
         const commandId = helmCommandForDelegatedVerb(outcome.verb);
         await onDelegateToHelm?.(commandId, outcome.verb, decided.paths);
         return { kind: "delegated", commandId, verb: outcome.verb };
+      }
+      if (outcome.kind === "helm_action") {
+        await onHelmAction?.(outcome.id, decided.paths);
+        return { kind: "helm_action", commandId: outcome.id };
       }
       await onInvoked?.(outcome.verb);
       return { kind: "invoked", verb: outcome.verb };

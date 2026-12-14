@@ -181,14 +181,14 @@ pub use session_store::{
     TabSession, DEFAULT_TAB_PATH, SCHEMA_VERSION as SESSION_SCHEMA_VERSION,
 };
 pub use settings::{
-    default_path as settings_default_path, parse_folder_tree_layout, resolve_folder_suggestions,
-    validate_transfer_speed_limit, CursorStyleChoice, EditorRule, FavoritesSettings, FindSettings,
-    HistorySettings, KeymapPreset, KeymapSettings, NavigationSettings, OpsSettings, PanelSettings,
-    RemoteEditSyncMode, SafetySettings, SelectionStyleChoice, Settings, SettingsError,
-    SettingsStore, ThemeChoice, ToolsSettings, TransferSettings, UiSettings, UseSystemIndex,
-    ViewerDefaultMode, ViewerSettings, DEFAULT_REMOTE_EDIT_MAX_BYTES, SCHEMA_VERSION,
-    SELECTION_OPACITY_DEFAULT, SELECTION_OPACITY_MAX, SELECTION_OPACITY_MIN,
-    UNDO_BACKUP_MAX_MB_LIMIT, UNDO_MAX_STEPS_LIMIT,
+    default_path as settings_default_path, parse_context_menu_mode, parse_folder_tree_layout,
+    resolve_folder_suggestions, validate_transfer_speed_limit, CursorStyleChoice, EditorRule,
+    FavoritesSettings, FindSettings, HistorySettings, KeymapPreset, KeymapSettings,
+    NavigationSettings, OpsSettings, PanelSettings, RemoteEditSyncMode, SafetySettings,
+    SelectionStyleChoice, Settings, SettingsError, SettingsStore, ThemeChoice, ToolsSettings,
+    TransferSettings, UiSettings, UseSystemIndex, ViewerDefaultMode, ViewerSettings,
+    DEFAULT_REMOTE_EDIT_MAX_BYTES, SCHEMA_VERSION, SELECTION_OPACITY_DEFAULT,
+    SELECTION_OPACITY_MAX, SELECTION_OPACITY_MIN, UNDO_BACKUP_MAX_MB_LIMIT, UNDO_MAX_STEPS_LIMIT,
 };
 pub use viewer::{
     run_pdf_worker_if_requested, PdfCancellation, PdfPreviewPort, ProcessPdfPreviewPort,

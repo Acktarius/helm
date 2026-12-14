@@ -246,6 +246,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             drag_drop::drag_finish,
             file_properties::show_system_properties,
             shell_menu::shell_menu_available,
+            shell_menu::warm_system_shell_menu,
             shell_menu::show_system_shell_menu,
             shell_menu::cancel_system_shell_menu,
             file_type_icons::resolve_file_type_icons,

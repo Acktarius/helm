@@ -8375,6 +8375,13 @@ pub struct UiSettingsSnapshot {
     /// Which folder tree panels are shown beside the panes.
     #[serde(default)]
     pub folder_tree: FolderTreeLayout,
+    /// Which menu opens on a plain right-click in the desktop file panes
+    /// (`helm` = Helm's menu, `system` = Windows Explorer menu with Helm items).
+    ///
+    /// Defaulting this additive field keeps older serialized snapshots valid
+    /// input while every newly produced snapshot still carries the value.
+    #[serde(default)]
+    pub context_menu: ContextMenuMode,
     /// Whether the command dock is shown by default.
     #[serde(default = "default_command_dock_visibility")]
     pub command_dock: bool,
@@ -8427,6 +8434,27 @@ pub struct UiSettingsSnapshot {
     /// (frontend defaults apply). Additive and defaulted like the fields above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column_widths: Option<ColumnWidths>,
+}
+
+/// Which menu opens on a plain right-click in the desktop file panes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextMenuMode {
+    /// Helm's own fast context menu (default). Shift+Right-click opens Explorer on Windows.
+    #[default]
+    Helm,
+    /// Windows Explorer's native context menu with quick Helm actions at the top.
+    /// Shift+Right-click opens Helm's menu. Ignored on macOS/Linux (Helm's menu is used).
+    System,
+}
+
+impl ContextMenuMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Helm => "helm",
+            Self::System => "system",
+        }
+    }
 }
 
 /// Placement of the persistent folder tree panels.
@@ -8662,6 +8690,9 @@ pub struct EditorRuleSnapshot {
 /// Boxed fields of `UpdateSettings`, flattened into the command on the wire.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SettingsUpdateExtras {
+    /// Default right-click context menu (`helm` or `system`). Core validates the choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_menu: Option<String>,
     /// Archive password retention. Core validates the input and names the allowed choices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remember_passwords: Option<String>,
@@ -12276,6 +12307,7 @@ transport: Default::default(),
                 navigation: NavigationSettingsSnapshot::default(),
                 ui: UiSettingsSnapshot {
                     folder_tree: FolderTreeLayout::Off,
+                    context_menu: ContextMenuMode::Helm,
                     command_dock: true,
                     theme: ThemeChoice::NightHelm,
                     first_run_seen: true,
@@ -13591,6 +13623,7 @@ quick_search: None,
 
         let ui = UiSettingsSnapshot {
             folder_tree: FolderTreeLayout::Off,
+            context_menu: ContextMenuMode::Helm,
             command_dock: true,
             theme: ThemeChoice::System,
             first_run_seen: false,
@@ -13637,6 +13670,7 @@ quick_search: None,
             navigation: NavigationSettingsSnapshot::default(),
             ui: UiSettingsSnapshot {
                 folder_tree: FolderTreeLayout::Off,
+                context_menu: ContextMenuMode::Helm,
                 command_dock: true,
                 theme: ThemeChoice::NightHelm,
                 first_run_seen: true,
@@ -13770,6 +13804,7 @@ quick_search: None,
             navigation: NavigationSettingsSnapshot::default(),
             ui: UiSettingsSnapshot {
                 folder_tree: FolderTreeLayout::Off,
+                context_menu: ContextMenuMode::Helm,
                 command_dock: true,
                 theme: ThemeChoice::Dark,
                 first_run_seen: false,

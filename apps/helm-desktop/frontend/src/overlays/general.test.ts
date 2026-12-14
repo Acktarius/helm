@@ -24,6 +24,7 @@ const {
   sortKeyWire,
   writeConfirmPermanentDelete,
   writeConfirmTrash,
+  writeContextMenuMode,
   writeFnBarHidden,
   writeRecordRecentFolders,
   writeShowHidden,
@@ -86,7 +87,7 @@ describe("loadGeneralSettings", () => {
     // Discriminating: every value differs from its schema default
     // (false / Name / Asc / true).
     const fixture = settingsFixture({
-      ui: { first_run_seen: true, theme: "system", fn_bar_hidden: true },
+      ui: { first_run_seen: true, theme: "system", fn_bar_hidden: true, context_menu: "system" },
       panel: { show_hidden: true, sort_key: "Size", sort_direction: "Desc" },
       safety: { confirm_permanent_delete: false, confirm_trash: true },
       navigation: { record_recent_folders: false },
@@ -107,8 +108,24 @@ describe("loadGeneralSettings", () => {
       // is still checked, not merely tolerated.
       confirmTrash: true,
       fnBarHidden: true,
+      contextMenuMode: "system",
       recordRecentFolders: false,
     });
+  });
+});
+
+describe("writeContextMenuMode", () => {
+  it("sends only `context_menu` and answers what the store holds", async () => {
+    queryMock.mockResolvedValueOnce({
+      Settings: settingsFixture({
+        ui: { first_run_seen: true, theme: "system", context_menu: "system" },
+      }),
+    });
+
+    const stored = await writeContextMenuMode("system");
+
+    expect(dispatchMock).toHaveBeenCalledWith({ UpdateSettings: { context_menu: "system" } });
+    expect(stored).toBe("system");
   });
 });
 

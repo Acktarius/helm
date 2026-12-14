@@ -185,3 +185,94 @@ fn cli_shell_menu_list_and_run_custom_verb_through_isolated_worker() {
         marker.display()
     );
 }
+
+#[test]
+fn settings_context_menu_cli_previews_sets_and_validates() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = dir.path().join("settings.toml");
+    let store_str = store.to_str().expect("utf8 store");
+
+    // Dry-run previews the change without creating or modifying settings.toml.
+    let dry = helm_cli()
+        .args([
+            "settings",
+            "--store",
+            store_str,
+            "--dry-run",
+            "--json",
+            "set",
+            "ui.context_menu",
+            "system",
+        ])
+        .output()
+        .expect("dry-run set");
+    assert!(
+        dry.status.success(),
+        "dry-run failed: {}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    assert!(!store.exists(), "dry-run must not write settings.toml");
+
+    // Apply `system`, read back via `get --json`, and verify `show` mentions it.
+    let set_sys = helm_cli()
+        .args([
+            "settings",
+            "--store",
+            store_str,
+            "--json",
+            "set",
+            "ui.context_menu",
+            "system",
+        ])
+        .output()
+        .expect("set system");
+    assert!(
+        set_sys.status.success(),
+        "set failed: {}",
+        String::from_utf8_lossy(&set_sys.stderr)
+    );
+
+    let got = helm_cli()
+        .args([
+            "settings",
+            "--store",
+            store_str,
+            "--json",
+            "get",
+            "ui.context_menu",
+        ])
+        .output()
+        .expect("get ui.context_menu");
+    assert!(got.status.success(), "get failed");
+    let got_json: Value = serde_json::from_slice(&got.stdout).expect("valid json");
+    assert_eq!(got_json["value"], "system");
+
+    let shown = helm_cli()
+        .args(["settings", "--store", store_str])
+        .output()
+        .expect("show settings");
+    assert!(shown.status.success());
+    assert!(
+        String::from_utf8_lossy(&shown.stdout).contains("ui.context_menu=system"),
+        "expected ui.context_menu=system in show output"
+    );
+
+    // Invalid value is refused with an actionable hint naming the valid choices.
+    let bad = helm_cli()
+        .args([
+            "settings",
+            "--store",
+            store_str,
+            "set",
+            "ui.context_menu",
+            "finder",
+        ])
+        .output()
+        .expect("set invalid");
+    assert!(!bad.status.success(), "invalid value must fail");
+    let err_text = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        err_text.contains("helm") && err_text.contains("system"),
+        "expected valid choices in error: {err_text}"
+    );
+}

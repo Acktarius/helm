@@ -114,7 +114,11 @@ file list focused, **Shift+F10** or the **Menu** key opens the same menu for the
 current cursor. On Windows, choose **Windows Explorer Menu…** inside either the
 row or folder menu — or press **Shift+Right-click** or **Ctrl+Shift+F10** — to
 open the native Windows Explorer shell menu (TortoiseGit, TortoiseSVN, 7-Zip,
-etc.) in an isolated helper process. Labels and shortcut hints come from the
+etc.) in an isolated helper process. Prefer Explorer on plain right-click (like
+Total Commander)? Set **Settings → General → Right-click menu** (`ui.context_menu`)
+to **Windows Explorer menu** — plain right-click then opens Explorer with quick
+Helm actions at the top (falling back to Helm's menu for archive/remote items),
+while **Shift+Right-click** and **Ctrl+Shift+F10** open Helm's menu. Labels and shortcut hints come from the
 live command registry, so a binding changed in Settings appears the next time
 the menu opens. Use Arrow keys, **Home**, **End**, **Enter** / **Space**, and
 **Escape**; keyboard dismissal returns focus to the originating file list.

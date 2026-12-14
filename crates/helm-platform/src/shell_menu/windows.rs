@@ -38,15 +38,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     IContextMenu, IContextMenu2, IContextMenu3, IShellFolder, SHBindToObject, SHBindToParent,
-    SHParseDisplayName, CMF_CANRENAME, CMF_EXPLORE, CMF_EXTENDEDVERBS, CMF_ITEMMENU, CMF_NORMAL,
-    CMIC_MASK_PTINVOKE, CMINVOKECOMMANDINFOEX, GCS_VERBA, GCS_VERBW, SEE_MASK_UNICODE,
+    SHGetDesktopFolder, SHParseDisplayName, CMF_CANRENAME, CMF_EXPLORE, CMF_EXTENDEDVERBS,
+    CMF_ITEMMENU, CMF_NORMAL, CMIC_MASK_PTINVOKE, CMINVOKECOMMANDINFOEX, GCS_VERBA, GCS_VERBW,
+    SEE_MASK_UNICODE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DestroyWindow, DispatchMessageW, GetMenuItemCount, GetMenuItemInfoW, PeekMessageW,
-    PostMessageW, RegisterClassW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    DestroyWindow, DispatchMessageW, GetMenuItemCount, GetMenuItemInfoW, InsertMenuItemW,
+    PeekMessageW, PostMessageW, RegisterClassW, SetForegroundWindow, SetWindowPos, ShowWindow,
     SystemParametersInfoW, TrackPopupMenuEx, TranslateMessage, HMENU, HWND_TOPMOST, MENUITEMINFOW,
-    MFT_SEPARATOR, MIIM_FTYPE, MIIM_ID, MIIM_STRING, MIIM_SUBMENU, MSG, PM_REMOVE,
+    MFT_SEPARATOR, MFT_STRING, MIIM_FTYPE, MIIM_ID, MIIM_STRING, MIIM_SUBMENU, MSG, PM_REMOVE,
     SPI_GETHIGHCONTRAST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNORMAL,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPMPARAMS, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     TPM_TOPALIGN, WM_DRAWITEM, WM_INITMENUPOPUP, WM_KEYDOWN, WM_MEASUREITEM, WM_MENUCHAR, WM_NULL,
@@ -54,12 +55,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{
-    HelmDelegatedVerb, ShellMenuAnchor, ShellMenuError, ShellMenuItemInfo, ShellMenuOptions,
-    ShellMenuOutcome, ShellMenuTarget, WorkerErrorKind, WorkerEvent, WorkerRequest,
+    same_parent_dir, HelmDelegatedVerb, HelmMenuEntry, ShellMenuAnchor, ShellMenuError,
+    ShellMenuItemInfo, ShellMenuOptions, ShellMenuOutcome, ShellMenuTarget, WorkerErrorKind,
+    WorkerEvent, WorkerRequest,
 };
 
 const CMD_FIRST: u32 = 1;
 const CMD_LAST: u32 = 0x7FFF;
+const HELM_CMD_FIRST: u32 = 0x8000;
+const MAX_HELM_ITEMS: usize = 64;
 const WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Grant foreground-window activation rights to the worker PID before it calls
@@ -676,6 +680,10 @@ pub(super) fn run_worker() -> i32 {
                 handle_invoke_verb(window.hwnd(), &target, &verb, extended_verbs, &mut out_file);
                 last_activity = Instant::now();
             }
+            Ok(Some(WorkerRequest::WarmUp)) => {
+                handle_warm_up(window.hwnd(), &mut out_file);
+                last_activity = Instant::now();
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if last_activity.elapsed() >= WORKER_IDLE_TIMEOUT {
                     break;
@@ -705,6 +713,59 @@ fn error_to_event(err: ShellMenuError) -> WorkerEvent {
     }
 }
 
+fn handle_warm_up(hwnd: HWND, out: &mut File) {
+    // Run one read-only background menu query on the temp directory so Windows
+    // loads installed shell-extension DLLs into this warm worker ahead of time.
+    let target = ShellMenuTarget::FolderBackground {
+        path: std::env::temp_dir(),
+    };
+    let _ = build_context_menu(hwnd, &target, false);
+    let _ = write_event(out, &WorkerEvent::Warmed);
+}
+
+/// Prepend Helm-owned quick actions at positions `0..N` of `menu` (followed by
+/// a separator) using command IDs starting at `HELM_CMD_FIRST`, completely
+/// disjoint from the shell's `[CMD_FIRST, CMD_LAST]` range.
+fn prepend_helm_menu_items(menu: HMENU, items: &[HelmMenuEntry]) -> Vec<String> {
+    let mut inserted_ids = Vec::new();
+    for entry in items.iter().take(MAX_HELM_ITEMS) {
+        if entry.id.is_empty() || entry.label.is_empty() {
+            continue;
+        }
+        let pos = inserted_ids.len() as u32;
+        let cmd_id = HELM_CMD_FIRST + pos;
+        let mut wide: Vec<u16> = entry
+            .label
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mii = MENUITEMINFOW {
+            cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+            fMask: MIIM_ID | MIIM_FTYPE | MIIM_STRING,
+            fType: MFT_STRING,
+            wID: cmd_id,
+            dwTypeData: PWSTR(wide.as_mut_ptr()),
+            ..Default::default()
+        };
+        // SAFETY: `menu` is owned by this STA thread and `wide` stays valid across the call.
+        let ok = unsafe { InsertMenuItemW(menu, pos, true, &mii).is_ok() };
+        if ok {
+            inserted_ids.push(entry.id.clone());
+        }
+    }
+    if !inserted_ids.is_empty() {
+        let sep = MENUITEMINFOW {
+            cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+            fMask: MIIM_FTYPE,
+            fType: MFT_SEPARATOR,
+            ..Default::default()
+        };
+        // SAFETY: `menu` is owned by this STA thread; inserts separator directly below Helm items.
+        let _ = unsafe { InsertMenuItemW(menu, inserted_ids.len() as u32, true, &sep) };
+    }
+    inserted_ids
+}
+
 fn handle_show_popup(
     hwnd: HWND,
     target: &ShellMenuTarget,
@@ -721,6 +782,7 @@ fn handle_show_popup(
             return;
         }
     };
+    let helm_item_ids = prepend_helm_menu_items(menu.0, &options.helm_items);
 
     // Signal construction done BEFORE TrackPopupMenuEx so the host stops its
     // build-timeout watchdog and never kills a menu the user is reading.
@@ -765,6 +827,16 @@ fn handle_show_popup(
         raw.0 as u32
     };
     drop(_visible);
+
+    if cmd_id >= HELM_CMD_FIRST {
+        let idx = (cmd_id - HELM_CMD_FIRST) as usize;
+        let outcome = match helm_item_ids.get(idx) {
+            Some(id) => ShellMenuOutcome::HelmAction { id: id.clone() },
+            None => ShellMenuOutcome::Cancelled,
+        };
+        let _ = write_event(out, &WorkerEvent::PopupDone { outcome });
+        return;
+    }
 
     if !(CMD_FIRST..=CMD_LAST).contains(&cmd_id) {
         let _ = write_event(
@@ -880,32 +952,61 @@ fn build_context_menu(
             for path in paths {
                 pidls.push(Pidl::parse(path)?);
             }
-            let mut first_child: *mut ITEMIDLIST = ptr::null_mut();
-            // SAFETY: `pidls[0]` is a valid absolute PIDL; `SHBindToParent` returns
-            // the parent `IShellFolder` and a pointer to the last ID within `pidls[0]`.
-            let parent_folder: IShellFolder = unsafe {
-                SHBindToParent(pidls[0].as_ptr(), Some(&mut first_child)).map_err(|err| {
-                    ShellMenuError::Unavailable(format!(
-                        "SHBindToParent failed for {}: {err}",
-                        paths[0].display()
-                    ))
-                })?
+            let first_parent = paths[0].parent();
+            let all_same_parent = match first_parent {
+                Some(expected) => paths
+                    .iter()
+                    .skip(1)
+                    .all(|p| p.parent().is_some_and(|dir| same_parent_dir(expected, dir))),
+                None => false,
             };
-
-            let mut child_ptrs: Vec<*const ITEMIDLIST> = Vec::with_capacity(pidls.len());
-            for pidl in &pidls {
-                child_ptrs.push(il_find_last_id(pidl.as_ptr()));
-            }
-            // SAFETY: Every pointer in `child_ptrs` points into a live PIDL in `pidls`
-            // sharing `parent_folder` as parent (validated by `ShellMenuRequest::items`).
-            let cm: IContextMenu = unsafe {
-                parent_folder
-                    .GetUIObjectOf::<IContextMenu>(hwnd, &child_ptrs, None)
-                    .map_err(|err| {
+            let cm: IContextMenu = if all_same_parent {
+                let mut first_child: *mut ITEMIDLIST = ptr::null_mut();
+                // SAFETY: `pidls[0]` is a valid absolute PIDL; `SHBindToParent` returns
+                // the parent `IShellFolder` and a pointer to the last ID within `pidls[0]`.
+                let parent_folder: IShellFolder = unsafe {
+                    SHBindToParent(pidls[0].as_ptr(), Some(&mut first_child)).map_err(|err| {
                         ShellMenuError::Unavailable(format!(
-                            "Windows Explorer menu could not be created for these items: {err}"
+                            "SHBindToParent failed for {}: {err}",
+                            paths[0].display()
                         ))
                     })?
+                };
+                let mut child_ptrs: Vec<*const ITEMIDLIST> = Vec::with_capacity(pidls.len());
+                for pidl in &pidls {
+                    child_ptrs.push(il_find_last_id(pidl.as_ptr()));
+                }
+                // SAFETY: Every pointer in `child_ptrs` points into a live PIDL in `pidls`
+                // sharing `parent_folder` as parent.
+                unsafe {
+                    parent_folder
+                        .GetUIObjectOf::<IContextMenu>(hwnd, &child_ptrs, None)
+                        .map_err(|err| {
+                            ShellMenuError::Unavailable(format!(
+                                "Windows Explorer menu could not be created for these items: {err}"
+                            ))
+                        })?
+                }
+            } else {
+                // Multi-folder selection (e.g. Find results): bind via the Desktop
+                // shell folder using full absolute PIDLs.
+                // SAFETY: `SHGetDesktopFolder` returns the root `IShellFolder` on this STA.
+                let desktop: IShellFolder = unsafe {
+                    SHGetDesktopFolder().map_err(|err| {
+                        ShellMenuError::Unavailable(format!("SHGetDesktopFolder failed: {err}"))
+                    })?
+                };
+                let abs_ptrs: Vec<*const ITEMIDLIST> = pidls.iter().map(|p| p.as_ptr()).collect();
+                // SAFETY: Every pointer in `abs_ptrs` is a live absolute PIDL in `pidls`.
+                unsafe {
+                    desktop
+                        .GetUIObjectOf::<IContextMenu>(hwnd, &abs_ptrs, None)
+                        .map_err(|err| {
+                            ShellMenuError::Unavailable(format!(
+                                "Windows Explorer menu could not be created across multiple folders: {err}"
+                            ))
+                        })?
+                }
             };
             let dir = paths[0]
                 .parent()
@@ -1429,6 +1530,74 @@ mod tests {
         })
         .join()
         .expect("shift-state test thread must not panic");
+    }
+
+    #[test]
+    fn prepend_helm_menu_items_places_entries_above_shell_items_with_disjoint_ids() {
+        let menu = OwnedMenu::create().expect("create menu");
+        let mut shell_label: Vec<u16> = "ShellItem\0".encode_utf16().collect();
+        let shell_mii = MENUITEMINFOW {
+            cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+            fMask: MIIM_ID | MIIM_FTYPE | MIIM_STRING,
+            fType: MFT_STRING,
+            wID: CMD_FIRST,
+            dwTypeData: PWSTR(shell_label.as_mut_ptr()),
+            ..Default::default()
+        };
+        unsafe {
+            InsertMenuItemW(menu.0, 0, true, &shell_mii).expect("insert shell item");
+        }
+
+        let ids = prepend_helm_menu_items(
+            menu.0,
+            &[
+                HelmMenuEntry {
+                    id: "view.open".to_owned(),
+                    label: "View\tF3".to_owned(),
+                },
+                HelmMenuEntry {
+                    id: "file.copy".to_owned(),
+                    label: "Copy to Other Pane...\tF5".to_owned(),
+                },
+            ],
+        );
+        assert_eq!(ids, vec!["view.open", "file.copy"]);
+        let count = unsafe { GetMenuItemCount(Some(menu.0)) };
+        assert_eq!(count, 4, "2 Helm items + 1 separator + 1 shell item");
+
+        let read_item = |pos: u32| {
+            let mut mii = MENUITEMINFOW {
+                cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+                fMask: MIIM_ID | MIIM_FTYPE,
+                ..Default::default()
+            };
+            unsafe {
+                GetMenuItemInfoW(menu.0, pos, true, &mut mii).expect("GetMenuItemInfoW");
+            }
+            (mii.wID, mii.fType)
+        };
+        assert_eq!(read_item(0).0, HELM_CMD_FIRST);
+        assert_eq!(read_item(1).0, HELM_CMD_FIRST + 1);
+        assert_ne!(read_item(2).1 & MFT_SEPARATOR, Default::default());
+        assert_eq!(read_item(3).0, CMD_FIRST);
+    }
+
+    #[test]
+    fn real_windows_multi_folder_menu_lists_items() {
+        let dir_a = tempfile::tempdir().expect("tempdir a");
+        let dir_b = tempfile::tempdir().expect("tempdir b");
+        let file_a = dir_a.path().join("alpha.txt");
+        let file_b = dir_b.path().join("beta.txt");
+        std::fs::write(&file_a, "a").expect("write a");
+        std::fs::write(&file_b, "b").expect("write b");
+
+        let req = ShellMenuRequest::items(vec![file_a, file_b]).expect("valid multi-folder req");
+        let items = list_items_direct(req.target(), false)
+            .expect("list items across two folders via Desktop IShellFolder");
+        assert!(
+            !items.is_empty(),
+            "real Windows multi-folder shell menu must return top-level items"
+        );
     }
 
     #[test]

@@ -28,6 +28,8 @@ export const REMOTE_EDIT_MODE_LABEL = "Save changes to remote files and archives
 export const REMOTE_EDIT_MODE_HELP = "When you save in an external editor, Helm can ask first or write changes back automatically if the original has not changed.";
 export const REMOTE_EDIT_LIMIT_LABEL = "External edit size limit (MB)";
 export const REMOTE_EDIT_LIMIT_HELP = "Largest remote or archive file Helm can open in an external editor. The default is 64 MB (1 MB = 1,048,576 bytes).";
+export const CONTEXT_MENU_MODE_LABEL = "Right-click menu";
+export const CONTEXT_MENU_MODE_HELP = "Choose whether plain right-click opens Helm's menu or the Windows Explorer menu (with quick Helm actions at the top). Shift+Right-click always opens the other menu. Applies immediately on Windows; macOS and Linux always use Helm's menu.";
 
 export interface SettingsSearchEntry {
   /** Stable control target id. The destination control carries data-setting-id={id}. */
@@ -294,6 +296,25 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     label: PERFORMANCE_NTFS_MFT_LABEL,
     description: PERFORMANCE_NTFS_MFT_HELP,
     keywords: ["ntfs", "mft", "usn", "wiztree", "space usage", "volume scan", "admin", "speed", "performance.ntfs_mft_scan"],
+  },
+  {
+    id: "ui.context_menu",
+    section: "general",
+    label: CONTEXT_MENU_MODE_LABEL,
+    description: CONTEXT_MENU_MODE_HELP,
+    keywords: [
+      "right click",
+      "right-click",
+      "context menu",
+      "explorer",
+      "windows explorer",
+      "shell menu",
+      "tortoise",
+      "tortoisegit",
+      "tortoisesvn",
+      "7-zip",
+      "ui.context_menu",
+    ],
   },
   {
     id: "history.keep_days",

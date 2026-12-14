@@ -97,6 +97,7 @@ const CONTRACT_CONTROLS: readonly {
     section: "performance",
     label: "Fast Windows NTFS volume scan (administrator)",
   },
+  { id: "ui.context_menu", section: "general", label: "Right-click menu" },
   { id: "history.keep_days", section: "general", label: "Keep history for" },
   { id: "history.keep_jobs", section: "general", label: "Keep at most" },
   { id: "vcs.git", section: "vcs", label: "Git integration" },

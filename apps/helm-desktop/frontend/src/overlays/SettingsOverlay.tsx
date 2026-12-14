@@ -15,7 +15,7 @@
 import { createEffect, createResource, createSignal, For, Match, onMount, Show, Switch } from "solid-js";
 
 import { type PhosphorIconName } from "../icons/phosphor";
-import type { FolderTreeLayout, PaneSide } from "../generated/api";
+import type { ContextMenuMode, FolderTreeLayout, PaneSide } from "../generated/api";
 import { AppearanceSection } from "./AppearanceSection";
 import { FileColorsSection, type FileColorsCloseGuard } from "./FileColorsSection";
 import { Glyph } from "./Glyph";
@@ -63,6 +63,7 @@ export interface SettingsOverlayProps {
   activeFolderPath?: string;
   folderTree?: FolderTreeLayout;
   onFolderTreeSaved?: (layout: FolderTreeLayout) => void;
+  onContextMenuModeSaved?: (mode: ContextMenuMode) => void;
   gitSettings?: VcsSectionProps["git"];
   onGitSettingChange?: (enabled: boolean) => Promise<void>;
   onGitDimIgnoredSettingChange?: (enabled: boolean) => Promise<void>;
@@ -473,7 +474,11 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
               <ArchiveSettingsSection />
             </Match>
             <Match when={activeSection() === "general"}>
-              <GeneralSection onHistorySettingsSaved={props.onHistorySettingsSaved} onUndoSettingsSaved={props.onUndoSettingsSaved} />
+              <GeneralSection
+                onHistorySettingsSaved={props.onHistorySettingsSaved}
+                onUndoSettingsSaved={props.onUndoSettingsSaved}
+                onContextMenuModeSaved={props.onContextMenuModeSaved}
+              />
             </Match>
             <Match when={activeSection() === "managed"}>
               <ManagedFoldersSettings

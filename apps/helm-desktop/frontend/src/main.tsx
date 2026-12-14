@@ -176,6 +176,11 @@ import { createPropertiesRouter } from "./overlays/propertiesRoute";
 import { showSystemProperties } from "./overlays/systemProperties";
 import {
   createShellMenuRouter,
+  HELM_MORE_MENU_ACTION_ID,
+  isFindResultsListingKind,
+  mergedHelmItemsForFolder,
+  mergedHelmItemsForSelection,
+  planFindModeCommandAction,
   samePathList,
   SHELL_MENU_LOADING_MESSAGE,
 } from "./overlays/shellMenuRoute";
@@ -183,6 +188,7 @@ import {
   cancelSystemShellMenu,
   isSystemShellMenuAvailable,
   showSystemShellMenu,
+  warmSystemShellMenu,
 } from "./overlays/systemShellMenu";
 import { hotlistPickerSource, routeExecutedShellOverlay } from "./overlays/routing";
 import { createShellCommandActivator } from "./shellCommandRoute";
@@ -258,7 +264,7 @@ import { routeCatalogueKey } from "./panel/catalogueKeys";
 import { FilePanel, type RowActivateTarget } from "./panel/FilePanel";
 import { FolderTree, treeViewAddress, type SubscribeFolderTree } from "./panel/FolderTree";
 import { FolderTreeColumn } from "./panel/FolderTreeColumn";
-import type { FolderTreeLayout } from "./generated/api";
+import type { ContextMenuMode, FolderTreeLayout } from "./generated/api";
 import { CataloguePanel, type OpenTarget } from "./panel/CataloguePanel.tsx";
 import { TrashPanel } from "./panel/TrashPanel.tsx";
 import { buildTrashCapture } from "./panel/trashPanel";
@@ -626,6 +632,8 @@ function Pane(props: {
   onContextMenu: (intent: ContextMenuIntent) => void;
   /** Shift+Right-click / Ctrl+Shift+F10: open native OS shell menu directly. */
   onSystemContextMenu?: (intent: ContextMenuIntent) => void;
+  /** When true, plain right-click opens the native Explorer menu on release. */
+  defaultSystemContextMenu?: boolean;
   /** Plain click on blank pane space: activate that pane and clear its marks. */
   onBackgroundClick: (side: PaneSide) => void;
   /** Escape in a pane list with nothing transient to close: clear its marks. */
@@ -939,6 +947,7 @@ function Pane(props: {
                 onRowActivate={props.onRowActivate}
                 onContextMenu={props.onContextMenu}
                 onSystemContextMenu={props.onSystemContextMenu}
+                defaultSystemContextMenu={props.defaultSystemContextMenu}
                 onBackgroundClick={() => props.onBackgroundClick(props.pane.side)}
                 onEscapeClearSelection={() => props.onEscapeClearSelection(props.pane.side)}
                 onBackgroundContextMenu={props.onBackgroundContextMenu}
@@ -979,6 +988,7 @@ function Pane(props: {
 
 interface AppProps {
   initialFolderTree: FolderTreeLayout;
+  initialContextMenuMode: ContextMenuMode;
   /** Whether the boot-time `Query::Settings` snapshot says the first-run
    *  intro has not been dismissed yet — decided before mount (`shouldShowIntro`)
    *  so the dialog either exists or doesn't from the very first frame. */
@@ -1083,6 +1093,9 @@ function App(props: AppProps) {
   // command registry, loaded once and refreshed after in-app keymap editing.
   const [fnBarHidden, setFnBarHidden] = createSignal(props.initialFnBarHidden);
   const [dockEnabled, setDockEnabled] = createSignal(props.initialCommandDock);
+  const [contextMenuMode, setContextMenuMode] = createSignal<ContextMenuMode>(
+    props.initialContextMenuMode,
+  );
   const [fnBarCommands, { refetch: refetchCommands }] = createResource(() =>
     loadPaletteCommands(""),
   );
@@ -1102,6 +1115,7 @@ function App(props: AppProps) {
       setFnBarHidden(fnBarHiddenFromSettings(settings));
       setFolderTreeLayout(settings.ui.folder_tree ?? "off");
       setDockEnabled(settings.ui.command_dock ?? true);
+      setContextMenuMode(settings.ui.context_menu ?? "helm");
       dock.refreshState(value => value + 1);
     } catch {
       // A settings read failure leaves the last-known visibility in place —
@@ -1759,6 +1773,15 @@ function App(props: AppProps) {
   });
   const [systemMenuAvailable, setSystemMenuAvailable] = createSignal(false);
   const [shellMenuActive, setShellMenuActive] = createSignal(false);
+  const explorerMenuDefault = () => systemMenuAvailable() && contextMenuMode() === "system";
+
+  // Pre-warm the isolated Windows shell-menu worker whenever Explorer-default
+  // mode is active so the first plain right-click avoids the cold DLL load.
+  createEffect(() => {
+    if (explorerMenuDefault()) {
+      void warmSystemShellMenu();
+    }
+  });
 
   function isDarkThemeActive(): boolean {
     const attr = document.documentElement.getAttribute("data-theme");
@@ -1844,13 +1867,57 @@ function App(props: AppProps) {
 
   async function runSystemMenuForItems(
     intent: ContextMenuIntent,
-    opts: { extendedVerbs: boolean; keyboard: boolean },
-  ): Promise<void> {
+    opts: {
+      extendedVerbs: boolean;
+      keyboard: boolean;
+      includeHelmItems: boolean;
+      fallbackToHelmMenu: boolean;
+      findMode: boolean;
+    },
+  ): Promise<{ openHelmMenuAfter: boolean }> {
     const source = intent.source ?? renderedFileSource(intent.side);
     if (source == null || source.source_id === 0) {
+      if (opts.fallbackToHelmMenu) {
+        return { openHelmMenuAfter: true };
+      }
       setMessage("Windows Explorer menu is unavailable: no active listing.");
-      return;
+      return { openHelmMenuAfter: false };
     }
+    let openHelmMenuAfter = false;
+    const verifyLiveItems = async (
+      decidedPaths: readonly string[],
+    ): Promise<FileSource | null> => {
+      if (!opts.findMode) {
+        if (intent.scope == null || !(await validateContextMenuScope(intent))) {
+          setMessage("The selection changed while the Explorer menu was open. Try again.");
+          return null;
+        }
+      }
+      if (!contextMenuIdentityIsCurrent(intent)) {
+        setMessage("The selection changed while the Explorer menu was open. Try again.");
+        return null;
+      }
+      // In directory mode, drop fallback_index so cursor drift or mark changes
+      // can never redirect a delegated verb to other files. In Find mode, keep
+      // the captured source (shell_menu_route_for_find validates generation,
+      // source_id, and exact marks/row).
+      const verifySource: FileSource = opts.findMode
+        ? source
+        : { ...source, fallback_index: null };
+      const rechecked = await query({
+        ShellMenuRoute: { source: verifySource, probe_support: false },
+      });
+      if (
+        !("ShellMenuRoute" in rechecked) ||
+        rechecked.ShellMenuRoute.route !== "System" ||
+        !samePathList(rechecked.ShellMenuRoute.paths, decidedPaths)
+      ) {
+        setMessage("The selection changed while the Explorer menu was open. Try again.");
+        return null;
+      }
+      return verifySource;
+    };
+
     await shellMenuRouter.routeItems(
       source,
       {
@@ -1859,47 +1926,102 @@ function App(props: AppProps) {
         excludeRect: intent.excludeRect,
         extendedVerbs: opts.extendedVerbs,
         keyboard: opts.keyboard,
+        ...(opts.includeHelmItems
+          ? {
+              helmItems: (paths: readonly string[]) =>
+                mergedHelmItemsForSelection(paths.length, opts.findMode),
+            }
+          : {}),
       },
       {
+        onUnavailable: (reason) => {
+          if (opts.fallbackToHelmMenu) {
+            openHelmMenuAfter = true;
+            return;
+          }
+          setMessage(reason);
+        },
         onCancelled: () => intent.origin.focus(),
         onInvoked: () => {
           setStale(intent.tab, (n) => n + 1);
           requestListingWorkspaceRefresh();
         },
+        onHelmAction: async (commandId, decidedPaths) => {
+          if (commandId === HELM_MORE_MENU_ACTION_ID) {
+            openHelmMenuAfter = true;
+            return;
+          }
+          const verified = await verifyLiveItems(decidedPaths);
+          if (verified == null) return;
+          if (opts.findMode) {
+            const chosenRes = await query({
+              ShellMenuRoute: {
+                source: { ...source, fallback_index: null },
+                probe_support: false,
+              },
+            });
+            const chosenPaths =
+              "ShellMenuRoute" in chosenRes && chosenRes.ShellMenuRoute.route === "System"
+                ? chosenRes.ShellMenuRoute.paths
+                : null;
+            const plan = planFindModeCommandAction(commandId, verified, decidedPaths, chosenPaths);
+            if (plan.kind === "refuse") {
+              setMessage(plan.message);
+              return;
+            }
+          }
+          await activateShellCommand(commandId, opts.findMode ? undefined : intent);
+          if (!opts.findMode && (commandId === "file.copy" || commandId === "file.move")) {
+            const owner = coreCommands.transfers.state()?.owner;
+            if (owner == null) return;
+            await new Promise<void>((resolve) =>
+              createRoot((dispose) => {
+                createEffect(() => {
+                  if (coreCommands.transfers.state()?.owner === owner) return;
+                  dispose();
+                  resolve();
+                });
+              }),
+            );
+          }
+        },
         onDelegateToHelm: async (commandId, verb, decidedPaths) => {
-          if (intent.scope == null || !(await validateContextMenuScope(intent))) {
-            setMessage("The selection changed while the Explorer menu was open. Try again.");
-            return;
-          }
-          if (!contextMenuIdentityIsCurrent(intent)) {
-            setMessage("The selection changed while the Explorer menu was open. Try again.");
-            return;
-          }
-          // Re-verify the live chosen set without fallback_index so cursor drift
-          // or mark changes can never redirect a delegated verb to other files.
-          const liveSource: FileSource = { ...source, fallback_index: null };
-          const rechecked = await query({
-            ShellMenuRoute: { source: liveSource, probe_support: false },
-          });
-          if (
-            !("ShellMenuRoute" in rechecked) ||
-            rechecked.ShellMenuRoute.route !== "System" ||
-            !samePathList(rechecked.ShellMenuRoute.paths, decidedPaths)
-          ) {
-            setMessage("The selection changed while the Explorer menu was open. Try again.");
+          const verified = await verifyLiveItems(decidedPaths);
+          if (verified == null) return;
+          if (opts.findMode) {
+            const chosenRes = await query({
+              ShellMenuRoute: {
+                source: { ...source, fallback_index: null },
+                probe_support: false,
+              },
+            });
+            const chosenPaths =
+              "ShellMenuRoute" in chosenRes && chosenRes.ShellMenuRoute.route === "System"
+                ? chosenRes.ShellMenuRoute.paths
+                : null;
+            const plan = planFindModeCommandAction(commandId, verified, decidedPaths, chosenPaths);
+            if (plan.kind === "refuse") {
+              setMessage(plan.message);
+              return;
+            }
+            if (plan.kind === "run_clipboard") {
+              await clipboard.run(commandId, plan.source, activeFileDestination());
+              return;
+            }
+            await activateShellCommand(commandId, undefined);
             return;
           }
           if (verb === "paste") {
             const destination = await resolveDelegatedPasteDestination(
               intent,
-              liveSource,
+              verified,
               decidedPaths,
             );
             await clipboard.run("file.clipboard_paste", null, destination);
             return;
           }
           if (verb === "cut" || verb === "copy") {
-            await clipboard.run(commandId, liveSource, activeFileDestination());
+            await clipboard.run(commandId, verified, activeFileDestination());
             return;
           }
           if (requiresInlineRename(commandId)) {
@@ -1913,13 +2035,40 @@ function App(props: AppProps) {
         },
       },
     );
+    return { openHelmMenuAfter };
   }
 
   async function runSystemMenuForFolder(
     folder: FolderTarget,
     intent: Pick<FolderContextMenuIntent, "side" | "tab" | "anchor" | "origin" | "scope">,
-    opts: { extendedVerbs: boolean; keyboard: boolean },
-  ): Promise<void> {
+    opts: {
+      extendedVerbs: boolean;
+      keyboard: boolean;
+      includeHelmItems: boolean;
+      fallbackToHelmMenu: boolean;
+    },
+  ): Promise<{ openHelmMenuAfter: boolean }> {
+    let openHelmMenuAfter = false;
+    const verifyLiveFolder = async (decidedPaths: readonly string[]): Promise<boolean> => {
+      if (intent.scope == null || !(await validateFolderToken(intent.scope.token))) return false;
+      if (!contextMenuIdentityIsCurrent(intent)) {
+        setMessage(FOLDER_MENU_STALE_MESSAGE);
+        return false;
+      }
+      const rechecked = await query({
+        FolderShellMenuRoute: { folder, probe_support: false },
+      });
+      if (
+        !("ShellMenuRoute" in rechecked) ||
+        rechecked.ShellMenuRoute.route !== "System" ||
+        !samePathList(rechecked.ShellMenuRoute.paths, decidedPaths)
+      ) {
+        setMessage(FOLDER_MENU_STALE_MESSAGE);
+        return false;
+      }
+      return true;
+    };
+
     await shellMenuRouter.routeFolder(
       folder,
       {
@@ -1927,30 +2076,39 @@ function App(props: AppProps) {
         clientY: intent.anchor.y,
         extendedVerbs: opts.extendedVerbs,
         keyboard: opts.keyboard,
+        ...(opts.includeHelmItems ? { helmItems: mergedHelmItemsForFolder() } : {}),
       },
       {
+        onUnavailable: (reason) => {
+          if (opts.fallbackToHelmMenu) {
+            openHelmMenuAfter = true;
+            return;
+          }
+          setMessage(reason);
+        },
         onCancelled: () => intent.origin.focus(),
         onInvoked: () => {
           setStale(intent.tab, (n) => n + 1);
           requestListingWorkspaceRefresh();
         },
-        onDelegateToHelm: async (commandId, _verb, decidedPaths) => {
-          if (intent.scope == null || !(await validateFolderToken(intent.scope.token))) return;
-          if (!contextMenuIdentityIsCurrent(intent)) {
-            setMessage(FOLDER_MENU_STALE_MESSAGE);
+        onHelmAction: async (commandId, decidedPaths) => {
+          if (commandId === HELM_MORE_MENU_ACTION_ID) {
+            openHelmMenuAfter = true;
             return;
           }
-          const rechecked = await query({
-            FolderShellMenuRoute: { folder, probe_support: false },
-          });
+          if (!(await verifyLiveFolder(decidedPaths))) return;
           if (
-            !("ShellMenuRoute" in rechecked) ||
-            rechecked.ShellMenuRoute.route !== "System" ||
-            !samePathList(rechecked.ShellMenuRoute.paths, decidedPaths)
+            (commandId === "file.mkdir" || commandId === "file.create") &&
+            intent.scope != null
           ) {
-            setMessage(FOLDER_MENU_STALE_MESSAGE);
+            folderNamePrompt = { id: commandId, token: intent.scope.token };
+            await openArgumentPrompt(commandId);
             return;
           }
+          await activateShellCommand(commandId);
+        },
+        onDelegateToHelm: async (commandId, _verb, decidedPaths) => {
+          if (!(await verifyLiveFolder(decidedPaths))) return;
           if (commandId === "file.clipboard_paste") {
             await clipboard.run("file.clipboard_paste", null, {
               pane: folder.pane,
@@ -1963,6 +2121,7 @@ function App(props: AppProps) {
         },
       },
     );
+    return { openHelmMenuAfter };
   }
 
   async function openSystemContextMenu(intent: ContextMenuIntent): Promise<void> {
@@ -1974,35 +2133,51 @@ function App(props: AppProps) {
     suspendRename("left-the-row");
     dismissOpenContextMenu();
     setFolderMenuIntent(null);
+    const explorerDefault = explorerMenuDefault();
     let capturedScope: ContextScope | null = null;
+    let openHelmMenuAfter = false;
     try {
       if (intent.side !== resolveActiveSide()) {
         await execute("panel.switch");
         handleExecutedCommand("panel.switch", undefined, { refresh: false });
         await refetch();
       }
-      const result = await execute("select.context_prepare", contextPrepareArgs(intent));
-      if (result == null || !("ContextScope" in result)) return;
-      capturedScope = result.ContextScope;
-      handleExecutedCommand("select.context_prepare");
-      if (capturedScope.parent_only) {
-        setMessage("Windows Explorer menu is unavailable for the parent '..' entry.");
-        return;
+      const isFindMode = isFindResultsListingKind(activeListingKind());
+      if (!isFindMode) {
+        const result = await execute("select.context_prepare", contextPrepareArgs(intent));
+        if (result == null || !("ContextScope" in result)) return;
+        capturedScope = result.ContextScope;
+        handleExecutedCommand("select.context_prepare");
+        if (capturedScope.parent_only) {
+          if (explorerDefault) {
+            openHelmMenuAfter = true;
+          } else {
+            setMessage("Windows Explorer menu is unavailable for the parent '..' entry.");
+          }
+          return;
+        }
       }
       if (!contextMenuIdentityIsCurrent(intent)) return;
-      await runSystemMenuForItems(
-        { ...intent, scope: capturedScope },
+      const outcome = await runSystemMenuForItems(
+        capturedScope == null ? intent : { ...intent, scope: capturedScope },
         {
           extendedVerbs: intent.extendedVerbs === true,
           keyboard: intent.invocation === "keyboard",
+          includeHelmItems: explorerDefault,
+          fallbackToHelmMenu: explorerDefault && !isFindMode,
+          findMode: isFindMode,
         },
       );
+      openHelmMenuAfter = outcome.openHelmMenuAfter;
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
     } finally {
       if (capturedScope != null) {
         await execute("select.context_release", { token: capturedScope.token }).catch(() => undefined);
       }
+    }
+    if (openHelmMenuAfter) {
+      await openContextMenu(intent);
     }
   }
 
@@ -2018,7 +2193,9 @@ function App(props: AppProps) {
     suspendRename("left-the-row");
     dismissOpenContextMenu();
     setFolderMenuIntent(null);
+    const explorerDefault = explorerMenuDefault();
     let capturedScope: ContextScope | null = null;
+    let openHelmMenuAfter = false;
     try {
       if (intent.side !== resolveActiveSide()) {
         await execute("panel.switch");
@@ -2032,17 +2209,26 @@ function App(props: AppProps) {
       const folder = result.ContextScope.folder;
       capturedScope = result.ContextScope;
       if (!contextMenuIdentityIsCurrent(intent)) return;
-      await runSystemMenuForFolder(
+      const outcome = await runSystemMenuForFolder(
         folder,
         { ...intent, scope: capturedScope },
-        { extendedVerbs, keyboard: false },
+        {
+          extendedVerbs,
+          keyboard: false,
+          includeHelmItems: explorerDefault,
+          fallbackToHelmMenu: explorerDefault,
+        },
       );
+      openHelmMenuAfter = outcome.openHelmMenuAfter;
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
     } finally {
       if (capturedScope != null) {
         await execute("select.context_release", { token: capturedScope.token }).catch(() => undefined);
       }
+    }
+    if (openHelmMenuAfter) {
+      await openFolderContextMenu(intent);
     }
   }
 
@@ -5925,6 +6111,8 @@ function App(props: AppProps) {
       await runSystemMenuForFolder(action.folder, intent, {
         extendedVerbs: false,
         keyboard: false,
+        includeHelmItems: false,
+        fallbackToHelmMenu: false,
       });
     } else {
       try {
@@ -5990,6 +6178,9 @@ function App(props: AppProps) {
           await runSystemMenuForItems(intent, {
             extendedVerbs: false,
             keyboard: intent.invocation === "keyboard",
+            includeHelmItems: false,
+            fallbackToHelmMenu: false,
+            findMode: false,
           });
           return;
         }
@@ -6887,6 +7078,7 @@ function App(props: AppProps) {
                   onRowActivate={(target) => void activateRowFromMouse(target)}
                   onContextMenu={(intent) => void openContextMenu(intent)}
                   onSystemContextMenu={(intent) => void openSystemContextMenu(intent)}
+                  defaultSystemContextMenu={explorerMenuDefault()}
                   onBackgroundClick={(side) => void routeBackgroundClickFromMouse(side)}
                   onEscapeClearSelection={(side) => void clearSelectionFromEscape(side)}
                   onBackgroundContextMenu={(intent) => void openFolderContextMenu(intent)}
@@ -6977,6 +7169,7 @@ function App(props: AppProps) {
                   onRowActivate={(target) => void activateRowFromMouse(target)}
                   onContextMenu={(intent) => void openContextMenu(intent)}
                   onSystemContextMenu={(intent) => void openSystemContextMenu(intent)}
+                  defaultSystemContextMenu={explorerMenuDefault()}
                   onBackgroundClick={(side) => void routeBackgroundClickFromMouse(side)}
                   onEscapeClearSelection={(side) => void clearSelectionFromEscape(side)}
                   onBackgroundContextMenu={(intent) => void openFolderContextMenu(intent)}
@@ -7353,6 +7546,7 @@ function App(props: AppProps) {
           })()}
           folderTree={folderTreeLayout()}
           onFolderTreeSaved={setFolderTreeLayout}
+          onContextMenuModeSaved={setContextMenuMode}
           gitSettings={gitSettings()}
           onGitSettingChange={async (enabled) => {
             await coreCommands.dispatch({ SetGitEnabled: { enabled } });
@@ -7948,6 +8142,7 @@ void Promise.all([loadAndApplyTheme(), enableInstrumentationForAutorun()]).then(
       >
         <App
           initialFolderTree={settings?.ui.folder_tree ?? "off"}
+          initialContextMenuMode={settings?.ui.context_menu ?? "helm"}
           initialShowIntro={settings != null && shouldShowIntro(settings)}
           initialPaneSplitPercent={paneSplitFromSettings(settings)}
           initialFnBarHidden={fnBarHiddenFromSettings(settings)}

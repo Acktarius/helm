@@ -28,7 +28,7 @@
  * divergence — their wire enums already use the settings file's own
  * lowercase spelling.
  */
-import type { SettingsSnapshot, SortDirection, SortKey } from "../generated/api";
+import type { ContextMenuMode, SettingsSnapshot, SortDirection, SortKey } from "../generated/api";
 import { writeSuggestionSettings } from "./suggestionSettings";
 import {
   SettingChoiceController,
@@ -78,6 +78,16 @@ export function sortDirectionWire(direction: SortDirection): string {
   return SORT_DIRECTIONS[direction].wire;
 }
 
+const CONTEXT_MENU_MODES: Record<ContextMenuMode, { label: string }> = {
+  helm: { label: "Helm menu" },
+  system: { label: "Windows Explorer menu" },
+};
+
+/** The right-click menu picker's rows (`ui.context_menu`). */
+export const CONTEXT_MENU_MODE_OPTIONS: readonly SettingChoiceOption<ContextMenuMode>[] = (
+  Object.keys(CONTEXT_MENU_MODES) as ContextMenuMode[]
+).map((id) => ({ id, label: CONTEXT_MENU_MODES[id].label }));
+
 /** The General section's settings, as the store holds them. */
 export interface GeneralSettings {
   showHidden: boolean;
@@ -88,6 +98,7 @@ export interface GeneralSettings {
    *  `confirmPermanentDelete` (`SafetySettingsSnapshot`'s own doc). */
   confirmTrash: boolean;
   fnBarHidden: boolean;
+  contextMenuMode: ContextMenuMode;
   recordRecentFolders: boolean;
 }
 
@@ -100,6 +111,7 @@ export function generalSettingsFrom(snapshot: SettingsSnapshot): GeneralSettings
     confirmPermanentDelete: snapshot.safety.confirm_permanent_delete,
     confirmTrash: snapshot.safety.confirm_trash,
     fnBarHidden: snapshot.ui.fn_bar_hidden ?? false,
+    contextMenuMode: snapshot.ui.context_menu ?? "helm",
     recordRecentFolders: snapshot.navigation?.record_recent_folders ?? true,
   };
 }
@@ -216,6 +228,18 @@ export function createConfirmDeleteController(
   callbacks: SettingToggleCallbacks,
 ): SettingToggleController {
   return new SettingToggleController(writeConfirmPermanentDelete, callbacks);
+}
+
+/** Persist `ui.context_menu`; answers what the store holds afterwards. */
+export async function writeContextMenuMode(mode: ContextMenuMode): Promise<ContextMenuMode> {
+  const snapshot = await updateSettings({ context_menu: mode });
+  return snapshot.ui.context_menu ?? "helm";
+}
+
+export function createContextMenuModeController(
+  callbacks: SettingChoiceCallbacks<ContextMenuMode>,
+): SettingChoiceController<ContextMenuMode> {
+  return new SettingChoiceController(CONTEXT_MENU_MODE_OPTIONS, writeContextMenuMode, callbacks);
 }
 
 export function createConfirmTrashController(

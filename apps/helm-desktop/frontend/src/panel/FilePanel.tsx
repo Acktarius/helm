@@ -276,6 +276,10 @@ export interface FilePanelProps {
   onContextMenu: (intent: ContextMenuIntent) => void;
   /** Shift+Right-click (on release) or Ctrl+Shift+F10: open native OS shell menu directly. */
   onSystemContextMenu?: (intent: ContextMenuIntent) => void;
+  /** When true (Windows + `ui.context_menu = "system"`), plain right-click and
+   *  Menu/Shift+F10 open the native Explorer menu on release while Shift+Right-click
+   *  and Ctrl+Shift+F10 open Helm's HTML menu. */
+  defaultSystemContextMenu?: boolean;
   /** Plain click on blank pane space: the shell activates the pane and clears marks. */
   onBackgroundClick: () => void;
   /** Escape in the list with nothing transient left to close: clear the marks (UX-13). */
@@ -1641,6 +1645,14 @@ export function FilePanel(props: FilePanelProps) {
     });
     if (intent == null) return;
     if (isShiftF10 && event.ctrlKey && props.onSystemContextMenu != null) {
+      if (props.defaultSystemContextMenu) {
+        props.onContextMenu({ ...intent, invocation: "keyboard" });
+      } else {
+        props.onSystemContextMenu({ ...intent, invocation: "keyboard", extendedVerbs: false });
+      }
+      return;
+    }
+    if (props.defaultSystemContextMenu && props.onSystemContextMenu != null) {
       props.onSystemContextMenu({ ...intent, invocation: "keyboard", extendedVerbs: false });
       return;
     }
@@ -1664,15 +1676,36 @@ export function FilePanel(props: FilePanelProps) {
 
   function openRightPointerContextMenu(event: MouseEvent, index: number) {
     if (event.button !== 2) return;
-    // Shift+Right-click opens the native Explorer menu on button release
-    // (`contextmenu`) so releasing the mouse button never selects a native item.
+    // Shift+Right-click (or plain right-click in Explorer-default mode) opens
+    // on button release (`contextmenu`) so releasing the mouse button never
+    // selects a native Win32 menu item.
     if (event.shiftKey && props.onSystemContextMenu != null) return;
+    if (props.defaultSystemContextMenu && props.onSystemContextMenu != null) return;
     rightPointerMenuIndex = index;
     publishRowContextMenu(event, index);
   }
 
   function openNativeContextMenu(event: MouseEvent, index: number) {
     event.preventDefault();
+    if (props.defaultSystemContextMenu && props.onSystemContextMenu != null) {
+      rightPointerMenuIndex = null;
+      if (event.shiftKey) {
+        publishRowContextMenu(event, index);
+        return;
+      }
+      if (scroller == null) return;
+      props.onSystemContextMenu({
+        side: props.side,
+        tab: props.tab,
+        index,
+        invocation: "pointer",
+        extendedVerbs: false,
+        source: {pane:props.side,tab:props.tab,source_id:window_()?.source_id ?? 0,generation:window_()?.generation ?? 0,fallback_index:index},
+        anchor: { x: event.clientX, y: event.clientY },
+        origin: scroller,
+      });
+      return;
+    }
     if (event.shiftKey && props.onSystemContextMenu != null) {
       rightPointerMenuIndex = null;
       if (scroller == null) return;
@@ -1728,7 +1761,13 @@ export function FilePanel(props: FilePanelProps) {
   }
 
   function handleBackgroundMouseDown(event: MouseEvent) {
-    if (event.button === 2 && event.shiftKey && props.onBackgroundSystemContextMenu != null) return;
+    if (
+      event.button === 2 &&
+      props.onBackgroundSystemContextMenu != null &&
+      (event.shiftKey || props.defaultSystemContextMenu)
+    ) {
+      return;
+    }
     if (backgroundPointer.mouseDown(event) === "menu") publishBackgroundContextMenu(event);
   }
 
@@ -1742,6 +1781,15 @@ export function FilePanel(props: FilePanelProps) {
   function handleBackgroundContextMenu(event: MouseEvent) {
     event.preventDefault();
     if (!backgroundPointer.contextMenu(event)) return;
+    if (props.defaultSystemContextMenu && props.onBackgroundSystemContextMenu != null) {
+      if (event.shiftKey) {
+        publishBackgroundContextMenu(event);
+        return;
+      }
+      const intent = buildBackgroundContextMenuIntent(event);
+      if (intent != null) props.onBackgroundSystemContextMenu(intent, false);
+      return;
+    }
     if (event.shiftKey && props.onBackgroundSystemContextMenu != null) {
       const intent = buildBackgroundContextMenuIntent(event);
       if (intent != null) props.onBackgroundSystemContextMenu(intent, true);

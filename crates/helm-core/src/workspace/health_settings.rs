@@ -123,6 +123,9 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
         }
     }
     apply_ops(&mut settings.ops, dock.ops);
+    if let Some(mode) = dock.context_menu {
+        settings.ui.context_menu = crate::settings::parse_context_menu_mode(&mode)?;
+    }
     if let Some(retention) = dock.remember_passwords {
         settings.archive.remember_passwords =
             crate::settings::parse_archive_password_retention(&retention)?;

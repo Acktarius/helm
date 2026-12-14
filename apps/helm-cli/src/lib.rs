@@ -2428,7 +2428,7 @@ pub enum SettingsAction {
     /// Set one settings field.
     Set {
         /// Field name — one of `ui.theme`, `ui.first_run_seen`,
-        /// `ui.pane_split_percent`, `ui.command_dock`, `ui.folder_tree`, `keymap.preset`,
+        /// `ui.pane_split_percent`, `ui.command_dock`, `ui.folder_tree`, `ui.context_menu` (`helm` or `system`), `keymap.preset`,
         /// `tools.editor`, `tools.shell`, `tools.terminal`,
         /// `viewer.default_mode`, `panel.show_hidden`, `panel.sort_key`,
         /// `panel.sort_direction`, `safety.confirm_permanent_delete`,
@@ -9753,7 +9753,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
     let (git_enabled, git_dim_ignored, vcs_badge_position) = git_settings(&mut ws, &ctx)?;
     Ok(format!(
         "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
-         ui.fn_bar_hidden={} ui.command_dock={} ui.folder_tree={} ui.density={} ui.icon_size={} ui.cursor_style={} \
+         ui.fn_bar_hidden={} ui.command_dock={} ui.folder_tree={} ui.context_menu={} ui.density={} ui.icon_size={} ui.cursor_style={} \
          ui.selection_style={} ui.selection_opacity={} ui.column_widths={} \
          keymap.preset={} keymap.quick_search={} tools.editor={:?} tools.shell={:?} tools.terminal={:?} \
          tools.open_created_file_in_editor={} tools.editor_line_args={} \
@@ -9774,6 +9774,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.ui.fn_bar_hidden,
         snapshot.ui.command_dock,
         snapshot.ui.folder_tree.as_str(),
+        snapshot.ui.context_menu.as_str(),
         density_choice_str(snapshot.ui.density),
         icon_size_choice_str(snapshot.ui.icon_size),
         cursor_style_choice_str(snapshot.ui.cursor_style),
@@ -9861,7 +9862,7 @@ fn svn_enabled(ws: &mut Workspace, ctx: &DispatchContext) -> Result<bool, CliErr
 /// Valid `settings set` field names, in the order `run_settings_show` prints
 /// them — shared by the unknown-field refusal so the two never drift apart.
 const SETTINGS_FIELD_NAMES: &str =
-    "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.command_dock, ui.folder_tree, ui.density, \
+    "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.command_dock, ui.folder_tree, ui.context_menu, ui.density, \
      ui.icon_size, ui.cursor_style, ui.selection_style, ui.selection_opacity, ui.column_widths, \
      keymap.preset, keymap.quick_search, tools.editor, tools.shell, tools.terminal, tools.editor_rules, tools.editor_line_args, tools.open_created_file_in_editor, tools.remote_edit_sync_mode, tools.remote_edit_max_bytes, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
@@ -10075,6 +10076,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
     let mut record_recent_searches = None;
     let mut use_system_index = None;
     let mut remember_passwords = None;
+    let mut context_menu = None;
     let mut performance = helm_api::PerformanceSettingsUpdate::default();
     let mut record_health = None;
     let mut record_recent_folders = None;
@@ -10128,6 +10130,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
             });
         }
         "ui.command_dock" => command_dock = Some(parse_settings_bool(field, value)?),
+        "ui.context_menu" => context_menu = Some(value.to_owned()),
         "ui.fn_bar_hidden" => fn_bar_hidden = Some(parse_settings_bool(field, value)?),
         "keymap.preset" => preset = Some(value.to_owned()),
         "keymap.quick_search" => {
@@ -10234,6 +10237,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         column_widths,
         fn_bar_hidden,
         dock: Box::new(helm_api::SettingsUpdateExtras {
+            context_menu,
             remember_passwords,
             performance: (performance != helm_api::PerformanceSettingsUpdate::default())
                 .then_some(performance),

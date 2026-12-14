@@ -60,6 +60,8 @@ does, change it safely and undo it. An LLM agent can do the same for them throug
 | observe / allocate | Watch existing folders / Create folders here |
 | `archive.remember_passwords` | Remember archive passwords |
 | `while_open` / `until_exit` | While the archive is open / Until Helm closes |
+| `ui.context_menu` | Right-click menu |
+| `helm` / `system` | Helm menu / Windows Explorer menu |
 
 Describe **While the archive is open** as the default. Helm keeps the password
 in memory while an open archive or a job still needs it. Choosing this option

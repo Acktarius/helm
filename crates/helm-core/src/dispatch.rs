@@ -2786,6 +2786,7 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
         navigation: settings.navigation.snapshot(),
         ui: helm_api::UiSettingsSnapshot {
             folder_tree: settings.ui.folder_tree,
+            context_menu: settings.ui.context_menu,
             theme: to_api_theme(settings.ui.theme),
             first_run_seen: settings.ui.first_run_seen,
             pane_split_percent: settings.ui.pane_split_percent,
@@ -9020,6 +9021,7 @@ mod dispatch_tests {
             favorites: helm_api::FavoritesSettingsSnapshot::default(),
             ui: helm_api::UiSettingsSnapshot {
                 folder_tree: helm_api::FolderTreeLayout::Off,
+                context_menu: helm_api::ContextMenuMode::Helm,
                 theme,
                 first_run_seen,
                 pane_split_percent: crate::settings::PANE_SPLIT_DEFAULT_PERCENT,

@@ -28,7 +28,12 @@
  * nothing.
  */
 import { createSignal, For, onMount, Show } from "solid-js";
-import { ELEVATED_RETRY_HELP, ELEVATED_RETRY_LABEL } from "./settingsSearch";
+import {
+  CONTEXT_MENU_MODE_HELP,
+  CONTEXT_MENU_MODE_LABEL,
+  ELEVATED_RETRY_HELP,
+  ELEVATED_RETRY_LABEL,
+} from "./settingsSearch";
 import { TransferSettingsGroup } from "./TransferSettingsGroup";
 import { FindIndexSettingRow } from "./FindIndexSettingRow";
 import { HistorySettingsGroup } from "./HistorySettingsGroup";
@@ -37,11 +42,13 @@ import { UndoSettingsGroup } from "./UndoSettingsGroup";
 import { undoLimitsFrom, type UndoLimits } from "./undoSettings";
 import { SuggestionSettingsGroup } from "./SuggestionSettingsGroup";
 
-import type { FindIndexSetting, SortDirection, SortKey, TransferSettingsSnapshot } from "../generated/api";
+import type { ContextMenuMode, FindIndexSetting, SortDirection, SortKey, TransferSettingsSnapshot } from "../generated/api";
 import { configProblems, loadConfigDiagnostics, type ConfigProblem } from "./diagnostics";
 import {
+  CONTEXT_MENU_MODE_OPTIONS,
   createConfirmDeleteController,
   createConfirmTrashController,
+  createContextMenuModeController,
   createFnBarHiddenController,
   createProjectPlacesController,
   createRecordRecentFoldersController,
@@ -60,7 +67,11 @@ import {
   updateSettings,
 } from "./setting-controls";
 
-export function GeneralSection(props: { onHistorySettingsSaved?: () => void; onUndoSettingsSaved?: () => void }) {
+export function GeneralSection(props: {
+  onHistorySettingsSaved?: () => void;
+  onUndoSettingsSaved?: () => void;
+  onContextMenuModeSaved?: (mode: ContextMenuMode) => void;
+}) {
   const [showHidden, setShowHidden] = createSignal(false);
   const [confirmDelete, setConfirmDelete] = createSignal(true);
   const [offerElevated, setOfferElevated] = createSignal(true);
@@ -71,6 +82,7 @@ export function GeneralSection(props: { onHistorySettingsSaved?: () => void; onU
   const [projectPlaces, setProjectPlaces] = createSignal(true);
   const [sortKeyHighlight, setSortKeyHighlight] = createSignal(0);
   const [sortDirectionHighlight, setSortDirectionHighlight] = createSignal(0);
+  const [contextMenuHighlight, setContextMenuHighlight] = createSignal(0);
   const [error, setError] = createSignal<string | null>(null);
   const [problems, setProblems] = createSignal<ConfigProblem[]>([]);
   const [transfer, setTransfer] = createSignal<TransferSettingsSnapshot | null>();
@@ -109,6 +121,11 @@ export function GeneralSection(props: { onHistorySettingsSaved?: () => void; onU
     onApplied: () => {},
     onError: setError,
   });
+  const contextMenuMode = createContextMenuModeController({
+    onHighlightChange: setContextMenuHighlight,
+    onApplied: (mode) => props.onContextMenuModeSaved?.(mode),
+    onError: setError,
+  });
 
   onMount(() => {
     loadSettingsSnapshot()
@@ -124,6 +141,7 @@ export function GeneralSection(props: { onHistorySettingsSaved?: () => void; onU
         places.initialize(projectPlacesFrom(snapshot));
         sortKey.initialize(settings.sortKey);
         sortDirection.initialize(settings.sortDirection);
+        contextMenuMode.initialize(settings.contextMenuMode);
         setIndexDefault(snapshot.find?.use_system_index ?? "off");
         setHistoryLimits(historyLimitsFrom(snapshot));
         setUndoLimits(undoLimitsFrom(snapshot));
@@ -145,6 +163,10 @@ export function GeneralSection(props: { onHistorySettingsSaved?: () => void; onU
   const onSortDirectionKeyDown = segmentedKeyDownFor<SortDirection>(
     sortDirection,
     SORT_DIRECTION_OPTIONS.length,
+  );
+  const onContextMenuModeKeyDown = segmentedKeyDownFor<ContextMenuMode>(
+    contextMenuMode,
+    CONTEXT_MENU_MODE_OPTIONS.length,
   );
 
   return (
@@ -399,6 +421,48 @@ export function GeneralSection(props: { onHistorySettingsSaved?: () => void; onU
             aria-describedby="general-fn-bar-hidden-help"
             onChange={(event) => void fnBar.set(event.currentTarget.checked)}
           />
+        </div>
+        <div class="appearance-choice settings-row">
+          <div class="appearance-choice__copy">
+            <p class="appearance-choice__label" id="general-context-menu-label">
+              {CONTEXT_MENU_MODE_LABEL}
+            </p>
+            <p class="appearance-choice__help">{CONTEXT_MENU_MODE_HELP}</p>
+          </div>
+          <button
+            type="button"
+            class="btn"
+            disabled={contextMenuHighlight() === 0}
+            onClick={() => void contextMenuMode.select(0)}
+          >
+            Reset to default
+          </button>
+          <div
+            class="appearance-segmented"
+            role="radiogroup"
+            aria-labelledby="general-context-menu-label"
+            data-testid="general-context-menu-list"
+            data-setting-id="ui.context_menu"
+            tabIndex={0}
+            aria-activedescendant={`general-context-menu-option-${CONTEXT_MENU_MODE_OPTIONS[contextMenuHighlight()]?.id}`}
+            onKeyDown={onContextMenuModeKeyDown}
+          >
+            <For each={CONTEXT_MENU_MODE_OPTIONS}>
+              {(option, index) => (
+                <div
+                  id={`general-context-menu-option-${option.id}`}
+                  class="appearance-segment"
+                  classList={{ "appearance-segment--selected": index() === contextMenuHighlight() }}
+                  role="radio"
+                  aria-checked={index() === contextMenuHighlight()}
+                  data-testid={`general-context-menu-${option.id}`}
+                  onClick={() => void contextMenuMode.select(index())}
+                >
+                  <span class="appearance-segment__label">{option.label}</span>
+                </div>
+              )}
+            </For>
+          </div>
         </div>
       </Show>
 

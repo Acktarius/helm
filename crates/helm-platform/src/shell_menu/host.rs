@@ -200,6 +200,7 @@ pub struct ShellMenuHost {
     args: Vec<OsString>,
     build_timeout: Duration,
     warm: Mutex<Option<WorkerProcess>>,
+    warming: AtomicBool,
 }
 
 impl Default for ShellMenuHost {
@@ -216,6 +217,7 @@ impl ShellMenuHost {
             args: vec![OsString::from(WORKER_ARG)],
             build_timeout: DEFAULT_BUILD_TIMEOUT,
             warm: Mutex::new(None),
+            warming: AtomicBool::new(false),
         }
     }
 
@@ -227,6 +229,65 @@ impl ShellMenuHost {
             args,
             build_timeout,
             warm: Mutex::new(None),
+            warming: AtomicBool::new(false),
+        }
+    }
+
+    /// Best-effort background pre-warm for Explorer-default mode: spawns a
+    /// worker if none is alive yet and asks it to initialize COM and warm
+    /// shell extension DLLs so the first user right-click feels instant.
+    pub fn prewarm(&self) {
+        {
+            let mut guard = self.warm.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(worker) = guard.as_mut() {
+                if worker.is_alive() {
+                    return;
+                }
+                if let Some(mut dead) = guard.take() {
+                    dead.wait_reaped();
+                }
+            }
+        }
+        if self
+            .warming
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        struct ResetGuard<'a>(&'a AtomicBool);
+        impl Drop for ResetGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _reset = ResetGuard(&self.warming);
+
+        let Ok(mut worker) = self.spawn_worker() else {
+            return;
+        };
+        if worker.send(&WorkerRequest::WarmUp).is_err() {
+            worker.kill_and_reap();
+            return;
+        }
+        let deadline = Instant::now() + self.build_timeout;
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                worker.kill_and_reap();
+                return;
+            }
+            match worker.events.recv_timeout(deadline - now) {
+                Ok(Some(Ok(WorkerEvent::Warmed))) => {
+                    self.return_warm(worker);
+                    return;
+                }
+                Ok(Some(Ok(_))) => continue,
+                Ok(Some(Err(_))) | Ok(None) | Err(_) => {
+                    worker.kill_and_reap();
+                    return;
+                }
+            }
         }
     }
 
@@ -382,11 +443,11 @@ impl ShellMenuHost {
                         WorkerErrorKind::Unavailable => ShellMenuError::Unavailable(message),
                     });
                 }
-                Some(Ok(WorkerEvent::Items { .. })) => {
+                Some(Ok(WorkerEvent::Items { .. } | WorkerEvent::Warmed)) => {
                     worker.kill_and_reap();
                     return Err(crash_error(
                         invoking,
-                        "unexpected Items reply to ShowPopup request",
+                        "unexpected reply to ShowPopup request",
                     ));
                 }
             }
@@ -722,6 +783,42 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         assert_eq!(
             first, second,
             "second popup must reuse the same warm worker PID"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn host_prewarm_populates_and_reuses_warm_worker() {
+        let script = r#"
+$warmed = $false
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+    if ($line -match '"shutdown"') { break }
+    if ($line -match '"warm_up"') {
+        $warmed = $true
+        [Console]::Out.WriteLine('{"event":"warmed"}')
+        [Console]::Out.Flush()
+        continue
+    }
+    [Console]::Out.WriteLine('{"event":"ready"}')
+    [Console]::Out.WriteLine(('{"event":"popup_done","outcome":{"kind":"invoked","verb":"warmed-' + $warmed + '"}}'))
+    [Console]::Out.Flush()
+}
+"#;
+        let host = ps_host(script, Duration::from_secs(5));
+        host.prewarm();
+        let outcome = host
+            .show_popup(
+                &test_request(),
+                anchor(),
+                ShellMenuOptions::default(),
+                &ShellMenuCancel::new(),
+            )
+            .expect("popup after prewarm");
+        assert_eq!(
+            outcome,
+            ShellMenuOutcome::Invoked {
+                verb: Some("warmed-True".to_owned()),
+            }
         );
     }
 }

@@ -9,8 +9,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use helm_platform::shell_menu::{
-    HelmDelegatedVerb, OsShellMenu, ShellMenuAnchor, ShellMenuCancel, ShellMenuError,
-    ShellMenuHost, ShellMenuOptions, ShellMenuOutcome, ShellMenuRequest, ShellMenuService, Support,
+    HelmDelegatedVerb, HelmMenuEntry, OsShellMenu, ShellMenuAnchor, ShellMenuCancel,
+    ShellMenuError, ShellMenuHost, ShellMenuOptions, ShellMenuOutcome, ShellMenuRequest,
+    ShellMenuService, Support,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{State, WebviewWindow};
@@ -74,6 +75,9 @@ pub struct DesktopShellMenuRequest {
     pub dark_mode: bool,
     #[serde(default)]
     pub keyboard: bool,
+    /// Optional Helm commands inserted at the top of the native popup (Explorer-default mode).
+    #[serde(default)]
+    pub helm_items: Vec<HelmMenuEntry>,
 }
 
 /// Outcome returned to the frontend.
@@ -88,6 +92,9 @@ pub enum DesktopShellMenuOutcome {
     DelegateToHelm {
         verb: HelmDelegatedVerb,
     },
+    HelmAction {
+        id: String,
+    },
 }
 
 impl From<ShellMenuOutcome> for DesktopShellMenuOutcome {
@@ -96,6 +103,7 @@ impl From<ShellMenuOutcome> for DesktopShellMenuOutcome {
             ShellMenuOutcome::Cancelled => Self::Cancelled,
             ShellMenuOutcome::Invoked { verb } => Self::Invoked { verb },
             ShellMenuOutcome::DelegateToHelm { verb } => Self::DelegateToHelm { verb },
+            ShellMenuOutcome::HelmAction { id } => Self::HelmAction { id },
         }
     }
 }
@@ -183,6 +191,17 @@ pub async fn shell_menu_available() -> bool {
     matches!(OsShellMenu.support(), Support::Available)
 }
 
+/// Pre-warm the isolated shell-menu worker in the background when Windows
+/// Explorer is configured as the default right-click menu.
+#[tauri::command]
+pub fn warm_system_shell_menu(state: State<'_, ShellMenuState>) {
+    if !matches!(OsShellMenu.support(), Support::Available) {
+        return;
+    }
+    let host = Arc::clone(&state.host);
+    drop(tauri::async_runtime::spawn_blocking(move || host.prewarm()));
+}
+
 /// Cancel an in-flight native shell menu build (called when the user presses
 /// Escape while "Loading Explorer menu…" is shown).
 #[tauri::command]
@@ -233,6 +252,7 @@ pub async fn show_system_shell_menu(
         extended_verbs: request.extended_verbs,
         dark_mode: request.dark_mode,
         keyboard: request.keyboard,
+        helm_items: request.helm_items,
     };
 
     let host = Arc::clone(&state.host);
@@ -252,12 +272,14 @@ pub async fn show_system_shell_menu(
     });
 
     // Return keyboard focus to Helm when the popup closed without handing off
-    // to an external app (Cancel, delegated Helm command, or pre-invoke error).
+    // to an external app (Cancel, delegated/merged Helm command, or pre-invoke error).
     // Never steal focus when a shell extension launched its own window.
     let should_restore_focus = match &result {
-        Ok(DesktopShellMenuOutcome::Cancelled | DesktopShellMenuOutcome::DelegateToHelm { .. }) => {
-            true
-        }
+        Ok(
+            DesktopShellMenuOutcome::Cancelled
+            | DesktopShellMenuOutcome::DelegateToHelm { .. }
+            | DesktopShellMenuOutcome::HelmAction { .. },
+        ) => true,
         Ok(DesktopShellMenuOutcome::Invoked { .. }) => false,
         Err(err) => !err.after_invoke,
     };
