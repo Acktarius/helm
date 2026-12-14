@@ -11,7 +11,13 @@ import { isDockEntry } from "../commandDockState";
 import { query } from "../api";
 import { execute, executeFavoriteActivation } from "../coreCommandGateway";
 import type { FavoriteRelocationHandoff } from "../overlays/favoriteRelocation";
-import type { ChordResolution, FolderOpenResult, HotlistGoArgs, QueryResult } from "../generated/api";
+import type {
+  ChordResolution,
+  FolderOpenResult,
+  HotlistGoArgs,
+  QueryResult,
+  UserCommandRunOutcome,
+} from "../generated/api";
 import { requiresHotlistPicker, targetedFavoriteArgs, waitForFolderOpen } from "../overlays/hotlist";
 import { CoreError } from "../coreError";
 import { isComparisonControl, opensFindPanelWithoutExecute, opensQuickMenuWithoutExecute } from "../overlays/routing";
@@ -44,6 +50,8 @@ export interface ChordResolverOptions {
   onFolderOpenProgress?: (progress: FolderOpenResult | null, args: HotlistGoArgs) => void;
   /** A pair, group or Undo open answer to a command run from a chord; the shell shows its outcome. */
   onPlaceResult?: (result: PlaceActivationResult) => void;
+  /** Outcome returned by a keybinding to `user_command.run` (confirmation prompt, capture run id, or launch notice). */
+  onUserCommandOutcome?: (outcome: UserCommandRunOutcome) => void;
   /**
    * The active pane's current page size in rows, consulted when a resolved
    * `cursor.page_up`/`cursor.page_down` carries no `rows` of its own. Core
@@ -91,7 +99,7 @@ interface HeldResolution {
 export type FeedOutcome =
   | { kind: "ignored" }
   | { kind: "pending"; sequence: readonly string[] }
-  | { kind: "executed"; id: string; pane?: ExecutedPane; rows?: number; folderOpen?: FolderOpenResult; comparisonArgs?: Record<string, unknown>; dockInsert?: string }
+  | { kind: "executed"; id: string; pane?: ExecutedPane; rows?: number; folderOpen?: FolderOpenResult; comparisonArgs?: Record<string, unknown>; dockInsert?: string; userCommandOutcome?: UserCommandRunOutcome }
   /** mkdir / create — collect a name in the UI dialog before Execute. */
   | { kind: "needsName"; id: string }
   /**
@@ -141,6 +149,7 @@ export class ChordResolver {
   #captureShellAction: ChordResolverOptions["captureShellAction"];
   #onFolderOpenProgress: ChordResolverOptions["onFolderOpenProgress"];
   #onPlaceResult: ChordResolverOptions["onPlaceResult"];
+  #onUserCommandOutcome: ChordResolverOptions["onUserCommandOutcome"];
   #folderOperation = 0;
   #sequence: string[] = [];
   #pageRows: ((pane?: ExecutedPane) => number | undefined) | undefined;
@@ -179,6 +188,7 @@ export class ChordResolver {
     this.#captureShellAction = options.captureShellAction;
     this.#onFolderOpenProgress = options.onFolderOpenProgress;
     this.#onPlaceResult = options.onPlaceResult;
+    this.#onUserCommandOutcome = options.onUserCommandOutcome;
     this.#pageRows = options.pageRows;
     this.#onWillExecute = options.onWillExecute;
   }
@@ -564,6 +574,7 @@ export class ChordResolver {
       // Dispatch owns the short queue turn; provider/connection polling stays
       // outside it so another key or modal can run while this intent is held.
       if (response && ("PairOpen" in response || "GroupOpen" in response || "UndoOpen" in response)) this.#onPlaceResult?.(response);
+      if (response && "UserCommandOutcome" in response) this.#onUserCommandOutcome?.(response.UserCommandOutcome);
       const folderOpen = response && "FolderOpen" in response
         ? await waitForFolderOpen(response.FolderOpen, undefined, progress => {
           if (favoriteArgs && folderOperation === this.#folderOperation) this.#onFolderOpenProgress?.(progress, favoriteArgs);
@@ -582,6 +593,7 @@ export class ChordResolver {
         ...(rows === undefined ? {} : { rows }),
         ...(folderOpen ? { folderOpen } : {}),
         ...(response && "CmdlineInsertText" in response ? { dockInsert: response.CmdlineInsertText } : {}),
+        ...(response && "UserCommandOutcome" in response ? { userCommandOutcome: response.UserCommandOutcome } : {}),
         ...((id === "compare.files" || id === "sync.start") && isRecord(args) ? { comparisonArgs: args } : {}),
       };
     } catch (err) {

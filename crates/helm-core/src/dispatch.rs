@@ -672,6 +672,21 @@ fn handle_command_core(
                     workspace.clear_recent_folders(),
                 )));
             }
+            if id == "user_command.run" {
+                registry.validate_args(&id, &args)?;
+                let parsed: crate::command::UserCommandRunArgs = serde_json::from_value(args)
+                    .map_err(|error| CoreError::InvalidArguments {
+                        id: id.clone(),
+                        message: error.to_string(),
+                    })?;
+                let outcome = workspace.run_user_command(helm_api::UserCommandRunRequest {
+                    id: parsed.id,
+                    scope: parsed.scope,
+                    dry_run: parsed.dry_run,
+                    confirmed: parsed.confirmed,
+                })?;
+                return Ok(Some(QueryResult::UserCommandOutcome(Box::new(outcome))));
+            }
             if id == "folders.forget_suggestion" || id == "folders.clear_suggestions" {
                 registry.validate_args(&id, &args)?;
                 let parse_error = |error: serde_json::Error| CoreError::InvalidArguments {

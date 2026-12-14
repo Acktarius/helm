@@ -1,7 +1,14 @@
-import { describe, expect, it } from "vitest";
-import type { CommandInfo, ContextScope, UserCommandSnapshot } from "../generated/api";
+import { describe, expect, it, vi } from "vitest";
+import type {
+  CommandInfo,
+  ContextScope,
+  QueryResult,
+  UserCommandRunOutcome,
+  UserCommandSnapshot,
+} from "../generated/api";
 import { projectContextMenu } from "../context-menu/contextMenuModel";
 import { folderMenuAction, projectFolderContextMenu } from "../context-menu/folderContextMenu";
+import { ChordResolver } from "../keys/resolver";
 import {
   MAX_INLINE_PINNED_TOOLBAR,
   USER_COMMAND_PIN_PREFIX,
@@ -11,6 +18,17 @@ import {
   parseArgsLines,
   splitPinnedToolbarActions,
 } from "./userCommands";
+
+vi.mock("../api", () => ({
+  query: vi.fn(async () => ({
+    ChordResolution: {
+      Command: {
+        id: "user_command.run",
+        args: { id: "git-push" },
+      },
+    },
+  })),
+}));
 
 function sampleUserCommand(id: string, title: string, pinned = false): UserCommandSnapshot {
   return {
@@ -94,5 +112,43 @@ describe("userCommands helpers", () => {
       id: "git-status",
       scope,
     });
+  });
+
+  it("forwards UserCommandOutcome from keybindings to user_command.run through ChordResolver", async () => {
+    const outcomes: UserCommandRunOutcome[] = [];
+    const confirmOutcome: UserCommandRunOutcome = {
+      kind: "confirmation_required",
+      plan: {
+        id: "git-push",
+        title: "Git: Push",
+        program: "git",
+        args: ["push"],
+        cwd: "S:\\Projects\\helm",
+        run_mode: "capture",
+        dry_run: false,
+        target_count: 1,
+        uses_list_file: false,
+      },
+    };
+    const resolver = new ChordResolver({
+      execute: async () => ({ UserCommandOutcome: confirmOutcome }) as QueryResult,
+      onUserCommandOutcome: (outcome) => outcomes.push(outcome),
+    });
+
+    const result = await resolver.feed({
+      key: "p",
+      ctrlKey: true,
+      altKey: true,
+      shiftKey: false,
+      metaKey: false,
+      repeat: false,
+    });
+
+    expect(result).toMatchObject({
+      kind: "executed",
+      id: "user_command.run",
+      userCommandOutcome: confirmOutcome,
+    });
+    expect(outcomes).toEqual([confirmOutcome]);
   });
 });

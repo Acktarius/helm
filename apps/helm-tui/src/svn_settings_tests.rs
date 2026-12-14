@@ -277,4 +277,28 @@ fn user_command_confirm_gate_is_visible_cancels_on_escape_and_runs_only_on_y() {
     // 4. Pressing 'y' while the banner is active confirms and spawns once.
     app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
     assert_eq!(run_count(&app), 1, "pressing y must confirm and spawn once");
+
+    // 5. A keybinding routed as `user_command.run` (with `{ id }`) must also
+    //    surface the visible confirmation banner and wait for y/Enter.
+    app.route_resolved_command_with_origin(
+        "user_command.run".to_owned(),
+        serde_json::json!({ "id": "confirm-echo" }),
+        Some("Ctrl+Alt+P".to_owned()),
+    );
+    assert_eq!(
+        run_count(&app),
+        1,
+        "keybinding to user_command.run with confirm=true must not spawn before confirm"
+    );
+    let chord_rendered = draw(&mut app, &mut terminal);
+    assert!(
+        chord_rendered.contains("Confirm `Confirm Echo`") && chord_rendered.contains("y/Enter"),
+        "expected visible confirmation prompt for user_command.run chord, got:\n{chord_rendered}"
+    );
+    app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+    assert_eq!(
+        run_count(&app),
+        2,
+        "confirming user_command.run chord with y must spawn once"
+    );
 }

@@ -524,5 +524,41 @@ mod tests {
             panic!("expected CmdlineRuns");
         };
         assert!(runs.runs.iter().any(|r| r.run == run_id));
+
+        // Keymap Execute path (`user_command.run`) must return the exact same
+        // UserCommandOutcome rather than dropping confirmation or capture run ids.
+        let exec_confirm = handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "user_command.run".to_owned(),
+                args: serde_json::json!({ "id": "danger-push" }),
+                binding_chord: Some("Ctrl+Alt+P".to_owned()),
+            },
+        )
+        .expect("Execute returns ConfirmationRequired");
+        assert!(matches!(
+            exec_confirm,
+            Some(QueryResult::UserCommandOutcome(box_out))
+                if matches!(*box_out, UserCommandRunOutcome::ConfirmationRequired { .. })
+        ));
+        assert_eq!(fake_runner.recorded().len(), 2);
+
+        let exec_confirmed = handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "user_command.run".to_owned(),
+                args: serde_json::json!({ "id": "danger-push", "confirmed": true }),
+                binding_chord: Some("Ctrl+Alt+P".to_owned()),
+            },
+        )
+        .expect("Execute confirmed detached");
+        assert!(matches!(
+            exec_confirmed,
+            Some(QueryResult::UserCommandOutcome(box_out))
+                if matches!(*box_out, UserCommandRunOutcome::LaunchedDetached { .. })
+        ));
+        assert_eq!(fake_runner.recorded().len(), 3);
     }
 }

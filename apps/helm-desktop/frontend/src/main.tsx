@@ -1066,6 +1066,20 @@ function App(props: AppProps) {
     ),
   );
 
+  function handleUserCommandOutcome(
+    outcome: import("./generated/api").UserCommandRunOutcome,
+    scope?: ContextScope,
+  ) {
+    if (outcome.kind === "confirmation_required") {
+      setPendingUserCommandConfirm({ plan: outcome.plan, scope });
+    } else if (outcome.kind === "started_capture") {
+      void dockRuns.refresh();
+      dockRuns.setSelected(outcome.run_id);
+    } else if (outcome.kind === "launched_detached" || outcome.kind === "launched_terminal") {
+      setMessage(`Launched ${outcome.plan.title}`);
+    }
+  }
+
   async function runUserCommand(
     id: string,
     options?: { scope?: ContextScope; confirmed?: boolean },
@@ -1080,15 +1094,7 @@ function App(props: AppProps) {
         },
       });
       if (result && typeof result === "object" && "UserCommandOutcome" in result) {
-        const outcome = result.UserCommandOutcome;
-        if (outcome.kind === "confirmation_required") {
-          setPendingUserCommandConfirm({ plan: outcome.plan, scope: options?.scope });
-        } else if (outcome.kind === "started_capture") {
-          void dockRuns.refresh();
-          dockRuns.setSelected(outcome.run_id);
-        } else if (outcome.kind === "launched_detached" || outcome.kind === "launched_terminal") {
-          setMessage(`Launched ${outcome.plan.title}`);
-        }
+        handleUserCommandOutcome(result.UserCommandOutcome, options?.scope);
       }
     } catch (error) {
       setMessage(String(error));
@@ -2441,6 +2447,7 @@ function App(props: AppProps) {
       setFavoriteChordProgress(result ? { result, args } : undefined);
     },
     onPlaceResult: result => { void placeFeedback.fromResult(result); },
+    onUserCommandOutcome: outcome => { handleUserCommandOutcome(outcome); },
     // The active pane's visible row count is the page PgUp/PgDn move by;
     // the panel owning that pane measures it (`panel/viewports.ts`).
     pageRows: (pane) => pageRows(pane ?? resolveActiveSide()),

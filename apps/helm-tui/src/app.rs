@@ -1687,6 +1687,20 @@ impl App {
         if let Some(user_id) = id.strip_prefix("user:") {
             return self.execute_user_command(user_id, false);
         }
+        if id == "user_command.run" {
+            let result = self.shell.with_workspace(|ws, reg, _| {
+                handle_command(
+                    ws,
+                    reg,
+                    Command::Execute {
+                        id: id.clone(),
+                        args,
+                        binding_chord,
+                    },
+                )
+            });
+            return self.handle_user_command_result(id, result);
+        }
         if id == "palette.open" {
             return match self.open_palette() {
                 Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
@@ -14137,6 +14151,14 @@ impl App {
                 })),
             )
         });
+        self.handle_user_command_result(id, result)
+    }
+
+    fn handle_user_command_result(
+        &mut self,
+        id: String,
+        result: Result<Option<QueryResult>, helm_api::ApiError>,
+    ) -> FeedOutcome {
         match result {
             Ok(Some(QueryResult::UserCommandOutcome(outcome))) => {
                 match *outcome {
