@@ -9,7 +9,7 @@
     },
     {
       "name": "desktop-user-commands-and-toolbar-pins",
-      "cmd": "node apps/helm-desktop/frontend/node_modules/vitest/vitest.mjs run --root apps/helm-desktop/frontend src/overlays/userCommands.test.ts src/overlays/UserCommandsCard.dom.test.ts src/overlays/settingsSearch.test.ts src/toolbar/toolbarWidthAdaptation.source.test.ts",
+      "cmd": "set NO_COLOR=1&& node apps/helm-desktop/frontend/node_modules/vitest/vitest.mjs run --root apps/helm-desktop/frontend src/overlays/userCommands.test.ts src/overlays/UserCommandsCard.dom.test.ts src/overlays/settingsSearch.test.ts src/toolbar/toolbarWidthAdaptation.source.test.ts",
       "expect": "Test Files  4 passed \\(4\\)"
     },
     {
