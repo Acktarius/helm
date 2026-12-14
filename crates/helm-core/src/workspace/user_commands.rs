@@ -12,15 +12,15 @@ use helm_api::{
     UserCommandsSnapshot,
 };
 use helm_platform::process_runner::{
-    cleanup_stale_list_files, write_private_list_file, ListFileEncoding, PlaceholderListFileSpec,
-    ProcessSpec, DEFAULT_STALE_LIST_FILE_AGE, USER_CMD_PATH_LIST_PREFIX,
+    cleanup_stale_list_files, materialize_list_file_arg, write_private_list_file, ListFileEncoding,
+    PlaceholderListFileSpec, ProcessSpec, DEFAULT_STALE_LIST_FILE_AGE, USER_CMD_PATH_LIST_PREFIX,
 };
 use helm_vfs::VfsProvider;
 
 use super::Workspace;
 use crate::user_commands::{
     expand_user_command, normalize_local_os_path, ExpansionContext, UserCommandsError,
-    UserCommandsStore, SELECTED_LIST_FILE_TOKEN, USER_COMMANDS_FILENAME, USER_COMMAND_PIN_PREFIX,
+    UserCommandsStore, USER_COMMANDS_FILENAME, USER_COMMAND_PIN_PREFIX,
 };
 use crate::{CoreError, Result};
 
@@ -284,7 +284,7 @@ impl Workspace {
                     prefix: USER_CMD_PATH_LIST_PREFIX.to_owned(),
                     encoding: ListFileEncoding::Utf8,
                     paths,
-                    token: SELECTED_LIST_FILE_TOKEN.to_owned(),
+                    slots: expanded.list_file_slots.clone(),
                 });
 
         match def.run_mode {
@@ -342,22 +342,9 @@ impl Workspace {
                         ListFileEncoding::Utf8,
                     )
                     .map_err(|err| map_process_launch_error("user_command.run", err))?;
-                    for arg in &mut final_args {
-                        if arg == SELECTED_LIST_FILE_TOKEN {
-                            *arg = list_path.as_os_str().to_os_string();
-                        } else if let Some(text) = arg.to_str() {
-                            if text.contains(SELECTED_LIST_FILE_TOKEN) {
-                                let mut replaced = OsString::new();
-                                let mut first = true;
-                                for piece in text.split(SELECTED_LIST_FILE_TOKEN) {
-                                    if !first {
-                                        replaced.push(list_path.as_os_str());
-                                    }
-                                    replaced.push(piece);
-                                    first = false;
-                                }
-                                *arg = replaced;
-                            }
+                    for slot in &expanded.list_file_slots {
+                        if let Some(arg) = final_args.get_mut(slot.arg_index) {
+                            *arg = materialize_list_file_arg(&slot.segments, &list_path);
                         }
                     }
                     created_list_file = Some(list_path);

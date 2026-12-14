@@ -10,6 +10,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use helm_api::{UserCommandCwd, UserCommandDefinition, UserCommandRunMode};
+use helm_platform::process_runner::{ListFileArgSegment, ListFileArgSlot};
 use helm_platform::shell::ShellGrammar;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -460,6 +461,10 @@ pub struct ExpandedInvocation {
     pub display_args: Vec<String>,
     pub cwd: Option<PathBuf>,
     pub list_file_paths: Option<Vec<PathBuf>>,
+    /// Structured segment assembly instructions for `args` entries that contain
+    /// `{selected_list_file}`, avoiding string sentinel collisions and keeping
+    /// adjacent non-UTF-8 OS paths lossless.
+    pub list_file_slots: Vec<ListFileArgSlot>,
     pub target_count: usize,
 }
 
@@ -509,6 +514,7 @@ pub fn expand_user_command(
     let mut args = Vec::with_capacity(def.args.len());
     let mut display_args = Vec::with_capacity(def.args.len());
     let mut list_file_paths: Option<Vec<PathBuf>> = None;
+    let mut list_file_slots: Vec<ListFileArgSlot> = Vec::new();
     let mut target_count: usize = 0;
 
     for template in &def.args {
@@ -540,14 +546,19 @@ pub fn expand_user_command(
 
         let mut expanded = OsString::new();
         let mut display = String::new();
+        let mut segments: Vec<ListFileArgSegment> = Vec::new();
+        let mut current_literal = OsString::new();
+        let mut has_list_file = false;
         let mut rest = template.as_str();
         while let Some(open) = rest.find('{') {
             let prefix = &rest[..open];
             expanded.push(prefix);
+            current_literal.push(prefix);
             display.push_str(prefix);
             let after_open = &rest[open + 1..];
             let Some(close) = after_open.find('}') else {
                 expanded.push(&rest[open..]);
+                current_literal.push(&rest[open..]);
                 display.push_str(&rest[open..]);
                 rest = "";
                 break;
@@ -564,6 +575,7 @@ pub fn expand_user_command(
                         });
                     };
                     expanded.push(dir.as_os_str());
+                    current_literal.push(dir.as_os_str());
                     display.push_str(&dir.display().to_string());
                     target_count = target_count.max(1);
                 }
@@ -577,6 +589,7 @@ pub fn expand_user_command(
                         });
                     };
                     expanded.push(dir.as_os_str());
+                    current_literal.push(dir.as_os_str());
                     display.push_str(&dir.display().to_string());
                     target_count = target_count.max(1);
                 }
@@ -599,6 +612,7 @@ pub fn expand_user_command(
                         });
                     };
                     expanded.push(path.as_os_str());
+                    current_literal.push(path.as_os_str());
                     display.push_str(&path.display().to_string());
                     target_count = target_count.max(1);
                 }
@@ -612,6 +626,7 @@ pub fn expand_user_command(
                         });
                     };
                     expanded.push(name);
+                    current_literal.push(name);
                     display.push_str(name);
                     target_count = target_count.max(1);
                 }
@@ -625,6 +640,7 @@ pub fn expand_user_command(
                         });
                     };
                     expanded.push(stem);
+                    current_literal.push(stem);
                     display.push_str(stem);
                     target_count = target_count.max(1);
                 }
@@ -648,6 +664,13 @@ pub fn expand_user_command(
                     }
                     target_count = target_count.max(selected_paths.len());
                     list_file_paths = Some(selected_paths.clone());
+                    if !current_literal.is_empty() {
+                        segments.push(ListFileArgSegment::Literal(std::mem::take(
+                            &mut current_literal,
+                        )));
+                    }
+                    segments.push(ListFileArgSegment::ListFilePath);
+                    has_list_file = true;
                     expanded.push(SELECTED_LIST_FILE_TOKEN);
                     display.push_str(&format!(
                         "<selected_list_file ({} paths)>",
@@ -666,7 +689,18 @@ pub fn expand_user_command(
             rest = &after_open[close + 1..];
         }
         expanded.push(rest);
+        current_literal.push(rest);
         display.push_str(rest);
+        let arg_index = args.len();
+        if has_list_file {
+            if !current_literal.is_empty() {
+                segments.push(ListFileArgSegment::Literal(current_literal));
+            }
+            list_file_slots.push(ListFileArgSlot {
+                arg_index,
+                segments,
+            });
+        }
         args.push(expanded);
         display_args.push(display);
     }
@@ -677,56 +711,43 @@ pub fn expand_user_command(
         display_args,
         cwd,
         list_file_paths,
+        list_file_slots,
         target_count,
     })
 }
 
 /// Format a program + expanded argv safely for interactive handoff to a user's
-/// external terminal (`TerminalLauncher`).
+/// external terminal (`TerminalLauncher`), reusing Command Dock's `quote_literal`
+/// so PowerShell Unicode smart quotes, Cmd `%VAR%` / line breaks, and non-UTF-8
+/// OS arguments are handled strictly without silent lossy fallbacks.
 pub fn format_terminal_command_line(
     program: &str,
     args: &[OsString],
     grammar: ShellGrammar,
-) -> String {
-    match grammar {
-        ShellGrammar::PowerShell => {
-            let mut out = format!("& {}", quote_powershell(program));
-            for arg in args {
-                out.push(' ');
-                out.push_str(&quote_powershell(&arg.to_string_lossy()));
-            }
-            out
-        }
-        ShellGrammar::Posix => {
-            let mut out = quote_posix(program);
-            for arg in args {
-                out.push(' ');
-                out.push_str(&quote_posix(&arg.to_string_lossy()));
-            }
-            out
-        }
-        ShellGrammar::Cmd => {
-            let mut out = quote_cmd(program);
-            for arg in args {
-                out.push(' ');
-                out.push_str(&quote_cmd(&arg.to_string_lossy()));
-            }
-            out
-        }
+) -> Result<String, UserCommandsError> {
+    let quoted_program = crate::workspace::cmdline::quote::quote_literal(grammar, program)
+        .map_err(|err| UserCommandsError::InvalidDefinition {
+            message: format!("cannot quote program `{program}` for terminal: {err}"),
+        })?;
+    let mut out = match grammar {
+        ShellGrammar::PowerShell => format!("& {quoted_program}"),
+        ShellGrammar::Posix | ShellGrammar::Cmd => quoted_program,
+    };
+    for arg in args {
+        let Some(text) = arg.to_str() else {
+            return Err(UserCommandsError::InvalidDefinition {
+                message: "cannot pass a non-UTF-8 argument to an interactive terminal; use detached or capture mode instead".to_owned(),
+            });
+        };
+        let quoted = crate::workspace::cmdline::quote::quote_literal(grammar, text).map_err(
+            |err| UserCommandsError::InvalidDefinition {
+                message: format!("cannot quote argument for terminal: {err}"),
+            },
+        )?;
+        out.push(' ');
+        out.push_str(&quoted);
     }
-}
-
-fn quote_powershell(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
-}
-
-fn quote_posix(value: &str) -> String {
-    format!("'{}'", value.replace('\'', r"'\''"))
-}
-
-fn quote_cmd(value: &str) -> String {
-    let escaped = value.replace('"', "\"\"").replace('%', "%%");
-    format!("\"{escaped}\"")
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -929,21 +950,86 @@ mod expand_tests {
 
     #[test]
     fn terminal_quoting_preserves_hostile_arguments_per_shell() {
-        let args = vec![OsString::from("a & echo 'pwn'; $(id).txt")];
+        // PowerShell doubles both ASCII ' and Unicode smart single quotes (U+2019).
+        let args = vec![OsString::from("a & echo 'pwn’ ; $(id).txt")];
         let ps = format_terminal_command_line(
             "git",
             &args,
             helm_platform::shell::ShellGrammar::PowerShell,
-        );
+        )
+        .expect("powershell quote");
         assert!(ps.starts_with("& 'git' "));
-        assert!(ps.contains("''pwn''"));
+        assert!(ps.contains("''pwn’’"));
 
         let posix = format_terminal_command_line(
             "git",
             &args,
             helm_platform::shell::ShellGrammar::Posix,
-        );
+        )
+        .expect("posix quote");
         assert!(posix.starts_with("'git' "));
-        assert!(posix.contains(r"'\''pwn'\''"));
+        assert!(posix.contains(r"'\''pwn"));
+
+        // Cmd escapes %VAR% with %HELM_CMDLINE_PERCENT% and refuses line breaks.
+        let cmd_ok = format_terminal_command_line(
+            "git",
+            &[OsString::from("%CD% & whoami")],
+            helm_platform::shell::ShellGrammar::Cmd,
+        )
+        .expect("cmd quote escapes percent");
+        assert!(cmd_ok.contains(helm_platform::shell::resolve::CMD_PERCENT_ESCAPE));
+
+        format_terminal_command_line(
+            "git",
+            &[OsString::from("bad\nwhoami")],
+            helm_platform::shell::ShellGrammar::Cmd,
+        )
+        .expect_err("cmd must refuse line breaks");
+
+        // Non-UTF-8 OS arguments must be refused rather than silently corrupted to U+FFFD.
+        #[cfg(windows)]
+        let bad_os = {
+            use std::os::windows::ffi::OsStringExt;
+            OsString::from_wide(&[b'a' as u16, 0xD800])
+        };
+        #[cfg(unix)]
+        let bad_os = {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(vec![b'a', 0xFF])
+        };
+        format_terminal_command_line(
+            "git",
+            &[bad_os],
+            helm_platform::shell::ShellGrammar::PowerShell,
+        )
+        .expect_err("non-UTF-8 arg must be refused for terminal quoting");
+    }
+
+    #[test]
+    fn sentinel_named_file_is_never_rewritten_as_list_file() {
+        let def = helm_api::UserCommandDefinition {
+            id: "check".to_owned(),
+            title: "Check".to_owned(),
+            program: "tool".to_owned(),
+            args: vec![
+                "{cursor_name}".to_owned(),
+                "--list={selected_list_file}".to_owned(),
+            ],
+            cwd: helm_api::UserCommandCwd::ActiveDir,
+            run_mode: helm_api::UserCommandRunMode::Capture,
+            confirm: false,
+        };
+        let ctx = ExpansionContext {
+            active_dir: Some(PathBuf::from(r"S:\src")),
+            inactive_dir: None,
+            cursor_path: Some(PathBuf::from(format!(r"S:\src\{SELECTED_LIST_FILE_TOKEN}"))),
+            cursor_name: Some(SELECTED_LIST_FILE_TOKEN.to_owned()),
+            cursor_stem: Some(SELECTED_LIST_FILE_TOKEN.to_owned()),
+            selected_paths: vec![PathBuf::from(format!(r"S:\src\{SELECTED_LIST_FILE_TOKEN}"))],
+        };
+        let expanded = expand_user_command(&def, &ctx).expect("expand");
+        // Only arg_index 1 is marked as a list-file slot; arg_index 0 stays untouched literal!
+        assert_eq!(expanded.list_file_slots.len(), 1);
+        assert_eq!(expanded.list_file_slots[0].arg_index, 1);
     }
 }

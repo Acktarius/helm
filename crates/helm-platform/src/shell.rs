@@ -230,7 +230,7 @@ pub(crate) fn spawn_captured_command(
     let (control, requests) = mpsc::channel();
     let reporter = output.clone();
     let supervisor_cleanup = cleanup_paths.clone();
-    thread::Builder::new()
+    if let Err(error) = thread::Builder::new()
         .name("helm-shell-wait".into())
         .spawn(move || {
             if let Ok((child, group)) = process.recv() {
@@ -240,7 +240,13 @@ pub(crate) fn spawn_captured_command(
                 }
                 let _ = reporter.send(result);
             }
-        })?;
+        })
+    {
+        for path in cleanup_paths {
+            let _ = std::fs::remove_file(path);
+        }
+        return Err(error);
+    }
 
     let (mut child, group) = match process::spawn(&mut command) {
         Ok(pair) => pair,

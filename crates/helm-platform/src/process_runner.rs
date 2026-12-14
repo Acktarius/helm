@@ -57,8 +57,37 @@ pub struct TempListFileSpec {
     pub trailing_args: Vec<String>,
 }
 
+/// One segment of an argument containing `{selected_list_file}`: either literal
+/// native `OsString` bytes/code units or the materialized temp list-file path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListFileArgSegment {
+    Literal(OsString),
+    ListFilePath,
+}
+
+/// One argument index in `ProcessSpec.args` assembled from structured segments
+/// once the temp list file is created (immune to sentinel collisions and
+/// lossless for non-UTF-8 `OsString` literals).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListFileArgSlot {
+    pub arg_index: usize,
+    pub segments: Vec<ListFileArgSegment>,
+}
+
+/// Assemble one `OsString` argument from structured [`ListFileArgSegment`]s.
+pub fn materialize_list_file_arg(segments: &[ListFileArgSegment], list_file_path: &Path) -> OsString {
+    let mut out = OsString::new();
+    for segment in segments {
+        match segment {
+            ListFileArgSegment::Literal(lit) => out.push(lit),
+            ListFileArgSegment::ListFilePath => out.push(list_file_path.as_os_str()),
+        }
+    }
+    out
+}
+
 /// Specification for a temporary newline-delimited path-list file substituted
-/// into `ProcessSpec.args` wherever `token` appears (used by user commands'
+/// into explicit `ProcessSpec.args` slots (used by user commands'
 /// `{selected_list_file}` placeholder without touching disk during dry-run).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaceholderListFileSpec {
@@ -68,8 +97,8 @@ pub struct PlaceholderListFileSpec {
     pub encoding: ListFileEncoding,
     /// Native OS paths to write, one per line.
     pub paths: Vec<PathBuf>,
-    /// Sentinel token inside `ProcessSpec.args` replaced with the created file path.
-    pub token: String,
+    /// Argument indices in `ProcessSpec.args` to assemble with the created list-file path.
+    pub slots: Vec<ListFileArgSlot>,
 }
 
 /// Direct argv process launch specification (never executed through a shell).
@@ -146,27 +175,6 @@ pub trait ProcessRunner: Send + Sync {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OsProcessRunner;
 
-fn replace_token_in_arg(arg: &OsString, token: &str, path: &Path) -> OsString {
-    if arg == token {
-        return path.as_os_str().to_os_string();
-    }
-    if let Some(text) = arg.to_str() {
-        if text.contains(token) {
-            let mut out = OsString::new();
-            let mut first = true;
-            for piece in text.split(token) {
-                if !first {
-                    out.push(path.as_os_str());
-                }
-                out.push(piece);
-                first = false;
-            }
-            return out;
-        }
-    }
-    arg.clone()
-}
-
 fn build_command(
     spec: &ProcessSpec,
 ) -> Result<(Command, Vec<PathBuf>, Option<PathBuf>), ProcessLaunchError> {
@@ -174,7 +182,7 @@ fn build_command(
     let mut cleanup_paths = Vec::new();
     let mut primary_list_file = None;
 
-    let placeholder_path = if let Some(placeholder) = &spec.placeholder_list_file {
+    let placeholder_materialized = if let Some(placeholder) = &spec.placeholder_list_file {
         let path = write_private_list_file(
             &std::env::temp_dir(),
             &placeholder.prefix,
@@ -183,17 +191,19 @@ fn build_command(
         )?;
         cleanup_paths.push(path.clone());
         primary_list_file = Some(path.clone());
-        Some((placeholder.token.as_str(), path))
+        Some((placeholder.slots.as_slice(), path))
     } else {
         None
     };
 
-    for arg in &spec.args {
-        if let Some((token, path)) = &placeholder_path {
-            command.arg(replace_token_in_arg(arg, token, path));
-        } else {
-            command.arg(arg);
+    for (idx, arg) in spec.args.iter().enumerate() {
+        if let Some((slots, path)) = &placeholder_materialized {
+            if let Some(slot) = slots.iter().find(|s| s.arg_index == idx) {
+                command.arg(materialize_list_file_arg(&slot.segments, path));
+                continue;
+            }
         }
+        command.arg(arg);
     }
 
     for raw in &spec.windows_raw_args {
@@ -636,7 +646,7 @@ mod tests {
             program: PathBuf::from("tool"),
             args: vec![
                 OsString::from("--files-from"),
-                OsString::from("__HELM_LIST_FILE__"),
+                OsString::from(""),
             ],
             windows_raw_args: Vec::new(),
             cwd: Some(dir.path().to_path_buf()),
@@ -645,7 +655,10 @@ mod tests {
                 prefix: prefix.clone(),
                 encoding: ListFileEncoding::Utf8,
                 paths: vec![dir.path().join("a & b.txt")],
-                token: "__HELM_LIST_FILE__".to_owned(),
+                slots: vec![ListFileArgSlot {
+                    arg_index: 1,
+                    segments: vec![ListFileArgSegment::ListFilePath],
+                }],
             }),
         };
         let handle = fake.spawn_capture(&spec).expect("fake capture succeeds");
@@ -675,7 +688,7 @@ mod tests {
                 prefix: prefix.clone(),
                 encoding: ListFileEncoding::Utf8,
                 paths: vec![dir.path().join("item one.txt")],
-                token: "__UNUSED_TOKEN__".to_owned(),
+                slots: Vec::new(),
             }),
         };
         let real_handle = OsProcessRunner
@@ -701,5 +714,30 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
             .collect();
         assert!(leaked.is_empty(), "list file leaked after exit: {leaked:?}");
+    }
+
+    #[test]
+    fn materialize_list_file_arg_preserves_non_utf8_and_never_rewrites_other_slots() {
+        let list_path = PathBuf::from(r"S:\temp\list.txt");
+        #[cfg(windows)]
+        let odd_prefix = {
+            use std::os::windows::ffi::OsStringExt;
+            OsString::from_wide(&[b'x' as u16, 0xD800, b'=' as u16])
+        };
+        #[cfg(unix)]
+        let odd_prefix = {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(vec![b'x', 0xFF, b'='])
+        };
+        let assembled = materialize_list_file_arg(
+            &[
+                ListFileArgSegment::Literal(odd_prefix.clone()),
+                ListFileArgSegment::ListFilePath,
+            ],
+            &list_path,
+        );
+        let mut expected = odd_prefix;
+        expected.push(list_path.as_os_str());
+        assert_eq!(assembled, expected);
     }
 }
