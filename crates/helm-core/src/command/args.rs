@@ -2421,3 +2421,28 @@ impl<'de> Deserialize<'de> for VcsQuickActionArgs {
         })
     }
 }
+
+/// Validated keybinding argument for `user_command.run` in `keymap.toml` (ADR-0125).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UserCommandBindingArgs {
+    /// Stable user command ID from `commands.toml`.
+    pub id: String,
+}
+
+/// Dispatch arguments for `user_command.run`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UserCommandRunArgs {
+    /// Stable user command ID from `commands.toml`.
+    pub id: String,
+    /// Optional captured context scope (row/selection or folder background).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<helm_api::ContextScope>,
+    /// When `true`, resolve and validate without spawning any process.
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Must be `true` to spawn a command configured with `confirm = true`.
+    #[serde(default)]
+    pub confirmed: bool,
+}

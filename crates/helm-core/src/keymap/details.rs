@@ -45,6 +45,9 @@ pub fn binding_target<C>(
             reason: error.to_string(),
         });
     }
+    if binding.command != "hotlist.go" {
+        return None;
+    }
     let captured: FavoriteBindingArgs = match serde_json::from_value(binding.args.clone()) {
         Ok(captured) => captured,
         Err(error) => {

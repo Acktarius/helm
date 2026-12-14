@@ -373,6 +373,92 @@ impl Workspace {
         Ok(CmdlineSubmitOutcome::RunStarted { run: id })
     }
 
+    /// Register a shell-free captured external process (`user_command.run` with
+    /// `run_mode = "capture"`) directly in the workspace's Command Dock run
+    /// manager (`CmdlineRuns`) so Desktop, TUI, and CLI share one bounded output
+    /// drawer with Stop, exit status, and active-pane refresh on exit.
+    pub(crate) fn start_external_capture(
+        &mut self,
+        pane: PaneSide,
+        label: String,
+        cwd_display: String,
+        handle: RunHandle,
+    ) -> Result<CmdlineRunId> {
+        let tab_ref = self.column(pane).active();
+        let file = tab_ref.file()?;
+        let origin = file.path().clone();
+        let refresh = file.session().rescan_request();
+        let tab = tab_ref.id();
+        if let Some(evicted) = self.cmdline.evict_if_needed()? {
+            self.cmdline_refresh(&evicted);
+        }
+        let id = CmdlineRunId::new(self.cmdline.next_id);
+        self.cmdline.next_id += 1;
+        let summary = CmdlineRunSummary {
+            run: id,
+            generation: 1,
+            pane,
+            tab,
+            line: label,
+            cwd: cwd_display.into(),
+            started_at_unix_ms: unix_ms(),
+            state: CmdlineRunState::Running,
+            output_lines: 0,
+        };
+        let record = Arc::new(Run {
+            origin,
+            data: Mutex::new(RunData {
+                summary: summary.clone(),
+                output: OutputBuffer::default(),
+                stopper: None,
+                stop_requested: false,
+                refresh_pending: false,
+            }),
+        });
+        let sender = self.bus.global_sender();
+        self.cmdline.runs.push_front(record.clone());
+        notify(&sender, &summary);
+        let pump = Pump {
+            run: Arc::downgrade(&record),
+            sender: sender.clone(),
+            clock: self.clock.clone(),
+            history: self.cmdline.history.clone(),
+            output: None,
+            managed_session: None,
+        };
+        if let Err(error) = thread::Builder::new()
+            .name("helm-user-cmd-run".into())
+            .spawn(move || {
+                let state = pump.drain(handle);
+                if let Some(run) = pump.run.upgrade() {
+                    finish(&run, &pump.sender, state, !refresh());
+                }
+            })
+        {
+            finish(&record, &sender, shell_failed(error), false);
+        }
+        Ok(id)
+    }
+
+    /// Hand off a pre-formatted command line to the user's configured external
+    /// terminal (`user_command.run` with `run_mode = "terminal"`).
+    pub(crate) fn launch_external_terminal_command(
+        &self,
+        cwd: &Path,
+        program: &str,
+        args: &[std::ffi::OsString],
+    ) -> Result<()> {
+        let shell = self.cmdline.shell()?;
+        let line = crate::user_commands::format_terminal_command_line(program, args, shell.grammar);
+        let terminal_program = self.external_terminal_program()?;
+        let command = TerminalCommand { shell, line };
+        let _ = self
+            .terminal_launcher()
+            .launch_with_command(&terminal_program, cwd, &command)
+            .map_err(crate::workspace::terminal::map_terminal_launch)?;
+        Ok(())
+    }
+
     pub(crate) fn terminal_cmdline(
         &self,
         pane: PaneSide,

@@ -35,6 +35,10 @@ impl crate::SettingsStore {
             Command::SetVcsQuickActionsEnabled { enabled } => {
                 after.vcs.quick_actions = enabled;
             }
+            Command::SetPinnedCommands { pinned_commands } => {
+                after.ui.pinned_commands =
+                    crate::settings::validate_pinned_commands(&pinned_commands)?;
+            }
             _ => {
                 return Err(CoreError::InvalidArguments {
                     id: "settings.set".to_owned(),
@@ -86,6 +90,7 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
         history_keep_days,
         history_keep_jobs,
         dry_run: _,
+        pinned_commands,
     } = command
     else {
         return Ok(());
@@ -134,6 +139,10 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     }
     if let Some(row_hover_color) = dock.row_hover_color {
         settings.ui.row_hover_color = crate::settings::parse_row_hover_color(&row_hover_color)?;
+    }
+    if let Some(pinned_commands) = pinned_commands {
+        settings.ui.pinned_commands =
+            crate::settings::validate_pinned_commands(&pinned_commands)?;
     }
     if let Some(quick_actions) = dock.vcs_quick_actions {
         settings.vcs.quick_actions = quick_actions;

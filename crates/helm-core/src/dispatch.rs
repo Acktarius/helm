@@ -1091,6 +1091,18 @@ fn handle_command_core(
             let plan = workspace.run_vcs_quick_action(*request)?;
             Ok(Some(QueryResult::VcsQuickActionOutcome(Box::new(plan))))
         }
+        Command::SaveUserCommands { commands } => {
+            let snapshot = workspace.save_user_commands(commands)?;
+            Ok(Some(QueryResult::UserCommands(snapshot)))
+        }
+        Command::SetPinnedCommands { pinned_commands } => {
+            let snapshot = workspace.set_pinned_commands(pinned_commands)?;
+            Ok(Some(QueryResult::Settings(snapshot)))
+        }
+        Command::RunUserCommand(request) => {
+            let outcome = workspace.run_user_command(*request)?;
+            Ok(Some(QueryResult::UserCommandOutcome(Box::new(outcome))))
+        }
         Command::SessionFlush => {
             workspace.flush_session().map_err(CoreError::from)?;
             Ok(None)
@@ -2113,6 +2125,10 @@ fn handle_query_core(
                 workspace.vcs_quick_actions_settings(),
             ))
         }
+        Query::UserCommands => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::UserCommands(workspace.user_commands_snapshot()))
+        }
         Query::SvnChanges { offset, limit } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::SvnChanges(
@@ -2813,6 +2829,7 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
             selection_opacity: settings.ui.selection_opacity,
             row_hover: settings.ui.row_hover,
             row_hover_color: settings.ui.row_hover_color,
+            pinned_commands: settings.ui.pinned_commands.clone(),
             column_widths: settings.ui.column_widths,
         },
         keymap: helm_api::KeymapSettingsSnapshot {
@@ -8982,6 +8999,7 @@ mod dispatch_tests {
             history_keep_days: None,
             history_keep_jobs: None,
             dry_run: None,
+            pinned_commands: None,
         }
     }
 
@@ -9055,6 +9073,7 @@ mod dispatch_tests {
                 selection_opacity: 100,
                 row_hover: true,
                 row_hover_color: helm_api::RowHoverColorChoice::Subtle,
+                pinned_commands: Vec::new(),
             },
             keymap: helm_api::KeymapSettingsSnapshot {
                 quick_search: Default::default(),
@@ -9320,6 +9339,7 @@ mod dispatch_tests {
                 history_keep_days: None,
                 history_keep_jobs: None,
                 dry_run: None,
+            pinned_commands: None,
             },
         )
         .expect("valid pane split must update");
@@ -9433,6 +9453,7 @@ mod dispatch_tests {
                 history_keep_days: None,
                 history_keep_jobs: None,
                 dry_run: None,
+            pinned_commands: None,
             },
         )
         .expect("update naming every new field must succeed");
@@ -9539,6 +9560,7 @@ mod dispatch_tests {
                 history_keep_days: None,
                 history_keep_jobs: None,
                 dry_run: None,
+            pinned_commands: None,
             },
         )
         .expect("update quick-view wrap only");
@@ -9596,6 +9618,7 @@ mod dispatch_tests {
                 history_keep_days: None,
                 history_keep_jobs: None,
                 dry_run: None,
+            pinned_commands: None,
             },
         )
         .expect_err("blocked temp path must refuse save");
@@ -9675,6 +9698,7 @@ mod dispatch_tests {
                 history_keep_days: None,
                 history_keep_jobs: None,
                 dry_run: None,
+            pinned_commands: None,
             },
         )
         .expect("update maximized_f3 only");
@@ -9735,6 +9759,7 @@ mod dispatch_tests {
                 history_keep_days: None,
                 history_keep_jobs: None,
                 dry_run: None,
+            pinned_commands: None,
             },
         )
         .expect_err("blocked temp path must refuse save");
@@ -9816,6 +9841,7 @@ mod dispatch_tests {
                 history_keep_days: None,
                 history_keep_jobs: None,
                 dry_run: None,
+            pinned_commands: None,
             },
         )
         .expect_err("an out-of-set sort_key must refuse the whole update");
@@ -9882,6 +9908,7 @@ mod dispatch_tests {
                     history_keep_days: None,
                     history_keep_jobs: None,
                     dry_run: None,
+            pinned_commands: None,
                 },
                 "keymap.preset",
             ),
@@ -9925,6 +9952,7 @@ mod dispatch_tests {
                     history_keep_days: None,
                     history_keep_jobs: None,
                     dry_run: None,
+            pinned_commands: None,
                 },
                 "viewer.default_mode",
             ),
@@ -9968,6 +9996,7 @@ mod dispatch_tests {
                     history_keep_days: None,
                     history_keep_jobs: None,
                     dry_run: None,
+            pinned_commands: None,
                 },
                 "panel.sort_key",
             ),
@@ -10011,6 +10040,7 @@ mod dispatch_tests {
                     history_keep_days: None,
                     history_keep_jobs: None,
                     dry_run: None,
+            pinned_commands: None,
                 },
                 "panel.sort_direction",
             ),

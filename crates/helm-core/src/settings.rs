@@ -423,6 +423,31 @@ pub fn parse_row_hover_color(raw: &str) -> Result<helm_api::RowHoverColorChoice,
     }
 }
 
+/// Validate and deduplicate `[ui] pinned_commands`.
+pub fn validate_pinned_commands(raw: &[String]) -> Result<Vec<String>, SettingsError> {
+    if raw.len() > crate::user_commands::MAX_PINNED_COMMANDS {
+        return Err(SettingsError::InvalidChoice {
+            key: "ui.pinned_commands".to_owned(),
+            value: format!("{} entries", raw.len()),
+            expected: "at most 32 command IDs".to_owned(),
+        });
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    for item in raw {
+        let valid = crate::user_commands::validate_pinned_command_entry(item).map_err(|_| {
+            SettingsError::InvalidChoice {
+                key: "ui.pinned_commands".to_owned(),
+                value: item.clone(),
+                expected: "valid command IDs (e.g. `vcs.git.commit` or `user:<id>`)".to_owned(),
+            }
+        })?;
+        if !out.contains(&valid) {
+            out.push(valid);
+        }
+    }
+    Ok(out)
+}
+
 /// Parse the stored folder tree layout and name the available choices on error.
 pub fn parse_folder_tree_layout(raw: &str) -> Result<helm_api::FolderTreeLayout, SettingsError> {
     use helm_api::FolderTreeLayout;
@@ -470,6 +495,8 @@ pub struct UiSettings {
     pub row_hover: bool,
     /// Tint colour for hovered file rows when `row_hover` is `true`; default `subtle`.
     pub row_hover_color: helm_api::RowHoverColorChoice,
+    /// Ordered list of pinned command / user-command IDs on the desktop toolbar (`user:<id>` or catalog ID).
+    pub pinned_commands: Vec<String>,
     /// Listing Ext/Size/Modified widths the user dragged (UX-23); `None`
     /// until the first resize, which leaves the frontend's own defaults.
     pub column_widths: Option<helm_api::ColumnWidths>,
@@ -492,6 +519,7 @@ impl Default for UiSettings {
             selection_opacity: SELECTION_OPACITY_DEFAULT,
             row_hover: true,
             row_hover_color: helm_api::RowHoverColorChoice::Subtle,
+            pinned_commands: Vec::new(),
             column_widths: None,
         }
     }
@@ -1259,6 +1287,7 @@ impl SettingsStore {
                 selection_opacity: settings.ui.selection_opacity,
                 row_hover: settings.ui.row_hover,
                 row_hover_color: settings.ui.row_hover_color.as_str(),
+                pinned_commands: &settings.ui.pinned_commands,
                 column_widths: settings.ui.column_widths,
             },
             keymap: RawKeymapSettingsOut {
@@ -1454,6 +1483,8 @@ struct RawUiSettings {
     #[serde(default)]
     row_hover_color: Option<toml::Value>,
     #[serde(default)]
+    pinned_commands: Option<Vec<String>>,
+    #[serde(default)]
     column_widths: Option<RawColumnWidths>,
 }
 
@@ -1619,6 +1650,8 @@ struct RawUiSettingsOut<'a> {
     selection_opacity: u8,
     row_hover: bool,
     row_hover_color: &'a str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pinned_commands: &'a Vec<String>,
     /// Last: a nested `[ui.column_widths]` table must follow the scalars.
     #[serde(skip_serializing_if = "Option::is_none")]
     column_widths: Option<helm_api::ColumnWidths>,
@@ -1917,6 +1950,10 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         Some(raw) => Some(validate_column_widths(raw.ext, raw.size, raw.modified)?),
         None => None,
     };
+    let pinned_commands = match doc.ui.pinned_commands {
+        Some(raw) => validate_pinned_commands(&raw)?,
+        None => Vec::new(),
+    };
 
     let speed_limit = doc
         .transfer
@@ -1964,6 +2001,7 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
             selection_opacity,
             row_hover,
             row_hover_color,
+            pinned_commands,
             column_widths,
         },
         keymap: KeymapSettings {
@@ -2665,6 +2703,35 @@ mod tests {
             .load()
             .expect_err("unknown row_hover_color must fail");
         assert!(err.to_string().contains("ui.row_hover_color"));
+    }
+
+    #[test]
+    fn pinned_commands_default_round_trip_and_validate() {
+        let (_dir, store) = store_with("version = 1\n[ui]\ntheme = \"dark\"\n");
+        let loaded = store.load().expect("absent pinned_commands defaults empty");
+        assert!(loaded.ui.pinned_commands.is_empty());
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        let expected = Settings {
+            ui: UiSettings {
+                pinned_commands: vec![
+                    "user:git-status".to_owned(),
+                    "vcs.git.commit".to_owned(),
+                ],
+                ..UiSettings::default()
+            },
+            ..Settings::default()
+        };
+        store.save(&expected).expect("save pinned_commands");
+        let reloaded = store.load().expect("reload pinned_commands");
+        assert_eq!(reloaded.ui.pinned_commands, expected.ui.pinned_commands);
+
+        let (_dir, bad_pin) = store_with("version = 1\n[ui]\npinned_commands = [\"bad id!\"]\n");
+        let err = bad_pin
+            .load()
+            .expect_err("invalid pinned_commands entry must fail");
+        assert!(err.to_string().contains("ui.pinned_commands"));
     }
 
     #[test]
@@ -3489,6 +3556,7 @@ mod tests {
                 selection_opacity: SELECTION_OPACITY_DEFAULT,
                 row_hover: true,
                 row_hover_color: helm_api::RowHoverColorChoice::Subtle,
+                pinned_commands: Vec::new(),
                 column_widths: None,
             },
             ..Settings::default()

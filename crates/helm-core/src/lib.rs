@@ -60,6 +60,7 @@ pub mod suggestions;
 mod transfer_filter;
 mod trash_session;
 mod undo_wire;
+pub mod user_commands;
 pub(crate) mod usage;
 mod view_shape;
 mod viewer;

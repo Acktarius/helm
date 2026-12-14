@@ -1524,6 +1524,18 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             },
         )?;
     }
+    registry.attach_handler::<crate::command::UserCommandRunArgs, _>(
+        CommandId::new("user_command.run"),
+        |ws, args| {
+            let _ = ws.run_user_command(helm_api::UserCommandRunRequest {
+                id: args.id,
+                scope: args.scope,
+                dry_run: args.dry_run,
+                confirmed: args.confirmed,
+            })?;
+            Ok(())
+        },
+    )?;
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("view.close"), |ws, NoArgs| ws.close_view())?;
     registry.attach_handler::<ViewSetModeArgs, _>(
@@ -2628,6 +2640,7 @@ impl Workspace {
             history_keep_days: None,
             history_keep_jobs: None,
             dry_run: None,
+            pinned_commands: None,
             dock,
         };
         super::health_settings::merge(&mut settings, command)?;

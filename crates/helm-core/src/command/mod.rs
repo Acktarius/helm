@@ -55,7 +55,8 @@ pub use args::{
     RenameArgs, RevealJobArgs, SelectContextPrepareArgs, SelectContextValidateArgs,
     SelectRangeMoveArgs, SelectRangePageArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs,
     SplitFileArgs, SplitManifestKind, TabActivateArgs, TabCloseArgs, TabLockArgs, TransferArgs,
-    TrashArgs, VcsQuickActionArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs,
+    TrashArgs, UserCommandBindingArgs, UserCommandRunArgs, VcsQuickActionArgs, ViewGotoArgs,
+    ViewGotoLineArgs, ViewModeArg, ViewOpenArgs,
     ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
 };
 pub use catalog::{phase2a_catalog, phase2a_commands};

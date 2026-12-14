@@ -923,6 +923,16 @@ pub enum Command {
     },
     /// Resolve or launch an external VCS quick action against a validated scope or explicit local paths.
     RunVcsQuickAction(Box<VcsQuickActionRequest>),
+    /// Save the complete user-command list to `commands.toml` in the user config dir.
+    SaveUserCommands {
+        commands: Vec<UserCommandDefinition>,
+    },
+    /// Update `[ui] pinned_commands` directly in `settings.toml`.
+    SetPinnedCommands {
+        pinned_commands: Vec<String>,
+    },
+    /// Resolve or execute a saved user command by ID.
+    RunUserCommand(Box<UserCommandRunRequest>),
     /// Check the revision and atomically replace the ordered file colour rules.
     SetFileColorRules {
         expected_revision: String,
@@ -1396,6 +1406,9 @@ pub enum Command {
         /// Preview a History change by counting removals without saving settings.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dry_run: Option<bool>,
+        /// `[ui] pinned_commands` — ordered list of pinned command / user-command IDs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned_commands: Option<Vec<String>>,
     },
 
     // ---------------------------------------------------------- session ---
@@ -2133,6 +2146,8 @@ pub enum Query {
     SvnSettings,
     /// Read external VCS quick-actions setting and cached client installation state.
     VcsQuickActionsSettings,
+    /// Saved user commands loaded from user-owned `commands.toml` plus any load diagnostic.
+    UserCommands,
     SvnChanges {
         offset: usize,
         limit: usize,
@@ -3060,6 +3075,8 @@ pub enum QueryResult {
     },
     VcsQuickActionsSettings(VcsQuickActionsSettings),
     VcsQuickActionOutcome(Box<VcsQuickActionPlan>),
+    UserCommands(UserCommandsSnapshot),
+    UserCommandOutcome(Box<UserCommandRunOutcome>),
     SvnChanges(SvnChangesPage),
     /// Answers [`Command::CmdlineSubmit`].
     CmdlineSubmitted(CmdlineSubmitOutcome),
@@ -8456,6 +8473,9 @@ pub struct UiSettingsSnapshot {
     /// (frontend defaults apply). Additive and defaulted like the fields above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column_widths: Option<ColumnWidths>,
+    /// Ordered list of pinned command / user-command IDs on the toolbar (`[ui] pinned_commands`).
+    #[serde(default)]
+    pub pinned_commands: Vec<String>,
 }
 
 /// Tint colour for hovered file rows in the desktop panes (`[ui] row_hover_color`).
@@ -9061,6 +9081,131 @@ pub struct VcsQuickActionsSettings {
     pub git_unavailable_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub svn_unavailable_reason: Option<String>,
+}
+
+/// Working directory strategy for a user command (`commands.toml`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UserCommandCwd {
+    /// Run in the active pane's local OS directory (default).
+    #[default]
+    ActiveDir,
+    /// Run in the inactive pane's local OS directory.
+    InactiveDir,
+    /// Run in a fixed explicit OS directory path.
+    Explicit { path: String },
+}
+
+/// Execution mode for a user command (`commands.toml`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UserCommandRunMode {
+    /// Spawn detached without a shell and without waiting for exit.
+    #[default]
+    Detached,
+    /// Hand off to the user's configured external terminal (`TerminalLauncher`).
+    Terminal,
+    /// Spawn shell-free with captured stdout/stderr routed into the Command Dock run drawer.
+    Capture,
+}
+
+impl UserCommandRunMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Detached => "detached",
+            Self::Terminal => "terminal",
+            Self::Capture => "capture",
+        }
+    }
+}
+
+/// One user-owned command definition persisted in `commands.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UserCommandDefinition {
+    pub id: String,
+    pub title: String,
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub cwd: UserCommandCwd,
+    #[serde(default)]
+    pub run_mode: UserCommandRunMode,
+    #[serde(default)]
+    pub confirm: bool,
+}
+
+/// Public snapshot of one saved user command (includes whether it is pinned on the toolbar).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UserCommandSnapshot {
+    pub id: String,
+    pub title: String,
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: UserCommandCwd,
+    pub run_mode: UserCommandRunMode,
+    pub confirm: bool,
+    pub pinned: bool,
+}
+
+/// Snapshot returned by `Query::UserCommands` and `Command::SaveUserCommands`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UserCommandsSnapshot {
+    pub commands: Vec<UserCommandSnapshot>,
+    /// Path to the user-owned `commands.toml` file when a config store is attached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Typed load diagnostic if `commands.toml` failed to parse or validate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_error: Option<String>,
+}
+
+/// Request payload for `Command::RunUserCommand`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UserCommandRunRequest {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ContextScope>,
+    /// When `true`, resolve and validate without spawning any process or writing temp files.
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Must be `true` to execute a command whose definition sets `confirm = true`.
+    #[serde(default)]
+    pub confirmed: bool,
+}
+
+/// Resolved shell-free invocation plan for a user command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UserCommandRunPlan {
+    pub id: String,
+    pub title: String,
+    pub program: String,
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    pub run_mode: UserCommandRunMode,
+    pub target_count: usize,
+    pub uses_list_file: bool,
+    pub dry_run: bool,
+}
+
+/// Typed outcome of `Command::RunUserCommand` / `user_command.run`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UserCommandRunOutcome {
+    /// Resolved without executing (`dry_run = true`).
+    DryRun { plan: UserCommandRunPlan },
+    /// `confirm = true` and `confirmed = false`: caller must show preview and re-submit with `confirmed = true`.
+    ConfirmationRequired { plan: UserCommandRunPlan },
+    /// Launched detached (`run_mode = "detached"`).
+    LaunchedDetached { plan: UserCommandRunPlan },
+    /// Handed off to the configured external terminal (`run_mode = "terminal"`).
+    LaunchedTerminal { plan: UserCommandRunPlan },
+    /// Spawned shell-free with captured output registered in Command Dock (`run_mode = "capture"`).
+    StartedCapture {
+        plan: UserCommandRunPlan,
+        run_id: CmdlineRunId,
+    },
 }
 
 /// The `[panel]` settings section, on the wire — part of [`SettingsSnapshot`].
@@ -12493,6 +12638,7 @@ transport: Default::default(),
                     row_hover: true,
                     row_hover_color: RowHoverColorChoice::Subtle,
                     column_widths: None,
+                    pinned_commands: Vec::new(),
                 },
                 keymap: KeymapSettingsSnapshot {
 quick_search: Default::default(),
@@ -13489,6 +13635,7 @@ quick_search: None,
                 history_keep_days: None,
                 history_keep_jobs: None,
                 dry_run: None,
+                pinned_commands: None,
             }
         );
 
@@ -13531,6 +13678,7 @@ quick_search: None,
             history_keep_days: None,
             history_keep_jobs: None,
             dry_run: None,
+            pinned_commands: None,
         };
         let value = serde_json::to_value(&partial).expect("serialize");
         assert_eq!(
@@ -13620,6 +13768,7 @@ quick_search: None,
             history_keep_days: None,
             history_keep_jobs: None,
             dry_run: None,
+            pinned_commands: None,
         };
         let value = serde_json::to_value(&full).expect("serialize");
         assert_eq!(
@@ -13784,6 +13933,7 @@ quick_search: None,
             history_keep_days: None,
             history_keep_jobs: None,
             dry_run: None,
+            pinned_commands: None,
         };
         let value = serde_json::to_value(&command).expect("serialize update");
         assert_eq!(
@@ -13811,6 +13961,7 @@ quick_search: None,
             row_hover: true,
             row_hover_color: RowHoverColorChoice::Subtle,
             column_widths: None,
+            pinned_commands: Vec::new(),
         };
         let value = serde_json::to_value(&ui).expect("serialize snapshot");
         assert_eq!(
@@ -13860,6 +14011,7 @@ quick_search: None,
                 row_hover: true,
                 row_hover_color: RowHoverColorChoice::Subtle,
                 column_widths: None,
+                pinned_commands: Vec::new(),
             },
             keymap: KeymapSettingsSnapshot {
                 quick_search: Default::default(),
@@ -13996,6 +14148,7 @@ quick_search: None,
                 row_hover: true,
                 row_hover_color: RowHoverColorChoice::Subtle,
                 column_widths: None,
+                pinned_commands: Vec::new(),
             },
             keymap: KeymapSettingsSnapshot {
                 quick_search: Default::default(),
@@ -14595,6 +14748,98 @@ quick_search: None,
         let parsed: TabSnapshot = serde_json::from_value(legacy_tab).expect("legacy TabSnapshot");
         assert!(!parsed.git_quick_actions_available);
         assert!(!parsed.svn_quick_actions_available);
+    }
+
+    #[test]
+    fn user_commands_wire_shapes_round_trip() {
+        let def = UserCommandDefinition {
+            id: "git-status".to_owned(),
+            title: "Git Status".to_owned(),
+            program: "git".to_owned(),
+            args: vec!["status".to_owned(), "-sb".to_owned()],
+            cwd: UserCommandCwd::ActiveDir,
+            run_mode: UserCommandRunMode::Capture,
+            confirm: false,
+        };
+        let save_cmd = Command::SaveUserCommands {
+            commands: vec![def.clone()],
+        };
+        let save_val = serde_json::to_value(&save_cmd).expect("serialize SaveUserCommands");
+        assert_eq!(
+            serde_json::from_value::<Command>(save_val).expect("deserialize SaveUserCommands"),
+            save_cmd
+        );
+
+        let pin_cmd = Command::SetPinnedCommands {
+            pinned_commands: vec!["user:git-status".to_owned()],
+        };
+        let pin_val = serde_json::to_value(&pin_cmd).expect("serialize SetPinnedCommands");
+        assert_eq!(
+            serde_json::from_value::<Command>(pin_val).expect("deserialize SetPinnedCommands"),
+            pin_cmd
+        );
+
+        let run_cmd = Command::RunUserCommand(Box::new(UserCommandRunRequest {
+            id: "git-status".to_owned(),
+            scope: None,
+            dry_run: true,
+            confirmed: false,
+        }));
+        let run_val = serde_json::to_value(&run_cmd).expect("serialize RunUserCommand");
+        assert_eq!(
+            serde_json::from_value::<Command>(run_val).expect("deserialize RunUserCommand"),
+            run_cmd
+        );
+
+        let query = Query::UserCommands;
+        let query_val = serde_json::to_value(&query).expect("serialize Query::UserCommands");
+        assert_eq!(
+            serde_json::from_value::<Query>(query_val).expect("deserialize Query::UserCommands"),
+            query
+        );
+
+        let snap = QueryResult::UserCommands(UserCommandsSnapshot {
+            commands: vec![UserCommandSnapshot {
+                id: def.id.clone(),
+                title: def.title.clone(),
+                program: def.program.clone(),
+                args: def.args.clone(),
+                cwd: def.cwd.clone(),
+                run_mode: def.run_mode,
+                confirm: def.confirm,
+                pinned: true,
+            }],
+            path: Some("/cfg/commands.toml".to_owned()),
+            load_error: None,
+        });
+        let snap_val = serde_json::to_value(&snap).expect("serialize UserCommands");
+        assert_eq!(
+            serde_json::from_value::<QueryResult>(snap_val).expect("deserialize UserCommands"),
+            snap
+        );
+
+        let outcome = QueryResult::UserCommandOutcome(Box::new(
+            UserCommandRunOutcome::StartedCapture {
+                plan: UserCommandRunPlan {
+                    id: "git-status".to_owned(),
+                    title: "Git Status".to_owned(),
+                    program: "git".to_owned(),
+                    args: vec!["status".to_owned(), "-sb".to_owned()],
+                    cwd: Some("/repo".to_owned()),
+                    run_mode: UserCommandRunMode::Capture,
+                    target_count: 1,
+                    uses_list_file: false,
+                    dry_run: false,
+                },
+                run_id: CmdlineRunId::new(7),
+            },
+        ));
+        let outcome_val = serde_json::to_value(&outcome).expect("serialize UserCommandOutcome");
+        assert_eq!(
+            serde_json::from_value::<QueryResult>(outcome_val)
+                .expect("deserialize UserCommandOutcome"),
+            outcome
+        );
     }
 
     #[test]

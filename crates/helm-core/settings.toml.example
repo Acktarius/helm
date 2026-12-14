@@ -53,6 +53,9 @@ selection_opacity = 100       # integer 15..=100
 # stays distinct from both the active row (brass) and selected rows (blue).
 row_hover = true
 row_hover_color = "subtle"    # subtle | teal | green | purple | rose
+# Ordered command or user-command IDs pinned on the global toolbar (max 32).
+# Prefix user commands from commands.toml with "user:", e.g. ["user:git-status"].
+pinned_commands = []
 
 # Listing column widths in CSS px (desktop), each 24–640. Absent until a column
 # edge is first dragged; while absent the desktop keeps its width-adaptive defaults.

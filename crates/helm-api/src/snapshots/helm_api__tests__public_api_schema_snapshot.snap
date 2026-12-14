@@ -5017,6 +5017,67 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Save the complete user-command list to `commands.toml` in the user config dir.",
+          "type": "object",
+          "required": [
+            "SaveUserCommands"
+          ],
+          "properties": {
+            "SaveUserCommands": {
+              "type": "object",
+              "required": [
+                "commands"
+              ],
+              "properties": {
+                "commands": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/UserCommandDefinition"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Update `[ui] pinned_commands` directly in `settings.toml`.",
+          "type": "object",
+          "required": [
+            "SetPinnedCommands"
+          ],
+          "properties": {
+            "SetPinnedCommands": {
+              "type": "object",
+              "required": [
+                "pinned_commands"
+              ],
+              "properties": {
+                "pinned_commands": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Resolve or execute a saved user command by ID.",
+          "type": "object",
+          "required": [
+            "RunUserCommand"
+          ],
+          "properties": {
+            "RunUserCommand": {
+              "$ref": "#/definitions/UserCommandRunRequest"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Check the revision and atomically replace the ordered file colour rules.",
           "type": "object",
           "required": [
@@ -6321,6 +6382,16 @@ expression: rendered
                       "type": "null"
                     }
                   ]
+                },
+                "pinned_commands": {
+                  "description": "`[ui] pinned_commands` — ordered list of pinned command / user-command IDs.",
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
                 },
                 "preset": {
                   "description": "`[keymap] preset` — `helm-default | vanilla-tc`. `String`, not [`KeymapPreset`], for the same reason as `theme`: an out-of-set value must survive deserialization and earn [`ApiErrorKind::SettingsInvalidChoice`] instead of failing at the transport with no typed error.",
@@ -27557,6 +27628,13 @@ expression: rendered
           ]
         },
         {
+          "description": "Saved user commands loaded from user-owned `commands.toml` plus any load diagnostic.",
+          "type": "string",
+          "enum": [
+            "UserCommands"
+          ]
+        },
+        {
           "type": "object",
           "required": [
             "SvnChanges"
@@ -30228,6 +30306,30 @@ expression: rendered
           "properties": {
             "VcsQuickActionOutcome": {
               "$ref": "#/definitions/VcsQuickActionPlan"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "UserCommands"
+          ],
+          "properties": {
+            "UserCommands": {
+              "$ref": "#/definitions/UserCommandsSnapshot"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "UserCommandOutcome"
+          ],
+          "properties": {
+            "UserCommandOutcome": {
+              "$ref": "#/definitions/UserCommandRunOutcome"
             }
           },
           "additionalProperties": false
@@ -36680,6 +36782,14 @@ expression: rendered
           "format": "uint8",
           "minimum": 0.0
         },
+        "pinned_commands": {
+          "description": "Ordered list of pinned command / user-command IDs on the toolbar (`[ui] pinned_commands`).",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "row_hover": {
           "description": "Highlight the file row under the mouse pointer; default `true`.",
           "default": true,
@@ -37240,6 +37350,396 @@ expression: rendered
           "type": "integer",
           "format": "uint32",
           "minimum": 0.0
+        }
+      }
+    },
+    "UserCommandCwd": {
+      "description": "Working directory strategy for a user command (`commands.toml`).",
+      "oneOf": [
+        {
+          "description": "Run in the active pane's local OS directory (default).",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "active_dir"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Run in the inactive pane's local OS directory.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "inactive_dir"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Run in a fixed explicit OS directory path.",
+          "type": "object",
+          "required": [
+            "kind",
+            "path"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "explicit"
+              ]
+            },
+            "path": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "UserCommandDefinition": {
+      "description": "One user-owned command definition persisted in `commands.toml`.",
+      "type": "object",
+      "required": [
+        "id",
+        "program",
+        "title"
+      ],
+      "properties": {
+        "args": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "confirm": {
+          "default": false,
+          "type": "boolean"
+        },
+        "cwd": {
+          "default": {
+            "kind": "active_dir"
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/UserCommandCwd"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "program": {
+          "type": "string"
+        },
+        "run_mode": {
+          "default": "detached",
+          "allOf": [
+            {
+              "$ref": "#/definitions/UserCommandRunMode"
+            }
+          ]
+        },
+        "title": {
+          "type": "string"
+        }
+      }
+    },
+    "UserCommandRunMode": {
+      "description": "Execution mode for a user command (`commands.toml`).",
+      "oneOf": [
+        {
+          "description": "Spawn detached without a shell and without waiting for exit.",
+          "type": "string",
+          "enum": [
+            "detached"
+          ]
+        },
+        {
+          "description": "Hand off to the user's configured external terminal (`TerminalLauncher`).",
+          "type": "string",
+          "enum": [
+            "terminal"
+          ]
+        },
+        {
+          "description": "Spawn shell-free with captured stdout/stderr routed into the Command Dock run drawer.",
+          "type": "string",
+          "enum": [
+            "capture"
+          ]
+        }
+      ]
+    },
+    "UserCommandRunOutcome": {
+      "description": "Typed outcome of `Command::RunUserCommand` / `user_command.run`.",
+      "oneOf": [
+        {
+          "description": "Resolved without executing (`dry_run = true`).",
+          "type": "object",
+          "required": [
+            "kind",
+            "plan"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "dry_run"
+              ]
+            },
+            "plan": {
+              "$ref": "#/definitions/UserCommandRunPlan"
+            }
+          }
+        },
+        {
+          "description": "`confirm = true` and `confirmed = false`: caller must show preview and re-submit with `confirmed = true`.",
+          "type": "object",
+          "required": [
+            "kind",
+            "plan"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "confirmation_required"
+              ]
+            },
+            "plan": {
+              "$ref": "#/definitions/UserCommandRunPlan"
+            }
+          }
+        },
+        {
+          "description": "Launched detached (`run_mode = \"detached\"`).",
+          "type": "object",
+          "required": [
+            "kind",
+            "plan"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "launched_detached"
+              ]
+            },
+            "plan": {
+              "$ref": "#/definitions/UserCommandRunPlan"
+            }
+          }
+        },
+        {
+          "description": "Handed off to the configured external terminal (`run_mode = \"terminal\"`).",
+          "type": "object",
+          "required": [
+            "kind",
+            "plan"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "launched_terminal"
+              ]
+            },
+            "plan": {
+              "$ref": "#/definitions/UserCommandRunPlan"
+            }
+          }
+        },
+        {
+          "description": "Spawned shell-free with captured output registered in Command Dock (`run_mode = \"capture\"`).",
+          "type": "object",
+          "required": [
+            "kind",
+            "plan",
+            "run_id"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "started_capture"
+              ]
+            },
+            "plan": {
+              "$ref": "#/definitions/UserCommandRunPlan"
+            },
+            "run_id": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          }
+        }
+      ]
+    },
+    "UserCommandRunPlan": {
+      "description": "Resolved shell-free invocation plan for a user command.",
+      "type": "object",
+      "required": [
+        "args",
+        "dry_run",
+        "id",
+        "program",
+        "run_mode",
+        "target_count",
+        "title",
+        "uses_list_file"
+      ],
+      "properties": {
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "program": {
+          "type": "string"
+        },
+        "run_mode": {
+          "$ref": "#/definitions/UserCommandRunMode"
+        },
+        "target_count": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "title": {
+          "type": "string"
+        },
+        "uses_list_file": {
+          "type": "boolean"
+        }
+      }
+    },
+    "UserCommandRunRequest": {
+      "description": "Request payload for `Command::RunUserCommand`.",
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "confirmed": {
+          "description": "Must be `true` to execute a command whose definition sets `confirm = true`.",
+          "default": false,
+          "type": "boolean"
+        },
+        "dry_run": {
+          "description": "When `true`, resolve and validate without spawning any process or writing temp files.",
+          "default": false,
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextScope"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "UserCommandSnapshot": {
+      "description": "Public snapshot of one saved user command (includes whether it is pinned on the toolbar).",
+      "type": "object",
+      "required": [
+        "args",
+        "confirm",
+        "cwd",
+        "id",
+        "pinned",
+        "program",
+        "run_mode",
+        "title"
+      ],
+      "properties": {
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "confirm": {
+          "type": "boolean"
+        },
+        "cwd": {
+          "$ref": "#/definitions/UserCommandCwd"
+        },
+        "id": {
+          "type": "string"
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "program": {
+          "type": "string"
+        },
+        "run_mode": {
+          "$ref": "#/definitions/UserCommandRunMode"
+        },
+        "title": {
+          "type": "string"
+        }
+      }
+    },
+    "UserCommandsSnapshot": {
+      "description": "Snapshot returned by `Query::UserCommands` and `Command::SaveUserCommands`.",
+      "type": "object",
+      "required": [
+        "commands"
+      ],
+      "properties": {
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UserCommandSnapshot"
+          }
+        },
+        "load_error": {
+          "description": "Typed load diagnostic if `commands.toml` failed to parse or validate.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Path to the user-owned `commands.toml` file when a config store is attached.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },

@@ -224,7 +224,9 @@ impl<C> Registry<C> {
             id: id.into(),
             message,
         };
-        if id != "hotlist.go" || entry.meta.binding_args_schema.is_none() {
+        if (id != "hotlist.go" && id != "user_command.run")
+            || entry.meta.binding_args_schema.is_none()
+        {
             let field = args
                 .as_object()
                 .and_then(|object| object.keys().next())
@@ -239,10 +241,18 @@ impl<C> Registry<C> {
                 "field `id` requires a binding argument object".into(),
             ));
         }
-        let parsed: helm_api::FavoriteBindingArgs = serde_json::from_value(args.clone())
-            .map_err(|error| invalid(format!("field `id`: {error}")))?;
-        crate::favorites::validate_id(&parsed.id)
-            .map_err(|error| invalid(format!("field `id`: {error}")))?;
+        if id == "hotlist.go" {
+            let parsed: helm_api::FavoriteBindingArgs = serde_json::from_value(args.clone())
+                .map_err(|error| invalid(format!("field `id`: {error}")))?;
+            crate::favorites::validate_id(&parsed.id)
+                .map_err(|error| invalid(format!("field `id`: {error}")))?;
+        } else {
+            let parsed: crate::command::UserCommandBindingArgs =
+                serde_json::from_value(args.clone())
+                    .map_err(|error| invalid(format!("field `id`: {error}")))?;
+            crate::user_commands::validate_user_command_id(&parsed.id)
+                .map_err(|error| invalid(format!("field `id`: {error}")))?;
+        }
         self.validate_args(id, args)
     }
 

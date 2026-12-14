@@ -2344,6 +2344,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some(key.clone()),
             Some("Set ui.row_hover_color to subtle, teal, green, purple, or rose."),
         ),
+        CoreError::SettingsInvalidChoice { key, .. } if key == "ui.pinned_commands" => (
+            Kind::SettingsInvalidChoice,
+            Some(key.clone()),
+            Some("Use at most 32 valid command IDs (e.g. vcs.git.commit or user:<id>)."),
+        ),
         CoreError::SettingsInvalidChoice { key, .. } if key == "archive.remember_passwords" => (
             Kind::SettingsInvalidChoice,
             Some(key.clone()),

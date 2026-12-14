@@ -58,7 +58,8 @@ use super::args::{
     MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, RenameArgs, RevealJobArgs,
     SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs,
     SelectRangeToArgs, SelectToggleAtArgs, SortArgs, SplitFileArgs, TabActivateArgs, TabCloseArgs,
-    TabLockArgs, TrashArgs, VcsQuickActionArgs, ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs,
+    TabLockArgs, TrashArgs, UserCommandBindingArgs, UserCommandRunArgs, VcsQuickActionArgs,
+    ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs,
     ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTargetArgs,
 };
 use super::args::{EditSessionCloseArgs, EditSessionDiscardArgs, EditSessionSyncArgs};
@@ -1011,6 +1012,14 @@ fn build_phase2a_commands() -> Vec<CommandMeta> {
             None,
         )
         .with_description("Opens the installed external SVN GUI client to add unversioned items."),
+        CommandMeta::new::<UserCommandRunArgs>(
+            CommandId::new("user_command.run"),
+            "Run User Command",
+            Category::File,
+            None,
+        )
+        .with_description("Runs a saved external command from your user-owned commands.toml with safe argument substitution.")
+        .with_binding_args::<UserCommandBindingArgs>(),
         // confirm-trash-delete task 1.2: `TrashArgs`, not `NoArgs` — a
         // `confirmed` flag defaulting to unconfirmed, gated by `[safety]
         // confirm_trash` (workspace::commands' handler), and independently
@@ -2138,6 +2147,27 @@ mod tests {
             .find(|m| m.id.as_str() == "hotlist.add")
             .expect("hotlist.add missing from the catalog");
         assert_eq!(meta.default_binding, None);
+    }
+
+    #[test]
+    fn user_command_run_is_registered_with_validated_binding_args() {
+        let registry = crate::build_registry().expect("workspace registry");
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "user_command.run")
+            .expect("user_command.run missing from the catalog");
+        assert_eq!(meta.default_binding, None);
+        assert!(
+            meta.binding_args_schema.is_some(),
+            "user_command.run must expose binding_args_schema"
+        );
+        registry
+            .validate_binding_args("user_command.run", &serde_json::json!({ "id": "git-status" }))
+            .expect("valid user command binding id must pass");
+        registry
+            .validate_binding_args("user_command.run", &serde_json::json!({ "id": "Bad ID!" }))
+            .expect_err("invalid user command binding id must fail");
     }
 
     /// Group 4 P3 audit fix: `panel.drive_menu` and `nav.open_in_other_pane`
