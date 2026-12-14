@@ -1,6 +1,6 @@
 import { transportDraft } from "./savedLocationDrafts";
 import { displayPath } from "../nativePath";
-import { createEffect, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { query } from "../api";
 import { recordedHealthLabel } from "./favoriteObservations";
 import { coreCommands, execute } from "../coreCommandGateway";
@@ -20,7 +20,7 @@ import type { FavoriteRelocationHandoff } from "./favoriteRelocation";
 import type { FolderOpenResult } from "../generated/api";
 import { pickerBindings } from "./pickerHint";
 import { loadFolderConnectionOptions } from "./folderConnectionOptions";
-import { loadPaletteCommands } from "./palette";
+import { loadPaletteCommands, paletteKeyIndex, palettePageStep } from "./palette";
 import { pickerDestination, pickerFileSource } from "./pickerTransfer";
 import { loadPickerBindings, PickerTransferKeys } from "./pickerBindings";
 import { placeFeedback, type PlaceFeedbackModel } from "./placeFeedback";
@@ -107,6 +107,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   let showFileAbort: AbortController | undefined;
   let dialog: HTMLDialogElement | undefined, search: HTMLInputElement | undefined;
   let menuElement: HTMLDivElement | undefined, footer: HTMLElement | undefined;
+  let results: HTMLDivElement | undefined;
   let relocationElement: HTMLDivElement | undefined, removeElement: HTMLDivElement | undefined;
   let relocationMutation: FavoriteMutationResult | undefined;
   let relocationOpenKey: string | undefined;
@@ -128,6 +129,18 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   const selectedOption = () => explicit()
     ? (pathIndex() >= 0 ? optionId("complete-" + pathIndex()) : path() ? optionId("path") : undefined)
     : (state().selectedId ? optionId(state().selectedId!) : undefined);
+  const options = () => [...results?.querySelectorAll<HTMLElement>('[role="option"]') ?? []];
+  /** Scroll the highlighted row into the result list's view. */
+  function revealSelected() {
+    const rows = options(), row = rows.find(option => option.getAttribute("aria-selected") === "true");
+    if (!row) return;
+    if (row === rows[0]) results!.scrollTop = 0; // Also show the section head or notice above it.
+    row.scrollIntoView?.({ block: "nearest" });
+  }
+  // Keyed, so a background refresh of the same list never undoes the user's own scrolling.
+  // A failed open is part of the key: its message takes room and its row grows a line.
+  const revealKey = createMemo(() => { const page = state().page; return [selectedOption(), page?.text, page?.source, page?.offset, state().error, selectedRow()?.health?.last_outcome].join("\n"); });
+  createEffect(on(revealKey, revealSelected));
   const busy = () => !!state().creationPrompt || !!state().relocation?.visible || !!state().relocation?.submitting || state().opening || saving() || transferPending() || transferOpen();
   // Buttons here disable themselves while their action runs, which drops
   // focus to the page body; hand it back to the search field when the action
@@ -281,7 +294,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     const observer = new ResizeObserver(position);
     let unlisten: (() => void) | undefined;
     let unlistenProject: (() => void) | undefined;
-    void onFavoritesInvalidated(() => { void controller?.refresh(); void refreshCurrent(); })
+    void onFavoritesInvalidated(() => { void controller?.refresh(undefined, true); void refreshCurrent(); })
       .then(stop => { if (alive) unlisten = stop; else stop(); }).catch(() => {});
     void onProjectPlacesChanged(pane => { if (pane === context()?.source.pane) void controller?.refresh(); })
       .then(stop => { if (alive) unlistenProject = stop; else stop(); }).catch(() => {});
@@ -295,6 +308,12 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     if (completionIssued) void execute("folders.cancel", { intent: completionIntent }).catch(() => {});
   });
   function close() { closeShellDialog(dialog); }
+  /** Esc goes back one step: the actions menu, then the typed text, then the picker. */
+  function stepBack() {
+    if (menu()) { setMenu(false); search?.focus(); }
+    else if (text() && !state().opening) { void input(""); search?.focus(); }
+    else close();
+  }
   function onClose() { controller?.dispose(); if (confirmed) props.onConfirm(transferConfirmedPane); else props.onCancel(); }
   async function refreshSuggestions() {
     try {
@@ -680,7 +699,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
       event.preventDefault(); openRowMenu(); return;
     }
     if (event.key === "Escape" && state().truncation) { event.preventDefault(); controller?.cancelGroupTruncation(); search?.focus(); return; }
-    if (event.key === "Escape") { transferKeys.reset(); event.preventDefault(); if (menu()) { setMenu(false); search?.focus(); } else close(); return; }
+    if (event.key === "Escape") { transferKeys.reset(); event.preventDefault(); stepBack(); return; }
     const chord = chordFromEvent(event) ?? "";
     if (!event.repeat && chord === bindings()?.pair_current_tabs) { event.preventDefault(); void activatePair({ mode: "current_tabs", swap: false }); return; }
     if (!event.repeat && chord === bindings()?.pair_swapped) { event.preventDefault(); void activatePair({ mode: "new_tabs", swap: true }); return; }
@@ -691,11 +710,26 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
       void controller?.activateSlot(Number(event.key)).then(result => { if (result && alive && dialog?.open) { confirmed = true; close(); } });
       return;
     }
-    if (event.target === search && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
-      event.preventDefault(); const delta = event.key === "ArrowDown" ? 1 : -1;
-      if (explicit()) setPathIndex(index => Math.max(-1, Math.min(completionCount() - 1, index + delta)));
-      else controller?.move(delta);
-    } else if (event.target === search && [bindings()?.open, bindings()?.new_tab, bindings()?.other].includes(chord)) {
+    const target = event.target as HTMLElement;
+    if (menuElement?.contains(target)) {
+      const items = [...menuElement.querySelectorAll<HTMLButtonElement>("button:not([disabled])")];
+      const next = paletteKeyIndex(items.indexOf(target as HTMLButtonElement), items.length, event.key, { pageStep: items.length });
+      if (next !== null) { event.preventDefault(); items[next]?.focus(); return; }
+    } else if (!target.closest(".favorites-picker__confirm, .favorites-picker__full-path")) {
+      // The list keys and typing work wherever focus sits in the picker, not only in the search field.
+      const rows = options(), current = rows.findIndex(row => row.getAttribute("aria-selected") === "true");
+      const next = paletteKeyIndex(current, rows.length, event.key, { ctrlKey: event.ctrlKey, filterActive: text().length > 0,
+        pageStep: palettePageStep(results?.clientHeight ?? 0, Math.max(0, ...rows.map(row => row.offsetHeight))) });
+      if (next !== null) {
+        event.preventDefault(); search?.focus();
+        if (explicit()) setPathIndex(index => Math.max(-1, Math.min(completionCount() - 1, index + next - current)));
+        else controller?.move(next - current);
+        revealSelected(); return;
+      }
+      // Focus moves before the browser inserts the character, so it lands in the field.
+      if (target !== search && [...event.key].length === 1 && event.key !== " " && !event.ctrlKey && !event.altKey && !event.metaKey) { search?.focus(); return; }
+    }
+    if (event.target === search && [bindings()?.open, bindings()?.new_tab, bindings()?.other].includes(chord)) {
       event.preventDefault(); void activate(chord === bindings()?.new_tab ? "new_tab" : chord === bindings()?.other ? "other" : undefined);
     } else if (event.target === search && event.key === "Tab" && !event.shiftKey && explicit() && completionCount() > 0) {
       event.preventDefault(); void acceptCompletion();
@@ -719,7 +753,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
         hidden, not stacked behind it; closing the manager shows it again. */}
     <dialog ref={dialog} class="shell-overlay favorites-picker" classList={{ "favorites-picker--behind": !!manager() }} data-testid="favorites-picker" aria-labelledby="favorites-title"
       onClose={onClose} onKeyDown={onKeyDown} onPointerDown={outside}
-      onCancel={event => { event.preventDefault(); if (state().relocation?.visible) { closeRelocation(); return; } if (state().creationPrompt) { controller?.closeCreation(); return; } if (transferPending() || transferOpen()) return; if (menu()) setMenu(false); else close(); }}>
+      onCancel={event => { event.preventDefault(); if (state().relocation?.visible) { closeRelocation(); return; } if (state().creationPrompt) { controller?.closeCreation(); return; } if (transferPending() || transferOpen()) return; stepBack(); }}>
       <Show when={state().relocation?.visible && state().relocation}>{prompt => <div ref={relocationElement} class="favorites-picker__confirm favorites-picker__relocation" role="alertdialog" aria-modal="true" aria-label="Relocated favorite" data-testid="favorite-relocation-prompt" aria-busy={prompt().submitting}>
         <span class="favorites-picker__pane" data-testid="favorite-relocation-pane">{relocationPane() === "right" ? "Right pane" : "Left pane"}</span>
         <p role="status">{prompt().message}</p>
@@ -753,7 +787,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
             onClick={() => { void controller?.search(text(), source.id); search?.focus(); }}>{source.label}</button>
         }</For></div>
       </header>
-      <div class="favorites-picker__results" aria-busy={state().loading}>
+      <div ref={results} class="favorites-picker__results" aria-busy={state().loading}>
         <Show when={initialContext.error}><p class="shell-overlay__error" role="alert">{String(initialContext.error)}</p></Show>
         <Show when={state().page?.diagnostic}><p class="shell-overlay__error" role="alert">{state().page?.diagnostic}</p></Show>
         <ProjectPlacesNotice project={state().page?.project} disabled={busy()} onShowFile={() => void showProjectFile()} />
@@ -838,6 +872,8 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
         </div>}</Show>
         <Show when={!explicit() && !state().loading && (state().page?.rows.length ?? 0) + (state().page?.pairs?.length ?? 0) === 0}><p class="favorites-picker__empty">
           {text() ? "No matching folders. Try another search or enter a full path." : state().source === "recent" ? "No recent folders this session." : state().source === "suggested" ? "No suggested folders." : state().source === "open_tabs" ? "No folder tabs are open." : "No favorites yet. Add this folder, or enter a path above."}</p></Show>
+      </div>
+      {/* Outside the scrolling list, so an outcome is never hidden below the rows. */}
         <Show when={suggestionNotice()}>{notice => <p class="favorites-picker__status" role="status" data-testid="suggestion-notice">{notice()} Choose another result to continue.</p>}</Show>
         <Show when={recentNotice()}>{notice => <p class="favorites-picker__status" role="status" data-testid="recent-notice">{notice()}</p>}</Show>
         <Show when={state().selectionMissing && !suggestionNotice()}><p class="favorites-picker__status" role="status">The selected folder is no longer available. Choose another result.</p></Show>
@@ -858,7 +894,6 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
               <button type="button" class="favorites-picker__link" disabled={busy()} onClick={() => void removeRelocation()}>Remove favorite</button>
             </>}</Show>
           </Show></p></Show>
-      </div>
       <footer ref={footer} class="favorites-picker__footer">
         <Show when={!state().relocation?.visible && state().relocation}>{prompt => <p class="favorites-picker__status" role="status" data-testid="favorite-relocation-status">{prompt().message}
           <button type="button" class="favorites-picker__link" disabled={busy()} onClick={repairRelocation}>Edit path</button>

@@ -307,7 +307,7 @@ export class FolderPickerController {
     this.publish(this.#state);
   }
 
-  async search(text: string, source: FolderSearchSource, offset = 0, preserveSelection = false): Promise<void> {
+  async search(text: string, source: FolderSearchSource, offset = 0, preserveSelection = false, keepFailure = false): Promise<void> {
     if (this.#state.creationPrompt || this.#state.relocation?.submitting) return;
     const read = ++this.#read;
     const previous = this.#state;
@@ -317,7 +317,8 @@ export class FolderPickerController {
     if (changed) this.#retry = null;
     const revision = offset > 0 && previous.text === text && previous.source === source
       ? previous.page?.revision : undefined;
-    this.#change({ text, source, loading: true, error: null, refusal: null, groupFailure: null, aliasChanged: false, ...(changed ? { progress: null } : {}) });
+    const failure = keepFailure && !changed && !!(previous.failedRowId || previous.failedPair || previous.refusal || previous.groupFailure);
+    this.#change({ text, source, loading: true, ...(failure ? {} : { error: null, refusal: null, groupFailure: null }), aliasChanged: false, ...(changed ? { progress: null } : {}) });
     try {
       const result = await query({ FolderSearch: { query: { text, source, offset, len: 50, alias_len: 20, generation: read, expected_revision: revision, context: this.context.source } } });
       if (!this.#alive || read !== this.#read) return;
@@ -340,13 +341,15 @@ export class FolderPickerController {
       // The same id is selected again when a later refresh brings it back.
       const selectedId = previousId !== null ? (ids.includes(previousId) ? previousId : null) : ids[0] ?? null;
       this.#retainedSelectionId = previousId !== null && selectedId === null ? previousId : null;
-      this.#change({ page, selectedId, selectionMissing: this.#retainedSelectionId !== null, loading: false });
+      this.#change({ page, selectedId, selectionMissing: this.#retainedSelectionId !== null, loading: false,
+        ...(failure && this.#retainedSelectionId !== null ? { error: null, refusal: null } : {}) });
     } catch (error) {
-      if (read === this.#read) this.#change({ loading: false, error: error instanceof Error ? error.message : String(error) });
+      if (read === this.#read) this.#change({ loading: false, refusal: null, failedRowId: null, failedPair: null, error: error instanceof Error ? error.message : String(error) });
     }
   }
 
-  async refresh(selectedId?: string): Promise<void> {
+  /** `keepFailure`: a store change the user did not make here, such as core recording a failed open, must not wipe that failure. */
+  async refresh(selectedId?: string, keepFailure = false): Promise<void> {
     if (this.#state.relocation?.submitting || this.#relocationPoll) { this.#refreshAfterRelocation = true; return; }
     // A durable mutation can explicitly hand selection to its returned owner.
     // Retain that id if an intervening pending page does not contain it yet.
@@ -354,7 +357,7 @@ export class FolderPickerController {
       this.#retainedSelectionId = selectedId;
       this.#change({ selectedId: null, selectionMissing: true });
     }
-    await this.search(this.#state.text, this.#state.source, 0, true);
+    await this.search(this.#state.text, this.#state.source, 0, true, keepFailure);
   }
   select(id: string): void {
     if (this.#state.creationPrompt || this.#state.relocation?.submitting || this.#state.loading || this.#state.opening || !this.#ids().includes(id)) return;

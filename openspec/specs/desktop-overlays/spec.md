@@ -63,6 +63,20 @@ The picker SHALL anchor to its invoking pane's path bar with window clamping or 
 - **WHEN** the user adds the current directory, stops the desktop and restarts against the same store
 - **THEN** the picker returns the same saved ID/label/target and can navigate there
 
+Up, Down, PageUp, PageDown and, while the query is empty or Ctrl is held, Home and End SHALL move the highlight and scroll the highlighted result into view. A background refresh that keeps the same query and selection SHALL NOT change the user's scroll position. These keys and printable characters SHALL act on the search and results when a picker button has focus, except inside the actions menu, where the list keys move between its enabled actions. Escape SHALL step back once per press: close the actions menu, then clear a nonempty query, then close the picker. A failed Open's cause and recovery actions SHALL stay visible outside the scrolling results until the user retries, changes the query or selection, or resolves it; recording that failure SHALL NOT clear them.
+
+#### Scenario: Highlight stays visible
+- **WHEN** the user presses Down past the last visible result
+- **THEN** the results scroll so the highlighted result is fully visible
+
+#### Scenario: Escape clears the query before closing
+- **WHEN** the picker has typed text and the user presses Escape twice
+- **THEN** the first press clears the text and shows the unfiltered results, and the second closes the picker
+
+#### Scenario: Failed open stays explained
+- **WHEN** Enter opens a favorite whose folder is missing and core records the failure
+- **THEN** the cause with its retry and repair actions remains visible in the picker
+
 #### Scenario: Background results do not move Enter
 - **WHEN** an update arrives after the user establishes a result selection
 - **THEN** selection stays on that identity; if it disappears, activation is disabled until the user deliberately selects a replacement

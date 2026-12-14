@@ -178,6 +178,13 @@ a save/remove toggle. **Add current folder** is
 the separate save action. **Add to Favorites** in the folder context menu saves
 the captured folder without changing file marks.
 
+Start typing to filter the list; the best match is highlighted as you type.
+**Up/Down** and **PageUp/PageDown** move through the results and the list scrolls
+with the highlight. **Home/End** jump to the first or last result while the
+search is empty; with text typed they move the caret, and **Ctrl+Home/End**
+jump. These keys and typing also work when a button in the picker has focus.
+**Esc** clears the typed text first; a second Esc closes the picker.
+
 The toolbar chevron opens the **Favorites menu** for the active pane captured
 when it opens. **Favorites quick menu** (`hotlist.quick_menu`) also opens it
 from Commands; it has no default chord, and Ctrl+D still opens the full picker.
