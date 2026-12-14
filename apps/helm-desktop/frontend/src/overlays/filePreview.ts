@@ -177,6 +177,12 @@ export interface FilePreviewController {
   attachDebounced: () => void;
   /** Quietly refresh a counting quick-view folder summary in place without flipping loading/missing. */
   refreshFolderSummary: () => Promise<void>;
+  /**
+   * Quietly re-check a missing quick-view session (e.g. after a restored
+   * listing finishes streaming) without flipping `loading` or `missing`, so
+   * "Nothing to preview." never flickers.
+   */
+  refreshMissing: () => Promise<void>;
   /** The scroller moved / resized: fetch the window it needs, coalesced. */
   ensureWindow: (viewport: Viewport) => void;
   openSearch: () => void | Promise<void>;
@@ -539,6 +545,8 @@ export function createFilePreviewController(deps: {
   let chain: Promise<void> = Promise.resolve();
   let fetchActive = false;
   let folderRefreshActive = false;
+  let missingRefreshEnqueued = false;
+  let missingRefreshQueued = false;
   let queuedViewport: Viewport | null = null;
   // The exact request that last errored. Retrying it automatically is the
   // re-review blocker: an error commit notifies listeners synchronously, the
@@ -614,7 +622,7 @@ export function createFilePreviewController(deps: {
     return deps.source === "view" ? { View: args } : { QuickView: args };
   }
 
-  async function fetchOnce(request: WindowRequest, gen: number): Promise<void> {
+  async function fetchOnce(request: WindowRequest, gen: number, quiet = false): Promise<void> {
     try {
       const read = () => deps.query(windowQuery(request));
       const result = archiveRequest && deps.withArchivePassword
@@ -664,6 +672,7 @@ export function createFilePreviewController(deps: {
         erroredRequest = null;
         const folder = await folderSummary();
         if (gen !== generation) return;
+        if (quiet && state.missing && sameFolderSummary(state.folder, folder)) return;
         commit({
           ...emptySnapshot(state.wrap),
           folder,
@@ -705,19 +714,34 @@ export function createFilePreviewController(deps: {
    * serves the latest viewport; a superseded generation exits immediately
    * (its landings already drop on the gen guard in fetchOnce).
    */
-  function enqueue(first: WindowRequest, gen: number): Promise<void> {
+  function enqueue(first: WindowRequest, gen: number, initialQuiet = false): Promise<void> {
     const run = chain.then(async () => {
       if (gen !== generation) return;
+      if (initialQuiet) {
+        missingRefreshEnqueued = false;
+        if (!state.missing || state.folder != null || archivePasswordCancelled) return;
+      }
       fetchActive = true;
       try {
         let request: WindowRequest | null = first;
+        let quiet = initialQuiet;
         while (request != null && gen === generation) {
-          await fetchOnce(request, gen);
+          if (quiet) missingRefreshQueued = false;
+          await fetchOnce(request, gen, quiet);
+          quiet = false;
           if (gen !== generation || archivePasswordCancelled) return;
           if (navigationRequest != null) {
             request = navigationRequest;
             navigationRequest = null;
             continue;
+          }
+          if (missingRefreshQueued) {
+            missingRefreshQueued = false;
+            if (state.missing && state.folder == null) {
+              request = FIRST_WINDOW;
+              quiet = true;
+              continue;
+            }
           }
           const viewport = queuedViewport;
           queuedViewport = null;
@@ -738,11 +762,24 @@ export function createFilePreviewController(deps: {
     return run;
   }
 
+  async function refreshMissing(): Promise<void> {
+    if (archivePasswordCancelled) return;
+    if (fetchActive || missingRefreshEnqueued) {
+      missingRefreshQueued = true;
+      return;
+    }
+    if (!state.missing || state.folder != null) return;
+    missingRefreshEnqueued = true;
+    await enqueue(FIRST_WINDOW, generation, true);
+  }
+
   async function attach(explicit = false): Promise<void> {
     const gen = ++generation;
     retireArchivePrompt();
     if (deps.source === "quick-view" && deps.withArchivePassword) archiveRequest = new AbortController();
     cancelPoll();
+    missingRefreshEnqueued = false;
+    missingRefreshQueued = false;
     queuedViewport = null;
     erroredRequest = null;
     navigationRequest = null;
@@ -770,6 +807,8 @@ export function createFilePreviewController(deps: {
     cancelPoll();
     generation += 1;
     retireArchivePrompt();
+    missingRefreshEnqueued = false;
+    missingRefreshQueued = false;
     queuedViewport = null;
     lastNavigationRevision = -1;
     lastNavigationPath = null;
@@ -938,6 +977,7 @@ export function createFilePreviewController(deps: {
     navigatePdf: (args) => executeOrThrow("view.pdf_page", { ...args, target }),
     attachDebounced,
     refreshFolderSummary,
+    refreshMissing,
     ensureWindow,
     openSearch: () => openTextBar("search"),
     openGoto: () => openTextBar("goto"),
@@ -982,6 +1022,8 @@ export function createFilePreviewController(deps: {
       }
       cancelPoll();
       generation += 1;
+      missingRefreshEnqueued = false;
+      missingRefreshQueued = false;
       retireArchivePrompt();
     },
   };

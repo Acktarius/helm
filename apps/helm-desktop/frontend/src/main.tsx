@@ -6228,12 +6228,23 @@ function App(props: AppProps) {
       // confirmable (`keys/confirmDelete.ts`, "the hazard these witnesses
       // only narrow").
       confirmDeleteGate.noteListingInvalidated(tab);
+      // A restored quick-view can mount before its tab's listing finishes
+      // streaming (review F2), or an empty folder can gain its first file:
+      // quietly re-check when the active tab's listing updates instead of
+      // polling on a timer.
+      if (quickViewEnabled() && tab === activeTabId()) {
+        void quickViewController?.refreshMissing();
+      }
       // The pane/tab structure can change too (a tab's `total` moves as a
       // directory grows), so the snapshot is re-read alongside.
       requestListingWorkspaceRefresh();
     }, (tab) => {
       recordEvent();
       setGitRevisions(tab, n => (n ?? 0) + 1);
+    }).then(() => {
+      // Catch a restored listing that finished between QuickView's mount
+      // attach and async listener registration.
+      if (quickViewEnabled()) void quickViewController?.refreshMissing();
     });
 
     void onTrashUpdated((_side, tab) => {

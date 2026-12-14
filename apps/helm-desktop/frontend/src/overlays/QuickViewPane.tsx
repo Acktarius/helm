@@ -175,25 +175,20 @@ export function QuickView(props: QuickViewProps) {
     if (rev === 0) return;
     controller.attachDebounced();
   }, { defer: true }));
-  // Restore heals lazily (review F2): a restored session is enabled before
-  // its listing lands, so the first attach finds no armed preview. While
-  // missing with no folder summary yet, retry on a slow tick. Once a folder
-  // summary has landed and is settled (`complete`/`truncated`/`failed`), stop
-  // polling altogether; while `counting`, refresh the folder summary quietly
-  // in place so the card updates without flickering into "Loading…".
+  // While a folder summary is still `counting`, refresh it quietly in place
+  // so the card updates without flickering into "Loading…". Once settled
+  // (`complete`/`truncated`/`failed`), or when there is nothing to preview
+  // (`folder == null`), stop polling altogether — a restored session whose
+  // listing has not landed yet heals via `onListingInvalidated` ->
+  // `refreshMissing()` in `main.tsx`.
   createEffect(() => {
     if (!snap().missing) return;
     const folder = snap().folder;
-    if (folder != null) {
-      if (folder.state !== "counting") return;
-      const timer = setInterval(() => {
-        void controller.refreshFolderSummary();
-      }, 300);
-      onCleanup(() => clearInterval(timer));
-      return;
-    }
-    const timer = setTimeout(() => controller.attachDebounced(), 600);
-    onCleanup(() => clearTimeout(timer));
+    if (folder == null || folder.state !== "counting") return;
+    const timer = setInterval(() => {
+      void controller.refreshFolderSummary();
+    }, 300);
+    onCleanup(() => clearInterval(timer));
   });
 
   return (

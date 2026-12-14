@@ -175,8 +175,13 @@ describe("quick-view shell guarantees (source pins)", () => {
     );
   });
 
-  it("retries while the session is missing, so a restored session heals", () => {
-    expect(compact(pane)).toContain("if(!snap().missing)return;");
-    expect(compact(pane)).toContain("controller.attachDebounced()");
+  it("heals a restored missing session on listing invalidation without polling on a timer", () => {
+    expect(compact(pane)).not.toContain("setTimeout(()=>controller.attachDebounced()");
+    expect(compact(main)).toContain(
+      "if(quickViewEnabled()&&tab===activeTabId()){voidquickViewController?.refreshMissing();}",
+    );
+    expect(compact(main)).toContain(
+      "if(quickViewEnabled())voidquickViewController?.refreshMissing();",
+    );
   });
 });

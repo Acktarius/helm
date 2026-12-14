@@ -199,4 +199,169 @@ describe("quick view folder summary (UX-28)", () => {
       vi.useRealTimers();
     }
   });
+
+  it("stops reloading and never flickers when there is nothing to preview", async () => {
+    vi.useFakeTimers();
+    try {
+      let viewQueries = 0;
+      let folderQueries = 0;
+      const controller = createFilePreviewController({
+        source: "quick-view",
+        query: (q: Query): Promise<QueryResult> => {
+          if (q === "QuickViewFolder") {
+            folderQueries += 1;
+            return Promise.reject({ kind: "NoViewerSession", reason: "none" });
+          }
+          viewQueries += 1;
+          return Promise.reject({ kind: "NoViewerSession", reason: "none" });
+        },
+      });
+
+      const host = document.createElement("div");
+      document.body.append(host);
+      const dispose = render(() => QuickView({ controller }), host);
+      disposers.push(() => {
+        dispose();
+        host.remove();
+      });
+
+      await vi.advanceTimersByTimeAsync(10);
+      expect(viewQueries).toBe(1);
+      expect(folderQueries).toBe(1);
+      expect(host.querySelector('[data-testid="quick-view-empty"]')?.textContent).toContain(
+        "Nothing to preview.",
+      );
+
+      let sawLoading = false;
+      const unsubscribe = controller.subscribe(() => {
+        if (host.textContent?.includes("Loading…")) sawLoading = true;
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(3_000);
+      } finally {
+        unsubscribe();
+      }
+
+      expect(sawLoading).toBe(false);
+      expect(viewQueries).toBe(1);
+      expect(folderQueries).toBe(1);
+      expect(host.querySelector('[data-testid="quick-view-empty"]')?.textContent).toContain(
+        "Nothing to preview.",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refreshMissing stays silent while still missing and heals cleanly once core arms a preview", async () => {
+    let armed = false;
+    let notifications = 0;
+    const controller = createFilePreviewController({
+      source: "quick-view",
+      query: (q: Query): Promise<QueryResult> => {
+        if (q === "QuickViewFolder") {
+          return Promise.reject({ kind: "NoViewerSession", reason: "none" });
+        }
+        if (!armed) return Promise.reject({ kind: "NoViewerSession", reason: "none" });
+        return Promise.resolve({
+          View: {
+            path: "/work/restored.txt",
+            mode: "text",
+            encoding: "utf8",
+            file_size: 5,
+            payload: {
+              Text: {
+                lines: [{ line_index: 0, byte_offset: 0, text: "hello" }],
+                spans: [],
+                exhausted: true,
+                indexed_lines: 1,
+                match_spans: [],
+              },
+            },
+          },
+        });
+      },
+    });
+    await controller.attach();
+    const host = mount(controller);
+
+    let sawLoading = false;
+    const unsubscribe = controller.subscribe(() => {
+      notifications += 1;
+      if (controller.snapshot().loading || host.textContent?.includes("Loading…")) {
+        sawLoading = true;
+      }
+    });
+    try {
+      // Still missing: zero notifications, zero Loading… flash.
+      await controller.refreshMissing();
+      expect(notifications).toBe(0);
+      expect(sawLoading).toBe(false);
+      expect(host.querySelector('[data-testid="quick-view-empty"]')).not.toBeNull();
+
+      // Core finishes restoring and arms the preview: heals cleanly without flashing Loading….
+      armed = true;
+      await controller.refreshMissing();
+      expect(sawLoading).toBe(false);
+      expect(controller.snapshot().missing).toBe(false);
+      expect(controller.snapshot().path).toBe("/work/restored.txt");
+      expect(host.querySelector('[data-testid="quick-view-empty"]')).toBeNull();
+      expect(host.textContent).toContain("hello");
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("queues refreshMissing when a listing event arrives while attach is still in flight", async () => {
+    let resolveFirst!: (value: QueryResult) => void;
+    let rejectFirst!: (reason: unknown) => void;
+    let viewCalls = 0;
+    const controller = createFilePreviewController({
+      source: "quick-view",
+      query: (q: Query): Promise<QueryResult> => {
+        if (q === "QuickViewFolder") {
+          return Promise.reject({ kind: "NoViewerSession", reason: "none" });
+        }
+        viewCalls += 1;
+        if (viewCalls === 1) {
+          return new Promise<QueryResult>((resolve, reject) => {
+            resolveFirst = resolve;
+            rejectFirst = reject;
+          });
+        }
+        return Promise.resolve({
+          View: {
+            path: "/work/late.txt",
+            mode: "text",
+            encoding: "utf8",
+            file_size: 4,
+            payload: {
+              Text: {
+                lines: [{ line_index: 0, byte_offset: 0, text: "late" }],
+                spans: [],
+                exhausted: true,
+                indexed_lines: 1,
+                match_spans: [],
+              },
+            },
+          },
+        });
+      },
+    });
+
+    const attaching = controller.attach();
+    // Wait until the first QuickView query is in flight.
+    await Promise.resolve();
+    expect(viewCalls).toBe(1);
+
+    // Listing completes while attach's initial query is still in flight.
+    void controller.refreshMissing();
+    void resolveFirst;
+    rejectFirst({ kind: "NoViewerSession", reason: "streaming" });
+    await attaching;
+
+    expect(viewCalls).toBe(2);
+    expect(controller.snapshot().missing).toBe(false);
+    expect(controller.snapshot().path).toBe("/work/late.txt");
+  });
 });
