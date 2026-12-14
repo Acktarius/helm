@@ -16129,6 +16129,17 @@ expression: rendered
     ]
   },
   {
+    "id": "ui.row_hover_toggle",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
     "id": "ui.settings_open",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -16148,6 +16159,2182 @@ expression: rendered
       "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
       "title": "NoArgs",
       "type": "null"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "vcs.git.add",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ContextScope": {
+          "description": "Captured context-menu action scope returned by `select.context_prepare`.\n\nBounded: a count, the prepared row's name, and an opaque token later given to `select.context_validate`. Never a selected-entry list. Preparing a scope preserves the pane's marks.",
+          "properties": {
+            "count": {
+              "description": "Number of targets. An unmarked pointer row counts as one. A keyboard scope or a marked pointer row counts the marks, or one for the cursor row when nothing is marked. A parent-only scope counts as zero, and a background folder scope counts as one.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "folder": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FolderTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Present for a background (`folder: true`) scope: the captured folder every folder action targets. Absent for row scopes."
+            },
+            "name": {
+              "description": "Name of the prepared row or background folder.",
+              "type": "string"
+            },
+            "parent_only": {
+              "description": "Synthetic parent rows expose only navigation/folder actions.",
+              "type": "boolean"
+            },
+            "revision": {
+              "description": "Selection revision captured with the token.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "token": {
+              "description": "Opaque token for `select.context_validate` and `select.context_release`. Release ends the current scope and its row target while preserving marks and cursor. A stale or unknown token has no effect.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "count",
+            "name",
+            "parent_only",
+            "revision",
+            "token"
+          ],
+          "type": "object"
+        },
+        "FolderTarget": {
+          "additionalProperties": false,
+          "description": "A pane's current folder, captured by a background context menu.\n\nFolder actions act on this, never on marked rows. Core refuses it once the pane shows another tab, another folder, or a replaced listing (`source_id`). The listing generation is deliberately absent: it moves on every landed batch, sort or rescan, none of which change the folder.",
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "path": {
+              "type": "string"
+            },
+            "source_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "path",
+            "source_id",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Optional target override and dry-run flag for `vcs.git.*` and `vcs.svn.*` commands.\n\nDeserializes from `null` or `{}` so custom keymap bindings and command-palette invocations require zero arguments while row/folder context menus can pass an exact captured [`helm_api::ContextScope`] and `helm-cli` can pass `paths`.",
+      "properties": {
+        "dry_run": {
+          "default": false,
+          "description": "When `true`, resolve and validate without spawning any external client.",
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "Explicit local paths (used by headless CLI or scripts).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Captured desktop context scope (row selection/focus or folder background)."
+        }
+      },
+      "title": "VcsQuickActionArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "vcs.git.commit",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ContextScope": {
+          "description": "Captured context-menu action scope returned by `select.context_prepare`.\n\nBounded: a count, the prepared row's name, and an opaque token later given to `select.context_validate`. Never a selected-entry list. Preparing a scope preserves the pane's marks.",
+          "properties": {
+            "count": {
+              "description": "Number of targets. An unmarked pointer row counts as one. A keyboard scope or a marked pointer row counts the marks, or one for the cursor row when nothing is marked. A parent-only scope counts as zero, and a background folder scope counts as one.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "folder": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FolderTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Present for a background (`folder: true`) scope: the captured folder every folder action targets. Absent for row scopes."
+            },
+            "name": {
+              "description": "Name of the prepared row or background folder.",
+              "type": "string"
+            },
+            "parent_only": {
+              "description": "Synthetic parent rows expose only navigation/folder actions.",
+              "type": "boolean"
+            },
+            "revision": {
+              "description": "Selection revision captured with the token.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "token": {
+              "description": "Opaque token for `select.context_validate` and `select.context_release`. Release ends the current scope and its row target while preserving marks and cursor. A stale or unknown token has no effect.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "count",
+            "name",
+            "parent_only",
+            "revision",
+            "token"
+          ],
+          "type": "object"
+        },
+        "FolderTarget": {
+          "additionalProperties": false,
+          "description": "A pane's current folder, captured by a background context menu.\n\nFolder actions act on this, never on marked rows. Core refuses it once the pane shows another tab, another folder, or a replaced listing (`source_id`). The listing generation is deliberately absent: it moves on every landed batch, sort or rescan, none of which change the folder.",
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "path": {
+              "type": "string"
+            },
+            "source_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "path",
+            "source_id",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Optional target override and dry-run flag for `vcs.git.*` and `vcs.svn.*` commands.\n\nDeserializes from `null` or `{}` so custom keymap bindings and command-palette invocations require zero arguments while row/folder context menus can pass an exact captured [`helm_api::ContextScope`] and `helm-cli` can pass `paths`.",
+      "properties": {
+        "dry_run": {
+          "default": false,
+          "description": "When `true`, resolve and validate without spawning any external client.",
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "Explicit local paths (used by headless CLI or scripts).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Captured desktop context scope (row selection/focus or folder background)."
+        }
+      },
+      "title": "VcsQuickActionArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "vcs.git.diff",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ContextScope": {
+          "description": "Captured context-menu action scope returned by `select.context_prepare`.\n\nBounded: a count, the prepared row's name, and an opaque token later given to `select.context_validate`. Never a selected-entry list. Preparing a scope preserves the pane's marks.",
+          "properties": {
+            "count": {
+              "description": "Number of targets. An unmarked pointer row counts as one. A keyboard scope or a marked pointer row counts the marks, or one for the cursor row when nothing is marked. A parent-only scope counts as zero, and a background folder scope counts as one.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "folder": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FolderTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Present for a background (`folder: true`) scope: the captured folder every folder action targets. Absent for row scopes."
+            },
+            "name": {
+              "description": "Name of the prepared row or background folder.",
+              "type": "string"
+            },
+            "parent_only": {
+              "description": "Synthetic parent rows expose only navigation/folder actions.",
+              "type": "boolean"
+            },
+            "revision": {
+              "description": "Selection revision captured with the token.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "token": {
+              "description": "Opaque token for `select.context_validate` and `select.context_release`. Release ends the current scope and its row target while preserving marks and cursor. A stale or unknown token has no effect.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "count",
+            "name",
+            "parent_only",
+            "revision",
+            "token"
+          ],
+          "type": "object"
+        },
+        "FolderTarget": {
+          "additionalProperties": false,
+          "description": "A pane's current folder, captured by a background context menu.\n\nFolder actions act on this, never on marked rows. Core refuses it once the pane shows another tab, another folder, or a replaced listing (`source_id`). The listing generation is deliberately absent: it moves on every landed batch, sort or rescan, none of which change the folder.",
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "path": {
+              "type": "string"
+            },
+            "source_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "path",
+            "source_id",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Optional target override and dry-run flag for `vcs.git.*` and `vcs.svn.*` commands.\n\nDeserializes from `null` or `{}` so custom keymap bindings and command-palette invocations require zero arguments while row/folder context menus can pass an exact captured [`helm_api::ContextScope`] and `helm-cli` can pass `paths`.",
+      "properties": {
+        "dry_run": {
+          "default": false,
+          "description": "When `true`, resolve and validate without spawning any external client.",
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "Explicit local paths (used by headless CLI or scripts).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Captured desktop context scope (row selection/focus or folder background)."
+        }
+      },
+      "title": "VcsQuickActionArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "vcs.git.fetch",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ContextScope": {
+          "description": "Captured context-menu action scope returned by `select.context_prepare`.\n\nBounded: a count, the prepared row's name, and an opaque token later given to `select.context_validate`. Never a selected-entry list. Preparing a scope preserves the pane's marks.",
+          "properties": {
+            "count": {
+              "description": "Number of targets. An unmarked pointer row counts as one. A keyboard scope or a marked pointer row counts the marks, or one for the cursor row when nothing is marked. A parent-only scope counts as zero, and a background folder scope counts as one.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "folder": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FolderTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Present for a background (`folder: true`) scope: the captured folder every folder action targets. Absent for row scopes."
+            },
+            "name": {
+              "description": "Name of the prepared row or background folder.",
+              "type": "string"
+            },
+            "parent_only": {
+              "description": "Synthetic parent rows expose only navigation/folder actions.",
+              "type": "boolean"
+            },
+            "revision": {
+              "description": "Selection revision captured with the token.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "token": {
+              "description": "Opaque token for `select.context_validate` and `select.context_release`. Release ends the current scope and its row target while preserving marks and cursor. A stale or unknown token has no effect.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "count",
+            "name",
+            "parent_only",
+            "revision",
+            "token"
+          ],
+          "type": "object"
+        },
+        "FolderTarget": {
+          "additionalProperties": false,
+          "description": "A pane's current folder, captured by a background context menu.\n\nFolder actions act on this, never on marked rows. Core refuses it once the pane shows another tab, another folder, or a replaced listing (`source_id`). The listing generation is deliberately absent: it moves on every landed batch, sort or rescan, none of which change the folder.",
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "path": {
+              "type": "string"
+            },
+            "source_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "path",
+            "source_id",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Optional target override and dry-run flag for `vcs.git.*` and `vcs.svn.*` commands.\n\nDeserializes from `null` or `{}` so custom keymap bindings and command-palette invocations require zero arguments while row/folder context menus can pass an exact captured [`helm_api::ContextScope`] and `helm-cli` can pass `paths`.",
+      "properties": {
+        "dry_run": {
+          "default": false,
+          "description": "When `true`, resolve and validate without spawning any external client.",
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "Explicit local paths (used by headless CLI or scripts).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Captured desktop context scope (row selection/focus or folder background)."
+        }
+      },
+      "title": "VcsQuickActionArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "vcs.git.log",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ContextScope": {
+          "description": "Captured context-menu action scope returned by `select.context_prepare`.\n\nBounded: a count, the prepared row's name, and an opaque token later given to `select.context_validate`. Never a selected-entry list. Preparing a scope preserves the pane's marks.",
+          "properties": {
+            "count": {
+              "description": "Number of targets. An unmarked pointer row counts as one. A keyboard scope or a marked pointer row counts the marks, or one for the cursor row when nothing is marked. A parent-only scope counts as zero, and a background folder scope counts as one.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "folder": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FolderTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Present for a background (`folder: true`) scope: the captured folder every folder action targets. Absent for row scopes."
+            },
+            "name": {
+              "description": "Name of the prepared row or background folder.",
+              "type": "string"
+            },
+            "parent_only": {
+              "description": "Synthetic parent rows expose only navigation/folder actions.",
+              "type": "boolean"
+            },
+            "revision": {
+              "description": "Selection revision captured with the token.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "token": {
+              "description": "Opaque token for `select.context_validate` and `select.context_release`. Release ends the current scope and its row target while preserving marks and cursor. A stale or unknown token has no effect.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "count",
+            "name",
+            "parent_only",
+            "revision",
+            "token"
+          ],
+          "type": "object"
+        },
+        "FolderTarget": {
+          "additionalProperties": false,
+          "description": "A pane's current folder, captured by a background context menu.\n\nFolder actions act on this, never on marked rows. Core refuses it once the pane shows another tab, another folder, or a replaced listing (`source_id`). The listing generation is deliberately absent: it moves on every landed batch, sort or rescan, none of which change the folder.",
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "path": {
+              "type": "string"
+            },
+            "source_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "path",
+            "source_id",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Optional target override and dry-run flag for `vcs.git.*` and `vcs.svn.*` commands.\n\nDeserializes from `null` or `{}` so custom keymap bindings and command-palette invocations require zero arguments while row/folder context menus can pass an exact captured [`helm_api::ContextScope`] and `helm-cli` can pass `paths`.",
+      "properties": {
+        "dry_run": {
+          "default": false,
+          "description": "When `true`, resolve and validate without spawning any external client.",
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "Explicit local paths (used by headless CLI or scripts).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Captured desktop context scope (row selection/focus or folder background)."
+        }
+      },
+      "title": "VcsQuickActionArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "vcs.git.pull",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ContextScope": {
+          "description": "Captured context-menu action scope returned by `select.context_prepare`.\n\nBounded: a count, the prepared row's name, and an opaque token later given to `select.context_validate`. Never a selected-entry list. Preparing a scope preserves the pane's marks.",
+          "properties": {
+            "count": {
+              "description": "Number of targets. An unmarked pointer row counts as one. A keyboard scope or a marked pointer row counts the marks, or one for the cursor row when nothing is marked. A parent-only scope counts as zero, and a background folder scope counts as one.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "folder": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FolderTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Present for a background (`folder: true`) scope: the captured folder every folder action targets. Absent for row scopes."
+            },
+            "name": {
+              "description": "Name of the prepared row or background folder.",
+              "type": "string"
+            },
+            "parent_only": {
+              "description": "Synthetic parent rows expose only navigation/folder actions.",
+              "type": "boolean"
+            },
+            "revision": {
+              "description": "Selection revision captured with the token.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "token": {
+              "description": "Opaque token for `select.context_validate` and `select.context_release`. Release ends the current scope and its row target while preserving marks and cursor. A stale or unknown token has no effect.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "count",
+            "name",
+            "parent_only",
+            "revision",
+            "token"
+          ],
+          "type": "object"
+        },
+        "FolderTarget": {
+          "additionalProperties": false,
+          "description": "A pane's current folder, captured by a background context menu.\n\nFolder actions act on this, never on marked rows. Core refuses it once the pane shows another tab, another folder, or a replaced listing (`source_id`). The listing generation is deliberately absent: it moves on every landed batch, sort or rescan, none of which change the folder.",
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "path": {
+              "type": "string"
+            },
+            "source_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "path",
+            "source_id",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Optional target override and dry-run flag for `vcs.git.*` and `vcs.svn.*` commands.\n\nDeserializes from `null` or `{}` so custom keymap bindings and command-palette invocations require zero arguments while row/folder context menus can pass an exact captured [`helm_api::ContextScope`] and `helm-cli` can pass `paths`.",
+      "properties": {
+        "dry_run": {
+          "default": false,
+          "description": "When `true`, resolve and validate without spawning any external client.",
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "Explicit local paths (used by headless CLI or scripts).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Captured desktop context scope (row selection/focus or folder background)."
+        }
+      },
+      "title": "VcsQuickActionArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "vcs.git.push",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ContextScope": {
+          "description": "Captured context-menu action scope returned by `select.context_prepare`.\n\nBounded: a count, the prepared row's name, and an opaque token later given to `select.context_validate`. Never a selected-entry list. Preparing a scope preserves the pane's marks.",
+          "properties": {
+            "count": {
+              "description": "Number of targets. An unmarked pointer row counts as one. A keyboard scope or a marked pointer row counts the marks, or one for the cursor row when nothing is marked. A parent-only scope counts as zero, and a background folder scope counts as one.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "folder": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FolderTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Present for a background (`folder: true`) scope: the captured folder every folder action targets. Absent for row scopes."
+            },
+            "name": {
+              "description": "Name of the prepared row or background folder.",
+              "type": "string"
+            },
+            "parent_only": {
+              "description": "Synthetic parent rows expose only navigation/folder actions.",
+              "type": "boolean"
+            },
+            "revision": {
+              "description": "Selection revision captured with the token.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "token": {
+              "description": "Opaque token for `select.context_validate` and `select.context_release`. Release ends the current scope and its row target while preserving marks and cursor. A stale or unknown token has no effect.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "count",
+            "name",
+            "parent_only",
+            "revision",
+            "token"
+          ],
+          "type": "object"
+        },
+        "FolderTarget": {
+          "additionalProperties": false,
+          "description": "A pane's current folder, captured by a background context menu.\n\nFolder actions act on this, never on marked rows. Core refuses it once the pane shows another tab, another folder, or a replaced listing (`source_id`). The listing generation is deliberately absent: it moves on every landed batch, sort or rescan, none of which change the folder.",
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "path": {
+              "type": "string"
+            },
+            "source_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "path",
+            "source_id",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Optional target override and dry-run flag for `vcs.git.*` and `vcs.svn.*` commands.\n\nDeserializes from `null` or `{}` so custom keymap bindings and command-palette invocations require zero arguments while row/folder context menus can pass an exact captured [`helm_api::ContextScope`] and `helm-cli` can pass `paths`.",
+      "properties": {
+        "dry_run": {
+          "default": false,
+          "description": "When `true`, resolve and validate without spawning any external client.",
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "Explicit local paths (used by headless CLI or scripts).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Captured desktop context scope (row selection/focus or folder background)."
+        }
+      },
+      "title": "VcsQuickActionArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "vcs.git.revert",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ContextScope": {
+          "description": "Captured context-menu action scope returned by `select.context_prepare`.\n\nBounded: a count, the prepared row's name, and an opaque token later given to `select.context_validate`. Never a selected-entry list. Preparing a scope preserves the pane's marks.",
+          "properties": {
+            "count": {
+              "description": "Number of targets. An unmarked pointer row counts as one. A keyboard scope or a marked pointer row counts the marks, or one for the cursor row when nothing is marked. A parent-only scope counts as zero, and a background folder scope counts as one.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "folder": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FolderTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Present for a background (`folder: true`) scope: the captured folder every folder action targets. Absent for row scopes."
+            },
+            "name": {
+              "description": "Name of the prepared row or background folder.",
+              "type": "string"
+            },
+            "parent_only": {
+              "description": "Synthetic parent rows expose only navigation/folder actions.",
+              "type": "boolean"
+            },
+            "revision": {
+              "description": "Selection revision captured with the token.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "token": {
+              "description": "Opaque token for `select.context_validate` and `select.context_release`. Release ends the current scope and its row target while preserving marks and cursor. A stale or unknown token has no effect.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "count",
+            "name",
+            "parent_only",
+            "revision",
+            "token"
+          ],
+          "type": "object"
+        },
+        "FolderTarget": {
+          "additionalProperties": false,
+          "description": "A pane's current folder, captured by a background context menu.\n\nFolder actions act on this, never on marked rows. Core refuses it once the pane shows another tab, another folder, or a replaced listing (`source_id`). The listing generation is deliberately absent: it moves on every landed batch, sort or rescan, none of which change the folder.",
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "path": {
+              "type": "string"
+            },
+            "source_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "path",
+            "source_id",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Optional target override and dry-run flag for `vcs.git.*` and `vcs.svn.*` commands.\n\nDeserializes from `null` or `{}` so custom keymap bindings and command-palette invocations require zero arguments while row/folder context menus can pass an exact captured [`helm_api::ContextScope`] and `helm-cli` can pass `paths`.",
+      "properties": {
+        "dry_run": {
+          "default": false,
+          "description": "When `true`, resolve and validate without spawning any external client.",
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "Explicit local paths (used by headless CLI or scripts).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Captured desktop context scope (row selection/focus or folder background)."
+        }
+      },
+      "title": "VcsQuickActionArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "vcs.svn.add",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ContextScope": {
+          "description": "Captured context-menu action scope returned by `select.context_prepare`.\n\nBounded: a count, the prepared row's name, and an opaque token later given to `select.context_validate`. Never a selected-entry list. Preparing a scope preserves the pane's marks.",
+          "properties": {
+            "count": {
+              "description": "Number of targets. An unmarked pointer row counts as one. A keyboard scope or a marked pointer row counts the marks, or one for the cursor row when nothing is marked. A parent-only scope counts as zero, and a background folder scope counts as one.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "folder": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FolderTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Present for a background (`folder: true`) scope: the captured folder every folder action targets. Absent for row scopes."
+            },
+            "name": {
+              "description": "Name of the prepared row or background folder.",
+              "type": "string"
+            },
+            "parent_only": {
+              "description": "Synthetic parent rows expose only navigation/folder actions.",
+              "type": "boolean"
+            },
+            "revision": {
+              "description": "Selection revision captured with the token.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "token": {
+              "description": "Opaque token for `select.context_validate` and `select.context_release`. Release ends the current scope and its row target while preserving marks and cursor. A stale or unknown token has no effect.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "count",
+            "name",
+            "parent_only",
+            "revision",
+            "token"
+          ],
+          "type": "object"
+        },
+        "FolderTarget": {
+          "additionalProperties": false,
+          "description": "A pane's current folder, captured by a background context menu.\n\nFolder actions act on this, never on marked rows. Core refuses it once the pane shows another tab, another folder, or a replaced listing (`source_id`). The listing generation is deliberately absent: it moves on every landed batch, sort or rescan, none of which change the folder.",
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "path": {
+              "type": "string"
+            },
+            "source_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "path",
+            "source_id",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Optional target override and dry-run flag for `vcs.git.*` and `vcs.svn.*` commands.\n\nDeserializes from `null` or `{}` so custom keymap bindings and command-palette invocations require zero arguments while row/folder context menus can pass an exact captured [`helm_api::ContextScope`] and `helm-cli` can pass `paths`.",
+      "properties": {
+        "dry_run": {
+          "default": false,
+          "description": "When `true`, resolve and validate without spawning any external client.",
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "Explicit local paths (used by headless CLI or scripts).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Captured desktop context scope (row selection/focus or folder background)."
+        }
+      },
+      "title": "VcsQuickActionArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "vcs.svn.commit",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ContextScope": {
+          "description": "Captured context-menu action scope returned by `select.context_prepare`.\n\nBounded: a count, the prepared row's name, and an opaque token later given to `select.context_validate`. Never a selected-entry list. Preparing a scope preserves the pane's marks.",
+          "properties": {
+            "count": {
+              "description": "Number of targets. An unmarked pointer row counts as one. A keyboard scope or a marked pointer row counts the marks, or one for the cursor row when nothing is marked. A parent-only scope counts as zero, and a background folder scope counts as one.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "folder": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FolderTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Present for a background (`folder: true`) scope: the captured folder every folder action targets. Absent for row scopes."
+            },
+            "name": {
+              "description": "Name of the prepared row or background folder.",
+              "type": "string"
+            },
+            "parent_only": {
+              "description": "Synthetic parent rows expose only navigation/folder actions.",
+              "type": "boolean"
+            },
+            "revision": {
+              "description": "Selection revision captured with the token.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "token": {
+              "description": "Opaque token for `select.context_validate` and `select.context_release`. Release ends the current scope and its row target while preserving marks and cursor. A stale or unknown token has no effect.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "count",
+            "name",
+            "parent_only",
+            "revision",
+            "token"
+          ],
+          "type": "object"
+        },
+        "FolderTarget": {
+          "additionalProperties": false,
+          "description": "A pane's current folder, captured by a background context menu.\n\nFolder actions act on this, never on marked rows. Core refuses it once the pane shows another tab, another folder, or a replaced listing (`source_id`). The listing generation is deliberately absent: it moves on every landed batch, sort or rescan, none of which change the folder.",
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "path": {
+              "type": "string"
+            },
+            "source_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "path",
+            "source_id",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Optional target override and dry-run flag for `vcs.git.*` and `vcs.svn.*` commands.\n\nDeserializes from `null` or `{}` so custom keymap bindings and command-palette invocations require zero arguments while row/folder context menus can pass an exact captured [`helm_api::ContextScope`] and `helm-cli` can pass `paths`.",
+      "properties": {
+        "dry_run": {
+          "default": false,
+          "description": "When `true`, resolve and validate without spawning any external client.",
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "Explicit local paths (used by headless CLI or scripts).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Captured desktop context scope (row selection/focus or folder background)."
+        }
+      },
+      "title": "VcsQuickActionArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "vcs.svn.diff",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ContextScope": {
+          "description": "Captured context-menu action scope returned by `select.context_prepare`.\n\nBounded: a count, the prepared row's name, and an opaque token later given to `select.context_validate`. Never a selected-entry list. Preparing a scope preserves the pane's marks.",
+          "properties": {
+            "count": {
+              "description": "Number of targets. An unmarked pointer row counts as one. A keyboard scope or a marked pointer row counts the marks, or one for the cursor row when nothing is marked. A parent-only scope counts as zero, and a background folder scope counts as one.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "folder": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FolderTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Present for a background (`folder: true`) scope: the captured folder every folder action targets. Absent for row scopes."
+            },
+            "name": {
+              "description": "Name of the prepared row or background folder.",
+              "type": "string"
+            },
+            "parent_only": {
+              "description": "Synthetic parent rows expose only navigation/folder actions.",
+              "type": "boolean"
+            },
+            "revision": {
+              "description": "Selection revision captured with the token.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "token": {
+              "description": "Opaque token for `select.context_validate` and `select.context_release`. Release ends the current scope and its row target while preserving marks and cursor. A stale or unknown token has no effect.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "count",
+            "name",
+            "parent_only",
+            "revision",
+            "token"
+          ],
+          "type": "object"
+        },
+        "FolderTarget": {
+          "additionalProperties": false,
+          "description": "A pane's current folder, captured by a background context menu.\n\nFolder actions act on this, never on marked rows. Core refuses it once the pane shows another tab, another folder, or a replaced listing (`source_id`). The listing generation is deliberately absent: it moves on every landed batch, sort or rescan, none of which change the folder.",
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "path": {
+              "type": "string"
+            },
+            "source_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "path",
+            "source_id",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Optional target override and dry-run flag for `vcs.git.*` and `vcs.svn.*` commands.\n\nDeserializes from `null` or `{}` so custom keymap bindings and command-palette invocations require zero arguments while row/folder context menus can pass an exact captured [`helm_api::ContextScope`] and `helm-cli` can pass `paths`.",
+      "properties": {
+        "dry_run": {
+          "default": false,
+          "description": "When `true`, resolve and validate without spawning any external client.",
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "Explicit local paths (used by headless CLI or scripts).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Captured desktop context scope (row selection/focus or folder background)."
+        }
+      },
+      "title": "VcsQuickActionArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "vcs.svn.lock",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ContextScope": {
+          "description": "Captured context-menu action scope returned by `select.context_prepare`.\n\nBounded: a count, the prepared row's name, and an opaque token later given to `select.context_validate`. Never a selected-entry list. Preparing a scope preserves the pane's marks.",
+          "properties": {
+            "count": {
+              "description": "Number of targets. An unmarked pointer row counts as one. A keyboard scope or a marked pointer row counts the marks, or one for the cursor row when nothing is marked. A parent-only scope counts as zero, and a background folder scope counts as one.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "folder": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FolderTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Present for a background (`folder: true`) scope: the captured folder every folder action targets. Absent for row scopes."
+            },
+            "name": {
+              "description": "Name of the prepared row or background folder.",
+              "type": "string"
+            },
+            "parent_only": {
+              "description": "Synthetic parent rows expose only navigation/folder actions.",
+              "type": "boolean"
+            },
+            "revision": {
+              "description": "Selection revision captured with the token.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "token": {
+              "description": "Opaque token for `select.context_validate` and `select.context_release`. Release ends the current scope and its row target while preserving marks and cursor. A stale or unknown token has no effect.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "count",
+            "name",
+            "parent_only",
+            "revision",
+            "token"
+          ],
+          "type": "object"
+        },
+        "FolderTarget": {
+          "additionalProperties": false,
+          "description": "A pane's current folder, captured by a background context menu.\n\nFolder actions act on this, never on marked rows. Core refuses it once the pane shows another tab, another folder, or a replaced listing (`source_id`). The listing generation is deliberately absent: it moves on every landed batch, sort or rescan, none of which change the folder.",
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "path": {
+              "type": "string"
+            },
+            "source_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "path",
+            "source_id",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Optional target override and dry-run flag for `vcs.git.*` and `vcs.svn.*` commands.\n\nDeserializes from `null` or `{}` so custom keymap bindings and command-palette invocations require zero arguments while row/folder context menus can pass an exact captured [`helm_api::ContextScope`] and `helm-cli` can pass `paths`.",
+      "properties": {
+        "dry_run": {
+          "default": false,
+          "description": "When `true`, resolve and validate without spawning any external client.",
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "Explicit local paths (used by headless CLI or scripts).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Captured desktop context scope (row selection/focus or folder background)."
+        }
+      },
+      "title": "VcsQuickActionArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "vcs.svn.log",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ContextScope": {
+          "description": "Captured context-menu action scope returned by `select.context_prepare`.\n\nBounded: a count, the prepared row's name, and an opaque token later given to `select.context_validate`. Never a selected-entry list. Preparing a scope preserves the pane's marks.",
+          "properties": {
+            "count": {
+              "description": "Number of targets. An unmarked pointer row counts as one. A keyboard scope or a marked pointer row counts the marks, or one for the cursor row when nothing is marked. A parent-only scope counts as zero, and a background folder scope counts as one.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "folder": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FolderTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Present for a background (`folder: true`) scope: the captured folder every folder action targets. Absent for row scopes."
+            },
+            "name": {
+              "description": "Name of the prepared row or background folder.",
+              "type": "string"
+            },
+            "parent_only": {
+              "description": "Synthetic parent rows expose only navigation/folder actions.",
+              "type": "boolean"
+            },
+            "revision": {
+              "description": "Selection revision captured with the token.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "token": {
+              "description": "Opaque token for `select.context_validate` and `select.context_release`. Release ends the current scope and its row target while preserving marks and cursor. A stale or unknown token has no effect.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "count",
+            "name",
+            "parent_only",
+            "revision",
+            "token"
+          ],
+          "type": "object"
+        },
+        "FolderTarget": {
+          "additionalProperties": false,
+          "description": "A pane's current folder, captured by a background context menu.\n\nFolder actions act on this, never on marked rows. Core refuses it once the pane shows another tab, another folder, or a replaced listing (`source_id`). The listing generation is deliberately absent: it moves on every landed batch, sort or rescan, none of which change the folder.",
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "path": {
+              "type": "string"
+            },
+            "source_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "path",
+            "source_id",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Optional target override and dry-run flag for `vcs.git.*` and `vcs.svn.*` commands.\n\nDeserializes from `null` or `{}` so custom keymap bindings and command-palette invocations require zero arguments while row/folder context menus can pass an exact captured [`helm_api::ContextScope`] and `helm-cli` can pass `paths`.",
+      "properties": {
+        "dry_run": {
+          "default": false,
+          "description": "When `true`, resolve and validate without spawning any external client.",
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "Explicit local paths (used by headless CLI or scripts).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Captured desktop context scope (row selection/focus or folder background)."
+        }
+      },
+      "title": "VcsQuickActionArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "vcs.svn.revert",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ContextScope": {
+          "description": "Captured context-menu action scope returned by `select.context_prepare`.\n\nBounded: a count, the prepared row's name, and an opaque token later given to `select.context_validate`. Never a selected-entry list. Preparing a scope preserves the pane's marks.",
+          "properties": {
+            "count": {
+              "description": "Number of targets. An unmarked pointer row counts as one. A keyboard scope or a marked pointer row counts the marks, or one for the cursor row when nothing is marked. A parent-only scope counts as zero, and a background folder scope counts as one.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "folder": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FolderTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Present for a background (`folder: true`) scope: the captured folder every folder action targets. Absent for row scopes."
+            },
+            "name": {
+              "description": "Name of the prepared row or background folder.",
+              "type": "string"
+            },
+            "parent_only": {
+              "description": "Synthetic parent rows expose only navigation/folder actions.",
+              "type": "boolean"
+            },
+            "revision": {
+              "description": "Selection revision captured with the token.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "token": {
+              "description": "Opaque token for `select.context_validate` and `select.context_release`. Release ends the current scope and its row target while preserving marks and cursor. A stale or unknown token has no effect.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "count",
+            "name",
+            "parent_only",
+            "revision",
+            "token"
+          ],
+          "type": "object"
+        },
+        "FolderTarget": {
+          "additionalProperties": false,
+          "description": "A pane's current folder, captured by a background context menu.\n\nFolder actions act on this, never on marked rows. Core refuses it once the pane shows another tab, another folder, or a replaced listing (`source_id`). The listing generation is deliberately absent: it moves on every landed batch, sort or rescan, none of which change the folder.",
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "path": {
+              "type": "string"
+            },
+            "source_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "path",
+            "source_id",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Optional target override and dry-run flag for `vcs.git.*` and `vcs.svn.*` commands.\n\nDeserializes from `null` or `{}` so custom keymap bindings and command-palette invocations require zero arguments while row/folder context menus can pass an exact captured [`helm_api::ContextScope`] and `helm-cli` can pass `paths`.",
+      "properties": {
+        "dry_run": {
+          "default": false,
+          "description": "When `true`, resolve and validate without spawning any external client.",
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "Explicit local paths (used by headless CLI or scripts).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Captured desktop context scope (row selection/focus or folder background)."
+        }
+      },
+      "title": "VcsQuickActionArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "vcs.svn.unlock",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ContextScope": {
+          "description": "Captured context-menu action scope returned by `select.context_prepare`.\n\nBounded: a count, the prepared row's name, and an opaque token later given to `select.context_validate`. Never a selected-entry list. Preparing a scope preserves the pane's marks.",
+          "properties": {
+            "count": {
+              "description": "Number of targets. An unmarked pointer row counts as one. A keyboard scope or a marked pointer row counts the marks, or one for the cursor row when nothing is marked. A parent-only scope counts as zero, and a background folder scope counts as one.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "folder": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FolderTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Present for a background (`folder: true`) scope: the captured folder every folder action targets. Absent for row scopes."
+            },
+            "name": {
+              "description": "Name of the prepared row or background folder.",
+              "type": "string"
+            },
+            "parent_only": {
+              "description": "Synthetic parent rows expose only navigation/folder actions.",
+              "type": "boolean"
+            },
+            "revision": {
+              "description": "Selection revision captured with the token.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "token": {
+              "description": "Opaque token for `select.context_validate` and `select.context_release`. Release ends the current scope and its row target while preserving marks and cursor. A stale or unknown token has no effect.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "count",
+            "name",
+            "parent_only",
+            "revision",
+            "token"
+          ],
+          "type": "object"
+        },
+        "FolderTarget": {
+          "additionalProperties": false,
+          "description": "A pane's current folder, captured by a background context menu.\n\nFolder actions act on this, never on marked rows. Core refuses it once the pane shows another tab, another folder, or a replaced listing (`source_id`). The listing generation is deliberately absent: it moves on every landed batch, sort or rescan, none of which change the folder.",
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "path": {
+              "type": "string"
+            },
+            "source_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "path",
+            "source_id",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Optional target override and dry-run flag for `vcs.git.*` and `vcs.svn.*` commands.\n\nDeserializes from `null` or `{}` so custom keymap bindings and command-palette invocations require zero arguments while row/folder context menus can pass an exact captured [`helm_api::ContextScope`] and `helm-cli` can pass `paths`.",
+      "properties": {
+        "dry_run": {
+          "default": false,
+          "description": "When `true`, resolve and validate without spawning any external client.",
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "Explicit local paths (used by headless CLI or scripts).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Captured desktop context scope (row selection/focus or folder background)."
+        }
+      },
+      "title": "VcsQuickActionArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "vcs.svn.update",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ContextScope": {
+          "description": "Captured context-menu action scope returned by `select.context_prepare`.\n\nBounded: a count, the prepared row's name, and an opaque token later given to `select.context_validate`. Never a selected-entry list. Preparing a scope preserves the pane's marks.",
+          "properties": {
+            "count": {
+              "description": "Number of targets. An unmarked pointer row counts as one. A keyboard scope or a marked pointer row counts the marks, or one for the cursor row when nothing is marked. A parent-only scope counts as zero, and a background folder scope counts as one.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "folder": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FolderTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Present for a background (`folder: true`) scope: the captured folder every folder action targets. Absent for row scopes."
+            },
+            "name": {
+              "description": "Name of the prepared row or background folder.",
+              "type": "string"
+            },
+            "parent_only": {
+              "description": "Synthetic parent rows expose only navigation/folder actions.",
+              "type": "boolean"
+            },
+            "revision": {
+              "description": "Selection revision captured with the token.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "token": {
+              "description": "Opaque token for `select.context_validate` and `select.context_release`. Release ends the current scope and its row target while preserving marks and cursor. A stale or unknown token has no effect.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "count",
+            "name",
+            "parent_only",
+            "revision",
+            "token"
+          ],
+          "type": "object"
+        },
+        "FolderTarget": {
+          "additionalProperties": false,
+          "description": "A pane's current folder, captured by a background context menu.\n\nFolder actions act on this, never on marked rows. Core refuses it once the pane shows another tab, another folder, or a replaced listing (`source_id`). The listing generation is deliberately absent: it moves on every landed batch, sort or rescan, none of which change the folder.",
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "path": {
+              "type": "string"
+            },
+            "source_id": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "path",
+            "source_id",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Optional target override and dry-run flag for `vcs.git.*` and `vcs.svn.*` commands.\n\nDeserializes from `null` or `{}` so custom keymap bindings and command-palette invocations require zero arguments while row/folder context menus can pass an exact captured [`helm_api::ContextScope`] and `helm-cli` can pass `paths`.",
+      "properties": {
+        "dry_run": {
+          "default": false,
+          "description": "When `true`, resolve and validate without spawning any external client.",
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "Explicit local paths (used by headless CLI or scripts).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Captured desktop context scope (row selection/focus or folder background)."
+        }
+      },
+      "title": "VcsQuickActionArgs",
+      "type": "object"
     },
     "binding_args_schema": null,
     "bindings": []
