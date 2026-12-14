@@ -141,8 +141,7 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
         settings.ui.row_hover_color = crate::settings::parse_row_hover_color(&row_hover_color)?;
     }
     if let Some(pinned_commands) = pinned_commands {
-        settings.ui.pinned_commands =
-            crate::settings::validate_pinned_commands(&pinned_commands)?;
+        settings.ui.pinned_commands = crate::settings::validate_pinned_commands(&pinned_commands)?;
     }
     if let Some(quick_actions) = dock.vcs_quick_actions {
         settings.vcs.quick_actions = quick_actions;

@@ -13,10 +13,11 @@
  * `activateShellCommand` path the fn-bar and palette use. This component
  * owns no command truth, only which icon/label pairs with which prop.
  */
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 
 import type { CommandInfo } from "../generated/api";
 import { pickerBindings } from "../overlays/pickerHint";
+import type { PinnedToolbarAction } from "../overlays/userCommands";
 import { PHOSPHOR_VIEWBOX, phosphorPaths, type PhosphorIconName } from "../icons/phosphor";
 import { SettingsPopover } from "./SettingsPopover";
 import { ToolsPopover } from "./ToolsPopover";
@@ -84,6 +85,10 @@ export interface ToolbarProps {
   onNewJunction?: () => void;
   onOpenGitChanges?: () => void;
   onOpenSvnChanges?: () => void;
+  /** Optional pinned user/catalog actions rendered inline (max 4) plus overflow dropdown. */
+  pinnedActions?: readonly PinnedToolbarAction[];
+  pinnedOverflow?: readonly PinnedToolbarAction[];
+  onActivatePinned?: (id: string) => void;
 }
 
 function Glyph(props: { name: PhosphorIconName; class?: string }) {
@@ -535,6 +540,44 @@ export function Toolbar(props: ToolbarProps) {
           />
         </Show>
       </div>
+
+      <Show when={(props.pinnedActions?.length ?? 0) > 0}>
+        <span class="toolbar__divider" aria-hidden="true" />
+        <div class="toolbar__pinned" data-testid="toolbar-pinned-actions" role="group" aria-label="Pinned actions">
+          <For each={props.pinnedActions ?? []}>
+            {(item) => (
+              <button
+                type="button"
+                class="toolbar__pinned-button"
+                aria-label={item.label}
+                title={item.title}
+                data-testid={`toolbar-pin-${item.id}`}
+                onClick={() => props.onActivatePinned?.(item.id)}
+              >
+                <span class="toolbar__pinned-label">{item.label}</span>
+              </button>
+            )}
+          </For>
+          <Show when={(props.pinnedOverflow?.length ?? 0) > 0}>
+            <select
+              class="toolbar__pinned-button toolbar__pinned-overflow"
+              aria-label="More pinned actions"
+              data-testid="toolbar-pinned-overflow"
+              value=""
+              onChange={(e) => {
+                const chosen = e.currentTarget.value;
+                e.currentTarget.value = "";
+                if (chosen) props.onActivatePinned?.(chosen);
+              }}
+            >
+              <option value="">More…</option>
+              <For each={props.pinnedOverflow ?? []}>
+                {(item) => <option value={item.id}>{item.label}</option>}
+              </For>
+            </select>
+          </Show>
+        </div>
+      </Show>
 
       <span class="toolbar__spacer" aria-hidden="true" />
 

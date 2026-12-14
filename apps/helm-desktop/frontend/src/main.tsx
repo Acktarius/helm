@@ -6,7 +6,7 @@ import { paneInitialReading, renderedFileSource } from "./panel/fileSource";
 import { guardInitialReadDispatch } from "./panel/initialReadGuard";
 import { closedTabIsActive } from "./panel/findResultsExit";
 import { fedPaneRestrictionFor, guardFedPaneDispatch } from "./panel/fedPaneRestrictions";
-import type { ColumnWidths, ContextScope, TabSnapshot, FileSource, FileDestination, FileToolPurpose, ProviderKind, TrashCapture } from "./generated/api";
+import type { ColumnWidths, ContextScope, TabSnapshot, FileSource, FileDestination, FileToolPurpose, ProviderKind, TrashCapture, UserCommandDefinition, UserCommandRunPlan } from "./generated/api";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { NativeDragController, type NativeDragEvent } from "./panel/nativeDrag";
@@ -17,6 +17,7 @@ import { FavoriteDropMenu } from "./panel/FavoriteDropMenuView";
 import { FavoriteDropTransfers } from "./panel/favoriteDropTransfer";
 import { DroppedFavoriteOffer, type DroppedFavoriteState } from "./overlays/droppedFavorite";
 import { DroppedFavoriteOverlay } from "./overlays/DroppedFavoriteOverlay";
+import { splitPinnedToolbarActions, USER_COMMAND_PIN_PREFIX } from "./overlays/userCommands";
 import type { DropFolder, DropTargetResolver } from "./panel/dropDestination";
 import type { DropTargetFeedback } from "./panel/dropTargetFeedback";
 /**
@@ -1003,6 +1004,7 @@ interface AppProps {
   /** Whether that snapshot says the function-key bar starts hidden. */
   initialFnBarHidden: boolean;
   initialCommandDock: boolean;
+  initialPinnedCommands: string[];
   /** Listing column widths from that snapshot; `null` keeps the stylesheet defaults (UX-23). */
   initialColumnWidths: ColumnWidths | null;
 }
@@ -1041,6 +1043,61 @@ function App(props: AppProps) {
     return result && typeof result === "object" && "VcsQuickActionsSettings" in result
       ? result.VcsQuickActionsSettings : undefined;
   });
+  const [userCommandsSnapshot, { refetch: refetchUserCommands }] = createResource(async () => {
+    const result = await query("UserCommands").catch(() => undefined);
+    return result && typeof result === "object" && "UserCommands" in result
+      ? result.UserCommands
+      : { commands: [], path: null, load_error: null };
+  });
+  const [pinnedCommands, setPinnedCommands] = createSignal<string[]>(props.initialPinnedCommands);
+  const [pendingUserCommandConfirm, setPendingUserCommandConfirm] = createSignal<{
+    plan: UserCommandRunPlan;
+    scope?: ContextScope;
+  } | null>(null);
+  const pinnedToolbar = createMemo(() =>
+    splitPinnedToolbarActions(
+      pinnedCommands(),
+      userCommandsSnapshot()?.commands ?? [],
+      fnBarCommands() ?? [],
+    ),
+  );
+
+  async function runUserCommand(
+    id: string,
+    options?: { scope?: ContextScope; confirmed?: boolean },
+  ) {
+    try {
+      const result = await coreCommands.dispatch({
+        RunUserCommand: {
+          id,
+          scope: options?.scope ?? null,
+          dry_run: false,
+          confirmed: options?.confirmed ?? false,
+        },
+      });
+      if (result && typeof result === "object" && "UserCommandOutcome" in result) {
+        const outcome = result.UserCommandOutcome;
+        if (outcome.kind === "confirmation_required") {
+          setPendingUserCommandConfirm({ plan: outcome.plan, scope: options?.scope });
+        } else if (outcome.kind === "started_capture") {
+          void dockRuns.refresh();
+          dockRuns.setSelected(outcome.run_id);
+        } else if (outcome.kind === "launched_detached" || outcome.kind === "launched_terminal") {
+          setMessage(`Launched ${outcome.plan.title}`);
+        }
+      }
+    } catch (error) {
+      setMessage(String(error));
+    }
+  }
+
+  function activateCommandOrUserCommand(id: string) {
+    if (id.startsWith(USER_COMMAND_PIN_PREFIX)) {
+      void runUserCommand(id.slice(USER_COMMAND_PIN_PREFIX.length));
+      return;
+    }
+    void activateShellCommand(id);
+  }
   const [svnChangesOpen, setSvnChangesOpen] = createSignal(false);
   const [managedFoldersOpen, setManagedFoldersOpen] = createSignal(false);
   const [managedInitialSection, setManagedInitialSection] = createSignal<"folders" | "scan">("folders");
@@ -6972,6 +7029,9 @@ function App(props: AppProps) {
         onOpenQuickMenu={(invoker, edge) => openFavoritesQuickMenu(invoker, edge)}
         quickMenuOpen={favoritesQuickMenu() !== undefined}
         favoritesPickerOpen={hotlistOpen()}
+        pinnedActions={pinnedToolbar().inline}
+        pinnedOverflow={pinnedToolbar().overflow}
+        onActivatePinned={(id) => activateCommandOrUserCommand(id)}
         backCommandId="nav.history_back"
         forwardCommandId="nav.history_forward"
         upCommandId="nav.parent"
@@ -7378,6 +7438,7 @@ function App(props: AppProps) {
       <Show when={paletteOpen()}>
         <PaletteOverlay
           initialQuery={paletteQuery()}
+          userCommands={userCommandsSnapshot()?.commands ?? []}
           disabledReason={(command) => {
             const quick = vcsQuickActionsSettings();
             if (command.id.startsWith("vcs.git.")) {
@@ -7400,7 +7461,7 @@ function App(props: AppProps) {
           }}
           onConfirm={(id) => {
             setPaletteOpen(false);
-            void activateShellCommand(id);
+            activateCommandOrUserCommand(id);
           }}
           onCancel={() => setPaletteOpen(false)}
         />
@@ -7614,6 +7675,17 @@ function App(props: AppProps) {
             await coreCommands.dispatch({ SetVcsQuickActionsEnabled: { enabled } });
             await refetchVcsQuickActionsSettings();
             await refetch();
+          }}
+          userCommands={userCommandsSnapshot() ?? { commands: [], path: null, load_error: null }}
+          pinnedCommands={pinnedCommands()}
+          onSaveUserCommands={async (commands: UserCommandDefinition[]) => {
+            await coreCommands.dispatch({ SaveUserCommands: { commands } });
+            await refetchUserCommands();
+          }}
+          onSetPinnedCommands={async (nextPins: string[]) => {
+            await coreCommands.dispatch({ SetPinnedCommands: { pinned_commands: nextPins } });
+            setPinnedCommands(nextPins);
+            await refetchUserCommands();
           }}
           onHistorySettingsSaved={() => void queue.syncAfterHistoryCleared().catch(() => {})}
           onUndoSettingsSaved={() => void queue.refreshUndo().catch(() => {})}
@@ -7958,6 +8030,63 @@ function App(props: AppProps) {
           void queue.openDetails(jobId);
         }}
       />
+      <Show when={pendingUserCommandConfirm()}>
+        {(pending) => (
+          <dialog
+            open
+            class="shell-overlay"
+            aria-modal="true"
+            aria-label={`Confirm ${pending().plan.title}`}
+            data-testid="user-command-confirm-dialog"
+          >
+            <div class="shell-overlay__panel">
+              <div class="shell-overlay__head">
+                <h2 class="shell-overlay__title">Run {pending().plan.title}?</h2>
+              </div>
+              <div class="shell-overlay__body">
+                <p class="appearance-choice__help">
+                  Program: <code>{pending().plan.program}</code>
+                </p>
+                <Show when={pending().plan.args.length > 0}>
+                  <p class="appearance-choice__help">
+                    Arguments: <code>{pending().plan.args.join(" ")}</code>
+                  </p>
+                </Show>
+                <Show when={pending().plan.cwd}>
+                  <p class="appearance-choice__help">
+                    Folder: <code>{pending().plan.cwd}</code>
+                  </p>
+                </Show>
+                <div class="settings-user-commands__bar">
+                  <button
+                    type="button"
+                    class="shell-overlay__btn shell-overlay__btn--primary"
+                    data-testid="user-command-confirm-run"
+                    onClick={() => {
+                      const current = pending();
+                      setPendingUserCommandConfirm(null);
+                      void runUserCommand(current.plan.id, {
+                        scope: current.scope,
+                        confirmed: true,
+                      });
+                    }}
+                  >
+                    Run command
+                  </button>
+                  <button
+                    type="button"
+                    class="shell-overlay__btn"
+                    data-testid="user-command-confirm-cancel"
+                    onClick={() => setPendingUserCommandConfirm(null)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </div>
+          </dialog>
+        )}
+      </Show>
       <CommandDock dock={dock} runs={dockRuns} bindings={dockBindings()} focusHint={dockBindingHint("cmdline.focus")}
         historyHint={dockBindingHint("cmdline.history_open")} openHistory={() => void activateDockEntry("cmdline.history_open")} />
       {/* UX-20: the status line is part of the activity area, not a band of
@@ -8204,6 +8333,7 @@ void Promise.all([loadAndApplyTheme(), enableInstrumentationForAutorun()]).then(
           initialPaneSplitPercent={paneSplitFromSettings(settings)}
           initialFnBarHidden={fnBarHiddenFromSettings(settings)}
           initialCommandDock={settings?.ui.command_dock ?? true}
+          initialPinnedCommands={settings?.ui.pinned_commands ?? []}
           initialColumnWidths={columnWidthsFromSettings(settings)}
         />
       </ErrorBoundary>

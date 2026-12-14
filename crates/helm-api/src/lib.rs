@@ -14818,8 +14818,8 @@ quick_search: None,
             snap
         );
 
-        let outcome = QueryResult::UserCommandOutcome(Box::new(
-            UserCommandRunOutcome::StartedCapture {
+        let outcome =
+            QueryResult::UserCommandOutcome(Box::new(UserCommandRunOutcome::StartedCapture {
                 plan: UserCommandRunPlan {
                     id: "git-status".to_owned(),
                     title: "Git Status".to_owned(),
@@ -14832,8 +14832,7 @@ quick_search: None,
                     dry_run: false,
                 },
                 run_id: CmdlineRunId::new(7),
-            },
-        ));
+            }));
         let outcome_val = serde_json::to_value(&outcome).expect("serialize UserCommandOutcome");
         assert_eq!(
             serde_json::from_value::<QueryResult>(outcome_val)

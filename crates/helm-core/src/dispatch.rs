@@ -2127,7 +2127,9 @@ fn handle_query_core(
         }
         Query::UserCommands => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
-            Ok(QueryResult::UserCommands(workspace.user_commands_snapshot()))
+            Ok(QueryResult::UserCommands(
+                workspace.user_commands_snapshot(),
+            ))
         }
         Query::SvnChanges { offset, limit } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
@@ -9339,7 +9341,7 @@ mod dispatch_tests {
                 history_keep_days: None,
                 history_keep_jobs: None,
                 dry_run: None,
-            pinned_commands: None,
+                pinned_commands: None,
             },
         )
         .expect("valid pane split must update");
@@ -9453,7 +9455,7 @@ mod dispatch_tests {
                 history_keep_days: None,
                 history_keep_jobs: None,
                 dry_run: None,
-            pinned_commands: None,
+                pinned_commands: None,
             },
         )
         .expect("update naming every new field must succeed");
@@ -9560,7 +9562,7 @@ mod dispatch_tests {
                 history_keep_days: None,
                 history_keep_jobs: None,
                 dry_run: None,
-            pinned_commands: None,
+                pinned_commands: None,
             },
         )
         .expect("update quick-view wrap only");
@@ -9618,7 +9620,7 @@ mod dispatch_tests {
                 history_keep_days: None,
                 history_keep_jobs: None,
                 dry_run: None,
-            pinned_commands: None,
+                pinned_commands: None,
             },
         )
         .expect_err("blocked temp path must refuse save");
@@ -9698,7 +9700,7 @@ mod dispatch_tests {
                 history_keep_days: None,
                 history_keep_jobs: None,
                 dry_run: None,
-            pinned_commands: None,
+                pinned_commands: None,
             },
         )
         .expect("update maximized_f3 only");
@@ -9759,7 +9761,7 @@ mod dispatch_tests {
                 history_keep_days: None,
                 history_keep_jobs: None,
                 dry_run: None,
-            pinned_commands: None,
+                pinned_commands: None,
             },
         )
         .expect_err("blocked temp path must refuse save");
@@ -9841,7 +9843,7 @@ mod dispatch_tests {
                 history_keep_days: None,
                 history_keep_jobs: None,
                 dry_run: None,
-            pinned_commands: None,
+                pinned_commands: None,
             },
         )
         .expect_err("an out-of-set sort_key must refuse the whole update");
@@ -9908,7 +9910,7 @@ mod dispatch_tests {
                     history_keep_days: None,
                     history_keep_jobs: None,
                     dry_run: None,
-            pinned_commands: None,
+                    pinned_commands: None,
                 },
                 "keymap.preset",
             ),
@@ -9952,7 +9954,7 @@ mod dispatch_tests {
                     history_keep_days: None,
                     history_keep_jobs: None,
                     dry_run: None,
-            pinned_commands: None,
+                    pinned_commands: None,
                 },
                 "viewer.default_mode",
             ),
@@ -9996,7 +9998,7 @@ mod dispatch_tests {
                     history_keep_days: None,
                     history_keep_jobs: None,
                     dry_run: None,
-            pinned_commands: None,
+                    pinned_commands: None,
                 },
                 "panel.sort_key",
             ),
@@ -10040,7 +10042,7 @@ mod dispatch_tests {
                     history_keep_days: None,
                     history_keep_jobs: None,
                     dry_run: None,
-            pinned_commands: None,
+                    pinned_commands: None,
                 },
                 "panel.sort_direction",
             ),

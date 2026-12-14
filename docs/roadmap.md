@@ -182,7 +182,7 @@ Choose these against observed needs; do not automatically bundle them into a rel
 |---|---|---|
 | R1 | Multi-step undo and redo — delivered by [multi-step-undo-and-redo](../openspec/changes/multi-step-undo-and-redo/proposal.md) | A bounded undo list (step and backup-space limits), redo for moves, renames and new folders, permanent delete as a barrier, and `helm-cli undo --list` / `helm-cli redo`. See [Global undo](user-guide.md#global-undo). Redo of copies, new files, archives, overwrites and trash would need saved copies of removed files and was left out |
 | R4 | Git-aware listings | Optional status/branch information. Background metadata must preserve navigation and listing budgets |
-| R7 | User commands and optional configurable toolbar | Actions over folders/selections through palette, menus, or keys. Define structured arguments and safe substitution before shell flexibility; a toolbar is optional |
+| R7 | User commands and optional configurable toolbar | Implemented (`user-commands-and-command-bar`): user-owned `commands.toml` with shell-free argv substitution, Command Dock capture drawer integration, `user_command.run` keybindings, and optional `ui.pinned_commands` toolbar pins |
 | R8 | Checksums and duplicate finding | Verification and cleanup; may share bounded work with R6. Finding duplicates does not authorize deletion |
 | R9 | Custom columns | Built-in metadata sets first. Lazy retrieval needs performance evidence; windowed rendering does not make metadata cheap |
 | R10 | Terminal image/media preview | Supported terminal protocols with readable fallbacks. Investigate terminal/SSH constraints first |

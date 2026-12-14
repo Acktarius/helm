@@ -70,7 +70,10 @@ fn pinned_commands_setting_round_trips_with_dry_run_and_validation() {
     ));
     assert_eq!(saved["value"], json!(["user:git-status", "vcs.git.commit"]));
 
-    let bad = settings(&store, &["set", "ui.pinned_commands", r#"["bad id!"]"#, "--json"]);
+    let bad = settings(
+        &store,
+        &["set", "ui.pinned_commands", r#"["bad id!"]"#, "--json"],
+    );
     assert!(!bad.status.success(), "invalid pinned_commands must fail");
 }
 
@@ -85,7 +88,11 @@ fn user_commands_list_validate_and_run_dry_run_and_confirm() {
     fs::write(work_dir.join(hostile_name), "payload").unwrap();
 
     let store = cfg_dir.join("settings.toml");
-    fs::write(&store, "version = 1\n[ui]\npinned_commands = [\"user:inspect\"]\n").unwrap();
+    fs::write(
+        &store,
+        "version = 1\n[ui]\npinned_commands = [\"user:inspect\"]\n",
+    )
+    .unwrap();
 
     let commands_toml = cfg_dir.join("commands.toml");
     let cli_exe = env!("CARGO_BIN_EXE_helm-cli").replace('\\', "\\\\");

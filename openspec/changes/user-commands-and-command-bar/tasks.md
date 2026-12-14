@@ -20,11 +20,11 @@
 
 ## 5. Desktop UI & TUI
 
-- [ ] 5.1 Regenerate desktop API types (`npm run generate:api`), wire `user_command.run` / `Query::UserCommands` / `SaveUserCommands` / `SetPinnedCommands` in `main.tsx`, add confirmation dialog for `confirm = true` user commands, and route `capture` runs to auto-focus/select the run in `CommandDock`; surface user commands in `Ctrl+P` palette and context menus.
-- [ ] 5.2 Add Settings → Tools → User Commands manager (view/add/edit/delete/validate, built-in cross-platform VCS preset templates, pin/unpin toggle, Reset to default, `settingsSearch.ts` entry) and optional pinned user actions on `Toolbar.tsx` (single-row cap + overflow menu); verify Vitest tests, contrast gate, row-motion gate, icon-clamp, text-fit, command-boundary audit, and `npm run build`.
-- [ ] 5.3 Surface saved user commands in `apps/helm-tui` command palette (with `confirm` and `capture` runs visible in TUI Command Dock output view) and add unit tests in `cargo test -p helm-tui --lib`.
+- [x] 5.1 Regenerate desktop API types (`npm run generate:api`), wire `user_command.run` / `Query::UserCommands` / `SaveUserCommands` / `SetPinnedCommands` in `main.tsx`, add confirmation dialog for `confirm = true` user commands, and route `capture` runs to auto-focus/select the run in `CommandDock`; surface user commands in `Ctrl+P` palette and context menus.
+- [x] 5.2 Add Settings → Tools → User Commands manager (view/add/edit/delete/validate, built-in cross-platform VCS preset templates, pin/unpin toggle, Reset to default, `settingsSearch.ts` entry) and optional pinned user actions on `Toolbar.tsx` (single-row cap + overflow menu); verify Vitest tests, contrast gate, row-motion gate, icon-clamp, text-fit, command-boundary audit, and `npm run build`.
+- [x] 5.3 Surface saved user commands in `apps/helm-tui` command palette (with `confirm` and `capture` runs visible in TUI Command Dock output view) and add unit tests in `cargo test -p helm-tui --lib`.
 
 ## 6. Docs & Verification
 
-- [ ] 6.1 Update `docs/user-guide.md`, `docs/tc-migration.md`, `docs/agent-settings-guide.md`, `docs/settings-ux.md`, `docs/developer-tools-plan.md`, and `docs/roadmap.md` (R7).
-- [ ] 6.2 Run product-loop E2E (`e2e.json`), `cargo fmt --check`, `cargo clippy --workspace --all-targets --jobs 2 -- -D warnings`, affected crate/CLI/TUI/frontend tests, and Forge reviews.
+- [x] 6.1 Update `docs/user-guide.md`, `docs/tc-migration.md`, `docs/agent-settings-guide.md`, `docs/settings-ux.md`, `docs/developer-tools-plan.md`, and `docs/roadmap.md` (R7).
+- [x] 6.2 Run product-loop E2E (`e2e.json`), `cargo fmt --check`, `cargo clippy --workspace --all-targets --jobs 2 -- -D warnings`, affected crate/CLI/TUI/frontend tests, and Forge reviews.

@@ -3023,3 +3023,26 @@ the server extension. SFTP symbolic links can store absolute or relative
 paths. Undo removes only the recorded link. It refuses a changed link
 or the last name of a hard-linked file. Without reliable identity, including
 on SFTP, remove the link manually.
+
+## User commands and pinned toolbar actions
+
+Define reusable external tools and cross-platform Git/SVN presets in
+`commands.toml` inside your Helm user config directory (see
+`crates/helm-core/commands.toml.example`). Helm never loads `commands.toml`
+from repository or project folders (`.helm/`).
+
+- Manage commands in **Settings → Tools → User commands** — add built-in Git,
+  SVN, or editor presets, edit arguments one per line, toggle confirmation
+  before running, and click **Pin to toolbar** (`ui.pinned_commands`) to place
+  up to four buttons inline on the toolbar (with any extras in a **More…**
+  menu).
+- Arguments expand typed placeholders (`{active_dir}`, `{inactive_dir}`,
+  `{cursor_path}`, `{cursor_name}`, `{cursor_stem}`, `{selected_paths}`,
+  `{selected_list_file}`) directly into OS process `argv` without a shell for
+  `detached` and `capture` modes. `capture` runs stream live into the existing
+  **Command Dock** drawer with Stop and Copy; `terminal` mode quotes arguments
+  safely for your configured shell and hands off to your terminal.
+- Run saved commands from `Ctrl+P` (desktop and TUI), keybindings in
+  `keymap.toml` (`user_command.run` with `args = { id = "<id>" }`), pinned
+  toolbar buttons, or headlessly with `helm-cli user-commands list|validate|run
+  <id> [--dry-run] [--confirm] [--json]`.

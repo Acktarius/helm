@@ -7,9 +7,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use clap::Subcommand;
-use helm_api::{
-    Command, Query, QueryResult, UserCommandRunOutcome, UserCommandRunRequest,
-};
+use helm_api::{Command, Query, QueryResult, UserCommandRunOutcome, UserCommandRunRequest};
 use helm_core::{handle_command, handle_query};
 use helm_platform::drives::DriveCache;
 
@@ -67,9 +65,13 @@ pub(super) fn run_user_commands(action: UserCommandsAction) -> Result<(), CliErr
     match action {
         UserCommandsAction::List { json, store } => {
             let (mut ws, ctx, _root) = open_settings_workspace(store)?;
-            let QueryResult::UserCommands(snap) =
-                handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, Query::UserCommands)
-                    .map_err(|error| CliError::api_output(error, json))?
+            let QueryResult::UserCommands(snap) = handle_query(
+                Some(&mut ws),
+                &ctx.registry,
+                &ctx.keymap,
+                Query::UserCommands,
+            )
+            .map_err(|error| CliError::api_output(error, json))?
             else {
                 return Err(CliError::Msg(
                     "Query::UserCommands returned an unexpected result".to_owned(),
@@ -98,9 +100,13 @@ pub(super) fn run_user_commands(action: UserCommandsAction) -> Result<(), CliErr
         }
         UserCommandsAction::Validate { json, store } => {
             let (mut ws, ctx, _root) = open_settings_workspace(store)?;
-            let QueryResult::UserCommands(snap) =
-                handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, Query::UserCommands)
-                    .map_err(|error| CliError::api_output(error, json))?
+            let QueryResult::UserCommands(snap) = handle_query(
+                Some(&mut ws),
+                &ctx.registry,
+                &ctx.keymap,
+                Query::UserCommands,
+            )
+            .map_err(|error| CliError::api_output(error, json))?
             else {
                 return Err(CliError::Msg(
                     "Query::UserCommands returned an unexpected result".to_owned(),
@@ -132,10 +138,7 @@ pub(super) fn run_user_commands(action: UserCommandsAction) -> Result<(), CliErr
                         .map_err(|err| CliError::Msg(format!("json encode failed: {err}")))?
                 );
             } else {
-                println!(
-                    "commands.toml valid ({} command(s))",
-                    snap.commands.len()
-                );
+                println!("commands.toml valid ({} command(s))", snap.commands.len());
             }
             Ok(())
         }
@@ -163,21 +166,17 @@ pub(super) fn run_user_commands(action: UserCommandsAction) -> Result<(), CliErr
             ws.set_settings_store(settings_store);
 
             // Wait briefly for initial directory enumeration so cursor lookup sees entries.
-            let tab_id = match handle_query(
-                Some(&mut ws),
-                &ctx.registry,
-                &ctx.keymap,
-                Query::Workspace,
-            )
-            .map_err(|error| CliError::api_output(error, json))?
-            {
-                QueryResult::Workspace(snap) => snap.left.active_tab,
-                _ => {
-                    return Err(CliError::Msg(
-                        "unexpected workspace query result".to_owned(),
-                    ));
-                }
-            };
+            let tab_id =
+                match handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, Query::Workspace)
+                    .map_err(|error| CliError::api_output(error, json))?
+                {
+                    QueryResult::Workspace(snap) => snap.left.active_tab,
+                    _ => {
+                        return Err(CliError::Msg(
+                            "unexpected workspace query result".to_owned(),
+                        ));
+                    }
+                };
             let deadline = Instant::now() + Duration::from_secs(5);
             let mut rows = Vec::new();
             while Instant::now() < deadline {
@@ -245,7 +244,12 @@ pub(super) fn run_user_commands(action: UserCommandsAction) -> Result<(), CliErr
             } else {
                 match *outcome {
                     UserCommandRunOutcome::DryRun { plan } => {
-                        println!("{} [dry-run]: {} {}", plan.id, plan.program, plan.args.join(" "));
+                        println!(
+                            "{} [dry-run]: {} {}",
+                            plan.id,
+                            plan.program,
+                            plan.args.join(" ")
+                        );
                     }
                     UserCommandRunOutcome::ConfirmationRequired { plan } => {
                         println!(
@@ -262,7 +266,12 @@ pub(super) fn run_user_commands(action: UserCommandsAction) -> Result<(), CliErr
                         println!("launched in terminal: {} ({})", plan.id, plan.program);
                     }
                     UserCommandRunOutcome::StartedCapture { plan, run_id } => {
-                        println!("started capture run #{}: {} ({})", run_id.get(), plan.id, plan.program);
+                        println!(
+                            "started capture run #{}: {} ({})",
+                            run_id.get(),
+                            plan.id,
+                            plan.program
+                        );
                     }
                 }
             }

@@ -400,6 +400,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     description: "Show Git and SVN quick actions in context menus and the command palette using TortoiseGit or TortoiseSVN.",
     keywords: ["quick", "quick vcs", "tortoise", "tortoisegit", "tortoisesvn", "commit", "pull", "push", "update", "log", "history", "vcs.quick_actions", "context menu"],
   },
+  {
+    id: "tools.user-commands",
+    section: "tools",
+    label: "User commands",
+    description: "Run your own external tools and cross-platform Git/SVN presets from commands.toml and pin actions to the toolbar.",
+    keywords: ["user commands", "commands.toml", "pinned", "toolbar", "ui.pinned_commands", "presets", "git", "svn", "capture", "external tools"],
+  },
 ];
 
 function sectionLabelFor(id: SettingsSectionId): string {

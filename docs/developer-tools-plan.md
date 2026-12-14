@@ -52,7 +52,8 @@ Sizes are relative (S, M, L). The order is the proposed delivery order.
 |---|------|------|--------|------------|
 | 0 | Git Changes view | M | Shipped in 2.4.0 ([archive](../openspec/changes/archive/2026-12-03-vcs-git-changes/proposal.md)) | — |
 | 1 | SVN Changes view with lock and externals visibility | M | Done, not yet released ([archive](../openspec/changes/archive/2026-12-04-vcs-svn-changes/proposal.md), [ADR-0167](adr/0167-run-svn-through-the-installed-client-with-an-explicit-server-check.md)) | — |
-| 1b | Quick Git/SVN actions via external GUI clients (four-model joint design: Astra 6.3, Fable 5.2, Gemini 4 Neon, Muse Wonder Full 1.0) | M | Implemented (`vcs-quick-actions`) | — |
+| 1b | Quick Git/SVN actions via external GUI clients (four-model joint design: Astra 6.3, Fable 5.2, Gemini 4 Neon, Muse Wonder Full 1.0) | M | Done ([archive](../openspec/changes/archive/2026-12-14-vcs-quick-actions/proposal.md), [ADR-0199](adr/0199-external-vcs-quick-actions-via-shared-process-runner.md)) | — |
+| 1c | User commands (`commands.toml`), cross-platform Git/SVN presets & pinned toolbar actions (Phase 2 on shared `ProcessRunner` + Command Dock drawer) | M | Implemented (`user-commands-and-command-bar`) | 1b |
 | 2 | Ignore-aware Find and jump to the matching line | M | Done, not yet released ([archive](../openspec/changes/archive/2026-12-05-find-ignore-rules-and-line-jump/proposal.md), [ADR-0171](adr/0171-find-git-ignore-and-line-jump.md)) | — |
 | 3 | Git diffs and file history in Quick View | M | [git-quick-view-diff](../openspec/changes/git-quick-view-diff/proposal.md) | 0 |
 | 4 | Git status markers in ordinary panels | M | [git-status-badges](../openspec/changes/git-status-badges/proposal.md) | 0 |

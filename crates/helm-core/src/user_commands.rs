@@ -739,11 +739,12 @@ pub fn format_terminal_command_line(
                 message: "cannot pass a non-UTF-8 argument to an interactive terminal; use detached or capture mode instead".to_owned(),
             });
         };
-        let quoted = crate::workspace::cmdline::quote::quote_literal(grammar, text).map_err(
-            |err| UserCommandsError::InvalidDefinition {
-                message: format!("cannot quote argument for terminal: {err}"),
-            },
-        )?;
+        let quoted =
+            crate::workspace::cmdline::quote::quote_literal(grammar, text).map_err(|err| {
+                UserCommandsError::InvalidDefinition {
+                    message: format!("cannot quote argument for terminal: {err}"),
+                }
+            })?;
         out.push(' ');
         out.push_str(&quoted);
     }
@@ -961,12 +962,9 @@ mod expand_tests {
         assert!(ps.starts_with("& 'git' "));
         assert!(ps.contains("''pwn’’"));
 
-        let posix = format_terminal_command_line(
-            "git",
-            &args,
-            helm_platform::shell::ShellGrammar::Posix,
-        )
-        .expect("posix quote");
+        let posix =
+            format_terminal_command_line("git", &args, helm_platform::shell::ShellGrammar::Posix)
+                .expect("posix quote");
         assert!(posix.starts_with("'git' "));
         assert!(posix.contains(r"'\''pwn"));
 

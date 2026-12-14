@@ -42,7 +42,10 @@ fn map_user_command_error(id: &str, err: UserCommandsError) -> CoreError {
     }
 }
 
-fn map_process_launch_error(id: &str, err: helm_platform::process_runner::ProcessLaunchError) -> CoreError {
+fn map_process_launch_error(
+    id: &str,
+    err: helm_platform::process_runner::ProcessLaunchError,
+) -> CoreError {
     CoreError::InvalidArguments {
         id: id.to_owned(),
         message: err.to_string(),
@@ -59,9 +62,9 @@ fn stem_of_name(name: &str) -> String {
 
 impl Workspace {
     fn user_commands_store(&self) -> Option<UserCommandsStore> {
-        self.settings_store
-            .as_ref()
-            .map(|store| UserCommandsStore::new(store.path().with_file_name(USER_COMMANDS_FILENAME)))
+        self.settings_store.as_ref().map(|store| {
+            UserCommandsStore::new(store.path().with_file_name(USER_COMMANDS_FILENAME))
+        })
     }
 
     fn current_pinned_commands(&self) -> Vec<String> {
@@ -133,8 +136,8 @@ impl Workspace {
         &mut self,
         pinned_commands: Vec<String>,
     ) -> Result<SettingsSnapshot> {
-        let validated = crate::settings::validate_pinned_commands(&pinned_commands)
-            .map_err(CoreError::from)?;
+        let validated =
+            crate::settings::validate_pinned_commands(&pinned_commands).map_err(CoreError::from)?;
         let store = crate::dispatch::settings_store(self)?;
         let mut settings = store.load().map_err(CoreError::from)?;
         settings.ui.pinned_commands = validated;

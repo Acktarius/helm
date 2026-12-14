@@ -59,8 +59,8 @@ use super::args::{
     SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs,
     SelectRangeToArgs, SelectToggleAtArgs, SortArgs, SplitFileArgs, TabActivateArgs, TabCloseArgs,
     TabLockArgs, TrashArgs, UserCommandBindingArgs, UserCommandRunArgs, VcsQuickActionArgs,
-    ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs,
-    ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTargetArgs,
+    ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs,
+    ViewSetModeArgs, ViewTargetArgs,
 };
 use super::args::{EditSessionCloseArgs, EditSessionDiscardArgs, EditSessionSyncArgs};
 use super::meta::{Category, CommandId, CommandMeta};
@@ -2163,7 +2163,10 @@ mod tests {
             "user_command.run must expose binding_args_schema"
         );
         registry
-            .validate_binding_args("user_command.run", &serde_json::json!({ "id": "git-status" }))
+            .validate_binding_args(
+                "user_command.run",
+                &serde_json::json!({ "id": "git-status" }),
+            )
             .expect("valid user command binding id must pass");
         registry
             .validate_binding_args("user_command.run", &serde_json::json!({ "id": "Bad ID!" }))

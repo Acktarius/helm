@@ -75,7 +75,10 @@ pub struct ListFileArgSlot {
 }
 
 /// Assemble one `OsString` argument from structured [`ListFileArgSegment`]s.
-pub fn materialize_list_file_arg(segments: &[ListFileArgSegment], list_file_path: &Path) -> OsString {
+pub fn materialize_list_file_arg(
+    segments: &[ListFileArgSegment],
+    list_file_path: &Path,
+) -> OsString {
     let mut out = OsString::new();
     for segment in segments {
         match segment {
@@ -644,10 +647,7 @@ mod tests {
         }]);
         let spec = ProcessSpec {
             program: PathBuf::from("tool"),
-            args: vec![
-                OsString::from("--files-from"),
-                OsString::from(""),
-            ],
+            args: vec![OsString::from("--files-from"), OsString::from("")],
             windows_raw_args: Vec::new(),
             cwd: Some(dir.path().to_path_buf()),
             temp_list_file: None,

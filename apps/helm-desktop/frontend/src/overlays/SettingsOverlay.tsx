@@ -28,6 +28,7 @@ import { ManagedFoldersSettings } from "./ManagedFoldersSettings";
 import { loadManagedSettings, managedSettingsSearch } from "./managedSettings";
 import { UNDO_SETTINGS_SEARCH } from "./undoSettings";
 import { ToolsSection } from "./ToolsSection";
+import { UserCommandsCard, type UserCommandsCardProps } from "./UserCommandsCard";
 import { VcsSection, type VcsSectionProps } from "./VcsSection";
 import {
   clampSettingsIndex,
@@ -72,6 +73,10 @@ export interface SettingsOverlayProps {
   onSvnSettingChange?: (enabled: boolean) => Promise<void>;
   vcsQuickActionsSettings?: VcsSectionProps["quickActions"];
   onVcsQuickActionsChange?: VcsSectionProps["onQuickActionsChange"];
+  userCommands?: UserCommandsCardProps["snapshot"];
+  pinnedCommands?: UserCommandsCardProps["pinnedCommands"];
+  onSaveUserCommands?: UserCommandsCardProps["onSaveCommands"];
+  onSetPinnedCommands?: UserCommandsCardProps["onSetPinnedCommands"];
   /** A History retention limit was saved — the parent reloads History. */
   onHistorySettingsSaved?: () => void;
   /** An undo limit was saved — lowering one drops old steps, so the parent re-reads undo status. */
@@ -456,7 +461,17 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
               />
             </Match>
             <Match when={activeSection() === "tools"}>
-              <ToolsSection />
+              <>
+                <ToolsSection />
+                <Show when={props.userCommands && props.onSaveUserCommands && props.onSetPinnedCommands}>
+                  <UserCommandsCard
+                    snapshot={props.userCommands!}
+                    pinnedCommands={props.pinnedCommands ?? []}
+                    onSaveCommands={props.onSaveUserCommands!}
+                    onSetPinnedCommands={props.onSetPinnedCommands!}
+                  />
+                </Show>
+              </>
             </Match>
             <Match when={activeSection() === "vcs"}>
               <VcsSection

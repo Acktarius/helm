@@ -1759,6 +1759,7 @@ impl SettingsScreen {
             history_keep_days: None,
             history_keep_jobs: None,
             dry_run: None,
+            pinned_commands: None,
         })
     }
 

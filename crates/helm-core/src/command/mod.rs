@@ -56,8 +56,8 @@ pub use args::{
     SelectRangeMoveArgs, SelectRangePageArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs,
     SplitFileArgs, SplitManifestKind, TabActivateArgs, TabCloseArgs, TabLockArgs, TransferArgs,
     TrashArgs, UserCommandBindingArgs, UserCommandRunArgs, VcsQuickActionArgs, ViewGotoArgs,
-    ViewGotoLineArgs, ViewModeArg, ViewOpenArgs,
-    ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
+    ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs,
+    ViewSetModeArgs, ViewTarget, ViewTargetArgs,
 };
 pub use catalog::{phase2a_catalog, phase2a_commands};
 pub use find_criteria::FindCriteria;

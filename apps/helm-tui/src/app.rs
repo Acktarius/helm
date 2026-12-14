@@ -710,6 +710,7 @@ pub struct App {
     git_setting: Option<bool>,
     svn_setting: Option<bool>,
     vcs_quick_actions_setting: bool,
+    pending_user_command_confirm: Option<String>,
     help: Option<HelpScreen>,
     help_return: bool,
     connections: Option<ConnectionManagerState>,
@@ -946,6 +947,7 @@ impl App {
             git_setting: None,
             svn_setting: None,
             vcs_quick_actions_setting: true,
+            pending_user_command_confirm: None,
             help: None,
             help_return: false,
             connections: None,
@@ -1678,6 +1680,61 @@ impl App {
         }
         if matches!(id.as_str(), "managed.view" | "managed.tools") {
             return self.open_managed_command(id, args, binding_chord);
+        }
+        if let Some(user_id) = id.strip_prefix("user:") {
+            let confirmed = self
+                .pending_user_command_confirm
+                .as_deref()
+                .is_some_and(|pending| pending == user_id);
+            let result = self.shell.with_workspace(|ws, reg, _| {
+                handle_command(
+                    ws,
+                    reg,
+                    Command::RunUserCommand(Box::new(helm_api::UserCommandRunRequest {
+                        id: user_id.to_owned(),
+                        scope: None,
+                        dry_run: false,
+                        confirmed,
+                    })),
+                )
+            });
+            return match result {
+                Ok(Some(QueryResult::UserCommandOutcome(outcome))) => {
+                    match *outcome {
+                        helm_api::UserCommandRunOutcome::ConfirmationRequired { plan } => {
+                            self.pending_user_command_confirm = Some(plan.id.clone());
+                            self.last_error = Some(format!(
+                                "Confirm `{}` ({} {}): run again to confirm.",
+                                plan.title,
+                                plan.program,
+                                plan.args.join(" ")
+                            ));
+                        }
+                        helm_api::UserCommandRunOutcome::StartedCapture { plan, .. } => {
+                            self.pending_user_command_confirm = None;
+                            self.refresh_dock_output();
+                            self.place_notice = Some(format!("Running {}", plan.title));
+                        }
+                        helm_api::UserCommandRunOutcome::LaunchedDetached { plan }
+                        | helm_api::UserCommandRunOutcome::LaunchedTerminal { plan }
+                        | helm_api::UserCommandRunOutcome::DryRun { plan } => {
+                            self.pending_user_command_confirm = None;
+                            self.place_notice = Some(format!("Launched {}", plan.title));
+                        }
+                    }
+                    self.record_outcome(FeedOutcome::Executed { id })
+                }
+                Ok(_) => {
+                    self.pending_user_command_confirm = None;
+                    self.record_outcome(FeedOutcome::Executed { id })
+                }
+                Err(err) => {
+                    self.pending_user_command_confirm = None;
+                    self.record_outcome(FeedOutcome::Failed {
+                        message: format_actionable_api_error(&err),
+                    })
+                }
+            };
         }
         if id == "palette.open" {
             return match self.open_palette() {
@@ -13509,10 +13566,52 @@ impl App {
         #[cfg(test)]
         self.bump_query_count(|counts| counts.commands += 1);
         self.shell.with_workspace(|ws, reg, km| {
-            match handle_query(Some(ws), reg, km, query.clone())? {
-                QueryResult::Commands(commands) => Ok(commands),
-                other => Err(api_internal(format!("expected Commands, got {other:?}"))),
+            let mut commands = match handle_query(Some(ws), reg, km, query.clone())? {
+                QueryResult::Commands(commands) => commands,
+                other => return Err(api_internal(format!("expected Commands, got {other:?}"))),
+            };
+            if let Query::Commands { query: filter } = query {
+                if let Ok(QueryResult::UserCommands(snap)) =
+                    handle_query(Some(ws), reg, km, Query::UserCommands)
+                {
+                    let needle = filter.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+                    let mut projected = Vec::new();
+                    for cmd in snap.commands {
+                        let hay = format!(
+                            "{} {} {} {} user command",
+                            cmd.title,
+                            cmd.id,
+                            cmd.program,
+                            cmd.run_mode.as_str()
+                        )
+                        .to_ascii_lowercase();
+                        if !needle.is_empty() && !hay.contains(&needle) {
+                            continue;
+                        }
+                        projected.push(helm_api::CommandInfo {
+                            id: format!("user:{}", cmd.id),
+                            title: cmd.title,
+                            category: helm_api::Category::File,
+                            description: Some(format!(
+                                "User command · {} ({})",
+                                cmd.program,
+                                cmd.run_mode.as_str()
+                            )),
+                            bindings: Vec::new(),
+                            binding_details: Vec::new(),
+                            args_schema: serde_json::json!({}),
+                            binding_args_schema: None,
+                            unavailable_reason: None,
+                            requires_arguments: false,
+                            internal: false,
+                            favorites_import_sources: Vec::new(),
+                        });
+                    }
+                    projected.extend(commands);
+                    commands = projected;
+                }
             }
+            Ok(commands)
         })
     }
 

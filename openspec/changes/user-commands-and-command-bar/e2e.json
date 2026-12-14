@@ -1,0 +1,21 @@
+{
+  "change": "user-commands-and-command-bar",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "headless-cli-user-commands-and-pinned-settings-product-loop",
+      "cmd": "set CARGO_TARGET_DIR=S:\\tmp\\managed-data\\cache\\cargo\\helm-71b2256e03f2&& cargo test -p helm-cli --test integration user_commands:: --jobs 2 -- --test-threads=2",
+      "expect": "test result: ok\\. 2 passed; 0 failed"
+    },
+    {
+      "name": "desktop-user-commands-and-toolbar-pins",
+      "cmd": "node apps/helm-desktop/frontend/node_modules/vitest/vitest.mjs run --root apps/helm-desktop/frontend src/overlays/userCommands.test.ts src/overlays/UserCommandsCard.dom.test.ts src/overlays/settingsSearch.test.ts src/toolbar/toolbarWidthAdaptation.source.test.ts",
+      "expect": "Test Files  4 passed \\(4\\)"
+    },
+    {
+      "name": "tui-palette-user-command-capture-product-loop",
+      "cmd": "set CARGO_TARGET_DIR=S:\\tmp\\managed-data\\cache\\cargo\\helm-71b2256e03f2&& cargo test -p helm-tui --lib user_commands_appear_in_tui_palette_and_run_capture --jobs 2 -- --test-threads=2",
+      "expect": "test result: ok\\. 1 passed; 0 failed"
+    }
+  ]
+}

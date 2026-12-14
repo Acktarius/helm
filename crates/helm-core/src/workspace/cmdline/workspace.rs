@@ -449,12 +449,11 @@ impl Workspace {
         args: &[std::ffi::OsString],
     ) -> Result<()> {
         let shell = self.cmdline.shell()?;
-        let line =
-            crate::user_commands::format_terminal_command_line(program, args, shell.grammar)
-                .map_err(|err| CoreError::InvalidArguments {
-                    id: "user_command.run".to_owned(),
-                    message: err.to_string(),
-                })?;
+        let line = crate::user_commands::format_terminal_command_line(program, args, shell.grammar)
+            .map_err(|err| CoreError::InvalidArguments {
+                id: "user_command.run".to_owned(),
+                message: err.to_string(),
+            })?;
         let terminal_program = self.external_terminal_program()?;
         let command = TerminalCommand { shell, line };
         let _ = self

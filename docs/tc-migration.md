@@ -79,7 +79,12 @@ edit names and **F5** to reload. [All rename tokens and CLI examples](user-guide
 
 See the [Command Dock guide](user-guide.md#command-dock) for output, history,
 and interactive commands. The terminal can only use shortcuts it reports to
-Helm. Use **Commands** to reach insert actions if a chord is unavailable.
+Helm. Use **Commands** to reach insert actions if a chord is unavailable. For
+TC-style `usercmd.ini` / custom button-bar external tools, configure
+`commands.toml` in **Settings → Tools → User commands** (safe argv
+placeholders including `{selected_list_file}` for TC's `%L`, bindable via
+`user_command.run` in `keymap.toml`, and pinnable to the toolbar via
+`ui.pinned_commands`).
 
 Helm refuses file operations in tree focus. From an in-pane tree, **Esc** or
 **Tab** switches to the other pane. From a separate tree panel, both keys

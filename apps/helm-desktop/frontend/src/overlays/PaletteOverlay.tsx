@@ -7,10 +7,11 @@
  */
 import { createEffect, createResource, createSignal, For, onMount, Show } from "solid-js";
 
-import type { CommandInfo } from "../generated/api";
+import type { CommandInfo, UserCommandSnapshot } from "../generated/api";
 import { closeShellDialog } from "./dialog";
 import { Glyph } from "./Glyph";
 import { pickerBindings } from "./pickerHint";
+import { mergeUserCommandsForPalette } from "./userCommands";
 import {
   clampPaletteIndex,
   highlightPaletteTitle,
@@ -25,6 +26,8 @@ import {
 
 export interface PaletteOverlayProps {
   initialQuery?: string;
+  /** Optional saved user commands from `Query::UserCommands` projected into the palette. */
+  userCommands?: readonly UserCommandSnapshot[];
   /** Optional availability predicate; non-empty return disables the command with that hint. */
   disabledReason?: (command: CommandInfo) => string | undefined;
   /** After a successful confirm — parent closes + may refetch / route overlays. */
@@ -66,7 +69,10 @@ export function PaletteOverlay(props: PaletteOverlayProps) {
   }
 
   function list(): CommandInfo[] {
-    return loaded() ?? [];
+    const base = loaded() ?? [];
+    const extras = props.userCommands;
+    if (!extras || extras.length === 0) return base;
+    return mergeUserCommandsForPalette(base, extras, filter());
   }
 
   function highlight(): number {

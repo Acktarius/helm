@@ -144,3 +144,58 @@ fn vcs_quick_actions_toggle_and_palette_hint_work_independently_of_cli() {
         other => panic!("expected Failed refusal when vcs.quick_actions=false, got {other:?}"),
     }
 }
+
+#[test]
+fn user_commands_appear_in_tui_palette_and_run_capture() {
+    let disk = tempfile::tempdir().unwrap();
+    let mut app = crate::test_support::open_isolated_app_with_settings(
+        disk.path(),
+        "version = 1\n[ui]\npinned_commands = []\n",
+    );
+    let defs = vec![helm_api::UserCommandDefinition {
+        id: "echo-ver".to_owned(),
+        title: "Echo Test Capture".to_owned(),
+        program: std::env::current_exe().unwrap().display().to_string(),
+        args: vec!["--help".to_owned()],
+        cwd: helm_api::UserCommandCwd::ActiveDir,
+        run_mode: helm_api::UserCommandRunMode::Capture,
+        confirm: false,
+    }];
+    app.shell
+        .with_workspace(|ws, registry, _| {
+            helm_core::handle_command(
+                ws,
+                registry,
+                helm_api::Command::SaveUserCommands { commands: defs },
+            )
+        })
+        .unwrap();
+
+    app.open_palette().unwrap();
+    for ch in "Echo Test Capture".chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    let outcome = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(
+        matches!(outcome, super::FeedOutcome::Executed { ref id } if id == "user:echo-ver"),
+        "expected Executed for user:echo-ver, got {outcome:?}"
+    );
+    let runs = app
+        .shell
+        .with_workspace(|ws, registry, keymap| {
+            handle_query(Some(ws), registry, keymap, Query::CmdlineRuns)
+        })
+        .unwrap();
+    match runs {
+        QueryResult::CmdlineRuns(snap) => {
+            assert!(
+                snap.runs
+                    .iter()
+                    .any(|r| r.line.contains("Echo Test Capture")),
+                "expected Echo Test Capture in TUI CmdlineRuns, got {:?}",
+                snap.runs
+            );
+        }
+        other => panic!("expected CmdlineRuns, got {other:?}"),
+    }
+}

@@ -2715,10 +2715,7 @@ mod tests {
         let store = SettingsStore::at(dir.path().join("settings.toml"));
         let expected = Settings {
             ui: UiSettings {
-                pinned_commands: vec![
-                    "user:git-status".to_owned(),
-                    "vcs.git.commit".to_owned(),
-                ],
+                pinned_commands: vec!["user:git-status".to_owned(), "vcs.git.commit".to_owned()],
                 ..UiSettings::default()
             },
             ..Settings::default()
