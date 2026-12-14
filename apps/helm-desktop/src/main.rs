@@ -12,6 +12,9 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
+    if let Some(code) = helm_platform::shell_menu::run_worker_if_requested() {
+        std::process::exit(code);
+    }
     if let Some(code) = helm_core::run_pdf_worker_if_requested() {
         std::process::exit(code);
     }

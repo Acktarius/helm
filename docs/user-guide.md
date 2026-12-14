@@ -110,11 +110,14 @@ its separately named close button to close it without activating it first.
 
 Right-click a file row to open its command menu; Helm first makes that exact row
 the cursor, so actions such as View and Rename target what you clicked. With a
-file list focused, **Shift+F10** opens the same menu for the current cursor.
-Labels and shortcut hints come from the live command registry, so a binding
-changed in Settings appears the next time the menu opens. Use Arrow keys,
-**Home**, **End**, **Enter** / **Space**, and **Escape**; keyboard dismissal
-returns focus to the originating file list.
+file list focused, **Shift+F10** or the **Menu** key opens the same menu for the
+current cursor. On Windows, choose **Windows Explorer Menu…** inside either the
+row or folder menu — or press **Shift+Right-click** or **Ctrl+Shift+F10** — to
+open the native Windows Explorer shell menu (TortoiseGit, TortoiseSVN, 7-Zip,
+etc.) in an isolated helper process. Labels and shortcut hints come from the
+live command registry, so a binding changed in Settings appears the next time
+the menu opens. Use Arrow keys, **Home**, **End**, **Enter** / **Space**, and
+**Escape**; keyboard dismissal returns focus to the originating file list.
 
 Click blank space in a pane — below the last row, or anywhere in an empty
 folder — to make that pane active and clear its marks. The cursor stays where it

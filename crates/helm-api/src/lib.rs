@@ -1664,6 +1664,41 @@ pub struct PropertiesRoute {
     pub paths: Vec<String>,
 }
 
+/// Whether the native OS shell context menu can open for one chosen set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ShellMenuRouteKind {
+    /// Native OS shell context menu (e.g. Windows Explorer `IContextMenu`).
+    System,
+    /// Native shell context menu is unavailable for this target or platform.
+    Unavailable,
+}
+
+/// Target shape for a native shell context menu request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ShellMenuTargetKind {
+    /// One or more files/folders in the same parent directory.
+    Items,
+    /// Background of a folder itself.
+    FolderBackground,
+}
+
+/// Decided native shell context menu route — see [`Query::ShellMenuRoute`].
+///
+/// All-or-nothing by construction: [`Self::paths`] is either every chosen
+/// entry's exact normalized OS path or empty, so a caller never drops an item
+/// silently to make the native menu apply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ShellMenuRoute {
+    pub route: ShellMenuRouteKind,
+    pub target_kind: ShellMenuTargetKind,
+    /// Why the native shell menu is unavailable (`Some` when `route` is
+    /// [`ShellMenuRouteKind::Unavailable`]).
+    pub reason: Option<String>,
+    /// Exact OS paths to hand to the native shell menu. Empty unless `route`
+    /// is [`ShellMenuRouteKind::System`].
+    pub paths: Vec<String>,
+}
+
 /// Pending/Launching can be polled; Failed carries an actionable error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum FileToolState {
@@ -2286,6 +2321,19 @@ pub enum Query {
         folder: FolderTarget,
         /// Same meaning, and the same desktop default, as
         /// [`Self::PropertiesRoute`]'s field.
+        #[serde(default)]
+        probe_support: bool,
+    },
+    /// Decide whether the native OS shell context menu (e.g. Windows Explorer)
+    /// can open for `source`'s chosen set, and return its exact OS paths.
+    ShellMenuRoute {
+        source: FileSource,
+        #[serde(default)]
+        probe_support: bool,
+    },
+    /// [`Self::ShellMenuRoute`] for a captured folder's background itself.
+    FolderShellMenuRoute {
+        folder: FolderTarget,
         #[serde(default)]
         probe_support: bool,
     },
@@ -3085,6 +3133,8 @@ pub enum QueryResult {
     FileExport(FileExport),
     /// Answers [`Query::PropertiesRoute`] — the decision only; nothing opened.
     PropertiesRoute(PropertiesRoute),
+    /// Answers [`Query::ShellMenuRoute`] / [`Query::FolderShellMenuRoute`].
+    ShellMenuRoute(ShellMenuRoute),
     /// Answers [`Query::ListWindow`].
     Window(WindowResult),
     /// Answers [`Query::Workspace`].

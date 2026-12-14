@@ -23,6 +23,7 @@ const registry: CommandInfo[] = [
   command("file.create", "New File", ["Shift+F4"]),
   command("nav.refresh", "Refresh", ["Ctrl+R"]),
   command("view.sort", "Sort By", ["Ctrl+F3"]),
+  command("file.system_menu", "System Context Menu", ["Ctrl+Shift+F10"]),
   command("file.properties", "Properties", ["Alt+Enter"]),
   // Row actions that must never appear on the folder menu.
   command("file.copy", "Copy to Other Pane", ["F5"]),
@@ -194,5 +195,18 @@ describe("folder context menu actions target the captured folder", () => {
       }),
     ).resolves.toBe(false);
     expect(perform).not.toHaveBeenCalled();
+  });
+
+  it("includes Windows Explorer Menu only when systemMenuAvailable is true and maps it to systemMenu", () => {
+    const withoutSystem = commands(projectFolderContextMenu(registry));
+    expect(withoutSystem.some((item) => item.id === "file.system_menu")).toBe(false);
+
+    const withSystem = commands(projectFolderContextMenu(registry, { systemMenuAvailable: true }));
+    const item = withSystem.find((entry) => entry.id === "file.system_menu");
+    expect(item).toMatchObject({
+      title: "Windows Explorer Menu…",
+      shortcut: "Shift+Right-click",
+    });
+    expect(folderMenuAction(item!, scope())).toEqual({ kind: "systemMenu", folder });
   });
 });

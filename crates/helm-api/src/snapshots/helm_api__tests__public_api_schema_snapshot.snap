@@ -28366,6 +28366,56 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Decide whether the native OS shell context menu (e.g. Windows Explorer) can open for `source`'s chosen set, and return its exact OS paths.",
+          "type": "object",
+          "required": [
+            "ShellMenuRoute"
+          ],
+          "properties": {
+            "ShellMenuRoute": {
+              "type": "object",
+              "required": [
+                "source"
+              ],
+              "properties": {
+                "probe_support": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "source": {
+                  "$ref": "#/definitions/FileSource"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "[`Self::ShellMenuRoute`] for a captured folder's background itself.",
+          "type": "object",
+          "required": [
+            "FolderShellMenuRoute"
+          ],
+          "properties": {
+            "FolderShellMenuRoute": {
+              "type": "object",
+              "required": [
+                "folder"
+              ],
+              "properties": {
+                "folder": {
+                  "$ref": "#/definitions/FolderTarget"
+                },
+                "probe_support": {
+                  "default": false,
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Request a bounded window of listing rows for `tab`, addressed by its opaque [`TabId`] rather than by path — two tabs open on the same directory are told apart by which `TabId` a caller names, with no path disambiguation required.\n\n`len` is required — there is no unbounded list query.",
           "type": "object",
           "required": [
@@ -30739,6 +30789,19 @@ expression: rendered
           "properties": {
             "PropertiesRoute": {
               "$ref": "#/definitions/PropertiesRoute"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::ShellMenuRoute`] / [`Query::FolderShellMenuRoute`].",
+          "type": "object",
+          "required": [
+            "ShellMenuRoute"
+          ],
+          "properties": {
+            "ShellMenuRoute": {
+              "$ref": "#/definitions/ShellMenuRoute"
             }
           },
           "additionalProperties": false
@@ -33865,6 +33928,75 @@ expression: rendered
           "type": "boolean"
         }
       }
+    },
+    "ShellMenuRoute": {
+      "description": "Decided native shell context menu route — see [`Query::ShellMenuRoute`].\n\nAll-or-nothing by construction: [`Self::paths`] is either every chosen entry's exact normalized OS path or empty, so a caller never drops an item silently to make the native menu apply.",
+      "type": "object",
+      "required": [
+        "paths",
+        "route",
+        "target_kind"
+      ],
+      "properties": {
+        "paths": {
+          "description": "Exact OS paths to hand to the native shell menu. Empty unless `route` is [`ShellMenuRouteKind::System`].",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reason": {
+          "description": "Why the native shell menu is unavailable (`Some` when `route` is [`ShellMenuRouteKind::Unavailable`]).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "route": {
+          "$ref": "#/definitions/ShellMenuRouteKind"
+        },
+        "target_kind": {
+          "$ref": "#/definitions/ShellMenuTargetKind"
+        }
+      }
+    },
+    "ShellMenuRouteKind": {
+      "description": "Whether the native OS shell context menu can open for one chosen set.",
+      "oneOf": [
+        {
+          "description": "Native OS shell context menu (e.g. Windows Explorer `IContextMenu`).",
+          "type": "string",
+          "enum": [
+            "System"
+          ]
+        },
+        {
+          "description": "Native shell context menu is unavailable for this target or platform.",
+          "type": "string",
+          "enum": [
+            "Unavailable"
+          ]
+        }
+      ]
+    },
+    "ShellMenuTargetKind": {
+      "description": "Target shape for a native shell context menu request.",
+      "oneOf": [
+        {
+          "description": "One or more files/folders in the same parent directory.",
+          "type": "string",
+          "enum": [
+            "Items"
+          ]
+        },
+        {
+          "description": "Background of a folder itself.",
+          "type": "string",
+          "enum": [
+            "FolderBackground"
+          ]
+        }
+      ]
     },
     "SmbIdentity": {
       "description": "Non-secret authoritative identity of an OS-mounted SMB share.",

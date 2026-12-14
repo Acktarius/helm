@@ -130,6 +130,7 @@ mod settings_folder_tree;
 mod settings_json_dry_run;
 mod sftp_fixture_disconnect;
 mod sftp_key_agent_sign_in;
+mod shell_menu;
 mod small_file_bench;
 mod smb_assist;
 mod smb_identity;

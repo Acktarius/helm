@@ -106,6 +106,7 @@ mod managed;
 mod ops_matrix_bench;
 mod project_places;
 mod settings_cli;
+mod shell_menu_cli;
 #[cfg(feature = "dev-fixtures")]
 mod small_file_bench;
 mod space_usage_bench;
@@ -1998,6 +1999,11 @@ poll query group-status or cancel with folders.cancel using that same intent."
     Split(attributes_split::SplitArgs),
     /// Recombine ordered split parts atomically with optional manifest verification.
     Combine(attributes_split::CombineArgs),
+    /// Inspect or invoke native OS shell context menu extensions (Windows Explorer).
+    ShellMenu {
+        #[command(subcommand)]
+        action: shell_menu_cli::ShellMenuAction,
+    },
 }
 
 /// `helm-cli queue` subcommands (task 10.5).
@@ -2881,6 +2887,7 @@ fn run_main_inner() -> Result<i32, CliError> {
             )
         }
         Commands::Connections { action } => run_connections(action),
+        Commands::ShellMenu { action } => shell_menu_cli::run_shell_menu(action),
         Commands::Settings {
             store,
             saved_searches_store,
@@ -6290,6 +6297,12 @@ enum Directive {
     QueryPropertiesRoute {
         pane: PaneSide,
     },
+    /// `query shell-menu-route <pane>`: whether the native OS shell context
+    /// menu can open for the pane's chosen set, and why — `Query::ShellMenuRoute`
+    /// with `probe_support: true`.
+    QueryShellMenuRoute {
+        pane: PaneSide,
+    },
     /// `query export <pane>`: exact chosen file snapshot, including native paths.
     QueryExport {
         pane: PaneSide,
@@ -7266,12 +7279,13 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     let pane = parse_pane(it.next().unwrap_or("").trim())?;
                     Ok(Directive::QueryProjectPlaces { pane })
                 }
-                "export" | "properties-route" | "window" | "pane-chrome" | "favorites-quick-menu" | "selection-summary" | "selection" | "cursor" | "path"
+                "export" | "properties-route" | "shell-menu-route" | "window" | "pane-chrome" | "favorites-quick-menu" | "selection-summary" | "selection" | "cursor" | "path"
                 | "listing-status" | "pending-cut" | "restore-previous" | "reconciliation" => {
                     let pane = parse_pane(it.next().unwrap_or("").trim())?;
                     Ok(match sub {
                         "export" => Directive::QueryExport { pane },
                         "properties-route" => Directive::QueryPropertiesRoute { pane },
+                        "shell-menu-route" => Directive::QueryShellMenuRoute { pane },
                         "window" => Directive::QueryWindow { pane },
                         "pane-chrome" => Directive::QueryPaneChrome { pane },
                         "favorites-quick-menu" => Directive::QueryFavoritesQuickMenu { pane },
@@ -8696,6 +8710,32 @@ pub fn run_workspace_with_queue(
                     ));
                 };
                 print!("{}", json_record("properties-route", &route)?);
+            }
+            Directive::QueryShellMenuRoute { pane } => {
+                let tab = active_tab_id(&mut ws, &ctx, pane)?;
+                let window = window_for_pane(&mut ws, &ctx, pane)?;
+                let result = handle_query(
+                    Some(&mut ws),
+                    &ctx.registry,
+                    &ctx.keymap,
+                    Query::ShellMenuRoute {
+                        source: helm_api::FileSource {
+                            source_id: window.source_id,
+                            pane,
+                            tab,
+                            generation: window.generation,
+                            fallback_index: None,
+                        },
+                        probe_support: true,
+                    },
+                )
+                .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+                let QueryResult::ShellMenuRoute(route) = result else {
+                    return Err(CliError::Msg(
+                        "shell-menu-route query returned an unexpected result".into(),
+                    ));
+                };
+                print!("{}", json_record("shell-menu-route", &route)?);
             }
             Directive::Exec { id, args } => {
                 let args = if id == "locations.connect" {

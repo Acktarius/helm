@@ -468,6 +468,10 @@ chord = "Shift+Delete"
 command = "file.delete_permanent"
 
 [[binding]]
+chord = "Ctrl+Shift+F10"
+command = "file.system_menu"
+
+[[binding]]
 chord = "Shift+F8"
 command = "file.delete_permanent"
 

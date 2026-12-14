@@ -6,7 +6,7 @@ import { paneInitialReading, renderedFileSource } from "./panel/fileSource";
 import { guardInitialReadDispatch } from "./panel/initialReadGuard";
 import { closedTabIsActive } from "./panel/findResultsExit";
 import { fedPaneRestrictionFor, guardFedPaneDispatch } from "./panel/fedPaneRestrictions";
-import type { ColumnWidths, TabSnapshot, FileSource, FileDestination, FileToolPurpose, ProviderKind, TrashCapture } from "./generated/api";
+import type { ColumnWidths, ContextScope, TabSnapshot, FileSource, FileDestination, FileToolPurpose, ProviderKind, TrashCapture } from "./generated/api";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { NativeDragController, type NativeDragEvent } from "./panel/nativeDrag";
@@ -174,6 +174,16 @@ import {
 } from "./overlays/diagnostics";
 import { createPropertiesRouter } from "./overlays/propertiesRoute";
 import { showSystemProperties } from "./overlays/systemProperties";
+import {
+  createShellMenuRouter,
+  samePathList,
+  SHELL_MENU_LOADING_MESSAGE,
+} from "./overlays/shellMenuRoute";
+import {
+  cancelSystemShellMenu,
+  isSystemShellMenuAvailable,
+  showSystemShellMenu,
+} from "./overlays/systemShellMenu";
 import { hotlistPickerSource, routeExecutedShellOverlay } from "./overlays/routing";
 import { createShellCommandActivator } from "./shellCommandRoute";
 const GitChangesOverlay = lazy(() => import("./overlays/GitChangesOverlay").then((m) => ({ default: m.GitChangesOverlay })));
@@ -614,12 +624,16 @@ function Pane(props: {
   onRowActivate: (target: RowActivateTarget) => void;
   /** Row right-click / Shift+F10: shell owns cursor placement and popup state. */
   onContextMenu: (intent: ContextMenuIntent) => void;
+  /** Shift+Right-click / Ctrl+Shift+F10: open native OS shell menu directly. */
+  onSystemContextMenu?: (intent: ContextMenuIntent) => void;
   /** Plain click on blank pane space: activate that pane and clear its marks. */
   onBackgroundClick: (side: PaneSide) => void;
   /** Escape in a pane list with nothing transient to close: clear its marks. */
   onEscapeClearSelection: (side: PaneSide) => void;
   /** Right-click on blank pane space: open the captured folder menu. */
   onBackgroundContextMenu: (intent: FolderContextMenuIntent) => void;
+  /** Shift+Right-click on blank pane space: open native OS folder menu directly. */
+  onBackgroundSystemContextMenu?: (intent: FolderContextMenuIntent, extendedVerbs: boolean) => void;
   /**
    * The shell's one inline rename draft, projected for this pane. The shell
    * passes it to both panes; `isRenameRow` inside the panel decides which row
@@ -924,9 +938,11 @@ function Pane(props: {
                 onRowToggle={(index) => props.onRowToggle(props.pane.side, index)}
                 onRowActivate={props.onRowActivate}
                 onContextMenu={props.onContextMenu}
+                onSystemContextMenu={props.onSystemContextMenu}
                 onBackgroundClick={() => props.onBackgroundClick(props.pane.side)}
                 onEscapeClearSelection={() => props.onEscapeClearSelection(props.pane.side)}
                 onBackgroundContextMenu={props.onBackgroundContextMenu}
+                onBackgroundSystemContextMenu={props.onBackgroundSystemContextMenu}
                 onPointerDragDown={props.onPointerDragDown}
                 onColumnWidthsPreview={props.onColumnWidthsPreview}
                 onColumnWidthsComplete={props.onColumnWidthsComplete}
@@ -1741,6 +1757,337 @@ function App(props: AppProps) {
     openFallback: (reason, folder) => openFileTool("Properties", reason, folder),
     refused: setMessage,
   });
+  const [systemMenuAvailable, setSystemMenuAvailable] = createSignal(false);
+  const [shellMenuActive, setShellMenuActive] = createSignal(false);
+
+  function isDarkThemeActive(): boolean {
+    const attr = document.documentElement.getAttribute("data-theme");
+    if (attr === "dark") return true;
+    if (attr === "light") return false;
+    return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+  }
+
+  function setShellMenuLoadingState(loading: boolean): void {
+    if (loading) {
+      setMessage(SHELL_MENU_LOADING_MESSAGE);
+    } else if (message() === SHELL_MENU_LOADING_MESSAGE) {
+      setMessage(null);
+    }
+  }
+
+  // Single shared router so a second right-click supersedes any in-flight build
+  // and drops stale delegate/invoke results from an earlier popup.
+  const shellMenuRouter = createShellMenuRouter({
+    query,
+    showPopup: showSystemShellMenu,
+    isDarkTheme: isDarkThemeActive,
+    onActiveChange: setShellMenuActive,
+    onLoadingChange: setShellMenuLoadingState,
+    onUnavailable: setMessage,
+    onError: setMessage,
+  });
+
+  function activeRowAnchorForSystemMenu(side: PaneSide): {
+    clientX: number;
+    clientY: number;
+    excludeRect?: [number, number, number, number];
+  } {
+    const list = document.querySelector<HTMLElement>(`[data-testid="${paneRowsTestId(side)}"]`);
+    const cursorRow = list?.querySelector<HTMLElement>(".row--cursor");
+    if (cursorRow != null) {
+      const rect = cursorRow.getBoundingClientRect();
+      return {
+        clientX: rect.left,
+        clientY: rect.bottom,
+        excludeRect: [rect.left, rect.top, rect.right, rect.bottom],
+      };
+    }
+    const rect = list?.getBoundingClientRect();
+    if (rect != null) {
+      return { clientX: rect.left + 24, clientY: rect.top + 32 };
+    }
+    return { clientX: 64, clientY: 64 };
+  }
+
+  async function resolveDelegatedPasteDestination(
+    intent: ContextMenuIntent,
+    source: FileSource,
+    decidedPaths: readonly string[],
+  ): Promise<FileDestination | null> {
+    if (decidedPaths.length === 1) {
+      try {
+        const exported = await query({
+          ExportFiles: {
+            source_id: source.source_id,
+            pane: source.pane,
+            tab: source.tab,
+            generation: source.generation,
+            fallback_index: null,
+            require_native: true,
+          },
+        });
+        if ("FileExport" in exported && exported.FileExport.entries.length === 1) {
+          const entry = exported.FileExport.entries[0];
+          if (entry != null) {
+            const win = await query({ ListWindow: { tab: intent.tab, offset: intent.index, len: 1 } });
+            if ("Window" in win && win.Window.rows[0]?.name === entry.name && win.Window.rows[0].is_dir) {
+              return { pane: intent.side, tab: intent.tab, path: entry.path };
+            }
+          }
+        }
+      } catch {
+        // Fall through to the active pane folder when target metadata cannot be probed.
+      }
+    }
+    return activeFileDestination();
+  }
+
+  async function runSystemMenuForItems(
+    intent: ContextMenuIntent,
+    opts: { extendedVerbs: boolean; keyboard: boolean },
+  ): Promise<void> {
+    const source = intent.source ?? renderedFileSource(intent.side);
+    if (source == null || source.source_id === 0) {
+      setMessage("Windows Explorer menu is unavailable: no active listing.");
+      return;
+    }
+    await shellMenuRouter.routeItems(
+      source,
+      {
+        clientX: intent.anchor.x,
+        clientY: intent.anchor.y,
+        excludeRect: intent.excludeRect,
+        extendedVerbs: opts.extendedVerbs,
+        keyboard: opts.keyboard,
+      },
+      {
+        onCancelled: () => intent.origin.focus(),
+        onInvoked: () => {
+          setStale(intent.tab, (n) => n + 1);
+          requestListingWorkspaceRefresh();
+        },
+        onDelegateToHelm: async (commandId, verb, decidedPaths) => {
+          if (intent.scope == null || !(await validateContextMenuScope(intent))) {
+            setMessage("The selection changed while the Explorer menu was open. Try again.");
+            return;
+          }
+          if (!contextMenuIdentityIsCurrent(intent)) {
+            setMessage("The selection changed while the Explorer menu was open. Try again.");
+            return;
+          }
+          // Re-verify the live chosen set without fallback_index so cursor drift
+          // or mark changes can never redirect a delegated verb to other files.
+          const liveSource: FileSource = { ...source, fallback_index: null };
+          const rechecked = await query({
+            ShellMenuRoute: { source: liveSource, probe_support: false },
+          });
+          if (
+            !("ShellMenuRoute" in rechecked) ||
+            rechecked.ShellMenuRoute.route !== "System" ||
+            !samePathList(rechecked.ShellMenuRoute.paths, decidedPaths)
+          ) {
+            setMessage("The selection changed while the Explorer menu was open. Try again.");
+            return;
+          }
+          if (verb === "paste") {
+            const destination = await resolveDelegatedPasteDestination(
+              intent,
+              liveSource,
+              decidedPaths,
+            );
+            await clipboard.run("file.clipboard_paste", null, destination);
+            return;
+          }
+          if (verb === "cut" || verb === "copy") {
+            await clipboard.run(commandId, liveSource, activeFileDestination());
+            return;
+          }
+          if (requiresInlineRename(commandId)) {
+            if (decidedPaths.length !== 1) {
+              setMessage("Rename requires a single selected item.");
+              return;
+            }
+            renameTargetToOpen = resolveRenameTarget(intent.side, intent.tab, intent.index);
+          }
+          await activateShellCommand(commandId, intent);
+        },
+      },
+    );
+  }
+
+  async function runSystemMenuForFolder(
+    folder: FolderTarget,
+    intent: Pick<FolderContextMenuIntent, "side" | "tab" | "anchor" | "origin" | "scope">,
+    opts: { extendedVerbs: boolean; keyboard: boolean },
+  ): Promise<void> {
+    await shellMenuRouter.routeFolder(
+      folder,
+      {
+        clientX: intent.anchor.x,
+        clientY: intent.anchor.y,
+        extendedVerbs: opts.extendedVerbs,
+        keyboard: opts.keyboard,
+      },
+      {
+        onCancelled: () => intent.origin.focus(),
+        onInvoked: () => {
+          setStale(intent.tab, (n) => n + 1);
+          requestListingWorkspaceRefresh();
+        },
+        onDelegateToHelm: async (commandId, _verb, decidedPaths) => {
+          if (intent.scope == null || !(await validateFolderToken(intent.scope.token))) return;
+          if (!contextMenuIdentityIsCurrent(intent)) {
+            setMessage(FOLDER_MENU_STALE_MESSAGE);
+            return;
+          }
+          const rechecked = await query({
+            FolderShellMenuRoute: { folder, probe_support: false },
+          });
+          if (
+            !("ShellMenuRoute" in rechecked) ||
+            rechecked.ShellMenuRoute.route !== "System" ||
+            !samePathList(rechecked.ShellMenuRoute.paths, decidedPaths)
+          ) {
+            setMessage(FOLDER_MENU_STALE_MESSAGE);
+            return;
+          }
+          if (commandId === "file.clipboard_paste") {
+            await clipboard.run("file.clipboard_paste", null, {
+              pane: folder.pane,
+              tab: folder.tab,
+              path: folder.path,
+            });
+            return;
+          }
+          setMessage("That action is not supported on the folder background.");
+        },
+      },
+    );
+  }
+
+  async function openSystemContextMenu(intent: ContextMenuIntent): Promise<void> {
+    if (!systemMenuAvailable()) {
+      setMessage("Windows Explorer menu is only available on Windows.");
+      return;
+    }
+    setMessage(null);
+    suspendRename("left-the-row");
+    dismissOpenContextMenu();
+    setFolderMenuIntent(null);
+    let capturedScope: ContextScope | null = null;
+    try {
+      if (intent.side !== resolveActiveSide()) {
+        await execute("panel.switch");
+        handleExecutedCommand("panel.switch", undefined, { refresh: false });
+        await refetch();
+      }
+      const result = await execute("select.context_prepare", contextPrepareArgs(intent));
+      if (result == null || !("ContextScope" in result)) return;
+      capturedScope = result.ContextScope;
+      handleExecutedCommand("select.context_prepare");
+      if (capturedScope.parent_only) {
+        setMessage("Windows Explorer menu is unavailable for the parent '..' entry.");
+        return;
+      }
+      if (!contextMenuIdentityIsCurrent(intent)) return;
+      await runSystemMenuForItems(
+        { ...intent, scope: capturedScope },
+        {
+          extendedVerbs: intent.extendedVerbs === true,
+          keyboard: intent.invocation === "keyboard",
+        },
+      );
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (capturedScope != null) {
+        await execute("select.context_release", { token: capturedScope.token }).catch(() => undefined);
+      }
+    }
+  }
+
+  async function openFolderSystemContextMenu(
+    intent: FolderContextMenuIntent,
+    extendedVerbs: boolean,
+  ): Promise<void> {
+    if (!systemMenuAvailable()) {
+      setMessage("Windows Explorer menu is only available on Windows.");
+      return;
+    }
+    setMessage(null);
+    suspendRename("left-the-row");
+    dismissOpenContextMenu();
+    setFolderMenuIntent(null);
+    let capturedScope: ContextScope | null = null;
+    try {
+      if (intent.side !== resolveActiveSide()) {
+        await execute("panel.switch");
+        handleExecutedCommand("panel.switch", undefined, { refresh: false });
+        await refetch();
+      }
+      const result = await execute("select.context_prepare", folderContextPrepareArgs(intent));
+      if (result == null || !("ContextScope" in result) || result.ContextScope.folder == null) {
+        return;
+      }
+      const folder = result.ContextScope.folder;
+      capturedScope = result.ContextScope;
+      if (!contextMenuIdentityIsCurrent(intent)) return;
+      await runSystemMenuForFolder(
+        folder,
+        { ...intent, scope: capturedScope },
+        { extendedVerbs, keyboard: false },
+      );
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (capturedScope != null) {
+        await execute("select.context_release", { token: capturedScope.token }).catch(() => undefined);
+      }
+    }
+  }
+
+  async function openSystemMenuFromActivePane(): Promise<void> {
+    if (!systemMenuAvailable()) {
+      setMessage("Windows Explorer menu is only available on Windows.");
+      return;
+    }
+    const side = resolveActiveSide();
+    const source = renderedFileSource(side);
+    if (source == null || source.source_id === 0) {
+      setMessage("Windows Explorer menu is unavailable: no active listing.");
+      return;
+    }
+    let cursorIndex = source.fallback_index;
+    if (cursorIndex == null) {
+      try {
+        const win = await query({ ListWindow: { tab: source.tab, offset: 0, len: 0 } });
+        if ("Window" in win && win.Window.cursor_index != null) {
+          cursorIndex = win.Window.cursor_index;
+        }
+      } catch {
+        cursorIndex = null;
+      }
+    }
+    if (cursorIndex == null) {
+      setMessage("Windows Explorer menu is unavailable: no active item.");
+      return;
+    }
+    const anchor = activeRowAnchorForSystemMenu(side);
+    const origin =
+      document.querySelector<HTMLElement>(`[data-testid="${paneRowsTestId(side)}"]`) ??
+      document.body;
+    await openSystemContextMenu({
+      side,
+      tab: source.tab,
+      index: cursorIndex,
+      source: { ...source, fallback_index: cursorIndex },
+      anchor: { x: anchor.clientX, y: anchor.clientY },
+      excludeRect: anchor.excludeRect,
+      origin,
+      invocation: "keyboard",
+      extendedVerbs: false,
+    });
+  }
   // Ctrl+Q quick-view (first-class-file-preview): enablement is CORE
   // workspace state, read from the snapshot — no local flag to drift or be
   // lost on restart. The shell keeps only a reload revision the inactive
@@ -4860,6 +5207,7 @@ function App(props: AppProps) {
       else if (target === "connections") setConnectionsOpen(true);
       else if (target === "file-properties") fileToolOpening = propertiesRouter.route();
       else if (target === "open-with") fileToolOpening = openFileTool("OpenWith", null);
+      else if (target === "system-menu") fileToolOpening = openSystemMenuFromActivePane();
     });
     return fileToolOpening;
   }
@@ -5573,6 +5921,11 @@ function App(props: AppProps) {
       await openArgumentPrompt(action.id);
     } else if (action.kind === "properties") {
       await propertiesRouter.routeFolder(action.folder);
+    } else if (action.kind === "systemMenu") {
+      await runSystemMenuForFolder(action.folder, intent, {
+        extendedVerbs: false,
+        keyboard: false,
+      });
     } else {
       try {
         if (action.id === "hotlist.add") {
@@ -5633,6 +5986,13 @@ function App(props: AppProps) {
       isCurrent: contextMenuIdentityIsCurrent,
       validate: validateContextMenuScope,
       route: async (id) => {
+        if (id === "file.system_menu") {
+          await runSystemMenuForItems(intent, {
+            extendedVerbs: false,
+            keyboard: intent.invocation === "keyboard",
+          });
+          return;
+        }
         if (requiresInlineRename(id)) {
           renameTargetToOpen = resolveRenameTarget(intent.side, intent.tab, intent.index);
         }
@@ -5774,7 +6134,7 @@ function App(props: AppProps) {
     multiRenameOpen: multiRenameOpen(),
     connectionsOpen: connectionsOpen(),
     fileToolOpen: fileToolPurpose() != null,
-    contextMenuOpen: contextMenuIntent() != null || openTreeMenus() > 0,
+    contextMenuOpen: contextMenuIntent() != null || openTreeMenus() > 0 || shellMenuActive(),
     transferDetailsOpen: queue.detailsJobId() != null || archiveTests.current() != null,
     transferRequestOpen: coreCommands.transfers.state() != null,
     conflictOpen: conflictQuestionOpen(focusedConflictJob()),
@@ -5804,6 +6164,14 @@ function App(props: AppProps) {
     // to core and answered "this action requires a file route" (NW3). A key
     // pressed on a button or field keeps its own meaning.
     const keyTarget = event.target;
+    if (shellMenuActive()) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape") {
+        void cancelSystemShellMenu();
+      }
+      return;
+    }
     const dockEntryCurrent = dock.entryGuard();
     if (
       activeCatalogueRouteKind() != null &&
@@ -5980,6 +6348,26 @@ function App(props: AppProps) {
     const clearRightAltOnKeyUp = (event: KeyboardEvent) => {
       if (isRightAltEvent(event)) rightAltDown = false;
     };
+    const freezeKeyDuringShellMenu = (event: KeyboardEvent) => {
+      if (!shellMenuActive()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape") {
+        void cancelSystemShellMenu();
+      }
+    };
+    const freezePointerDuringShellMenu = (event: MouseEvent) => {
+      if (!shellMenuActive()) return;
+      // Allow a second right-click to supersede a slow in-flight build.
+      if (event.button === 2) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    window.addEventListener("keydown", freezeKeyDuringShellMenu, true);
+    window.addEventListener("pointerdown", freezePointerDuringShellMenu, true);
+    window.addEventListener("mousedown", freezePointerDuringShellMenu, true);
+    window.addEventListener("click", freezePointerDuringShellMenu, true);
+    window.addEventListener("dblclick", freezePointerDuringShellMenu, true);
     window.addEventListener("mousemove", moveDragPointer, {passive: false});
     window.addEventListener("mousedown", resetDragClick, true);
     window.addEventListener("mouseup", releaseDragPointer);
@@ -5998,6 +6386,11 @@ function App(props: AppProps) {
       favoriteDropMenu.finish();
       nativeDrag.dispose();
       pointerDrag.cancel();
+      window.removeEventListener("keydown", freezeKeyDuringShellMenu, true);
+      window.removeEventListener("pointerdown", freezePointerDuringShellMenu, true);
+      window.removeEventListener("mousedown", freezePointerDuringShellMenu, true);
+      window.removeEventListener("click", freezePointerDuringShellMenu, true);
+      window.removeEventListener("dblclick", freezePointerDuringShellMenu, true);
       window.removeEventListener("mousemove", moveDragPointer);
       window.removeEventListener("mousedown", resetDragClick, true);
       window.removeEventListener("mouseup", releaseDragPointer);
@@ -6247,6 +6640,8 @@ function App(props: AppProps) {
       if (quickViewEnabled()) void quickViewController?.refreshMissing();
     });
 
+    void isSystemShellMenuAvailable().then((available) => setSystemMenuAvailable(available));
+
     void onTrashUpdated((_side, tab) => {
       recordEvent();
       setRevisions(tab, (n) => (n ?? 0) + 1);
@@ -6491,9 +6886,13 @@ function App(props: AppProps) {
                   onRowToggle={(side, index) => routeCheckboxFromMouse(side, index)}
                   onRowActivate={(target) => void activateRowFromMouse(target)}
                   onContextMenu={(intent) => void openContextMenu(intent)}
+                  onSystemContextMenu={(intent) => void openSystemContextMenu(intent)}
                   onBackgroundClick={(side) => void routeBackgroundClickFromMouse(side)}
                   onEscapeClearSelection={(side) => void clearSelectionFromEscape(side)}
                   onBackgroundContextMenu={(intent) => void openFolderContextMenu(intent)}
+                  onBackgroundSystemContextMenu={(intent, extended) =>
+                    void openFolderSystemContextMenu(intent, extended)
+                  }
                   renaming={paneRenameEditorFor(renameDraft())}
                   onRenameText={renameTextChanged}
                   onRenameKey={renameKeyDown}
@@ -6577,9 +6976,13 @@ function App(props: AppProps) {
                   onRowToggle={(side, index) => routeCheckboxFromMouse(side, index)}
                   onRowActivate={(target) => void activateRowFromMouse(target)}
                   onContextMenu={(intent) => void openContextMenu(intent)}
+                  onSystemContextMenu={(intent) => void openSystemContextMenu(intent)}
                   onBackgroundClick={(side) => void routeBackgroundClickFromMouse(side)}
                   onEscapeClearSelection={(side) => void clearSelectionFromEscape(side)}
                   onBackgroundContextMenu={(intent) => void openFolderContextMenu(intent)}
+                  onBackgroundSystemContextMenu={(intent, extended) =>
+                    void openFolderSystemContextMenu(intent, extended)
+                  }
                   renaming={paneRenameEditorFor(renameDraft())}
                   onRenameText={renameTextChanged}
                   onRenameKey={renameKeyDown}
@@ -7445,15 +7848,15 @@ function App(props: AppProps) {
               scope == null ? undefined : formatContextMenuScope(scope)
             }
             entries={
-              // Three ways, because the roster's one availability-gated entry
-              // (Restore Previous Selection) is offered only while core says
-              // the restore would succeed. Everything else projects from the
-              // one shared registry resource exactly as before — the ordinary
-              // menu is still the plain projection, with nothing added.
+              // Availability-gated entries (`select.restore_previous` and Windows
+              // `file.system_menu`) are included only when live state allows them.
               intent.scope?.parent_only === true
                 ? projectContextMenu(fnBarCommands() ?? [], { parentOnly: true })
-                : restorePreviousAvailable(intent.side, intent.tab)
-                  ? projectContextMenu(fnBarCommands() ?? [], { restorePreviousAvailable: true })
+                : restorePreviousAvailable(intent.side, intent.tab) || systemMenuAvailable()
+                  ? projectContextMenu(fnBarCommands() ?? [], {
+                      restorePreviousAvailable: restorePreviousAvailable(intent.side, intent.tab),
+                      systemMenuAvailable: systemMenuAvailable(),
+                    })
                   : projectContextMenu(fnBarCommands() ?? [])
             }
             onActivate={(id) => {
@@ -7499,6 +7902,7 @@ function App(props: AppProps) {
             entries={projectFolderContextMenu(fnBarCommands() ?? [], {
               clipboardBusy: clipboard.busy,
               fed: activeListingKind() === "find_results",
+              systemMenuAvailable: systemMenuAvailable(),
             })}
             onActivate={(_id, entry) => void activateOpenFolderContextMenu(intent, entry)}
             onDismiss={() => setFolderMenuIntent(null)}

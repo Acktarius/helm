@@ -757,6 +757,16 @@ fn build_phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             None,
         ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("file.system_menu"),
+            "System Context Menu",
+            Category::File,
+            Some("Ctrl+Shift+F10"),
+        )
+        .with_description(
+            "Opens the operating system's native context menu (such as Windows Explorer \
+             shell extensions) for the chosen items.",
+        ),
         CommandMeta::new::<RenameArgs>(
             CommandId::new("file.rename"),
             "Rename in Place",

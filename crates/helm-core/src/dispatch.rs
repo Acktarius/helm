@@ -1632,6 +1632,24 @@ fn handle_query_core(
                 workspace.folder_properties_route(&folder, probe_support)?,
             ))
         }
+        Query::ShellMenuRoute {
+            source,
+            probe_support,
+        } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::ShellMenuRoute(
+                workspace.shell_menu_route(source, probe_support)?,
+            ))
+        }
+        Query::FolderShellMenuRoute {
+            folder,
+            probe_support,
+        } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::ShellMenuRoute(
+                workspace.folder_shell_menu_route(&folder, probe_support)?,
+            ))
+        }
         Query::ListWindow { tab, offset, len } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             // `query_list_window` reconciles a watch `Rescan` and applies a

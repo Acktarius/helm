@@ -51,6 +51,11 @@ describe("shellOverlayForCommand", () => {
     );
   });
 
+  it("opens system-menu after file.system_menu", () => {
+    expect(shouldExecuteFromPalette("file.system_menu")).toBe(true);
+    expect(shellOverlayForCommand("file.system_menu")).toBe("system-menu");
+  });
+
   it("returns null for ordinary workspace commands", () => {
     expect(shellOverlayForCommand("nav.parent")).toBeNull();
     // ui.theme_cycle is a UI entry-point no-op too, but it re-applies the

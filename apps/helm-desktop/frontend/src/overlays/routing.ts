@@ -33,7 +33,8 @@ export type ShellOverlayTarget =
   | "multi-rename"
   | "connections"
   | "file-properties"
-  | "open-with";
+  | "open-with"
+  | "system-menu";
 
 /** Which overlay the shell should open for this command id, if any. */
 export function shellOverlayForCommand(id: string): ShellOverlayTarget | null {
@@ -56,6 +57,7 @@ export function shellOverlayForCommand(id: string): ShellOverlayTarget | null {
   if (id === "connections.manager_open") return "connections";
   if (id === "file.properties") return "file-properties";
   if (id === "file.open_with") return "open-with";
+  if (id === "file.system_menu") return "system-menu";
   return null;
 }
 

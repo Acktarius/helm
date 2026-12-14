@@ -32,6 +32,7 @@ file.redo -> Ctrl+Shift+Z
 file.redo -> Ctrl+Y
 file.rename -> F2
 file.rename -> Shift+F6
+file.system_menu -> Ctrl+Shift+F10
 file.trash -> Delete
 file.trash -> F8
 file.undo -> Ctrl+Z

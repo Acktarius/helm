@@ -151,6 +151,7 @@ mod saved_searches;
 mod selection;
 mod selection_summary;
 mod session_persist;
+mod shell_menu;
 mod space_usage;
 mod suggestions;
 mod tab;
@@ -651,6 +652,8 @@ pub struct Workspace {
     /// via [`Self::set_system_properties`]. Core only ever asks it whether the
     /// route is reachable — the handoff itself is the shell's, off this lock.
     system_properties: Arc<dyn helm_platform::file_properties::SystemProperties>,
+    /// Injectable native OS shell context menu route (`file.system_menu`).
+    shell_menu: Arc<dyn helm_platform::shell_menu::ShellMenuService>,
     multi_rename: multi_rename::MultiRenameState,
     /// Last apply job, used only to compare preview ownership with global undo.
     last_multi_rename_apply_job: Option<helm_api::JobId>,
@@ -1112,6 +1115,7 @@ impl Workspace {
             executable_launcher: activate::default_executable_launcher(),
             pending_executable_launch: None,
             system_properties: file_properties::default_system_properties(),
+            shell_menu: shell_menu::default_shell_menu(),
             multi_rename: Default::default(),
             last_multi_rename_apply_job: None,
             operation_captures: Vec::new(),

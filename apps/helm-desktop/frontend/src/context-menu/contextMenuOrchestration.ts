@@ -7,6 +7,10 @@ export interface ContextMenuIntent {
   tab: number;
   index: number;
   anchor: Point;
+  /** Optional CSS-pixel rect of the anchored row (for native popup rcExclude). */
+  excludeRect?: [number, number, number, number];
+  /** Request extended Windows Explorer verbs (when Shift is held on click). */
+  extendedVerbs?: boolean;
   origin: HTMLElement;
   invocation?: "pointer" | "keyboard";
   scope?: ContextScope;
@@ -132,6 +136,7 @@ export function deriveKeyboardContextMenuIntent(
     tab: target.tab,
     index: cursorIndex,
     anchor: { x: bounds.left, y: bounds.bottom },
+    excludeRect: [bounds.left, bounds.top, bounds.right, bounds.bottom],
     origin: target.origin,
     invocation: "keyboard",
   };

@@ -61,6 +61,7 @@ mod queue_loop;
 pub mod saved_searches_file;
 pub mod session_file;
 pub mod settings_file;
+mod shell_menu;
 mod smb_signin;
 mod state;
 pub mod suggestions_file;
@@ -152,6 +153,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
         .manage(acceptance::AcceptanceEventProbe::new(mode, root.clone()))
         .manage(clipboard::ClipboardState::default())
         .manage(drag_drop::DragState::default())
+        .manage(shell_menu::ShellMenuState::default())
         .setup(move |app| {
             drag_drop::setup(app).map_err(std::io::Error::other)?;
             #[cfg(target_os = "linux")]
@@ -243,6 +245,9 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             drag_drop::drag_claim,
             drag_drop::drag_finish,
             file_properties::show_system_properties,
+            shell_menu::shell_menu_available,
+            shell_menu::show_system_shell_menu,
+            shell_menu::cancel_system_shell_menu,
             file_type_icons::resolve_file_type_icons,
             editor_picker::pick_editor_executable,
             editor_picker::pick_terminal_executable,

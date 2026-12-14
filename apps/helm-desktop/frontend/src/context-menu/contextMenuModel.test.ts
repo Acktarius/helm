@@ -29,6 +29,7 @@ const LIVE_REGISTRY: CommandInfo[] = [
   command("file.rename", "Rename", ["Shift+F6"]),
   command("select.toggle_size", "Calculate Directory Size", ["Space"]),
   command("file.open_with", "Open With", []),
+  command("file.system_menu", "System Context Menu", ["Ctrl+Shift+F10"]),
   command("file.copy_names", "Copy Names to Clipboard", []),
   command("file.properties", "Properties", []),
   command("select.restore_previous", "Restore Previous Selection", []),
@@ -40,12 +41,17 @@ const LIVE_REGISTRY: CommandInfo[] = [
 describe("context-menu registry projector", () => {
   it("uses the desktop roster order, short menu labels and live bindings (UX-26)", () => {
     // Every roster entry offerable at once, so the projection can be compared
-    // against the WHOLE roster: `select.restore_previous` is the one entry
-    // core gates on availability, so its gate is opened here on purpose.
-    const projected = projectContextMenu(LIVE_REGISTRY, { restorePreviousAvailable: true });
+    // against the WHOLE roster: availability-gated entries (`select.restore_previous`
+    // and Windows `file.system_menu`) are opened here on purpose.
+    const projected = projectContextMenu(LIVE_REGISTRY, {
+      restorePreviousAvailable: true,
+      systemMenuAvailable: true,
+    });
     expect(projected.map((entry) => (entry.kind === "command" ? entry.id : "separator"))).toEqual(
       CONTEXT_MENU_ROSTER.map((entry) => (entry.kind === "command" ? entry.id : "separator")),
     );
+    expect(projected.find((entry) => entry.kind === "command" && entry.id === "file.system_menu"))
+      .toMatchObject({ title: "Windows Explorer Menu…", shortcut: "Shift+Right-click" });
     expect(projected[0]).toMatchObject({
       kind: "command",
       id: "file.activate",

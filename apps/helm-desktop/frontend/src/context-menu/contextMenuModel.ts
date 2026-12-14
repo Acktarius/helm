@@ -35,6 +35,8 @@ export const CONTEXT_MENU_TEST_ID = "context-menu";
 export interface ContextMenuAvailability {
   /** `TabSnapshot.restore_previous_available` for that tab. */
   restorePreviousAvailable?: boolean;
+  /** True on Windows where the isolated Explorer context menu host is available. */
+  systemMenuAvailable?: boolean;
 }
 
 /** Desktop-owned order; shortcut hints still come from the live registry. */
@@ -44,6 +46,7 @@ export const CONTEXT_MENU_ROSTER: readonly ContextMenuRosterEntry[] = [
   { kind: "command", id: "view.quick_toggle" },
   { kind: "command", id: "file.edit" },
   { kind: "command", id: "file.open_with" },
+  { kind: "command", id: "file.system_menu" },
   { kind: "separator" },
   { kind: "command", id: "file.clipboard_cut" },
   { kind: "command", id: "file.clipboard_copy" },
@@ -79,6 +82,7 @@ export const CONTEXT_MENU_LABELS: Readonly<Record<string, string>> = {
   "view.quick_toggle": "Quick View",
   "file.edit": "Edit",
   "file.open_with": "Open With…",
+  "file.system_menu": "Windows Explorer Menu…",
   "file.clipboard_cut": "Cut",
   "file.clipboard_copy": "Copy",
   "file.clipboard_paste": "Paste",
@@ -109,6 +113,7 @@ export const CONTEXT_MENU_LABELS: Readonly<Record<string, string>> = {
  */
 const AVAILABILITY_GATED: Readonly<Record<string, keyof ContextMenuAvailability>> = {
   "select.restore_previous": "restorePreviousAvailable",
+  "file.system_menu": "systemMenuAvailable",
 };
 
 /**
@@ -175,11 +180,15 @@ export function projectContextMenu(
     if (gate != null && options?.[gate] !== true) continue;
     const command = byId.get(rosterEntry.id);
     if (command == null) continue;
+    const shortcut =
+      command.id === "file.system_menu"
+        ? "Shift+Right-click"
+        : formatContextMenuShortcut(command.bindings);
     groups[groups.length - 1]?.push({
       kind: "command",
       id: command.id,
       title: rosterEntry.alias?.title ?? CONTEXT_MENU_LABELS[command.id] ?? command.title,
-      shortcut: formatContextMenuShortcut(command.bindings),
+      shortcut,
       testId: rosterEntry.alias?.testId ?? contextMenuItemTestId(command.id),
     });
   }

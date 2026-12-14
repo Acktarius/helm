@@ -52,6 +52,8 @@ export interface FolderMenuAvailability {
   clipboardBusy?: boolean;
   /** The pane shows fed find results: Refresh would drop them. */
   fed?: boolean;
+  /** True on Windows where the isolated Explorer context menu host is available. */
+  systemMenuAvailable?: boolean;
 }
 
 type FolderRosterEntry =
@@ -76,6 +78,7 @@ export const FOLDER_CONTEXT_MENU_ROSTER: readonly FolderRosterEntry[] = [
   { kind: "command", id: "nav.refresh" },
   ...SORT_COLUMNS.map((sort): FolderRosterEntry => ({ kind: "command", id: "view.sort", sort })),
   { kind: "separator" },
+  { kind: "command", id: "file.system_menu" },
   { kind: "command", id: "file.properties" },
 ];
 
@@ -107,14 +110,25 @@ export function projectFolderContextMenu(
     }
     const command = byId.get(rosterEntry.id);
     if (command == null) continue;
+    if (command.id === "file.system_menu" && availability.systemMenuAvailable !== true) continue;
     const sort = rosterEntry.sort;
     const entry: ContextMenuCommand = {
       kind: "command",
       id: command.id,
-      title: sort == null ? command.title : `${command.title} ${sort.label}`,
+      title:
+        command.id === "file.system_menu"
+          ? "Windows Explorer Menu…"
+          : sort == null
+            ? command.title
+            : `${command.title} ${sort.label}`,
       // The registry lists all Sort chords on one id without saying which
       // column each binds, so a column item shows none rather than a guess.
-      shortcut: sort == null ? formatContextMenuShortcut(command.bindings) : "",
+      shortcut:
+        command.id === "file.system_menu"
+          ? "Shift+Right-click"
+          : sort == null
+            ? formatContextMenuShortcut(command.bindings)
+            : "",
       testId: contextMenuItemTestId(
         sort == null ? `folder.${command.id}` : `folder.${command.id}.${sort.key.toLowerCase()}`,
       ),
@@ -142,7 +156,8 @@ export type FolderMenuAction =
   | { kind: "paste"; destination: FileDestination }
   | { kind: "name"; id: string; token: number }
   | { kind: "execute"; id: string; args?: Record<string, unknown> }
-  | { kind: "properties"; folder: FolderTarget };
+  | { kind: "properties"; folder: FolderTarget }
+  | { kind: "systemMenu"; folder: FolderTarget };
 
 /** Map an entry to its folder action; `null` without a typed folder scope. */
 export function folderMenuAction(
@@ -165,6 +180,8 @@ export function folderMenuAction(
       return entry.args == null ? null : { kind: "execute", id: "view.sort", args: entry.args };
     case "file.properties":
       return { kind: "properties", folder };
+    case "file.system_menu":
+      return { kind: "systemMenu", folder };
     default:
       return null;
   }

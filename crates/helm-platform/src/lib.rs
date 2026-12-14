@@ -186,6 +186,7 @@ mod rename_no_replace;
 pub mod scheduler;
 pub mod shell;
 pub mod shell_hook;
+pub mod shell_menu;
 pub mod smb_mount;
 pub mod smb_network;
 pub mod terminal;

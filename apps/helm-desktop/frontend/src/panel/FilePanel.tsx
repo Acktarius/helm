@@ -274,12 +274,16 @@ export interface FilePanelProps {
   onRowActivate: (target: RowActivateTarget) => void;
   /** Right-click or Shift+F10: report a shell-owned menu-open intent. */
   onContextMenu: (intent: ContextMenuIntent) => void;
+  /** Shift+Right-click (on release) or Ctrl+Shift+F10: open native OS shell menu directly. */
+  onSystemContextMenu?: (intent: ContextMenuIntent) => void;
   /** Plain click on blank pane space: the shell activates the pane and clears marks. */
   onBackgroundClick: () => void;
   /** Escape in the list with nothing transient left to close: clear the marks (UX-13). */
   onEscapeClearSelection?: () => void;
   /** Right-click on blank pane space: report a folder menu-open intent. */
   onBackgroundContextMenu: (intent: FolderContextMenuIntent) => void;
+  /** Shift+Right-click on blank pane space (on release): open native OS folder menu directly. */
+  onBackgroundSystemContextMenu?: (intent: FolderContextMenuIntent, extendedVerbs: boolean) => void;
   onPointerDragDown: (source: FileSource, kind: ProviderKind, x: number, y: number) => void;
   /**
    * The row an inline rename editor is open on plus the shell-owned draft
@@ -1619,7 +1623,9 @@ export function FilePanel(props: FilePanelProps) {
   }
 
   function openKeyboardContextMenu(event: KeyboardEvent) {
-    if (event.key !== "F10" || !event.shiftKey || scroller == null) return;
+    const isShiftF10 = !(event.key !== "F10" || !event.shiftKey);
+    const isMenuKey = event.key === "ContextMenu";
+    if ((!isShiftF10 && !isMenuKey) || scroller == null) return;
     event.preventDefault();
     event.stopPropagation();
     const activeId = renderedCursorOptionId();
@@ -1633,7 +1639,12 @@ export function FilePanel(props: FilePanelProps) {
       origin: scroller,
       rowForIndex: () => activeId == null ? null : document.getElementById(activeId),
     });
-    if (intent != null) props.onContextMenu({ ...intent, invocation: "keyboard" });
+    if (intent == null) return;
+    if (isShiftF10 && event.ctrlKey && props.onSystemContextMenu != null) {
+      props.onSystemContextMenu({ ...intent, invocation: "keyboard", extendedVerbs: false });
+      return;
+    }
+    props.onContextMenu({ ...intent, invocation: "keyboard" });
   }
 
   let rightPointerMenuIndex: number | null = null;
@@ -1653,12 +1664,30 @@ export function FilePanel(props: FilePanelProps) {
 
   function openRightPointerContextMenu(event: MouseEvent, index: number) {
     if (event.button !== 2) return;
+    // Shift+Right-click opens the native Explorer menu on button release
+    // (`contextmenu`) so releasing the mouse button never selects a native item.
+    if (event.shiftKey && props.onSystemContextMenu != null) return;
     rightPointerMenuIndex = index;
     publishRowContextMenu(event, index);
   }
 
   function openNativeContextMenu(event: MouseEvent, index: number) {
     event.preventDefault();
+    if (event.shiftKey && props.onSystemContextMenu != null) {
+      rightPointerMenuIndex = null;
+      if (scroller == null) return;
+      props.onSystemContextMenu({
+        side: props.side,
+        tab: props.tab,
+        index,
+        invocation: "pointer",
+        extendedVerbs: true,
+        source: {pane:props.side,tab:props.tab,source_id:window_()?.source_id ?? 0,generation:window_()?.generation ?? 0,fallback_index:index},
+        anchor: { x: event.clientX, y: event.clientY },
+        origin: scroller,
+      });
+      return;
+    }
     if (rightPointerMenuIndex === index) {
       rightPointerMenuIndex = null;
       return;
@@ -1671,18 +1700,26 @@ export function FilePanel(props: FilePanelProps) {
   // started on a row, so rows keep their click, checkbox and drag behavior.
   const backgroundPointer = createPaneBackgroundPointer();
 
-  function publishBackgroundContextMenu(event: MouseEvent, trigger?: HTMLButtonElement) {
+  function buildBackgroundContextMenuIntent(
+    event: MouseEvent,
+    trigger?: HTMLButtonElement,
+  ): FolderContextMenuIntent | null {
     const rendered = window_();
-    if (scroller == null || rendered == null) return;
+    if (scroller == null || rendered == null) return null;
     const rect = trigger?.getBoundingClientRect();
-    props.onBackgroundContextMenu({
+    return {
       kind: "folder",
       side: props.side,
       tab: props.tab,
       source: {pane:props.side,tab:props.tab,source_id:rendered.source_id ?? 0,generation:rendered.generation,fallback_index:null},
       anchor: rect ? { x: rect.left, y: rect.bottom } : { x: event.clientX, y: event.clientY },
       origin: trigger ?? scroller,
-    });
+    };
+  }
+
+  function publishBackgroundContextMenu(event: MouseEvent, trigger?: HTMLButtonElement) {
+    const intent = buildBackgroundContextMenuIntent(event, trigger);
+    if (intent != null) props.onBackgroundContextMenu(intent);
   }
 
   function openFolderMenu(event: MouseEvent) {
@@ -1691,6 +1728,7 @@ export function FilePanel(props: FilePanelProps) {
   }
 
   function handleBackgroundMouseDown(event: MouseEvent) {
+    if (event.button === 2 && event.shiftKey && props.onBackgroundSystemContextMenu != null) return;
     if (backgroundPointer.mouseDown(event) === "menu") publishBackgroundContextMenu(event);
   }
 
@@ -1703,7 +1741,13 @@ export function FilePanel(props: FilePanelProps) {
 
   function handleBackgroundContextMenu(event: MouseEvent) {
     event.preventDefault();
-    if (backgroundPointer.contextMenu(event)) publishBackgroundContextMenu(event);
+    if (!backgroundPointer.contextMenu(event)) return;
+    if (event.shiftKey && props.onBackgroundSystemContextMenu != null) {
+      const intent = buildBackgroundContextMenuIntent(event);
+      if (intent != null) props.onBackgroundSystemContextMenu(intent, true);
+      return;
+    }
+    publishBackgroundContextMenu(event);
   }
 
   return (
