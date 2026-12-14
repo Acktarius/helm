@@ -405,6 +405,24 @@ pub fn parse_context_menu_mode(raw: &str) -> Result<helm_api::ContextMenuMode, S
     }
 }
 
+/// Parse the stored row hover tint colour and name the available choices on error.
+pub fn parse_row_hover_color(raw: &str) -> Result<helm_api::RowHoverColorChoice, SettingsError> {
+    use helm_api::RowHoverColorChoice;
+
+    match raw {
+        "subtle" => Ok(RowHoverColorChoice::Subtle),
+        "teal" => Ok(RowHoverColorChoice::Teal),
+        "green" => Ok(RowHoverColorChoice::Green),
+        "purple" => Ok(RowHoverColorChoice::Purple),
+        "rose" => Ok(RowHoverColorChoice::Rose),
+        other => Err(SettingsError::InvalidChoice {
+            key: "ui.row_hover_color".to_owned(),
+            value: other.to_owned(),
+            expected: "subtle | teal | green | purple | rose".to_owned(),
+        }),
+    }
+}
+
 /// Parse the stored folder tree layout and name the available choices on error.
 pub fn parse_folder_tree_layout(raw: &str) -> Result<helm_api::FolderTreeLayout, SettingsError> {
     use helm_api::FolderTreeLayout;
@@ -448,6 +466,10 @@ pub struct UiSettings {
     pub selection_style: SelectionStyleChoice,
     /// Selected row fill opacity in percent (`15..=100`); default `100`.
     pub selection_opacity: u8,
+    /// Highlight the file row under the mouse pointer; default `true`.
+    pub row_hover: bool,
+    /// Tint colour for hovered file rows when `row_hover` is `true`; default `subtle`.
+    pub row_hover_color: helm_api::RowHoverColorChoice,
     /// Listing Ext/Size/Modified widths the user dragged (UX-23); `None`
     /// until the first resize, which leaves the frontend's own defaults.
     pub column_widths: Option<helm_api::ColumnWidths>,
@@ -468,6 +490,8 @@ impl Default for UiSettings {
             cursor_style: CursorStyleChoice::Outline,
             selection_style: SelectionStyleChoice::Fill,
             selection_opacity: SELECTION_OPACITY_DEFAULT,
+            row_hover: true,
+            row_hover_color: helm_api::RowHoverColorChoice::Subtle,
             column_widths: None,
         }
     }
@@ -1215,6 +1239,8 @@ impl SettingsStore {
                 cursor_style: settings.ui.cursor_style.as_str(),
                 selection_style: settings.ui.selection_style.as_str(),
                 selection_opacity: settings.ui.selection_opacity,
+                row_hover: settings.ui.row_hover,
+                row_hover_color: settings.ui.row_hover_color.as_str(),
                 column_widths: settings.ui.column_widths,
             },
             keymap: RawKeymapSettingsOut {
@@ -1406,6 +1432,10 @@ struct RawUiSettings {
     #[serde(default)]
     selection_opacity: Option<i64>,
     #[serde(default)]
+    row_hover: Option<bool>,
+    #[serde(default)]
+    row_hover_color: Option<toml::Value>,
+    #[serde(default)]
     column_widths: Option<RawColumnWidths>,
 }
 
@@ -1569,6 +1599,8 @@ struct RawUiSettingsOut<'a> {
     cursor_style: &'a str,
     selection_style: &'a str,
     selection_opacity: u8,
+    row_hover: bool,
+    row_hover_color: &'a str,
     /// Last: a nested `[ui.column_widths]` table must follow the scalars.
     #[serde(skip_serializing_if = "Option::is_none")]
     column_widths: Option<helm_api::ColumnWidths>,
@@ -1851,6 +1883,18 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         None => SELECTION_OPACITY_DEFAULT,
     };
 
+    let row_hover = doc.ui.row_hover.unwrap_or(true);
+    let row_hover_color = doc
+        .ui
+        .row_hover_color
+        .as_ref()
+        .map(|value| match value.as_str() {
+            Some(raw) => parse_row_hover_color(raw),
+            None => parse_row_hover_color(&value.to_string()),
+        })
+        .transpose()?
+        .unwrap_or_default();
+
     let column_widths = match doc.ui.column_widths {
         Some(raw) => Some(validate_column_widths(raw.ext, raw.size, raw.modified)?),
         None => None,
@@ -1900,6 +1944,8 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
             cursor_style,
             selection_style,
             selection_opacity,
+            row_hover,
+            row_hover_color,
             column_widths,
         },
         keymap: KeymapSettings {
@@ -2558,6 +2604,49 @@ mod tests {
             std::fs::read_to_string(store.path()).expect("file unchanged"),
             before
         );
+    }
+
+    #[test]
+    fn row_hover_and_color_default_round_trip_and_validate() {
+        let (_dir, store) = store_with("version = 1\n[ui]\ntheme = \"dark\"\n");
+        let loaded = store.load().expect("absent row_hover settings default");
+        assert!(loaded.ui.row_hover);
+        assert_eq!(
+            loaded.ui.row_hover_color,
+            helm_api::RowHoverColorChoice::Subtle
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        for color in [
+            helm_api::RowHoverColorChoice::Subtle,
+            helm_api::RowHoverColorChoice::Teal,
+            helm_api::RowHoverColorChoice::Green,
+            helm_api::RowHoverColorChoice::Purple,
+            helm_api::RowHoverColorChoice::Rose,
+        ] {
+            let expected = Settings {
+                ui: UiSettings {
+                    row_hover: false,
+                    row_hover_color: color,
+                    ..UiSettings::default()
+                },
+                ..Settings::default()
+            };
+            store.save(&expected).expect("save row hover settings");
+            let on_disk = std::fs::read_to_string(store.path()).expect("read saved settings");
+            assert!(on_disk.contains("row_hover = false"));
+            assert!(on_disk.contains(&format!("row_hover_color = \"{}\"", color.as_str())));
+            let reloaded = store.load().expect("reload row hover settings");
+            assert!(!reloaded.ui.row_hover);
+            assert_eq!(reloaded.ui.row_hover_color, color);
+        }
+
+        let (_dir, bad_color) = store_with("version = 1\n[ui]\nrow_hover_color = \"gold\"\n");
+        let err = bad_color
+            .load()
+            .expect_err("unknown row_hover_color must fail");
+        assert!(err.to_string().contains("ui.row_hover_color"));
     }
 
     #[test]
@@ -3380,6 +3469,8 @@ mod tests {
                 cursor_style: CursorStyleChoice::Outline,
                 selection_style: SelectionStyleChoice::Fill,
                 selection_opacity: SELECTION_OPACITY_DEFAULT,
+                row_hover: true,
+                row_hover_color: helm_api::RowHoverColorChoice::Subtle,
                 column_widths: None,
             },
             ..Settings::default()

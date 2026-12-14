@@ -17,6 +17,15 @@ import {
   type SettingsSearchEntry,
 } from "./settingsSearch";
 
+it("finds the row hover visibility and color settings by plain terms and ids", () => {
+  for (const text of ["hover", "mouse", "ui.row_hover"]) {
+    expect(searchSettings(text).map(entry => entry.id)).toContain("appearance.row-hover");
+  }
+  for (const text of ["hover color", "teal", "ui.row_hover_color"]) {
+    expect(searchSettings(text).map(entry => entry.id)).toContain("appearance.row-hover-color");
+  }
+});
+
 it("finds the filename typing mode by its user-facing terms", () => {
   for (const text of ["type-to-jump", "ctrl+alt", "Find filenames by typing"]) {
     expect(searchSettings(text).map(entry => entry.id)).toContain("keymap.quick_search");
@@ -55,6 +64,8 @@ const CONTRACT_CONTROLS: readonly {
   { id: "appearance.cursor-style", section: "appearance", label: "Active row" },
   { id: "appearance.selection-style", section: "appearance", label: "Selected rows" },
   { id: "appearance.selection-opacity", section: "appearance", label: "Selection opacity" },
+  { id: "appearance.row-hover", section: "appearance", label: "Row hover highlight" },
+  { id: "appearance.row-hover-color", section: "appearance", label: "Row hover color" },
   { id: "ui.folder_tree", section: "appearance", label: "Folder tree" },
   { id: "file-colors", section: "file-colors", label: "File colours" },
   { id: "keymap.preset", section: "keymap", label: "Keymap preset" },

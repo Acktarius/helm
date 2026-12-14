@@ -6360,6 +6360,20 @@ expression: rendered
                     "null"
                   ]
                 },
+                "row_hover": {
+                  "description": "Show or hide the mouse hover highlight on file rows (`[ui] row_hover`).",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "row_hover_color": {
+                  "description": "Tint colour for hovered file rows (`subtle | teal | green | purple | rose`). Core validates the choice.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "selection_opacity": {
                   "description": "`[ui] selection_opacity` — `15..=100` percent. Signed `i64` like `pane_split_percent` so out-of-range values survive deserialization and earn [`ApiErrorKind::SettingsInvalidRange`].",
                   "default": null,
@@ -33283,6 +33297,46 @@ expression: rendered
         }
       }
     },
+    "RowHoverColorChoice": {
+      "description": "Tint colour for hovered file rows in the desktop panes (`[ui] row_hover_color`).\n\nEvery choice stays visually distinct from both the active cursor row (brass) and marked rows (blue).",
+      "oneOf": [
+        {
+          "description": "Quiet neutral surface lift (default).",
+          "type": "string",
+          "enum": [
+            "subtle"
+          ]
+        },
+        {
+          "description": "Soft teal tint.",
+          "type": "string",
+          "enum": [
+            "teal"
+          ]
+        },
+        {
+          "description": "Soft green tint.",
+          "type": "string",
+          "enum": [
+            "green"
+          ]
+        },
+        {
+          "description": "Soft purple tint.",
+          "type": "string",
+          "enum": [
+            "purple"
+          ]
+        },
+        {
+          "description": "Soft rose tint.",
+          "type": "string",
+          "enum": [
+            "rose"
+          ]
+        }
+      ]
+    },
     "SafetySettingsSnapshot": {
       "description": "The `[safety]` settings section, on the wire — part of [`SettingsSnapshot`].",
       "type": "object",
@@ -36543,6 +36597,20 @@ expression: rendered
           "type": "integer",
           "format": "uint8",
           "minimum": 0.0
+        },
+        "row_hover": {
+          "description": "Highlight the file row under the mouse pointer; default `true`.",
+          "default": true,
+          "type": "boolean"
+        },
+        "row_hover_color": {
+          "description": "Tint colour for hovered file rows when `row_hover` is `true`; default `subtle`.",
+          "default": "subtle",
+          "allOf": [
+            {
+              "$ref": "#/definitions/RowHoverColorChoice"
+            }
+          ]
         },
         "selection_opacity": {
           "description": "Selected row fill opacity in percent (`15..=100`); default `100`.\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",

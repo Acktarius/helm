@@ -14,15 +14,19 @@ import {
   applyCursorStyle,
   applyDensity,
   applyIconSize,
+  applyRowHover,
+  applyRowHoverColor,
   applySelectionOpacity,
   applySelectionStyle,
   applyTheme,
   EXPLICIT_CURSOR_STYLES,
   EXPLICIT_DENSITIES,
   EXPLICIT_ICON_SIZES,
+  EXPLICIT_ROW_HOVER_COLORS,
   EXPLICIT_SELECTION_STYLES,
   EXPLICIT_THEMES,
   normalizeSelectionOpacity,
+  ROW_HOVER_DEFAULT,
   SELECTION_OPACITY_DEFAULT,
 } from "../theme";
 import { SettingChoiceController } from "./setting-controls";
@@ -31,6 +35,7 @@ import type {
   DensityChoice,
   IconSizeChoice,
   QueryResult,
+  RowHoverColorChoice,
   SelectionStyleChoice,
   ThemeChoice,
 } from "../generated/api";
@@ -657,4 +662,108 @@ export async function selectSelectionOpacity(opacity: number): Promise<number> {
   const persisted = await loadSelectionOpacity();
   applySelectionOpacity(persisted);
   return persisted;
+}
+
+// -------------------------------------------------------------- row hover ---
+
+export interface RowHoverColorOption {
+  id: RowHoverColorChoice;
+  label: string;
+}
+
+const EXPLICIT_ROW_HOVER_COLOR_LABELS: Record<string, string> = {
+  teal: "Teal",
+  green: "Green",
+  purple: "Purple",
+  rose: "Rose",
+};
+
+export const ROW_HOVER_COLOR_OPTIONS: readonly RowHoverColorOption[] = [
+  { id: "subtle", label: "Subtle" },
+  ...Array.from(EXPLICIT_ROW_HOVER_COLORS, (id) => ({
+    id,
+    label: EXPLICIT_ROW_HOVER_COLOR_LABELS[id] ?? id,
+  })),
+];
+
+export async function loadRowHover(): Promise<boolean> {
+  const result: QueryResult = await query("Settings");
+  if (!("Settings" in result)) {
+    throw new Error(`expected a Settings result, got ${Object.keys(result)[0]}`);
+  }
+  return result.Settings.ui.row_hover ?? ROW_HOVER_DEFAULT;
+}
+
+export async function selectRowHover(enabled: boolean): Promise<boolean> {
+  await dispatch({ UpdateSettings: { row_hover: enabled } });
+  const persisted = await loadRowHover();
+  applyRowHover(persisted);
+  return persisted;
+}
+
+export async function loadRowHoverColor(): Promise<RowHoverColorChoice> {
+  const result: QueryResult = await query("Settings");
+  if (!("Settings" in result)) {
+    throw new Error(`expected a Settings result, got ${Object.keys(result)[0]}`);
+  }
+  return result.Settings.ui.row_hover_color ?? "subtle";
+}
+
+export async function selectRowHoverColor(
+  color: RowHoverColorChoice,
+): Promise<RowHoverColorChoice> {
+  await dispatch({ UpdateSettings: { row_hover_color: color } });
+  const persisted = await loadRowHoverColor();
+  applyRowHoverColor(persisted);
+  return persisted;
+}
+
+export function rowHoverColorOptionIndex(color: RowHoverColorChoice | null): number {
+  const found = ROW_HOVER_COLOR_OPTIONS.findIndex((option) => option.id === color);
+  return found === -1 ? 0 : found;
+}
+
+export interface RowHoverColorListCallbacks {
+  onHighlightChange: (index: number) => void;
+  onRowHoverColorApplied: (color: RowHoverColorChoice) => void;
+  onError: (message: string | null) => void;
+}
+
+export class RowHoverColorListController {
+  readonly #choice: SettingChoiceController<RowHoverColorChoice>;
+
+  constructor(
+    callbacks: RowHoverColorListCallbacks,
+    write: (color: RowHoverColorChoice) => Promise<RowHoverColorChoice> = selectRowHoverColor,
+  ) {
+    this.#choice = new SettingChoiceController<RowHoverColorChoice>(
+      ROW_HOVER_COLOR_OPTIONS,
+      write,
+      {
+        onHighlightChange: (index) => callbacks.onHighlightChange(index),
+        onApplied: (color) => callbacks.onRowHoverColorApplied(color),
+        onError: (message) => callbacks.onError(message),
+      },
+    );
+  }
+
+  initialize(color: RowHoverColorChoice): void {
+    this.#choice.initialize(color);
+  }
+
+  highlightIndex(): number {
+    return this.#choice.highlightIndex();
+  }
+
+  move(delta: number): void {
+    this.#choice.move(delta);
+  }
+
+  select(index: number): Promise<void> {
+    return this.#choice.select(index);
+  }
+
+  confirmHighlighted(): Promise<void> {
+    return this.#choice.confirmHighlighted();
+  }
 }

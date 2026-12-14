@@ -366,6 +366,8 @@ import {
   applyCursorStyle,
   applyDensity,
   applyIconSize,
+  applyRowHover,
+  applyRowHoverColor,
   applySelectionOpacity,
   applySelectionStyle,
   applyTheme,
@@ -522,6 +524,8 @@ async function loadAndApplyTheme(): Promise<SettingsSnapshot | null> {
       applyCursorStyle(result.Settings.ui.cursor_style ?? "outline");
       applySelectionStyle(result.Settings.ui.selection_style ?? "fill");
       applySelectionOpacity(result.Settings.ui.selection_opacity ?? 100);
+      applyRowHover(result.Settings.ui.row_hover ?? true);
+      applyRowHoverColor(result.Settings.ui.row_hover_color ?? "subtle");
       applyFilenameSearchMode(result.Settings.keymap.quick_search ?? "typing");
       return result.Settings;
     }
@@ -5678,9 +5682,9 @@ function App(props: AppProps) {
         }
       }
     }
-    // theme_cycle wrote the next theme to the settings store (core owns
-    // the cycle order) — the shell only knows to re-read and re-apply.
-    if (id === "ui.theme_cycle") {
+    // theme_cycle / row_hover_toggle wrote the next value to the settings store
+    // (core owns the state) — the shell only knows to re-read and re-apply.
+    if (id === "ui.theme_cycle" || id === "ui.row_hover_toggle") {
       void loadAndApplyTheme();
     }
     if (id === "nav.refresh" || id === "file.delete" || id === "file.trash") {

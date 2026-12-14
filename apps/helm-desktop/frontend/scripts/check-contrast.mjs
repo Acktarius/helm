@@ -195,10 +195,29 @@ const LARGE_OR_INDICATOR_FLOOR = 3.0;
 const FILE_COLOR_ROLES = ["red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "muted"]
   .map((slot) => `file-color-${slot}`);
 
+const ROW_TINT_SURFACES = [
+  "cursor-bg",
+  "row-hover-subtle",
+  "row-hover-teal",
+  "row-hover-green",
+  "row-hover-purple",
+  "row-hover-rose",
+];
+
 const PAIRS = [
-  ...FILE_COLOR_ROLES.flatMap((role) => ["surface-base", "row-hover"].map((surface) => [
-    role, surface, BODY_TEXT_FLOOR, `${role} on ${surface}`,
-  ])),
+  ...FILE_COLOR_ROLES.flatMap((role) =>
+    ["surface-base", "row-hover", ...ROW_TINT_SURFACES].map((surface) => [
+      role,
+      surface,
+      BODY_TEXT_FLOOR,
+      `${role} on ${surface}`,
+    ]),
+  ),
+  ...ROW_TINT_SURFACES.flatMap((surface) => [
+    ["text-primary", surface, BODY_TEXT_FLOOR, `primary text on ${surface}`],
+    ["text-secondary", surface, BODY_TEXT_FLOOR, `secondary text on ${surface}`],
+  ]),
+  ["cursor-outline", "cursor-bg", LARGE_OR_INDICATOR_FLOOR, "cursor outline on cursor-bg surface"],
   // Row/panel text against every surface it can sit on (base.css: .panel,
   // .pane__path, .tabstrip, .statusbar, JobPanel/ConflictCard surfaces).
   ["text-primary", "surface-base", BODY_TEXT_FLOOR, "primary text on base surface"],

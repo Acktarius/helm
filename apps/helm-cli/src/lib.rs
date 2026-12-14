@@ -9754,7 +9754,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
     Ok(format!(
         "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
          ui.fn_bar_hidden={} ui.command_dock={} ui.folder_tree={} ui.context_menu={} ui.density={} ui.icon_size={} ui.cursor_style={} \
-         ui.selection_style={} ui.selection_opacity={} ui.column_widths={} \
+         ui.selection_style={} ui.selection_opacity={} ui.row_hover={} ui.row_hover_color={} ui.column_widths={} \
          keymap.preset={} keymap.quick_search={} tools.editor={:?} tools.shell={:?} tools.terminal={:?} \
          tools.open_created_file_in_editor={} tools.editor_line_args={} \
          viewer.default_mode={} viewer.wrap_f3={} viewer.wrap_quick_view={} \
@@ -9780,6 +9780,8 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         cursor_style_choice_str(snapshot.ui.cursor_style),
         selection_style_choice_str(snapshot.ui.selection_style),
         snapshot.ui.selection_opacity,
+        snapshot.ui.row_hover,
+        snapshot.ui.row_hover_color.as_str(),
         snapshot.ui.column_widths.map_or_else(
             || "auto".to_owned(),
             |w| format!("{},{},{}", w.ext, w.size, w.modified)
@@ -9863,7 +9865,7 @@ fn svn_enabled(ws: &mut Workspace, ctx: &DispatchContext) -> Result<bool, CliErr
 /// them — shared by the unknown-field refusal so the two never drift apart.
 const SETTINGS_FIELD_NAMES: &str =
     "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.command_dock, ui.folder_tree, ui.context_menu, ui.density, \
-     ui.icon_size, ui.cursor_style, ui.selection_style, ui.selection_opacity, ui.column_widths, \
+     ui.icon_size, ui.cursor_style, ui.selection_style, ui.selection_opacity, ui.row_hover, ui.row_hover_color, ui.column_widths, \
      keymap.preset, keymap.quick_search, tools.editor, tools.shell, tools.terminal, tools.editor_rules, tools.editor_line_args, tools.open_created_file_in_editor, tools.remote_edit_sync_mode, tools.remote_edit_max_bytes, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, safety.confirm_trash, safety.offer_elevated_retry, \
@@ -10077,6 +10079,8 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
     let mut use_system_index = None;
     let mut remember_passwords = None;
     let mut context_menu = None;
+    let mut row_hover = None;
+    let mut row_hover_color = None;
     let mut performance = helm_api::PerformanceSettingsUpdate::default();
     let mut record_health = None;
     let mut record_recent_folders = None;
@@ -10131,6 +10135,8 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         }
         "ui.command_dock" => command_dock = Some(parse_settings_bool(field, value)?),
         "ui.context_menu" => context_menu = Some(value.to_owned()),
+        "ui.row_hover" => row_hover = Some(parse_settings_bool(field, value)?),
+        "ui.row_hover_color" => row_hover_color = Some(value.to_owned()),
         "ui.fn_bar_hidden" => fn_bar_hidden = Some(parse_settings_bool(field, value)?),
         "keymap.preset" => preset = Some(value.to_owned()),
         "keymap.quick_search" => {
@@ -10238,6 +10244,8 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         fn_bar_hidden,
         dock: Box::new(helm_api::SettingsUpdateExtras {
             context_menu,
+            row_hover,
+            row_hover_color,
             remember_passwords,
             performance: (performance != helm_api::PerformanceSettingsUpdate::default())
                 .then_some(performance),

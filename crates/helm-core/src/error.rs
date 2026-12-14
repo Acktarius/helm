@@ -2339,6 +2339,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some(key.clone()),
             Some("Set ui.context_menu to helm or system."),
         ),
+        CoreError::SettingsInvalidChoice { key, .. } if key == "ui.row_hover_color" => (
+            Kind::SettingsInvalidChoice,
+            Some(key.clone()),
+            Some("Set ui.row_hover_color to subtle, teal, green, purple, or rose."),
+        ),
         CoreError::SettingsInvalidChoice { key, .. } if key == "archive.remember_passwords" => (
             Kind::SettingsInvalidChoice,
             Some(key.clone()),

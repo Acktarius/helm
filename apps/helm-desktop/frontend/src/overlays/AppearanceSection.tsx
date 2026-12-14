@@ -19,6 +19,7 @@ import type {
   DensityChoice,
   FolderTreeLayout,
   IconSizeChoice,
+  RowHoverColorChoice,
   SelectionStyleChoice,
   ThemeChoice,
 } from "../generated/api";
@@ -38,12 +39,18 @@ import {
   loadCursorStyle,
   loadDensity,
   loadIconSize,
+  loadRowHover,
+  loadRowHoverColor,
   loadSelectionOpacity,
   loadSelectionStyle,
   loadTheme,
+  ROW_HOVER_COLOR_OPTIONS,
+  RowHoverColorListController,
   selectCursorStyle,
   selectDensity,
   selectIconSize,
+  selectRowHover,
+  selectRowHoverColor,
   SELECTION_STYLE_OPTIONS,
   SelectionStyleListController,
   selectSelectionOpacity,
@@ -71,6 +78,8 @@ const ICON_SIZE_SEGMENT_IDS = ["small", "medium", "large"] as const;
 const CURSOR_STYLE_SEGMENT_IDS = ["outline", "thin", "bar", "underline"] as const;
 /** Segment order for selected row visual style. */
 const SELECTION_STYLE_SEGMENT_IDS = ["fill", "square", "bar", "minimal"] as const;
+/** Segment order for hovered row tint colour. */
+const ROW_HOVER_COLOR_SEGMENT_IDS = ["subtle", "teal", "green", "purple", "rose"] as const;
 
 export interface AppearanceSectionProps {
   trackWrite?: <A extends unknown[], R>(write: (...args: A) => Promise<R>) => (...args: A) => Promise<R>;
@@ -98,6 +107,12 @@ export function AppearanceSection(props: AppearanceSectionProps) {
   const [selectionOpacity, setSelectionOpacity] = createSignal<number | null>(null);
   const [selectionOpacityError, setSelectionOpacityError] = createSignal<string | null>(null);
   let selectionOpacityWriteId = 0;
+  const [rowHover, setRowHover] = createSignal<boolean | null>(null);
+  const [rowHoverError, setRowHoverError] = createSignal<string | null>(null);
+  let rowHoverWriteId = 0;
+  const [rowHoverColor, setRowHoverColor] = createSignal<RowHoverColorChoice | null>(null);
+  const [rowHoverColorHighlightIndex, setRowHoverColorHighlightIndex] = createSignal(0);
+  const [rowHoverColorError, setRowHoverColorError] = createSignal<string | null>(null);
 
   const track = <A extends unknown[], R>(write: (...args: A) => Promise<R>) =>
     props.trackWrite ? props.trackWrite(write) : write;
@@ -149,6 +164,36 @@ export function AppearanceSection(props: AppearanceSectionProps) {
     },
     track(selectSelectionStyle),
   );
+
+  const rowHoverColorController = new RowHoverColorListController(
+    {
+      onHighlightChange: setRowHoverColorHighlightIndex,
+      onRowHoverColorApplied: setRowHoverColor,
+      onError: setRowHoverColorError,
+    },
+    track(selectRowHoverColor),
+  );
+
+  const persistRowHover = track(selectRowHover);
+
+  function commitRowHover(next: boolean) {
+    const previous = rowHover();
+    const writeId = (rowHoverWriteId += 1);
+    setRowHoverError(null);
+    setRowHover(next);
+    void persistRowHover(next)
+      .then((persisted) => {
+        if (writeId !== rowHoverWriteId) return;
+        setRowHover(persisted);
+      })
+      .catch((err: unknown) => {
+        if (writeId !== rowHoverWriteId) return;
+        setRowHoverError(err instanceof Error ? err.message : String(err));
+        if (previous !== null) {
+          setRowHover(previous);
+        }
+      });
+  }
 
   const persistSelectionOpacity = track(selectSelectionOpacity);
 
@@ -235,6 +280,21 @@ export function AppearanceSection(props: AppearanceSectionProps) {
       .catch((err: unknown) => {
         setSelectionOpacityError(err instanceof Error ? err.message : String(err));
       });
+    loadRowHover()
+      .then((current) => {
+        setRowHover(current);
+      })
+      .catch((err: unknown) => {
+        setRowHoverError(err instanceof Error ? err.message : String(err));
+      });
+    loadRowHoverColor()
+      .then((current) => {
+        setRowHoverColor(current);
+        rowHoverColorController.initialize(current);
+      })
+      .catch((err: unknown) => {
+        setRowHoverColorError(err instanceof Error ? err.message : String(err));
+      });
   });
 
   function listKeyDownFor(
@@ -243,29 +303,34 @@ export function AppearanceSection(props: AppearanceSectionProps) {
       | DensityListController
       | IconSizeListController
       | CursorStyleListController
-      | SelectionStyleListController,
+      | SelectionStyleListController
+      | RowHoverColorListController,
   ) {
     return (event: KeyboardEvent) => {
       const ids =
-        target === selectionStyleController
-          ? SELECTION_STYLE_SEGMENT_IDS
-          : target === cursorStyleController
-            ? CURSOR_STYLE_SEGMENT_IDS
-            : target === iconSizeController
-              ? ICON_SIZE_SEGMENT_IDS
-              : target === densityController
-                ? DENSITY_SEGMENT_IDS
-                : visibleTileIds(moreOpen());
+        target === rowHoverColorController
+          ? ROW_HOVER_COLOR_SEGMENT_IDS
+          : target === selectionStyleController
+            ? SELECTION_STYLE_SEGMENT_IDS
+            : target === cursorStyleController
+              ? CURSOR_STYLE_SEGMENT_IDS
+              : target === iconSizeController
+                ? ICON_SIZE_SEGMENT_IDS
+                : target === densityController
+                  ? DENSITY_SEGMENT_IDS
+                  : visibleTileIds(moreOpen());
       const options =
-        target === selectionStyleController
-          ? SELECTION_STYLE_OPTIONS
-          : target === cursorStyleController
-            ? CURSOR_STYLE_OPTIONS
-            : target === iconSizeController
-              ? ICON_SIZE_OPTIONS
-              : target === densityController
-                ? DENSITY_OPTIONS
-                : THEME_OPTIONS;
+        target === rowHoverColorController
+          ? ROW_HOVER_COLOR_OPTIONS
+          : target === selectionStyleController
+            ? SELECTION_STYLE_OPTIONS
+            : target === cursorStyleController
+              ? CURSOR_STYLE_OPTIONS
+              : target === iconSizeController
+                ? ICON_SIZE_OPTIONS
+                : target === densityController
+                  ? DENSITY_OPTIONS
+                  : THEME_OPTIONS;
       const arrow =
         event.key === "ArrowDown" || event.key === "ArrowRight"
           ? 1
@@ -302,6 +367,7 @@ export function AppearanceSection(props: AppearanceSectionProps) {
   const onIconSizeListKeyDown = listKeyDownFor(iconSizeController);
   const onCursorStyleListKeyDown = listKeyDownFor(cursorStyleController);
   const onSelectionStyleListKeyDown = listKeyDownFor(selectionStyleController);
+  const onRowHoverColorListKeyDown = listKeyDownFor(rowHoverColorController);
 
   function selectThemeId(id: ThemeChoice) {
     const index = THEME_OPTIONS.findIndex((option) => option.id === id);
@@ -555,6 +621,98 @@ export function AppearanceSection(props: AppearanceSectionProps) {
         </Show>
       </div>
       <Show when={selectionOpacityError()}>{(text) => <p class="shell-overlay__error">{text()}</p>}</Show>
+      <div class="appearance-choice">
+        <div class="appearance-choice__copy">
+          <label class="appearance-choice__label" for="appearance-row-hover-input">
+            Row hover highlight
+          </label>
+          <p class="appearance-choice__help" id="appearance-row-hover-help">
+            Highlight the file row under the mouse pointer. Applies immediately.
+          </p>
+        </div>
+        <Show when={rowHover() !== null} fallback={<p class="shell-overlay__loading">Loading…</p>}>
+          <div class="appearance-choice__controls">
+            <button
+              type="button"
+              class="shell-overlay__btn settings-reset-btn"
+              aria-label="Reset Row hover highlight to default"
+              disabled={rowHover() === true}
+              onClick={() => commitRowHover(true)}
+            >
+              Reset to default
+            </button>
+            <input
+              id="appearance-row-hover-input"
+              class="settings-switch"
+              type="checkbox"
+              checked={rowHover() ?? true}
+              data-testid="appearance-row-hover"
+              data-setting-id="appearance.row-hover"
+              aria-describedby="appearance-row-hover-help"
+              onChange={(event) => commitRowHover(event.currentTarget.checked)}
+            />
+          </div>
+        </Show>
+      </div>
+      <Show when={rowHoverError()}>{(text) => <p class="shell-overlay__error">{text()}</p>}</Show>
+      <div
+        class="appearance-choice"
+        classList={{ "appearance-choice--muted": rowHover() === false }}
+      >
+        <div class="appearance-choice__copy">
+          <p class="appearance-choice__label">Row hover color</p>
+          <p class="appearance-choice__help">
+            {rowHover() === false
+              ? "Row hover highlight is off. Turn it on above to show this tint."
+              : "Choose the tint shown under the mouse pointer. Stays distinct from the active row and selected rows."}
+          </p>
+        </div>
+        <Show when={rowHoverColor()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
+          <div class="appearance-choice__controls">
+            <button
+              type="button"
+              class="shell-overlay__btn settings-reset-btn"
+              aria-label="Reset Row hover color to default"
+              disabled={rowHoverColor() === "subtle"}
+              onClick={() => void rowHoverColorController.select(0)}
+            >
+              Reset to default
+            </button>
+            <div
+              class="appearance-segmented appearance-segmented--colors"
+              role="radiogroup"
+              aria-label="Row hover color"
+              data-testid="appearance-row-hover-color-list"
+              data-setting-id="appearance.row-hover-color"
+              tabIndex={0}
+              aria-activedescendant={`appearance-row-hover-color-option-${ROW_HOVER_COLOR_OPTIONS[rowHoverColorHighlightIndex()]?.id}`}
+              onKeyDown={onRowHoverColorListKeyDown}
+            >
+              <For each={ROW_HOVER_COLOR_OPTIONS}>
+                {(option, index) => (
+                  <div
+                    id={`appearance-row-hover-color-option-${option.id}`}
+                    class="appearance-segment"
+                    classList={{ "appearance-segment--selected": index() === rowHoverColorHighlightIndex() }}
+                    style={{ order: String(ROW_HOVER_COLOR_SEGMENT_IDS.indexOf(option.id)) }}
+                    role="radio"
+                    aria-checked={index() === rowHoverColorHighlightIndex()}
+                    data-testid={`appearance-row-hover-color-${option.id}`}
+                    onClick={() => void rowHoverColorController.select(index())}
+                  >
+                    <span
+                      class={`appearance-segment__swatch appearance-segment__swatch--${option.id}`}
+                      aria-hidden="true"
+                    />
+                    <span class="appearance-segment__label">{option.label}</span>
+                  </div>
+                )}
+              </For>
+            </div>
+          </div>
+        </Show>
+      </div>
+      <Show when={rowHoverColorError()}>{(text) => <p class="shell-overlay__error">{text()}</p>}</Show>
       <hr class="settings-overlay__divider" />
       <FolderTreeSettingRow value={props.folderTree ?? "off"} dispatch={track(dispatch)} onSaved={props.onFolderTreeSaved} />
       <SampleListing />

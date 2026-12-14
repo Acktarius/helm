@@ -126,6 +126,12 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     if let Some(mode) = dock.context_menu {
         settings.ui.context_menu = crate::settings::parse_context_menu_mode(&mode)?;
     }
+    if let Some(row_hover) = dock.row_hover {
+        settings.ui.row_hover = row_hover;
+    }
+    if let Some(row_hover_color) = dock.row_hover_color {
+        settings.ui.row_hover_color = crate::settings::parse_row_hover_color(&row_hover_color)?;
+    }
     if let Some(retention) = dock.remember_passwords {
         settings.archive.remember_passwords =
             crate::settings::parse_archive_password_retention(&retention)?;

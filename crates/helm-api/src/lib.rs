@@ -8430,10 +8430,48 @@ pub struct UiSettingsSnapshot {
     /// input while every newly produced snapshot still carries the value.
     #[serde(default = "default_selection_opacity")]
     pub selection_opacity: u8,
+    /// Highlight the file row under the mouse pointer; default `true`.
+    #[serde(default = "default_row_hover")]
+    pub row_hover: bool,
+    /// Tint colour for hovered file rows when `row_hover` is `true`; default `subtle`.
+    #[serde(default)]
+    pub row_hover_color: RowHoverColorChoice,
     /// Listing column widths the user dragged; absent until the first resize
     /// (frontend defaults apply). Additive and defaulted like the fields above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column_widths: Option<ColumnWidths>,
+}
+
+/// Tint colour for hovered file rows in the desktop panes (`[ui] row_hover_color`).
+///
+/// Every choice stays visually distinct from both the active cursor row (brass)
+/// and marked rows (blue).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum RowHoverColorChoice {
+    /// Quiet neutral surface lift (default).
+    #[default]
+    Subtle,
+    /// Soft teal tint.
+    Teal,
+    /// Soft green tint.
+    Green,
+    /// Soft purple tint.
+    Purple,
+    /// Soft rose tint.
+    Rose,
+}
+
+impl RowHoverColorChoice {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Subtle => "subtle",
+            Self::Teal => "teal",
+            Self::Green => "green",
+            Self::Purple => "purple",
+            Self::Rose => "rose",
+        }
+    }
 }
 
 /// Which menu opens on a plain right-click in the desktop file panes.
@@ -8487,6 +8525,10 @@ fn default_pane_split_percent() -> u8 {
 
 fn default_selection_opacity() -> u8 {
     100
+}
+
+fn default_row_hover() -> bool {
+    true
 }
 
 /// The listing's resizable column widths, in CSS pixels (UX-23).
@@ -8693,6 +8735,12 @@ pub struct SettingsUpdateExtras {
     /// Default right-click context menu (`helm` or `system`). Core validates the choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_menu: Option<String>,
+    /// Show or hide the mouse hover highlight on file rows (`[ui] row_hover`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_hover: Option<bool>,
+    /// Tint colour for hovered file rows (`subtle | teal | green | purple | rose`). Core validates the choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_hover_color: Option<String>,
     /// Archive password retention. Core validates the input and names the allowed choices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remember_passwords: Option<String>,
@@ -12318,6 +12366,8 @@ transport: Default::default(),
                     cursor_style: CursorStyleChoice::Outline,
                     selection_style: SelectionStyleChoice::Fill,
                     selection_opacity: 100,
+                    row_hover: true,
+                    row_hover_color: RowHoverColorChoice::Subtle,
                     column_widths: None,
                 },
                 keymap: KeymapSettingsSnapshot {
@@ -13634,6 +13684,8 @@ quick_search: None,
             cursor_style: CursorStyleChoice::Outline,
             selection_style: SelectionStyleChoice::Fill,
             selection_opacity: 100,
+            row_hover: true,
+            row_hover_color: RowHoverColorChoice::Subtle,
             column_widths: None,
         };
         let value = serde_json::to_value(&ui).expect("serialize snapshot");
@@ -13681,6 +13733,8 @@ quick_search: None,
                 cursor_style: CursorStyleChoice::Outline,
                 selection_style: SelectionStyleChoice::Fill,
                 selection_opacity: 100,
+                row_hover: true,
+                row_hover_color: RowHoverColorChoice::Subtle,
                 column_widths: None,
             },
             keymap: KeymapSettingsSnapshot {
@@ -13815,6 +13869,8 @@ quick_search: None,
                 cursor_style: CursorStyleChoice::Outline,
                 selection_style: SelectionStyleChoice::Fill,
                 selection_opacity: 100,
+                row_hover: true,
+                row_hover_color: RowHoverColorChoice::Subtle,
                 column_widths: None,
             },
             keymap: KeymapSettingsSnapshot {

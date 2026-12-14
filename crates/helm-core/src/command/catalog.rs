@@ -1441,6 +1441,13 @@ fn build_phase2a_commands() -> Vec<CommandMeta> {
             Category::Ui,
             None,
         ),
+        // Palette route to the "Row hover highlight" toggle (`settings-ux.md` rule 9).
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("ui.row_hover_toggle"),
+            "Toggle Row Hover Highlight",
+            Category::Ui,
+            None,
+        ),
         // Palette route to the "Verify copies" setting (settings-ux rule 9);
         // no default chord.
         CommandMeta::new::<NoArgs>(

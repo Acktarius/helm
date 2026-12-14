@@ -10,6 +10,7 @@ export interface SampleEntry {
   modified: string;
   selected: boolean;
   cursor: boolean;
+  hovered?: boolean;
 }
 
 const EM_DASH = "\u2014";
@@ -59,6 +60,7 @@ export const SAMPLE_ENTRIES: readonly SampleEntry[] = [
     modified: "06 Sep 2026 13:24",
     selected: false,
     cursor: false,
+    hovered: true,
   },
   {
     name: "preview.png",

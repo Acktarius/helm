@@ -3107,7 +3107,7 @@ img.row__icon {
 }
 
 :root[data-cursor-style="bar"] .row--cursor:not(.row--selected) {
-  background: var(--row-hover);
+  background: var(--cursor-bg);
 }
 
 :root[data-cursor-style="bar"] .pane[data-active="false"] .row--cursor {
@@ -3136,8 +3136,9 @@ img.row__icon {
   box-shadow: inset 0 0 0 2px var(--accent), inset 0 -1px 0 var(--row-divider);
 }
 
-.row:hover:not(.row--selected) {
-  background: var(--row-hover);
+:root:not([data-row-hover="off"]) .row:hover:not(.row--selected):not(.row--cursor),
+:root:not([data-row-hover="off"]) .row--hover-preview:not(.row--selected):not(.row--cursor) {
+  background: var(--pane-row-hover);
 }
 
 /* Each pane adapts independently as the splitter moves. Chrome remains in
@@ -9940,6 +9941,51 @@ img.row__icon {
    crowd each other. */
 .appearance-segmented--wide {
   width: 340px;
+}
+
+.appearance-segmented--colors {
+  width: auto;
+  min-width: 340px;
+}
+
+.appearance-choice__controls {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.appearance-choice--muted .appearance-segmented {
+  opacity: 0.55;
+}
+
+.appearance-segment__swatch {
+  width: 8px;
+  height: 8px;
+  margin-inline-end: 5px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  flex: none;
+}
+
+.appearance-segment__swatch--subtle {
+  background: var(--text-secondary);
+}
+
+.appearance-segment__swatch--teal {
+  background: var(--file-color-teal);
+}
+
+.appearance-segment__swatch--green {
+  background: var(--file-color-green);
+}
+
+.appearance-segment__swatch--purple {
+  background: var(--file-color-purple);
+}
+
+.appearance-segment__swatch--rose {
+  background: var(--file-color-pink);
 }
 
 .appearance-segment {

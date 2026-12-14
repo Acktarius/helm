@@ -49,6 +49,10 @@ cursor_style = "outline"      # outline | thin | bar | underline
 # Selected row visual style and fill opacity (15–100%) in the desktop panes.
 selection_style = "fill"      # fill | square | bar | minimal
 selection_opacity = 100       # integer 15..=100
+# Highlight the file row under the mouse pointer, and pick a hover tint that
+# stays distinct from both the active row (brass) and selected rows (blue).
+row_hover = true
+row_hover_color = "subtle"    # subtle | teal | green | purple | rose
 
 # Listing column widths in CSS px (desktop), each 24–640. Absent until a column
 # edge is first dragged; while absent the desktop keeps its width-adaptive defaults.

@@ -227,10 +227,17 @@
      the keyboard is driving. */
   --cursor-outline: oklch(0.86 0.12 85);
   --cursor-outline-inactive: var(--border-strong);
+  --cursor-bg: oklch(0.265 0.032 82);
   --selection-bg: oklch(0.45 0.09 264);
   --selection-bg-inactive: oklch(0.335 0.03 264);
   --selection-text: oklch(0.97 0.005 255);
   --row-hover: var(--surface-hover);
+  --row-hover-subtle: oklch(0.25 0.006 255);
+  --row-hover-teal: oklch(0.265 0.032 195);
+  --row-hover-green: oklch(0.265 0.03 150);
+  --row-hover-purple: oklch(0.265 0.032 295);
+  --row-hover-rose: oklch(0.265 0.03 348);
+  --pane-row-hover: var(--row-hover-subtle);
 
   --accent: oklch(0.8 0.13 80);
   --accent-hover: oklch(0.84 0.13 80);
@@ -347,6 +354,22 @@
   --row-icon: 20px;
 }
 
+:root[data-row-hover-color="teal"] {
+  --pane-row-hover: var(--row-hover-teal);
+}
+
+:root[data-row-hover-color="green"] {
+  --pane-row-hover: var(--row-hover-green);
+}
+
+:root[data-row-hover-color="purple"] {
+  --pane-row-hover: var(--row-hover-purple);
+}
+
+:root[data-row-hover-color="rose"] {
+  --pane-row-hover: var(--row-hover-rose);
+}
+
 /**
  * Daylight — the approved light theme, measured from
  * `design/workspace-refresh/daylight-workspace.png` (workspace-visual-
@@ -435,6 +458,12 @@
      3.00:1 on raised); 0.01 lighter in L falls back under. */
   --cursor-outline: oklch(0.6698 0.1595 58);
   --cursor-outline-inactive: oklch(0.6 0.03 258);
+  --cursor-bg: oklch(0.988 0.024 85);
+  --row-hover-subtle: oklch(0.962 0.005 248);
+  --row-hover-teal: oklch(0.952 0.028 195);
+  --row-hover-green: oklch(0.954 0.026 150);
+  --row-hover-purple: oklch(0.954 0.024 295);
+  --row-hover-rose: oklch(0.955 0.024 348);
   --selection-bg: oklch(0.5441 0.1935 257.4);
   --selection-bg-inactive: oklch(0.895 0.02 262);
   --selection-text: oklch(0.9763 0.0083 271.3);
@@ -538,6 +567,12 @@
        3.00:1 on raised); 0.01 lighter in L falls back under. */
     --cursor-outline: oklch(0.6698 0.1595 58);
     --cursor-outline-inactive: oklch(0.6 0.03 258);
+    --cursor-bg: oklch(0.988 0.024 85);
+    --row-hover-subtle: oklch(0.962 0.005 248);
+    --row-hover-teal: oklch(0.952 0.028 195);
+    --row-hover-green: oklch(0.954 0.026 150);
+    --row-hover-purple: oklch(0.954 0.024 295);
+    --row-hover-rose: oklch(0.955 0.024 348);
     --selection-bg: oklch(0.5441 0.1935 257.4);
     --selection-bg-inactive: oklch(0.895 0.02 262);
     --selection-text: oklch(0.9763 0.0083 271.3);
@@ -648,6 +683,12 @@
 
   --cursor-outline: oklch(0.6363 0.1275 69.4);
   --cursor-outline-inactive: oklch(0.53 0.05 258);
+  --cursor-bg: oklch(0.24 0.04 74);
+  --row-hover-subtle: oklch(0.232 0.018 248);
+  --row-hover-teal: oklch(0.238 0.038 195);
+  --row-hover-green: oklch(0.238 0.036 150);
+  --row-hover-purple: oklch(0.238 0.038 295);
+  --row-hover-rose: oklch(0.238 0.036 348);
   --selection-bg: oklch(0.4462 0.1848 261.8);
   --selection-bg-inactive: oklch(0.36 0.05 260);
   --selection-text: oklch(0.9715 0.0028 308.4);

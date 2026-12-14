@@ -58,6 +58,7 @@ function SampleRow(props: { entry: SampleEntry; index: number }) {
         "row--file": props.entry.kind === "file",
         "row--selected": props.entry.selected,
         "row--cursor": props.entry.cursor,
+        "row--hover-preview": Boolean(props.entry.hovered),
       }}
       style={{ height: "var(--row-height)" }}
       data-testid={`appearance-sample-row-${props.index}`}

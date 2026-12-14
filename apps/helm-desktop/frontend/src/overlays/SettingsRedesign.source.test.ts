@@ -29,6 +29,8 @@ const SETTING_IDS = [
   "appearance.cursor-style",
   "appearance.selection-style",
   "appearance.selection-opacity",
+  "appearance.row-hover",
+  "appearance.row-hover-color",
   "keymap.preset",
   "keymap.quick_search",
   "keymap.commands",
@@ -78,8 +80,8 @@ describe("SettingsOverlay.tsx redesign hooks", () => {
 });
 
 describe("AppearanceSection.tsx redesign hooks", () => {
-  it("uses radiogroup for the five choice groups and keeps the theme list a tab stop", () => {
-    expect(appearance.match(/role="radiogroup"/g)?.length).toBe(5);
+  it("uses radiogroup for the six choice groups and keeps the theme list a tab stop", () => {
+    expect(appearance.match(/role="radiogroup"/g)?.length).toBe(6);
     expect(appearance).toMatch(
       /data-testid="appearance-theme-list"[\s\S]{0,200}tabIndex=\{0\}/,
     );

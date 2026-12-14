@@ -2797,6 +2797,8 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
             cursor_style: to_api_cursor_style(settings.ui.cursor_style),
             selection_style: to_api_selection_style(settings.ui.selection_style),
             selection_opacity: settings.ui.selection_opacity,
+            row_hover: settings.ui.row_hover,
+            row_hover_color: settings.ui.row_hover_color,
             column_widths: settings.ui.column_widths,
         },
         keymap: helm_api::KeymapSettingsSnapshot {
@@ -9033,6 +9035,8 @@ mod dispatch_tests {
                 cursor_style: helm_api::CursorStyleChoice::Outline,
                 selection_style: helm_api::SelectionStyleChoice::Fill,
                 selection_opacity: 100,
+                row_hover: true,
+                row_hover_color: helm_api::RowHoverColorChoice::Subtle,
             },
             keymap: helm_api::KeymapSettingsSnapshot {
                 quick_search: Default::default(),

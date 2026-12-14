@@ -88,6 +88,20 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     keywords: ["selection", "selected", "opacity", "transparency", "alpha", "color", "tint"],
   },
   {
+    id: "appearance.row-hover",
+    section: "appearance",
+    label: "Row hover highlight",
+    description: "Highlight the file row under the mouse pointer. Applies immediately.",
+    keywords: ["hover", "mouse", "pointer", "highlight", "visibility", "hide", "off", "row hover", "ui.row_hover"],
+  },
+  {
+    id: "appearance.row-hover-color",
+    section: "appearance",
+    label: "Row hover color",
+    description: "Choose the tint shown under the mouse pointer when row hover is on.",
+    keywords: ["hover", "hover color", "hover colour", "mouse", "pointer", "tint", "subtle", "teal", "green", "purple", "rose", "ui.row_hover_color"],
+  },
+  {
     id: "ui.folder_tree",
     section: "appearance",
     label: FOLDER_TREE_LABEL,

@@ -1519,6 +1519,9 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NoArgs, _>(CommandId::new("ui.theme_cycle"), |ws, NoArgs| {
         ws.cycle_theme()
     })?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("ui.row_hover_toggle"), |ws, NoArgs| {
+        ws.toggle_row_hover()
+    })?;
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("transfer.verify_toggle"), |ws, NoArgs| {
             ws.toggle_transfer_verify()
@@ -2686,6 +2689,55 @@ impl Workspace {
                     verify: Some(!current),
                     ..Default::default()
                 }),
+                ..Default::default()
+            }),
+        )
+        .map(|_| ())
+    }
+
+    /// `ui.row_hover_toggle`: flip `[ui] row_hover` and persist it through
+    /// [`Self::update_settings`] (`docs/settings-ux.md` rule 9).
+    pub(crate) fn toggle_row_hover(&mut self) -> Result<()> {
+        let current = crate::dispatch::settings_store(self)?
+            .load()
+            .map_err(CoreError::from)?
+            .ui
+            .row_hover;
+        self.update_settings(
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Box::new(helm_api::SettingsUpdateExtras {
+                row_hover: Some(!current),
                 ..Default::default()
             }),
         )

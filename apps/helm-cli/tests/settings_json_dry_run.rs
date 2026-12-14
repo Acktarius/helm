@@ -331,3 +331,64 @@ fn performance_settings_preview_save_and_reject_invalid_write_mode() {
     assert_eq!(shown["performance"]["write_mode"], "fast");
     assert_eq!(shown["performance"]["ntfs_mft_scan"], true);
 }
+
+#[test]
+fn row_hover_settings_preview_save_and_validate() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("settings.toml");
+
+    // Defaults
+    let shown = success(settings(&store, &["show", "--json"]));
+    assert_eq!(shown["ui"]["row_hover"], true);
+    assert_eq!(shown["ui"]["row_hover_color"], "subtle");
+
+    // Dry-run previews leave store untouched
+    assert_eq!(
+        success(settings(
+            &store,
+            &["set", "ui.row_hover", "false", "--dry-run", "--json"]
+        )),
+        json!({"field": "ui.row_hover", "before": true, "value": false, "dry_run": true})
+    );
+    assert_eq!(
+        success(settings(
+            &store,
+            &["set", "ui.row_hover_color", "teal", "--dry-run", "--json"]
+        )),
+        json!({"field": "ui.row_hover_color", "before": "subtle", "value": "teal", "dry_run": true})
+    );
+    assert!(!store.exists());
+
+    // Invalid row_hover_color returns typed refusal with actionable hint
+    let invalid = settings(
+        &store,
+        &["set", "ui.row_hover_color", "gold", "--dry-run", "--json"],
+    );
+    assert_eq!(invalid.status.code(), Some(1));
+    let invalid_json: Value = serde_json::from_slice(&invalid.stderr).unwrap();
+    assert_eq!(invalid_json["kind"], "SettingsInvalidChoice");
+    assert_eq!(invalid_json["target"], "ui.row_hover_color");
+    assert!(invalid_json["action"]
+        .as_str()
+        .unwrap()
+        .contains("subtle, teal, green, purple, or rose"));
+
+    // Save both and verify round-trip
+    assert_eq!(
+        success(settings(
+            &store,
+            &["set", "ui.row_hover", "false", "--json"]
+        )),
+        json!({"field": "ui.row_hover", "value": false, "dry_run": false})
+    );
+    assert_eq!(
+        success(settings(
+            &store,
+            &["set", "ui.row_hover_color", "purple", "--json"]
+        )),
+        json!({"field": "ui.row_hover_color", "value": "purple", "dry_run": false})
+    );
+    let shown = success(settings(&store, &["show", "--json"]));
+    assert_eq!(shown["ui"]["row_hover"], false);
+    assert_eq!(shown["ui"]["row_hover_color"], "purple");
+}

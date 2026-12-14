@@ -18,6 +18,7 @@ import type {
   CursorStyleChoice,
   DensityChoice,
   IconSizeChoice,
+  RowHoverColorChoice,
   SelectionStyleChoice,
   ThemeChoice,
 } from "./generated/api";
@@ -363,6 +364,62 @@ export function applySelectionOpacity(opacity: number | null | undefined): void 
     root.setAttribute("data-selection-soft", "true");
   } else {
     root.removeAttribute("data-selection-soft");
+  }
+}
+
+export const ROW_HOVER_DEFAULT = true;
+
+export type RowHoverAttribute = "off" | null;
+
+/** Map `[ui] row_hover` to the root `data-row-hover` attribute (`"off"` when
+ *  disabled, absent when enabled). */
+export function rowHoverAttribute(enabled: boolean | null | undefined): RowHoverAttribute {
+  return enabled === false ? "off" : null;
+}
+
+export function applyRowHover(enabled: boolean | null | undefined): void {
+  const attr = rowHoverAttribute(enabled);
+  if (attr === null) {
+    document.documentElement.removeAttribute("data-row-hover");
+  } else {
+    document.documentElement.setAttribute("data-row-hover", attr);
+  }
+}
+
+/** Every row-hover color id besides `"subtle"` (the shipped default). */
+export type ExplicitRowHoverColor = Exclude<RowHoverColorChoice, "subtle">;
+
+const EXPLICIT_ROW_HOVER_COLOR_MEMBERSHIP: Record<ExplicitRowHoverColor, true> = {
+  teal: true,
+  green: true,
+  purple: true,
+  rose: true,
+};
+
+/** Exported for the Appearance section's row-hover color picker. */
+export const EXPLICIT_ROW_HOVER_COLORS: Set<ExplicitRowHoverColor> = new Set(
+  Object.keys(EXPLICIT_ROW_HOVER_COLOR_MEMBERSHIP) as ExplicitRowHoverColor[],
+);
+
+export type RowHoverColorAttribute = ExplicitRowHoverColor | null;
+
+export function rowHoverColorAttribute(color: string): RowHoverColorAttribute {
+  if (color === "subtle") {
+    return null;
+  }
+  if ((EXPLICIT_ROW_HOVER_COLORS as ReadonlySet<string>).has(color)) {
+    return color as RowHoverColorAttribute;
+  }
+  console.warn(`helm: unrecognized row hover color "${color}", falling back to subtle`);
+  return null;
+}
+
+export function applyRowHoverColor(color: string): void {
+  const attr = rowHoverColorAttribute(color);
+  if (attr === null) {
+    document.documentElement.removeAttribute("data-row-hover-color");
+  } else {
+    document.documentElement.setAttribute("data-row-hover-color", attr);
   }
 }
 
