@@ -41,3 +41,7 @@ Developers who use Git and SVN daily (especially with TortoiseGit and TortoiseSV
 - `apps/helm-desktop`: Flat Git/SVN group in `contextMenuModel.ts` and `folderContextMenu.ts`, palette availability/hints, Settings → Version control toggle, Settings search index, and focus-return VCS refresh.
 - `apps/helm-tui`: Palette entries (disabled with setup hint when no external GUI client is configured) and Settings → Version control toggle.
 - `docs/`: `developer-tools-plan.md`, `settings-ux.md`, `agent-settings-guide.md`, `user-guide.md`, and ADR on archive.
+
+## Decision record
+
+This change is recorded as ADR-0199 (`docs/adr/0199-external-vcs-quick-actions-via-shared-process-runner.md`).
