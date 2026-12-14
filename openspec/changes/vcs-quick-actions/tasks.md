@@ -25,11 +25,11 @@
 
 ## 6. Desktop and TUI integration (`apps/helm-desktop`, `apps/helm-tui`)
 
-- [ ] 6.1 Regenerate `apps/helm-desktop/frontend/src/generated/api.ts` (`npm run generate:api`) and add flat separator-delimited Git and SVN primary action groups to `contextMenuModel.ts` and `folderContextMenu.ts` (no nested submenu; omitted when unavailable; `Diff…` gated on single-file target); verify with Vitest context-menu tests.
-- [ ] 6.2 Wire desktop `Ctrl+P` command palette hints (disabled with actionable setup hint when unavailable; no automatic terminal fallback), focus-return background VCS refresh when `vcs.git`/`vcs.svn` is enabled, and Settings → Version control **Quick VCS actions** toggle with **Reset to default** and `settingsSearch.ts` entry; verify with `tsc --noEmit`, `vite build`, and affected Vitest suites.
-- [ ] 6.3 Wire **Quick VCS actions** into `apps/helm-tui` Settings → Version control and palette availability/disabled hint; verify with `cargo test -p helm-tui --jobs 2 -- --test-threads=2`.
+- [x] 6.1 Regenerate `apps/helm-desktop/frontend/src/generated/api.ts` (`npm run generate:api`) and add flat separator-delimited Git and SVN primary action groups to `contextMenuModel.ts` and `folderContextMenu.ts` (no nested submenu; omitted when unavailable; `Diff…` gated on single-file target); verify with Vitest context-menu tests.
+- [x] 6.2 Wire desktop `Ctrl+P` command palette hints (disabled with actionable setup hint when unavailable; no automatic terminal fallback), focus-return background VCS refresh when `vcs.git`/`vcs.svn` is enabled, and Settings → Version control **Quick VCS actions** toggle with **Reset to default** and `settingsSearch.ts` entry; verify with `tsc --noEmit`, `vite build`, and affected Vitest suites.
+- [x] 6.3 Wire **Quick VCS actions** into `apps/helm-tui` Settings → Version control and palette availability/disabled hint; verify with `cargo test -p helm-tui --jobs 2 -- --test-threads=2`.
 
 ## 7. Documentation and full verification
 
-- [ ] 7.1 Update `docs/developer-tools-plan.md` (recording the four-model joint decision and moving external VCS launcher quick actions into the active plan), `docs/settings-ux.md`, `docs/agent-settings-guide.md`, and `docs/user-guide.md`.
+- [x] 7.1 Update `docs/developer-tools-plan.md` (recording the four-model joint decision and moving external VCS launcher quick actions into the active plan), `docs/settings-ux.md`, `docs/agent-settings-guide.md`, and `docs/user-guide.md`.
 - [ ] 7.2 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets --jobs 2 -- -D warnings`, workspace tests (excluding CLI soak), and frontend checks (`npm test` + `npm run build`); on Windows desktop verify real TortoiseGit/TortoiseSVN launch end-to-end and record outcome before archiving (with ADR creation per `archive-to-adr`).

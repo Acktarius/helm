@@ -1879,7 +1879,7 @@ pub(crate) fn draw_settings(
     area: Rect,
     theme: &TuiTheme,
     screen: &SettingsScreen,
-    vcs_shortcuts: [Option<&str>; 2],
+    vcs_shortcuts: [Option<&str>; 3],
 ) {
     if area.height == 0 || area.width == 0 {
         return;

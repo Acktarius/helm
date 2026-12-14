@@ -2851,6 +2851,15 @@ changed descendants of a folder. An entirely untracked folder has its own `N` ba
 be out of date. Turn on **Dim ignored files** in the Git settings to mute
 ignored entries, or run `helm-cli settings set vcs.git_dim_ignored true`.
 
+#### Quick VCS actions (TortoiseGit / TortoiseSVN)
+
+Inside a local Git worktree or SVN working copy on Windows with **TortoiseGit** or **TortoiseSVN** installed, Helm shows a flat section of quick actions directly in the row and folder context menus (no nested submenu):
+
+- **Git:** `Commit…`, `Pull…`, `Push…`, `Show Log…`, and (when targeting a single file) `Diff…`.
+- **SVN:** `Commit…`, `Update…`, `Show Log…`, and (when targeting a single file) `Diff…`.
+
+Additional actions (`Revert…`, `Fetch…`, `Add…`, `Lock…`, `Unlock…`) are available in **Commands** (`Ctrl+P`) and can be bound to custom shortcuts in `keymap.toml` (none carry default shortcuts). Quick VCS actions work even if `git.exe` or `svn.exe` CLI scanning is disabled or not installed. Toggle them in **Settings → Version control → Quick VCS actions** (terminal Settings: **Alt+V**), or run `helm-cli settings set vcs.quick_actions false` / `helm-cli vcs run <git|svn> <action> [paths...] --dry-run --json`. Returning focus to Helm after an external VCS action refreshes Git/SVN pane status automatically when CLI integration is enabled.
+
 ## Managed folders
 
 Use **Managed Folders** to keep temporary folders, scratch work, build caches,

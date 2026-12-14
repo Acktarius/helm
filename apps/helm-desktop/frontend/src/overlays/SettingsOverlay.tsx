@@ -70,6 +70,8 @@ export interface SettingsOverlayProps {
   onVcsBadgePositionChange?: VcsSectionProps["onVcsBadgePositionChange"];
   svnSettings?: { installed: boolean; enabled: boolean };
   onSvnSettingChange?: (enabled: boolean) => Promise<void>;
+  vcsQuickActionsSettings?: VcsSectionProps["quickActions"];
+  onVcsQuickActionsChange?: VcsSectionProps["onQuickActionsChange"];
   /** A History retention limit was saved — the parent reloads History. */
   onHistorySettingsSaved?: () => void;
   /** An undo limit was saved — lowering one drops old steps, so the parent re-reads undo status. */
@@ -464,6 +466,8 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
                 onVcsBadgePositionChange={props.onVcsBadgePositionChange}
                 svn={props.svnSettings}
                 onSvnChange={props.onSvnSettingChange}
+                quickActions={props.vcsQuickActionsSettings}
+                onQuickActionsChange={props.onVcsQuickActionsChange}
                 trackWrite={(write) => saveTracker.track(write)}
               />
             </Match>

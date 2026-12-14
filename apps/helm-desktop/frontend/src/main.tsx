@@ -47,6 +47,7 @@ import {
 import {
   projectContextMenu,
   restorePreviousAvailableFor,
+  vcsQuickActionsAvailableFor,
   type ContextMenuCommand,
 } from "./context-menu/contextMenuModel";
 import {
@@ -1034,6 +1035,11 @@ function App(props: AppProps) {
     const result = await query("SvnSettings").catch(() => undefined);
     return result && typeof result === "object" && "SvnSettings" in result
       ? result.SvnSettings : undefined;
+  });
+  const [vcsQuickActionsSettings, { refetch: refetchVcsQuickActionsSettings }] = createResource(async () => {
+    const result = await query("VcsQuickActionsSettings").catch(() => undefined);
+    return result && typeof result === "object" && "VcsQuickActionsSettings" in result
+      ? result.VcsQuickActionsSettings : undefined;
   });
   const [svnChangesOpen, setSvnChangesOpen] = createSignal(false);
   const [managedFoldersOpen, setManagedFoldersOpen] = createSignal(false);
@@ -6188,6 +6194,10 @@ function App(props: AppProps) {
           });
           return;
         }
+        if (id.startsWith("vcs.")) {
+          await execute(id, intent.scope ? { scope: intent.scope } : undefined);
+          return;
+        }
         if (requiresInlineRename(id)) {
           renameTargetToOpen = resolveRenameTarget(intent.side, intent.tab, intent.index);
         }
@@ -7368,6 +7378,26 @@ function App(props: AppProps) {
       <Show when={paletteOpen()}>
         <PaletteOverlay
           initialQuery={paletteQuery()}
+          disabledReason={(command) => {
+            const quick = vcsQuickActionsSettings();
+            if (command.id.startsWith("vcs.git.")) {
+              if (quick && !quick.enabled) {
+                return "Quick VCS actions are turned off in Settings → Version control.";
+              }
+              if (quick && !quick.git_client_installed) {
+                return quick.git_unavailable_reason ?? "Install TortoiseGit to use Git quick actions.";
+              }
+            }
+            if (command.id.startsWith("vcs.svn.")) {
+              if (quick && !quick.enabled) {
+                return "Quick VCS actions are turned off in Settings → Version control.";
+              }
+              if (quick && !quick.svn_client_installed) {
+                return quick.svn_unavailable_reason ?? "Install TortoiseSVN to use SVN quick actions.";
+              }
+            }
+            return undefined;
+          }}
           onConfirm={(id) => {
             setPaletteOpen(false);
             void activateShellCommand(id);
@@ -7578,6 +7608,12 @@ function App(props: AppProps) {
               setStale(ws.left.active_tab, (n) => n + 1);
               setStale(ws.right.active_tab, (n) => n + 1);
             }
+          }}
+          vcsQuickActionsSettings={vcsQuickActionsSettings()}
+          onVcsQuickActionsChange={async (enabled) => {
+            await coreCommands.dispatch({ SetVcsQuickActionsEnabled: { enabled } });
+            await refetchVcsQuickActionsSettings();
+            await refetch();
           }}
           onHistorySettingsSaved={() => void queue.syncAfterHistoryCleared().catch(() => {})}
           onUndoSettingsSaved={() => void queue.refreshUndo().catch(() => {})}
@@ -8046,16 +8082,28 @@ function App(props: AppProps) {
               scope == null ? undefined : formatContextMenuScope(scope)
             }
             entries={
-              // Availability-gated entries (`select.restore_previous` and Windows
-              // `file.system_menu`) are included only when live state allows them.
-              intent.scope?.parent_only === true
-                ? projectContextMenu(fnBarCommands() ?? [], { parentOnly: true })
-                : restorePreviousAvailable(intent.side, intent.tab) || systemMenuAvailable()
-                  ? projectContextMenu(fnBarCommands() ?? [], {
-                      restorePreviousAvailable: restorePreviousAvailable(intent.side, intent.tab),
-                      systemMenuAvailable: systemMenuAvailable(),
-                    })
-                  : projectContextMenu(fnBarCommands() ?? [])
+              // Availability-gated entries (`select.restore_previous`, Windows
+              // `file.system_menu`, and VCS quick actions) are included only when live state allows them.
+              (() => {
+                if (intent.scope?.parent_only === true) {
+                  return projectContextMenu(fnBarCommands() ?? [], { parentOnly: true });
+                }
+                const restore = restorePreviousAvailable(intent.side, intent.tab);
+                const system = systemMenuAvailable();
+                const vcs = vcsQuickActionsAvailableFor(workspace(), intent.side, intent.tab);
+                if (!restore && !system && !vcs.git && !vcs.svn) {
+                  return projectContextMenu(fnBarCommands() ?? []);
+                }
+                const singleFileTarget =
+                  intent.isFile === true && (intent.scope == null || intent.scope.count === 1);
+                return projectContextMenu(fnBarCommands() ?? [], {
+                  restorePreviousAvailable: restore,
+                  systemMenuAvailable: system,
+                  gitQuickActionsAvailable: vcs.git,
+                  svnQuickActionsAvailable: vcs.svn,
+                  singleFileTarget,
+                });
+              })()
             }
             onActivate={(id) => {
               void activateOpenContextMenu(id).catch((err) => {
@@ -8097,11 +8145,16 @@ function App(props: AppProps) {
             scopeCaption={
               intent.scope == null ? undefined : formatFolderContextMenuScope(intent.scope)
             }
-            entries={projectFolderContextMenu(fnBarCommands() ?? [], {
-              clipboardBusy: clipboard.busy,
-              fed: activeListingKind() === "find_results",
-              systemMenuAvailable: systemMenuAvailable(),
-            })}
+            entries={(() => {
+              const vcs = vcsQuickActionsAvailableFor(workspace(), intent.side, intent.tab);
+              return projectFolderContextMenu(fnBarCommands() ?? [], {
+                clipboardBusy: clipboard.busy,
+                fed: activeListingKind() === "find_results",
+                systemMenuAvailable: systemMenuAvailable(),
+                gitQuickActionsAvailable: vcs.git,
+                svnQuickActionsAvailable: vcs.svn,
+              });
+            })()}
             onActivate={(_id, entry) => void activateOpenFolderContextMenu(intent, entry)}
             onDismiss={() => setFolderMenuIntent(null)}
           />

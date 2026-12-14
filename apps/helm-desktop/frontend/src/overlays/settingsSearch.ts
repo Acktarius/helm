@@ -393,6 +393,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     description: "Choose where Git and SVN status badges appear in file panes.",
     keywords: ["git", "svn", "badge", "column", "position", "left", "right", "vcs.badge_position", "status"],
   },
+  {
+    id: "vcs.quick-actions",
+    section: "vcs",
+    label: "Quick VCS actions",
+    description: "Show Git and SVN quick actions in context menus and the command palette using TortoiseGit or TortoiseSVN.",
+    keywords: ["quick", "quick vcs", "tortoise", "tortoisegit", "tortoisesvn", "commit", "pull", "push", "update", "vcs.quick_actions", "context menu"],
+  },
 ];
 
 function sectionLabelFor(id: SettingsSectionId): string {

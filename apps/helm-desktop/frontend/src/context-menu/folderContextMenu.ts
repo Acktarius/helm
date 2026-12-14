@@ -54,6 +54,10 @@ export interface FolderMenuAvailability {
   fed?: boolean;
   /** True on Windows where the isolated Explorer context menu host is available. */
   systemMenuAvailable?: boolean;
+  /** `TabSnapshot.git_quick_actions_available` for the captured folder's tab. */
+  gitQuickActionsAvailable?: boolean;
+  /** `TabSnapshot.svn_quick_actions_available` for the captured folder's tab. */
+  svnQuickActionsAvailable?: boolean;
 }
 
 type FolderRosterEntry =
@@ -78,9 +82,28 @@ export const FOLDER_CONTEXT_MENU_ROSTER: readonly FolderRosterEntry[] = [
   { kind: "command", id: "nav.refresh" },
   ...SORT_COLUMNS.map((sort): FolderRosterEntry => ({ kind: "command", id: "view.sort", sort })),
   { kind: "separator" },
+  { kind: "command", id: "vcs.git.commit" },
+  { kind: "command", id: "vcs.git.pull" },
+  { kind: "command", id: "vcs.git.push" },
+  { kind: "command", id: "vcs.git.log" },
+  { kind: "separator" },
+  { kind: "command", id: "vcs.svn.commit" },
+  { kind: "command", id: "vcs.svn.update" },
+  { kind: "command", id: "vcs.svn.log" },
+  { kind: "separator" },
   { kind: "command", id: "file.system_menu" },
   { kind: "command", id: "file.properties" },
 ];
+
+const FOLDER_VCS_LABELS: Readonly<Record<string, string>> = {
+  "vcs.git.commit": "Commit…",
+  "vcs.git.pull": "Pull…",
+  "vcs.git.push": "Push…",
+  "vcs.git.log": "Show Log…",
+  "vcs.svn.commit": "Commit…",
+  "vcs.svn.update": "Update…",
+  "vcs.svn.log": "Show Log…",
+};
 
 /** Core arguments for capturing the folder: identity only, never a row index. */
 export function folderContextPrepareArgs(intent: FolderContextMenuIntent): Record<string, unknown> {
@@ -111,6 +134,8 @@ export function projectFolderContextMenu(
     const command = byId.get(rosterEntry.id);
     if (command == null) continue;
     if (command.id === "file.system_menu" && availability.systemMenuAvailable !== true) continue;
+    if (command.id.startsWith("vcs.git.") && availability.gitQuickActionsAvailable !== true) continue;
+    if (command.id.startsWith("vcs.svn.") && availability.svnQuickActionsAvailable !== true) continue;
     const sort = rosterEntry.sort;
     const entry: ContextMenuCommand = {
       kind: "command",
@@ -118,9 +143,8 @@ export function projectFolderContextMenu(
       title:
         command.id === "file.system_menu"
           ? "Windows Explorer Menu…"
-          : sort == null
-            ? command.title
-            : `${command.title} ${sort.label}`,
+          : FOLDER_VCS_LABELS[command.id] ??
+            (sort == null ? command.title : `${command.title} ${sort.label}`),
       // The registry lists all Sort chords on one id without saying which
       // column each binds, so a column item shows none rather than a guess.
       shortcut:
@@ -182,6 +206,14 @@ export function folderMenuAction(
       return { kind: "properties", folder };
     case "file.system_menu":
       return { kind: "systemMenu", folder };
+    case "vcs.git.commit":
+    case "vcs.git.pull":
+    case "vcs.git.push":
+    case "vcs.git.log":
+    case "vcs.svn.commit":
+    case "vcs.svn.update":
+    case "vcs.svn.log":
+      return { kind: "execute", id: entry.id, args: { scope } };
     default:
       return null;
   }

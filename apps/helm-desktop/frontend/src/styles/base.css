@@ -6269,6 +6269,11 @@ img.row__icon {
   background: var(--surface-hover);
 }
 
+.palette-overlay__row--disabled {
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+
 .palette-overlay__row.shell-overlay__row--active,
 .palette-overlay__row.shell-overlay__row--active:hover {
   background: var(--selection-bg);
@@ -10383,6 +10388,14 @@ img.row__icon {
   justify-content: space-between;
   gap: var(--space-4);
   padding: var(--space-3);
+}
+
+.vcs-card__controls {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-2);
+  flex-shrink: 0;
 }
 
 .vcs-card--on .vcs-card__head {

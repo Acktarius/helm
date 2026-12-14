@@ -19,6 +19,10 @@ pub(super) fn is_svn_shortcut(event: KeyEvent) -> bool {
     event.code == KeyCode::Char('g') && event.modifiers == KeyModifiers::ALT
 }
 
+pub(super) fn is_vcs_quick_actions_shortcut(event: KeyEvent) -> bool {
+    event.code == KeyCode::Char('v') && event.modifiers == KeyModifiers::ALT
+}
+
 impl App {
     fn svn_settings(&self) -> Option<(bool, bool)> {
         self.shell.with_workspace(|ws, registry, keymap| {
@@ -62,6 +66,39 @@ impl App {
             } else {
                 "Alt+G Enable SVN integration"
             }
+        })
+    }
+
+    pub(super) fn vcs_quick_actions_enabled(&self) -> bool {
+        self.shell
+            .with_workspace(|ws, registry, keymap| {
+                match handle_query(Some(ws), registry, keymap, Query::VcsQuickActionsSettings)
+                    .ok()?
+                {
+                    QueryResult::VcsQuickActionsSettings(settings) => Some(settings.enabled),
+                    _ => None,
+                }
+            })
+            .unwrap_or(true)
+    }
+
+    pub(super) fn toggle_vcs_quick_actions_setting(&mut self) {
+        let next = !self.vcs_quick_actions_setting;
+        match self.svn_command(Command::SetVcsQuickActionsEnabled { enabled: next }) {
+            Ok(()) => self.vcs_quick_actions_setting = next,
+            Err(error) => {
+                if let Some(screen) = self.settings.as_mut() {
+                    screen.fail_validation(error);
+                }
+            }
+        }
+    }
+
+    pub(super) fn vcs_quick_actions_shortcut(&self) -> Option<&'static str> {
+        Some(if self.vcs_quick_actions_setting {
+            "Alt+V Disable Quick VCS actions"
+        } else {
+            "Alt+V Enable Quick VCS actions"
         })
     }
 

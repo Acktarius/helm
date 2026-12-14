@@ -36,16 +36,27 @@ const LIVE_REGISTRY: CommandInfo[] = [
   command("file.pack", "Pack to Other Pane", ["Alt+F5"]),
   command("view.quick_toggle", "Toggle Quick View", ["Ctrl+Q"]),
   command("shell.open_terminal", "Open Terminal Here", ["F9"]),
+  command("vcs.git.commit", "Git: Commit…", []),
+  command("vcs.git.pull", "Git: Pull…", []),
+  command("vcs.git.push", "Git: Push…", []),
+  command("vcs.git.log", "Git: Show Log…", []),
+  command("vcs.git.diff", "Git: Diff…", []),
+  command("vcs.svn.commit", "SVN: Commit…", []),
+  command("vcs.svn.update", "SVN: Update…", []),
+  command("vcs.svn.log", "SVN: Show Log…", []),
+  command("vcs.svn.diff", "SVN: Diff…", []),
 ];
 
 describe("context-menu registry projector", () => {
   it("uses the desktop roster order, short menu labels and live bindings (UX-26)", () => {
     // Every roster entry offerable at once, so the projection can be compared
-    // against the WHOLE roster: availability-gated entries (`select.restore_previous`
-    // and Windows `file.system_menu`) are opened here on purpose.
+    // against the WHOLE roster: availability-gated entries are opened here on purpose.
     const projected = projectContextMenu(LIVE_REGISTRY, {
       restorePreviousAvailable: true,
       systemMenuAvailable: true,
+      gitQuickActionsAvailable: true,
+      svnQuickActionsAvailable: true,
+      singleFileTarget: true,
     });
     expect(projected.map((entry) => (entry.kind === "command" ? entry.id : "separator"))).toEqual(
       CONTEXT_MENU_ROSTER.map((entry) => (entry.kind === "command" ? entry.id : "separator")),
@@ -184,6 +195,67 @@ describe("context-menu registry projector", () => {
         shortcut: "",
         testId: "context-menu-file-copy",
       },
+    ]);
+  });
+
+  it("projects flat Git or SVN quick-action sections only when available and gates Diff on single-file targets", () => {
+    const withVcs: CommandInfo[] = [
+      ...LIVE_REGISTRY,
+      command("vcs.git.commit", "Git: Commit…"),
+      command("vcs.git.pull", "Git: Pull…"),
+      command("vcs.git.push", "Git: Push…"),
+      command("vcs.git.log", "Git: Show Log…"),
+      command("vcs.git.diff", "Git: Diff…"),
+      command("vcs.git.revert", "Git: Revert…"),
+      command("vcs.svn.commit", "SVN: Commit…"),
+      command("vcs.svn.update", "SVN: Update…"),
+      command("vcs.svn.log", "SVN: Show Log…"),
+      command("vcs.svn.diff", "SVN: Diff…"),
+    ];
+
+    // Hidden when neither Git nor SVN is available.
+    const plainIds = projectContextMenu(withVcs).flatMap((e) => (e.kind === "command" ? [e.id] : []));
+    expect(plainIds.some((id) => id.startsWith("vcs."))).toBe(false);
+
+    // Git single file shows Commit, Pull, Push, Show Log, Diff (no Revert, no SVN).
+    const gitSingle = projectContextMenu(withVcs, {
+      gitQuickActionsAvailable: true,
+      singleFileTarget: true,
+    });
+    const gitSingleIds = gitSingle.flatMap((e) => (e.kind === "command" ? [e.id] : []));
+    expect(gitSingleIds.filter((id) => id.startsWith("vcs."))).toEqual([
+      "vcs.git.commit",
+      "vcs.git.pull",
+      "vcs.git.push",
+      "vcs.git.log",
+      "vcs.git.diff",
+    ]);
+    expect(gitSingle.find((e) => e.kind === "command" && e.id === "vcs.git.commit")).toMatchObject({
+      title: "Commit…",
+    });
+
+    // Git multi-select / folder omits Diff.
+    const gitMultiIds = projectContextMenu(withVcs, {
+      gitQuickActionsAvailable: true,
+      singleFileTarget: false,
+    }).flatMap((e) => (e.kind === "command" ? [e.id] : []));
+    expect(gitMultiIds.filter((id) => id.startsWith("vcs."))).toEqual([
+      "vcs.git.commit",
+      "vcs.git.pull",
+      "vcs.git.push",
+      "vcs.git.log",
+    ]);
+
+    // SVN single file shows Commit, Update, Show Log, Diff (no Git).
+    const svnSingleIds = projectContextMenu(withVcs, {
+      svnQuickActionsAvailable: true,
+      singleFileTarget: true,
+    }).flatMap((e) => (e.kind === "command" ? [e.id] : []));
+    expect(svnSingleIds.filter((id) => id.startsWith("vcs."))).toEqual([
+      "vcs.svn.commit",
+      "vcs.svn.update",
+      "vcs.svn.log",
+      "vcs.svn.diff",
     ]);
   });
 });

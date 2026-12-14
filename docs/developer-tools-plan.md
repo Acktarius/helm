@@ -1,7 +1,6 @@
 # Developer tools plan
 
-Updated: **2026-12-04**. Status: **proposed backlog**. Git Changes has shipped and SVN Changes is done. Each
-remaining item has its own OpenSpec change, and none of them is committed scope.
+Updated: **2026-12-14**. Status: **proposed backlog**. Git Changes, SVN Changes, and external VCS quick-action launchers (`vcs-quick-actions`) have been implemented. Each remaining item has its own OpenSpec change, and none of them is committed scope.
 
 ## Origin
 
@@ -22,8 +21,7 @@ objects, and developer support takes three forms:
 3. **A few whole-file actions.** Stage and unstage only, after read-only views have
    earned trust.
 
-Commit graphs, rebasing, hunk staging, merge editors, commit, fetch, pull and push
-stay with the Command Dock, the terminal and external tools.
+Commit graphs, rebasing, hunk staging, merge editors, and interactive commit/credential/conflict flows stay in external tools and the Command Dock/terminal. Helm **does** launch installed external VCS GUI clients (starting with TortoiseGit and TortoiseSVN on Windows, via a shared shell-free detached runner) directly from context menus, `Ctrl+P`, keybindings, and `helm-cli` so common actions (Commit, Pull/Update, Push, Show Log, Diff) take one gesture without turning Helm into a VCS client.
 
 ## Technical decisions
 
@@ -54,6 +52,7 @@ Sizes are relative (S, M, L). The order is the proposed delivery order.
 |---|------|------|--------|------------|
 | 0 | Git Changes view | M | Shipped in 2.4.0 ([archive](../openspec/changes/archive/2026-12-03-vcs-git-changes/proposal.md)) | — |
 | 1 | SVN Changes view with lock and externals visibility | M | Done, not yet released ([archive](../openspec/changes/archive/2026-12-04-vcs-svn-changes/proposal.md), [ADR-0167](adr/0167-run-svn-through-the-installed-client-with-an-explicit-server-check.md)) | — |
+| 1b | Quick Git/SVN actions via external GUI clients (four-model joint design: Astra 6.3, Fable 5.2, Gemini 4 Neon, Muse Wonder Full 1.0) | M | Implemented (`vcs-quick-actions`) | — |
 | 2 | Ignore-aware Find and jump to the matching line | M | Done, not yet released ([archive](../openspec/changes/archive/2026-12-05-find-ignore-rules-and-line-jump/proposal.md), [ADR-0171](adr/0171-find-git-ignore-and-line-jump.md)) | — |
 | 3 | Git diffs and file history in Quick View | M | [git-quick-view-diff](../openspec/changes/git-quick-view-diff/proposal.md) | 0 |
 | 4 | Git status markers in ordinary panels | M | [git-status-badges](../openspec/changes/git-status-badges/proposal.md) | 0 |
@@ -77,8 +76,7 @@ Sizes are relative (S, M, L). The order is the proposed delivery order.
 
 ## Rejected or deferred
 
-- Commit graph, rebase editor, hunk staging, three-way merge editor.
-- Commit, fetch, pull and push from Helm. The Command Dock and terminal cover them.
+- Built-in commit message editors, credential prompts/storage, rebase/merge editors, hunk staging, and commit graphs. Launching external GUI clients (TortoiseGit / TortoiseSVN) covers daily commit/pull/push/update/log/diff flows while keeping credentials and conflict resolution outside Helm.
 - Remote SVN repository browsing. Deferred until a concrete need appears; it
   would also need SVN credential support that does not exist today.
 - SVN lock and unlock commands. Item 1 shows lock state; acting on it comes later.

@@ -65,3 +65,60 @@ fn svn_settings_are_visible_when_installed_and_toggle_independently_of_git() {
     app.handle_key(svn_key);
     assert_eq!(settings(&app, Query::SvnSettings), svn_before);
 }
+
+#[test]
+fn vcs_quick_actions_toggle_and_palette_hint_work_independently_of_cli() {
+    let disk = tempfile::tempdir().unwrap();
+    let mut app = crate::test_support::open_isolated_app_with_settings(
+        disk.path(),
+        "version = 1\n[vcs]\ngit = false\nsvn = false\n",
+    );
+    let read_enabled = |app: &App| -> bool {
+        match app
+            .shell
+            .with_workspace(|ws, registry, keymap| {
+                handle_query(Some(ws), registry, keymap, Query::VcsQuickActionsSettings)
+            })
+            .unwrap()
+        {
+            QueryResult::VcsQuickActionsSettings(s) => s.enabled,
+            other => panic!("expected VcsQuickActionsSettings, got {other:?}"),
+        }
+    };
+    assert!(read_enabled(&app), "vcs.quick_actions must default true");
+
+    app.open_settings().unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
+    let before = draw(&mut app, &mut terminal);
+    assert!(
+        before.contains("Alt+V Disable Quick VCS actions"),
+        "expected Alt+V quick-actions shortcut in TUI settings, got:\n{before}"
+    );
+
+    let toggle_key = KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT);
+    app.handle_key(toggle_key);
+    assert!(!read_enabled(&app));
+    let after = draw(&mut app, &mut terminal);
+    assert!(
+        after.contains("Alt+V Enable Quick VCS actions"),
+        "expected updated shortcut after disabling, got:\n{after}"
+    );
+
+    // Close settings, open palette, filter for `vcs.git.commit`, and confirm:
+    // must report a typed hint naming `vcs.quick_actions` without opening a terminal.
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    app.open_palette().unwrap();
+    for ch in "vcs.git.commit".chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    let outcome = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    match outcome {
+        super::FeedOutcome::Failed { message } => {
+            assert!(
+                message.contains("vcs.quick_actions"),
+                "expected setup hint naming vcs.quick_actions, got: {message}"
+            );
+        }
+        other => panic!("expected Failed refusal when vcs.quick_actions=false, got {other:?}"),
+    }
+}

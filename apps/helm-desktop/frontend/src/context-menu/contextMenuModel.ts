@@ -37,6 +37,12 @@ export interface ContextMenuAvailability {
   restorePreviousAvailable?: boolean;
   /** True on Windows where the isolated Explorer context menu host is available. */
   systemMenuAvailable?: boolean;
+  /** `TabSnapshot.git_quick_actions_available` for that tab. */
+  gitQuickActionsAvailable?: boolean;
+  /** `TabSnapshot.svn_quick_actions_available` for that tab. */
+  svnQuickActionsAvailable?: boolean;
+  /** True when the context menu targets a single file row (gates `Diff…`). */
+  singleFileTarget?: boolean;
 }
 
 /** Desktop-owned order; shortcut hints still come from the live registry. */
@@ -64,6 +70,17 @@ export const CONTEXT_MENU_ROSTER: readonly ContextMenuRosterEntry[] = [
   { kind: "command", id: "file.copy_path", alias: { title: "Copy Paths", testId: "context-menu-file-copy-paths" } },
   { kind: "command", id: "select.toggle_size" },
   { kind: "command", id: "select.restore_previous" },
+  { kind: "separator" },
+  { kind: "command", id: "vcs.git.commit" },
+  { kind: "command", id: "vcs.git.pull" },
+  { kind: "command", id: "vcs.git.push" },
+  { kind: "command", id: "vcs.git.log" },
+  { kind: "command", id: "vcs.git.diff" },
+  { kind: "separator" },
+  { kind: "command", id: "vcs.svn.commit" },
+  { kind: "command", id: "vcs.svn.update" },
+  { kind: "command", id: "vcs.svn.log" },
+  { kind: "command", id: "vcs.svn.diff" },
   { kind: "separator" },
   { kind: "command", id: "shell.open_terminal" },
   { kind: "command", id: "file.properties" },
@@ -95,6 +112,15 @@ export const CONTEXT_MENU_LABELS: Readonly<Record<string, string>> = {
   "file.copy_path": "Copy Path and Name",
   "file.copy_names": "Copy Names",
   "select.toggle_size": "Select and Size",
+  "vcs.git.commit": "Commit…",
+  "vcs.git.pull": "Pull…",
+  "vcs.git.push": "Push…",
+  "vcs.git.log": "Show Log…",
+  "vcs.git.diff": "Diff…",
+  "vcs.svn.commit": "Commit…",
+  "vcs.svn.update": "Update…",
+  "vcs.svn.log": "Show Log…",
+  "vcs.svn.diff": "Diff…",
   "shell.open_terminal": "Open Terminal Here",
   "file.properties": "Properties…",
 };
@@ -114,17 +140,42 @@ export const CONTEXT_MENU_LABELS: Readonly<Record<string, string>> = {
 const AVAILABILITY_GATED: Readonly<Record<string, keyof ContextMenuAvailability>> = {
   "select.restore_previous": "restorePreviousAvailable",
   "file.system_menu": "systemMenuAvailable",
+  "vcs.git.commit": "gitQuickActionsAvailable",
+  "vcs.git.pull": "gitQuickActionsAvailable",
+  "vcs.git.push": "gitQuickActionsAvailable",
+  "vcs.git.log": "gitQuickActionsAvailable",
+  "vcs.git.diff": "gitQuickActionsAvailable",
+  "vcs.svn.commit": "svnQuickActionsAvailable",
+  "vcs.svn.update": "svnQuickActionsAvailable",
+  "vcs.svn.log": "svnQuickActionsAvailable",
+  "vcs.svn.diff": "svnQuickActionsAvailable",
 };
+
+const SINGLE_FILE_ONLY_IDS = new Set(["vcs.git.diff", "vcs.svn.diff"]);
 
 /**
  * The bounded shape [`restorePreviousAvailableFor`] reads out of a workspace
  * snapshot — `WorkspaceSnapshot` satisfies it. Spelled out rather than
- * imported whole so it is obvious that the menu reads two flags and nothing
- * else from the panes.
+ * imported whole so it is obvious that the menu reads only bounded flags from
+ * the panes.
  */
 export interface ContextMenuAvailabilitySnapshot {
-  left: { tabs: readonly { tab: number; restore_previous_available?: boolean }[] };
-  right: { tabs: readonly { tab: number; restore_previous_available?: boolean }[] };
+  left: {
+    tabs: readonly {
+      tab: number;
+      restore_previous_available?: boolean;
+      git_quick_actions_available?: boolean;
+      svn_quick_actions_available?: boolean;
+    }[];
+  };
+  right: {
+    tabs: readonly {
+      tab: number;
+      restore_previous_available?: boolean;
+      git_quick_actions_available?: boolean;
+      svn_quick_actions_available?: boolean;
+    }[];
+  };
 }
 
 /**
@@ -143,6 +194,24 @@ export function restorePreviousAvailableFor(
   if (snapshot == null) return false;
   const column = side === "left" ? snapshot.left : snapshot.right;
   return column.tabs.find((candidate) => candidate.tab === tab)?.restore_previous_available === true;
+}
+
+/**
+ * Bounded per-tab Git/SVN quick-action availability projected by core without
+ * spawning any subprocess on menu open.
+ */
+export function vcsQuickActionsAvailableFor(
+  snapshot: ContextMenuAvailabilitySnapshot | null | undefined,
+  side: "left" | "right",
+  tab: number,
+): { git: boolean; svn: boolean } {
+  if (snapshot == null) return { git: false, svn: false };
+  const column = side === "left" ? snapshot.left : snapshot.right;
+  const entry = column.tabs.find((candidate) => candidate.tab === tab);
+  return {
+    git: entry?.git_quick_actions_available === true,
+    svn: entry?.svn_quick_actions_available === true,
+  };
 }
 
 function slugId(id: string): string {
@@ -178,6 +247,7 @@ export function projectContextMenu(
     if (options?.parentOnly && !parentOnlyIds.has(rosterEntry.id)) continue;
     const gate = AVAILABILITY_GATED[rosterEntry.id];
     if (gate != null && options?.[gate] !== true) continue;
+    if (SINGLE_FILE_ONLY_IDS.has(rosterEntry.id) && options?.singleFileTarget !== true) continue;
     const command = byId.get(rosterEntry.id);
     if (command == null) continue;
     const shortcut =

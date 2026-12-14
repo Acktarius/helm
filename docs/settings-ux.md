@@ -64,6 +64,7 @@ does, change it safely and undo it. An LLM agent can do the same for them throug
 | `helm` / `system` | Helm menu / Windows Explorer menu |
 | `ui.row_hover` | Row hover highlight |
 | `ui.row_hover_color` | Row hover color (`Subtle` / `Teal` / `Green` / `Purple` / `Rose`) |
+| `vcs.quick_actions` | Quick VCS actions |
 
 Describe **While the archive is open** as the default. Helm keeps the password
 in memory while an open archive or a job still needs it. Choosing this option

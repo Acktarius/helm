@@ -1,5 +1,5 @@
 import { createSignal, For, Show, type JSX } from "solid-js";
-import type { VcsBadgePosition } from "../generated/api";
+import type { VcsBadgePosition, VcsQuickActionsSettings } from "../generated/api";
 import { Glyph } from "./Glyph";
 
 /** `GitSettings` / `SvnSettings` query result. */
@@ -16,6 +16,9 @@ export interface VcsSectionProps {
   /** SVN joins through this slot (vcs-svn-changes); absent = not offered. */
   svn?: VcsToggle;
   onSvnChange?: (enabled: boolean) => Promise<void>;
+  /** Quick VCS external GUI client actions (`[vcs] quick_actions`). */
+  quickActions?: VcsQuickActionsSettings;
+  onQuickActionsChange?: (enabled: boolean) => Promise<void>;
   /** Routes each write through the footer's save tracker. */
   trackWrite?: <A extends unknown[], R>(write: (...args: A) => Promise<R>) => (...args: A) => Promise<R>;
 }
@@ -105,6 +108,11 @@ export function VcsSection(props: VcsSectionProps) {
         <VcsBadgePositionCard
           position={props.git?.badge_position ?? "right"}
           onChange={props.onVcsBadgePositionChange}
+          trackWrite={props.trackWrite}
+        />
+        <VcsQuickActionsCard
+          settings={props.quickActions}
+          onChange={props.onQuickActionsChange}
           trackWrite={props.trackWrite}
         />
       </div>
@@ -388,6 +396,104 @@ function VcsBadgePositionCard(props: {
           {(text) => <p class="vcs-card__setting-error" role="alert">{text()}</p>}
         </Show>
       </div>
+    </section>
+  );
+}
+
+function VcsQuickActionsCard(props: {
+  settings?: VcsQuickActionsSettings;
+  onChange?: VcsSectionProps["onQuickActionsChange"];
+  trackWrite?: VcsSectionProps["trackWrite"];
+}) {
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<string>();
+  const id = "vcs-quick-actions";
+  let input: HTMLInputElement | undefined;
+
+  const enabled = () => props.settings?.enabled ?? true;
+  const detectedSummary = () => {
+    const s = props.settings;
+    if (!s) return "Checking for external VCS GUI clients…";
+    const found: string[] = [];
+    if (s.git_client_installed) found.push("TortoiseGit");
+    if (s.svn_client_installed) found.push("TortoiseSVN");
+    if (found.length > 0) {
+      return `Detected: ${found.join(", ")}. Works independently of Git/SVN CLI scanning.`;
+    }
+    return "No supported external VCS GUI client detected (Windows: install TortoiseGit or TortoiseSVN).";
+  };
+
+  async function save(next: boolean) {
+    const send = props.onChange;
+    if (!send || busy()) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await (props.trackWrite ? props.trackWrite(send) : send)(next);
+    } catch (reason) {
+      if (input) input.checked = enabled();
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section
+      class="vcs-card"
+      classList={{ "vcs-card--on": enabled() }}
+      data-testid="vcs-quick-actions-card"
+      data-setting-id="vcs.quick-actions"
+      aria-labelledby={`${id}-label`}
+      aria-describedby={`${id}-help`}
+      aria-busy={busy() ? "true" : undefined}
+      tabIndex={-1}
+      onFocus={(event) => {
+        if (event.target === event.currentTarget) input?.focus();
+      }}
+    >
+      <div class="vcs-card__head">
+        <div class="appearance-choice__copy">
+          <label class="appearance-choice__label" id={`${id}-label`} for={id}>
+            Quick VCS actions
+          </label>
+          <p class="appearance-choice__help" id={`${id}-help`}>
+            Show Git and SVN quick actions (Commit, Pull/Update, Push, Show Log, Diff) in context menus and the command palette using TortoiseGit or TortoiseSVN.
+          </p>
+          <p class="appearance-choice__help" data-testid="vcs-quick-actions-status">
+            {detectedSummary()}
+          </p>
+        </div>
+        <div class="vcs-card__controls">
+          <input
+            ref={input}
+            id={id}
+            class="settings-switch"
+            type="checkbox"
+            data-testid={id}
+            aria-describedby={`${id}-help`}
+            disabled={!props.onChange}
+            aria-disabled={busy() ? "true" : undefined}
+            checked={enabled()}
+            onClick={(event) => {
+              if (busy()) event.preventDefault();
+            }}
+            onChange={(event) => void save(event.currentTarget.checked)}
+          />
+          <button
+            type="button"
+            class="shell-overlay__btn settings-reset-btn"
+            aria-label="Reset Quick VCS actions to default"
+            disabled={busy() || !props.onChange || enabled() === true}
+            onClick={() => void save(true)}
+          >
+            Reset to default
+          </button>
+        </div>
+      </div>
+      <Show when={error()}>
+        {(text) => <p class="vcs-card__setting-error" role="alert">{text()}</p>}
+      </Show>
     </section>
   );
 }

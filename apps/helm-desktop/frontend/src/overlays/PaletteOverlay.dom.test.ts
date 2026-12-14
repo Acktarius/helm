@@ -320,4 +320,32 @@ describe("PaletteOverlay presentation, registry contract, and controls", () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
     expect(onConfirm).not.toHaveBeenCalled();
   });
+
+  it("keeps unavailable VCS quick-action commands visible as disabled with a setup hint", async () => {
+    const items: CommandInfo[] = [
+      {
+        id: "vcs.git.commit",
+        title: "Git: Commit…",
+        category: "File",
+        description: "Opens the installed external Git GUI client to commit the chosen items.",
+        bindings: [],
+        args_schema: {},
+      },
+    ];
+    queryMock.mockResolvedValue({ Commands: items });
+
+    const { onConfirm } = mountPalette({
+      disabledReason: (cmd) =>
+        cmd.id.startsWith("vcs.git.") ? "Install TortoiseGit to use Git quick actions." : undefined,
+    });
+    await vi.waitFor(() => expect(rows()).toHaveLength(1));
+
+    const row = rows()[0]!;
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    expect(row.textContent).toContain("Install TortoiseGit");
+
+    row.click();
+    pressKey(input(), "Enter");
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
 });

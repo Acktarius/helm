@@ -209,4 +209,43 @@ describe("folder context menu actions target the captured folder", () => {
     });
     expect(folderMenuAction(item!, scope())).toEqual({ kind: "systemMenu", folder });
   });
+
+  it("projects flat Git or SVN folder quick actions when available and maps them to captured folder scope", () => {
+    const withVcs: CommandInfo[] = [
+      ...registry,
+      command("vcs.git.commit", "Git: Commit…"),
+      command("vcs.git.pull", "Git: Pull…"),
+      command("vcs.git.push", "Git: Push…"),
+      command("vcs.git.log", "Git: Show Log…"),
+      command("vcs.git.diff", "Git: Diff…"),
+      command("vcs.svn.commit", "SVN: Commit…"),
+      command("vcs.svn.update", "SVN: Update…"),
+      command("vcs.svn.log", "SVN: Show Log…"),
+    ];
+
+    expect(commands(projectFolderContextMenu(withVcs)).some((item) => item.id.startsWith("vcs."))).toBe(false);
+
+    const gitItems = commands(projectFolderContextMenu(withVcs, { gitQuickActionsAvailable: true }));
+    expect(gitItems.filter((item) => item.id.startsWith("vcs.")).map((item) => item.id)).toEqual([
+      "vcs.git.commit",
+      "vcs.git.pull",
+      "vcs.git.push",
+      "vcs.git.log",
+    ]);
+    const commitItem = gitItems.find((item) => item.id === "vcs.git.commit")!;
+    expect(commitItem.title).toBe("Commit…");
+    const capturedScope = scope();
+    expect(folderMenuAction(commitItem, capturedScope)).toEqual({
+      kind: "execute",
+      id: "vcs.git.commit",
+      args: { scope: capturedScope },
+    });
+
+    const svnItems = commands(projectFolderContextMenu(withVcs, { svnQuickActionsAvailable: true }));
+    expect(svnItems.filter((item) => item.id.startsWith("vcs.")).map((item) => item.id)).toEqual([
+      "vcs.svn.commit",
+      "vcs.svn.update",
+      "vcs.svn.log",
+    ]);
+  });
 });

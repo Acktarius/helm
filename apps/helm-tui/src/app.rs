@@ -709,6 +709,7 @@ pub struct App {
     svn_view: Option<svn_changes::SvnView>,
     git_setting: Option<bool>,
     svn_setting: Option<bool>,
+    vcs_quick_actions_setting: bool,
     help: Option<HelpScreen>,
     help_return: bool,
     connections: Option<ConnectionManagerState>,
@@ -944,6 +945,7 @@ impl App {
             svn_view: None,
             git_setting: None,
             svn_setting: None,
+            vcs_quick_actions_setting: true,
             help: None,
             help_return: false,
             connections: None,
@@ -2842,6 +2844,7 @@ impl App {
         let keymap_note = self.current_keymap_note();
         self.git_setting = self.installed_git_setting();
         self.svn_setting = self.installed_svn_setting();
+        self.vcs_quick_actions_setting = self.vcs_quick_actions_enabled();
         let probe = self.read_find_index_probe();
         let mut screen = SettingsScreen::from_loaded(loaded, path, keymap_note);
         screen.set_index_availability(probe.as_ref().map(index_availability_label));
@@ -2958,6 +2961,10 @@ impl App {
         }
         if svn_changes::is_svn_shortcut(event) {
             self.toggle_svn_setting();
+            return FeedOutcome::Ignored;
+        }
+        if svn_changes::is_vcs_quick_actions_shortcut(event) {
+            self.toggle_vcs_quick_actions_setting();
             return FeedOutcome::Ignored;
         }
         let action = self
@@ -8629,7 +8636,11 @@ impl App {
                     area,
                     &theme,
                     screen,
-                    [self.git_setting_shortcut(), self.svn_setting_shortcut()],
+                    [
+                        self.git_setting_shortcut(),
+                        self.svn_setting_shortcut(),
+                        self.vcs_quick_actions_shortcut(),
+                    ],
                 );
             }
             return;

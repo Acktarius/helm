@@ -1672,30 +1672,34 @@ export function FilePanel(props: FilePanelProps) {
       rowForIndex: () => activeId == null ? null : document.getElementById(activeId),
     });
     if (intent == null) return;
+    const rowForCursor = rows()[intent.index - (held()?.offset ?? 0)];
+    const isFile = rowForCursor != null && !rowForCursor.is_dir && !isParentRow(rowForCursor);
     if (isShiftF10 && event.ctrlKey && props.onSystemContextMenu != null) {
       if (props.defaultSystemContextMenu) {
-        props.onContextMenu({ ...intent, invocation: "keyboard" });
+        props.onContextMenu({ ...intent, invocation: "keyboard", isFile });
       } else {
-        props.onSystemContextMenu({ ...intent, invocation: "keyboard", extendedVerbs: false });
+        props.onSystemContextMenu({ ...intent, invocation: "keyboard", extendedVerbs: false, isFile });
       }
       return;
     }
     if (props.defaultSystemContextMenu && props.onSystemContextMenu != null) {
-      props.onSystemContextMenu({ ...intent, invocation: "keyboard", extendedVerbs: false });
+      props.onSystemContextMenu({ ...intent, invocation: "keyboard", extendedVerbs: false, isFile });
       return;
     }
-    props.onContextMenu({ ...intent, invocation: "keyboard" });
+    props.onContextMenu({ ...intent, invocation: "keyboard", isFile });
   }
 
   let rightPointerMenuIndex: number | null = null;
 
   function publishRowContextMenu(event: MouseEvent, index: number) {
     if (scroller == null) return;
+    const row = rows()[index - (held()?.offset ?? 0)];
     props.onContextMenu({
       side: props.side,
       tab: props.tab,
       index,
       invocation: "pointer",
+      isFile: row != null && !row.is_dir && !isParentRow(row),
       source: {pane:props.side,tab:props.tab,source_id:window_()?.source_id ?? 0,generation:window_()?.generation ?? 0,fallback_index:index},
       anchor: { x: event.clientX, y: event.clientY },
       origin: scroller,

@@ -115,6 +115,7 @@ const CONTRACT_CONTROLS: readonly {
   { id: "vcs.git-dim-ignored", section: "vcs", label: "Dim ignored files" },
   { id: "vcs.svn", section: "vcs", label: "SVN integration" },
   { id: "vcs.badge-position", section: "vcs", label: "Status badge position" },
+  { id: "vcs.quick-actions", section: "vcs", label: "Quick VCS actions" },
   { id: "general.fn-bar-hidden", section: "general", label: "Hide the bottom function-key bar" },
   { id: "general.sort-key", section: "general", label: "Sort by" },
   { id: "general.sort-direction", section: "general", label: "Sort direction" },

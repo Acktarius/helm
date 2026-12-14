@@ -25,6 +25,8 @@ import {
 
 export interface PaletteOverlayProps {
   initialQuery?: string;
+  /** Optional availability predicate; non-empty return disables the command with that hint. */
+  disabledReason?: (command: CommandInfo) => string | undefined;
   /** After a successful confirm — parent closes + may refetch / route overlays. */
   onConfirm: (id: string) => void;
   /** Esc / Cancel — no execute. */
@@ -141,8 +143,16 @@ export function PaletteOverlay(props: PaletteOverlayProps) {
     if (items.length === 0) return;
     const command = items[clampPaletteIndex(index, items.length)];
     if (!command) return;
+    if (props.disabledReason?.(command)) return;
     confirmedId = command.id;
     requestClose();
+  }
+
+  function highlightedDisabled(): boolean {
+    const items = list();
+    if (items.length === 0) return true;
+    const command = items[highlight()];
+    return !command || Boolean(props.disabledReason?.(command));
   }
 
   function confirm() {
@@ -285,15 +295,20 @@ export function PaletteOverlay(props: PaletteOverlayProps) {
                     <For each={items()}>
                       {(command, index) => {
                         const chords = () => commandBindings(command);
+                        const disabledHint = () => props.disabledReason?.(command);
                         return (
                           <li
                             id={optionId(index())}
                             class="shell-overlay__row palette-overlay__row"
-                            classList={{ "shell-overlay__row--active": index() === highlight() }}
+                            classList={{
+                              "shell-overlay__row--active": index() === highlight(),
+                              "palette-overlay__row--disabled": Boolean(disabledHint()),
+                            }}
                             role="option"
                             aria-selected={index() === highlight()}
+                            aria-disabled={disabledHint() ? "true" : undefined}
                             data-command-category={command.category}
-                            title={command.description ?? undefined}
+                            title={disabledHint() ?? command.description ?? undefined}
                             onClick={() => {
                               setSelected(index());
                               confirmAt(index());
@@ -318,9 +333,13 @@ export function PaletteOverlay(props: PaletteOverlayProps) {
                                 <span class="shell-overlay__row-id shell-overlay__row-category palette-overlay__category">
                                   {command.category}
                                 </span>
-                                <Show when={command.description}>
-                                  <span class="palette-overlay__row-sep" aria-hidden="true">·</span>
-                                  <span class="palette-overlay__row-desc">{command.description}</span>
+                                <Show when={disabledHint() ?? command.description}>
+                                  {(detail) => (
+                                    <>
+                                      <span class="palette-overlay__row-sep" aria-hidden="true">·</span>
+                                      <span class="palette-overlay__row-desc">{detail()}</span>
+                                    </>
+                                  )}
                                 </Show>
                               </span>
                             </span>
@@ -386,7 +405,7 @@ export function PaletteOverlay(props: PaletteOverlayProps) {
           <button
             type="button"
             class="shell-overlay__btn shell-overlay__btn--primary"
-            disabled={list().length === 0}
+            disabled={highlightedDisabled()}
             onClick={() => confirm()}
           >
             Run

@@ -13,6 +13,8 @@ export interface ContextMenuIntent {
   extendedVerbs?: boolean;
   origin: HTMLElement;
   invocation?: "pointer" | "keyboard";
+  /** True when the clicked/focused row is a regular file (gates single-file VCS Diff…). */
+  isFile?: boolean;
   scope?: ContextScope;
 }
 

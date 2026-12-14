@@ -133,3 +133,34 @@ it("finds SVN by name and working-copy terms and focuses its switch", () => {
   host.querySelector<HTMLElement>('[data-setting-id="vcs.svn"]')!.focus();
   expect(document.activeElement).toBe(q(host, "vcs-svn"));
 });
+
+it("renders Quick VCS actions toggle with reset-to-default and settingsSearch discoverability", async () => {
+  for (const text of ["quick vcs", "tortoisegit", "vcs.quick_actions"]) {
+    expect(searchSettings(text).map(entry => entry.id)).toContain("vcs.quick-actions");
+  }
+  const onQuickActionsChange = vi.fn(async () => {});
+  const tracked = vi.fn();
+  const host = mount({
+    quickActions: {
+      enabled: false,
+      git_client_installed: true,
+      svn_client_installed: false,
+      git_unavailable_reason: null,
+      svn_unavailable_reason: "Install TortoiseSVN to use SVN quick actions.",
+    },
+    onQuickActionsChange,
+    trackWrite: write => { tracked(); return write; },
+  });
+  const toggle = q(host, "vcs-quick-actions") as HTMLInputElement;
+  expect(toggle).not.toBeNull();
+  expect(toggle.checked).toBe(false);
+  expect(host.textContent).toContain("TortoiseGit");
+
+  const resetBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Reset Quick VCS actions to default"]')!;
+  expect(resetBtn).not.toBeNull();
+  expect(resetBtn.disabled).toBe(false);
+  resetBtn.click();
+  await settle();
+  expect(onQuickActionsChange).toHaveBeenCalledWith(true);
+  expect(tracked).toHaveBeenCalledTimes(1);
+});
