@@ -1,8 +1,8 @@
 ## ADDED Requirements
 
-### Requirement: Command bar visibility and pinned toolbar commands persist in settings
-`settings.toml` SHALL support optional `ui.command_bar_visible: bool` (default `false`) and `ui.pinned_commands: Vec<String>` (default empty), failing fast on invalid entries.
+### Requirement: Pinned toolbar commands persist in settings
+`settings.toml` SHALL support optional `ui.pinned_commands: Vec<String>` (default empty, additive in schema v1, capped and validated against command ID rules), failing fast on invalid entries and reachable from Desktop Settings, Settings search, and `helm-cli settings --dry-run --json`.
 
-#### Scenario: Command bar defaults to hidden and persists when enabled
-- **WHEN** `ui.command_bar_visible` is omitted from `settings.toml`
-- **THEN** core loads `false`, and setting it to `true` via `UpdateSettings` persists across reload
+#### Scenario: Pinned commands default to empty and persist when updated
+- **WHEN** `ui.pinned_commands` is omitted from `settings.toml`
+- **THEN** core loads an empty list, and updating it via `SetPinnedCommands` or `UpdateSettings` persists across reload

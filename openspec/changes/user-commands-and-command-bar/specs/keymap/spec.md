@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
-### Requirement: Pane-scoped Ctrl+Enter and Ctrl+Shift+Enter bind command-bar insertion when enabled
-When the command bar is enabled in a file pane, `Ctrl+Enter` SHALL map to `command_bar.insert_name` and `Ctrl+Shift+Enter` SHALL map to `command_bar.insert_path` without overriding local modal/picker bindings such as the Favorites picker. User keybindings in `keymap.toml` SHALL support binding chords to `user_command.run` with `{ id = "<command-id>" }`.
+### Requirement: Keymap bindings support validated user_command.run IDs
+User keybindings in `keymap.toml` SHALL support binding chords to `user_command.run` with `{ id = "<command-id>" }`, validating the command ID format through `binding_args_schema` at load time without colliding with existing default or Command Dock chords.
 
 #### Scenario: Keymap binds a chord to a user command by ID
 - **WHEN** `keymap.toml` binds `Ctrl+Alt+G` to `user_command.run` with `args = { id = "open-git-gui" }`
