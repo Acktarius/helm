@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use crate::process_runner::{
-    ListFileEncoding, ProcessSpec, TempListFileSpec, VCS_PATH_LIST_PREFIX,
+    format_prefix_quoted_arg, ListFileEncoding, ProcessSpec, TempListFileSpec,
+    VCS_PATH_LIST_PREFIX,
 };
 
 /// Optional environment override for the TortoiseGit executable path (documented in `.env.example`).
@@ -255,7 +256,15 @@ fn read_hklm_string(
 #[cfg(windows)]
 fn find_in_path(executable: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
+    find_in_path_var(executable, &path_var)
+}
+
+#[cfg(windows)]
+fn find_in_path_var(executable: &str, path_var: &std::ffi::OsStr) -> Option<PathBuf> {
+    for dir in std::env::split_paths(path_var) {
+        if !dir.is_absolute() {
+            continue;
+        }
         let candidate = dir.join(executable);
         if candidate.is_file() {
             return Some(candidate);
@@ -305,21 +314,23 @@ fn can_pass_single_direct_path(path: &Path) -> bool {
 
 /// Build a shell-free [`ProcessSpec`] for `TortoiseGitProc.exe` or `TortoiseProc.exe`.
 ///
-/// Uses direct `/path:<p>` for a single safe path and falls back to a UTF-16LE
-/// `/pathfile:<temp>` + `/deletepathfile` list file for multi-selections or paths
-/// with trailing backslashes, quotes, or `*` characters.
+/// Tortoise's `CCmdLineParser` scans raw command lines for `/key:"value"` (with
+/// the opening quote immediately after the colon) rather than `CommandLineToArgvW`
+/// outer quoting `"/key:value"`. Single safe paths are therefore emitted as
+/// `/path:"<p>"` via `windows_raw_args` (`CommandExt::raw_arg` on Windows), and
+/// multi-selections or paths with trailing backslashes, quotes, or `*` use a
+/// UTF-16LE BOM `/pathfile:"<temp>"` + `/deletepathfile` list file.
 pub fn build_tortoise_spec(
     executable: &Path,
     tortoise_command: &str,
     paths: &[PathBuf],
     cwd: Option<PathBuf>,
 ) -> ProcessSpec {
-    let mut args = vec![OsString::from(format!("/command:{tortoise_command}"))];
+    let args = vec![OsString::from(format!("/command:{tortoise_command}"))];
+    let mut windows_raw_args = Vec::new();
     let temp_list_file = match paths {
         [single] if can_pass_single_direct_path(single) => {
-            let mut path_arg = OsString::from("/path:");
-            path_arg.push(single.as_os_str());
-            args.push(path_arg);
+            windows_raw_args.push(format_prefix_quoted_arg("/path:", single));
             None
         }
         [] => None,
@@ -328,6 +339,7 @@ pub fn build_tortoise_spec(
             encoding: ListFileEncoding::Utf16LeBom,
             paths: many.to_vec(),
             arg_prefix: "/pathfile:".to_owned(),
+            quote_after_prefix: true,
             trailing_args: vec!["/deletepathfile".to_owned()],
         }),
     };
@@ -335,6 +347,7 @@ pub fn build_tortoise_spec(
     ProcessSpec {
         program: executable.to_path_buf(),
         args,
+        windows_raw_args,
         cwd,
         temp_list_file,
     }
@@ -372,12 +385,12 @@ mod tests {
             Some(PathBuf::from(r"S:\Projects\my repo")),
         );
         assert_eq!(spec.program, exe);
+        assert_eq!(spec.args, vec![OsString::from("/command:commit")]);
         assert_eq!(
-            spec.args,
-            vec![
-                OsString::from("/command:commit"),
-                OsString::from(r"/path:S:\Projects\my repo\file & notes;1.txt"),
-            ]
+            spec.windows_raw_args,
+            vec![OsString::from(
+                r#"/path:"S:\Projects\my repo\file & notes;1.txt""#
+            )]
         );
         assert!(spec.temp_list_file.is_none());
     }
@@ -397,6 +410,7 @@ mod tests {
         assert_eq!(list.prefix, VCS_PATH_LIST_PREFIX);
         assert_eq!(list.encoding, ListFileEncoding::Utf16LeBom);
         assert_eq!(list.arg_prefix, "/pathfile:");
+        assert!(list.quote_after_prefix);
         assert_eq!(list.trailing_args, vec!["/deletepathfile".to_owned()]);
         assert_eq!(list.paths, paths);
 
@@ -407,7 +421,7 @@ mod tests {
             PathBuf::from(r#"S:\repo\a"b.txt"#),
             PathBuf::from(r"S:\repo\a*b.txt"),
         ] {
-            let spec = build_tortoise_spec(exe, "log", &[tricky.clone()], None);
+            let spec = build_tortoise_spec(exe, "log", std::slice::from_ref(&tricky), None);
             let list = spec
                 .temp_list_file
                 .expect("tricky single path must use temp list file");
@@ -420,13 +434,32 @@ mod tests {
         let exe = Path::new(r"C:\Program Files\TortoiseGit\bin\TortoiseGitProc.exe");
         let unc = PathBuf::from(r"\\server\share\repo\README.md");
         let spec = build_tortoise_spec(exe, "diff", &[unc], None);
+        assert_eq!(spec.args, vec![OsString::from("/command:diff")]);
         assert_eq!(
-            spec.args,
-            vec![
-                OsString::from("/command:diff"),
-                OsString::from(r"/path:\\server\share\repo\README.md"),
-            ]
+            spec.windows_raw_args,
+            vec![OsString::from(r#"/path:"\\server\share\repo\README.md""#)]
         );
         assert!(spec.temp_list_file.is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn path_lookup_ignores_relative_entries_and_finds_absolute_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe_path = dir.path().join("TortoiseGitProc.exe");
+        std::fs::write(&exe_path, b"").expect("dummy exe");
+
+        let only_relative = std::env::join_paths([Path::new("."), Path::new("relative\\bin")])
+            .expect("join relative paths");
+        assert_eq!(
+            find_in_path_var("TortoiseGitProc.exe", &only_relative),
+            None
+        );
+
+        let mixed = std::env::join_paths([Path::new("."), dir.path()]).expect("join mixed paths");
+        assert_eq!(
+            find_in_path_var("TortoiseGitProc.exe", &mixed),
+            Some(exe_path)
+        );
     }
 }

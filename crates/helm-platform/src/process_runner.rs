@@ -42,6 +42,10 @@ pub struct TempListFileSpec {
     /// Argument prefix concatenated directly before the created file path
     /// (e.g. `"/pathfile:"` for Tortoise, or `""` for a standalone path argument).
     pub arg_prefix: String,
+    /// When `true` on Windows, emit `<arg_prefix>"<path>"` via `CommandExt::raw_arg`
+    /// so Win32 scanners like Tortoise's `CCmdLineParser` do not truncate temp paths
+    /// containing spaces. Keep `false` for normal `Command::args` programs.
+    pub quote_after_prefix: bool,
     /// Optional extra flag(s) appended immediately after the list-file argument
     /// (e.g. `["/deletepathfile"]`).
     pub trailing_args: Vec<String>,
@@ -51,9 +55,42 @@ pub struct TempListFileSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessSpec {
     pub program: PathBuf,
+    /// Standard arguments passed through `Command::args` (default for user commands).
     pub args: Vec<OsString>,
+    /// Opt-in Windows raw command-line tokens passed via `CommandExt::raw_arg` on
+    /// Windows (and `Command::args` elsewhere), used for Win32 parsers such as
+    /// Tortoise `CCmdLineParser` that require `/key:"value"` rather than `"/key:value"`.
+    pub windows_raw_args: Vec<OsString>,
     pub cwd: Option<PathBuf>,
     pub temp_list_file: Option<TempListFileSpec>,
+}
+
+/// Format `<prefix>"<value>"` with embedded quotes doubled, preserving native
+/// UTF-16 code units on Windows.
+pub fn format_prefix_quoted_arg(prefix: &str, value: &Path) -> OsString {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let mut units: Vec<u16> = prefix.encode_utf16().collect();
+        units.push(b'"' as u16);
+        for unit in value.as_os_str().encode_wide() {
+            if unit == b'"' as u16 {
+                units.push(b'"' as u16);
+            }
+            units.push(unit);
+        }
+        units.push(b'"' as u16);
+        OsString::from_wide(&units)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut out = OsString::from(prefix);
+        out.push("\"");
+        let text = value.to_string_lossy().replace('"', "\"\"");
+        out.push(text);
+        out.push("\"");
+        out
+    }
 }
 
 /// Receipt returned once the OS accepts a detached launch.
@@ -87,27 +124,36 @@ pub struct OsProcessRunner;
 
 impl ProcessRunner for OsProcessRunner {
     fn spawn_detached(&self, spec: &ProcessSpec) -> Result<LaunchReceipt, ProcessLaunchError> {
-        let mut final_args = spec.args.clone();
+        let mut command = Command::new(&spec.program);
+        command
+            .args(&spec.args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        for raw in &spec.windows_raw_args {
+            append_windows_raw_arg(&mut command, raw);
+        }
+
         let list_file_path = match &spec.temp_list_file {
             Some(list_spec) => {
                 let path = create_temp_list_file(&std::env::temp_dir(), list_spec)?;
-                let mut arg = OsString::from(&list_spec.arg_prefix);
-                arg.push(path.as_os_str());
-                final_args.push(arg);
+                if list_spec.quote_after_prefix {
+                    let quoted = format_prefix_quoted_arg(&list_spec.arg_prefix, &path);
+                    append_windows_raw_arg(&mut command, &quoted);
+                } else {
+                    let mut arg = OsString::from(&list_spec.arg_prefix);
+                    arg.push(path.as_os_str());
+                    command.arg(arg);
+                }
                 for extra in &list_spec.trailing_args {
-                    final_args.push(OsString::from(extra));
+                    command.arg(extra);
                 }
                 Some(path)
             }
             None => None,
         };
 
-        let mut command = Command::new(&spec.program);
-        command
-            .args(&final_args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
         if let Some(cwd) = &spec.cwd {
             command.current_dir(cwd);
         }
@@ -130,24 +176,53 @@ impl ProcessRunner for OsProcessRunner {
     }
 }
 
+fn append_windows_raw_arg(command: &mut Command, arg: &std::ffi::OsStr) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.raw_arg(arg);
+    }
+    #[cfg(not(windows))]
+    {
+        command.arg(arg);
+    }
+}
+
 /// Encode native paths as newline-delimited bytes in the requested encoding.
 pub fn encode_path_list(paths: &[PathBuf], encoding: ListFileEncoding) -> Vec<u8> {
     match encoding {
         ListFileEncoding::Utf8 => {
-            let mut out = String::new();
+            let mut out = Vec::new();
             for path in paths {
-                out.push_str(&path.to_string_lossy());
-                out.push('\n');
+                #[cfg(unix)]
+                {
+                    use std::os::unix::ffi::OsStrExt;
+                    out.extend_from_slice(path.as_os_str().as_bytes());
+                }
+                #[cfg(not(unix))]
+                {
+                    out.extend_from_slice(path.to_string_lossy().as_bytes());
+                }
+                out.push(b'\n');
             }
-            out.into_bytes()
+            out
         }
         ListFileEncoding::Utf16LeBom => {
             let mut out = Vec::with_capacity(2 + paths.len() * 64);
             out.extend_from_slice(&[0xFF, 0xFE]);
             for path in paths {
-                let line = path.to_string_lossy();
-                for unit in line.encode_utf16() {
-                    out.extend_from_slice(&unit.to_le_bytes());
+                #[cfg(windows)]
+                {
+                    use std::os::windows::ffi::OsStrExt;
+                    for unit in path.as_os_str().encode_wide() {
+                        out.extend_from_slice(&unit.to_le_bytes());
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    for unit in path.to_string_lossy().encode_utf16() {
+                        out.extend_from_slice(&unit.to_le_bytes());
+                    }
                 }
                 out.extend_from_slice(&('\r' as u16).to_le_bytes());
                 out.extend_from_slice(&('\n' as u16).to_le_bytes());
@@ -307,6 +382,10 @@ mod tests {
         let spec = ProcessSpec {
             program: PathBuf::from("TortoiseGitProc.exe"),
             args: vec![OsString::from("/command:commit")],
+            windows_raw_args: vec![format_prefix_quoted_arg(
+                "/path:",
+                Path::new(r"S:\Projects\my repo\a.txt"),
+            )],
             cwd: Some(PathBuf::from(r"S:\Projects\helm")),
             temp_list_file: None,
         };
@@ -328,6 +407,7 @@ mod tests {
         let spec = ProcessSpec {
             program: dir.path().join("definitely-missing-binary-xyz.exe"),
             args: vec![OsString::from("/command:commit")],
+            windows_raw_args: Vec::new(),
             cwd: Some(dir.path().to_path_buf()),
             temp_list_file: Some(TempListFileSpec {
                 prefix: prefix.clone(),
@@ -337,6 +417,7 @@ mod tests {
                     dir.path().join("file two.txt"),
                 ],
                 arg_prefix: "/pathfile:".to_owned(),
+                quote_after_prefix: true,
                 trailing_args: vec!["/deletepathfile".to_owned()],
             }),
         };
@@ -371,5 +452,29 @@ mod tests {
         assert_eq!(removed, 1);
         assert!(!stale.exists());
         assert!(unrelated.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn utf16_list_file_preserves_unpaired_surrogates_and_prefix_quoting() {
+        use std::os::windows::ffi::OsStringExt;
+
+        let raw_units = [b'S' as u16, b':' as u16, b'\\' as u16, 0xD800, b'a' as u16];
+        let odd_path = PathBuf::from(OsString::from_wide(&raw_units));
+        let encoded = encode_path_list(std::slice::from_ref(&odd_path), ListFileEncoding::Utf16LeBom);
+        assert_eq!(&encoded[..2], &[0xFF, 0xFE]);
+        let decoded_units: Vec<u16> = encoded[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let expected: Vec<u16> = raw_units
+            .iter()
+            .copied()
+            .chain(['\r' as u16, '\n' as u16])
+            .collect();
+        assert_eq!(decoded_units, expected);
+
+        let quoted = format_prefix_quoted_arg("/path:", Path::new(r#"S:\my repo\a"b.txt"#));
+        assert_eq!(quoted, OsString::from(r#"/path:"S:\my repo\a""b.txt""#));
     }
 }

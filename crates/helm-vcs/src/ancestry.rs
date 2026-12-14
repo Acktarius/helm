@@ -37,18 +37,34 @@ impl VcsAncestry {
 }
 
 fn starting_directory(path: &Path) -> &Path {
-    if path.is_dir() {
-        path
-    } else {
-        path.parent().unwrap_or(path)
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_dir() => path,
+        _ => path.parent().unwrap_or(path),
+    }
+}
+
+fn component_matches_metadata_dir(component: &std::ffi::OsStr, expected: &str) -> bool {
+    #[cfg(windows)]
+    {
+        component
+            .to_str()
+            .is_some_and(|text| text.eq_ignore_ascii_case(expected))
+    }
+    #[cfg(not(windows))]
+    {
+        component == std::ffi::OsStr::new(expected)
     }
 }
 
 /// Find the enclosing Git working-tree root without spawning `git`.
+///
+/// Returned roots preserve the walked path (un-canonicalized) so symlink
+/// aliases remain intact; callers comparing two roots across case-insensitive
+/// filesystems should normalize or canonicalize them.
 pub fn git_ancestor_root(path: &Path) -> Option<PathBuf> {
     if path
         .components()
-        .any(|c| c.as_os_str() == std::ffi::OsStr::new(".git"))
+        .any(|c| component_matches_metadata_dir(c.as_os_str(), ".git"))
     {
         return None;
     }
@@ -65,7 +81,7 @@ pub fn git_ancestor_root(path: &Path) -> Option<PathBuf> {
 pub fn svn_ancestor_root(path: &Path) -> Option<PathBuf> {
     if path
         .components()
-        .any(|c| c.as_os_str() == std::ffi::OsStr::new(".svn"))
+        .any(|c| component_matches_metadata_dir(c.as_os_str(), ".svn"))
     {
         return None;
     }
@@ -190,5 +206,51 @@ mod tests {
         assert_eq!(ancestry2.git_root, Some(outer_git));
         assert_eq!(ancestry2.svn_root, Some(inner_svn));
         assert_eq!(ancestry2.nearest_kind(), Some(VcsRootKind::Svn));
+    }
+
+    #[test]
+    fn case_insensitive_metadata_dirs_and_missing_leaf_are_handled() {
+        let dir = TestDir::new("edge");
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(repo.join(".git")).expect("repo .git");
+        let missing = repo.join("sub-does-not-exist.txt");
+        assert_eq!(git_ancestor_root(&missing), Some(repo.clone()));
+
+        #[cfg(windows)]
+        {
+            assert_eq!(git_ancestor_root(&repo.join(".GIT").join("HEAD")), None);
+            assert_eq!(svn_ancestor_root(&repo.join(".SVN").join("wc.db")), None);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn directory_junction_does_not_treat_link_leaf_as_walk_start() {
+        let dir = TestDir::new("junction");
+        let target_repo = dir.path().join("real-repo");
+        fs::create_dir_all(target_repo.join(".git")).expect("target .git");
+
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&outside).expect("outside");
+        let junction = outside.join("linked-repo");
+
+        // Create an NTFS directory junction without requiring admin privileges.
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &junction.to_string_lossy(),
+                &target_repo.to_string_lossy(),
+            ])
+            .status()
+            .expect("invoke mklink /J");
+        if status.success() {
+            // `outside` has no `.git`, so the junction leaf itself must NOT be treated
+            // as a repo root (`starting_directory` uses `symlink_metadata`, not `is_dir`).
+            let result = git_ancestor_root(&junction);
+            let _ = fs::remove_dir(&junction);
+            assert_eq!(result, None);
+        }
     }
 }
