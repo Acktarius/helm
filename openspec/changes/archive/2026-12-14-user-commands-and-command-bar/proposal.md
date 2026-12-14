@@ -42,3 +42,7 @@ Helm already ships the bottom **Command Dock** (ADR-0161: bottom command row, `C
 - `apps/helm-desktop`: Regenerated API types, Settings → User Commands manager (with VCS preset templates & pin toggle), optional pinned user actions on `Toolbar.tsx` (with overflow menu), `Ctrl+P` / context menu user-command entries + confirmation modal, and capture output flowing directly into `CommandDock`.
 - `apps/helm-tui`: Saved user commands in the TUI command palette and capture output flowing directly into the TUI Command Dock run viewer.
 - Docs: `crates/helm-core/commands.toml.example`, `docs/user-guide.md`, `docs/tc-migration.md`, `docs/agent-settings-guide.md`, `docs/settings-ux.md`, `docs/developer-tools-plan.md`, `docs/roadmap.md` (R7).
+
+## Decision record
+
+- [ADR-0200](../../../../docs/adr/0200-user-owned-commands-and-pinned-toolbar-actions.md) — User-owned commands (`commands.toml`) and pinned toolbar actions.

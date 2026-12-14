@@ -487,3 +487,10 @@ The desktop and terminal Settings UI SHALL present it in **Settings → Version 
 #### Scenario: CLI dry-run previews toggling `vcs.quick_actions` without writing
 - **WHEN** `helm-cli settings set vcs.quick_actions false --dry-run --json` runs
 - **THEN** it prints `{"field":"vcs.quick_actions","before":true,"value":false,"dry_run":true}` and leaves `settings.toml` untouched
+
+### Requirement: Pinned toolbar commands persist in settings
+`settings.toml` SHALL support optional `ui.pinned_commands: Vec<String>` (default empty, additive in schema v1, capped and validated against command ID rules), failing fast on invalid entries and reachable from Desktop Settings, Settings search, and `helm-cli settings --dry-run --json`.
+
+#### Scenario: Pinned commands default to empty and persist when updated
+- **WHEN** `ui.pinned_commands` is omitted from `settings.toml`
+- **THEN** core loads an empty list, and updating it via `SetPinnedCommands` or `UpdateSettings` persists across reload

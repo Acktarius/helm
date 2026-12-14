@@ -447,3 +447,10 @@ The default keymap SHALL bind `Ctrl+Shift+F5` to `file.create_link`, matching To
 #### Scenario: Ctrl+X keeps its existing meaning in the terminal variant
 - **WHEN** `Ctrl+X` is resolved against the terminal keymap variant
 - **THEN** it resolves as before this change and is not a prefix for a link command
+
+### Requirement: Keymap bindings support validated user_command.run IDs
+User keybindings in `keymap.toml` SHALL support binding chords to `user_command.run` with `{ id = "<command-id>" }`, validating the command ID format through `binding_args_schema` at load time without colliding with existing default or Command Dock chords.
+
+#### Scenario: Keymap binds a chord to a user command by ID
+- **WHEN** `keymap.toml` binds `Ctrl+Alt+G` to `user_command.run` with `args = { id = "open-git-gui" }`
+- **THEN** keymap resolution returns `user_command.run` with that validated `id`

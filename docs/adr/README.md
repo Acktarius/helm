@@ -203,3 +203,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0197](0197-performance-settings-and-opt-in-fast-write-mode.md) | Performance settings section and opt-in fast write mode | Accepted | 2026-12-13 |
 | [0198](0198-mimalloc-global-allocator-for-shipping-apps.md) | Use `mimalloc` as the global allocator in shipping Helm apps | Accepted | 2026-12-13 |
 | [0199](0199-external-vcs-quick-actions-via-shared-process-runner.md) | Launch external VCS quick actions through a shared shell-free process runner | Accepted | 2026-12-14 |
+| [0200](0200-user-owned-commands-and-pinned-toolbar-actions.md) | User-owned commands (`commands.toml`) and pinned toolbar actions | Accepted | 2026-12-14 |
