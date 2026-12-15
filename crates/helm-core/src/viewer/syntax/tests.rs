@@ -257,6 +257,18 @@ fn multibyte_utf8_never_panics_and_produces_valid_char_boundaries() {
     }
 }
 
+/// Regression (ec7b9ce7): Quick View hung on "Loading…" for a `.ts` file whose
+/// doc comment held `§` — byte-level scanning must survive multi-byte UTF-8.
+#[test]
+fn line_comment_scan_survives_multibyte_text() {
+    let text = "/**\n * § add — x\n */\nconst a = 1; // naïve ✓\n";
+    for ext in ["ts", "py", "sql"] {
+        let _ = spans_for_ext(ext, text);
+    }
+    let spans = spans_for_ext("ts", text);
+    assert!(has_kind(&spans, SyntaxKind::Comment, text, "// naïve ✓"));
+}
+
 #[test]
 fn group2_review_regressions_hold() {
     // Important 1: C++ digit separators and Go/C single quotes do not swallow lines into strings

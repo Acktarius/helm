@@ -1559,17 +1559,18 @@ impl Workspace {
                 .to_vec();
             value = value[1..].trim_start_matches(['/', '\\']).into();
         } else if value.as_bytes().get(1) == Some(&b':') {
+            // A bare `C:` opens the drive root, as cmd.exe accepts it.
             if !cfg!(windows)
                 || !value
                     .get(2..)
-                    .is_some_and(|rest| rest.starts_with(['/', '\\']))
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
             {
                 return Err(
                     invalid("path", "Use an absolute path supported on this platform").into(),
                 );
             }
             base.push(VfsName::from(value[..1].to_ascii_uppercase()));
-            value = value[3..].into();
+            value = value.get(3..).unwrap_or_default().into();
         } else if value.starts_with('/') {
             value = value.trim_start_matches('/').into();
         } else {
