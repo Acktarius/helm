@@ -106,6 +106,31 @@ fn pathspec_characters_are_literal() {
     );
 }
 
+/// Review finding: a submodule (gitlink) entry is not a file.
+#[test]
+fn gitlink_index_entry_is_refused() {
+    let Some(repo) = Repo::new() else { return };
+    repo.write("a.txt", "a\n");
+    repo.git(&["add", "."]);
+    repo.commit("first");
+    let head = repo.head();
+    repo.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("160000,{head},sub"),
+    ]);
+    let error = read_blob(
+        &repo.root,
+        Path::new("sub"),
+        Revision::Index,
+        1 << 20,
+        &repo.cancel,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("not a file"), "{error}");
+}
+
 #[test]
 fn conflicted_index_entry_is_refused() {
     let Some(repo) = Repo::new() else { return };
@@ -118,19 +143,8 @@ fn conflicted_index_entry_is_refused() {
     repo.git(&["checkout", "-q", "-"]);
     repo.write("c.txt", "main\n");
     repo.commit("main");
-    let _ = crate::git(
-        &repo.root,
-        &[
-            "-c",
-            "user.name=Tester",
-            "-c",
-            "user.email=tester@example.invalid",
-            "merge",
-            "-q",
-            "other",
-        ],
-        &repo.cancel,
-    );
+    // The merge conflicts, so Git exits non-zero.
+    let _ = repo.git_as_tester(&["merge", "-q", "other"]);
     let error = read_blob(
         &repo.root,
         Path::new("c.txt"),

@@ -1,14 +1,13 @@
 //! Latest-request-wins runner for one kind of background Git read.
 //!
-//! Starting a request cancels the one before it. The new worker waits for the
-//! old one to stop and skips its own work when it was superseded meanwhile, so
-//! rapid cursor movement runs at most one Git process at a time.
+//! Starting a request cancels the one before it and replaces any request still
+//! waiting. One worker thread serves them in turn, so rapid cursor movement
+//! runs at most one Git process and one extra thread at a time.
 
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::Arc;
-use std::thread::JoinHandle;
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 pub enum Poll<T> {
     Idle,
@@ -16,23 +15,38 @@ pub enum Poll<T> {
     Done(io::Result<T>),
 }
 
+type Work<T> = Box<dyn FnOnce(&AtomicBool) -> io::Result<T> + Send>;
+
+struct Request<T> {
+    work: Work<T>,
+    cancel: Arc<AtomicBool>,
+    send: SyncSender<io::Result<T>>,
+}
+
+struct Slot<T> {
+    /// The newest request not taken by the worker yet.
+    next: Option<Request<T>>,
+    worker_alive: bool,
+}
+
 struct Job<T> {
     cancel: Arc<AtomicBool>,
     receive: Receiver<io::Result<T>>,
-    worker: JoinHandle<()>,
 }
 
 pub struct Latest<T> {
     current: Option<Job<T>>,
-    /// The last superseded or finished worker; the next one joins it first.
-    tail: Option<JoinHandle<()>>,
+    slot: Arc<Mutex<Slot<T>>>,
 }
 
 impl<T> Default for Latest<T> {
     fn default() -> Self {
         Self {
             current: None,
-            tail: None,
+            slot: Arc::new(Mutex::new(Slot {
+                next: None,
+                worker_alive: false,
+            })),
         }
     }
 }
@@ -43,36 +57,37 @@ impl<T: Send + 'static> Latest<T> {
         work: impl FnOnce(&AtomicBool) -> io::Result<T> + Send + 'static,
     ) -> io::Result<()> {
         self.cancel();
-        let previous = self.tail.take();
         let cancel = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&cancel);
         let (send, receive) = mpsc::sync_channel(1);
-        let worker = std::thread::Builder::new()
-            .name("helm-git-read".into())
-            .spawn(move || {
-                if let Some(previous) = previous {
-                    let _ = previous.join();
-                }
-                let result = if flag.load(Ordering::Acquire) {
-                    Err(io::ErrorKind::Interrupted.into())
-                } else {
-                    work(&flag)
-                };
-                let _ = send.send(result);
-            })?;
-        self.current = Some(Job {
-            cancel,
-            receive,
-            worker,
+        let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        // A request still waiting was superseded; it never runs.
+        slot.next = Some(Request {
+            work: Box::new(work),
+            cancel: Arc::clone(&cancel),
+            send,
         });
+        if !slot.worker_alive {
+            let shared = Arc::clone(&self.slot);
+            std::thread::Builder::new()
+                .name("helm-git-read".into())
+                .spawn(move || serve(&shared))
+                .inspect_err(|_| slot.next = None)?;
+            slot.worker_alive = true;
+        }
+        drop(slot);
+        self.current = Some(Job { cancel, receive });
         Ok(())
+    }
+
+    /// A request runs or waits; its result is not polled yet.
+    pub fn is_pending(&self) -> bool {
+        self.current.is_some()
     }
 
     /// Signal the running request and forget its result.
     pub fn cancel(&mut self) {
         if let Some(job) = self.current.take() {
             job.cancel.store(true, Ordering::Release);
-            self.tail = Some(job.worker);
         }
     }
 
@@ -85,10 +100,29 @@ impl<T: Send + 'static> Latest<T> {
             Err(TryRecvError::Empty) => return Poll::Pending,
             Err(TryRecvError::Disconnected) => Err(io::Error::other("The Git read stopped")),
         };
-        if let Some(job) = self.current.take() {
-            self.tail = Some(job.worker);
-        }
+        self.current = None;
         Poll::Done(result)
+    }
+}
+
+fn serve<T>(slot: &Mutex<Slot<T>>) {
+    loop {
+        let request = {
+            let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            match slot.next.take() {
+                Some(request) => request,
+                None => {
+                    slot.worker_alive = false;
+                    return;
+                }
+            }
+        };
+        let result = if request.cancel.load(Ordering::Acquire) {
+            Err(io::ErrorKind::Interrupted.into())
+        } else {
+            (request.work)(&request.cancel)
+        };
+        let _ = request.send.send(result);
     }
 }
 

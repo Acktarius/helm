@@ -1,7 +1,7 @@
 //! Read-only Git readers for one file: blob versions, history and blame.
 //!
-//! Every reader runs the installed Git without a shell, with literal
-//! pathspecs, through the same cancellable runner as the status scan.
+//! Every reader runs the installed Git without a shell, through the same
+//! cancellable runner as the status scan. Pathspecs are literal.
 
 use std::collections::HashMap;
 use std::io;
@@ -82,10 +82,13 @@ fn index_oid(root: &Path, spec: &str, cancel: &AtomicBool) -> io::Result<Option<
             continue;
         }
         let mut fields = meta.split(|&byte| byte == b' ');
-        let (Some(_mode), Some(oid), Some(stage)) = (fields.next(), fields.next(), fields.next())
+        let (Some(mode), Some(oid), Some(stage)) = (fields.next(), fields.next(), fields.next())
         else {
             return Err(invalid("Bad index record"));
         };
+        if mode == b"160000" {
+            return Err(io::Error::other("This path is not a file in the index."));
+        }
         if stage != b"0" {
             return Err(io::Error::other(
                 "This file has a merge conflict. Resolve the conflict first.",
@@ -104,7 +107,7 @@ fn tree_oid(root: &Path, rev: &str, spec: &str, cancel: &AtomicBool) -> io::Resu
     ) {
         Ok(out) => out,
         // An unborn branch has no HEAD tree: every file is missing there.
-        Err(_) if rev == "HEAD" && !has_head(root, cancel)? => return Ok(None),
+        Err(_) if rev == "HEAD" && head_oid(root, cancel)?.is_none() => return Ok(None),
         Err(error) => return Err(error),
     };
     for record in out.split(|&byte| byte == 0).filter(|r| !r.is_empty()) {
@@ -128,15 +131,22 @@ fn tree_oid(root: &Path, rev: &str, spec: &str, cancel: &AtomicBool) -> io::Resu
     Ok(None)
 }
 
-fn has_head(root: &Path, cancel: &AtomicBool) -> io::Result<bool> {
+/// `HEAD`'s commit, or `None` on an unborn branch.
+fn head_oid(root: &Path, cancel: &AtomicBool) -> io::Result<Option<String>> {
     let out = git_with_input(
         root,
-        &["rev-parse", "--verify", "-q", "HEAD"],
+        &["rev-parse", "--verify", "-q", "HEAD^{commit}"],
         cancel,
         None,
         Some(1),
     )?;
-    Ok(!out.is_empty())
+    let oid = String::from_utf8_lossy(&out);
+    let oid = oid.trim();
+    if oid.is_empty() {
+        Ok(None)
+    } else {
+        checked_oid(oid).map(Some)
+    }
 }
 
 /// One commit that touched the followed file.
@@ -159,30 +169,49 @@ pub struct HistoryCommit {
 pub struct HistoryPage {
     pub commits: Vec<HistoryCommit>,
     pub has_more: bool,
+    /// The commit the first page started from. Pass it back for later pages
+    /// so they walk the same history; `None` on an unborn branch.
+    pub start: Option<String>,
 }
 
-/// One page of `git log --follow` for `path`. `after` resumes below the last
-/// commit of the previous page. `--skip` is not used: Git applies it before
-/// following a rename, which loses the older commits.
+/// Commits `offset..offset + limit` of `git log --follow` for `path`, walked
+/// from `start` (`HEAD` on the first page).
+///
+/// Every page repeats the same walk and slices it: Git's `--skip` applies
+/// before following a rename, and resuming below the last listed commit
+/// walks only its ancestors, losing the other side of a merge.
+// ponytail: page N re-reads the N-1 pages before it; a resumable walk (e.g.
+// `git log` with `--stdin` boundaries) if deep histories make paging slow.
 pub fn history(
     root: &Path,
     path: &Path,
-    after: Option<&HistoryCommit>,
+    start: Option<&str>,
+    offset: usize,
     limit: usize,
     cancel: &AtomicBool,
 ) -> io::Result<HistoryPage> {
-    let (start, spec) = match after {
-        Some(last) => (checked_oid(&last.oid)?, git_path(&last.path)?),
-        None => ("HEAD".to_owned(), git_path(path)?),
-    };
-    if after.is_none() && !has_head(root, cancel)? {
-        return Ok(HistoryPage {
-            commits: Vec::new(),
-            has_more: false,
-        });
+    if limit == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "A history page needs at least one commit.",
+        ));
     }
-    // The resumed walk repeats its starting commit; one more detects a next page.
-    let count = limit + usize::from(after.is_some()) + 1;
+    let spec = git_path(path)?;
+    let start = match start {
+        Some(start) => checked_oid(start)?,
+        None => match head_oid(root, cancel)? {
+            Some(head) => head,
+            None => {
+                return Ok(HistoryPage {
+                    commits: Vec::new(),
+                    has_more: false,
+                    start: None,
+                })
+            }
+        },
+    };
+    // One more than the page tells whether a next page exists.
+    let count = offset.saturating_add(limit).saturating_add(1);
     let out = git(
         root,
         &[
@@ -201,12 +230,14 @@ pub fn history(
         cancel,
     )?;
     let mut commits = parse_history(&out, Path::new(&spec))?;
-    if after.is_some() && !commits.is_empty() {
-        commits.remove(0);
-    }
-    let has_more = commits.len() > limit;
-    commits.truncate(limit);
-    Ok(HistoryPage { commits, has_more })
+    let has_more = commits.len() > offset + limit;
+    commits.truncate(offset + limit);
+    commits.drain(..offset.min(commits.len()));
+    Ok(HistoryPage {
+        commits,
+        has_more,
+        start: Some(start),
+    })
 }
 
 fn parse_history(out: &[u8], start: &Path) -> io::Result<Vec<HistoryCommit>> {
@@ -301,14 +332,15 @@ pub fn blame(
     parse_blame(&out)
 }
 
-fn parse_blame(out: &[u8]) -> io::Result<Vec<BlameLine>> {
-    #[derive(Default, Clone)]
-    struct Info {
-        author: String,
-        time: i64,
-        summary: String,
-    }
-    let mut infos: HashMap<String, Info> = HashMap::new();
+#[derive(Default, Clone)]
+struct BlameInfo {
+    author: String,
+    time: i64,
+    summary: String,
+}
+
+pub(crate) fn parse_blame(out: &[u8]) -> io::Result<Vec<BlameLine>> {
+    let mut infos: HashMap<String, BlameInfo> = HashMap::new();
     let mut lines = Vec::new();
     let mut current: Option<(String, u32)> = None;
     for raw in out.split(|&byte| byte == b'\n') {
@@ -327,32 +359,38 @@ fn parse_blame(out: &[u8]) -> io::Result<Vec<BlameLine>> {
         }
         let text = String::from_utf8_lossy(raw);
         let text = text.trim_end_matches('\r');
-        if current.is_none() {
-            if text.is_empty() {
-                continue;
-            }
-            // `<oid> <original line> <final line> [<group size>]`
-            let mut fields = text.split(' ');
-            let oid = checked_oid(fields.next().unwrap_or_default())?;
-            let line = fields
-                .nth(1)
-                .and_then(|line| line.parse().ok())
-                .ok_or_else(|| invalid("Bad blame header"))?;
-            infos.entry(oid.clone()).or_default();
-            current = Some((oid, line));
-            continue;
-        }
-        let Some((oid, _)) = &current else { continue };
-        let info = infos.entry(oid.clone()).or_default();
-        if let Some(author) = text.strip_prefix("author ") {
-            info.author = author.to_owned();
-        } else if let Some(time) = text.strip_prefix("author-time ") {
-            info.time = time.parse().unwrap_or_default();
-        } else if let Some(summary) = text.strip_prefix("summary ") {
-            info.summary = summary.to_owned();
+        match &current {
+            None if text.is_empty() => {}
+            None => current = Some(blame_header(text)?),
+            Some((oid, _)) => blame_field(infos.entry(oid.clone()).or_default(), text)?,
         }
     }
+    if current.is_some() {
+        return Err(invalid("Git blame output ended inside a record"));
+    }
     Ok(lines)
+}
+
+/// `<oid> <original line> <final line> [<group size>]`
+fn blame_header(text: &str) -> io::Result<(String, u32)> {
+    let mut fields = text.split(' ');
+    let oid = checked_oid(fields.next().unwrap_or_default())?;
+    let line = fields
+        .nth(1)
+        .and_then(|line| line.parse().ok())
+        .ok_or_else(|| invalid("Bad blame header"))?;
+    Ok((oid, line))
+}
+
+fn blame_field(info: &mut BlameInfo, text: &str) -> io::Result<()> {
+    if let Some(author) = text.strip_prefix("author ") {
+        info.author = author.to_owned();
+    } else if let Some(time) = text.strip_prefix("author-time ") {
+        info.time = time.parse().map_err(|_| invalid("Bad blame time"))?;
+    } else if let Some(summary) = text.strip_prefix("summary ") {
+        info.summary = summary.to_owned();
+    }
+    Ok(())
 }
 
 /// Git's `/`-separated spelling of a worktree-relative path.

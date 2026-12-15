@@ -41,17 +41,21 @@ impl Repo {
     }
 
     pub fn commit(&self, message: &str) {
-        self.git(&[
+        self.git_as_tester(&["commit", "-qam", message]).unwrap();
+    }
+
+    /// Run Git with a committer identity, for commits and merges.
+    pub fn git_as_tester(&self, args: &[&str]) -> std::io::Result<Vec<u8>> {
+        let identity = [
             "-c",
             "user.name=Tester",
             "-c",
             "user.email=tester@example.invalid",
             "-c",
             "commit.gpgsign=false",
-            "commit",
-            "-qam",
-            message,
-        ]);
+        ];
+        let args: Vec<&str> = identity.iter().chain(args).copied().collect();
+        crate::git(&self.root, &args, &self.cancel)
     }
 
     pub fn head(&self) -> String {
