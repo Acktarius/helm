@@ -1063,13 +1063,6 @@ function App(props: AppProps) {
     plan: UserCommandRunPlan;
     scope?: ContextScope;
   } | null>(null);
-  const pinnedToolbar = createMemo(() =>
-    splitPinnedToolbarActions(
-      pinnedCommands(),
-      userCommandsSnapshot()?.commands ?? [],
-      fnBarCommands() ?? [],
-    ),
-  );
 
   function handleUserCommandOutcome(
     outcome: import("./generated/api").UserCommandRunOutcome,
@@ -1185,6 +1178,15 @@ function App(props: AppProps) {
   );
   const dockBindings = createMemo(() => commandDockBindings(fnBarCommands() ?? []));
   const dockBindingHint = (id: string) => fnBarCommands()?.find(command => command.id === id)?.bindings[0];
+  // Must come after fnBarCommands: createMemo runs at once, so reading it
+  // earlier throws "Cannot access before initialization" on startup.
+  const pinnedToolbar = createMemo(() =>
+    splitPinnedToolbarActions(
+      pinnedCommands(),
+      userCommandsSnapshot()?.commands ?? [],
+      fnBarCommands() ?? [],
+    ),
+  );
   const [contextMenuIntent, setContextMenuIntent] = createSignal<ContextMenuIntent | null>(null);
   // The pane background's folder menu (pane-mouse-actions). Never open at the
   // same time as the row menu; each open closes the other.
