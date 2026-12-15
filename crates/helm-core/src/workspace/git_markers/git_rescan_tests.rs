@@ -157,6 +157,8 @@ fn ignored_markers_stay_visible_during_recheck_and_unchanged_recheck_does_not_no
         dir_size_computed: false,
         is_parent: false,
         entry_token: None,
+        content_identity: None,
+        entry_kind: None,
     };
     let rows = vec![make_row("ignored-file"), make_row("clean-file")];
     let names = vec![Some(ignored_name.clone()), Some(clean_name.clone())];
@@ -259,6 +261,8 @@ fn uncached_subfolder_reuses_cached_repo_status_while_discovery_runs() {
         dir_size_computed: false,
         is_parent: false,
         entry_token: None,
+        content_identity: None,
+        entry_kind: None,
     }];
     let names = vec![Some(VfsName::from("file.rs"))];
     // Enter an uncached subfolder: should immediately report Current + branch + marker

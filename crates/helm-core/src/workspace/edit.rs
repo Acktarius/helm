@@ -84,6 +84,7 @@ impl Workspace {
             Some(p) => p,
             None => self.cursor_path()?,
         };
+        self.refuse_git_revision_write(&path, "file.edit")?;
         let mounted = if from_find_hit || self.active_tab_in_find_mode() {
             self.ensure_archive_chain_mounted(&path)?
         } else {

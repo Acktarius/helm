@@ -1114,6 +1114,10 @@ fn handle_command_core(
             workspace.cancel_git_blame();
             Ok(None)
         }
+        Command::OpenGitRevision { rev, side } => {
+            workspace.open_git_revision(&rev, side)?;
+            Ok(None)
+        }
         Command::SetSvnEnabled { enabled } => {
             workspace.set_svn_enabled(enabled)?;
             Ok(None)
@@ -2181,6 +2185,10 @@ fn handle_query_core(
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::GitBlame(workspace.git_blame_answer()))
         }
+        Query::GitRevisions => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::GitRevisions(workspace.query_git_revisions()))
+        }
         Query::SvnSettings => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             let (installed, enabled) = workspace.svn_settings();
@@ -3225,6 +3233,7 @@ fn workspace_snapshot(workspace: &Workspace) -> WorkspaceSnapshot {
         left: pane_snapshot(workspace, workspace.column(PaneSide::Left), find_total),
         right: pane_snapshot(workspace, workspace.column(PaneSide::Right), find_total),
         editor_notice: workspace.last_create_editor_notice().cloned(),
+        compare_notice: workspace.last_compare_notice().map(str::to_owned),
     }
 }
 
@@ -3835,7 +3844,8 @@ fn recovery_tab_rows(workspace: &Workspace) -> Vec<helm_api::RecoveryTabSnapshot
                 helm_api::PaneRoute::File { remote: None, .. }
                 | helm_api::PaneRoute::Network { .. }
                 | helm_api::PaneRoute::Server { .. }
-                | helm_api::PaneRoute::Trash { .. } => {}
+                | helm_api::PaneRoute::Trash { .. }
+                | helm_api::PaneRoute::GitRevision { .. } => {}
             }
         }
     }

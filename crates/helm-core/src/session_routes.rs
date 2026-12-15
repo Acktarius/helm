@@ -113,6 +113,25 @@ fn validate_route(path: &Path, route: &PaneRoute) -> Result<(), SessionError> {
         } => helm_vfs::VPath::parse(file.as_str()).is_ok() && remote_valid(remote),
         // Trash routes are session-scoped and MUST NOT be persisted to session.toml.
         PaneRoute::Trash { .. } => false,
+        PaneRoute::GitRevision {
+            path: file,
+            repo_root,
+            commit_oid,
+            short_oid,
+            requested_ref,
+            relative_path,
+        } => {
+            helm_vfs::VPath::parse(file.as_str()).is_ok()
+                && !repo_root.is_empty()
+                && !repo_root.chars().any(char::is_control)
+                && (commit_oid.len() == 40 || commit_oid.len() == 64)
+                && commit_oid.bytes().all(|b| b.is_ascii_hexdigit())
+                && !short_oid.is_empty()
+                && !short_oid.chars().any(char::is_control)
+                && !requested_ref.is_empty()
+                && !requested_ref.chars().any(char::is_control)
+                && relative_valid(relative_path)
+        }
     };
     if valid {
         Ok(())

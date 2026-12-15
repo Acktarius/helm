@@ -15814,6 +15814,8 @@ mod tests {
                         match_column: None,
                         entry_token: None,
                         file_color: None,
+                        content_identity: None,
+                        entry_kind: None,
                     })
                     .collect::<Vec<_>>();
                     for cursor in [1, 3] {
@@ -15937,6 +15939,8 @@ mod tests {
             match_column: None,
             entry_token: None,
             file_color: None,
+            content_identity: None,
+            entry_kind: None,
         };
         assert_eq!(format_size(&dir(4096, false)), "<DIR>");
         assert_eq!(format_size(&dir(2048, true)), format_bytes(2048));
@@ -15963,6 +15967,8 @@ mod tests {
                 match_column: None,
                 entry_token: None,
                 file_color: None,
+                content_identity: None,
+                entry_kind: None,
             }
         }
         fn marker(row: &Row) -> String {
@@ -23430,6 +23436,8 @@ theme = \"dark\"
                     match_column: None,
                     entry_token: None,
                     file_color: None,
+                    content_identity: None,
+                    entry_kind: None,
                 };
                 let original = row.name.clone();
                 let line = format_row_at_width(&row, true, true, &theme, width);
@@ -23490,6 +23498,8 @@ theme = \"dark\"
                     match_column: None,
                     entry_token: None,
                     file_color: None,
+                    content_identity: None,
+                    entry_kind: None,
                 })
                 .collect::<Vec<_>>();
             let pane = PaneRender {
@@ -24282,6 +24292,8 @@ record_recent_folders = false
             match_column: None,
             entry_token: None,
             file_color: None,
+            content_identity: None,
+            entry_kind: None,
         });
         pane.catalogue = Some(helm_api::PaneRoute::Unavailable {
             path: "/remote/offline".into(),
@@ -30274,6 +30286,8 @@ record_recent_folders = false
                 match_column: None,
                 entry_token: None,
                 file_color: None,
+                content_identity: None,
+                entry_kind: None,
             })
             .collect();
         let window = WindowResult {

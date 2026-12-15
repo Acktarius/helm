@@ -347,6 +347,8 @@ mod listing_tests {
                     match_column: None,
                     entry_token: None,
                     file_color: None,
+                    content_identity: None,
+                    entry_kind: None,
                 }),
                 0..40,
             )

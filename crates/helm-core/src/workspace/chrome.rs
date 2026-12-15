@@ -100,8 +100,33 @@ impl Workspace {
         // respect to VFS routing.
         let base_kind = self.mounts.provider_kind_at(&path)?;
         let locations = self.pane_chrome_locations(base_kind);
-        let provider = provider_identity(base_kind, &path, &locations);
-        let (root, root_label) = Self::breadcrumb_origin(&path, &locations);
+        let mut provider = provider_identity(base_kind, &path, &locations);
+        let (mut root, mut root_label) = Self::breadcrumb_origin(&path, &locations);
+        let git_revision = tab.git_revision().map(|rev| {
+            let relative_path =
+                super::git_revision::relative_path_from_mount(&rev.mount_point, &path);
+            let label = if rev.requested_ref == rev.short_oid || rev.requested_ref == rev.commit_oid
+            {
+                format!("Git: {} (read-only)", rev.short_oid)
+            } else {
+                format!("Git: {} ({})", rev.requested_ref, rev.short_oid)
+            };
+            provider.label = label;
+            root = rev.mount_point.clone();
+            root_label =
+                if rev.requested_ref == rev.short_oid || rev.requested_ref == rev.commit_oid {
+                    rev.short_oid.clone()
+                } else {
+                    format!("{} ({})", rev.requested_ref, rev.short_oid)
+                };
+            helm_api::GitRevisionHeader {
+                requested_ref: rev.requested_ref.clone(),
+                commit_oid: rev.commit_oid.clone(),
+                short_oid: rev.short_oid.clone(),
+                relative_path,
+                read_only: true,
+            }
+        });
 
         Ok(PaneChromeSnapshot {
             source_id: Some(find_session.map_or_else(
@@ -119,6 +144,7 @@ impl Workspace {
             saved_folder: self.cached_saved_folder(tab, listing_kind),
             listing_kind,
             find_results,
+            git_revision,
         })
     }
 

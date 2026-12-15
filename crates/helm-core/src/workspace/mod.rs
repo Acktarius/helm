@@ -112,6 +112,7 @@ mod git_changes;
 mod git_file_diff;
 mod git_history;
 mod git_markers;
+mod git_revision;
 mod svn_changes;
 #[cfg(test)]
 mod svn_workspace_tests;
@@ -611,6 +612,8 @@ pub struct Workspace {
     quick_git: git_file_diff::QuickGitDiff,
     git_history: git_history::GitHistory,
     git_blame: git_history::GitBlame,
+    git_revisions: git_revision::GitRevisionMounts,
+    last_compare_notice: Option<String>,
     sync: Option<directory_sync::scan::SyncSession>,
     sync_session_id: u64,
     /// Window offset for `view.goto` / scripting queries (line or hex row).
@@ -1117,6 +1120,8 @@ impl Workspace {
             quick_git: Default::default(),
             git_history: Default::default(),
             git_blame: Default::default(),
+            git_revisions: Default::default(),
+            last_compare_notice: None,
             sync: None,
             sync_session_id: 0,
             viewer_offset: 0,

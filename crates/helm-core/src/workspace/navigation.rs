@@ -468,6 +468,7 @@ impl Workspace {
         // ids and its former ordered position both belong to the enumeration
         // this navigation just superseded.
         self.cancel_pending_cursor_continuity(tab_id);
+        self.prune_unused_git_revisions();
         self.prune_unused_archive_mounts();
         // Navigation clears the tab cursor; refresh (or clear) the quick-view
         // overlay so a prior file preview cannot outlive the cwd change.
@@ -595,8 +596,25 @@ impl Workspace {
                 Ok(())
             }
             helm_api::PaneRoute::Trash { filter, cursor } => {
-                self.open_trash_tab(side, index, filter, cursor, mode)
+                let res = self.open_trash_tab(side, index, filter, cursor, mode);
+                self.prune_unused_git_revisions();
+                res
             }
+            helm_api::PaneRoute::GitRevision {
+                repo_root,
+                commit_oid,
+                requested_ref,
+                relative_path,
+                ..
+            } => self.navigate_git_revision_route(
+                side,
+                index,
+                &repo_root,
+                &commit_oid,
+                &requested_ref,
+                &relative_path,
+                mode,
+            ),
             route if self.redirects_navigation(side, index, mode) => {
                 // UX-31: a locked tab's catalogue navigation opens beside it.
                 let id = self.next_tab_id();
@@ -632,6 +650,7 @@ impl Workspace {
                 self.size_jobs.remove(&id);
                 self.previous_selections.remove(&id);
                 self.cancel_pending_cursor_continuity(id);
+                self.prune_unused_git_revisions();
                 self.sync_quick_view();
                 self.mark_session_dirty();
                 Ok(())

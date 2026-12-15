@@ -200,11 +200,18 @@ pub fn resolve_revision(
         &["rev-parse", "--verify", "--quiet", &spec],
         cancel,
     )
-    .map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("Git revision '{requested}' was not found."),
-        )
+    .map_err(|err| {
+        if matches!(
+            err.kind(),
+            io::ErrorKind::Interrupted | io::ErrorKind::TimedOut | io::ErrorKind::NotFound
+        ) {
+            err
+        } else {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("Git revision '{requested}' was not found."),
+            )
+        }
     })?;
     let text = String::from_utf8(out).map_err(|_| invalid_record())?;
     let commit_oid = validate_oid(&text)?;
@@ -552,7 +559,7 @@ struct StreamingCatFileSource {
 
 impl ReadSource for StreamingCatFileSource {
     fn read_chunk(&mut self, buf: &mut [u8]) -> VfsResult<usize> {
-        if self.finished || self.remaining == 0 {
+        if self.finished || self.remaining == 0 || buf.is_empty() {
             return Ok(0);
         }
         let want = usize::try_from(self.remaining.min(buf.len() as u64)).unwrap_or(buf.len());
@@ -630,6 +637,7 @@ impl GitRevisionProvider {
         requested_ref: &str,
         cancel: &AtomicBool,
     ) -> io::Result<Self> {
+        let requested_ref = validate_ref_name(requested_ref)?;
         let commit_oid = validate_oid(commit_oid)?;
         let canonical_root = discover(repo_root, cancel)?;
         let common_git_dir = resolve_common_git_dir(&canonical_root, cancel)?;
@@ -752,14 +760,16 @@ impl GitRevisionProvider {
         };
 
         let mut entries = parse_ls_tree(&raw)?;
-        self.detect_lfs_pointers(&mut entries);
+        let lfs_complete = self.detect_lfs_pointers(&mut entries);
         let listing = Arc::new(DirectoryListing::from_entries(entries));
 
-        let mut cache = self
-            .dir_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache.insert(key, Arc::clone(&listing));
+        if lfs_complete {
+            let mut cache = self
+                .dir_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.insert(key, Arc::clone(&listing));
+        }
         Ok(listing)
     }
 
@@ -817,7 +827,7 @@ impl GitRevisionProvider {
             })
     }
 
-    fn detect_lfs_pointers(&self, entries: &mut [CachedEntry]) {
+    fn detect_lfs_pointers(&self, entries: &mut [CachedEntry]) -> bool {
         let candidate_indices: Vec<usize> = entries
             .iter()
             .enumerate()
@@ -831,7 +841,7 @@ impl GitRevisionProvider {
             })
             .collect();
         if candidate_indices.is_empty() {
-            return;
+            return true;
         }
 
         let mut guard = self
@@ -841,11 +851,11 @@ impl GitRevisionProvider {
         if guard.is_none() {
             match CatFileWorker::spawn(&self.resolved.repo_root) {
                 Ok(worker) => *guard = Some(worker),
-                Err(_) => return,
+                Err(_) => return false,
             }
         }
         let Some(worker) = guard.as_mut() else {
-            return;
+            return false;
         };
         let oids: Vec<&str> = candidate_indices
             .iter()
@@ -853,7 +863,7 @@ impl GitRevisionProvider {
             .collect();
         if worker.send_batch(&oids).is_err() {
             *guard = None;
-            return;
+            return false;
         }
         for &idx in &candidate_indices {
             let oid = entries[idx].oid.clone();
@@ -862,19 +872,19 @@ impl GitRevisionProvider {
                 Err(VfsError::Unavailable { .. }) => continue,
                 Err(_) => {
                     *guard = None;
-                    return;
+                    return false;
                 }
             };
             if !header.is_blob || header.size > LFS_POINTER_MAX_BYTES {
                 if worker.discard_bytes_and_newline(header.size).is_err() {
                     *guard = None;
-                    return;
+                    return false;
                 }
                 continue;
             }
             let Ok(bytes) = worker.read_exact_blob(header.size) else {
                 *guard = None;
-                return;
+                return false;
             };
             if let Some(special) = parse_lfs_pointer(&bytes) {
                 if let Some(extras) = entries[idx].metadata.extras.as_deref_mut() {
@@ -882,9 +892,10 @@ impl GitRevisionProvider {
                 }
             }
         }
+        true
     }
 
-    fn read_blob_inline(&self, path: &str, oid: &str) -> VfsResult<Vec<u8>> {
+    fn read_blob_inline(&self, path: &str, oid: &str, expected_size: u64) -> VfsResult<Vec<u8>> {
         let mut guard = self
             .batch
             .lock()
@@ -910,9 +921,20 @@ impl GitRevisionProvider {
             }
         };
         if !header.is_blob {
-            let _ = worker.discard_bytes_and_newline(header.size);
+            if worker.discard_bytes_and_newline(header.size).is_err() {
+                *guard = None;
+            }
             return Err(VfsError::NotRegularFile {
                 path: path.to_owned(),
+            });
+        }
+        if header.size != expected_size || header.size > INLINE_READ_LIMIT {
+            *guard = None;
+            return Err(VfsError::Io {
+                message: format!(
+                    "git blob {oid} reported {} bytes, expected {expected_size}",
+                    header.size
+                ),
             });
         }
         match worker.read_exact_blob(header.size) {
@@ -1034,7 +1056,7 @@ impl VfsProvider for GitRevisionProvider {
             });
         }
         if entry.metadata.size <= INLINE_READ_LIMIT {
-            let bytes = self.read_blob_inline(&display, &entry.oid)?;
+            let bytes = self.read_blob_inline(&display, &entry.oid, entry.metadata.size)?;
             Ok(ReadHandle::new(Box::new(BufferedReadSource {
                 bytes,
                 offset: 0,

@@ -27,6 +27,8 @@ fn file_color_named_fallback_and_precedence_reach_rendered_cells() {
             slot: FileColorSlot::Teal,
             rule_id: "archives".into(),
         }),
+        content_identity: None,
+        entry_kind: None,
     };
     for (choice, truecolor, monochrome) in [
         (ThemeChoice::Light, false, false),

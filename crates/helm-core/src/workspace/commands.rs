@@ -405,6 +405,9 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                 return Ok(());
             }
             let targets = ws.chosen_paths_captured(args.capture.as_ref())?;
+            for target in &targets {
+                ws.refuse_git_revision_write(target, "file.delete_permanent")?;
+            }
             if !args.confirmed && ws.confirm_permanent_delete_required() {
                 return Err(CoreError::ConfirmationRequired {
                     target: confirmation_target(&targets),
@@ -445,6 +448,9 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                 return Ok(());
             }
             let targets = ws.chosen_paths_captured(args.capture.as_ref())?;
+            for target in &targets {
+                ws.refuse_git_revision_write(target, "file.trash")?;
+            }
             let provider = ws.vfs_provider();
             let permanent_subset: Vec<VPath> = targets
                 .iter()
@@ -1323,6 +1329,14 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         .attach_handler::<NoArgs, _>(CommandId::new("git.quick_view_diff"), |ws, _: NoArgs| {
             ws.cycle_quick_view_git_diff()
         })?;
+    registry.attach_handler::<Option<helm_api::OpenGitRevisionArgs>, _>(
+        CommandId::new("git.open_revision"),
+        |ws, args| match args {
+            Some(args) => ws.open_git_revision(&args.rev, args.side),
+            // No args: UI entry-point no-op (ADR-0051); shell opens the revision picker.
+            None => Ok(()),
+        },
+    )?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("compare.cancel"), |ws, _: NoArgs| {
         ws.cancel_file_diff()
     })?;
@@ -2282,6 +2296,7 @@ impl Workspace {
         request: helm_ops::JobRequest,
         conflict: helm_ops::ConflictPolicy,
     ) -> Result<helm_api::JobId> {
+        self.refuse_git_revision_job(&request)?;
         // Capture the marks this request was built from BEFORE submitting, so
         // a refused submission leaves nothing behind and the capture reflects
         // the view the user acted on — see `workspace::reconcile`.
@@ -2363,6 +2378,9 @@ impl Workspace {
         &mut self,
         args: &RenameArgs,
     ) -> Result<Option<helm_api::JobId>> {
+        if let Ok(active_path) = self.active_tab_path() {
+            self.refuse_git_revision_write(&active_path, "file.rename")?;
+        }
         let new_name = validate_rename_basename(&args.name)?;
         if let Some(pane) = args.pane {
             if pane != self.active_side() {

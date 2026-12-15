@@ -135,6 +135,25 @@ pub enum PaneRoute {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<String>,
     },
+    /// Read-only Git revision tree pinned to a resolved commit OID.
+    ///
+    /// Persisted in `session.toml` v2 with the fixed `commit_oid`, so session
+    /// restore reopens the exact commit even if `requested_ref` moved later.
+    GitRevision {
+        /// Logical mount path in the workspace (e.g. `/git-revision/<slot>/sub`).
+        path: crate::VPathRepr,
+        /// Canonical OS path of the Git worktree root.
+        repo_root: String,
+        /// Full resolved commit object ID (40 or 64 lowercase hex chars).
+        commit_oid: String,
+        /// Short commit ID for display headers.
+        short_oid: String,
+        /// User-requested branch, tag, or commit label shown in the header.
+        requested_ref: String,
+        /// Forward-slash relative folder inside the commit tree (`""` for root).
+        #[serde(default)]
+        relative_path: String,
+    },
 }
 
 impl PaneRoute {
@@ -146,10 +165,12 @@ impl PaneRoute {
         }
     }
 
-    /// File or unavailable-remote destination path, absent for catalogue routes.
+    /// File, Git revision, or unavailable-remote destination path, absent for catalogue routes.
     pub fn file_path(&self) -> Option<&str> {
         match self {
-            Self::File { path, .. } | Self::Unavailable { path, .. } => Some(path.as_str()),
+            Self::File { path, .. }
+            | Self::Unavailable { path, .. }
+            | Self::GitRevision { path, .. } => Some(path.as_str()),
             _ => None,
         }
     }

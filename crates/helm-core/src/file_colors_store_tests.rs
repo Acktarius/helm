@@ -397,6 +397,8 @@ fn production_loader_reads_the_checked_in_example() {
         is_parent: false,
         dir_size_computed: false,
         entry_token: None,
+        content_identity: None,
+        entry_kind: None,
     };
     let mut evaluator = example.for_window(|| 1_600).expect("enabled example rule");
     for (system, executable) in [(Some(false), None), (None, Some(false))] {

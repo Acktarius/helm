@@ -1,4 +1,6 @@
-//! Compare the two loaded directory views by basename and modification time.
+//! Compare the two loaded directory views by basename and modification time,
+//! or by content identity when both panes come from the same content-identity
+//! source (such as two revisions of one Git repository).
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -11,7 +13,23 @@ use crate::session::{DirectoryCompareEntry, DirectoryCompareView};
 
 use super::{FileTab, Workspace};
 
+/// Notice reported when one pane carries content identities (e.g. a Git
+/// revision) and the other does not (e.g. a local folder).
+pub const COMPARE_NEEDS_SYNC_NOTICE: &str =
+    "Only unique entries were marked. Comparing content against a Git revision needs Directory Sync.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompareMode {
+    Mtime,
+    ContentIdentity,
+    UniqueOnlyNeedsSync,
+}
+
 impl Workspace {
+    pub fn last_compare_notice(&self) -> Option<&str> {
+        self.last_compare_notice.as_deref()
+    }
+
     pub(super) fn compare_directories(&mut self, tolerance_secs: u64) -> Result<()> {
         let left_tab = self.left.active_mut();
         let right_tab = self.right.active_mut();
@@ -31,7 +49,7 @@ impl Workspace {
             left.session().directory_compare_view(),
             right.session().directory_compare_view(),
         ];
-        let marks = compare_views(&views, tolerance_secs);
+        let (marks, mode) = compare_views(&views, tolerance_secs);
         if !FileTab::replace_comparison_marks(left, right, [&views[0], &views[1]], marks) {
             return Err(CoreError::InvalidArguments {
                 id: "panel.compare_dirs".into(),
@@ -39,6 +57,10 @@ impl Workspace {
                     .into(),
             });
         }
+        self.last_compare_notice = match mode {
+            CompareMode::UniqueOnlyNeedsSync => Some(COMPARE_NEEDS_SYNC_NOTICE.to_owned()),
+            CompareMode::Mtime | CompareMode::ContentIdentity => None,
+        };
         self.mark_session_dirty();
         Ok(())
     }
@@ -52,9 +74,24 @@ enum NameMatch<'a> {
     Ambiguous,
 }
 
-fn compare_views(views: &[DirectoryCompareView; 2], tolerance_secs: u64) -> [HashSet<EntryId>; 2] {
+fn classify_compare_mode(views: &[DirectoryCompareView; 2]) -> CompareMode {
+    match (
+        views[0].content_identity_source.as_deref(),
+        views[1].content_identity_source.as_deref(),
+    ) {
+        (Some(left), Some(right)) if left == right => CompareMode::ContentIdentity,
+        (Some(_), _) | (_, Some(_)) => CompareMode::UniqueOnlyNeedsSync,
+        (None, None) => CompareMode::Mtime,
+    }
+}
+
+fn compare_views(
+    views: &[DirectoryCompareView; 2],
+    tolerance_secs: u64,
+) -> ([HashSet<EntryId>; 2], CompareMode) {
     use NameMatch::{Absent, Ambiguous, Entry};
 
+    let mode = classify_compare_mode(views);
     let fold = views.iter().all(|view| view.case_insensitive);
     let mut by_name = HashMap::<VfsName, [NameMatch<'_>; 2]>::new();
     for (side, view) in views.iter().enumerate() {
@@ -79,21 +116,34 @@ fn compare_views(views: &[DirectoryCompareView; 2], tolerance_secs: u64) -> [Has
             [Absent, Entry(entry)] if entry.regular => {
                 right.insert(entry.id);
             }
-            [Entry(a), Entry(b)] if a.regular && b.regular => {
-                if let (Some(a_time), Some(b_time)) = (a.mtime, b.mtime) {
-                    if a_time.abs_diff(b_time) > tolerance_secs {
-                        if a_time > b_time {
+            [Entry(a), Entry(b)] if a.regular && b.regular => match mode {
+                CompareMode::ContentIdentity => {
+                    if let (Some(a_id), Some(b_id)) =
+                        (a.content_identity.as_deref(), b.content_identity.as_deref())
+                    {
+                        if a_id != b_id {
                             left.insert(a.id);
-                        } else {
                             right.insert(b.id);
                         }
                     }
                 }
-            }
+                CompareMode::UniqueOnlyNeedsSync => {}
+                CompareMode::Mtime => {
+                    if let (Some(a_time), Some(b_time)) = (a.mtime, b.mtime) {
+                        if a_time.abs_diff(b_time) > tolerance_secs {
+                            if a_time > b_time {
+                                left.insert(a.id);
+                            } else {
+                                right.insert(b.id);
+                            }
+                        }
+                    }
+                }
+            },
             _ => {}
         }
     }
-    [left, right]
+    ([left, right], mode)
 }
 
 fn name_key(name: &VfsName, fold: bool) -> VfsName {

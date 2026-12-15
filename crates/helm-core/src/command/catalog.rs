@@ -1481,6 +1481,15 @@ fn build_phase2a_commands() -> Vec<CommandMeta> {
         .with_description(
             "Switches Quick View between the file and its staged or unstaged Git diff.",
         ),
+        CommandMeta::new::<Option<helm_api::OpenGitRevisionArgs>>(
+            CommandId::new("git.open_revision"),
+            "Git: Open Revision…",
+            Category::File,
+            None,
+        )
+        .with_description(
+            "Opens a Git commit, branch, or tag as a read-only folder in the opposite pane.",
+        ),
         CommandMeta::new::<NoArgs>(
             CommandId::new("compare.cancel"),
             "Cancel File Comparison",

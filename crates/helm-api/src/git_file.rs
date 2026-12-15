@@ -99,3 +99,76 @@ pub enum GitBlameAnswer {
         lines: Vec<GitBlameLine>,
     },
 }
+
+/// Most revision candidates returned by [`crate::Query::GitRevisions`].
+pub const MAX_GIT_REVISION_REFS: usize = 200;
+
+/// Kind of selectable Git revision shown in the revision picker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitRevisionRefKind {
+    Branch,
+    Tag,
+    RemoteBranch,
+    Commit,
+}
+
+/// One candidate branch, tag, remote branch, or recent commit in the picker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitRevisionRef {
+    pub kind: GitRevisionRefKind,
+    pub name: String,
+    pub oid: String,
+    pub short_oid: String,
+    pub summary: String,
+}
+
+/// Answer to [`crate::Query::GitRevisions`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum GitRevisionsAnswer {
+    Disabled,
+    Unavailable(String),
+    Ready {
+        repo_root: String,
+        refs: Vec<GitRevisionRef>,
+    },
+}
+
+/// Arguments for the `git.open_revision` command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpenGitRevisionArgs {
+    /// Branch, tag, or commit name to resolve and open read-only.
+    pub rev: String,
+    /// Optional target pane; defaults to the opposite pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<crate::PaneSide>,
+}
+
+/// Explicit non-ordinary entry marker on a listing [`crate::Row`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RowEntryKind {
+    /// Non-enterable Git submodule recording its pinned commit OID.
+    GitSubmodule {
+        commit: String,
+        short_commit: String,
+    },
+    /// Git LFS pointer blob stored in place of the external file payload.
+    GitLfsPointer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        oid: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u64>,
+    },
+}
+
+/// Core-owned header metadata for a pane browsing a pinned Git revision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitRevisionHeader {
+    pub requested_ref: String,
+    pub commit_oid: String,
+    pub short_oid: String,
+    pub relative_path: String,
+    pub read_only: bool,
+}

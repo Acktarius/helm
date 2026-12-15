@@ -72,6 +72,7 @@ impl EntryFlags {
     const SYMLINK: u8 = 1 << 1;
     const HIDDEN: u8 = 1 << 2;
     const DIRECTORY_LINK: u8 = 1 << 3;
+    const SUBMODULE: u8 = 1 << 4;
 
     fn new(is_dir: bool, is_symlink: bool, is_hidden: bool) -> Self {
         let mut bits = 0u8;
@@ -99,6 +100,10 @@ impl EntryFlags {
         self.0 & Self::HIDDEN != 0
     }
 
+    pub fn is_submodule(self) -> bool {
+        self.0 & Self::SUBMODULE != 0
+    }
+
     fn is_tree_folder(self) -> bool {
         self.0 & (Self::DIR | Self::DIRECTORY_LINK) != 0
     }
@@ -115,7 +120,25 @@ impl From<&Metadata> for EntryFlags {
         ) {
             flags.0 |= Self::DIRECTORY_LINK;
         }
+        if metadata.is_submodule() {
+            flags.0 |= Self::SUBMODULE;
+        }
         flags
+    }
+}
+
+fn row_entry_kind_from_vfs(special: &helm_vfs::EntrySpecial) -> helm_api::RowEntryKind {
+    match special {
+        helm_vfs::EntrySpecial::GitSubmodule { commit } => helm_api::RowEntryKind::GitSubmodule {
+            short_commit: commit.chars().take(8).collect(),
+            commit: commit.clone(),
+        },
+        helm_vfs::EntrySpecial::GitLfsPointer { oid, size } => {
+            helm_api::RowEntryKind::GitLfsPointer {
+                oid: oid.clone(),
+                size: *size,
+            }
+        }
     }
 }
 
@@ -347,6 +370,10 @@ struct Columns {
     /// Per-slot insert stamp — see [`ListingTable::next_stamp`].
     stamps: Vec<u64>,
     object_identities: Vec<Option<helm_vfs::ObjectIdentity>>,
+    /// Sparse per-entry content identities (e.g. Git object IDs); empty for local listings.
+    content_identities: HashMap<EntryId, String>,
+    /// Sparse per-entry special classifications (submodules, LFS pointers).
+    entry_kinds: HashMap<EntryId, helm_api::RowEntryKind>,
     /// Occupied bitmap — see struct-level invariants.
     occupied: Vec<bool>,
 }
@@ -1150,6 +1177,16 @@ impl ListingTable {
             .filter_map(|&id| self.chosen_entry(id).map(|entry| (id, entry)))
     }
 
+    /// Optional provider-scoped content identity for a live slot (e.g. Git OID).
+    pub(crate) fn content_identity(&self, id: EntryId) -> Option<&str> {
+        self.columns
+            .occupied
+            .get(id.index())
+            .copied()
+            .filter(|live| *live)?;
+        self.columns.content_identities.get(&id).map(String::as_str)
+    }
+
     /// Every id in the active view (post sort and filter), in view order.
     ///
     /// Task 6.5 (`select.invert`/`select.all`): both operations need
@@ -1923,6 +1960,8 @@ impl ListingTable {
             match_column: None,
             entry_token: None,
             file_color: None,
+            content_identity: self.columns.content_identities.get(&id).cloned(),
+            entry_kind: self.columns.entry_kinds.get(&id).cloned(),
         })
     }
 
@@ -1951,6 +1990,8 @@ impl ListingTable {
         let mtime = metadata.mtime;
         let attributes: PackedAttributes = metadata.attributes.into();
         let object_identity = metadata.object_identity;
+        let content_identity = metadata.content_identity().map(str::to_owned);
+        let entry_kind = metadata.special().map(row_entry_kind_from_vfs);
         let (size, size_state) = if flags.is_dir() {
             if let Some(lookup) = self.known_dir_size.0.as_ref() {
                 #[cfg(test)]
@@ -2004,7 +2045,24 @@ impl ListingTable {
             self.columns.occupied.len().saturating_sub(1)
         };
         self.live_count += 1;
-        EntryId(idx as u32)
+        let id = EntryId(idx as u32);
+        match content_identity {
+            Some(cid) => {
+                self.columns.content_identities.insert(id, cid);
+            }
+            None => {
+                self.columns.content_identities.remove(&id);
+            }
+        }
+        match entry_kind {
+            Some(kind) => {
+                self.columns.entry_kinds.insert(id, kind);
+            }
+            None => {
+                self.columns.entry_kinds.remove(&id);
+            }
+        }
+        id
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2057,6 +2115,8 @@ impl ListingTable {
         match self.columns.occupied.get_mut(idx) {
             Some(occupied) if *occupied => {
                 *occupied = false;
+                self.columns.content_identities.remove(&id);
+                self.columns.entry_kinds.remove(&id);
                 self.free_list.push(idx as u32);
                 self.live_count = self.live_count.saturating_sub(1);
                 true
@@ -3318,6 +3378,8 @@ mod tests {
             match_column: None,
             entry_token: None,
             file_color: None,
+            content_identity: None,
+            entry_kind: None,
         }]);
         let id = table.id_at(0).expect("one row");
 
@@ -3398,6 +3460,8 @@ mod tests {
                 match_column: None,
                 entry_token: None,
                 file_color: None,
+                content_identity: None,
+                entry_kind: None,
             },
             Row {
                 name: "bbb".into(),
@@ -3414,6 +3478,8 @@ mod tests {
                 match_column: None,
                 entry_token: None,
                 file_color: None,
+                content_identity: None,
+                entry_kind: None,
             },
         ]);
         table.set_sort(SortKey::Size, SortDirection::Desc);
@@ -3799,6 +3865,8 @@ mod tests {
                 match_column: None,
                 entry_token: None,
                 file_color: None,
+                content_identity: None,
+                entry_kind: None,
             },
             Row {
                 name: "afile".into(),
@@ -3815,6 +3883,8 @@ mod tests {
                 match_column: None,
                 entry_token: None,
                 file_color: None,
+                content_identity: None,
+                entry_kind: None,
             },
         ];
         let table = ListingTable::from_rows(rows);
@@ -3845,6 +3915,8 @@ mod tests {
             match_column: None,
             entry_token: None,
             file_color: None,
+            content_identity: None,
+            entry_kind: None,
         }];
         let mut flagged_table = ListingTable::from_rows(flagged);
         let flagged_row_ref = flagged_table
@@ -4822,6 +4894,8 @@ mod tests {
                     match_column: None,
                     entry_token: None,
                     file_color: None,
+                    content_identity: None,
+                    entry_kind: None,
                 })
         }
 
@@ -4952,177 +5026,183 @@ mod tests {
         }
 
         proptest! {
-            /// THE equivalence property, over arbitrary bytes — including
-            /// sequences that are not valid UTF-8 at all, which real Linux
-            /// filenames can be.
-            #[test]
-            fn encoded_key_order_matches_natural_cmp_on_arbitrary_bytes(
-                a in prop::collection::vec(any::<u8>(), 0..24),
-                b in prop::collection::vec(any::<u8>(), 0..24),
-            ) {
-                prop_assert_eq!(
-                    key_cmp(&a, &b),
-                    natural_cmp_bytes(&a, &b),
-                    "encoded-key order diverged from natural_cmp on {:?} vs {:?}", a, b
-                );
-            }
+                   /// THE equivalence property, over arbitrary bytes — including
+                   /// sequences that are not valid UTF-8 at all, which real Linux
+                   /// filenames can be.
+                   #[test]
+                   fn encoded_key_order_matches_natural_cmp_on_arbitrary_bytes(
+                       a in prop::collection::vec(any::<u8>(), 0..24),
+                       b in prop::collection::vec(any::<u8>(), 0..24),
+                   ) {
+                       prop_assert_eq!(
+                           key_cmp(&a, &b),
+                           natural_cmp_bytes(&a, &b),
+                           "encoded-key order diverged from natural_cmp on {:?} vs {:?}", a, b
+                       );
+                   }
 
-            /// The same equivalence over the collision-heavy alphabet: raw
-            /// random bytes almost never share a prefix, so digit runs,
-            /// leading zeros and digit/letter boundaries only get real
-            /// coverage from a narrow alphabet.
-            #[test]
-            fn encoded_key_order_matches_natural_cmp_on_digit_heavy_names(
-                a in arb_key_name(),
-                b in arb_key_name(),
-            ) {
-                prop_assert_eq!(
-                    key_cmp(a.as_bytes(), b.as_bytes()),
-                    natural_cmp(&a, &b),
-                    "encoded-key order diverged from natural_cmp on {:?} vs {:?}", a, b
-                );
-            }
+                   /// The same equivalence over the collision-heavy alphabet: raw
+                   /// random bytes almost never share a prefix, so digit runs,
+                   /// leading zeros and digit/letter boundaries only get real
+                   /// coverage from a narrow alphabet.
+                   #[test]
+                   fn encoded_key_order_matches_natural_cmp_on_digit_heavy_names(
+                       a in arb_key_name(),
+                       b in arb_key_name(),
+                   ) {
+                       prop_assert_eq!(
+                           key_cmp(a.as_bytes(), b.as_bytes()),
+                           natural_cmp(&a, &b),
+                           "encoded-key order diverged from natural_cmp on {:?} vs {:?}", a, b
+                       );
+                   }
 
-            /// Pairs sharing a long prefix — where the comparison is
-            /// decided (if at all) deep inside the key, past the inline
-            /// buffer.
-            #[test]
-            fn encoded_key_order_matches_natural_cmp_past_the_inline_boundary(
-                (a, b) in arb_boundary_pair(),
-            ) {
-                prop_assert_eq!(
-                    key_cmp(a.as_bytes(), b.as_bytes()),
-                    natural_cmp(&a, &b),
-                    "encoded-key order diverged from natural_cmp on {:?} vs {:?}", a, b
-                );
-            }
+                   /// Pairs sharing a long prefix — where the comparison is
+                   /// decided (if at all) deep inside the key, past the inline
+                   /// buffer.
+                   #[test]
+                   fn encoded_key_order_matches_natural_cmp_past_the_inline_boundary(
+                       (a, b) in arb_boundary_pair(),
+                   ) {
+                       prop_assert_eq!(
+                           key_cmp(a.as_bytes(), b.as_bytes()),
+                           natural_cmp(&a, &b),
+                           "encoded-key order diverged from natural_cmp on {:?} vs {:?}", a, b
+                       );
+                   }
 
-            /// The invariant [`NameKey`]'s zero padding rests on: no
-            /// encoded key byte is ever `0x00`, so padding is strictly
-            /// below every real byte and "the key ended here" orders first.
-            #[test]
-            fn encoded_keys_never_contain_a_zero_byte(
-                name in prop::collection::vec(any::<u8>(), 0..40),
-            ) {
-                prop_assert!(
-                    !encoded(&name).contains(&0),
-                    "encoded key for {:?} contains a 0x00 byte", name
-                );
-            }
+                   /// The invariant [`NameKey`]'s zero padding rests on: no
+                   /// encoded key byte is ever `0x00`, so padding is strictly
+                   /// below every real byte and "the key ended here" orders first.
+                   #[test]
+                   fn encoded_keys_never_contain_a_zero_byte(
+                       name in prop::collection::vec(any::<u8>(), 0..40),
+                   ) {
+                       prop_assert!(
+                           !encoded(&name).contains(&0),
+                           "encoded key for {:?} contains a 0x00 byte", name
+                       );
+                   }
 
-            /// Distinct names must never encode to the same key: an
-            /// aliasing pair would compare `Equal` where `natural_cmp`
-            /// separates them, and the id tie-break would then decide a
-            /// user-visible order that the name comparison should have.
-            #[test]
-            fn distinct_names_never_alias_to_the_same_key(
-                a in arb_key_name(),
-                b in arb_key_name(),
-            ) {
-                prop_assume!(a != b);
-                prop_assert_ne!(
-                    encoded(a.as_bytes()), encoded(b.as_bytes()),
-                    "{:?} and {:?} encode to the same key", a, b
-                );
-            }
+                   /// Distinct names must never encode to the same key: an
+                   /// aliasing pair would compare `Equal` where `natural_cmp`
+                   /// separates them, and the id tie-break would then decide a
+                   /// user-visible order that the name comparison should have.
+                   #[test]
+                   fn distinct_names_never_alias_to_the_same_key(
+                       a in arb_key_name(),
+                       b in arb_key_name(),
+                   ) {
+                       prop_assume!(a != b);
+                       prop_assert_ne!(
+                           encoded(a.as_bytes()), encoded(b.as_bytes()),
+                           "{:?} and {:?} encode to the same key", a, b
+                       );
+                   }
 
-            /// The CACHED key path (inline buffer, zero padding, truncation
-            /// fallback), not just the encoder: two entries, compared
-            /// through the production comparator, must order exactly as
-            /// `natural_cmp` over their casefolded names does. Names run
-            /// long enough that truncated-vs-inline and truncated-vs-
-            /// truncated pairs both occur.
-            #[test]
-            fn cached_key_comparison_matches_natural_cmp_including_truncated_keys(
-                (a, b) in arb_boundary_pair(),
-            ) {
-                let table = ListingTable::from_rows(vec![
-                    Row { name: a.clone(), size: 0, is_dir: false, is_symlink: false,
-                          is_hidden: false, mtime: None, selected: false,
-                              match_line: None,
-                              match_column: None,
-                              entry_token: None,
-                              file_color: None,
-                          pending_cut: false, dir_size_computed: false, is_parent: false, },
-                    Row { name: b.clone(), size: 0, is_dir: false, is_symlink: false,
-                          is_hidden: false, mtime: None, selected: false,
-                              match_line: None,
-                              match_column: None,
-                              entry_token: None,
-                              file_color: None,
-                          pending_cut: false, dir_size_computed: false, is_parent: false, },
-                ]);
-                let columns = &table.columns;
-                let expected = natural_cmp(&a.to_lowercase(), &b.to_lowercase());
-                prop_assert_eq!(
-                    sorted_view_order(columns, SortKey::Name, SortDirection::Asc,
-                                      EntryId(0), EntryId(1)),
-                    expected,
-                    "cached-key comparator diverged from natural_cmp on {:?} vs {:?}", a, b
-                );
-                prop_assert_eq!(
-                    sort_row_order(columns, SortKey::Name, SortDirection::Asc,
-                                   &SortRow::for_id(columns, EntryId(0)),
-                                   &SortRow::for_id(columns, EntryId(1))),
-                    expected.then(Ordering::Less),
-                    "decorated comparator diverged from natural_cmp on {:?} vs {:?}", a, b
-                );
-            }
+                   /// The CACHED key path (inline buffer, zero padding, truncation
+                   /// fallback), not just the encoder: two entries, compared
+                   /// through the production comparator, must order exactly as
+                   /// `natural_cmp` over their casefolded names does. Names run
+                   /// long enough that truncated-vs-inline and truncated-vs-
+                   /// truncated pairs both occur.
+                   #[test]
+                   fn cached_key_comparison_matches_natural_cmp_including_truncated_keys(
+                       (a, b) in arb_boundary_pair(),
+                   ) {
+                       let table = ListingTable::from_rows(vec![
+                           Row { name: a.clone(), size: 0, is_dir: false, is_symlink: false,
+                                 is_hidden: false, mtime: None, selected: false,
+                                     match_line: None,
+                                     match_column: None,
+                                     entry_token: None,
+                                     file_color: None,
+                                 pending_cut: false, dir_size_computed: false, is_parent: false,
+        content_identity: None,
+        entry_kind: None, },
+                           Row { name: b.clone(), size: 0, is_dir: false, is_symlink: false,
+                                 is_hidden: false, mtime: None, selected: false,
+                                     match_line: None,
+                                     match_column: None,
+                                     entry_token: None,
+                                     file_color: None,
+                                 pending_cut: false, dir_size_computed: false, is_parent: false,
+        content_identity: None,
+        entry_kind: None, },
+                       ]);
+                       let columns = &table.columns;
+                       let expected = natural_cmp(&a.to_lowercase(), &b.to_lowercase());
+                       prop_assert_eq!(
+                           sorted_view_order(columns, SortKey::Name, SortDirection::Asc,
+                                             EntryId(0), EntryId(1)),
+                           expected,
+                           "cached-key comparator diverged from natural_cmp on {:?} vs {:?}", a, b
+                       );
+                       prop_assert_eq!(
+                           sort_row_order(columns, SortKey::Name, SortDirection::Asc,
+                                          &SortRow::for_id(columns, EntryId(0)),
+                                          &SortRow::for_id(columns, EntryId(1))),
+                           expected.then(Ordering::Less),
+                           "decorated comparator diverged from natural_cmp on {:?} vs {:?}", a, b
+                       );
+                   }
 
-            /// Full-sort equivalence over digit-heavy, boundary-length
-            /// names: the view a real `set_sort` produces must equal the
-            /// one the columns-only reference comparator produces, for
-            /// every sort key and direction.
-            #[test]
-            fn sorting_by_encoded_keys_equals_sorting_by_the_reference_comparator(
-                names in prop::collection::vec(arb_key_name(), 0..40),
-                dirs in prop::collection::vec(any::<bool>(), 0..40),
-            ) {
-                let rows: Vec<Row> = names
-                    .iter()
-                    .enumerate()
-                    .map(|(i, name)| Row {
-                        name: name.clone(),
-                        size: (i % 3) as u64,
-                        is_dir: dirs.get(i).copied().unwrap_or(false),
-                        is_symlink: false,
-                        is_hidden: false,
-                        mtime: Some((i % 4) as i64),
-                        selected: false,
-                        pending_cut: false, dir_size_computed: false, is_parent: false,
-                        match_line: None,
-                        match_column: None,
-                        entry_token: None,
-                        file_color: None,
-                    })
-                    .collect();
+                   /// Full-sort equivalence over digit-heavy, boundary-length
+                   /// names: the view a real `set_sort` produces must equal the
+                   /// one the columns-only reference comparator produces, for
+                   /// every sort key and direction.
+                   #[test]
+                   fn sorting_by_encoded_keys_equals_sorting_by_the_reference_comparator(
+                       names in prop::collection::vec(arb_key_name(), 0..40),
+                       dirs in prop::collection::vec(any::<bool>(), 0..40),
+                   ) {
+                       let rows: Vec<Row> = names
+                           .iter()
+                           .enumerate()
+                           .map(|(i, name)| Row {
+                               name: name.clone(),
+                               size: (i % 3) as u64,
+                               is_dir: dirs.get(i).copied().unwrap_or(false),
+                               is_symlink: false,
+                               is_hidden: false,
+                               mtime: Some((i % 4) as i64),
+                               selected: false,
+                               pending_cut: false, dir_size_computed: false, is_parent: false,
+                               match_line: None,
+                               match_column: None,
+                               entry_token: None,
+                               file_color: None,
+                               content_identity: None,
+                               entry_kind: None,
+                           })
+                           .collect();
 
-                for key in [SortKey::Name, SortKey::Ext, SortKey::Size, SortKey::Mtime] {
-                    for direction in [SortDirection::Asc, SortDirection::Desc] {
-                        let mut table = ListingTable::from_rows(rows.clone());
-                        table.set_sort(key, direction);
+                       for key in [SortKey::Name, SortKey::Ext, SortKey::Size, SortKey::Mtime] {
+                           for direction in [SortDirection::Asc, SortDirection::Desc] {
+                               let mut table = ListingTable::from_rows(rows.clone());
+                               table.set_sort(key, direction);
 
-                        let mut reference: Vec<EntryId> = table
-                            .columns
-                            .occupied
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(i, live)| live.then_some(EntryId(i as u32)))
-                            .collect();
-                        let columns = &table.columns;
-                        reference.sort_unstable_by(|a, b| {
-                            reference_view_order_total(columns, key, direction, *a, *b)
-                        });
+                               let mut reference: Vec<EntryId> = table
+                                   .columns
+                                   .occupied
+                                   .iter()
+                                   .enumerate()
+                                   .filter_map(|(i, live)| live.then_some(EntryId(i as u32)))
+                                   .collect();
+                               let columns = &table.columns;
+                               reference.sort_unstable_by(|a, b| {
+                                   reference_view_order_total(columns, key, direction, *a, *b)
+                               });
 
-                        prop_assert_eq!(
-                            &table.view, &reference,
-                            "key-sorted view diverged from the reference for {:?}/{:?}",
-                            key, direction
-                        );
-                    }
-                }
-            }
-        }
+                               prop_assert_eq!(
+                                   &table.view, &reference,
+                                   "key-sorted view diverged from the reference for {:?}/{:?}",
+                                   key, direction
+                               );
+                           }
+                       }
+                   }
+               }
 
         /// The digit-run rules, pinned as literal examples so the report's
         /// description of the encoding stays checkable: value before
@@ -5354,6 +5434,8 @@ mod tests {
                     match_column: None,
                     entry_token: None,
                     file_color: None,
+                    content_identity: None,
+                    entry_kind: None,
                 })
         }
 
@@ -5571,6 +5653,8 @@ mod tests {
                         match_column: None,
                         entry_token: None,
                         file_color: None,
+                        content_identity: None,
+                        entry_kind: None,
                     }
                 })
                 .collect()
@@ -5656,6 +5740,8 @@ mod tests {
                         match_column: None,
                         entry_token: None,
                         file_color: None,
+                        content_identity: None,
+                        entry_kind: None,
                     }));
                 }
                 assert_eq!(
@@ -5725,6 +5811,8 @@ mod tests {
                     match_column: None,
                     entry_token: None,
                     file_color: None,
+                    content_identity: None,
+                    entry_kind: None,
                 })
         }
 
@@ -6033,6 +6121,8 @@ mod tests {
                 match_column: None,
                 entry_token: None,
                 file_color: None,
+                content_identity: None,
+                entry_kind: None,
             },
             Row {
                 name: "reportx".into(),
@@ -6049,6 +6139,8 @@ mod tests {
                 match_column: None,
                 entry_token: None,
                 file_color: None,
+                content_identity: None,
+                entry_kind: None,
             },
             Row {
                 name: "unrelated".into(),
@@ -6065,6 +6157,8 @@ mod tests {
                 match_column: None,
                 entry_token: None,
                 file_color: None,
+                content_identity: None,
+                entry_kind: None,
             },
         ];
         let mut narrowed = ListingTable::from_rows(rows.clone());
@@ -6114,6 +6208,8 @@ mod tests {
                 match_column: None,
                 entry_token: None,
                 file_color: None,
+                content_identity: None,
+                entry_kind: None,
             })
             .collect();
 
@@ -6256,6 +6352,8 @@ mod tests {
                 match_column: None,
                 entry_token: None,
                 file_color: None,
+                content_identity: None,
+                entry_kind: None,
             })
         }
 

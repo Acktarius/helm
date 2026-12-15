@@ -47,6 +47,7 @@ pub fn provider_identity(
             identity
         }
         VfsProviderKind::Archive => fallback(ApiProviderKind::Archive, "Archive"),
+        VfsProviderKind::GitRevision => fallback(ApiProviderKind::GitRevision, "Git revision"),
         VfsProviderKind::Virtual => fallback(ApiProviderKind::Virtual, "Virtual"),
         _ => fallback(ApiProviderKind::Unknown, "Unknown"),
     }

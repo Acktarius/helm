@@ -5,12 +5,12 @@
 
 ## 2. Routes and compare
 
-- [ ] 2.1 Add the revision route with name resolution to a fixed commit and session restore; open at the same relative folder or the root.
-- [ ] 2.2 Add optional content identity to listing entries and the same-source comparison in Directory Compare; keep the no-read guarantee.
+- [x] 2.1 Add the revision route with name resolution to a fixed commit and session restore; open at the same relative folder or the root.
+- [x] 2.2 Add optional content identity to listing entries and the same-source comparison in Directory Compare; keep the no-read guarantee.
 
 ## 3. API and frontends
 
-- [ ] 3.1 Add the command, route kind and fields; update snapshots.
+- [x] 3.1 Add the command, route kind and fields; update snapshots.
 - [ ] 3.2 Revision picker and header in desktop and TUI; `helm-cli` support.
 
 ## 4. Product loop

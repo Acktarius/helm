@@ -143,6 +143,8 @@ mod tests {
                 match_column: None,
                 entry_token: None,
                 file_color: None,
+                content_identity: None,
+                entry_kind: None,
             })
             .collect();
         let table = ListingTable::from_rows(rows);

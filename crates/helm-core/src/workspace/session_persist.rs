@@ -360,8 +360,10 @@ impl Workspace {
             crate::locations::locations_from_snapshot(&snapshot)
         });
 
+        let mut git_revisions = super::git_revision::GitRevisionMounts::default();
         let (left, right, _) = restore_panes(
             &mounts,
+            &mut git_revisions,
             &bus,
             &clock,
             &std::collections::HashMap::new(),
@@ -462,6 +464,8 @@ impl Workspace {
             quick_git: Default::default(),
             git_history: Default::default(),
             git_blame: Default::default(),
+            git_revisions,
+            last_compare_notice: None,
             sync: None,
             sync_session_id: 0,
             diff_session_id: 0,
@@ -593,12 +597,14 @@ impl Workspace {
             Ok(session) => (session, None),
             Err(err) => (session_at_path(&safe_root), Some(err.to_string())),
         };
+        let drive_locations = self.cached_drive_locations();
         let (left, right, tab_failures) = restore_panes(
             &self.mounts,
+            &mut self.git_revisions,
             &self.bus,
             &self.clock,
             &self.remote_locations,
-            &self.cached_drive_locations(),
+            &drive_locations,
             &safe_root,
             &snapshot,
             &mut self.next_tab_id,
@@ -606,6 +612,7 @@ impl Workspace {
 
         self.left = left;
         self.right = right;
+        self.prune_unused_git_revisions();
         self.active_side = snapshot.active_side;
         self.quick_view_enabled = snapshot.quick_view_enabled;
         self.quick_view_session = None;
@@ -998,6 +1005,7 @@ impl Drop for Workspace {
 #[allow(clippy::too_many_arguments)]
 fn restore_panes(
     mounts: &MountedProvider,
+    git_revisions: &mut super::git_revision::GitRevisionMounts,
     bus: &EventBus,
     clock: &Arc<dyn Clock>,
     remote_locations: &std::collections::HashMap<String, crate::Location>,
@@ -1018,6 +1026,7 @@ fn restore_panes(
         for (tab_index, tab_session) in tabs.iter().enumerate() {
             let (tab, failure) = open_restored_tab(
                 mounts,
+                git_revisions,
                 bus,
                 clock,
                 remote_locations,
@@ -1048,6 +1057,7 @@ fn restore_panes(
 #[allow(clippy::too_many_arguments)]
 fn open_restored_tab(
     mounts: &MountedProvider,
+    git_revisions: &mut super::git_revision::GitRevisionMounts,
     bus: &EventBus,
     clock: &Arc<dyn Clock>,
     remote_locations: &std::collections::HashMap<String, crate::Location>,
@@ -1057,6 +1067,61 @@ fn open_restored_tab(
     tab_session: &TabSession,
     next_tab_id: &mut u64,
 ) -> Result<(Tab, Option<String>)> {
+    if let helm_api::PaneRoute::GitRevision {
+        repo_root,
+        commit_oid,
+        requested_ref,
+        relative_path,
+        ..
+    } = &tab_session.route
+    {
+        let id = TabId::new(*next_tab_id);
+        *next_tab_id += 1;
+        match super::git_revision::restore_git_revision_tab(
+            mounts,
+            git_revisions,
+            bus,
+            clock,
+            side,
+            id,
+            repo_root,
+            commit_oid,
+            requested_ref,
+            relative_path,
+        ) {
+            Ok(mut tab) => {
+                if let Ok(file) = tab.file_mut() {
+                    file.session().set_sort(
+                        crate::dispatch::to_core_sort_key(tab_session.sort_key),
+                        crate::dispatch::to_core_sort_direction(tab_session.sort_direction),
+                    );
+                    file.session().set_show_hidden(tab_session.show_hidden);
+                    file.set_pending_rebind(
+                        tab_session.cursor_name.clone(),
+                        tab_session.selected_names.clone(),
+                    );
+                }
+                tab.seed_history(
+                    tab_session.history_back.clone(),
+                    tab_session.history_forward.clone(),
+                );
+                return Ok((tab, None));
+            }
+            Err(reason) => {
+                let fallback = open_session(mounts, safe_root, clock, locations)?;
+                bus.spawn_pump(side, id, fallback.events());
+                let mut tab = Tab::new(id, safe_root.clone(), fallback);
+                tab.set_has_parent(
+                    super::navigation::parent_target_of(mounts, safe_root).is_some(),
+                );
+                tab.seed_history(
+                    tab_session.history_back.clone(),
+                    tab_session.history_forward.clone(),
+                );
+                return Ok((tab, Some(reason)));
+            }
+        }
+    }
     // `None` when the saved path could not be parsed. That is a fallback
     // every bit as much as a failed open is. Carry "did the saved path
     // parse" forward rather than comparing paths afterwards so cursor and

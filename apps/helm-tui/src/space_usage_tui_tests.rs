@@ -28,6 +28,8 @@ fn make_row(name: &str, size: u64, is_dir: bool, is_symlink: bool) -> Row {
         match_column: None,
         entry_token: None,
         file_color: None,
+        content_identity: None,
+        entry_kind: None,
     }
 }
 

@@ -11628,6 +11628,8 @@ fn newest_file_bench_rows(entries: usize) -> (Vec<helm_api::Row>, Option<String>
                 match_column: None,
                 entry_token: None,
                 file_color: None,
+                content_identity: None,
+                entry_kind: None,
             }
         })
         .collect();
@@ -17799,6 +17801,8 @@ mod tests {
             match_column: None,
             entry_token: None,
             file_color: None,
+            content_identity: None,
+            entry_kind: None,
         }
     }
 

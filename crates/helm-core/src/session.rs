@@ -304,6 +304,8 @@ fn row_from(row_ref: crate::listing::RowRef<'_>) -> Row {
         match_column: None,
         entry_token: None,
         file_color: None,
+        content_identity: None,
+        entry_kind: None,
     }
 }
 
@@ -834,6 +836,7 @@ pub(crate) struct DirectoryCompareView {
     pub epoch: u64,
     generation: u64,
     pub case_insensitive: bool,
+    pub content_identity_source: Option<String>,
     pub entries: Vec<DirectoryCompareEntry>,
 }
 
@@ -842,6 +845,7 @@ pub(crate) struct DirectoryCompareEntry {
     pub name: VfsName,
     pub regular: bool,
     pub mtime: Option<i64>,
+    pub content_identity: Option<String>,
 }
 
 /// Bounded session-save intent. Slot stamps prevent deferred name lookup
@@ -2445,22 +2449,29 @@ impl ListingSession {
     }
 
     pub(crate) fn directory_compare_view(&self) -> DirectoryCompareView {
-        let case_insensitive = self
-            .provider
-            .upgrade()
+        let provider = self.provider.upgrade();
+        let case_insensitive = provider
+            .as_deref()
             .is_some_and(|provider| provider.case_insensitive_names(&self.path));
+        let content_identity_source = provider
+            .as_deref()
+            .and_then(|provider| provider.content_identity_source(&self.path));
         let table = lock_table_ready(&self.shared.table);
         DirectoryCompareView {
             epoch: self.enumeration_epoch(),
             generation: self.generation(),
             case_insensitive,
+            content_identity_source,
             entries: table
                 .visible_entries()
                 .map(|(id, entry)| DirectoryCompareEntry {
                     id,
                     name: entry.name.clone(),
-                    regular: !entry.flags.is_dir() && !entry.flags.is_symlink(),
+                    regular: !entry.flags.is_dir()
+                        && !entry.flags.is_symlink()
+                        && !entry.flags.is_submodule(),
                     mtime: entry.mtime,
+                    content_identity: table.content_identity(id).map(str::to_owned),
                 })
                 .collect(),
         }

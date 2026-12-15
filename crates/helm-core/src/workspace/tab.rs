@@ -39,6 +39,8 @@ fn parent_row() -> Row {
         match_column: None,
         entry_token: None,
         file_color: None,
+        content_identity: None,
+        entry_kind: None,
     }
 }
 
@@ -178,10 +180,21 @@ pub struct Tab {
     pub(super) preferred_sort: Option<(SortKey, SortDirection)>,
 }
 
+/// Pinned Git revision metadata owned by a `TabState::File` browsing a commit tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TabRevision {
+    pub mount_point: VPath,
+    pub repo_root: String,
+    pub commit_oid: String,
+    pub short_oid: String,
+    pub requested_ref: String,
+}
+
 enum TabState {
     File {
         file: Box<FileTab>,
         remote: Option<helm_api::RemoteRouteIdentity>,
+        revision: Option<TabRevision>,
     },
     Catalogue(helm_api::PaneRoute),
     Unavailable(Box<UnavailableTab>),
@@ -262,6 +275,7 @@ impl Tab {
             state: TabState::File {
                 file: Box::new(FileTab::new(id, path, session)),
                 remote: None,
+                revision: None,
             },
             route_generation: 0,
             route_liveness: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -283,7 +297,9 @@ impl Tab {
         }
         if matches!(
             route,
-            helm_api::PaneRoute::File { .. } | helm_api::PaneRoute::Trash { .. }
+            helm_api::PaneRoute::File { .. }
+                | helm_api::PaneRoute::Trash { .. }
+                | helm_api::PaneRoute::GitRevision { .. }
         ) {
             return Err(crate::CoreError::InvalidArguments {
                 id: "route".into(),
@@ -428,6 +444,7 @@ impl Tab {
             TabState::File {
                 file,
                 remote: Some(_),
+                ..
             } => Some(file.path()),
             TabState::File { remote: None, .. }
             | TabState::Catalogue(_)
@@ -449,10 +466,31 @@ impl Tab {
 
     pub fn route(&self) -> helm_api::PaneRoute {
         match &self.state {
-            TabState::File { file, remote } => helm_api::PaneRoute::File {
-                path: file.path().display().into(),
-                remote: remote.clone(),
-            },
+            TabState::File {
+                file,
+                remote,
+                revision,
+            } => {
+                if let Some(rev) = revision {
+                    let relative_path = super::git_revision::relative_path_from_mount(
+                        &rev.mount_point,
+                        file.path(),
+                    );
+                    helm_api::PaneRoute::GitRevision {
+                        path: file.path().display().into(),
+                        repo_root: rev.repo_root.clone(),
+                        commit_oid: rev.commit_oid.clone(),
+                        short_oid: rev.short_oid.clone(),
+                        requested_ref: rev.requested_ref.clone(),
+                        relative_path,
+                    }
+                } else {
+                    helm_api::PaneRoute::File {
+                        path: file.path().display().into(),
+                        remote: remote.clone(),
+                    }
+                }
+            }
             TabState::Catalogue(route) => route.clone(),
             TabState::Unavailable(u) => u.route(),
             TabState::Trash(session) => {
@@ -499,6 +537,19 @@ impl Tab {
         }
     }
 
+    pub(super) fn git_revision(&self) -> Option<&TabRevision> {
+        match &self.state {
+            TabState::File { revision, .. } => revision.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn set_git_revision(&mut self, rev: Option<TabRevision>) {
+        if let TabState::File { revision, .. } = &mut self.state {
+            *revision = rev;
+        }
+    }
+
     /// Record whether this file tab's directory has a parent entry.
     pub(super) fn set_has_parent(&mut self, has_parent: bool) {
         if let Ok(file) = self.file_mut() {
@@ -513,14 +564,25 @@ impl Tab {
     ) {
         self.history.record(self.route(), mode);
         match &mut self.state {
-            TabState::File { file, remote } => {
+            TabState::File {
+                file,
+                remote,
+                revision,
+            } => {
+                let keep_revision = revision
+                    .as_ref()
+                    .is_some_and(|rev| path.segments().starts_with(rev.mount_point.segments()));
                 file.apply_navigation(path, session);
                 *remote = None;
+                if !keep_revision {
+                    *revision = None;
+                }
             }
             TabState::Catalogue(_) | TabState::Unavailable(_) | TabState::Trash(_) => {
                 self.state = TabState::File {
                     file: Box::new(FileTab::new(self.id, path, session)),
                     remote: None,
+                    revision: None,
                 }
             }
         }
@@ -609,7 +671,7 @@ impl Tab {
         cause: helm_api::UnavailableCause,
         cached: Vec<Row>,
     ) -> bool {
-        let TabState::File { file, remote } = &self.state else {
+        let TabState::File { file, remote, .. } = &self.state else {
             return false;
         };
         let Some(remote) = remote.clone() else {
@@ -655,7 +717,9 @@ impl Tab {
     ) -> crate::Result<()> {
         if matches!(
             route,
-            helm_api::PaneRoute::File { .. } | helm_api::PaneRoute::Trash { .. }
+            helm_api::PaneRoute::File { .. }
+                | helm_api::PaneRoute::Trash { .. }
+                | helm_api::PaneRoute::GitRevision { .. }
         ) {
             return Err(crate::CoreError::NotFileRoute);
         }

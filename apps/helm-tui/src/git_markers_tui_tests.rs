@@ -23,6 +23,8 @@ fn pane(state: GitScanState, width: u16) -> PaneRender {
             match_column: None,
             entry_token: None,
             file_color: None,
+            content_identity: None,
+            entry_kind: None,
         })
         .collect();
     let total = rows.len() as u64;

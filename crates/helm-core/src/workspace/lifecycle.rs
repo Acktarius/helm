@@ -271,6 +271,7 @@ impl Workspace {
         if let Some(id) = closing {
             self.forget_tab_state(id);
         }
+        self.prune_unused_git_revisions();
         self.sync_folder_tree_follow();
         self.mark_session_dirty();
         self.note_project_places(side);
@@ -390,6 +391,7 @@ impl Workspace {
         for tab in closed {
             self.forget_tab_state(tab.id());
         }
+        self.prune_unused_git_revisions();
         self.mark_session_dirty();
         Ok(())
     }

@@ -995,6 +995,13 @@ pub enum Command {
     },
     /// Stop the running blame and forget its result.
     CancelGitBlame,
+    /// Open a Git branch, tag, or commit as a read-only revision folder in the
+    /// requested pane (or the opposite pane when `side` is omitted).
+    OpenGitRevision {
+        rev: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<PaneSide>,
+    },
     SetSvnEnabled {
         enabled: bool,
     },
@@ -1634,6 +1641,12 @@ pub struct DestinationRow {
     pub generation: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_token: Option<String>,
+    /// Optional provider-scoped content identity (e.g. Git blob/tree object ID).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_identity: Option<String>,
+    /// Explicit non-ordinary entry marker (e.g. Git submodule or Git LFS pointer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_kind: Option<RowEntryKind>,
 }
 
 /// Cut only records intent; a move starts when an import is submitted.
@@ -2201,6 +2214,8 @@ pub enum Query {
     },
     /// The last requested blame.
     GitBlame,
+    /// Bounded list of branches, tags, and recent commits for the active pane's Git worktree.
+    GitRevisions,
     SvnSettings,
     /// Read external VCS quick-actions setting and cached client installation state.
     VcsQuickActionsSettings,
@@ -3130,6 +3145,7 @@ pub enum QueryResult {
     QuickViewGitDiff(QuickViewGitDiff),
     GitFileHistory(GitFileHistoryPage),
     GitBlame(GitBlameAnswer),
+    GitRevisions(GitRevisionsAnswer),
     SvnSettings {
         installed: bool,
         enabled: bool,
@@ -6101,6 +6117,12 @@ pub struct Row {
     /// never reattached to a draft on identity alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_token: Option<String>,
+    /// Optional provider-scoped content identity (e.g. Git blob/tree object ID).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_identity: Option<String>,
+    /// Explicit non-ordinary entry marker (e.g. Git submodule or Git LFS pointer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_kind: Option<RowEntryKind>,
 }
 
 /// Lifecycle of a tab's provider enumeration — wire mirror of core's
@@ -6538,6 +6560,11 @@ pub struct WorkspaceSnapshot {
     /// `open_in_editor` succeeded on a non-local provider).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor_notice: Option<EditorNoticeSnapshot>,
+    /// Most recent non-fatal Directory Compare notice (e.g. comparing a Git
+    /// revision against a disk folder, explaining that content comparison needs
+    /// Directory Sync).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compare_notice: Option<String>,
 }
 
 /// One registered command's wire-facing summary — answers part of
@@ -6663,6 +6690,7 @@ pub enum ProviderKind {
     Network,
     Sftp,
     Archive,
+    GitRevision,
     Virtual,
 }
 
@@ -6742,6 +6770,9 @@ pub struct PaneChromeSnapshot {
     /// None for an unsaved or nondurable route. Store failures are explicit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_folder: Option<SavedFolderState>,
+    /// Core-owned header metadata when this tab displays a pinned Git revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_revision: Option<GitRevisionHeader>,
 }
 
 /// Bounded whole-selection aggregates for one opaque tab.
@@ -10581,6 +10612,8 @@ mod tests {
                 match_column: None,
                 entry_token: Some("oid:0000000000000001".into()),
                 file_color: None,
+                content_identity: None,
+                entry_kind: None,
             }],
             total: 1,
             generation: 7,
@@ -10753,6 +10786,8 @@ mod tests {
             match_column: None,
             entry_token: Some("oid:0000000000000001".into()),
             file_color: None,
+            content_identity: None,
+            entry_kind: None,
         };
         let json = serde_json::to_string(&row).expect("Row should serialize");
         let round_tripped: Row = serde_json::from_str(&json).expect("Row should deserialize");
@@ -11102,6 +11137,7 @@ mod tests {
             active_side: PaneSide::Left,
             quick_view_enabled: false,
             editor_notice: None,
+            compare_notice: None,
             left: PaneSnapshot {
                 side: PaneSide::Left,
                 tabs: vec![TabSnapshot {
@@ -12344,6 +12380,8 @@ quick_search: None,
                     match_column: None,
                     entry_token: Some("oid:0000000000000001".into()),
                     file_color: None,
+                    content_identity: None,
+                    entry_kind: None,
                 }],
                 total: 1,
                 generation: 5,
@@ -12356,6 +12394,7 @@ quick_search: None,
                 active_side: PaneSide::Left,
                 quick_view_enabled: false,
                 editor_notice: None,
+                compare_notice: None,
                 left: PaneSnapshot {
                     side: PaneSide::Left,
                     tabs: vec![TabSnapshot {
@@ -12424,6 +12463,7 @@ quick_search: None,
                     other_names: vec!["Alias".into(), "Second alias".into(), "Third alias".into()],
                     other_count: 4,
                 }),
+                git_revision: None,
             }),
             query_result_selection_summary: QueryResult::SelectionSummary(SelectionSummary {
                 selected_count: 10_000,
@@ -12847,6 +12887,8 @@ quick_search: None,
                         match_column: None,
                         entry_token: Some("oid:0000000000000001".into()),
                         file_color: None,
+                        content_identity: None,
+                        entry_kind: None,
                     }],
                     total: 1,
                     generation: 2,
@@ -13242,6 +13284,8 @@ quick_search: None,
                 match_column: None,
                 entry_token: Some("oid:0000000000000001".into()),
                 file_color: None,
+                content_identity: None,
+                entry_kind: None,
             },
             path: VPathRepr::from("/docs"),
             provider_kind: ProviderKind::Virtual,

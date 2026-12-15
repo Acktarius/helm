@@ -332,6 +332,8 @@ impl FindHit {
             // inline rename draft can be captured from.
             entry_token: None,
             file_color: None,
+            content_identity: None,
+            entry_kind: None,
         }
     }
 }

@@ -5350,6 +5350,37 @@ expression: rendered
           ]
         },
         {
+          "description": "Open a Git branch, tag, or commit as a read-only revision folder in the requested pane (or the opposite pane when `side` is omitted).",
+          "type": "object",
+          "required": [
+            "OpenGitRevision"
+          ],
+          "properties": {
+            "OpenGitRevision": {
+              "type": "object",
+              "required": [
+                "rev"
+              ],
+              "properties": {
+                "rev": {
+                  "type": "string"
+                },
+                "side": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/PaneSide"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "type": "object",
           "required": [
             "SetSvnEnabled"
@@ -8354,6 +8385,24 @@ expression: rendered
         "index"
       ],
       "properties": {
+        "content_identity": {
+          "description": "Optional provider-scoped content identity (e.g. Git blob/tree object ID).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entry_kind": {
+          "description": "Explicit non-ordinary entry marker (e.g. Git submodule or Git LFS pointer).",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RowEntryKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "entry_token": {
           "type": [
             "string",
@@ -20556,6 +20605,122 @@ expression: rendered
         }
       ]
     },
+    "GitRevisionHeader": {
+      "description": "Core-owned header metadata for a pane browsing a pinned Git revision.",
+      "type": "object",
+      "required": [
+        "commit_oid",
+        "read_only",
+        "relative_path",
+        "requested_ref",
+        "short_oid"
+      ],
+      "properties": {
+        "commit_oid": {
+          "type": "string"
+        },
+        "read_only": {
+          "type": "boolean"
+        },
+        "relative_path": {
+          "type": "string"
+        },
+        "requested_ref": {
+          "type": "string"
+        },
+        "short_oid": {
+          "type": "string"
+        }
+      }
+    },
+    "GitRevisionRef": {
+      "description": "One candidate branch, tag, remote branch, or recent commit in the picker.",
+      "type": "object",
+      "required": [
+        "kind",
+        "name",
+        "oid",
+        "short_oid",
+        "summary"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/definitions/GitRevisionRefKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "oid": {
+          "type": "string"
+        },
+        "short_oid": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        }
+      }
+    },
+    "GitRevisionRefKind": {
+      "description": "Kind of selectable Git revision shown in the revision picker.",
+      "type": "string",
+      "enum": [
+        "branch",
+        "tag",
+        "remote_branch",
+        "commit"
+      ]
+    },
+    "GitRevisionsAnswer": {
+      "description": "Answer to [`crate::Query::GitRevisions`].",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Disabled"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "Unavailable"
+          ],
+          "properties": {
+            "Unavailable": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Ready"
+          ],
+          "properties": {
+            "Ready": {
+              "type": "object",
+              "required": [
+                "refs",
+                "repo_root"
+              ],
+              "properties": {
+                "refs": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/GitRevisionRef"
+                  }
+                },
+                "repo_root": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
     "GitScanState": {
       "type": "string",
       "enum": [
@@ -26532,6 +26697,17 @@ expression: rendered
             }
           ]
         },
+        "git_revision": {
+          "description": "Core-owned header metadata when this tab displays a pinned Git revision.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/GitRevisionHeader"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "listing_kind": {
           "description": "Whether the pane shows its directory listing or fed find results.",
           "default": "directory",
@@ -26733,6 +26909,52 @@ expression: rendered
               "enum": [
                 "trash"
               ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Read-only Git revision tree pinned to a resolved commit OID.\n\nPersisted in `session.toml` v2 with the fixed `commit_oid`, so session restore reopens the exact commit even if `requested_ref` moved later.",
+          "type": "object",
+          "required": [
+            "commit_oid",
+            "kind",
+            "path",
+            "repo_root",
+            "requested_ref",
+            "short_oid"
+          ],
+          "properties": {
+            "commit_oid": {
+              "description": "Full resolved commit object ID (40 or 64 lowercase hex chars).",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "git_revision"
+              ]
+            },
+            "path": {
+              "description": "Logical mount path in the workspace (e.g. `/git-revision/<slot>/sub`).",
+              "type": "string"
+            },
+            "relative_path": {
+              "description": "Forward-slash relative folder inside the commit tree (`\"\"` for root).",
+              "default": "",
+              "type": "string"
+            },
+            "repo_root": {
+              "description": "Canonical OS path of the Git worktree root.",
+              "type": "string"
+            },
+            "requested_ref": {
+              "description": "User-requested branch, tag, or commit label shown in the header.",
+              "type": "string"
+            },
+            "short_oid": {
+              "description": "Short commit ID for display headers.",
+              "type": "string"
             }
           },
           "additionalProperties": false
@@ -27789,6 +28011,7 @@ expression: rendered
         "Network",
         "Sftp",
         "Archive",
+        "GitRevision",
         "Virtual"
       ]
     },
@@ -28354,6 +28577,13 @@ expression: rendered
           "type": "string",
           "enum": [
             "GitBlame"
+          ]
+        },
+        {
+          "description": "Bounded list of branches, tags, and recent commits for the active pane's Git worktree.",
+          "type": "string",
+          "enum": [
+            "GitRevisions"
           ]
         },
         {
@@ -31030,6 +31260,18 @@ expression: rendered
           "properties": {
             "GitBlame": {
               "$ref": "#/definitions/GitBlameAnswer"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "GitRevisions"
+          ],
+          "properties": {
+            "GitRevisions": {
+              "$ref": "#/definitions/GitRevisionsAnswer"
             }
           },
           "additionalProperties": false
@@ -34197,10 +34439,28 @@ expression: rendered
         "size"
       ],
       "properties": {
+        "content_identity": {
+          "description": "Optional provider-scoped content identity (e.g. Git blob/tree object ID).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "dir_size_computed": {
           "description": "True only for a DIRECTORY row whose [`Self::size`] is a recursive content total computed by `select.toggle_size` (ADR-0149). False for every file row (a file's `size` is always its byte size), for the parent entry, and for a directory whose size was never computed or whose computed total was reverted by a later re-stat. Absent from an older core it reads `false`: the directory's size is unknown.",
           "default": false,
           "type": "boolean"
+        },
+        "entry_kind": {
+          "description": "Explicit non-ordinary entry marker (e.g. Git submodule or Git LFS pointer).",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RowEntryKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "entry_token": {
           "description": "Opaque object-identity token for THIS row, minted by the session that produced the window — the evidence an inline single-rename draft captures and hands back to [`Query::RenameTargetValidate`].\n\nIdentity, never a name or a position: a freed listing slot is recycled by the next insert, and the object that lands in it can wear the same basename at the same index. Core mints the token (see `helm_core::session::entry_token_for`); a frontend carries it verbatim.\n\n`None` from a bare [`helm_api::WindowResult`] with no session context (the listing engine and find engine have no per-object identity of their own), and from test fixtures built by hand. A row without a token is never reattached to a draft on identity alone.",
@@ -34280,6 +34540,63 @@ expression: rendered
           "minimum": 0.0
         }
       }
+    },
+    "RowEntryKind": {
+      "description": "Explicit non-ordinary entry marker on a listing [`crate::Row`].",
+      "oneOf": [
+        {
+          "description": "Non-enterable Git submodule recording its pinned commit OID.",
+          "type": "object",
+          "required": [
+            "commit",
+            "kind",
+            "short_commit"
+          ],
+          "properties": {
+            "commit": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "git_submodule"
+              ]
+            },
+            "short_commit": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "Git LFS pointer blob stored in place of the external file payload.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "git_lfs_pointer"
+              ]
+            },
+            "oid": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "size": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          }
+        }
+      ]
     },
     "RowHoverColorChoice": {
       "description": "Tint colour for hovered file rows in the desktop panes (`[ui] row_hover_color`).\n\nEvery choice stays visually distinct from both the active cursor row (brass) and marked rows (blue).",
@@ -39806,6 +40123,13 @@ expression: rendered
       "properties": {
         "active_side": {
           "$ref": "#/definitions/PaneSide"
+        },
+        "compare_notice": {
+          "description": "Most recent non-fatal Directory Compare notice (e.g. comparing a Git revision against a disk folder, explaining that content comparison needs Directory Sync).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "editor_notice": {
           "description": "Most recent non-fatal post-create editor notice (e.g. [`ApiErrorKind::EditorPathUnsupported`] when `file.create` with `open_in_editor` succeeded on a non-local provider).",
