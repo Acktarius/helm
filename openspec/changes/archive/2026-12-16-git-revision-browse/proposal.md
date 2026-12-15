@@ -27,3 +27,7 @@ Stash browsing is deferred.
 - `helm-core` pane routes, mount table and compare logic; `helm-api` additive route kind, optional entry content identity and command (snapshot update).
 - Desktop, TUI and `helm-cli` revision picker and header.
 - An ADR for revision reads through the Git executable rather than a library, with the measurement that justified it.
+
+## Decision record
+
+This change is recorded as [ADR-0203](../../../../docs/adr/0203-read-git-revisions-via-git-cli-and-batch-cat-file.md).
