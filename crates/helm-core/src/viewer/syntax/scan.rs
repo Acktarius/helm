@@ -516,13 +516,22 @@ fn try_comment(style: CommentStyle, bytes: &[u8], i: usize) -> Option<usize> {
 }
 
 fn try_slash_both_comment(bytes: &[u8], i: usize) -> Option<usize> {
-    let is_url = i > 0
-        && (bytes[i - 1] == b':' || (i >= 4 && bytes[i - 4..i].eq_ignore_ascii_case(b"url(")));
+    let is_url = i > 0 && (bytes[i - 1] == b':' || is_css_url_prefix(bytes, i));
     if bytes[i..].starts_with(b"//") && !is_url {
         Some(line_end(bytes, i))
     } else {
         block_comment_end(bytes, i)
     }
+}
+
+fn is_css_url_prefix(bytes: &[u8], i: usize) -> bool {
+    let mut j = i;
+    while j > 0 && matches!(bytes[j - 1], b' ' | b'\t') {
+        j -= 1;
+    }
+    j >= 4
+        && bytes[j - 4..j].eq_ignore_ascii_case(b"url(")
+        && (j == 4 || !is_ident_byte(bytes[j - 5]))
 }
 
 fn try_strict_comment(bytes: &[u8], i: usize, allow_semicolon: bool) -> Option<usize> {

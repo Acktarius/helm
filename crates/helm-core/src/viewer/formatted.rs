@@ -450,18 +450,37 @@ impl XmlFormatState {
     }
 
     fn push_text_lines(&mut self, depth: usize, text: &str) {
-        for piece in text.lines() {
+        let normalized = text.replace("\r\n", "\n");
+        for piece in normalized.split(['\n', '\r']) {
             let trimmed = piece.trim();
             if !trimmed.is_empty() {
-                self.push_line(depth, trimmed.to_owned());
+                self.push_single_line(depth, trimmed);
             }
         }
     }
 
     fn push_line(&mut self, depth: usize, content: String) {
+        if !content.contains(['\n', '\r']) {
+            self.push_single_line(depth, &content);
+            return;
+        }
+        let normalized = content.replace("\r\n", "\n");
+        for (idx, piece) in normalized.split(['\n', '\r']).enumerate() {
+            let text = if idx == 0 {
+                piece.trim_end()
+            } else {
+                piece.trim()
+            };
+            if idx == 0 || !text.is_empty() {
+                self.push_single_line(depth + usize::from(idx > 0), text);
+            }
+        }
+    }
+
+    fn push_single_line(&mut self, depth: usize, content: &str) {
         let mut line = String::with_capacity(depth * 2 + content.len());
         push_indent(&mut line, depth);
-        line.push_str(&content);
+        line.push_str(content);
         self.lines.push(line);
     }
 }

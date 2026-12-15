@@ -268,9 +268,8 @@ fn group2_review_regressions_hold() {
     );
     assert!(has_kind(&cpp_spans, SyntaxKind::Keyword, cpp, "return"));
 
-    // Important 2: CSS url(https://...) does not treat // as a comment, while SCSS // comments still work
-    let css =
-        ".box { background: url(https://cdn.example/a.png); color: #ff00aa; }\n// scss note\n";
+    // Important 2: CSS url(https://...) and url( //...) do not treat // as a comment, while SCSS // and xurl(//...) do
+    let css = ".box { background: url(https://cdn.example/a.png); mask: url( //cdn.example/b.png); color: #ff00aa; }\nxurl(// comment)\n// scss note\n";
     let css_spans = spans_for_ext("scss", css);
     assert!(has_kind(&css_spans, SyntaxKind::Key, css, "color"));
     assert!(has_kind(
@@ -279,11 +278,17 @@ fn group2_review_regressions_hold() {
         css,
         "// scss note"
     ));
+    assert!(has_kind(
+        &css_spans,
+        SyntaxKind::Comment,
+        css,
+        "// comment)"
+    ));
     assert!(
         !css_spans
             .iter()
             .any(|s| s.kind == SyntaxKind::Comment && css[s.start..s.end].contains("cdn.example")),
-        "URL scheme // must not start a comment: {css_spans:?}"
+        "URL scheme/protocol-relative // must not start a comment: {css_spans:?}"
     );
 
     // Minor 1: INI supports : delimiter while preserving #fff values
