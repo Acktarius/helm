@@ -27,3 +27,7 @@ All of this is read-only.
 - `helm-core` reuses `DiffSession` and the viewer; Quick View gains a mode.
 - `helm-api` additive commands, history page query and mode fields (snapshot update).
 - Desktop, TUI and `helm-cli` surfaces; docs.
+
+## Decision record
+
+This change is recorded as ADR-0201 (docs/adr/0201-read-git-file-versions-into-capped-temp-files-for-the-diff-session.md).
