@@ -274,6 +274,28 @@ fn a_listed_commit_opens_in_the_viewer_and_diffs_against_its_parent() {
         },
     )
     .expect("diff the first commit");
+    let first = loop {
+        let QueryResult::DiffWindow(answer) =
+            query(&mut fx.ws, Query::DiffWindow { offset: 0, len: 32 })
+        else {
+            panic!("expected a diff window");
+        };
+        if answer.status != DiffStatus::Comparing {
+            break answer;
+        }
+        assert!(Instant::now() < deadline, "diff did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let labels = first.labels.clone().expect("labels");
+    assert!(labels[0].contains("No parent"), "{labels:?}");
+    let Some(DiffRows::Text { rows }) = &first.window else {
+        panic!("expected text rows: {first:?}");
+    };
+    assert!(
+        rows.iter()
+            .all(|row| row.left.is_none() && row.right.is_some()),
+        "{rows:?}"
+    );
 
     let stale = command(
         &mut fx.ws,
@@ -384,4 +406,30 @@ fn git_disabled_refuses_history_and_blame_without_running_git() {
         panic!("expected blame");
     };
     assert_eq!(blame, GitBlameAnswer::Disabled);
+}
+
+/// Review finding (group 2, round 1): `git log --follow` on a folder lists
+/// other files' commits, so history and blame refuse folders.
+#[test]
+fn review_round1_history_and_blame_refuse_a_folder() {
+    let mut fx = fixture(true);
+    std::fs::create_dir(fx._temp.path().join("repo").join("sub")).expect("folder");
+    let error = command(
+        &mut fx.ws,
+        Command::OpenGitFileHistory {
+            path: Some("/sub".into()),
+        },
+    )
+    .expect_err("a folder has no file history");
+    assert!(error.reason.contains("folder"), "{error:?}");
+    let error = command(
+        &mut fx.ws,
+        Command::BlameGitFile {
+            path: Some("/sub".into()),
+            start: 1,
+            end: 3,
+        },
+    )
+    .expect_err("a folder has no blame");
+    assert!(error.reason.contains("folder"), "{error:?}");
 }

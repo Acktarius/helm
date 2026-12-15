@@ -82,6 +82,21 @@ pub(super) struct GitBlame {
     running: Latest<Blamed>,
 }
 
+impl GitHistory {
+    /// Cancel the running read and close the history; an open "view at
+    /// commit" keeps its file.
+    pub(super) fn stop(&mut self) {
+        *self = Self {
+            viewed: self.viewed.take(),
+            ..Self::default()
+        };
+    }
+
+    pub(super) fn forget_viewed(&mut self) {
+        self.viewed = None;
+    }
+}
+
 impl Workspace {
     /// The OS path of `path`, or of the active cursor file.
     fn git_file_path(&self, path: Option<VPathRepr>) -> Result<PathBuf> {
@@ -90,7 +105,15 @@ impl Workspace {
             None => self.cursor_path()?,
         };
         let (provider, relative) = self.mounts.resolve(&path)?;
-        Ok(provider.to_os_path(&relative)?)
+        let file = provider.to_os_path(&relative)?;
+        // `git log --follow` on a folder lists other files' commits. A file
+        // missing on disk (deleted) still has a history.
+        if std::fs::metadata(&file).is_ok_and(|meta| meta.is_dir()) {
+            return Err(git_refused(
+                "File history and blame need a file, not a folder.",
+            ));
+        }
+        Ok(file)
     }
 
     pub(crate) fn open_git_file_history(&mut self, path: Option<VPathRepr>) -> Result<()> {
@@ -306,7 +329,11 @@ impl Workspace {
 
     pub(crate) fn diff_git_history_commit(&mut self, generation: u64, index: usize) -> Result<()> {
         let (root, commit) = self.history_commit(generation, index)?;
-        self.compare_git(GitComparison::commit(&root, &commit), Default::default())
+        self.compare_git(
+            GitComparison::commit(&root, &commit),
+            Default::default(),
+            crate::diff::MAX_TEXT_BYTES,
+        )
     }
 
     pub(crate) fn blame_git_file(

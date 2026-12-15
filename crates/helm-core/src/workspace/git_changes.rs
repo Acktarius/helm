@@ -171,6 +171,9 @@ impl Workspace {
             .map(|settings| settings.vcs)
             .unwrap_or_default();
         self.git_changes.set_enabled(vcs.git);
+        if !vcs.git {
+            self.forget_git_file_views();
+        }
         vcs
     }
 
@@ -196,6 +199,9 @@ impl Workspace {
             store.save(&settings)?;
         }
         self.git_changes.set_enabled(enabled);
+        if !enabled {
+            self.forget_git_file_views();
+        }
         Ok(())
     }
 
@@ -520,6 +526,7 @@ impl Workspace {
         self.compare_git(
             super::git_file_diff::GitComparison::change(&target, kind),
             Default::default(),
+            crate::diff::MAX_TEXT_BYTES,
         )
     }
 }

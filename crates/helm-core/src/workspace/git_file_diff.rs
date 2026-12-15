@@ -347,7 +347,12 @@ impl Workspace {
             self.quick_git.clear();
             let comparison = GitComparison::change(&target, kind);
             let session = self.diff_session_id.wrapping_add(1);
-            match self.start_git_session(session, &comparison, TextOptions::default()) {
+            match self.start_git_session(
+                session,
+                &comparison,
+                TextOptions::default(),
+                MAX_TEXT_BYTES,
+            ) {
                 Ok(started) => {
                     self.diff_session_id = session;
                     self.quick_git.shown = Some((target, kind, started));
@@ -383,13 +388,14 @@ impl Workspace {
         session: u64,
         comparison: &GitComparison,
         options: TextOptions,
+        text_limit: usize,
     ) -> Result<DiffSession> {
         let (pair, prepare) = comparison.inputs(MAX_BLOB_BYTES)?;
         DiffSession::start_prepared(
             session,
             pair,
             options,
-            MAX_TEXT_BYTES,
+            text_limit,
             self.global_event_sender(),
             Some(comparison.labels.clone()),
             Some(prepare),
@@ -410,20 +416,44 @@ impl Workspace {
             .as_ref()
             .filter(|(id, _)| *id == session)?;
         let comparison = comparison.clone();
+        let limit = args
+            .text_limit_bytes
+            .map_or(MAX_TEXT_BYTES, |bytes| bytes as usize);
+        if limit > MAX_TEXT_BYTES {
+            return Some(Err(git_refused(
+                "The text limit cannot exceed 32 MiB per file.",
+            )));
+        }
         Some(self.compare_git(
             comparison,
             TextOptions {
                 ignore_whitespace: args.ignore_whitespace,
                 ignore_case: args.ignore_case,
             },
+            limit,
         ))
+    }
+
+    /// Git was turned off: stop every Git read of one file and forget the
+    /// choices, so nothing runs Git until it is on again. The file of an
+    /// open "view at commit" stays until that viewer closes, and a shown Git
+    /// comparison stays known so re-running it is refused, not swapped for
+    /// a compare of two files on disk.
+    pub(super) fn forget_git_file_views(&mut self) {
+        self.quick_git = QuickGitDiff::default();
+        self.git_history.stop();
+        self.git_blame = Default::default();
     }
 
     pub(super) fn compare_git(
         &mut self,
         comparison: GitComparison,
         options: TextOptions,
+        text_limit: usize,
     ) -> Result<()> {
+        if !self.git_enabled() {
+            return Err(git_refused("Git integration is disabled"));
+        }
         if self
             .retired_diff
             .as_ref()
@@ -434,7 +464,7 @@ impl Workspace {
             ));
         }
         let session = self.diff_session_id.wrapping_add(1);
-        let next = self.start_git_session(session, &comparison, options)?;
+        let next = self.start_git_session(session, &comparison, options, text_limit)?;
         self.retired_diff = self.diff.replace(next).and_then(DiffSession::retire);
         self.diff_session_id = session;
         self.git_diff_restart = Some((session, comparison));

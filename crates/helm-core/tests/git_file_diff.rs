@@ -435,3 +435,51 @@ fn changing_options_compares_the_same_git_versions_again() {
     assert_eq!(unstaged.hunk_count, Some(1), "{unstaged:?}");
     assert_eq!(ignoring.hunk_count, Some(0), "{ignoring:?}");
 }
+
+/// Review finding (group 2, round 1): turning Git off refuses re-running a
+/// Git comparison and forgets the Quick View choice.
+#[test]
+fn review_round1_turning_git_off_refuses_and_forgets_git_comparisons() {
+    let mut fx = fixture(true);
+    command(
+        &mut fx.ws,
+        Command::SetQuickViewGitDiff {
+            kind: Some(GitDiffKind::Unstaged),
+        },
+    )
+    .expect("choose unstaged");
+    let unstaged = diff_row(&mut fx.ws, "notes.txt", GitDiffKind::Unstaged);
+    command(&mut fx.ws, Command::SetGitEnabled { enabled: false }).expect("Git off");
+
+    let error = command(
+        &mut fx.ws,
+        Command::Execute {
+            binding_chord: None,
+            id: "compare.files".into(),
+            args: json!({ "session": unstaged.session, "ignore_case": true }),
+        },
+    )
+    .expect_err("Git is off");
+    assert!(error.reason.contains("disabled"), "{error:?}");
+    assert_eq!(quick_diff(&mut fx.ws).kind, None);
+}
+
+/// Review finding (group 2, round 1): the Hex toggle (`text_limit_bytes: 0`)
+/// re-runs a Git comparison byte by byte.
+#[test]
+fn review_round1_the_hex_toggle_reruns_a_git_comparison_as_bytes() {
+    let mut fx = fixture(true);
+    let unstaged = diff_row(&mut fx.ws, "notes.txt", GitDiffKind::Unstaged);
+    command(
+        &mut fx.ws,
+        Command::Execute {
+            binding_chord: None,
+            id: "compare.files".into(),
+            args: json!({ "session": unstaged.session, "text_limit_bytes": 0 }),
+        },
+    )
+    .expect("compare as bytes");
+    let bytes = settled_diff(&mut fx.ws);
+    assert_eq!(bytes.mode, Some(helm_api::DiffMode::Binary), "{bytes:?}");
+    assert_eq!(bytes.labels, unstaged.labels);
+}

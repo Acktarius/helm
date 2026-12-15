@@ -141,6 +141,7 @@ impl Workspace {
             }
         };
         self.viewer_session = Some(session);
+        self.git_history.forget_viewed();
         self.viewer_offset = offset;
         Ok(())
     }
@@ -168,6 +169,8 @@ impl Workspace {
         if self.viewer_session.take().is_none() {
             return Err(CoreError::NoViewerSession);
         }
+        // The temporary file of a "view at commit" goes with its viewer.
+        self.git_history.forget_viewed();
         self.viewer_offset = 0;
         self.prune_unused_archive_mounts();
         Ok(())
