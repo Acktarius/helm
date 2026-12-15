@@ -256,3 +256,74 @@ fn multibyte_utf8_never_panics_and_produces_valid_char_boundaries() {
         }
     }
 }
+
+#[test]
+fn group2_review_regressions_hold() {
+    // Important 1: C++ digit separators and Go/C single quotes do not swallow lines into strings
+    let cpp = "int n = 1'000; return n;\n";
+    let cpp_spans = spans_for_ext("cpp", cpp);
+    assert!(
+        !cpp_spans.iter().any(|s| s.kind == SyntaxKind::String),
+        "C++ digit separator must not start a string: {cpp_spans:?}"
+    );
+    assert!(has_kind(&cpp_spans, SyntaxKind::Keyword, cpp, "return"));
+
+    // Important 2: CSS url(https://...) does not treat // as a comment, while SCSS // comments still work
+    let css =
+        ".box { background: url(https://cdn.example/a.png); color: #ff00aa; }\n// scss note\n";
+    let css_spans = spans_for_ext("scss", css);
+    assert!(has_kind(&css_spans, SyntaxKind::Key, css, "color"));
+    assert!(has_kind(
+        &css_spans,
+        SyntaxKind::Comment,
+        css,
+        "// scss note"
+    ));
+    assert!(
+        !css_spans
+            .iter()
+            .any(|s| s.kind == SyntaxKind::Comment && css[s.start..s.end].contains("cdn.example")),
+        "URL scheme // must not start a comment: {css_spans:?}"
+    );
+
+    // Minor 1: INI supports : delimiter while preserving #fff values
+    let ini = "color: #fff\n";
+    let ini_spans = spans_for_ext("ini", ini);
+    assert!(has_kind(&ini_spans, SyntaxKind::Key, ini, "color"));
+    assert!(has_kind(&ini_spans, SyntaxKind::Operator, ini, ":"));
+    assert!(!ini_spans.iter().any(|s| s.kind == SyntaxKind::Comment));
+
+    // Minor 2: .env value that is only a comment still highlights the comment
+    let env_empty_comment = "OPTIONAL= # empty\nCOLOR=#fff\n";
+    let env_spans = spans_for_ext("env", env_empty_comment);
+    assert!(has_kind(
+        &env_spans,
+        SyntaxKind::Comment,
+        env_empty_comment,
+        "# empty"
+    ));
+    assert!(!has_kind(
+        &env_spans,
+        SyntaxKind::Comment,
+        env_empty_comment,
+        "#fff"
+    ));
+
+    // Minor 3 & 4: perl shebang and csv/tsv extensions resolve
+    assert_eq!(
+        detect_shebang("#!/usr/bin/env perl"),
+        Some(LanguageId::Perl)
+    );
+    assert_eq!(detect_filename("data.csv"), Some(LanguageId::Csv));
+    assert_eq!(detect_filename("data.tsv"), Some(LanguageId::Csv));
+
+    // Minor 5: ISO timestamp stops after Z instead of consuming trailing hyphen
+    let log = "2026-12-15T10:00:00Z-hello ERROR\n";
+    let log_spans = spans_for_ext("log", log);
+    assert!(has_kind(
+        &log_spans,
+        SyntaxKind::Comment,
+        log,
+        "2026-12-15T10:00:00Z"
+    ));
+}

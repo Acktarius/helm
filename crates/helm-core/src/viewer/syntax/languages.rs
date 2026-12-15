@@ -356,6 +356,10 @@ const RUBY_KW: &[&str] = &[
     "do", "begin", "rescue", "ensure", "return", "yield", "require", "true", "false", "nil",
     "self",
 ];
+const PERL_KW: &[&str] = &[
+    "sub", "my", "our", "local", "use", "require", "package", "if", "elsif", "else", "unless",
+    "while", "until", "for", "foreach", "return", "last", "next", "die", "warn", "print", "say",
+];
 const PHP_KW: &[&str] = &[
     "function",
     "class",
@@ -585,6 +589,7 @@ pub(super) fn spec_for(lang: LanguageId) -> &'static LanguageSpec {
         LanguageId::Markdown => &SPEC_MARKDOWN,
         LanguageId::Xml | LanguageId::Html => &SPEC_MARKUP,
         LanguageId::Css => &SPEC_CSS,
+        LanguageId::Csv => &SPEC_CSV,
         LanguageId::Rust => &SPEC_RUST,
         LanguageId::Python => &SPEC_PYTHON,
         LanguageId::JavaScript => &SPEC_JS,
@@ -597,6 +602,7 @@ pub(super) fn spec_for(lang: LanguageId) -> &'static LanguageSpec {
         LanguageId::Kotlin => &SPEC_KOTLIN,
         LanguageId::Swift => &SPEC_SWIFT,
         LanguageId::Ruby => &SPEC_RUBY,
+        LanguageId::Perl => &SPEC_PERL,
         LanguageId::Php => &SPEC_PHP,
         LanguageId::Lua => &SPEC_LUA,
         LanguageId::Zig => &SPEC_ZIG,
@@ -633,7 +639,7 @@ static SPEC_INI: LanguageSpec = LanguageSpec {
     comments: CommentStyle::SemicolonOrHash,
     single_quote: true,
     backtick: false,
-    key_before_colon: false,
+    key_before_colon: true,
     key_before_equals: true,
     case_insensitive_kw: false,
     keywords: KV_KW,
@@ -727,25 +733,27 @@ static SPEC_CSS: LanguageSpec = LanguageSpec {
     keywords: CSS_KW,
     types: EMPTY,
 };
+static SPEC_CSV: LanguageSpec = code_spec(CommentStyle::None, false, false, BOOL_NULL, EMPTY);
 static SPEC_RUST: LanguageSpec =
     code_spec(CommentStyle::SlashBoth, false, false, RUST_KW, RUST_TYPES);
 static SPEC_PYTHON: LanguageSpec =
     code_spec(CommentStyle::Hash, true, false, PYTHON_KW, PYTHON_TYPES);
 static SPEC_JS: LanguageSpec = code_spec(CommentStyle::SlashBoth, true, true, JS_KW, EMPTY);
 static SPEC_TS: LanguageSpec = code_spec(CommentStyle::SlashBoth, true, true, TS_KW, TS_TYPES);
-static SPEC_GO: LanguageSpec = code_spec(CommentStyle::SlashBoth, true, true, GO_KW, GO_TYPES);
-static SPEC_C: LanguageSpec = code_spec(CommentStyle::SlashBoth, true, false, C_KW, EMPTY);
-static SPEC_CPP: LanguageSpec = code_spec(CommentStyle::SlashBoth, true, false, CPP_KW, EMPTY);
+static SPEC_GO: LanguageSpec = code_spec(CommentStyle::SlashBoth, false, true, GO_KW, GO_TYPES);
+static SPEC_C: LanguageSpec = code_spec(CommentStyle::SlashBoth, false, false, C_KW, EMPTY);
+static SPEC_CPP: LanguageSpec = code_spec(CommentStyle::SlashBoth, false, false, CPP_KW, EMPTY);
 static SPEC_CSHARP: LanguageSpec =
-    code_spec(CommentStyle::SlashBoth, true, false, CSHARP_KW, EMPTY);
-static SPEC_JAVA: LanguageSpec = code_spec(CommentStyle::SlashBoth, true, false, JAVA_KW, EMPTY);
+    code_spec(CommentStyle::SlashBoth, false, false, CSHARP_KW, EMPTY);
+static SPEC_JAVA: LanguageSpec = code_spec(CommentStyle::SlashBoth, false, false, JAVA_KW, EMPTY);
 static SPEC_KOTLIN: LanguageSpec =
-    code_spec(CommentStyle::SlashBoth, true, false, KOTLIN_KW, EMPTY);
+    code_spec(CommentStyle::SlashBoth, false, false, KOTLIN_KW, EMPTY);
 static SPEC_SWIFT: LanguageSpec = code_spec(CommentStyle::SlashBoth, false, false, SWIFT_KW, EMPTY);
 static SPEC_RUBY: LanguageSpec = code_spec(CommentStyle::Hash, true, false, RUBY_KW, EMPTY);
+static SPEC_PERL: LanguageSpec = code_spec(CommentStyle::Hash, true, false, PERL_KW, EMPTY);
 static SPEC_PHP: LanguageSpec = code_spec(CommentStyle::SlashBoth, true, false, PHP_KW, EMPTY);
 static SPEC_LUA: LanguageSpec = code_spec(CommentStyle::DoubleDash, true, false, LUA_KW, EMPTY);
-static SPEC_ZIG: LanguageSpec = code_spec(CommentStyle::SlashSlash, true, false, ZIG_KW, EMPTY);
+static SPEC_ZIG: LanguageSpec = code_spec(CommentStyle::SlashSlash, false, false, ZIG_KW, EMPTY);
 static SPEC_SQL: LanguageSpec = LanguageSpec {
     case_insensitive_kw: true,
     ..code_spec(CommentStyle::DoubleDash, true, false, SQL_KW, EMPTY)

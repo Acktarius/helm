@@ -174,6 +174,13 @@ fn scan_kv_value(
         return;
     }
     let first = bytes[i];
+    if i > val_start
+        && (first == b'#' || (spec.comments == CommentStyle::SemicolonOrHash && first == b';'))
+        && !is_hex_color(&bytes[i..])
+    {
+        push(out, base + i, base + bytes.len(), SyntaxKind::Comment);
+        return;
+    }
     if first == b'"' || (spec.single_quote && first == b'\'') || (spec.backtick && first == b'`') {
         let end = scan_quoted(bytes, i, first);
         push(out, base + i, base + end, SyntaxKind::String);
@@ -208,6 +215,20 @@ fn scan_trailing_hash_comment(line: &str, from: usize, base: usize, out: &mut Ve
 fn find_whitespace_hash(bytes: &[u8], from: usize) -> Option<usize> {
     (from..bytes.len())
         .find(|&i| bytes[i] == b'#' && i > from && bytes[i - 1].is_ascii_whitespace())
+}
+
+fn is_hex_color(slice: &[u8]) -> bool {
+    if slice.first() != Some(&b'#') {
+        return false;
+    }
+    let hex_len = slice[1..]
+        .iter()
+        .take_while(|b| b.is_ascii_hexdigit())
+        .count();
+    matches!(hex_len, 3 | 4 | 6 | 8)
+        && slice
+            .get(1 + hex_len)
+            .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b';' | b','))
 }
 
 fn scan_log(text: &str, out: &mut Vec<SyntaxSpan>) {
@@ -294,14 +315,43 @@ fn match_iso_timestamp(bytes: &[u8], i: usize) -> Option<usize> {
         return None;
     }
     let mut end = i + 19;
-    while end < bytes.len() && is_iso_tz_byte(bytes[end]) {
-        end += 1;
+    if end < bytes.len() && bytes[end] == b'.' {
+        let frac_start = end + 1;
+        let mut frac = frac_start;
+        while frac < bytes.len() && bytes[frac].is_ascii_digit() {
+            frac += 1;
+        }
+        if frac > frac_start {
+            end = frac;
+        }
     }
+    end = consume_iso_tz(bytes, end);
     Some(end)
 }
 
-fn is_iso_tz_byte(b: u8) -> bool {
-    b.is_ascii_digit() || matches!(b, b'.' | b'Z' | b'+' | b'-' | b':')
+fn consume_iso_tz(bytes: &[u8], i: usize) -> usize {
+    if i >= bytes.len() {
+        return i;
+    }
+    if bytes[i] == b'Z' {
+        return i + 1;
+    }
+    if matches!(bytes[i], b'+' | b'-') && i + 5 <= bytes.len() {
+        let tz = &bytes[i + 1..];
+        if tz.len() >= 5
+            && tz[0].is_ascii_digit()
+            && tz[1].is_ascii_digit()
+            && tz[2] == b':'
+            && tz[3].is_ascii_digit()
+            && tz[4].is_ascii_digit()
+        {
+            return i + 6;
+        }
+        if tz[0..4].iter().all(u8::is_ascii_digit) {
+            return i + 5;
+        }
+    }
+    i
 }
 
 fn log_level_kind(word: &str) -> Option<SyntaxKind> {
@@ -463,7 +513,7 @@ fn try_comment(style: CommentStyle, bytes: &[u8], i: usize) -> Option<usize> {
 }
 
 fn try_slash_both_comment(bytes: &[u8], i: usize) -> Option<usize> {
-    if bytes[i..].starts_with(b"//") {
+    if bytes[i..].starts_with(b"//") && (i == 0 || bytes[i - 1] != b':') {
         Some(line_end(bytes, i))
     } else {
         block_comment_end(bytes, i)
