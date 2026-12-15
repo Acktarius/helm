@@ -191,6 +191,7 @@ Choose these against observed needs; do not automatically bundle them into a rel
 | R13 | General operation preview/dry-run | Extend comparison/sync preview to operations where it helps a meaningful user decision |
 | R14 | Plugin layer | Investigate Lua/WASM or another boundary after concrete extension needs emerge. Isolation, compatibility, packaging, and support are substantial work |
 | R15 | Thumbnail/grid browsing | Useful for media-heavy users if testing supports it; bound decoding/caching and preserve navigation speed and keyboard access |
+| R31 | Marks for important folders | Help the eye find known folders in a long list, after v1.0. Favorite folders show the path bar's star in the pane, on by default with one switch; **Highlight this folder** colours one exact folder through a [file colour rule](user-guide.md#file-colours) | Core sets the favorite flag on returned rows from memory: literal folders only, no I/O, also in `helm-cli ls --json`. Extend colour rules with an exact-folder condition; no second list of marked folders. No automatic marks from visit statistics: they would shift without user action and expose habits on a shared screen. Choose the star position from a mockup, and test with hundreds of favorites before fixing the default |
 
 Other strategic candidates remain: Helm Index, Ask Helm, watched-folder Rules,
 Helm Send, remote core over SSH, tags/collections, and portable mode. An internal
