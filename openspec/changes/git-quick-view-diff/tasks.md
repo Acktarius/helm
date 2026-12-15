@@ -14,5 +14,5 @@
 
 ## 4. Product loop
 
-- [ ] 4.1 In a temp repo, edit a file, stage it, edit it again, and rename another file across two commits. Through `helm-cli workspace`, assert the staged and unstaged hunks differ correctly, an added file diffs against empty, the history of the renamed file lists both commits with both paths, and blame for lines 1–3 names the right commits. Disable Git and assert the commands are refused without running Git.
-- [ ] 4.2 Update running-helm and the user guide.
+- [x] 4.1 In a temp repo, edit a file, stage it, edit it again, and rename another file across two commits. Through `helm-cli workspace`, assert the staged and unstaged hunks differ correctly, an added file diffs against empty, the history of the renamed file lists both commits with both paths, and blame for lines 1–3 names the right commits. Disable Git and assert the commands are refused without running Git.
+- [x] 4.2 Update running-helm and the user guide.

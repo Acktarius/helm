@@ -2860,6 +2860,36 @@ changed descendants of a folder. An entirely untracked folder has its own `N` ba
 be out of date. Turn on **Dim ignored files** in the Git settings to mute
 ignored entries, or run `helm-cli settings set vcs.git_dim_ignored true`.
 
+#### Git diffs, file history and blame
+
+With Git integration on, Helm shows what changed in a file without leaving the
+file manager. It reads the committed and staged versions from Git and compares
+them in Helm's own comparison view; it never changes your files or the index.
+
+- **Diff a change.** In **Git Changes**, press **F3** to compare a row's unstaged
+  change (index → on disk), or **Shift+F3** for its staged change (HEAD → index).
+  A file with only one kind of change opens that one. The two sides are labelled
+  *HEAD*, *Staged* or *On disk*; an added or deleted file compares against an
+  empty side. The ignore-whitespace and Hex options work as for other
+  comparisons. A version above 32 MiB reports the limit instead of comparing.
+- **Quick View diff.** With Quick View open on a changed file, choose
+  **Staged** or **Unstaged** above the preview, or run **Git: Quick View Diff**
+  from **Commands** (`Ctrl+P`) to step through file → staged → unstaged. Choose
+  **File** to see the file again. Files without Git changes show the normal
+  preview.
+- **File history.** Run **Git: File History** from **Commands** on the file under
+  the cursor. It lists the commits that changed the file, newest first, 50 at a
+  time, following renames (a renamed commit shows both paths). **Enter** opens
+  the file as it was at that commit; **F3** compares it with the parent commit.
+- **Blame.** In File History, choose **Blame 40 lines** (press **B** in the
+  terminal) to see the commit, author and date of each line, starting from the
+  line you choose. **Next lines** (**N**; **P** goes back in the terminal) moves
+  the window. **Stop** cancels a running blame; in the terminal **C** stops or
+  closes it. Blame runs only when you ask for it.
+
+With Git integration off, Helm refuses these commands (the desktop greys them
+out in **Commands**) and does not run Git.
+
 #### Quick VCS actions (TortoiseGit / TortoiseSVN)
 
 Inside a local Git worktree or SVN working copy on Windows with **TortoiseGit** or **TortoiseSVN** installed, Helm shows a flat section of quick actions directly in the row and folder context menus (no nested submenu):

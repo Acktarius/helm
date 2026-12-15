@@ -4907,6 +4907,32 @@ A ready page reports its generation. Jump with
 `command {"JumpGitChange":{"generation":1,"index":0}}`, using the actual
 generation and absolute row index from your page.
 
+### Git diffs, file history and blame
+
+With Git integration on, **F3** on a Git Changes row (desktop or terminal) opens
+its unstaged diff in the comparison view and **Shift+F3** its staged diff. Quick
+View offers **Staged**/**Unstaged** buttons on a changed file (terminal: the
+`git.quick_view_diff` command cycles file → staged → unstaged). **Git: File
+History** (`git.file_history`) opens the history of the cursor file: `Enter`
+views the file at a commit, `F3` compares it with its parent, and blame runs on
+request for 40 lines at a time (terminal keys `B` blame, `N`/`P` next/previous
+lines, `C` close, arrows scroll). See the [user guide](user-guide.md#git-diffs-file-history-and-blame).
+
+Helm reads blobs with `git cat-file` into size-capped temporary files (32 MiB
+per side) and never writes to the worktree or index. Every command below is
+refused with Git integration off and runs no Git.
+
+| Goal | Workspace directive |
+| --- | --- |
+| Diff a Git Changes row | `command {"DiffGitChange":{"generation":G,"index":I,"kind":"staged"}}` (or `"unstaged"`), then `query-api {"DiffWindow":{"offset":0,"len":50}}`; the answer's `labels` name both sides |
+| Quick View diff of the cursor file | `exec view.quick_toggle null`, `command {"SetQuickViewGitDiff":{"kind":"unstaged"}}`, then `query-api {"QuickViewGitDiff":{"offset":0,"len":50}}` → `{kind, available, window}`; `{"kind":null}` returns to the file |
+| Open a file's history | `command {"OpenGitFileHistory":{"path":"/abs/file"}}` (omit `path` for the cursor file), then `query-api {"GitFileHistory":{"offset":0,"limit":50}}`; `command "LoadMoreGitFileHistory"` while `has_more` |
+| View or diff a listed commit | `command {"ViewGitHistoryCommit":{"generation":G,"index":I}}` (then `View` queries) or `{"DiffGitHistoryCommit":…}` (then `DiffWindow`) |
+| Blame lines | `command {"BlameGitFile":{"path":"/abs/file","start":1,"end":40}}` (at most 500 lines), `query-api "GitBlame"`, `command "CancelGitBlame"` |
+| CDP selectors | Quick View `quick-view-git`, `quick-view-git-file`/`-staged`/`-unstaged`, `quick-view-git-diff`; history dialog `git-history`, rows `git-history-row-<n>`, `git-history-previous`/`-next`/`-range`, `git-blame-start`, `git-blame-run`, `git-blame-cancel`, `git-blame-lines`; comparison side captions `comparison-roots` |
+
+The product loop is `cargo test -p helm-cli --test integration git_file_diff::`.
+
 ## SVN Changes
 
 Turn on **SVN integration** in desktop Settings → **Version control**, or press

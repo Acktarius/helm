@@ -73,6 +73,7 @@ mod folder_suggestions_regressions;
 mod folder_tree_product_loop;
 mod git_changes;
 mod git_dim_ignored;
+mod git_file_diff;
 mod git_markers_ls;
 mod git_status_badges;
 mod help_command;
