@@ -119,6 +119,8 @@ mod folder_tree_follow;
 mod folder_tree_keys;
 mod folder_tree_reconcile;
 mod folder_tree_settings;
+mod git_file_diff;
+mod git_file_history;
 mod git_rescan_triggers;
 mod git_window_markers;
 mod help_command;

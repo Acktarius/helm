@@ -211,7 +211,8 @@ pub fn history(
         },
     };
     // One more than the page tells whether a next page exists.
-    let count = offset.saturating_add(limit).saturating_add(1);
+    let end = offset.saturating_add(limit);
+    let count = end.saturating_add(1);
     let out = git(
         root,
         &[
@@ -230,8 +231,8 @@ pub fn history(
         cancel,
     )?;
     let mut commits = parse_history(&out, Path::new(&spec))?;
-    let has_more = commits.len() > offset + limit;
-    commits.truncate(offset + limit);
+    let has_more = commits.len() > end;
+    commits.truncate(end);
     commits.drain(..offset.min(commits.len()));
     Ok(HistoryPage {
         commits,

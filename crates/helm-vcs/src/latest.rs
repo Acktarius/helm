@@ -106,6 +106,18 @@ impl<T: Send + 'static> Latest<T> {
 }
 
 fn serve<T>(slot: &Mutex<Slot<T>>) {
+    /// A panicking request must not leave a dead worker marked alive.
+    struct Alive<'a, T>(&'a Mutex<Slot<T>>);
+    impl<T> Drop for Alive<'_, T> {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+                slot.worker_alive = false;
+                slot.next = None;
+            }
+        }
+    }
+    let _alive = Alive(slot);
     loop {
         let request = {
             let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);

@@ -297,3 +297,16 @@ fn cancel_signals_the_running_request_and_forgets_it() {
     wait_done(&mut latest).unwrap();
     assert!(saw_cancel.load(Ordering::SeqCst));
 }
+
+/// Review finding (group 1, round 2): a request that panics must not leave
+/// the runner waiting on a dead worker.
+#[test]
+fn a_panicking_request_does_not_wedge_the_runner() {
+    let mut latest = Latest::default();
+    latest
+        .start(|_: &AtomicBool| -> std::io::Result<u32> { panic!("request failed") })
+        .unwrap();
+    assert!(wait_done(&mut latest).is_err());
+    latest.start(|_: &AtomicBool| Ok(7)).unwrap();
+    assert_eq!(wait_done(&mut latest).unwrap(), 7);
+}

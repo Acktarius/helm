@@ -459,6 +459,71 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// `F3` on a Git Changes row: compare its staged or unstaged version.
+    pub(crate) fn diff_git_change(
+        &mut self,
+        generation: u64,
+        index: usize,
+        kind: helm_api::GitDiffKind,
+    ) -> Result<()> {
+        if !self.git_enabled() {
+            return Err(refused("Git integration is disabled"));
+        }
+        if generation == 0 || generation != self.git_changes.generation {
+            return Err(refused("Git changes have been refreshed"));
+        }
+        let Some(View {
+            root: Root::Ready(root),
+            displayed_scan,
+            ..
+        }) = self.git_changes.view.as_ref()
+        else {
+            return Err(refused("Git changes are unavailable"));
+        };
+        let target = self.git_changes.markers.with_scans(|scans| {
+            if *displayed_scan == 0
+                || *displayed_scan != scans.successful_generation(&root.canonical_root)
+            {
+                return Err(refused("Git changes have been refreshed"));
+            }
+            let Page::Ready {
+                rows,
+                refreshing: false,
+                ..
+            } = scans.page(&root.canonical_root, index, 1)
+            else {
+                return Err(refused("Git changes are unavailable"));
+            };
+            let row = rows
+                .first()
+                .ok_or_else(|| refused("Git change is out of range"))?;
+            Ok(super::git_file_diff::GitTarget {
+                root: root.canonical_root.clone(),
+                path: row.path.clone(),
+                original: row.original.clone(),
+                markers: row.markers,
+                conflict: row.conflict,
+            })
+        })?;
+        if target.conflict {
+            return Err(refused(
+                "This file has a merge conflict. Resolve the conflict first.",
+            ));
+        }
+        if !target.kinds().contains(&kind) {
+            return Err(refused(match kind {
+                helm_api::GitDiffKind::Staged => "This file has no staged changes",
+                helm_api::GitDiffKind::Unstaged => "This file has no unstaged changes",
+            }));
+        }
+        self.compare_git(
+            super::git_file_diff::GitComparison::change(&target, kind),
+            Default::default(),
+        )
+    }
+}
+
 /// Git and SVN Changes jump only to a file they just saw on disk, so a leaf
 /// the listing does not show is their own refusal, never a partial reveal.
 pub(super) fn reveal_change(

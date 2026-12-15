@@ -5162,6 +5162,194 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Compare the staged or unstaged version of a Git Changes row in the file comparison ([`Query::DiffWindow`]). Echo the page `generation`.",
+          "type": "object",
+          "required": [
+            "DiffGitChange"
+          ],
+          "properties": {
+            "DiffGitChange": {
+              "type": "object",
+              "required": [
+                "generation",
+                "index",
+                "kind"
+              ],
+              "properties": {
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "index": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                },
+                "kind": {
+                  "$ref": "#/definitions/GitDiffKind"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Quick View shows this Git diff for changed files ([`Query::QuickViewGitDiff`]); `None` restores the normal preview.",
+          "type": "object",
+          "required": [
+            "SetQuickViewGitDiff"
+          ],
+          "properties": {
+            "SetQuickViewGitDiff": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/GitDiffKind"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Load the first page of a file's commit history, following renames ([`Query::GitFileHistory`]). Omit `path` for the active cursor file.",
+          "type": "object",
+          "required": [
+            "OpenGitFileHistory"
+          ],
+          "properties": {
+            "OpenGitFileHistory": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Load the next page of the open file history.",
+          "type": "string",
+          "enum": [
+            "LoadMoreGitFileHistory"
+          ]
+        },
+        {
+          "description": "Open the viewer on the file as it was in a listed commit.",
+          "type": "object",
+          "required": [
+            "ViewGitHistoryCommit"
+          ],
+          "properties": {
+            "ViewGitHistoryCommit": {
+              "type": "object",
+              "required": [
+                "generation",
+                "index"
+              ],
+              "properties": {
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "index": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Compare a listed commit's version of the file with its first parent's ([`Query::DiffWindow`]).",
+          "type": "object",
+          "required": [
+            "DiffGitHistoryCommit"
+          ],
+          "properties": {
+            "DiffGitHistoryCommit": {
+              "type": "object",
+              "required": [
+                "generation",
+                "index"
+              ],
+              "properties": {
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "index": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Blame lines `start..=end` (one-based, at most 500) of the file on disk ([`Query::GitBlame`]). Omit `path` for the active cursor file. Blame never runs unless requested.",
+          "type": "object",
+          "required": [
+            "BlameGitFile"
+          ],
+          "properties": {
+            "BlameGitFile": {
+              "type": "object",
+              "required": [
+                "end",
+                "start"
+              ],
+              "properties": {
+                "end": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "path": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "start": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Stop the running blame and forget its result.",
+          "type": "string",
+          "enum": [
+            "CancelGitBlame"
+          ]
+        },
+        {
           "type": "object",
           "required": [
             "SetSvnEnabled"
@@ -8467,6 +8655,18 @@ expression: rendered
           ],
           "format": "uint32",
           "minimum": 0.0
+        },
+        "labels": {
+          "description": "Side captions when the paths are not what the user compared, such as Git versions read into temporary files.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 2
         },
         "left": {
           "type": "string"
@@ -19825,6 +20025,110 @@ expression: rendered
         }
       }
     },
+    "GitBlameAnswer": {
+      "description": "Answer to [`crate::Query::GitBlame`].",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Disabled",
+            "Pending"
+          ]
+        },
+        {
+          "description": "No blame was requested, or it was cancelled.",
+          "type": "string",
+          "enum": [
+            "Idle"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "Unavailable"
+          ],
+          "properties": {
+            "Unavailable": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Ready"
+          ],
+          "properties": {
+            "Ready": {
+              "type": "object",
+              "required": [
+                "end",
+                "file",
+                "lines",
+                "start"
+              ],
+              "properties": {
+                "end": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "file": {
+                  "description": "Worktree-relative path.",
+                  "type": "string"
+                },
+                "lines": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/GitBlameLine"
+                  }
+                },
+                "start": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "GitBlameLine": {
+      "type": "object",
+      "required": [
+        "author",
+        "line",
+        "oid",
+        "summary",
+        "time"
+      ],
+      "properties": {
+        "author": {
+          "type": "string"
+        },
+        "line": {
+          "description": "One-based line in the file on disk.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "oid": {
+          "description": "All zeros for lines not committed yet.",
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "time": {
+          "description": "Author time in seconds since the Unix epoch.",
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
     "GitChangeRow": {
       "type": "object",
       "required": [
@@ -19936,6 +20240,150 @@ expression: rendered
           "additionalProperties": false
         }
       ]
+    },
+    "GitDiffKind": {
+      "description": "Which side of a changed file to compare.",
+      "oneOf": [
+        {
+          "description": "`HEAD` to the index: what the next commit contains.",
+          "type": "string",
+          "enum": [
+            "staged"
+          ]
+        },
+        {
+          "description": "The index to the file on disk: edits not staged yet.",
+          "type": "string",
+          "enum": [
+            "unstaged"
+          ]
+        }
+      ]
+    },
+    "GitFileHistoryPage": {
+      "description": "Answer to [`crate::Query::GitFileHistory`].",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Disabled",
+            "Closed",
+            "Pending"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "Unavailable"
+          ],
+          "properties": {
+            "Unavailable": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Ready"
+          ],
+          "properties": {
+            "Ready": {
+              "type": "object",
+              "required": [
+                "commits",
+                "file",
+                "generation",
+                "has_more",
+                "loading",
+                "total"
+              ],
+              "properties": {
+                "commits": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/GitHistoryCommit"
+                  }
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "file": {
+                  "description": "Worktree-relative path the history was opened for.",
+                  "type": "string"
+                },
+                "generation": {
+                  "description": "Changes when another file's history opens; commands echo it.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "has_more": {
+                  "description": "More commits exist beyond `total`.",
+                  "type": "boolean"
+                },
+                "loading": {
+                  "description": "A further page is loading.",
+                  "type": "boolean"
+                },
+                "total": {
+                  "description": "Commits loaded so far.",
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "GitHistoryCommit": {
+      "type": "object",
+      "required": [
+        "author",
+        "oid",
+        "parent_path",
+        "path",
+        "summary",
+        "time"
+      ],
+      "properties": {
+        "author": {
+          "type": "string"
+        },
+        "oid": {
+          "type": "string"
+        },
+        "parent": {
+          "description": "First parent; `None` for a root commit.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent_path": {
+          "description": "The file's path in the parent commit (differs after a rename).",
+          "type": "string"
+        },
+        "path": {
+          "description": "The file's worktree-relative path in this commit.",
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "time": {
+          "description": "Author time in seconds since the Unix epoch.",
+          "type": "integer",
+          "format": "int64"
+        }
+      }
     },
     "GitMarker": {
       "oneOf": [
@@ -27621,6 +28069,71 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Quick View's Git diff for the cursor file. Bounded like [`Self::DiffWindow`].",
+          "type": "object",
+          "required": [
+            "QuickViewGitDiff"
+          ],
+          "properties": {
+            "QuickViewGitDiff": {
+              "type": "object",
+              "required": [
+                "len",
+                "offset"
+              ],
+              "properties": {
+                "len": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Loaded commits of the open file history; `limit` is capped at 50.",
+          "type": "object",
+          "required": [
+            "GitFileHistory"
+          ],
+          "properties": {
+            "GitFileHistory": {
+              "type": "object",
+              "required": [
+                "limit",
+                "offset"
+              ],
+              "properties": {
+                "limit": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The last requested blame.",
+          "type": "string",
+          "enum": [
+            "GitBlame"
+          ]
+        },
+        {
           "description": "Read external VCS quick-actions setting and cached client installation state.",
           "type": "string",
           "enum": [
@@ -30265,6 +30778,42 @@ expression: rendered
         {
           "type": "object",
           "required": [
+            "QuickViewGitDiff"
+          ],
+          "properties": {
+            "QuickViewGitDiff": {
+              "$ref": "#/definitions/QuickViewGitDiff"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "GitFileHistory"
+          ],
+          "properties": {
+            "GitFileHistory": {
+              "$ref": "#/definitions/GitFileHistoryPage"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "GitBlame"
+          ],
+          "properties": {
+            "GitBlame": {
+              "$ref": "#/definitions/GitBlameAnswer"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
             "SvnSettings"
           ],
           "properties": {
@@ -32300,6 +32849,44 @@ expression: rendered
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        }
+      }
+    },
+    "QuickViewGitDiff": {
+      "description": "Answer to [`crate::Query::QuickViewGitDiff`].",
+      "type": "object",
+      "required": [
+        "available"
+      ],
+      "properties": {
+        "available": {
+          "description": "Diffs the cursor file offers. Empty when Git is off, the file has no changes, or its Git status is not known yet.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GitDiffKind"
+          }
+        },
+        "kind": {
+          "description": "The diff the user chose, or `None` for the normal preview.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/GitDiffKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "window": {
+          "description": "The diff of the cursor file. `None` means show the normal preview.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DiffWindowAnswer"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },

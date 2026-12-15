@@ -12,11 +12,15 @@ impl Workspace {
                 [VPath::parse(left.as_str())?, VPath::parse(right.as_str())?]
             }
             (None, None, None) => self.default_diff_paths()?,
-            (Some(session), None, None) => self
-                .diff
-                .as_ref()
-                .and_then(|diff| diff.paths_for(session))
-                .ok_or_else(|| diff_argument("This file comparison is no longer current."))?,
+            (Some(session), None, None) => {
+                if let Some(restarted) = self.restart_git_diff(session, &args) {
+                    return restarted;
+                }
+                self.diff
+                    .as_ref()
+                    .and_then(|diff| diff.paths_for(session))
+                    .ok_or_else(|| diff_argument("This file comparison is no longer current."))?
+            }
             _ => {
                 return Err(diff_argument(
                     "Supply both file paths, a comparison session, or neither.",
@@ -69,6 +73,7 @@ impl Workspace {
         .map_err(|error| diff_argument(format!("Could not start comparison: {error}")))?;
         self.retired_diff = self.diff.replace(next).and_then(DiffSession::retire);
         self.diff_session_id = session;
+        self.git_diff_restart = None;
         Ok(())
     }
 

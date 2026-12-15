@@ -33,6 +33,11 @@ pub(crate) struct TextOptions {
     pub ignore_case: bool,
 }
 
+/// Work that runs on the comparison worker before reading, such as writing
+/// Git versions to temporary files. The returned guard lives as long as the
+/// worker reads those files.
+pub(crate) type Prepare = Box<dyn FnOnce(&AtomicBool) -> Result<Box<dyn Send>, ApiError> + Send>;
+
 pub(crate) struct Input {
     pub absolute: VPath,
     pub relative: VPath,
@@ -134,6 +139,7 @@ impl WorkerState {
 
 pub(crate) struct DiffSession {
     paths: [VPath; 2],
+    labels: Option<[String; 2]>,
     shared: Arc<WorkerState>,
     worker: Option<JoinHandle<()>>,
 }
@@ -145,6 +151,19 @@ impl DiffSession {
         options: TextOptions,
         limit: usize,
         events: Sender<TaggedEvent>,
+    ) -> std::io::Result<Self> {
+        Self::start_prepared(session, pair, options, limit, events, None, None)
+    }
+
+    /// [`Self::start`] with side captions and a worker step that runs first.
+    pub(crate) fn start_prepared(
+        session: u64,
+        pair: [Input; 2],
+        options: TextOptions,
+        limit: usize,
+        events: Sender<TaggedEvent>,
+        labels: Option<[String; 2]>,
+        prepare: Option<Prepare>,
     ) -> std::io::Result<Self> {
         let paths = [pair[0].absolute.clone(), pair[1].absolute.clone()];
         let shared = Arc::new(WorkerState {
@@ -163,9 +182,10 @@ impl DiffSession {
         let state = Arc::clone(&shared);
         let worker = thread::Builder::new()
             .name("helm-diff".into())
-            .spawn(move || run(pair, options, limit, &state))?;
+            .spawn(move || run(pair, options, limit, prepare, &state))?;
         Ok(Self {
             paths,
+            labels,
             shared,
             worker: Some(worker),
         })
@@ -199,6 +219,7 @@ impl DiffSession {
             session: self.shared.session,
             left: self.paths[0].display().into(),
             right: self.paths[1].display().into(),
+            labels: self.labels.clone(),
             status: DiffStatus::Comparing,
             bytes_read: state.bytes,
             mode: None,
@@ -287,7 +308,26 @@ fn api_failure(pair: &[Input; 2], side: usize, error: VfsError) -> ApiError {
     wire
 }
 
-fn run(pair: [Input; 2], options: TextOptions, limit: usize, shared: &WorkerState) {
+fn run(
+    pair: [Input; 2],
+    options: TextOptions,
+    limit: usize,
+    prepare: Option<Prepare>,
+    shared: &WorkerState,
+) {
+    let _guard = match prepare.map(|prepare| prepare(&shared.cancel)) {
+        Some(Err(error)) => {
+            let mut state = shared.lock();
+            if !shared.cancel.load(Ordering::Relaxed) {
+                state.outcome = Outcome::Failed(error);
+                drop(state);
+                shared.publish();
+            }
+            return;
+        }
+        Some(Ok(guard)) => Some(guard),
+        None => None,
+    };
     let mut last_event = Instant::now();
     let mut progress = |bytes: [u64; 2]| {
         shared.lock().bytes = bytes;

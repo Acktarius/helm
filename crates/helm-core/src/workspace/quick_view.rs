@@ -124,6 +124,7 @@ impl Workspace {
         // a remote target may block, so the old worker must stop first.
         self.quick_view_session = None;
         self.quick_view_password_error = None;
+        self.quick_git.clear();
         if !self.quick_view_enabled {
             self.quick_view_folder = None;
             return;

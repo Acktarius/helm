@@ -336,6 +336,31 @@ impl GitMarkers {
         read(&mut self.shared.lock().scans)
     }
 
+    /// The status-scan change for `name` in the folder `tab` shows, once
+    /// that worktree's scan is ready. Never starts Git.
+    pub(super) fn change_for(
+        &self,
+        tab: TabId,
+        name: &std::ffi::OsStr,
+    ) -> Option<super::git_file_diff::GitTarget> {
+        let mut cache = self.shared.lock();
+        let Some(Directory::Worktree { root, path, .. }) = cache.tab_directory(tab).cloned() else {
+            return None;
+        };
+        let wanted = path.strip_prefix(&root).ok()?.join(name);
+        let ScanState::Ready { status, .. } = cache.scans.state(&root) else {
+            return None;
+        };
+        let change = status.changes.iter().find(|change| change.path == wanted)?;
+        Some(super::git_file_diff::GitTarget {
+            root: root.clone(),
+            path: change.path.clone(),
+            original: change.original.clone(),
+            markers: change.markers,
+            conflict: change.conflict,
+        })
+    }
+
     /// Queue a refresh of a known canonical worktree. Watch and focus
     /// handlers can use the same path as the Git Changes refresh command.
     pub(super) fn request_rescan(&self, root: &Path) {

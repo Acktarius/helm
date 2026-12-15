@@ -101,6 +101,10 @@ pub struct DiffWindowAnswer {
     pub session: u64,
     pub left: VPathRepr,
     pub right: VPathRepr,
+    /// Side captions when the paths are not what the user compared, such as
+    /// Git versions read into temporary files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<[String; 2]>,
     pub status: DiffStatus,
     /// Furthest byte reached per side. Restarting in binary mode preserves progress.
     pub bytes_read: [u64; 2],

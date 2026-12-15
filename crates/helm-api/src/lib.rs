@@ -595,9 +595,11 @@ mod diff;
 mod favorite_health;
 mod favorites;
 mod file_colors;
+mod git_file;
 pub use file_colors::*;
 mod sync;
 pub use diff::*;
+pub use git_file::*;
 pub use sync::*;
 mod trash;
 pub use trash::*;
@@ -950,6 +952,48 @@ pub enum Command {
         generation: u64,
         index: usize,
     },
+    /// Compare the staged or unstaged version of a Git Changes row in the
+    /// file comparison ([`Query::DiffWindow`]). Echo the page `generation`.
+    DiffGitChange {
+        generation: u64,
+        index: usize,
+        kind: GitDiffKind,
+    },
+    /// Quick View shows this Git diff for changed files
+    /// ([`Query::QuickViewGitDiff`]); `None` restores the normal preview.
+    SetQuickViewGitDiff {
+        kind: Option<GitDiffKind>,
+    },
+    /// Load the first page of a file's commit history, following renames
+    /// ([`Query::GitFileHistory`]). Omit `path` for the active cursor file.
+    OpenGitFileHistory {
+        #[serde(default)]
+        path: Option<VPathRepr>,
+    },
+    /// Load the next page of the open file history.
+    LoadMoreGitFileHistory,
+    /// Open the viewer on the file as it was in a listed commit.
+    ViewGitHistoryCommit {
+        generation: u64,
+        index: usize,
+    },
+    /// Compare a listed commit's version of the file with its first parent's
+    /// ([`Query::DiffWindow`]).
+    DiffGitHistoryCommit {
+        generation: u64,
+        index: usize,
+    },
+    /// Blame lines `start..=end` (one-based, at most 500) of the file on disk
+    /// ([`Query::GitBlame`]). Omit `path` for the active cursor file. Blame
+    /// never runs unless requested.
+    BlameGitFile {
+        #[serde(default)]
+        path: Option<VPathRepr>,
+        start: u32,
+        end: u32,
+    },
+    /// Stop the running blame and forget its result.
+    CancelGitBlame,
     SetSvnEnabled {
         enabled: bool,
     },
@@ -2143,6 +2187,19 @@ pub enum Query {
         offset: usize,
         limit: usize,
     },
+    /// Quick View's Git diff for the cursor file. Bounded like
+    /// [`Self::DiffWindow`].
+    QuickViewGitDiff {
+        offset: u64,
+        len: u32,
+    },
+    /// Loaded commits of the open file history; `limit` is capped at 50.
+    GitFileHistory {
+        offset: usize,
+        limit: usize,
+    },
+    /// The last requested blame.
+    GitBlame,
     SvnSettings,
     /// Read external VCS quick-actions setting and cached client installation state.
     VcsQuickActionsSettings,
@@ -3069,6 +3126,9 @@ pub enum QueryResult {
         badge_position: VcsBadgePosition,
     },
     GitChanges(GitChangesPage),
+    QuickViewGitDiff(QuickViewGitDiff),
+    GitFileHistory(GitFileHistoryPage),
+    GitBlame(GitBlameAnswer),
     SvnSettings {
         installed: bool,
         enabled: bool,

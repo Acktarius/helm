@@ -1,0 +1,42 @@
+{
+  "change": "git-quick-view-diff",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Staged and unstaged diffs for a file",
+      "library": "crates/helm-vcs/src/file.rs (read_blob); crates/helm-core/src/workspace/git_file_diff.rs (GitComparison)",
+      "runtimeOwner": "dispatch Command::DiffGitChange -> Workspace::diff_git_change (crates/helm-core/src/workspace/git_changes.rs)",
+      "writes": "the workspace diff session (DiffSession with side labels)",
+      "reads": "Git Changes rows (git_markers scan), HEAD/index blobs, working tree file",
+      "uiConsumer": "desktop GitChangesOverlay F3 -> ComparisonOverlay; TUI Git Changes F3 -> comparison mode; helm-cli workspace",
+      "evidence": "crates/helm-core/tests/git_file_diff.rs; apps/helm-cli/tests/git_file_diff.rs"
+    },
+    {
+      "capability": "Quick View can preview a Git diff",
+      "library": "crates/helm-core/src/workspace/git_file_diff.rs (QuickGitDiff)",
+      "runtimeOwner": "dispatch Command::SetQuickViewGitDiff + Query::QuickViewGitDiff",
+      "writes": "Quick View Git diff session for the cursor file",
+      "reads": "cursor file's Git marker (no Git run while browsing)",
+      "uiConsumer": "desktop QuickViewPane diff toggle; TUI Quick View diff key; helm-cli workspace",
+      "evidence": "crates/helm-core/tests/git_file_diff.rs; apps/helm-cli/tests/git_file_diff.rs"
+    },
+    {
+      "capability": "File history in bounded pages",
+      "library": "crates/helm-vcs/src/file.rs (history); crates/helm-vcs/src/latest.rs; crates/helm-core/src/workspace/git_history.rs",
+      "runtimeOwner": "dispatch Command::OpenGitFileHistory/LoadMoreGitFileHistory/ViewGitHistoryCommit/DiffGitHistoryCommit + Query::GitFileHistory",
+      "writes": "history pages; viewer session at a commit; diff session against the parent",
+      "reads": "git log --follow for the file",
+      "uiConsumer": "desktop file history overlay; TUI history view; helm-cli workspace",
+      "evidence": "crates/helm-core/tests/git_file_history.rs; apps/helm-cli/tests/git_file_diff.rs"
+    },
+    {
+      "capability": "Blame is explicit and windowed",
+      "library": "crates/helm-vcs/src/file.rs (blame); crates/helm-core/src/workspace/git_history.rs",
+      "runtimeOwner": "dispatch Command::BlameGitFile/CancelGitBlame + Query::GitBlame",
+      "writes": "blame lines for the requested range",
+      "reads": "git blame --porcelain -L for the file",
+      "uiConsumer": "desktop viewer blame of visible lines; TUI blame view; helm-cli workspace",
+      "evidence": "crates/helm-core/tests/git_file_history.rs; apps/helm-cli/tests/git_file_diff.rs"
+    }
+  ]
+}

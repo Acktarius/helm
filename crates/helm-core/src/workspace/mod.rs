@@ -109,6 +109,8 @@ mod folder_identity_work;
 mod folder_identity_work_tests;
 mod folder_navigation;
 mod git_changes;
+mod git_file_diff;
+mod git_history;
 mod git_markers;
 mod svn_changes;
 #[cfg(test)]
@@ -603,6 +605,12 @@ pub struct Workspace {
     diff: Option<crate::diff::DiffSession>,
     diff_session_id: u64,
     retired_diff: Option<std::thread::JoinHandle<()>>,
+    /// How to restart the current comparison when it compares Git versions.
+    git_diff_restart: Option<(u64, git_file_diff::GitComparison)>,
+    /// Quick View's Git diff mode (`git-quick-view-diff`).
+    quick_git: git_file_diff::QuickGitDiff,
+    git_history: git_history::GitHistory,
+    git_blame: git_history::GitBlame,
     sync: Option<directory_sync::scan::SyncSession>,
     sync_session_id: u64,
     /// Window offset for `view.goto` / scripting queries (line or hex row).
@@ -1105,6 +1113,10 @@ impl Workspace {
             diff: None,
             diff_session_id: 0,
             retired_diff: None,
+            git_diff_restart: None,
+            quick_git: Default::default(),
+            git_history: Default::default(),
+            git_blame: Default::default(),
             sync: None,
             sync_session_id: 0,
             viewer_offset: 0,

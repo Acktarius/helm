@@ -152,7 +152,7 @@ impl Workspace {
     /// [`ViewerMode::Auto`] (today's behavior, unchanged) — `view.open` is
     /// not the surface that exists to report a broken settings file;
     /// `Query::Settings` is.
-    fn configured_default_viewer_mode(&self) -> ViewerMode {
+    pub(super) fn configured_default_viewer_mode(&self) -> ViewerMode {
         self.settings_store()
             .and_then(|store| store.load().ok())
             .map(|settings| match settings.viewer.default_mode {

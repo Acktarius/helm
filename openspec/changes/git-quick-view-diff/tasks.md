@@ -5,8 +5,8 @@
 
 ## 2. Core and API
 
-- [ ] 2.1 Add the Quick View diff mode and the staged/unstaged choice; open the full diff from Git Changes rows.
-- [ ] 2.2 Add history and blame commands and the history page query; update snapshots.
+- [x] 2.1 Add the Quick View diff mode and the staged/unstaged choice; open the full diff from Git Changes rows.
+- [x] 2.2 Add history and blame commands and the history page query; update snapshots.
 
 ## 3. Frontends
 

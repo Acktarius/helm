@@ -1078,6 +1078,42 @@ fn handle_command_core(
             workspace.jump_git_change(generation, index)?;
             Ok(None)
         }
+        Command::DiffGitChange {
+            generation,
+            index,
+            kind,
+        } => {
+            workspace.diff_git_change(generation, index, kind)?;
+            Ok(None)
+        }
+        Command::SetQuickViewGitDiff { kind } => {
+            workspace.set_quick_view_git_diff(kind)?;
+            Ok(None)
+        }
+        Command::OpenGitFileHistory { path } => {
+            workspace.open_git_file_history(path)?;
+            Ok(None)
+        }
+        Command::LoadMoreGitFileHistory => {
+            workspace.load_more_git_file_history()?;
+            Ok(None)
+        }
+        Command::ViewGitHistoryCommit { generation, index } => {
+            workspace.view_git_history_commit(generation, index)?;
+            Ok(None)
+        }
+        Command::DiffGitHistoryCommit { generation, index } => {
+            workspace.diff_git_history_commit(generation, index)?;
+            Ok(None)
+        }
+        Command::BlameGitFile { path, start, end } => {
+            workspace.blame_git_file(path, start, end)?;
+            Ok(None)
+        }
+        Command::CancelGitBlame => {
+            workspace.cancel_git_blame();
+            Ok(None)
+        }
         Command::SetSvnEnabled { enabled } => {
             workspace.set_svn_enabled(enabled)?;
             Ok(None)
@@ -2128,6 +2164,22 @@ fn handle_query_core(
             Ok(QueryResult::GitChanges(
                 workspace.git_changes_page(offset, limit),
             ))
+        }
+        Query::QuickViewGitDiff { offset, len } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::QuickViewGitDiff(
+                workspace.quick_view_git_diff(offset, len),
+            ))
+        }
+        Query::GitFileHistory { offset, limit } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::GitFileHistory(
+                workspace.git_file_history_page(offset, limit),
+            ))
+        }
+        Query::GitBlame => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::GitBlame(workspace.git_blame_answer()))
         }
         Query::SvnSettings => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
