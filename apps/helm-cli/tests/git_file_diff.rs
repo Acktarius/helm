@@ -192,6 +192,8 @@ fn workspace_git_diffs_history_and_blame_follow_the_repository() {
         blame_of("notes.txt"),
         json!({"Execute":{"id":"git.quick_view_diff","args":null}}),
         json!({"Execute":{"id":"git.file_history","args":null}}),
+        json!("LoadMoreGitFileHistory"),
+        json!({"ViewGitHistoryCommit":{"generation":1,"index":0}}),
     ];
 
     // Git is off by default: every command is refused and Git never runs.
@@ -295,6 +297,11 @@ fn workspace_git_diffs_history_and_blame_follow_the_repository() {
     workspace.send(&format!("command {rename}"));
     let diff = workspace.diff();
     assert_eq!(diff["hunk_count"], 0, "{diff}");
+    // Both sides hold the file, not two empty blobs.
+    assert_eq!(
+        rows(&diff),
+        ["alpha", "beta", "gamma"].map(|line| (text(line), text(line)))
+    );
     assert_eq!(
         diff["labels"],
         json!([
@@ -336,6 +343,11 @@ fn workspace_git_diffs_history_and_blame_follow_the_repository() {
 
     // Switching Git off refuses everything again without another Git run.
     workspace.send(r#"command {"SetGitEnabled":{"enabled":false}}"#);
+    // A query answers only after the switch has been applied.
+    assert_eq!(
+        workspace.query(json!("GitSettings"))["GitSettings"]["enabled"],
+        false
+    );
     let trace = std::fs::read_to_string(stores.join("git-trace.log")).unwrap();
     for command in &refused {
         workspace.send(&format!("command-refused {command}"));

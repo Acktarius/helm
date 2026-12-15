@@ -2868,7 +2868,8 @@ them in Helm's own comparison view; it never changes your files or the index.
 
 - **Diff a change.** In **Git Changes**, press **F3** to compare a row's unstaged
   change (index → on disk), or **Shift+F3** for its staged change (HEAD → index).
-  A file with only one kind of change opens that one. The two sides are labelled
+  On a file with only one kind of change, **F3** opens that one and
+  **Shift+F3** reports that there is no other change to compare. The two sides are labelled
   *HEAD*, *Staged* or *On disk*; an added or deleted file compares against an
   empty side. The ignore-whitespace and Hex options work as for other
   comparisons. A version above 32 MiB reports the limit instead of comparing.

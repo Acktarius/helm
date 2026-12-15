@@ -4919,8 +4919,10 @@ request for 40 lines at a time (terminal keys `B` blame, `N`/`P` next/previous
 lines, `C` close, arrows scroll). See the [user guide](user-guide.md#git-diffs-file-history-and-blame).
 
 Helm reads blobs with `git cat-file` into size-capped temporary files (32 MiB
-per side) and never writes to the worktree or index. Every command below is
-refused with Git integration off and runs no Git.
+per side) and never writes to the worktree or index. With Git integration off,
+every command below is refused and runs no Git, except the two that only stop
+or reset something (`SetQuickViewGitDiff` with `"kind":null` and
+`CancelGitBlame`), which succeed without running Git.
 
 | Goal | Workspace directive |
 | --- | --- |
