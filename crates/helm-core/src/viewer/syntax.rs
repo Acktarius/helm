@@ -336,8 +336,12 @@ fn scan_line_comments(text: &str, marker: &str, out: &mut Vec<SyntaxSpan>) {
         if i == line_start || (i > 0 && bytes[i - 1] == b'\n') {
             // fall through
         }
-        if text[i..].starts_with(marker) {
-            let end = text[i..].find('\n').map(|p| i + p).unwrap_or(text.len());
+        // Bytes, not `text[i..]`: `i` steps through multi-byte characters.
+        if bytes[i..].starts_with(marker.as_bytes()) {
+            let end = bytes[i..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(bytes.len(), |p| i + p);
             out.push(SyntaxSpan {
                 start: i,
                 end,
@@ -714,6 +718,19 @@ mod tests {
             has_kind(&spans, SyntaxKind::Number, text, "1"),
             "the real numeric literal must still be tagged, got {spans:?}"
         );
+    }
+
+    /// Regression: Quick View hung on "Loading…" for a `.ts` file whose doc
+    /// comment held `§` — the line-comment scan sliced the text inside that
+    /// two-byte character and panicked.
+    #[test]
+    fn line_comment_scan_survives_multibyte_text() {
+        let text = "/**\n * § add — x\n */\nconst a = 1; // naïve ✓\n";
+        for ext in ["ts", "py", "sql"] {
+            spans_for_window(ext, &lines(text));
+        }
+        let spans = spans_for_window("ts", &lines(text));
+        assert!(has_kind(&spans, SyntaxKind::Comment, text, "// naïve ✓"));
     }
 
     #[test]
