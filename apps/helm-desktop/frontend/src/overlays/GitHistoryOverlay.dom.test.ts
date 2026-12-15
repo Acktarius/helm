@@ -77,3 +77,32 @@ it("loads the next page of commits when paging past the last one", async () => {
   await vi.waitFor(() => expect(dispatch).toHaveBeenCalledWith("LoadMoreGitFileHistory"));
   await vi.waitFor(() => expect(query).toHaveBeenCalledWith({ GitFileHistory: { offset: 50, limit: 50 } }));
 });
+
+// git-quick-view-diff group 3 review: loading more keeps the current page
+// painted, and Enter on the next page names the commit's absolute index.
+it("keeps the page on screen while more commits load", async () => {
+  const first = { Ready: { ...ready.Ready, total: 50, has_more: true,
+    commits: Array.from({ length: 50 }, (_, index) => commit("c", `commit ${index}`)) } };
+  answers(first);
+  dispose = render(() => GitHistoryOverlay({ onClose: () => {}, onViewer: () => {}, onDiff: () => {} }), document.body);
+  await vi.waitFor(() => expect(byId("git-history-row-49")).not.toBeNull());
+
+  answers({ Ready: { ...first.Ready, commits: [], loading: true } });
+  key("PageDown");
+  await vi.waitFor(() => expect(query).toHaveBeenCalledWith({ GitFileHistory: { offset: 50, limit: 50 } }));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(byId("git-history-row-49")).not.toBeNull();
+  expect(byId("git-history-range")!.textContent).toBe("1–50 of 50+");
+
+  answers({ Ready: { ...first.Ready, total: 51, has_more: false, commits: [commit("d", "oldest")] } });
+  await vi.waitFor(() => expect(byId("git-history-range")!.textContent).toBe("51–51 of 51"));
+  key("Enter");
+  await vi.waitFor(() => expect(dispatch).toHaveBeenCalledWith({ ViewGitHistoryCommit: { generation: 4, index: 50 } }));
+});
+
+it("offers blame only once the history is ready", async () => {
+  answers("Disabled");
+  dispose = render(() => GitHistoryOverlay({ onClose: () => {}, onViewer: () => {}, onDiff: () => {} }), document.body);
+  await vi.waitFor(() => expect(byId("git-history-disabled")).not.toBeNull());
+  expect(byId("git-blame-run")).toBeNull();
+});

@@ -143,6 +143,8 @@ impl Workspace {
         history.failed = None;
         history.opened = true;
         history.generation += 1;
+        // Blame belongs to the file it was asked for.
+        self.cancel_git_blame();
         Ok(())
     }
 

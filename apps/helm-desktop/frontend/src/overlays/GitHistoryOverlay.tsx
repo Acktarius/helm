@@ -31,13 +31,18 @@ export function GitHistoryOverlay(props: { onClose: () => void; onViewer: () => 
   const [page, setPage] = createSignal<GitFileHistoryPage>("Pending");
   const [blame, setBlame] = createSignal<GitBlameAnswer>("Idle");
   const [highlight, setHighlight] = createSignal(0);
+  /** The page asked for, and the page whose commits are on screen. */
   const [offset, setOffset] = createSignal(0);
+  const [painted, setPainted] = createSignal(0);
+  const [loading, setLoading] = createSignal(false);
   const [start, setStart] = createSignal(1);
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   let dialog: HTMLDialogElement | undefined;
   let alive = true;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  /** Only the newest poll paints; a late answer for another page is dropped. */
+  let latest = 0;
 
   const ready = () => {
     const current = page();
@@ -61,21 +66,35 @@ export function GitHistoryOverlay(props: { onClose: () => void; onViewer: () => 
   /** Read both answers; keep polling while either is still loading. */
   async function poll() {
     clearTimeout(timer);
+    const request = ++latest;
+    const wanted = offset();
     try {
       const [history, lines] = await Promise.all([
-        query({ GitFileHistory: { offset: offset(), limit: HISTORY_WINDOW } }),
+        query({ GitFileHistory: { offset: wanted, limit: HISTORY_WINDOW } }),
         query("GitBlame"),
       ]);
-      if (!alive) return;
+      if (!alive || request !== latest) return;
+      const next = typeof history === "object" && "GitFileHistory" in history ? history.GitFileHistory : undefined;
+      const answer = typeof next === "object" && "Ready" in next ? next.Ready : undefined;
+      // A page past the loaded commits: keep the current page painted while
+      // more load, and stay on it if loading more found nothing or failed.
+      const beyond = answer !== undefined && wanted > 0 && answer.commits.length === 0;
       batch(() => {
-        if (typeof history === "object" && "GitFileHistory" in history) setPage(history.GitFileHistory);
+        setLoading(answer?.loading ?? false);
+        if (next !== undefined && !beyond) {
+          setPage(next);
+          setPainted(wanted);
+        } else if (beyond && !answer.loading) {
+          setOffset(painted());
+          if (answer.error) setError(answer.error);
+        }
         if (typeof lines === "object" && "GitBlame" in lines) setBlame(lines.GitBlame);
       });
-      if (page() === "Pending" || ready()?.loading || blame() === "Pending") {
+      if (page() === "Pending" || loading() || blame() === "Pending") {
         timer = setTimeout(() => void poll(), VCS_POLL_MS);
       }
     } catch (failure) {
-      if (alive) setError(String(failure));
+      if (alive && request === latest) setError(String(failure));
     }
   }
 
@@ -97,7 +116,7 @@ export function GitHistoryOverlay(props: { onClose: () => void; onViewer: () => 
   function openCommit(kind: "view" | "diff") {
     const current = ready();
     if (!current || commits().length === 0) return;
-    const at = { generation: current.generation, index: offset() + active() };
+    const at = { generation: current.generation, index: painted() + active() };
     void run(kind === "view" ? { ViewGitHistoryCommit: at } : { DiffGitHistoryCommit: at }, () => {
       if (kind === "view") props.onViewer();
       else props.onDiff();
@@ -111,16 +130,16 @@ export function GitHistoryOverlay(props: { onClose: () => void; onViewer: () => 
     void run({ BlameGitFile: { path: null, start: from, end: from + BLAME_WINDOW - 1 } });
   }
 
-  const canPrevious = () => offset() > 0 && !busy();
+  const canPrevious = () => painted() > 0 && !busy() && !loading();
   const canNext = () => {
     const current = ready();
-    return !!current && !busy() && !current.loading &&
-      (offset() + HISTORY_WINDOW < current.total || current.has_more);
+    return !!current && !busy() && !loading() &&
+      (painted() + HISTORY_WINDOW < current.total || current.has_more);
   };
   function turn(forward: boolean) {
     const current = ready();
     if (!current || !(forward ? canNext() : canPrevious())) return;
-    const next = offset() + (forward ? HISTORY_WINDOW : -HISTORY_WINDOW);
+    const next = painted() + (forward ? HISTORY_WINDOW : -HISTORY_WINDOW);
     batch(() => { setOffset(next); setHighlight(0); });
     if (forward && next >= current.total) void run("LoadMoreGitFileHistory");
     else void poll();
@@ -226,14 +245,15 @@ export function GitHistoryOverlay(props: { onClose: () => void; onViewer: () => 
               <button type="button" class="shell-overlay__btn" data-testid="git-history-previous"
                 disabled={!canPrevious()} onClick={() => turn(false)}>Previous</button>
               <span class="git-changes__range" data-testid="git-history-range">
-                {result().commits.length === 0 ? 0 : offset() + 1}–{offset() + result().commits.length} of {result().total}{result().has_more ? "+" : ""}
+                {result().commits.length === 0 ? 0 : painted() + 1}–{painted() + result().commits.length} of {result().total}{result().has_more ? "+" : ""}
               </span>
               <button type="button" class="shell-overlay__btn" data-testid="git-history-next"
-                disabled={!canNext()} onClick={() => turn(true)}>{result().loading ? "Loading…" : "Next"}</button>
+                disabled={!canNext()} onClick={() => turn(true)}>{loading() ? "Loading…" : "Next"}</button>
             </div>
           </>}</Match>
         </Switch>
 
+        <Show when={ready()}>
         <section class="git-history__blame" aria-label="Blame">
           <div class="git-changes__buttons">
             <label>From line <input type="number" min="1" value={start()} data-testid="git-blame-start"
@@ -260,6 +280,7 @@ export function GitHistoryOverlay(props: { onClose: () => void; onViewer: () => 
             </table>
           }</Show>
         </section>
+        </Show>
         <Show when={error()}>{message => <p class="git-changes__notice-text" role="alert">{message()}</p>}</Show>
       </div>
 

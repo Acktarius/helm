@@ -29,7 +29,7 @@ const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="
 it("offers the file's diffs, shows the chosen one and hides the preview body", async () => {
   query.mockResolvedValue({ QuickViewGitDiff: { kind: null, available: ["staged", "unstaged"], window: null } });
   const shown = vi.fn();
-  dispose = render(() => QuickViewGitDiff({ revision: 0, onShown: shown }), document.body);
+  dispose = render(() => QuickViewGitDiff({ revision: 0, gitRevision: "", onShown: shown }), document.body);
   await vi.waitFor(() => expect(byId("quick-view-git-unstaged")).not.toBeNull());
   expect(byId("quick-view-git-diff")).toBeNull();
 
@@ -46,10 +46,46 @@ it("stays out of the way on a file without Git changes and re-reads after a curs
   query.mockResolvedValue({ QuickViewGitDiff: { kind: "unstaged", available: [], window: null } });
   const [revision, setRevision] = createSignal(0);
   const shown = vi.fn();
-  dispose = render(() => QuickViewGitDiff({ get revision() { return revision(); }, onShown: shown }), document.body);
+  dispose = render(() => QuickViewGitDiff({ get revision() { return revision(); }, gitRevision: "", onShown: shown }), document.body);
   await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(1));
   expect(byId("quick-view-git")).toBeNull();
   expect(shown).toHaveBeenLastCalledWith(false);
   setRevision(1);
   await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(2));
+});
+
+// git-quick-view-diff group 3 review: a Git scan that lands, or Git switched
+// off in Settings, must re-read the diff mode without a cursor move.
+it("re-reads when a Git scan lands or Git is switched off", async () => {
+  query.mockResolvedValue({ QuickViewGitDiff: { kind: null, available: [], window: null } });
+  const [git, setGit] = createSignal("true:0");
+  const shown = vi.fn();
+  dispose = render(() => QuickViewGitDiff({ revision: 0, get gitRevision() { return git(); }, onShown: shown }), document.body);
+  await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(1));
+  expect(byId("quick-view-git")).toBeNull();
+
+  query.mockResolvedValue({ QuickViewGitDiff: { kind: "unstaged", available: ["unstaged"], window } });
+  setGit("true:1");
+  await vi.waitFor(() => expect(byId("quick-view-git-diff")).not.toBeNull());
+  expect(shown).toHaveBeenLastCalledWith(true);
+
+  query.mockResolvedValue({ QuickViewGitDiff: { kind: null, available: [], window: null } });
+  setGit("false:1");
+  await vi.waitFor(() => expect(byId("quick-view-git")).toBeNull());
+  expect(shown).toHaveBeenLastCalledWith(false);
+});
+
+it("drops a late answer for the previous cursor file", async () => {
+  let late: (value: unknown) => void = () => {};
+  query.mockReturnValueOnce(new Promise((resolve) => { late = resolve; }));
+  query.mockResolvedValue({ QuickViewGitDiff: { kind: "unstaged", available: [], window: null } });
+  const [revision, setRevision] = createSignal(0);
+  const shown = vi.fn();
+  dispose = render(() => QuickViewGitDiff({ get revision() { return revision(); }, gitRevision: "", onShown: shown }), document.body);
+  setRevision(1);
+  await vi.waitFor(() => expect(shown).toHaveBeenLastCalledWith(false));
+  late({ QuickViewGitDiff: { kind: "unstaged", available: ["unstaged"], window } });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(byId("quick-view-git")).toBeNull();
+  expect(shown).not.toHaveBeenCalledWith(true);
 });

@@ -104,7 +104,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (year, m as u32, d as u32)
 }
 
-fn format_deleted_at_compact(secs: Option<i64>) -> String {
+pub(super) fn format_deleted_at_compact(secs: Option<i64>) -> String {
     let Some(secs) = secs else {
         return "Unknown".into();
     };

@@ -44,6 +44,8 @@ export interface QuickViewProps {
   withArchivePassword?: WithArchivePassword;
   /** Bump after cursor moves / executed commands; mount always loads once. */
   revision?: number;
+  /** Changes when a Git scan lands or Git is switched on or off. */
+  gitRevision?: string;
   onControllerReady?: (controller: FilePreviewController | null) => void;
   onBarClosed?: () => void;
 }
@@ -215,7 +217,7 @@ export function QuickView(props: QuickViewProps) {
             <Show when={meta()}>{(label) => <span data-testid="quick-view-stats">{label()}</span>}</Show>
           </p>
         </header>
-        <QuickViewGitDiff revision={props.revision ?? 0} onShown={setGitDiffShown} />
+        <QuickViewGitDiff revision={props.revision ?? 0} gitRevision={props.gitRevision ?? ""} onShown={setGitDiffShown} />
         <div class="quick-view__body" hidden={gitDiffShown()}>
           <FilePreview
             controller={controller}

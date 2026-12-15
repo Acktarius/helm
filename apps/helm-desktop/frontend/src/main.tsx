@@ -616,6 +616,8 @@ function Pane(props: {
   showQuickView: boolean;
   withQuickViewArchivePassword: WithArchivePassword;
   quickViewRevision: number;
+  /** Changes when a Git scan lands or Git is switched on or off. */
+  quickViewGitRevision: string;
   onQuickViewControllerReady: (controller: FilePreviewController | null) => void;
   onQuickViewBarClosed: () => void;
   /** Refresh Workspace after addressed activation so the gateway can confirm it. */
@@ -983,6 +985,7 @@ function Pane(props: {
           >
             <QuickView
               revision={props.quickViewRevision}
+              gitRevision={props.quickViewGitRevision}
               withArchivePassword={props.withQuickViewArchivePassword}
               onControllerReady={props.onQuickViewControllerReady}
               onBarClosed={props.onQuickViewBarClosed}
@@ -6408,6 +6411,10 @@ function App(props: AppProps) {
    * confirm-prompt's chord suppression are decisions a `.tsx` cannot have
    * tests for. What stays here is only the shell's own effects.
    */
+  // Quick View's Git diff re-asks when any pane's Git scan lands or the
+  // `[vcs] git` setting flips (git-quick-view-diff review).
+  const quickViewGitRevision = () =>
+    `${gitSettings()?.enabled === true}:${Object.values(gitRevisions).reduce((sum, n) => sum + n, 0)}`;
   const overlayChordState = () => ({
     confirmDeleteOpen: confirmDeleteGate.pending() !== null,
     introOpen: introOpen(),
@@ -6419,7 +6426,7 @@ function App(props: AppProps) {
     historyOpen: historyOpen(),
     locationsOpen: locationsOpen(),
     addNetworkLocationOpen: networkLocationDraft() != null,
-    settingsOpen: settingsOpen() || gitChangesOpen() || svnChangesOpen() || managedFoldersOpen(),
+    settingsOpen: settingsOpen() || gitChangesOpen() || gitHistoryOpen() || svnChangesOpen() || managedFoldersOpen(),
     settingsMenuOpen: settingsMenuOpen(),
     helpHandoffActive: helpHandoffOpen(),
     viewerOpen: viewerOpen() || (quickViewEnabled() && document.querySelector(".quick-view-window[open]") != null),
@@ -7167,6 +7174,7 @@ function App(props: AppProps) {
                     ws().active_side,
                   )}
                   quickViewRevision={quickViewRevision()}
+                  quickViewGitRevision={quickViewGitRevision()}
                   withQuickViewArchivePassword={archivePasswords.run}
                   onQuickViewControllerReady={(controller) => (quickViewController = controller)}
                   onQuickViewBarClosed={() => focusPaneRows(resolveActiveSide())}
@@ -7258,6 +7266,7 @@ function App(props: AppProps) {
                     ws().active_side,
                   )}
                   quickViewRevision={quickViewRevision()}
+                  quickViewGitRevision={quickViewGitRevision()}
                   withQuickViewArchivePassword={archivePasswords.run}
                   onQuickViewControllerReady={(controller) => (quickViewController = controller)}
                   onQuickViewBarClosed={() => focusPaneRows(resolveActiveSide())}
@@ -7473,6 +7482,9 @@ function App(props: AppProps) {
           userCommands={userCommandsSnapshot()?.commands ?? []}
           disabledReason={(command) => {
             const quick = vcsQuickActionsSettings();
+            if ((command.id === "git.file_history" || command.id === "git.quick_view_diff") && !gitSettings()?.enabled) {
+              return "Git integration is turned off in Settings → Version control.";
+            }
             if (command.id.startsWith("vcs.git.")) {
               if (quick && !quick.enabled) {
                 return "Quick VCS actions are turned off in Settings → Version control.";

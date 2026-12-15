@@ -14,19 +14,27 @@ const WINDOW_ROWS = 200;
 const POLL_MS = 150;
 const kindLabel: Record<GitDiffKind, string> = { staged: "Staged", unstaged: "Unstaged" };
 
-export function QuickViewGitDiff(props: { revision: number; onShown: (shown: boolean) => void }) {
+export function QuickViewGitDiff(props: {
+  revision: number;
+  gitRevision: string;
+  onShown: (shown: boolean) => void;
+}) {
   const [answer, setAnswer] = createSignal<Answer>();
   const [offset, setOffset] = createSignal(0);
   const [error, setError] = createSignal("");
   let alive = true;
   let session: number | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // Only the newest request paints: a late answer for the previous cursor
+  // file must not replace the current one.
+  let latest = 0;
 
   async function refresh() {
     clearTimeout(timer);
+    const request = ++latest;
     try {
       const result = await query({ QuickViewGitDiff: { offset: offset(), len: WINDOW_ROWS } });
-      if (!alive || typeof result !== "object" || !("QuickViewGitDiff" in result)) return;
+      if (!alive || request !== latest || typeof result !== "object" || !("QuickViewGitDiff" in result)) return;
       const next = result.QuickViewGitDiff;
       const window = next.window;
       if (window && session !== undefined && window.session !== session && offset() !== 0) {
@@ -44,7 +52,7 @@ export function QuickViewGitDiff(props: { revision: number; onShown: (shown: boo
         timer = setTimeout(() => void refresh(), POLL_MS);
       }
     } catch (failure) {
-      if (alive) setError(String(failure));
+      if (alive && request === latest) setError(String(failure));
     }
   }
 
@@ -67,7 +75,7 @@ export function QuickViewGitDiff(props: { revision: number; onShown: (shown: boo
     void refresh();
   }
 
-  createEffect(on(() => props.revision, () => void refresh()));
+  createEffect(on(() => [props.revision, props.gitRevision], () => void refresh()));
   onCleanup(() => {
     alive = false;
     clearTimeout(timer);
@@ -83,7 +91,7 @@ export function QuickViewGitDiff(props: { revision: number; onShown: (shown: boo
     <Show when={(answer()?.available.length ?? 0) > 0 || error()}>
       <div class="quick-view__git" data-testid="quick-view-git">
         <div class="quick-view__git-modes" role="group" aria-label="Git diff">
-          <button type="button" class="viewer-overlay__btn" aria-pressed={answer()?.kind == null}
+          <button type="button" class="viewer-overlay__btn" aria-pressed={answer()?.window == null}
             data-testid="quick-view-git-file" onClick={() => void choose(null)}>File</button>
           <For each={answer()?.available ?? []}>{(kind) =>
             <button type="button" class="viewer-overlay__btn" aria-pressed={answer()?.kind === kind}

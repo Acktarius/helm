@@ -598,6 +598,56 @@ mod tests {
         app.handle_git_history_key(KeyCode::Esc.into());
         assert!(app.git_history.is_none());
     }
+
+    /// git-quick-view-diff group 3 review: blame shows each line's date,
+    /// scrolls when the screen is shorter than the window, and Enter does not
+    /// act on the commit list it covers.
+    #[test]
+    fn history_blame_shows_dates_scrolls_and_covers_the_list_keys() {
+        let (_disk, mut app) = edited_repo();
+        app.execute_command("cursor.last", serde_json::Value::Null)
+            .unwrap();
+        app.execute_or_confirm("git.file_history", serde_json::Value::Null);
+        // Three rows of blame on a six-row screen: one line at a time.
+        let short_screen = |app: &mut App| {
+            rendered(app, |app, frame| {
+                app.draw_git_history(frame, Rect::new(0, 0, 100, 6), &theme())
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !short_screen(&mut app).contains("create notes") {
+            assert!(Instant::now() < deadline, "no history");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        app.handle_git_history_key(KeyCode::Char('b').into());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let screen = short_screen(&mut app);
+            if screen.contains("showing 1-1") {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                let today = super::super::trash_route::format_deleted_at_compact(Some(
+                    i64::try_from(now).unwrap(),
+                ));
+                assert!(screen.contains(&today), "{screen}");
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no blame: {}",
+                short_screen(&mut app)
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        app.handle_git_history_key(KeyCode::Down.into());
+        assert!(short_screen(&mut app).contains("showing 2-2"));
+        app.handle_git_history_key(KeyCode::Enter.into());
+        assert!(app.git_history.is_some(), "Enter stays on the blame");
+        app.handle_git_history_key(KeyCode::Char('c').into());
+        assert!(short_screen(&mut app).contains("create notes"));
+    }
     use ratatui::{backend::TestBackend, Terminal};
     use std::{
         fs, process,

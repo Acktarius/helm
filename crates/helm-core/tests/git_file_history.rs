@@ -473,3 +473,25 @@ fn palette_git_file_history_opens_the_cursor_files_history() {
     };
     assert_eq!((file.as_str(), total), ("new.txt", fx.summaries.len()));
 }
+
+/// git-quick-view-diff group 3 review: blame belongs to the file it was asked
+/// for; opening a file's history drops blame left from before.
+#[test]
+fn review_round1_opening_history_drops_the_previous_blame() {
+    let mut fx = fixture(true);
+    command(
+        &mut fx.ws,
+        Command::BlameGitFile {
+            path: Some("/new.txt".into()),
+            start: 1,
+            end: 3,
+        },
+    )
+    .expect("blame");
+    assert!(matches!(
+        settled_blame(&mut fx.ws),
+        GitBlameAnswer::Ready { .. }
+    ));
+    open_history(&mut fx.ws);
+    assert_eq!(settled_blame(&mut fx.ws), GitBlameAnswer::Idle);
+}
