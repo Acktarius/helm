@@ -114,6 +114,7 @@ fn entry(name: impl Into<VfsName>, kind: FileType, time: Option<i64>, hidden: bo
             mtime: time,
             is_hidden: hidden,
             size: 0,
+            extras: None,
         },
     }
 }

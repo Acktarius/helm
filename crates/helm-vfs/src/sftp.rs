@@ -193,6 +193,7 @@ impl SftpProvider {
             is_hidden: name.starts_with('.'),
             size: attrs.len(),
             mtime: attrs.mtime.map(i64::from),
+            extras: None,
         }
     }
 }

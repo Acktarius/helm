@@ -1,7 +1,7 @@
 ## 1. Measurement and provider
 
-- [ ] 1.1 Prototype `ls-tree` plus `cat-file --batch` and measure listing and read time on a large Windows repository; write the ADR.
-- [ ] 1.2 Test and implement the read-only provider: listing, metadata with object IDs, streaming reads, refused writes, submodules, LFS pointers, missing objects, process cleanup.
+- [x] 1.1 Prototype `ls-tree` plus `cat-file --batch` and measure listing and read time on a large Windows repository; write the ADR.
+- [x] 1.2 Test and implement the read-only provider: listing, metadata with object IDs, streaming reads, refused writes, submodules, LFS pointers, missing objects, process cleanup.
 
 ## 2. Routes and compare
 

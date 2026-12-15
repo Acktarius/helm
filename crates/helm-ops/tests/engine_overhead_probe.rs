@@ -136,6 +136,7 @@ fn file_meta(size: u64) -> Metadata {
         is_hidden: false,
         size,
         mtime: None,
+        extras: None,
     }
 }
 
@@ -147,6 +148,7 @@ fn dir_meta() -> Metadata {
         is_hidden: false,
         size: 0,
         mtime: None,
+        extras: None,
     }
 }
 

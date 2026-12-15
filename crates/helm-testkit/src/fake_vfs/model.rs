@@ -223,6 +223,7 @@ impl Node {
             is_hidden: self.is_hidden,
             size: self.size(),
             mtime: self.mtime,
+            extras: None,
         }
     }
 }

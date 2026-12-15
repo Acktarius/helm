@@ -1,0 +1,73 @@
+<!-- forge-brief-specs-hash:981c2c918b8cd13f -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Brief — Browse Git revisions as read-only folders</title>
+<style>
+  body { font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1d1d1f; background: #fff; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.6rem; margin-bottom: .2rem; }
+  h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #ddd; padding-bottom: .2rem; }
+  code { background: #f3f3f3; padding: 0 .25rem; border-radius: 3px; }
+  li { margin: .25rem 0; }
+  .muted { color: #666; }
+</style>
+</head>
+<body>
+<h1>Browse Git revisions as read-only folders</h1>
+<p class="muted">Operator brief for the change <code>git-revision-browse</code>.</p>
+
+<h2>TL;DR</h2>
+<p>Open any Git commit, branch, or tag as a read-only folder in the opposite pane without touching your working checkout. Ordinary file tools — View, Quick View, Find, File Diff, Copy out (<code>F5</code>), Directory Compare (<code>Shift+F2</code>), and Directory Sync content comparison — work on the historical tree, while every write into it is refused.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>Open a commit, branch, or tag from a Git worktree into the opposite pane, landing in the same relative folder when it exists in that revision (or the repository root otherwise).</li>
+  <li>Branches and tags resolve to a fixed commit ID when opened, so later commits on that branch never shift what the pane displays. The pane header shows the requested name alongside the short commit ID, and session restore reopens the exact commit.</li>
+  <li>Compare two revisions of the same repository with Directory Compare (<code>Shift+F2</code>) using Git object IDs instead of timestamps, so unchanged files are never falsely marked newer and changed files are marked on both sides. Comparing a revision against a disk folder marks unique entries only and reports that content comparison needs Directory Sync.</li>
+  <li>Explicit handling of special Git entries: submodules appear as non-enterable entries showing their recorded commit; Git LFS pointer files are labelled as pointers; objects missing in a partial clone report a typed unavailable error and never trigger a network fetch.</li>
+  <li>Revision picker, header, and read-only browsing in desktop, terminal UI, and headless <code>helm-cli</code>.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>Before locking the backend design, we prototype and measure <code>git ls-tree -z --long</code> plus a long-lived <code>git cat-file --batch</code> process per open revision on a large Windows repository, recording the decision in an ADR. Both commands run directly without a shell and close cleanly with their route (capped per workspace). Revision entries carry size, mode, and Git object ID as optional content identity, and never invent modification times.</p>
+<pre class="mermaid">
+flowchart LR
+  A[Open Git revision<br/>ref/branch/tag/commit] --> B[Resolve ref to fixed<br/>commit OID]
+  B --> C[Mount read-only<br/>GitRevisionProvider]
+  C --> D[List via git ls-tree -z --long<br/>Read via git cat-file --batch]
+  D --> E[Pane route + header<br/>View, Find, Diff, Copy out, Compare]
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>A new command opens a Git revision in the opposite pane (with a revision picker in desktop and TUI, and CLI flags/commands in <code>helm-cli</code>).</li>
+  <li>Directory Compare (<code>Shift+F2</code>) gains same-source content-identity comparison with zero extra file reads, and reports a clear notice when comparing a revision against a disk folder.</li>
+  <li>Revision panes refuse deletes, renames, copies in, mkdirs, and edits with a clear read-only reason.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>Large repositories on Windows could make spawning per-folder <code>ls-tree</code> slow; task 1.1 measures real latency first and documents the decision in an ADR before finalizing.</li>
+  <li>Long-lived <code>cat-file --batch</code> child processes must be capped per workspace and reaped on unmount/drop so Windows handles never leak.</li>
+  <li>Git LFS pointer detection reads only the small pointer header (never triggers smudge filters or downloads).</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Stash browsing (explicitly deferred).</li>
+  <li>Writing to Git revisions, staging, committing, or fetching missing partial-clone objects.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ol>
+  <li><strong>Group 1 — Measurement and provider</strong> (tasks 1.1–1.2): benchmark <code>ls-tree</code> + <code>cat-file --batch</code> on Windows, write the ADR, and implement + test the read-only Git revision provider.</li>
+  <li><strong>Group 2 — Routes and compare</strong> (tasks 2.1–2.2): add the restorable revision route, mount lifecycle/cap, optional content identity on listing entries, and same-source Directory Compare.</li>
+  <li><strong>Group 3 — API and frontends</strong> (tasks 3.1–3.2): add command/route/query fields, update API snapshots and generated desktop types, and wire revision picker and headers in desktop, TUI, and <code>helm-cli</code>.</li>
+  <li><strong>Group 4 — Product loop and docs</strong> (tasks 4.1–4.2): end-to-end <code>helm-cli workspace</code> verification and updates to <code>running-helm.md</code> and <code>user-guide.md</code>.</li>
+</ol>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

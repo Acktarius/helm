@@ -66,6 +66,7 @@ fn meta(name: &str, dir: bool, size: u64, mtime: Option<i64>) -> Metadata {
         is_hidden: name.starts_with('.'),
         object_identity: None,
         attributes: Default::default(),
+        extras: None,
     }
 }
 fn bounded(mut source: impl Read) -> Result<String> {

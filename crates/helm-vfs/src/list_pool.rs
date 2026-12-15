@@ -468,6 +468,7 @@ mod tests {
                 is_hidden: false,
                 size: 0,
                 mtime: None,
+                extras: None,
             },
         }
     }

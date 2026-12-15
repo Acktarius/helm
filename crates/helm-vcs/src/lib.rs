@@ -481,6 +481,7 @@ mod ignore;
 mod ignore_query;
 pub mod latest;
 mod markers;
+pub mod revision;
 mod scans;
 pub use ancestry::{
     detect_ancestry, git_ancestor_root, svn_ancestor_root, VcsAncestry, VcsRootKind,
@@ -505,3 +506,5 @@ mod ignore_query_tests;
 mod ignore_tests;
 #[cfg(test)]
 mod marker_tests;
+#[cfg(test)]
+mod revision_tests;

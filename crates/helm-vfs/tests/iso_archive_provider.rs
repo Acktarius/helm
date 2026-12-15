@@ -47,6 +47,7 @@ impl VfsProvider for LargeNonLocalImage {
             object_identity: None,
             is_hidden: false,
             mtime: None,
+            extras: None,
         })
     }
 

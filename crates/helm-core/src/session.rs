@@ -4066,6 +4066,7 @@ mod tests {
                 is_hidden: false,
                 size: 0,
                 mtime: None,
+                extras: None,
             },
         }
     }
@@ -5091,6 +5092,7 @@ mod tests {
                 is_hidden: true,
                 size: 0,
                 mtime: None,
+                extras: None,
             },
         }))
         .unwrap();

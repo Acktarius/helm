@@ -238,6 +238,7 @@ fn err_variant(err: &VfsError) -> &'static str {
         VfsError::PrivilegeRequired { .. } => "PrivilegeRequired",
         VfsError::StaleLink { .. } => "StaleLink",
         VfsError::VerifyUnreadable { .. } => "VerifyUnreadable",
+        VfsError::Unavailable { .. } => "Unavailable",
     }
 }
 

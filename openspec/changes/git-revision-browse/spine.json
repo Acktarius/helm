@@ -1,0 +1,42 @@
+{
+  "change": "git-revision-browse",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "vcs-git-revision-vfs: read-only Git revision VFS provider",
+      "library": "crates/helm-vcs/src/revision.rs",
+      "runtimeOwner": "crates/helm-core/src/workspace/git_revision.rs",
+      "writes": "read-only VFS mount + immutable per-directory cache",
+      "reads": "git ls-tree -z --long, git cat-file --batch, git rev-parse",
+      "uiConsumer": "helm-api PaneRoute::GitRevision, PaneChromeSnapshot, Row",
+      "evidence": "cargo test -p helm-vcs --lib revision_tests::"
+    },
+    {
+      "capability": "vcs-git-revision-vfs: revision route, pin-to-commit, session restore",
+      "library": "crates/helm-core/src/workspace/git_revision.rs",
+      "runtimeOwner": "crates/helm-core/src/workspace/session_persist.rs",
+      "writes": "PaneRoute::GitRevision in session.toml v2 + MountTable slot",
+      "reads": "Workspace mounts, active tab path, session.toml",
+      "uiConsumer": "desktop FilePanel/GitRevisionOverlay, helm-tui, helm-cli workspace",
+      "evidence": "cargo test -p helm-core --lib git_revision"
+    },
+    {
+      "capability": "directory-compare: same-source content-identity comparison",
+      "library": "crates/helm-core/src/workspace/compare_dirs.rs",
+      "runtimeOwner": "crates/helm-core/src/workspace/commands.rs (panel.compare_dirs)",
+      "writes": "left/right tab selection marks + compare notice",
+      "reads": "ListingTable content_identity + provider content_identity_source",
+      "uiConsumer": "helm-cli workspace compare-dirs, desktop FilePanel, helm-tui",
+      "evidence": "cargo test -p helm-core --lib compare_dirs"
+    },
+    {
+      "capability": "product-loop: end-to-end helm-cli workspace revision browse, compare, copy-out, write-refusal",
+      "library": "apps/helm-cli/src/lib.rs",
+      "runtimeOwner": "apps/helm-cli/tests/git_revision_browse.rs",
+      "writes": "copied blob bytes to scratch folder",
+      "reads": "helm-cli workspace directives against real temp Git repo",
+      "uiConsumer": "helm-cli, helm-desktop, helm-tui",
+      "evidence": "cargo test -p helm-cli --test integration git_revision_browse::"
+    }
+  ]
+}

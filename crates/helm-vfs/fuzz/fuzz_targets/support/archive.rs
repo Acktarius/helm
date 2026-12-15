@@ -35,6 +35,7 @@ impl VfsProvider for BytesProvider {
             is_hidden: false,
             size: self.0.len() as u64,
             mtime: None,
+            extras: None,
         })
     }
 

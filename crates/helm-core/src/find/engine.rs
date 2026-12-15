@@ -2363,6 +2363,7 @@ fn archive_member_entry(info: &ArchiveMemberInfo) -> DirEntry {
             is_hidden: info.is_hidden,
             size: info.size,
             mtime: info.mtime,
+            extras: None,
         },
     }
 }

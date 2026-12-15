@@ -2800,6 +2800,7 @@ fn entry_from_row(row: Row) -> DirEntry {
             is_hidden: row.is_hidden,
             size: row.size,
             mtime: row.mtime,
+            extras: None,
         },
     }
 }
@@ -3247,6 +3248,7 @@ mod tests {
                 is_hidden,
                 size,
                 mtime: None,
+                extras: None,
             },
         }
     }
@@ -3261,6 +3263,7 @@ mod tests {
                 is_hidden: false,
                 size,
                 mtime,
+                extras: None,
             },
         }
     }
@@ -3894,6 +3897,7 @@ mod tests {
                         is_hidden: false,
                         size: 0,
                         mtime: None,
+                        extras: None,
                     },
                 },
                 DirEntry {
@@ -3905,6 +3909,7 @@ mod tests {
                         is_hidden: true,
                         size: 3,
                         mtime: None,
+                        extras: None,
                     },
                 },
                 DirEntry {
@@ -3918,6 +3923,7 @@ mod tests {
                         is_hidden: false,
                         size: 0,
                         mtime: None,
+                        extras: None,
                     },
                 },
             ]))

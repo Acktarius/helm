@@ -331,6 +331,7 @@ fn provider_kind_label(kind: crate::ProviderKind) -> &'static str {
         crate::ProviderKind::Ftp => "ftp",
         crate::ProviderKind::WebDav => "webdav",
         crate::ProviderKind::Archive => "archive",
+        crate::ProviderKind::GitRevision => "git-revision",
         crate::ProviderKind::Virtual => "virtual",
     }
 }
@@ -374,7 +375,8 @@ fn strict_error_at(mut error: VfsError, logical: &VPath) -> VfsError {
         | VfsError::IsADirectory { path }
         | VfsError::NotADirectory { path }
         | VfsError::NotFound { path }
-        | VfsError::NoMount { path } => *path = logical.display(),
+        | VfsError::NoMount { path }
+        | VfsError::Unavailable { path, .. } => *path = logical.display(),
         _ => {}
     }
     error
@@ -660,6 +662,11 @@ impl VfsProvider for MountedProvider {
     fn is_local_at(&self, path: &VPath) -> bool {
         self.route(path)
             .is_ok_and(|(provider, relative)| provider.is_local_at(&relative))
+    }
+
+    fn content_identity_source(&self, path: &VPath) -> Option<String> {
+        let (provider, relative) = self.route(path).ok()?;
+        provider.content_identity_source(&relative)
     }
 
     fn different_link_volumes(&self, link: &VPath, target: &VPath) -> bool {

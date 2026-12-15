@@ -259,6 +259,7 @@ impl VfsProvider for WalkMember {
             attributes: Default::default(),
             size: self.info.size,
             mtime: self.info.mtime,
+            extras: None,
         })
     }
 

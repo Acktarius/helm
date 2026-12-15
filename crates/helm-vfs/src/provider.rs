@@ -705,6 +705,35 @@ impl EntryAttributes {
     }
 }
 
+/// Special entry classification reported by providers with non-filesystem
+/// object types (such as Git revision trees).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntrySpecial {
+    /// A Git submodule (gitlink, mode `160000`) pinned to a recorded commit OID.
+    /// Non-enterable and unreadable as a regular file.
+    GitSubmodule { commit: String },
+    /// A Git LFS pointer file stored as a text pointer blob in Git.
+    GitLfsPointer {
+        /// Referenced SHA-256 object ID when parsed from the pointer.
+        oid: Option<String>,
+        /// Referenced payload size in bytes when parsed from the pointer.
+        size: Option<u64>,
+    },
+}
+
+/// Optional provider-specific metadata carried off the hot [`Metadata`] layout
+/// so ordinary filesystem listings pay no heap allocation.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MetadataExtras {
+    /// Provider-scoped content identity (for example, a Git object ID).
+    pub content_identity: Option<String>,
+    /// POSIX mode bits reported by the provider (e.g. `0o100644`, `0o100755`,
+    /// `0o120000`, `0o040000`, `0o160000`).
+    pub posix_mode: Option<u32>,
+    /// Explicit non-ordinary entry marker (submodule or Git LFS pointer).
+    pub special: Option<EntrySpecial>,
+}
+
 /// Metadata for a VFS node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Metadata {
@@ -718,6 +747,9 @@ pub struct Metadata {
     pub size: u64,
     /// Unix epoch seconds; `None` when unknown.
     pub mtime: Option<i64>,
+    /// Optional provider-specific extras (content identity, POSIX mode,
+    /// submodule/LFS markers). `None` for ordinary filesystem entries.
+    pub extras: Option<Box<MetadataExtras>>,
 }
 
 impl Metadata {
@@ -731,6 +763,35 @@ impl Metadata {
     /// True for any [`FileType::Symlink`], resolved or broken.
     pub fn is_symlink(&self) -> bool {
         matches!(self.file_type, FileType::Symlink { .. })
+    }
+
+    /// Provider-scoped content identity (e.g. Git object ID), when known.
+    pub fn content_identity(&self) -> Option<&str> {
+        self.extras
+            .as_deref()
+            .and_then(|extras| extras.content_identity.as_deref())
+    }
+
+    /// POSIX mode bits reported by the provider, when known.
+    pub fn posix_mode(&self) -> Option<u32> {
+        self.extras.as_deref().and_then(|extras| extras.posix_mode)
+    }
+
+    /// Explicit non-ordinary entry marker (submodule or LFS pointer), if any.
+    pub fn special(&self) -> Option<&EntrySpecial> {
+        self.extras
+            .as_deref()
+            .and_then(|extras| extras.special.as_ref())
+    }
+
+    /// True when this entry represents a non-enterable Git submodule.
+    pub fn is_submodule(&self) -> bool {
+        matches!(self.special(), Some(EntrySpecial::GitSubmodule { .. }))
+    }
+
+    /// True when this entry represents a Git LFS pointer file.
+    pub fn is_lfs_pointer(&self) -> bool {
+        matches!(self.special(), Some(EntrySpecial::GitLfsPointer { .. }))
     }
 }
 
@@ -1680,6 +1741,8 @@ pub enum ProviderKind {
     WebDav,
     /// Archive mounted as a filesystem.
     Archive,
+    /// Read-only Git revision tree mounted as a filesystem.
+    GitRevision,
     /// Synthetic or in-memory filesystem.
     Virtual,
 }
@@ -1837,11 +1900,24 @@ pub trait VfsProvider {
     /// itself be a mount point. Physical providers must supply native proof.
     fn check_sync_boundary(&self, root: &VPath, path: &VPath) -> Result<()> {
         let _ = (root, path);
-        if self.kind() == ProviderKind::Archive {
+        if matches!(
+            self.kind(),
+            ProviderKind::Archive | ProviderKind::GitRevision
+        ) {
             Ok(())
         } else {
             unsupported("check_sync_boundary")
         }
+    }
+
+    /// Stable identifier of the content-identity source for entries at `path`
+    /// (for example, a canonical Git repository object store), or `None` when
+    /// entries do not carry comparable content identities.
+    ///
+    /// Two panes compare regular files by content identity only when both sides
+    /// return equal `Some(source)` identifiers.
+    fn content_identity_source(&self, _path: &VPath) -> Option<String> {
+        None
     }
 
     /// Return a stable, provider-owned identity for durable undo records.
@@ -2627,6 +2703,7 @@ mod listing_stream_tests {
                 is_hidden: false,
                 size: 0,
                 mtime: None,
+                extras: None,
             },
         }
     }
@@ -2839,6 +2916,7 @@ mod metadata_tests {
             is_hidden,
             size: 0,
             mtime: None,
+            extras: None,
         }
     }
 

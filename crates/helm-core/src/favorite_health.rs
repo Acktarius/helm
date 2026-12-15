@@ -60,7 +60,8 @@ impl FavoriteFailureEvidence {
             | VfsError::ArchiveEncryptionUnsupported { .. }
             | VfsError::ArchiveIndexLimit { .. }
             | VfsError::ArchiveNeedsLocalFile { .. }
-            | VfsError::VerifyUnreadable { .. } => Self::Unclassified,
+            | VfsError::VerifyUnreadable { .. }
+            | VfsError::Unavailable { .. } => Self::Unclassified,
         }
     }
     pub(crate) fn from_core(error: &CoreError) -> Self {

@@ -240,6 +240,16 @@ pub enum VfsError {
         fingerprint: String,
     },
 
+    /// An entry exists in the tree or index, but its object payload is absent
+    /// locally (for example in a partial Git clone) and Helm refuses to fetch it.
+    #[error("object unavailable locally: {path} ({reason})")]
+    Unavailable {
+        /// Display form of the unavailable path.
+        path: String,
+        /// Human-readable reason the object cannot be read locally.
+        reason: String,
+    },
+
     /// Other provider-level failure with actionable context.
     #[error("{message}")]
     Other {

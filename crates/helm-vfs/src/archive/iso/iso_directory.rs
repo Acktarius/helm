@@ -57,6 +57,7 @@ impl Member {
                 attributes: Default::default(),
                 size: record.extent.len,
                 mtime: record.mtime,
+                extras: None,
             },
             extents: vec![record.extent],
         }

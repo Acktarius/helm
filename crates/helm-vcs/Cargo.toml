@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 helm-platform = { path = "../helm-platform" }
+helm-vfs = { path = "../helm-vfs" }
 quick-xml = { workspace = true }
 
 [[test]]

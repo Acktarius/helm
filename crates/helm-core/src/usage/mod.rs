@@ -55,6 +55,7 @@ mod rescan_tests {
             is_hidden: false,
             size: 0,
             mtime: None,
+            extras: None,
         }
     }
 
@@ -66,6 +67,7 @@ mod rescan_tests {
             is_hidden: false,
             size,
             mtime: None,
+            extras: None,
         }
     }
 

@@ -330,6 +330,7 @@ impl VfsProvider for ZipArchiveProvider {
                 is_hidden: false,
                 size: 0,
                 mtime: None,
+                extras: None,
             });
         }
         let index = Self::ensure_index(&self.inner)?;
@@ -823,6 +824,7 @@ fn build_zip_index<R: Read + Seek>(
                         is_hidden: seg.starts_with('.'),
                         size: 0,
                         mtime: None,
+                        extras: None,
                     },
                     zip_index: None,
                     is_dir: true,
@@ -859,6 +861,7 @@ fn build_zip_index<R: Read + Seek>(
                         is_hidden: leaf.starts_with('.'),
                         size: 0,
                         mtime: None,
+                        extras: None,
                     },
                     zip_index: None,
                     is_dir: true,
@@ -893,6 +896,7 @@ fn build_zip_index<R: Read + Seek>(
                         is_hidden: leaf.starts_with('.'),
                         size,
                         mtime,
+                        extras: None,
                     },
                     zip_index: Some(i),
                     is_dir: false,
@@ -917,6 +921,7 @@ fn build_zip_index<R: Read + Seek>(
                             is_hidden: name.starts_with('.'),
                             size: 0,
                             mtime,
+                            extras: None,
                         },
                         ChildKind::File { size, mtime } => Metadata {
                             attributes: Default::default(),
@@ -925,6 +930,7 @@ fn build_zip_index<R: Read + Seek>(
                             is_hidden: name.starts_with('.'),
                             size,
                             mtime,
+                            extras: None,
                         },
                     },
                 })
@@ -1558,6 +1564,7 @@ impl LocalZipUnpackWorker {
             attributes: Default::default(),
             size: spec.uncompressed_size,
             mtime: spec.mtime,
+            extras: None,
         };
 
         self.file

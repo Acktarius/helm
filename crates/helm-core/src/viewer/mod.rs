@@ -940,6 +940,7 @@ mod tests {
                         is_hidden: false,
                         size: self.reported_size,
                         mtime: None,
+                        extras: None,
                     },
                 }]))
             } else {
@@ -956,6 +957,7 @@ mod tests {
                     is_hidden: false,
                     size: self.reported_size,
                     mtime: None,
+                    extras: None,
                 })
             } else {
                 Err(helm_vfs::VfsError::NotFound {

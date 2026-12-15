@@ -289,6 +289,7 @@ impl VfsProvider for SevenZArchiveProvider {
                 is_hidden: false,
                 size: 0,
                 mtime: None,
+                extras: None,
             });
         }
         let members = self.load_members()?;
@@ -499,6 +500,7 @@ fn list_entries(members: &[SevenZMember], path: &VPath) -> Result<Vec<DirEntry>>
                     is_hidden: name.starts_with('.'),
                     size: 0,
                     mtime: None,
+                    extras: None,
                 },
                 ChildKind::File { size } => Metadata {
                     attributes: Default::default(),
@@ -507,6 +509,7 @@ fn list_entries(members: &[SevenZMember], path: &VPath) -> Result<Vec<DirEntry>>
                     is_hidden: name.starts_with('.'),
                     size,
                     mtime: None,
+                    extras: None,
                 },
             },
         })
@@ -539,6 +542,7 @@ fn lookup_metadata(members: &[SevenZMember], path: &VPath, key: &str) -> Result<
                 .is_some_and(|n| n.display().starts_with('.')),
             size: 0,
             mtime: None,
+            extras: None,
         });
     }
     if let Some(member) = members.iter().find(|m| m.key == key && !m.is_dir) {
@@ -552,6 +556,7 @@ fn lookup_metadata(members: &[SevenZMember], path: &VPath, key: &str) -> Result<
                 .is_some_and(|n| n.display().starts_with('.')),
             size: member.size,
             mtime: None,
+            extras: None,
         });
     }
     Err(VfsError::NotFound {

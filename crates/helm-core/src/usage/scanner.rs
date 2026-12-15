@@ -1668,6 +1668,7 @@ mod tests {
                             is_hidden: false,
                             size: 0,
                             mtime: None,
+                            extras: None,
                         },
                     },
                     DirEntry {
@@ -1681,6 +1682,7 @@ mod tests {
                             is_hidden: false,
                             size: 0,
                             mtime: None,
+                            extras: None,
                         },
                     },
                     DirEntry {
@@ -1692,6 +1694,7 @@ mod tests {
                             is_hidden: false,
                             size: 0,
                             mtime: None,
+                            extras: None,
                         },
                     },
                 ],
@@ -1704,6 +1707,7 @@ mod tests {
                         is_hidden: false,
                         size: 250,
                         mtime: None,
+                        extras: None,
                     },
                 }],
                 other => panic!("excluded directory must never be listed: {other}"),
@@ -1719,6 +1723,7 @@ mod tests {
                     is_hidden: false,
                     size: 0,
                     mtime: None,
+                    extras: None,
                 });
             }
             Err(VfsError::NotFound {

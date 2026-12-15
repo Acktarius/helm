@@ -238,6 +238,7 @@ impl SyncDirectory for Directory {
                         size: meta.len(),
                         mtime: mtime_secs(&meta),
                         is_hidden: is_hidden(name.as_os_str(), &meta),
+                        extras: None,
                     },
                     name,
                 }))

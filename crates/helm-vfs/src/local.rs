@@ -2971,6 +2971,7 @@ impl VfsProvider for LocalProvider {
             is_hidden: is_hidden(name, &meta),
             size: meta.len(),
             mtime: mtime_secs(&meta),
+            extras: None,
         })
     }
 
@@ -3009,6 +3010,7 @@ impl VfsProvider for LocalProvider {
             is_hidden: is_hidden(name, &meta),
             size: meta.len(),
             mtime: mtime_secs(&meta),
+            extras: None,
         })
     }
 
@@ -4437,6 +4439,7 @@ fn raw_dir_entry_to_dir_entry(dir: &Path, raw: RawDirEntry) -> DirEntry {
             is_hidden: raw.attributes & FILE_ATTRIBUTE_HIDDEN != 0,
             size: raw.size,
             mtime: filetime_secs(raw.last_write),
+            extras: None,
         },
     }
 }
@@ -4497,6 +4500,7 @@ fn dir_entry_from_fs(entry: &fs::DirEntry) -> Result<DirEntry> {
             is_hidden: hidden,
             size: meta.len(),
             mtime: mtime_secs(&meta),
+            extras: None,
         },
     })
 }
@@ -4855,6 +4859,7 @@ mod tests {
                     is_hidden: false,
                     size: 0,
                     mtime: None,
+                    extras: None,
                 },
             })
         });

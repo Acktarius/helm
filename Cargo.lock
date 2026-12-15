@@ -2739,6 +2739,7 @@ name = "helm-vcs"
 version = "0.1.0"
 dependencies = [
  "helm-platform",
+ "helm-vfs",
  "quick-xml",
 ]
 

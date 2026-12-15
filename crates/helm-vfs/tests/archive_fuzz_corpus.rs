@@ -64,6 +64,7 @@ impl VfsProvider for BytesProvider {
             is_hidden: false,
             size,
             mtime: None,
+            extras: None,
         })
     }
 

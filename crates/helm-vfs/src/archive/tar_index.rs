@@ -324,6 +324,7 @@ pub(super) fn entry_metadata(
         is_hidden,
         size,
         mtime,
+        extras: None,
     }
 }
 

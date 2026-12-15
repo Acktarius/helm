@@ -2516,7 +2516,8 @@ pub(crate) fn vfs_target(err: &VfsError) -> Option<String> {
         | VfsError::NotRegularFile { path }
         | VfsError::SourceChanged { path }
         | VfsError::VerifyMismatch { path }
-        | VfsError::VerifyUnreadable { path, .. } => Some(path.clone()),
+        | VfsError::VerifyUnreadable { path, .. }
+        | VfsError::Unavailable { path, .. } => Some(path.clone()),
         VfsError::ArchivePasswordRequired { archive, .. }
         | VfsError::ArchivePasswordRejected { archive, .. } => Some(archive.to_string()),
         VfsError::Unsupported { op } => Some((*op).to_owned()),

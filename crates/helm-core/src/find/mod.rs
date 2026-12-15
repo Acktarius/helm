@@ -1246,6 +1246,7 @@ mod tests {
                     is_hidden: false,
                     size: 6,
                     mtime: None,
+                    extras: None,
                 },
             };
             Ok(ListingStream::from_entries(if path.segments().is_empty() {
@@ -1307,6 +1308,7 @@ mod tests {
                         is_hidden: false,
                         size: self.payload.len() as u64,
                         mtime: None,
+                        extras: None,
                     },
                 }]))
             } else {
@@ -1422,6 +1424,7 @@ mod tests {
                             is_hidden: false,
                             size: 0,
                             mtime: None,
+                            extras: None,
                         },
                     },
                     DirEntry {
@@ -1433,6 +1436,7 @@ mod tests {
                             is_hidden: false,
                             size: 0,
                             mtime: None,
+                            extras: None,
                         },
                     },
                 ]
@@ -1450,6 +1454,7 @@ mod tests {
                         is_hidden: false,
                         size: 1,
                         mtime: None,
+                        extras: None,
                     },
                 }]
             } else {
@@ -1484,6 +1489,7 @@ mod tests {
                             is_hidden: false,
                             size: 0,
                             mtime: None,
+                            extras: None,
                         },
                     },
                     DirEntry {
@@ -1495,6 +1501,7 @@ mod tests {
                             is_hidden: false,
                             size: 12,
                             mtime: None,
+                            extras: None,
                         },
                     },
                 ]))
@@ -1665,6 +1672,7 @@ mod tests {
                             is_hidden: false,
                             size: 0,
                             mtime: None,
+                            extras: None,
                         },
                     },
                     DirEntry {
@@ -1678,6 +1686,7 @@ mod tests {
                             is_hidden: false,
                             size: 0,
                             mtime: None,
+                            extras: None,
                         },
                     },
                 ]
@@ -1691,6 +1700,7 @@ mod tests {
                         is_hidden: false,
                         size: 1,
                         mtime: None,
+                        extras: None,
                     },
                 }]
             } else if segs.len() == 1 && segs[0].display() == "link" {
@@ -1704,6 +1714,7 @@ mod tests {
                         is_hidden: false,
                         size: 1,
                         mtime: None,
+                        extras: None,
                     },
                 }]
             } else {
@@ -1776,6 +1787,7 @@ mod tests {
                         is_hidden: false,
                         size: self.payload.len() as u64,
                         mtime: None,
+                        extras: None,
                     },
                 }]))
             } else {
@@ -1883,6 +1895,7 @@ mod tests {
                             is_hidden: false,
                             size: 0,
                             mtime: None,
+                            extras: None,
                         },
                     },
                     DirEntry {
@@ -1894,6 +1907,7 @@ mod tests {
                             is_hidden: false,
                             size: 0,
                             mtime: None,
+                            extras: None,
                         },
                     },
                 ]
@@ -1912,6 +1926,7 @@ mod tests {
                         is_hidden: false,
                         size: 1,
                         mtime: None,
+                        extras: None,
                     },
                 }]
             } else if segs.len() == 1 && segs[0].display() == "hitdir" {
@@ -1924,6 +1939,7 @@ mod tests {
                         is_hidden: false,
                         size: 1,
                         mtime: None,
+                        extras: None,
                     },
                 }]
             } else {
@@ -1968,6 +1984,7 @@ mod tests {
                     is_hidden: false,
                     size: 0,
                     mtime: None,
+                    extras: None,
                 },
             }]))
         }
@@ -2098,6 +2115,7 @@ mod tests {
                                 is_hidden: false,
                                 size: e.size,
                                 mtime: e.mtime,
+                                extras: None,
                             },
                         })
                         .collect()

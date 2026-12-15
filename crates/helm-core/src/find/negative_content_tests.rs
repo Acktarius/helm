@@ -502,6 +502,7 @@ fn a_cancel_during_a_long_negative_read_stops_reading() {
                         is_hidden: false,
                         size: 1 << 20,
                         mtime: None,
+                        extras: None,
                     },
                 }]
             } else {
