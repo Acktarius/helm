@@ -2,7 +2,7 @@
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { GitChangesOverlay, markerLabel, rowLabel } from "./GitChangesOverlay";
+import { diffKind, GitChangesOverlay, markerLabel, rowLabel } from "./GitChangesOverlay";
 
 const { query, dispatch } = vi.hoisted(() => ({ query: vi.fn(), dispatch: vi.fn() }));
 vi.mock("../api", () => ({ query }));
@@ -34,8 +34,8 @@ function ready(path: string, generation: number, refreshing = false, error: stri
   return page([{ path, can_jump: canJump }], generation, { refreshing, error });
 }
 
-function mount() {
-  dispose = render(() => createComponent(GitChangesOverlay, { onClose: () => {}, onJump: () => {} }), document.body);
+function mount(onDiff: () => void = () => {}) {
+  dispose = render(() => createComponent(GitChangesOverlay, { onClose: () => {}, onJump: () => {}, onDiff }), document.body);
 }
 
 const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
@@ -226,4 +226,24 @@ it("does not flicker buttons or recreate rows across identical refresh polls", a
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("F3 compares the unstaged edits and Shift+F3 the staged ones (git-quick-view-diff)", async () => {
+  query.mockResolvedValue(page([{ path: "a.txt", staged: "M", unstaged: "M" }], 7, { total: 1 }));
+  const onDiff = vi.fn();
+  mount(onDiff);
+  await vi.waitFor(() => row("a.txt"));
+  key("F3");
+  await vi.waitFor(() => expect(onDiff).toHaveBeenCalledTimes(1));
+  expect(dispatch).toHaveBeenLastCalledWith({ DiffGitChange: { generation: 7, index: 0, kind: "unstaged" } });
+  key("F3", { shiftKey: true });
+  await vi.waitFor(() => expect(onDiff).toHaveBeenCalledTimes(2));
+  expect(dispatch).toHaveBeenLastCalledWith({ DiffGitChange: { generation: 7, index: 0, kind: "staged" } });
+});
+
+it("picks the staged diff for a row whose edits are all staged", () => {
+  const row = { path: "a", original: null, staged: "A", unstaged: ".", conflict: false, can_jump: true };
+  expect(diffKind(row, false)).toBe("staged");
+  expect(diffKind(row, true)).toBe("unstaged");
+  expect(diffKind({ ...row, staged: "?", unstaged: "?" }, false)).toBe("unstaged");
 });

@@ -1,7 +1,10 @@
-use crossterm::event::{KeyCode, KeyEvent};
-use helm_api::{Command, GitChangesPage, GitMarker, GitScanState, GitWindow, Query, QueryResult};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use helm_api::{
+    Command, GitChangesPage, GitDiffKind, GitMarker, GitScanState, GitWindow, Query, QueryResult,
+};
 use ratatui::{
     layout::Rect,
+    text::Line,
     widgets::{Block, Borders, Paragraph},
     Frame,
 };
@@ -11,8 +14,19 @@ use super::{format_api_error, handle_query, App, FeedOutcome, TuiTheme};
 #[derive(Default)]
 pub(super) struct GitView {
     selected: usize,
-    painted_jump: Option<(u64, usize)>,
+    /// Generation, index and unstaged marker of the row on screen.
+    painted_jump: Option<(u64, usize, char)>,
     error: Option<String>,
+}
+
+/// F3 compares unstaged edits when the row has them, else staged ones;
+/// Shift+F3 the other kind.
+fn diff_kind(unstaged: char, other: bool) -> GitDiffKind {
+    if (unstaged != '.' && unstaged != '!') != other {
+        GitDiffKind::Unstaged
+    } else {
+        GitDiffKind::Staged
+    }
 }
 
 impl App {
@@ -121,8 +135,26 @@ impl App {
                 view.error = Some(error);
             }
         } else if event.code == KeyCode::Enter {
-            if let Some((generation, index)) = view.painted_jump.take() {
+            if let Some((generation, index, _)) = view.painted_jump.take() {
                 match self.git_command(Command::JumpGitChange { generation, index }) {
+                    Ok(()) => return FeedOutcome::Ignored,
+                    Err(error) => view.error = Some(error),
+                }
+            }
+        } else if event.code == KeyCode::F(3) {
+            if let Some((generation, index, unstaged)) = view.painted_jump {
+                let kind = diff_kind(unstaged, event.modifiers.contains(KeyModifiers::SHIFT));
+                let opened = self
+                    .git_command(Command::DiffGitChange {
+                        generation,
+                        index,
+                        kind,
+                    })
+                    .and_then(|()| {
+                        self.open_comparison("compare.files", serde_json::Value::Null)
+                            .map_err(|error| format_api_error(&error))
+                    });
+                match opened {
                     Ok(()) => return FeedOutcome::Ignored,
                     Err(error) => view.error = Some(error),
                 }
@@ -189,9 +221,11 @@ impl App {
                     ..
                 } if *generation != 0 && area.width > 2 => {
                     let row = selected - offset;
-                    (row < usize::from(area.height.saturating_sub(3))
-                        && rows.get(row).is_some_and(|row| row.can_jump))
-                    .then_some((*generation, selected))
+                    rows.get(row)
+                        .filter(|shown| {
+                            row < usize::from(area.height.saturating_sub(3)) && shown.can_jump
+                        })
+                        .map(|shown| (*generation, selected, shown.unstaged))
                 }
                 _ => None,
             };
@@ -248,7 +282,7 @@ impl App {
             }
         };
         lines.push(error_message.unwrap_or_else(|| {
-            "Staged / unstaged · PgUp/PgDn Page · Enter Jump · R Refresh · Esc Close".into()
+            "Staged / unstaged · PgUp/PgDn Page · Enter Jump · F3 Diff (Shift: other side) · R Refresh · Esc Close".into()
         }));
         frame.render_widget(
             Paragraph::new(lines.join("\n"))
@@ -256,6 +290,80 @@ impl App {
                 .block(Block::default().borders(Borders::ALL).title("Git Changes")),
             area,
         );
+    }
+}
+
+impl App {
+    /// Quick View's Git diff of the cursor file, when the user chose one with
+    /// `git.quick_view_diff`: the title and one line per changed or kept row.
+    /// The core reads the pane's status scan, so this never runs Git.
+    pub(super) fn quick_view_git_lines(
+        &self,
+        rows: u16,
+        theme: &TuiTheme,
+    ) -> Option<(String, Vec<Line<'static>>)> {
+        let answer = self.shell.with_workspace(|ws, registry, keymap| {
+            handle_query(
+                Some(ws),
+                registry,
+                keymap,
+                Query::QuickViewGitDiff {
+                    offset: 0,
+                    len: u32::from(rows),
+                },
+            )
+        });
+        let Ok(QueryResult::QuickViewGitDiff(answer)) = answer else {
+            return None;
+        };
+        let (kind, window) = (answer.kind?, answer.window?);
+        let side = match kind {
+            GitDiffKind::Staged => "staged",
+            GitDiffKind::Unstaged => "unstaged",
+        };
+        let title = format!(" Quick View Git diff ({side}) ");
+        let mut lines = Vec::new();
+        if let Some([left, right]) = &window.labels {
+            lines.push(Line::styled(
+                format!("{} -> {}", left.escape_debug(), right.escape_debug()),
+                theme.muted,
+            ));
+        }
+        if let Some(error) = &window.error {
+            lines.push(Line::styled(error.reason.clone(), theme.failure));
+        } else if window.status == helm_api::DiffStatus::Comparing {
+            lines.push(Line::styled("Comparing...", theme.muted));
+        } else if window.mode == Some(helm_api::DiffMode::Binary) {
+            lines.push(Line::styled("Binary files differ.", theme.muted));
+        } else if window.hunk_count == Some(0) {
+            lines.push(Line::styled("No differences.", theme.muted));
+        }
+        if let Some(helm_api::DiffRows::Text { rows }) = &window.window {
+            for row in rows {
+                let left = row
+                    .left
+                    .as_ref()
+                    .map(|line| line.text.escape_debug().to_string());
+                let right = row
+                    .right
+                    .as_ref()
+                    .map(|line| line.text.escape_debug().to_string());
+                if row.hunk.is_none() {
+                    lines.push(Line::styled(
+                        format!("  {}", right.or(left).unwrap_or_default()),
+                        theme.primary,
+                    ));
+                    continue;
+                }
+                if let Some(left) = left {
+                    lines.push(Line::styled(format!("- {left}"), theme.failure));
+                }
+                if let Some(right) = right {
+                    lines.push(Line::styled(format!("+ {right}"), theme.success));
+                }
+            }
+        }
+        Some((title, lines))
     }
 }
 
@@ -337,6 +445,159 @@ pub(super) fn pane_git_marker(marker: GitMarker) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A temp repo with `notes.txt` committed, edited and staged, then edited
+    /// again on disk, opened in an isolated TUI with Git on.
+    fn edited_repo() -> (tempfile::TempDir, crate::test_support::IsolatedApp) {
+        let disk = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let mut git = process::Command::new("git");
+            for (name, _) in std::env::vars_os() {
+                if name.to_string_lossy().starts_with("GIT_") {
+                    git.env_remove(name);
+                }
+            }
+            let out = git
+                .current_dir(disk.path())
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        git(&["init", "-q", "--template="]);
+        fs::write(disk.path().join("notes.txt"), "one\ntwo\n").unwrap();
+        git(&["add", "notes.txt"]);
+        git(&["commit", "-qm", "create notes"]);
+        fs::write(disk.path().join("notes.txt"), "one\nTWO\n").unwrap();
+        git(&["add", "notes.txt"]);
+        fs::write(disk.path().join("notes.txt"), "one\nTWO\nthree\n").unwrap();
+        let app = crate::test_support::open_isolated_app_with_settings(
+            disk.path(),
+            "version = 1\n[vcs]\ngit = true\n",
+        );
+        (disk, app)
+    }
+
+    fn rendered(app: &mut App, draw: impl FnOnce(&mut App, &mut Frame)) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|frame| draw(app, frame)).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect()
+    }
+
+    fn theme() -> TuiTheme {
+        TuiTheme::from_choice(super::super::ThemeChoice::System)
+    }
+
+    /// git-quick-view-diff 3.1: F3 on a Git Changes row opens its unstaged
+    /// diff, Shift+F3 its staged one, in the labelled comparison screen.
+    #[test]
+    fn git_f3_opens_the_rows_diff_in_the_comparison_screen() {
+        let (_disk, mut app) = edited_repo();
+        assert!(app.open_git_view());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !rendered(&mut app, |app, frame| {
+            app.draw_git_view(frame, frame.area(), &theme())
+        })
+        .contains("notes.txt")
+        {
+            assert!(Instant::now() < deadline, "Git never listed notes.txt");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        app.handle_git_key(KeyCode::F(3).into());
+        assert!(app.git_view.is_none());
+        assert_eq!(app.mode, super::super::UiMode::Comparison);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            app.refresh_comparison();
+            let screen = rendered(&mut app, |app, frame| {
+                app.draw_comparison(frame, frame.area(), &theme())
+            });
+            if screen.contains("On disk: notes.txt") && screen.contains("three") {
+                assert!(screen.contains("Staged: notes.txt"), "{screen}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "no unstaged diff: {screen}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// git-quick-view-diff 3.1: `git.quick_view_diff` switches Quick View to
+    /// the cursor file's staged diff, then its unstaged one.
+    #[test]
+    fn quick_view_shows_the_chosen_git_diff() {
+        let (_disk, mut app) = edited_repo();
+        app.execute_or_confirm("view.quick_toggle", serde_json::Value::Null);
+        app.execute_command("cursor.last", serde_json::Value::Null)
+            .unwrap();
+        let screen = |app: &mut App| rendered(app, |app, frame| app.draw(frame));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // The pane's Git scan has to know the file before a diff is offered.
+        while app
+            .execute_command("git.quick_view_diff", serde_json::Value::Null)
+            .is_err()
+        {
+            assert!(Instant::now() < deadline, "no Git diff offered");
+            let _ = screen(&mut app);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let shown = screen(&mut app);
+            if shown.contains("Quick View Git diff (staged)") && shown.contains("+ TWO") {
+                assert!(shown.contains("- two"), "{shown}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "no staged diff: {shown}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// git-quick-view-diff 3.1: `git.file_history` opens the history screen
+    /// for the cursor file; B blames 40 lines on request only.
+    #[test]
+    fn file_history_screen_lists_commits_and_blames_on_request() {
+        let (_disk, mut app) = edited_repo();
+        app.execute_command("cursor.last", serde_json::Value::Null)
+            .unwrap();
+        app.execute_or_confirm("git.file_history", serde_json::Value::Null);
+        assert!(app.git_history.is_some(), "the history screen opens");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let screen = rendered(&mut app, |app, frame| {
+                app.draw_git_history(frame, frame.area(), &theme())
+            });
+            if screen.contains("create notes") {
+                assert!(screen.contains("notes.txt · 1 commit"), "{screen}");
+                assert!(!screen.contains("Blame of"), "{screen}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "no history: {screen}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        app.handle_git_history_key(KeyCode::Char('b').into());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let screen = rendered(&mut app, |app, frame| {
+                app.draw_git_history(frame, frame.area(), &theme())
+            });
+            if screen.contains("Blame of notes.txt, lines 1-40") {
+                assert!(screen.contains("uncommitted"), "{screen}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "no blame: {screen}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        app.handle_git_history_key(KeyCode::Esc.into());
+        assert!(app.git_history.is_none());
+    }
     use ratatui::{backend::TestBackend, Terminal};
     use std::{
         fs, process,

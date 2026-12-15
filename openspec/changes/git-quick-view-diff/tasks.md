@@ -10,7 +10,7 @@
 
 ## 3. Frontends
 
-- [ ] 3.1 Wire the diff mode, history list and blame in desktop, TUI and `helm-cli`.
+- [x] 3.1 Wire the diff mode, history list and blame in desktop, TUI and `helm-cli`.
 
 ## 4. Product loop
 

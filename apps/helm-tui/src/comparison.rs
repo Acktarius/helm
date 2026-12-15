@@ -588,7 +588,11 @@ impl App {
         let mut notes = Vec::new();
         match (&screen.window, &screen.options) {
             (Some(Window::Diff(view)), Options::Diff(options)) => {
-                draw_paths(frame, paths, &view.left, &view.right, theme);
+                match &view.labels {
+                    // Git comparisons name their sides ("Staged: …", "On disk: …").
+                    Some([left, right]) => draw_labels(frame, paths, left, right, theme),
+                    None => draw_paths(frame, paths, &view.left, &view.right, theme),
+                }
                 frame.render_widget(
                     Paragraph::new(vec![
                         Line::from(
@@ -745,6 +749,19 @@ fn draw_paths(
     );
     frame.render_widget(
         Paragraph::new(format!("Right  {}", display_path(right))).style(theme.muted),
+        halves[1],
+    );
+}
+
+fn draw_labels(frame: &mut Frame, area: Rect, left: &str, right: &str, theme: &TuiTheme) {
+    let halves =
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).split(area);
+    frame.render_widget(
+        Paragraph::new(left.escape_debug().to_string()).style(theme.muted),
+        halves[0],
+    );
+    frame.render_widget(
+        Paragraph::new(right.escape_debug().to_string()).style(theme.muted),
         halves[1],
     );
 }

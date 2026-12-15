@@ -483,3 +483,43 @@ fn review_round1_the_hex_toggle_reruns_a_git_comparison_as_bytes() {
     assert_eq!(bytes.mode, Some(helm_api::DiffMode::Binary), "{bytes:?}");
     assert_eq!(bytes.labels, unstaged.labels);
 }
+
+/// `git.quick_view_diff` (palette, TUI): File → each offered diff → File.
+#[test]
+fn palette_git_quick_view_diff_cycles_through_the_offered_diffs() {
+    let mut fx = fixture(true);
+    let toggle = |ws: &mut Workspace| {
+        command(
+            ws,
+            Command::Execute {
+                binding_chord: None,
+                id: "git.quick_view_diff".into(),
+                args: json!(null),
+            },
+        )
+    };
+    command(
+        &mut fx.ws,
+        Command::Execute {
+            binding_chord: None,
+            id: "view.quick_toggle".into(),
+            args: json!(null),
+        },
+    )
+    .expect("quick view on");
+    cursor_to(&mut fx.ws, "notes.txt");
+    settled_quick_diff(&mut fx.ws);
+    let mut kinds = Vec::new();
+    for _ in 0..3 {
+        toggle(&mut fx.ws).expect("cycle");
+        kinds.push(quick_diff(&mut fx.ws).kind);
+    }
+    assert_eq!(
+        kinds,
+        [Some(GitDiffKind::Staged), Some(GitDiffKind::Unstaged), None]
+    );
+
+    cursor_to(&mut fx.ws, "clean.txt");
+    let error = toggle(&mut fx.ws).expect_err("nothing to compare");
+    assert!(error.reason.contains("no Git changes"), "{error:?}");
+}

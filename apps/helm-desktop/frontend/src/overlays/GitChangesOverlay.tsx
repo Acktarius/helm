@@ -2,14 +2,16 @@
  * Git Changes: the whole worktree's status as a keyboard-first list.
  *
  * ↑/↓ Home/End move, Enter opens the highlighted file in the pane that opened
- * the view, PageUp/PageDown change page, Ctrl+R refreshes, Esc closes. Paging
+ * the view, F3 compares its unstaged edits (staged when it has none) and
+ * Shift+F3 the other kind, PageUp/PageDown change page, Ctrl+R refreshes,
+ * Esc closes. Paging
  * keeps the last good page painted; rows cannot be opened while a page,
  * refresh or failed scan makes their generation untrustworthy.
  */
 import { batch, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import { query } from "../api";
 import { coreCommands } from "../coreCommandGateway";
-import type { GitChangeRow, GitChangesPage } from "../generated/api";
+import type { GitChangeRow, GitChangesPage, GitDiffKind } from "../generated/api";
 import { markerLabel } from "../panel/gitMarkers";
 import { Glyph } from "./Glyph";
 import { gitMarkerTone, sameGitPage, splitChangePath, VCS_PAGE_SIZE, VCS_POLL_MS } from "./vcsChanges";
@@ -23,7 +25,13 @@ export function rowLabel(row: GitChangeRow): string {
   return `${row.path}${renamed}. ${markerLabel("Staged", row.staged)}, ${markerLabel("Unstaged", row.unstaged)}${conflict}`;
 }
 
-export function GitChangesOverlay(props: { onClose: () => void; onJump: () => void }) {
+/** F3 compares unstaged edits when the row has them, else staged ones; Shift+F3 the other. */
+export function diffKind(row: GitChangeRow, other: boolean): GitDiffKind {
+  const unstaged = row.unstaged !== "." && row.unstaged !== "!";
+  return unstaged !== other ? "unstaged" : "staged";
+}
+
+export function GitChangesOverlay(props: { onClose: () => void; onJump: () => void; onDiff: () => void }) {
   const [displayed, setDisplayed] = createSignal<{ offset: number; page: GitChangesPage }>({
     offset: 0, page: "Pending",
   });
@@ -33,7 +41,7 @@ export function GitChangesOverlay(props: { onClose: () => void; onJump: () => vo
   const [polling, setPolling] = createSignal(false);
   const [scanPending, setScanPending] = createSignal(false);
   const [error, setError] = createSignal("");
-  const [action, setAction] = createSignal<"refresh" | "jump">();
+  const [action, setAction] = createSignal<"refresh" | "jump" | "diff">();
   const [highlight, setHighlight] = createSignal(0);
   const busy = () => action() !== undefined;
   let dialog: HTMLDialogElement | undefined;
@@ -131,6 +139,19 @@ export function GitChangesOverlay(props: { onClose: () => void; onJump: () => vo
     }
   }
 
+  async function compare(generation: number, index: number, kind: GitDiffKind) {
+    setAction("diff");
+    try {
+      await coreCommands.dispatch({ DiffGitChange: { generation, index, kind } });
+      props.onDiff();
+      dialog?.close();
+    } catch (failure) {
+      setError(String(failure));
+    } finally {
+      setAction(undefined);
+    }
+  }
+
   const ready = () => {
     const current = page();
     return typeof current === "object" && "Ready" in current ? current.Ready : undefined;
@@ -168,6 +189,13 @@ export function GitChangesOverlay(props: { onClose: () => void; onJump: () => vo
     void jump(current.generation, offset() + index);
   }
 
+  function diff(index: number, other: boolean) {
+    const row = rows()[index];
+    const current = ready();
+    if (!row || !current || blocked(row)) return;
+    void compare(current.generation, offset() + index, diffKind(row, other));
+  }
+
   function move(index: number) {
     setHighlight(Math.max(0, Math.min(index, rows().length - 1)));
     document.getElementById(`git-change-row-${active()}`)?.scrollIntoView({ block: "nearest" });
@@ -186,6 +214,8 @@ export function GitChangesOverlay(props: { onClose: () => void; onJump: () => vo
     };
     const handler = event.ctrlKey && event.key.toLowerCase() === "r"
       ? () => { if (canRefresh()) void refresh(); }
+      : event.key === "F3" && !event.ctrlKey && !event.altKey
+      ? () => diff(active(), event.shiftKey)
       : event.ctrlKey || event.altKey ? undefined : step[event.key];
     if (!handler) return;
     // Ctrl+R would otherwise reload the webview.
@@ -465,6 +495,7 @@ export function GitChangesOverlay(props: { onClose: () => void; onJump: () => vo
           <div class="git-changes__hints" aria-hidden="true">
             <span class="git-changes__hint"><kbd class="git-changes__kbd">↑↓</kbd><span>Move</span></span>
             <span class="git-changes__hint"><kbd class="git-changes__kbd">↵</kbd><span>Open</span></span>
+            <span class="git-changes__hint"><kbd class="git-changes__kbd">F3</kbd><span>Diff</span></span>
             <span class="git-changes__hint"><kbd class="git-changes__kbd">Ctrl+R</kbd><span>Refresh</span></span>
             <span class="git-changes__hint"><kbd class="git-changes__kbd">Esc</kbd><span>Close</span></span>
           </div>

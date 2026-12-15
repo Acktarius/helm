@@ -1316,6 +1316,13 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("compare.files"),
         |ws, args: Option<helm_api::CompareFilesArgs>| ws.compare_files(args.unwrap_or_default()),
     )?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("git.file_history"), |ws, _: NoArgs| {
+        ws.open_git_file_history(None)
+    })?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("git.quick_view_diff"), |ws, _: NoArgs| {
+            ws.cycle_quick_view_git_diff()
+        })?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("compare.cancel"), |ws, _: NoArgs| {
         ws.cancel_file_diff()
     })?;

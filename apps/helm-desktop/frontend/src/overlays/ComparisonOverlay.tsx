@@ -261,12 +261,15 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
         <h2 ref={heading} tabIndex={-1} class="shell-overlay__title">{title}</h2>
         <button class={BUTTON} type="button" data-testid="comparison-close" onClick={close} aria-disabled={busy()}>Close</button>
       </header>
-      <Show when={current()}>{(view) =>
-        <div class="comparison-roots">
-          <span title={displayPath(view().left)}>Left · {displayPath(view().left)}</span>
-          <span title={displayPath(view().right)}>Right · {displayPath(view().right)}</span>
-        </div>
-      }</Show>
+      <Show when={current()}>{(view) => {
+        // Git comparisons name their sides ("Staged: …", "On disk: …").
+        const labels = () => diff()?.labels;
+        const side = (index: 0 | 1, path: string) => labels()?.[index] ?? `${index === 0 ? "Left" : "Right"} · ${displayPath(path)}`;
+        return <div class="comparison-roots" data-testid="comparison-roots">
+          <span title={displayPath(view().left)}>{side(0, view().left)}</span>
+          <span title={displayPath(view().right)}>{side(1, view().right)}</span>
+        </div>;
+      }}</Show>
 
       <Show when={isDiff} fallback={
         <div class="comparison-controls">

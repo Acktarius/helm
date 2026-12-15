@@ -433,3 +433,43 @@ fn review_round1_history_and_blame_refuse_a_folder() {
     .expect_err("a folder has no blame");
     assert!(error.reason.contains("folder"), "{error:?}");
 }
+
+/// `git.file_history` (palette, TUI, desktop) opens the cursor file's history.
+#[test]
+fn palette_git_file_history_opens_the_cursor_files_history() {
+    let mut fx = fixture(true);
+    let tab = fx.ws.column(PaneSide::Left).active().id();
+    let QueryResult::Window(window) = query(
+        &mut fx.ws,
+        Query::ListWindow {
+            tab,
+            offset: 0,
+            len: 100,
+        },
+    ) else {
+        panic!("expected listing window");
+    };
+    let index = window
+        .rows
+        .iter()
+        .position(|row| row.name == "new.txt")
+        .expect("new.txt listed");
+    for (id, args) in [
+        ("cursor.to", serde_json::json!({ "index": index })),
+        ("git.file_history", serde_json::json!(null)),
+    ] {
+        command(
+            &mut fx.ws,
+            Command::Execute {
+                binding_chord: None,
+                id: id.into(),
+                args,
+            },
+        )
+        .expect(id);
+    }
+    let GitFileHistoryPage::Ready { file, total, .. } = settled_history(&mut fx.ws) else {
+        panic!("expected history");
+    };
+    assert_eq!((file.as_str(), total), ("new.txt", fx.summaries.len()));
+}

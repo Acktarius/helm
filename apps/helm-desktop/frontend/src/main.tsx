@@ -199,6 +199,7 @@ import {
 import { hotlistPickerSource, routeExecutedShellOverlay } from "./overlays/routing";
 import { createShellCommandActivator } from "./shellCommandRoute";
 const GitChangesOverlay = lazy(() => import("./overlays/GitChangesOverlay").then((m) => ({ default: m.GitChangesOverlay })));
+const GitHistoryOverlay = lazy(() => import("./overlays/GitHistoryOverlay").then((m) => ({ default: m.GitHistoryOverlay })));
 const SvnChangesOverlay = lazy(() => import("./overlays/SvnChangesOverlay").then((m) => ({ default: m.SvnChangesOverlay })));
 const ManagedFoldersOverlay = lazy(() => import("./overlays/ManagedFoldersOverlay").then((m) => ({ default: m.ManagedFoldersOverlay })));
 const SettingsOverlay = lazy(() => import("./overlays/SettingsOverlay").then((m) => ({ default: m.SettingsOverlay })));
@@ -1037,6 +1038,7 @@ function App(props: AppProps) {
       ? result.GitSettings : undefined;
   });
   const [gitChangesOpen, setGitChangesOpen] = createSignal(false);
+  const [gitHistoryOpen, setGitHistoryOpen] = createSignal(false);
   const [svnSettings, { refetch: refetchSvnSettings }] = createResource(async () => {
     const result = await query("SvnSettings").catch(() => undefined);
     return result && typeof result === "object" && "SvnSettings" in result
@@ -5474,6 +5476,7 @@ function App(props: AppProps) {
       else if (target === "file-properties") fileToolOpening = propertiesRouter.route();
       else if (target === "open-with") fileToolOpening = openFileTool("OpenWith", null);
       else if (target === "system-menu") fileToolOpening = openSystemMenuFromActivePane();
+      else if (target === "git-history") setGitHistoryOpen(true);
     });
     return fileToolOpening;
   }
@@ -7622,6 +7625,14 @@ function App(props: AppProps) {
         <GitChangesOverlay
           onClose={() => setGitChangesOpen(false)}
           onJump={() => void refetch()}
+          onDiff={() => setComparisonOpen({ kind: "diff" })}
+        />
+      </Show>
+      <Show when={gitHistoryOpen()}>
+        <GitHistoryOverlay
+          onClose={() => setGitHistoryOpen(false)}
+          onViewer={() => setViewerOpen(true)}
+          onDiff={() => setComparisonOpen({ kind: "diff" })}
         />
       </Show>
       <Show when={svnChangesOpen()}>

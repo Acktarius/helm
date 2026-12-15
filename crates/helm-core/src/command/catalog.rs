@@ -1461,6 +1461,26 @@ fn build_phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             None,
         ),
+        // git-quick-view-diff: read-only Git views of the cursor file. No
+        // default chords; the palette and frontend screens reach them.
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("git.file_history"),
+            "Git: File History",
+            Category::File,
+            None,
+        )
+        .with_description(
+            "Lists the commits that changed the file under the cursor, following renames.",
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("git.quick_view_diff"),
+            "Git: Quick View Diff",
+            Category::File,
+            None,
+        )
+        .with_description(
+            "Switches Quick View between the file and its staged or unstaged Git diff.",
+        ),
         CommandMeta::new::<NoArgs>(
             CommandId::new("compare.cancel"),
             "Cancel File Comparison",

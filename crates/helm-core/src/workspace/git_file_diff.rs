@@ -318,14 +318,43 @@ impl Workspace {
         Ok(())
     }
 
+    /// `git.quick_view_diff`: the file, then each diff the cursor file
+    /// offers, then the file again.
+    pub(crate) fn cycle_quick_view_git_diff(&mut self) -> Result<()> {
+        if !self.git_enabled() {
+            return Err(git_refused("Git integration is disabled"));
+        }
+        let available = self
+            .cursor_git_target()
+            .map(|target| target.kinds())
+            .unwrap_or_default();
+        if available.is_empty() {
+            return Err(git_refused(
+                "The file under the cursor has no Git changes to compare.",
+            ));
+        }
+        let shown = self
+            .quick_git
+            .kind
+            .and_then(|kind| available.iter().position(|offered| *offered == kind));
+        let next = match shown {
+            None => available.first().copied(),
+            Some(at) => available.get(at + 1).copied(),
+        };
+        self.set_quick_view_git_diff(next)
+    }
+
     pub(crate) fn quick_view_git_diff(&mut self, offset: u64, len: u32) -> QuickViewGitDiff {
+        // Reading the setting first lets a Git switched off in settings.toml
+        // forget the choice before it is echoed.
+        let enabled = self.git_enabled();
         let kind = self.quick_git.kind;
         let mut answer = QuickViewGitDiff {
             kind,
             available: Vec::new(),
             window: None,
         };
-        if !self.quick_view_enabled || !self.git_enabled() {
+        if !self.quick_view_enabled || !enabled {
             self.quick_git.clear();
             return answer;
         }

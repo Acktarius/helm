@@ -86,8 +86,10 @@ impl GitHistory {
     /// Cancel the running read and close the history; an open "view at
     /// commit" keeps its file.
     pub(super) fn stop(&mut self) {
+        // Keep counting: a command echoing an older generation stays stale.
         *self = Self {
             viewed: self.viewed.take(),
+            generation: self.generation,
             ..Self::default()
         };
     }
@@ -108,7 +110,7 @@ impl Workspace {
         let file = provider.to_os_path(&relative)?;
         // `git log --follow` on a folder lists other files' commits. A file
         // missing on disk (deleted) still has a history.
-        if std::fs::metadata(&file).is_ok_and(|meta| meta.is_dir()) {
+        if std::fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_dir()) {
             return Err(git_refused(
                 "File history and blame need a file, not a folder.",
             ));

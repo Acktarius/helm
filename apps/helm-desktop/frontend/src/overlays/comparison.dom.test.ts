@@ -142,3 +142,14 @@ it("cancels a live comparison on Escape and does not act on a replacement sessio
   replacement.button("Close")!.click();
   expect(executeComparisonControl).not.toHaveBeenCalled();
 });
+
+it("names Git comparison sides by their labels (git-quick-view-diff)", async () => {
+  expect(shellOverlayForCommand("git.file_history")).toBe("git-history");
+  vi.mocked(query).mockResolvedValue({ DiffWindow: {
+    session: 3, left: "/repo/a.txt", right: "/repo/a.txt", status: "ready", mode: "text",
+    bytes_read: [4, 4], total_rows: 1, labels: ["Staged: a.txt", "On disk: a.txt"],
+    window: { kind: "text", rows: [{ left: { number: 1, text: "old" }, right: { number: 1, text: "new" }, hunk: 0 }] },
+  } } as never);
+  const { host } = mount("diff");
+  await vi.waitFor(() => expect(host.querySelector('[data-testid="comparison-roots"]')?.textContent).toBe("Staged: a.txtOn disk: a.txt"));
+});

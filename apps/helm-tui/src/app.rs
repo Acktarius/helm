@@ -7,6 +7,8 @@ mod filename_search;
 mod comparison;
 #[path = "git_changes.rs"]
 mod git_changes;
+#[path = "git_history.rs"]
+mod git_history;
 #[path = "svn_changes.rs"]
 mod svn_changes;
 #[cfg(test)]
@@ -706,6 +708,7 @@ pub struct App {
     file_colors_settings: Option<file_color_settings::Screen>,
     managed_folders: Option<managed_folders::ManagedFolders>,
     git_view: Option<git_changes::GitView>,
+    git_history: Option<git_history::GitHistoryView>,
     svn_view: Option<svn_changes::SvnView>,
     git_setting: Option<bool>,
     svn_setting: Option<bool>,
@@ -943,6 +946,7 @@ impl App {
             file_colors_settings: None,
             managed_folders: None,
             git_view: None,
+            git_history: None,
             svn_view: None,
             git_setting: None,
             svn_setting: None,
@@ -3416,6 +3420,9 @@ impl App {
                 if id == "view.open" {
                     self.enter_full_view();
                 }
+                if id == "git.file_history" {
+                    self.open_git_history_view();
+                }
                 if id == "view.quick_toggle" {
                     self.viewer_input = None;
                     self.quick_view_password_dismissal = None;
@@ -3574,6 +3581,9 @@ impl App {
         }
         if self.git_view.is_some() {
             return self.handle_git_key(event);
+        }
+        if self.git_history.is_some() {
+            return self.handle_git_history_key(event);
         }
         if self.svn_view.is_some() {
             return self.handle_svn_key(event);
@@ -3851,6 +3861,7 @@ impl App {
             && self.archive_password_dialog.is_none()
             && self.pack_dialog.is_none()
             && self.git_view.is_none()
+            && self.git_history.is_none()
             && self.svn_view.is_none()
             && self.relocation.is_none()
             && self.network_dialog.is_none()
@@ -8563,6 +8574,10 @@ impl App {
             self.draw_git_view(frame, area, &theme);
             return;
         }
+        if self.git_history.is_some() {
+            self.draw_git_history(frame, area, &theme);
+            return;
+        }
         if self.svn_view.is_some() {
             self.draw_svn_view(frame, area, &theme);
             return;
@@ -11196,6 +11211,16 @@ impl App {
         area: Rect,
         theme: &TuiTheme,
     ) -> Option<String> {
+        if let Some((title, lines)) = self.quick_view_git_lines(area.height, theme) {
+            let block = Block::default()
+                .borders(Borders::ALL)
+                .border_style(theme.border)
+                .title(title);
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            frame.render_widget(Paragraph::new(lines), inner);
+            return None;
+        }
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(theme.border)

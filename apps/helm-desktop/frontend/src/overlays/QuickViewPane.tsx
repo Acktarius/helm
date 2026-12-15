@@ -12,6 +12,7 @@ import { createEffect, createSignal, on, onCleanup, onMount, Show } from "solid-
 import { query } from "../api";
 import { dispatch, execute } from "../coreCommandGateway";
 import { FilePreview, previewMetaLabel } from "./FilePreview.tsx";
+import { QuickViewGitDiff } from "./QuickViewGitDiff";
 import {
   createFilePreviewController,
   type FilePreviewController,
@@ -84,6 +85,8 @@ export function QuickView(props: QuickViewProps) {
   let hostRef!: HTMLDivElement;
   let dialogRef!: HTMLDialogElement;
   const [expanded, setExpanded] = createSignal(false);
+  // A chosen Git diff replaces the file body; the preview stays mounted.
+  const [gitDiffShown, setGitDiffShown] = createSignal(false);
   const path = () => displayPath(snap().path ?? snap().folder?.path ?? "");
   const meta = () => {
     const state = snap();
@@ -212,7 +215,8 @@ export function QuickView(props: QuickViewProps) {
             <Show when={meta()}>{(label) => <span data-testid="quick-view-stats">{label()}</span>}</Show>
           </p>
         </header>
-        <div class="quick-view__body">
+        <QuickViewGitDiff revision={props.revision ?? 0} onShown={setGitDiffShown} />
+        <div class="quick-view__body" hidden={gitDiffShown()}>
           <FilePreview
             controller={controller}
             testIdPrefix="quick-view"
