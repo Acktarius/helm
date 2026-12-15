@@ -173,16 +173,12 @@ fn scan_kv_value(
     if i >= bytes.len() {
         return;
     }
-    let first = bytes[i];
-    if i > val_start
-        && (first == b'#' || (spec.comments == CommentStyle::SemicolonOrHash && first == b';'))
-        && !is_hex_color(&bytes[i..])
-    {
+    if is_leading_kv_comment(spec, bytes, val_start, i) {
         push(out, base + i, base + bytes.len(), SyntaxKind::Comment);
         return;
     }
-    if first == b'"' || (spec.single_quote && first == b'\'') || (spec.backtick && first == b'`') {
-        let end = scan_quoted(bytes, i, first);
+    if is_quote(bytes[i], spec) {
+        let end = scan_quoted(bytes, i, bytes[i]);
         push(out, base + i, base + end, SyntaxKind::String);
         scan_trailing_hash_comment(line, end, base, out);
         return;
@@ -199,6 +195,13 @@ fn scan_kv_value(
     if let Some(hash) = comment_at {
         push(out, base + hash, base + bytes.len(), SyntaxKind::Comment);
     }
+}
+
+fn is_leading_kv_comment(spec: &LanguageSpec, bytes: &[u8], val_start: usize, i: usize) -> bool {
+    let first = bytes[i];
+    let is_marker =
+        first == b'#' || (spec.comments == CommentStyle::SemicolonOrHash && first == b';');
+    i > val_start && is_marker && !is_hex_color(&bytes[i..])
 }
 
 fn scan_trailing_hash_comment(line: &str, from: usize, base: usize, out: &mut Vec<SyntaxSpan>) {

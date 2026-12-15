@@ -290,6 +290,18 @@ body {
   color: var(--syntax-number);
 }
 
+.file-preview__seg--key {
+  color: var(--syntax-key);
+}
+
+.file-preview__seg--type {
+  color: var(--syntax-type);
+}
+
+.file-preview__seg--operator {
+  color: var(--syntax-operator);
+}
+
 /* Document info card (quick-view-focus-and-rich-preview): replaces hex rows
    for a detected document kind while the mode is auto-resolved. Same surface
    as the scroller it stands in for. */
@@ -13482,6 +13494,73 @@ td.catalogue__name-cell {
   background: color-mix(in srgb, var(--surface-raised) 55%, var(--surface-sunken));
 }
 .reader-table tbody tr:hover { background: var(--surface-hover); }
+
+.reader-kv {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+.reader-kv__section {
+  display: grid;
+  grid-template-columns: minmax(10ch, max-content) minmax(0, 1fr);
+  column-gap: var(--space-3);
+  row-gap: 2px;
+  align-items: baseline;
+}
+.reader-kv__heading {
+  grid-column: 1 / -1;
+  margin: 0 0 var(--space-1);
+  color: var(--syntax-type);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.reader-kv__comment {
+  grid-column: 1 / -1;
+  margin: var(--space-1) 0 0;
+  color: var(--syntax-comment);
+  white-space: pre-wrap;
+}
+.reader-kv__key {
+  white-space: nowrap;
+  color: var(--syntax-key);
+  font-weight: 500;
+}
+.reader-kv__value {
+  word-break: break-word;
+  color: var(--text-primary);
+}
+.reader-kv__value--number { color: var(--syntax-number); }
+.reader-kv__value--boolean { color: var(--syntax-keyword); }
+.reader-kv__value--quoted { color: var(--syntax-string); }
+.reader-kv__value--url { color: var(--syntax-keyword); }
+.reader-kv__value--empty { color: var(--syntax-comment); font-style: italic; }
+
+.reader-formatted {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-2) 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+.reader-formatted__row {
+  display: flex;
+  gap: var(--space-3);
+  padding: 0 var(--space-3);
+  line-height: var(--preview-row-height, 20px);
+}
+.reader-formatted__line-no {
+  min-width: 3ch;
+  text-align: end;
+  color: var(--text-secondary);
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+.reader-formatted__text {
+  white-space: pre;
+}
 
 .file-preview__pdf {
   padding: 0;

@@ -1,11 +1,16 @@
-import type { DocumentPreviewFor_TableWindow, ViewTarget } from "../generated/api";
+import type { DocumentPreviewFor_TableWindow, ViewTarget, ViewerDocumentKind } from "../generated/api";
 import type { PreviewQueryFn } from "./filePreview";
 
-export type RichKind = "markdown" | "table" | "pdf";
+export type RichKind = "markdown" | "table" | "pdf" | "key-value" | "formatted-text";
 export const TABLE_ROWS = 64;
 export const TABLE_COLUMNS = 8;
 
-export function richKind(path: string | null, documentKind: string | null): RichKind | null {
+export function richKind(
+  path: string | null,
+  documentKind: string | null,
+  richPreview?: ViewerDocumentKind | null,
+): RichKind | null {
+  if (richPreview != null) return richPreview;
   if (documentKind === "pdf") return "pdf";
   if (/\.(md|markdown)$/i.test(path ?? "")) return "markdown";
   if (/\.(csv|tsv)$/i.test(path ?? "")) return "table";

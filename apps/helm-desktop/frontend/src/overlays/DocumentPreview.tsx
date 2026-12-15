@@ -1,7 +1,18 @@
 import { createEffect, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import type { MarkdownNode, TableWindow } from "../generated/api";
-import type { FilePreviewController } from "./filePreview";
+import type {
+  FormattedTextPreview,
+  KeyValueItem,
+  KeyValuePreview,
+  MarkdownNode,
+  TableWindow,
+} from "../generated/api";
+import {
+  segmentClasses,
+  segmentWindowLines,
+  type FilePreviewController,
+  type PreviewQueryFn,
+} from "./filePreview";
 import { ReaderNavigation, StepButton } from "./ReaderNavigation";
 import { PdfPreview } from "./PdfPreview";
 import { readRichTable, TABLE_COLUMNS, TABLE_ROWS, type RichKind } from "./richPreview";
@@ -69,23 +80,135 @@ export function RichPreview(props: RichPreviewProps) {
   return <TextDocumentPreview {...props} />;
 }
 
+function KeyValueItemRow(props: { item: KeyValueItem }): JSX.Element {
+  if (props.item.kind === "comment") {
+    return <p class="reader-kv__comment"># {props.item.text}</p>;
+  }
+  const entry = props.item;
+  const valueClass = `reader-kv__value reader-kv__value--${entry.value_kind}`;
+  return (
+    <>
+      <span class="reader-kv__key">{entry.key}</span>
+      <span class={valueClass}>{entry.value || "(empty)"}</span>
+    </>
+  );
+}
+
+function KeyValueView(props: { preview: KeyValuePreview; prefix: string }): JSX.Element {
+  return (
+    <div class="reader-kv" data-testid={`${props.prefix}-key-value`}>
+      <For each={props.preview.sections}>
+        {(section) => (
+          <section class="reader-kv__section">
+            <Show when={section.title}>
+              {(title) => <h3 class="reader-kv__heading">[{title()}]</h3>}
+            </Show>
+            <For each={section.items}>{(item) => <KeyValueItemRow item={item} />}</For>
+          </section>
+        )}
+      </For>
+    </div>
+  );
+}
+
+function FormattedTextView(props: { preview: FormattedTextPreview; prefix: string }): JSX.Element {
+  const rows = () =>
+    segmentWindowLines(
+      props.preview.lines.map((text, index) => ({
+        line_index: index,
+        byte_offset: 0,
+        text,
+      })),
+      props.preview.spans,
+    );
+  return (
+    <div class="reader-formatted" data-testid={`${props.prefix}-formatted`}>
+      <For each={rows()}>
+        {(row) => (
+          <div class="reader-formatted__row">
+            <span class="reader-formatted__line-no">{row.lineIndex + 1}</span>
+            <span class="reader-formatted__text">
+              <For each={row.segments}>
+                {(seg) => <span classList={segmentClasses(seg)}>{seg.text}</span>}
+              </For>
+            </span>
+          </div>
+        )}
+      </For>
+    </div>
+  );
+}
+
+interface DocumentSetters {
+  setRows: (v: TableWindow | undefined) => void;
+  setBlocks: (v: MarkdownNode[] | undefined) => void;
+  setKeyValue: (v: KeyValuePreview | undefined) => void;
+  setFormatted: (v: FormattedTextPreview | undefined) => void;
+  fallback: (message: string | null) => void;
+}
+
+const PREVIEW_LABELS = {
+  markdown: "Markdown",
+  "key-value": "Key-value",
+  "formatted-text": "Formatted",
+} as const;
+
+async function fetchDocumentPreview(
+  query: PreviewQueryFn,
+  source: FilePreviewController["source"],
+  kind: keyof typeof PREVIEW_LABELS,
+  isCancelled: () => boolean,
+  setters: DocumentSetters,
+): Promise<void> {
+  const result = await query({ ViewerDocumentPreview: { target: source, kind } });
+  if (isCancelled()) return;
+  if (!("ViewerDocumentPreview" in result) || result.ViewerDocumentPreview.kind !== kind) {
+    throw new Error(`Expected a ${PREVIEW_LABELS[kind]} preview`);
+  }
+  const doc = result.ViewerDocumentPreview;
+  if (doc.kind === "markdown") {
+    if (doc.preview.status === "raw-text") setters.fallback(`Markdown preview unavailable (${doc.preview.value})`);
+    else setters.setBlocks(doc.preview.value.blocks);
+  } else if (doc.kind === "key-value") {
+    if (doc.preview.status === "raw-text") setters.fallback(`Key-value preview unavailable (${doc.preview.value})`);
+    else setters.setKeyValue(doc.preview.value);
+  } else if (doc.kind === "formatted-text") {
+    if (doc.preview.status === "raw-text") setters.fallback(`Formatted preview unavailable (${doc.preview.value})`);
+    else setters.setFormatted(doc.preview.value);
+  }
+}
+
 function TextDocumentPreview(props: RichPreviewProps) {
   const { query, source } = props.controller;
   const [rows, setRows] = createSignal<TableWindow>();
   const [blocks, setBlocks] = createSignal<MarkdownNode[]>();
+  const [keyValue, setKeyValue] = createSignal<KeyValuePreview>();
+  const [formatted, setFormatted] = createSignal<FormattedTextPreview>();
   const [tablePosition, setTablePosition] = createSignal({ row: 0, col: 0 });
   const [pending, setPending] = createSignal(true);
 
   createEffect(() => {
     const kind = props.kind;
+    void props.path;
     const position = kind === "table" ? tablePosition() : undefined;
     let cancelled = false;
     onCleanup(() => {
       cancelled = true;
     });
+    setRows(undefined);
+    setBlocks(undefined);
+    setKeyValue(undefined);
+    setFormatted(undefined);
     setPending(true);
     const failed = (error: unknown) => {
       if (!cancelled) props.fallback(error instanceof Error ? error.message : String(error));
+    };
+    const setters: DocumentSetters = {
+      setRows,
+      setBlocks,
+      setKeyValue,
+      setFormatted,
+      fallback: props.fallback,
     };
     async function load() {
       if (position) {
@@ -93,15 +216,8 @@ function TextDocumentPreview(props: RichPreviewProps) {
         if (cancelled || !result) return;
         if (result.status === "raw-text") props.fallback(`Table preview unavailable (${result.value})`);
         else setRows(result.value);
-      } else if (kind === "markdown") {
-        const result = await query({ ViewerDocumentPreview: { target: source, kind } });
-        if (cancelled) return;
-        if (!("ViewerDocumentPreview" in result) || result.ViewerDocumentPreview.kind !== "markdown") {
-          throw new Error("Expected a Markdown preview");
-        }
-        const preview = result.ViewerDocumentPreview.preview;
-        if (preview.status === "raw-text") props.fallback(`Markdown preview unavailable (${preview.value})`);
-        else setBlocks(preview.value.blocks);
+      } else if (kind === "markdown" || kind === "key-value" || kind === "formatted-text") {
+        await fetchDocumentPreview(query, source, kind, () => cancelled, setters);
       }
       setPending(false);
     }
@@ -143,6 +259,12 @@ function TextDocumentPreview(props: RichPreviewProps) {
       <Show when={pending()}><p role="status">Loading preview...</p></Show>
       <Show when={blocks()}>
         {(nodes) => <article data-testid={`${props.prefix}-markdown`}><For each={nodes()}>{(node) => <Markdown node={node} />}</For></article>}
+      </Show>
+      <Show when={keyValue()}>
+        {(kv) => <KeyValueView preview={kv()} prefix={props.prefix} />}
+      </Show>
+      <Show when={formatted()}>
+        {(fmt) => <FormattedTextView preview={fmt()} prefix={props.prefix} />}
       </Show>
       <Show when={rows()?.rows.length === 0}><p>No rows in this window.</p></Show>
       <Show when={rows()}>

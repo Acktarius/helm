@@ -22,10 +22,10 @@ import {
   activatePreviewSearch,
   documentKindLabel,
   parseGotoLine,
+  segmentClasses,
   showsDocumentCard,
   type FilePreviewController,
   type FilePreviewSnapshot,
-  type PreviewSegment,
 } from "./filePreview";
 
 export interface FilePreviewProps {
@@ -83,15 +83,6 @@ function searchStatus(snapshot: FilePreviewSnapshot): string | null {
   }
 }
 
-function segmentClasses(segment: PreviewSegment): Record<string, boolean> {
-  return {
-    "file-preview__seg--keyword": segment.kind === "keyword",
-    "file-preview__seg--comment": segment.kind === "comment",
-    "file-preview__seg--string": segment.kind === "string",
-    "file-preview__seg--number": segment.kind === "number",
-  };
-}
-
 /** Last path segment, for the document card's file-name line. */
 function basename(path: string | null): string {
   if (path == null) return "";
@@ -122,7 +113,8 @@ export function FilePreview(props: FilePreviewProps) {
     void props.controller.initializeWrap();
   });
 
-  const richDocument = () => props.richEnabled ? richKind(snap().path, snap().documentKind) : null;
+  const richDocument = () =>
+    props.richEnabled ? richKind(snap().path, snap().documentKind, snap().richPreview) : null;
   const rich = () => {
     const snapshot = snap();
     const kind = richDocument();

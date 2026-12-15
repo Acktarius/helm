@@ -36,6 +36,7 @@ import type {
   ViewTextLine,
   ViewGotoLineArgs,
   ViewPdfPageArgs,
+  ViewerDocumentKind,
 } from "../generated/api";
 import { ArchivePasswordCancelled, type WithArchivePassword } from "../keys/archivePasswords";
 import { needsRefetch, windowFor, type Viewport, type WindowRequest } from "../panel/window";
@@ -92,6 +93,19 @@ export const PREVIEW_RELOAD_DEBOUNCE_MS = 120;
 /** Slow enough not to flood the gateway, quick enough for visible progress. */
 export const PREVIEW_SEARCH_POLL_MS = 80;
 
+/** Map a preview syntax segment to its semantic CSS token classes. */
+export function segmentClasses(segment: PreviewSegment): Record<string, boolean> {
+  return {
+    "file-preview__seg--keyword": segment.kind === "keyword",
+    "file-preview__seg--comment": segment.kind === "comment",
+    "file-preview__seg--string": segment.kind === "string",
+    "file-preview__seg--number": segment.kind === "number",
+    "file-preview__seg--key": segment.kind === "key",
+    "file-preview__seg--type": segment.kind === "type",
+    "file-preview__seg--operator": segment.kind === "operator",
+  };
+}
+
 /** One styled run within a rendered text line. */
 export interface PreviewSegment {
   text: string;
@@ -126,6 +140,11 @@ export interface FilePreviewSnapshot {
    * (`showsDocumentCard`) when the mode was auto-resolved.
    */
   documentKind: string | null;
+  /**
+   * Core-advertised rich preview kind when `Query::ViewerDocumentPreview` is
+   * available (`markdown`, `pdf`, `key-value`, `formatted-text`), or `null`.
+   */
+  richPreview?: ViewerDocumentKind | null;
   /**
    * True when the current viewer uses an explicit mode or has just
    * navigated to a source line. Suppresses rich previews and document cards.
@@ -287,6 +306,7 @@ function emptySnapshot(wrap: boolean): FilePreviewSnapshot {
     imageInfo: null,
     folder: null,
     documentKind: null,
+    richPreview: null,
     modeExplicit: false,
     held: null,
     totalRows: 0,
@@ -435,6 +455,10 @@ export function parseGotoLine(value: string): { line: number } | { error: string
     : { error: "Enter a positive whole line number." };
 }
 
+function viewPosition(firstByte: number | undefined, fileSize: number): number | null {
+  return firstByte != null && fileSize > 0 ? Number(firstByte) / fileSize : null;
+}
+
 function applyView(
   view: ViewResult,
   request: WindowRequest,
@@ -447,6 +471,7 @@ function applyView(
     encoding: view.encoding ?? null,
     fileSize: view.file_size,
     documentKind: view.document_kind ?? null,
+    richPreview: view.rich_preview ?? null,
     folder: null,
     held: request,
     loading: false,
@@ -459,7 +484,6 @@ function applyView(
   };
   if ("Text" in view.payload) {
     const window = view.payload.Text;
-    const firstByte = window.lines[0]?.byte_offset;
     return {
       ...base,
       textRows: segmentWindowLines(window.lines, window.spans, window.match_spans ?? []),
@@ -467,13 +491,11 @@ function applyView(
       imageInfo: null,
       totalRows: Number(window.indexed_lines),
       exhausted: window.exhausted,
-      position:
-        firstByte != null && view.file_size > 0 ? Number(firstByte) / view.file_size : null,
+      position: viewPosition(window.lines[0]?.byte_offset, view.file_size),
     };
   }
   if ("Hex" in view.payload) {
     const window = view.payload.Hex;
-    const firstByte = window.rows[0]?.offset;
     return {
       ...base,
       textRows: null,
@@ -481,8 +503,7 @@ function applyView(
       imageInfo: null,
       totalRows: Math.ceil(view.file_size / HEX_ROW_BYTES),
       exhausted: true,
-      position:
-        firstByte != null && view.file_size > 0 ? Number(firstByte) / view.file_size : null,
+      position: viewPosition(window.rows[0]?.offset, view.file_size),
     };
   }
   return {
@@ -492,7 +513,6 @@ function applyView(
     imageInfo: view.payload.Image,
     totalRows: 0,
     exhausted: true,
-    // Images have no scroll position; never carry the previous file's.
     position: null,
   };
 }

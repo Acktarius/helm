@@ -202,6 +202,9 @@
   --syntax-comment: oklch(0.68 0.02 255);
   --syntax-string: oklch(0.78 0.1 145);
   --syntax-number: oklch(0.78 0.13 70);
+  --syntax-key: oklch(0.8 0.095 205);
+  --syntax-type: oklch(0.78 0.11 310);
+  --syntax-operator: oklch(0.78 0.11 25);
   --match-bg: var(--selection-bg);
   --match-text: var(--selection-text);
   --match-active-bg: var(--accent);
@@ -436,6 +439,9 @@
   --syntax-comment: oklch(0.48 0.02 258);
   --syntax-string: oklch(0.44 0.11 145);
   --syntax-number: oklch(0.44 0.15 70);
+  --syntax-key: oklch(0.44 0.11 210);
+  --syntax-type: oklch(0.44 0.14 305);
+  --syntax-operator: oklch(0.44 0.15 25);
   --match-bg: var(--selection-bg);
   --match-text: var(--selection-text);
   --match-active-bg: var(--accent);
@@ -545,6 +551,9 @@
     --syntax-comment: oklch(0.48 0.02 258);
     --syntax-string: oklch(0.44 0.11 145);
     --syntax-number: oklch(0.44 0.15 70);
+    --syntax-key: oklch(0.44 0.11 210);
+    --syntax-type: oklch(0.44 0.14 305);
+    --syntax-operator: oklch(0.44 0.15 25);
     --match-bg: var(--selection-bg);
     --match-text: var(--selection-text);
     --match-active-bg: var(--accent);
@@ -669,6 +678,9 @@
   /* Mk II accent family (hue 85, same family as --accent below) — numbers
      read as "highlighted", distinct from the cooler keyword/string hues. */
   --syntax-number: oklch(0.82 0.12 85);
+  --syntax-key: oklch(0.82 0.095 198);
+  --syntax-type: oklch(0.8 0.11 305);
+  --syntax-operator: oklch(0.8 0.12 25);
   --entry-symlink: oklch(0.82 0.09 190);
 
   --file-color-red: oklch(0.79834 0.11731 13.460);

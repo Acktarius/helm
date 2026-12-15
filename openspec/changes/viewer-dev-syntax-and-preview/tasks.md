@@ -16,8 +16,8 @@
 
 ## 4. Desktop Viewer & Quick View (`helm-desktop`)
 
-- [ ] 4.1 Add `--syntax-key`, `--syntax-type`, and `--syntax-operator` theme tokens across all four theme blocks in `apps/helm-desktop/frontend/src/styles/tokens.css`, wire `.file-preview__seg--key` / `--type` / `--operator` in `styles/base.css`, `overlays/filePreview.ts`, and `overlays/FilePreview.tsx`; verify with unit/source tests covering all 7 `PreviewSegment` kinds and theme token definitions.
-- [ ] 4.2 Update `apps/helm-desktop/frontend/src/overlays/richPreview.ts` and `overlays/DocumentPreview.tsx` (plus `FilePreview.tsx` and styles) to read `ViewResult.rich_preview` from core and render `KeyValuePreview` (sections, comments, aligned keys and typed unmasked values) and `FormattedTextPreview` (indented highlighted lines), showing a quiet fallback notice and highlighted raw `Text` on `raw-text` fallback and cancelling in-flight queries on Quick View cursor change; verify with Vitest unit/DOM tests and `npm run typecheck`.
+- [x] 4.1 Add `--syntax-key`, `--syntax-type`, and `--syntax-operator` theme tokens across all four theme blocks in `apps/helm-desktop/frontend/src/styles/tokens.css`, wire `.file-preview__seg--key` / `--type` / `--operator` in `styles/base.css`, `overlays/filePreview.ts`, and `overlays/FilePreview.tsx`; verify with unit/source tests covering all 7 `PreviewSegment` kinds and theme token definitions.
+- [x] 4.2 Update `apps/helm-desktop/frontend/src/overlays/richPreview.ts` and `overlays/DocumentPreview.tsx` (plus `FilePreview.tsx` and styles) to read `ViewResult.rich_preview` from core and render `KeyValuePreview` (sections, comments, aligned keys and typed unmasked values) and `FormattedTextPreview` (indented highlighted lines), showing a quiet fallback notice and highlighted raw `Text` on `raw-text` fallback and cancelling in-flight queries on Quick View cursor change; verify with Vitest unit/DOM tests and `npm run typecheck`.
 
 ## 5. Terminal UI (`helm-tui`)
 
