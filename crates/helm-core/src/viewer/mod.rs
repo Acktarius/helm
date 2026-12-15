@@ -5,8 +5,10 @@
 //! product path. Window queries re-open and skip to a sparse index offset
 //! (no VFS seek).
 
+mod formatted;
 mod hex;
 mod image;
+mod key_value;
 mod markdown;
 mod pdf;
 mod search;
@@ -1000,5 +1002,277 @@ mod tests {
             self.remaining_zeros -= take as u64;
             Ok(take)
         }
+    }
+
+    #[test]
+    fn key_value_preview_parses_dotenv_ini_and_enforces_caps() {
+        let env_body = "# dev\nPORT=4000\nENABLED=true\nURL=mongodb://127.0.0.1:27017/app\nEMPTY=\nQUOTED=\"hello world\" # inline\nexport FOO=bar\n";
+        let ini_body = "# editor\n[*.rs]\nindent_size = 4\n";
+        let huge = vec![b'a'; 1_100_000];
+        let vfs: Arc<dyn VfsProvider + Send + Sync> = Arc::new(
+            FakeVfs::builder()
+                .dir("/")
+                .file_with_content("/.env", env_body)
+                .file_with_content("/.editorconfig", ini_body)
+                .file_with_content("/big.env", huge)
+                .file_with_content("/bad.env", vec![0xFF, 0xFE, b'A', b'=', b'1'])
+                .build(),
+        );
+
+        let session = ViewerSession::open(Arc::clone(&vfs), vp("/.env"), opts(ViewerMode::Text))
+            .expect("open .env");
+        let DocumentPreview::Ready(kv) = session.query_key_value_preview().expect("kv") else {
+            panic!("expected ready key-value preview");
+        };
+        assert_eq!(kv.format, helm_api::KeyValueFormat::Dotenv);
+        assert_eq!(kv.sections.len(), 1);
+        assert!(matches!(
+            &kv.sections[0].items[0],
+            helm_api::KeyValueItem::Comment { text } if text == "dev"
+        ));
+        assert!(kv.sections[0].items.iter().any(|item| matches!(
+            item,
+            helm_api::KeyValueItem::Entry {
+                key,
+                value,
+                value_kind: helm_api::KeyValueKind::Number,
+                ..
+            } if key == "PORT" && value == "4000"
+        )));
+        assert!(kv.sections[0].items.iter().any(|item| matches!(
+            item,
+            helm_api::KeyValueItem::Entry {
+                key,
+                value,
+                value_kind: helm_api::KeyValueKind::Url,
+                ..
+            } if key == "URL" && value == "mongodb://127.0.0.1:27017/app"
+        )));
+        assert!(kv.sections[0].items.iter().any(|item| matches!(
+            item,
+            helm_api::KeyValueItem::Entry {
+                key,
+                value,
+                value_kind: helm_api::KeyValueKind::Empty,
+                ..
+            } if key == "EMPTY" && value.is_empty()
+        )));
+        assert!(kv.sections[0].items.iter().any(|item| matches!(
+            item,
+            helm_api::KeyValueItem::Entry {
+                key,
+                value,
+                value_kind: helm_api::KeyValueKind::Quoted,
+                ..
+            } if key == "QUOTED" && value == "\"hello world\""
+        )));
+
+        let ini_session = ViewerSession::open(
+            Arc::clone(&vfs),
+            vp("/.editorconfig"),
+            opts(ViewerMode::Text),
+        )
+        .expect("open .editorconfig");
+        let DocumentPreview::Ready(ini) = ini_session.query_key_value_preview().expect("ini")
+        else {
+            panic!("expected ready ini preview");
+        };
+        assert_eq!(ini.format, helm_api::KeyValueFormat::Ini);
+        assert!(ini
+            .sections
+            .iter()
+            .any(|s| s.title.as_deref() == Some("*.rs")));
+
+        let big = ViewerSession::open(Arc::clone(&vfs), vp("/big.env"), opts(ViewerMode::Text))
+            .expect("open big");
+        assert_eq!(
+            big.query_key_value_preview().expect("big"),
+            DocumentPreview::RawText(PreviewFallback::KeyValueTooLarge)
+        );
+
+        let bad = ViewerSession::open(Arc::clone(&vfs), vp("/bad.env"), opts(ViewerMode::Text))
+            .expect("open bad");
+        assert_eq!(
+            bad.query_key_value_preview().expect("bad"),
+            DocumentPreview::RawText(PreviewFallback::KeyValueInvalidUtf8)
+        );
+    }
+
+    #[test]
+    fn formatted_preview_pretty_prints_json_jsonc_xml_and_falls_back() {
+        let huge = vec![b' '; 1_100_000];
+        let vfs: Arc<dyn VfsProvider + Send + Sync> = Arc::new(
+            FakeVfs::builder()
+                .dir("/")
+                .file_with_content("/pkg.json", "{\"port\":4000,\"ok\":true}")
+                .file_with_content(
+                    "/tsconfig.json",
+                    "{\n// keep comment\n\"compilerOptions\":{\"strict\":true,}\n}",
+                )
+                .file_with_content(
+                    "/data.xml",
+                    "<root><child id=\"1\">text</child><empty/></root>",
+                )
+                .file_with_content("/bad.json", "{bad")
+                .file_with_content("/big.json", huge)
+                .build(),
+        );
+
+        let json_sess =
+            ViewerSession::open(Arc::clone(&vfs), vp("/pkg.json"), opts(ViewerMode::Text))
+                .expect("open json");
+        let DocumentPreview::Ready(json_prev) =
+            json_sess.query_formatted_text_preview().expect("json")
+        else {
+            panic!("expected formatted json");
+        };
+        assert_eq!(json_prev.language, "json");
+        assert!(json_prev.lines.len() >= 4, "minified json must expand");
+        assert!(json_prev
+            .spans
+            .iter()
+            .any(|s| s.kind == helm_api::ViewSyntaxKind::Key));
+
+        let jsonc_sess = ViewerSession::open(
+            Arc::clone(&vfs),
+            vp("/tsconfig.json"),
+            opts(ViewerMode::Text),
+        )
+        .expect("open tsconfig");
+        let DocumentPreview::Ready(jsonc_prev) =
+            jsonc_sess.query_formatted_text_preview().expect("jsonc")
+        else {
+            panic!("expected formatted jsonc");
+        };
+        assert!(
+            jsonc_prev
+                .lines
+                .iter()
+                .any(|l| l.contains("// keep comment")),
+            "jsonc comment must be preserved: {:?}",
+            jsonc_prev.lines
+        );
+
+        let xml_sess =
+            ViewerSession::open(Arc::clone(&vfs), vp("/data.xml"), opts(ViewerMode::Text))
+                .expect("open xml");
+        let DocumentPreview::Ready(xml_prev) =
+            xml_sess.query_formatted_text_preview().expect("xml")
+        else {
+            panic!("expected formatted xml");
+        };
+        assert_eq!(xml_prev.language, "xml");
+        assert!(xml_prev
+            .lines
+            .iter()
+            .any(|l| l.contains("<child id=\"1\">text</child>")));
+        assert!(xml_prev.lines.iter().any(|l| l.contains("<empty/>")));
+
+        let bad_sess =
+            ViewerSession::open(Arc::clone(&vfs), vp("/bad.json"), opts(ViewerMode::Text))
+                .expect("open bad");
+        assert_eq!(
+            bad_sess.query_formatted_text_preview().expect("bad"),
+            DocumentPreview::RawText(PreviewFallback::FormattedInvalidSyntax)
+        );
+
+        let big_sess =
+            ViewerSession::open(Arc::clone(&vfs), vp("/big.json"), opts(ViewerMode::Text))
+                .expect("open big");
+        assert_eq!(
+            big_sess.query_formatted_text_preview().expect("big"),
+            DocumentPreview::RawText(PreviewFallback::FormattedTooLarge)
+        );
+    }
+
+    #[test]
+    fn workspace_advertises_rich_preview_and_serves_f3_and_quick_view() {
+        let vfs: Arc<dyn VfsProvider + Send + Sync> = Arc::new(
+            FakeVfs::builder()
+                .dir("/")
+                .file_with_content("/.env", "PORT=4000\n")
+                .file_with_content("/pkg.json", "{\"a\":1}")
+                .file_with_content("/events.jsonl", "{\"a\":1}\n")
+                .file_with_content("/main.rs", "fn main() {}\n")
+                .file_with_content("/readme.md", "# Hi\n")
+                .build(),
+        );
+        let env_s = ViewerSession::open(Arc::clone(&vfs), vp("/.env"), opts(ViewerMode::Auto))
+            .expect("env");
+        assert_eq!(
+            env_s.rich_preview(),
+            Some(helm_api::ViewerDocumentKind::KeyValue)
+        );
+        assert_eq!(env_s.document_kind(), None);
+
+        let json_s = ViewerSession::open(Arc::clone(&vfs), vp("/pkg.json"), opts(ViewerMode::Auto))
+            .expect("json");
+        assert_eq!(
+            json_s.rich_preview(),
+            Some(helm_api::ViewerDocumentKind::FormattedText)
+        );
+        assert_eq!(json_s.document_kind(), None);
+
+        let jsonl_s = ViewerSession::open(
+            Arc::clone(&vfs),
+            vp("/events.jsonl"),
+            opts(ViewerMode::Auto),
+        )
+        .expect("jsonl");
+        assert_eq!(jsonl_s.rich_preview(), None);
+
+        let rs_s = ViewerSession::open(Arc::clone(&vfs), vp("/main.rs"), opts(ViewerMode::Auto))
+            .expect("rs");
+        assert_eq!(rs_s.rich_preview(), None);
+
+        let md_s = ViewerSession::open(Arc::clone(&vfs), vp("/readme.md"), opts(ViewerMode::Auto))
+            .expect("md");
+        assert_eq!(
+            md_s.rich_preview(),
+            Some(helm_api::ViewerDocumentKind::Markdown)
+        );
+
+        let mut mounts = helm_vfs::MountTable::new();
+        mounts.mount(vp("/"), Arc::clone(&vfs));
+        let mut ws = crate::Workspace::new(mounts, vp("/"), vp("/")).expect("ws");
+        let registry = crate::workspace::commands::build_registry().expect("registry");
+        let keymap = crate::default_keymap().expect("keymap");
+        crate::dispatch::handle_command(
+            &mut ws,
+            &registry,
+            helm_api::Command::Execute {
+                id: "view.open".into(),
+                args: serde_json::json!({"path": "/.env"}),
+                binding_chord: None,
+            },
+        )
+        .expect("open F3");
+        let view_res = crate::dispatch::handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            helm_api::Query::View { offset: 0, len: 10 },
+        )
+        .expect("query view");
+        let helm_api::QueryResult::View(v) = view_res else {
+            panic!("expected View");
+        };
+        assert_eq!(v.rich_preview, Some(helm_api::ViewerDocumentKind::KeyValue));
+        let prev_res = crate::dispatch::handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            helm_api::Query::ViewerDocumentPreview {
+                target: helm_api::ViewTarget::View,
+                kind: helm_api::ViewerDocumentKind::KeyValue,
+            },
+        )
+        .expect("query kv preview");
+        assert!(matches!(
+            prev_res,
+            helm_api::QueryResult::ViewerDocumentPreview(
+                helm_api::ViewerDocumentPreview::KeyValue(DocumentPreview::Ready(_))
+            )
+        ));
     }
 }

@@ -2316,19 +2316,7 @@ fn handle_query_core(
             ))
         }
         Query::ViewerDocumentPreview { target, kind } => {
-            use helm_api::{ViewerDocumentKind, ViewerDocumentPreview};
-            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
-            let viewer = workspace.document_viewer_mut(target)?;
-            let preview = match kind {
-                ViewerDocumentKind::Markdown => {
-                    ViewerDocumentPreview::Markdown(viewer.query_markdown_preview()?)
-                }
-                ViewerDocumentKind::Pdf => ViewerDocumentPreview::Pdf(viewer.query_pdf_preview()),
-                ViewerDocumentKind::KeyValue | ViewerDocumentKind::FormattedText => {
-                    return Err(CoreError::Ops("document preview unavailable".into()));
-                }
-            };
-            Ok(QueryResult::ViewerDocumentPreview(preview))
+            viewer_document_preview(workspace, target, kind)
         }
         Query::ViewerTableWindow {
             target,
@@ -2560,6 +2548,29 @@ enum ViewQueryTarget {
     QuickView,
 }
 
+fn viewer_document_preview(
+    workspace: Option<&mut Workspace>,
+    target: helm_api::ViewTarget,
+    kind: helm_api::ViewerDocumentKind,
+) -> Result<QueryResult> {
+    use helm_api::{ViewerDocumentKind, ViewerDocumentPreview};
+    let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+    let viewer = workspace.document_viewer_mut(target)?;
+    let preview = match kind {
+        ViewerDocumentKind::Markdown => {
+            ViewerDocumentPreview::Markdown(viewer.query_markdown_preview()?)
+        }
+        ViewerDocumentKind::Pdf => ViewerDocumentPreview::Pdf(viewer.query_pdf_preview()),
+        ViewerDocumentKind::KeyValue => {
+            ViewerDocumentPreview::KeyValue(viewer.query_key_value_preview()?)
+        }
+        ViewerDocumentKind::FormattedText => {
+            ViewerDocumentPreview::FormattedText(viewer.query_formatted_text_preview()?)
+        }
+    };
+    Ok(QueryResult::ViewerDocumentPreview(preview))
+}
+
 /// Build [`helm_api::ViewResult`] from the workspace viewer or quick-view
 /// session: metadata from the session, payload from the mode-appropriate
 /// bounded window accessor. No session → [`CoreError::NoViewerSession`]
@@ -2570,7 +2581,7 @@ fn view_query_result(
     offset: u64,
     len: u32,
 ) -> Result<helm_api::ViewResult> {
-    let (path, mode, encoding, file_size, document_kind) = {
+    let (path, mode, encoding, file_size, document_kind, rich_preview) = {
         let session = match target {
             ViewQueryTarget::Viewer => workspace.viewer_session(),
             ViewQueryTarget::QuickView => workspace.quick_view_session(),
@@ -2582,6 +2593,7 @@ fn view_query_result(
             session.encoding().map(to_api_detected_encoding),
             session.file_size(),
             session.document_kind().map(str::to_owned),
+            session.rich_preview(),
         )
     };
 
@@ -2638,7 +2650,7 @@ fn view_query_result(
         navigation: navigation.map(to_api_view_navigation_state),
         payload,
         document_kind,
-        rich_preview: None,
+        rich_preview,
     })
 }
 

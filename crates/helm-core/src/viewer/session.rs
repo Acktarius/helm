@@ -6,8 +6,10 @@ use helm_vfs::{FileType, VPath, VfsError, VfsProvider};
 
 use crate::error::{CoreError, Result};
 
+use super::formatted;
 use super::hex::{self, HexWindow};
 use super::image::{self, ImageInfo};
+use super::key_value;
 use super::markdown;
 use super::pdf::{PdfJob, PdfSource};
 use super::search::{
@@ -19,7 +21,9 @@ use super::table::TablePreview;
 use super::text::{self, TextWindow};
 use super::{DocumentPreview, MarkdownPreview, TableWindow};
 use super::{PdfPreviewPort, ProcessPdfPreviewPort};
-use helm_api::{PdfPageAction, PdfPreviewSnapshot};
+use helm_api::{
+    FormattedTextPreview, KeyValuePreview, PdfPageAction, PdfPreviewSnapshot, ViewerDocumentKind,
+};
 
 /// Caller-requested open / switch mode (includes Auto).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,9 +198,57 @@ impl ViewerSession {
         self.document_kind
     }
 
+    /// Core-advertised rich preview kind when `Query::ViewerDocumentPreview`
+    /// is available for this file (`Markdown`, `Pdf`, `KeyValue`, or
+    /// `FormattedText`), or `None` when the file uses raw text, hex, or table.
+    pub fn rich_preview(&self) -> Option<ViewerDocumentKind> {
+        if self.document_kind == Some("pdf") {
+            return Some(ViewerDocumentKind::Pdf);
+        }
+        match self.language {
+            Some(syntax::LanguageId::Markdown) => Some(ViewerDocumentKind::Markdown),
+            Some(
+                syntax::LanguageId::Dotenv
+                | syntax::LanguageId::Ini
+                | syntax::LanguageId::Properties,
+            ) => Some(ViewerDocumentKind::KeyValue),
+            Some(
+                syntax::LanguageId::Json | syntax::LanguageId::Jsonc | syntax::LanguageId::Xml,
+            ) if self.supports_formatted_preview() => Some(ViewerDocumentKind::FormattedText),
+            _ => None,
+        }
+    }
+
+    pub(super) fn language(&self) -> Option<syntax::LanguageId> {
+        self.language
+    }
+
+    pub(super) fn supports_formatted_preview(&self) -> bool {
+        if matches!(
+            self.extension.as_str(),
+            "jsonl" | "ndjson" | "svg" | "plist"
+        ) {
+            return false;
+        }
+        matches!(
+            self.language,
+            Some(syntax::LanguageId::Json | syntax::LanguageId::Jsonc | syntax::LanguageId::Xml)
+        )
+    }
+
     /// Parse a bounded Markdown file into safe, structured content.
     pub fn query_markdown_preview(&self) -> Result<DocumentPreview<MarkdownPreview>> {
         markdown::preview(self)
+    }
+
+    /// Parse a bounded key-value config file (`.env*`, `.ini`, `.properties`, `.editorconfig`).
+    pub fn query_key_value_preview(&self) -> Result<DocumentPreview<KeyValuePreview>> {
+        key_value::preview(self)
+    }
+
+    /// Pretty-print a bounded JSON, JSONC, or XML file with syntax spans.
+    pub fn query_formatted_text_preview(&self) -> Result<DocumentPreview<FormattedTextPreview>> {
+        formatted::preview(self)
     }
 
     /// Snapshot of the current PDF page. The first query starts page one.
