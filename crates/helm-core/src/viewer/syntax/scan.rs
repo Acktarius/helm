@@ -516,7 +516,9 @@ fn try_comment(style: CommentStyle, bytes: &[u8], i: usize) -> Option<usize> {
 }
 
 fn try_slash_both_comment(bytes: &[u8], i: usize) -> Option<usize> {
-    if bytes[i..].starts_with(b"//") && (i == 0 || bytes[i - 1] != b':') {
+    let is_url = i > 0
+        && (bytes[i - 1] == b':' || (i >= 4 && bytes[i - 4..i].eq_ignore_ascii_case(b"url(")));
+    if bytes[i..].starts_with(b"//") && !is_url {
         Some(line_end(bytes, i))
     } else {
         block_comment_end(bytes, i)

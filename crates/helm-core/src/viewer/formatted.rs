@@ -390,10 +390,7 @@ impl XmlFormatState {
             slot.push_str(raw);
             return Ok(());
         }
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            self.push_line(self.stack.len(), trimmed.to_owned());
-        }
+        self.push_text_lines(self.stack.len(), raw);
         Ok(())
     }
 
@@ -418,12 +415,21 @@ impl XmlFormatState {
             return Err(PreviewFallback::FormattedInvalidSyntax);
         }
         if let Some((depth, open)) = self.pending_open.take() {
-            let inline = match self.pending_text.take() {
-                Some(t) if t.contains('\n') && t.trim().is_empty() => String::new(),
-                Some(t) => t,
-                None => String::new(),
-            };
-            self.push_line(depth, format!("{open}{inline}</{name}>"));
+            let text = self.pending_text.take().unwrap_or_default();
+            if !text.contains('\n') && !text.contains('\r') {
+                self.push_line(depth, format!("{open}{text}</{name}>"));
+            } else {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    self.push_line(depth, format!("{open}</{name}>"));
+                } else if !trimmed.contains('\n') && !trimmed.contains('\r') {
+                    self.push_line(depth, format!("{open}{trimmed}</{name}>"));
+                } else {
+                    self.push_line(depth, open);
+                    self.push_text_lines(depth + 1, trimmed);
+                    self.push_line(depth, format!("</{name}>"));
+                }
+            }
         } else {
             self.push_line(self.stack.len(), format!("</{name}>"));
         }
@@ -434,10 +440,16 @@ impl XmlFormatState {
         if let Some((depth, open)) = self.pending_open.take() {
             self.push_line(depth, open);
             if let Some(text) = self.pending_text.take() {
-                let trimmed = text.trim();
-                if !trimmed.is_empty() {
-                    self.push_line(depth + 1, trimmed.to_owned());
-                }
+                self.push_text_lines(depth + 1, &text);
+            }
+        }
+    }
+
+    fn push_text_lines(&mut self, depth: usize, text: &str) {
+        for piece in text.lines() {
+            let trimmed = piece.trim();
+            if !trimmed.is_empty() {
+                self.push_line(depth, trimmed.to_owned());
             }
         }
     }

@@ -1115,7 +1115,7 @@ mod tests {
                 )
                 .file_with_content(
                     "/data.xml",
-                    "<root><child id=\"1\">Rock &amp; Roll</child><space> </space><empty/></root>",
+                    "<root><child id=\"1\">Rock &amp; Roll</child><wrapped>\n  Rock &amp; Roll\n</wrapped><multi>\n  first\n  second\n</multi><space> </space><empty/></root>",
                 )
                 .file_with_content("/bad.json", "{bad")
                 .file_with_content("/big.json", huge)
@@ -1170,6 +1170,16 @@ mod tests {
             .lines
             .iter()
             .any(|l| l.contains("<child id=\"1\">Rock &amp; Roll</child>")));
+        assert!(xml_prev
+            .lines
+            .iter()
+            .any(|l| l.contains("<wrapped>Rock &amp; Roll</wrapped>")));
+        assert!(xml_prev.lines.iter().any(|l| l.trim() == "first"));
+        assert!(xml_prev.lines.iter().any(|l| l.trim() == "second"));
+        assert!(xml_prev
+            .lines
+            .iter()
+            .all(|l| !l.contains('\n') && !l.contains('\r')));
         assert!(xml_prev
             .lines
             .iter()
