@@ -1,0 +1,11 @@
+{
+  "change": "viewer-dev-syntax-and-preview",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "headless-cli-dev-syntax-and-previews-product-loop",
+      "cmd": "cargo test -p helm-cli --test integration viewer_previews:: --jobs 2 -- --test-threads=2",
+      "expect": "test result: ok\\. [1-9][0-9]* passed; 0 failed"
+    }
+  ]
+}

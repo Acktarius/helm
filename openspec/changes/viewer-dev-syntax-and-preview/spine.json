@@ -1,0 +1,42 @@
+{
+  "change": "viewer-dev-syntax-and-preview",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Filename, compound, extension, and shebang syntax highlighting",
+      "library": "crates/helm-core/src/viewer/syntax.rs (FileSyntax::detect, spans_for_window)",
+      "runtimeOwner": "ViewerSession::open and ViewerSession::query_text_snapshot (crates/helm-core/src/viewer/session.rs)",
+      "writes": "ViewTextWindow.spans (7 ViewSyntaxKind variants)",
+      "reads": "Path basename, leading sniffed line, and current bounded text window only",
+      "uiConsumer": "desktop FilePreview.tsx (4 themes); TUI viewer.rs (style_text_matches); helm-cli view/workspace",
+      "evidence": "crates/helm-core/src/viewer/syntax.rs tests; apps/helm-cli/tests/viewer_previews.rs"
+    },
+    {
+      "capability": "Bounded key-value preview (.env*, .ini, .properties, .editorconfig)",
+      "library": "crates/helm-core/src/viewer/key_value.rs (preview)",
+      "runtimeOwner": "Query::ViewerDocumentPreview(KeyValue) -> ViewerSession::query_key_value_preview (crates/helm-core/src/workspace/mod.rs)",
+      "writes": "ViewerDocumentPreview::KeyValue(DocumentPreview<KeyValuePreview>)",
+      "reads": "Bounded prefix via ViewerSession::read_text_prefix (1 MiB / 4096 items cap)",
+      "uiConsumer": "desktop DocumentPreview.tsx (KeyValue view via ViewResult.rich_preview); TUI viewer_document.rs; helm-cli view --mode key-value",
+      "evidence": "crates/helm-core/src/viewer/key_value.rs tests; apps/helm-cli/tests/viewer_previews.rs"
+    },
+    {
+      "capability": "Bounded formatted JSON/JSONC and XML preview",
+      "library": "crates/helm-core/src/viewer/formatted.rs (preview)",
+      "runtimeOwner": "Query::ViewerDocumentPreview(FormattedText) -> ViewerSession::query_formatted_text_preview (crates/helm-core/src/workspace/mod.rs)",
+      "writes": "ViewerDocumentPreview::FormattedText(DocumentPreview<FormattedTextPreview>)",
+      "reads": "Bounded prefix via ViewerSession::read_text_prefix (1 MiB / 8192 lines / depth 64 cap)",
+      "uiConsumer": "desktop DocumentPreview.tsx (FormattedText view via ViewResult.rich_preview); TUI viewer_document.rs; helm-cli view --mode formatted-text",
+      "evidence": "crates/helm-core/src/viewer/formatted.rs tests; apps/helm-cli/tests/viewer_previews.rs"
+    },
+    {
+      "capability": "Quick View formatted developer previews with cursor cancellation",
+      "library": "crates/helm-core/src/viewer/session.rs (rich_preview); apps/helm-desktop/frontend/src/overlays/richPreview.ts",
+      "runtimeOwner": "Workspace quick-view ViewerSession + Query::ViewerDocumentPreview { target: QuickView }",
+      "writes": "ViewResult.rich_preview and Quick View document preview payload",
+      "reads": "Active cursor file's quick-view session",
+      "uiConsumer": "desktop QuickViewPane -> FilePreview -> DocumentPreview; TUI Quick View; helm-cli workspace query quick-view",
+      "evidence": "apps/helm-desktop/frontend/src/overlays/filePreview.test.ts; apps/helm-cli/tests/viewer_previews.rs"
+    }
+  ]
+}

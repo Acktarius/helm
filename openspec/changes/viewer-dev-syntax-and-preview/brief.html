@@ -1,0 +1,52 @@
+<!-- forge-brief-specs-hash:a8ac27b6ec6af4b8 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Brief — Developer file syntax highlighting and formatted Quick View</title>
+<style>
+  body { font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1d1d1f; background: #fff; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.6rem; margin-bottom: .2rem; }
+  h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #ddd; padding-bottom: .2rem; }
+  code { background: #f3f3f3; padding: 0 .25rem; border-radius: 3px; }
+  li { margin: .25rem 0; }
+  .muted { color: #666; }
+</style>
+</head>
+<body>
+<h1>Developer file syntax highlighting and formatted Quick View</h1>
+<p class="muted">Operator brief for the change <code>viewer-dev-syntax-and-preview</code>.</p>
+
+<h2>TL;DR</h2>
+<p>Quick View (<code>Ctrl+Q</code>) and the full viewer (<code>F3</code>) currently highlight only 16 last-dot extensions with 4 token kinds, leaving <code>.env</code>, <code>.env.example</code>, <code>Dockerfile</code>, <code>Makefile</code>, <code>.tsx</code>, <code>.ps1</code>, <code>.diff</code>, and <code>.log</code> plain white text. This change upgrades the built-in window-local lexer in <code>helm-core</code> to recognize ~50+ developer text formats with 7 token kinds, and adds bounded formatted previews in <code>Preview</code> (Auto) mode for key-value configs (<code>.env*</code>, <code>.ini</code>, <code>.properties</code>, <code>.editorconfig</code>) and minified JSON/JSONC and XML.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li><strong>Filename, compound, and shebang detection:</strong> <code>.env</code>, <code>.env.example</code>, <code>env.production.example</code>, <code>Dockerfile</code>, <code>Makefile</code>, <code>Justfile</code>, <code>Cargo.lock</code>, <code>.gitignore</code>, <code>.editorconfig</code>, <code>.tsx</code>, <code>.ps1</code>, <code>.diff</code>, <code>.log</code>, and extensionless <code>#!</code> scripts all highlight out of the box.</li>
+  <li><strong>Richer syntax colors:</strong> keys, types/sections, and operators join keywords, comments, strings, and numbers across all 4 desktop themes and in the terminal UI.</li>
+  <li><strong>Formatted data/config previews:</strong> <code>Preview</code> mode renders structured sections/comments/key-value rows for <code>.env</code>/INI/properties (values unmasked by default) and pretty-printed highlighted lines for JSON/JSONC and XML.</li>
+  <li><strong>Source code stays exact:</strong> code files keep 1:1 line numbers with upgraded syntax highlighting; <code>Text</code> mode always shows raw unmodified bytes.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>File-type detection runs once during <code>ViewerSession::open</code> using the path basename and the leading bytes already sniffed for encoding/binary detection (no extra reads). Text highlighting stays strictly window-local in <code>helm-core</code> (zero new crates, <code>O(visible window)</code>) so jumping deep into huge files stays instant. Formatted previews read at most 1 MiB through <code>session.read_text_prefix</code>, enforce item/line/depth caps, reuse workspace <code>serde_json</code> and <code>quick-xml</code> (with no DTD/external entity resolution), and return typed <code>RawText</code> fallbacks when exceeded or malformed. Core advertises <code>ViewResult.rich_preview</code> so desktop, TUI, and CLI all follow the exact same detection rules.</p>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>No <code>syntect</code> or <code>tree-sitter</code> dependency.</li>
+  <li>No record-by-record <code>.jsonl</code> viewer (owned by <code>jsonl-viewer-and-link-targets</code>).</li>
+  <li>No live log tailing or filtering (owned by <code>viewer-log-follow</code>).</li>
+  <li>No automatic secret masking in <code>.env</code> previews.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ol>
+  <li><strong>Group 1 — Wire contract:</strong> additive <code>helm-api</code> types, schema snapshot, and desktop generated TypeScript bindings.</li>
+  <li><strong>Group 2 — Core syntax lexer:</strong> filename/compound/shebang detection and single-pass window-local lexer across ~50+ formats.</li>
+  <li><strong>Group 3 — Core formatted previews:</strong> bounded key-value and JSON/JSONC/XML preview modules plus <code>ViewerSession</code>/<code>Workspace</code> wiring.</li>
+  <li><strong>Group 4 — Desktop UI:</strong> syntax tokens across all 4 themes and structured/formatted preview rendering in shared F3 / Quick View surface.</li>
+  <li><strong>Group 5 — TUI:</strong> syntax span styling with search-match precedence and terminal-portable formatted previews.</li>
+  <li><strong>Group 6 — CLI product loop and docs:</strong> <code>helm-cli</code> preview queries, end-to-end integration tests, and user/running docs.</li>
+</ol>
+</body>
+</html>
