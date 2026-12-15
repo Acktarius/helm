@@ -221,4 +221,81 @@ describe("developer rich previews (task 4.2)", () => {
     expect(text).toContain("SECOND");
     expect(text).not.toContain("STALE_FIRST");
   });
+
+  it("ignores non-path controller ticks and keeps pending state when a cancelled query finishes first", async () => {
+    let resolveFirst!: (value: QueryResult) => void;
+    let resolveSecond!: (value: QueryResult) => void;
+    const firstPromise = new Promise<QueryResult>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const secondPromise = new Promise<QueryResult>((resolve) => {
+      resolveSecond = resolve;
+    });
+    const query = vi
+      .fn<(q: Query) => Promise<QueryResult>>()
+      .mockReturnValueOnce(firstPromise)
+      .mockReturnValueOnce(secondPromise);
+
+    const [tick, setTick] = createSignal(0);
+    const [path, setPath] = createSignal("/.env");
+    const host = document.createElement("div");
+    document.body.append(host);
+    disposers.push(
+      render(
+        () =>
+          RichPreview({
+            kind: "key-value",
+            get path() {
+              tick();
+              return path();
+            },
+            controller: stubController(query),
+            prefix: "qv",
+            fallback: () => {},
+          }),
+        host,
+      ),
+    );
+
+    // Same-path controller refresh (e.g. wrap toggle) must not re-fetch or wipe state.
+    setTick(1);
+    setTick(2);
+    await flush();
+    expect(query).toHaveBeenCalledTimes(1);
+
+    // Retarget to a new file; first query settles before second query completes.
+    setPath("/.env.prod");
+    await flush();
+    expect(query).toHaveBeenCalledTimes(2);
+
+    resolveFirst({
+      ViewerDocumentPreview: {
+        kind: "key-value",
+        preview: {
+          status: "ready",
+          value: { format: "dotenv", sections: [{ items: [] }] },
+        },
+      },
+    });
+    await flush();
+    expect(host.textContent).toContain("Loading preview");
+
+    resolveSecond({
+      ViewerDocumentPreview: {
+        kind: "key-value",
+        preview: {
+          status: "ready",
+          value: {
+            format: "dotenv",
+            sections: [
+              { items: [{ kind: "entry", line: 1, key: "PROD", value: "1", value_kind: "number" }] },
+            ],
+          },
+        },
+      },
+    });
+    await flush();
+    expect(host.textContent).toContain("PROD");
+    expect(host.textContent).not.toContain("Loading preview");
+  });
 });

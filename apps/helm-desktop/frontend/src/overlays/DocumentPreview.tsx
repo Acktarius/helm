@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type {
   FormattedTextPreview,
@@ -186,10 +186,12 @@ function TextDocumentPreview(props: RichPreviewProps) {
   const [formatted, setFormatted] = createSignal<FormattedTextPreview>();
   const [tablePosition, setTablePosition] = createSignal({ row: 0, col: 0 });
   const [pending, setPending] = createSignal(true);
+  const activeKind = createMemo(() => props.kind);
+  const activePath = createMemo(() => props.path);
 
   createEffect(() => {
-    const kind = props.kind;
-    void props.path;
+    const kind = activeKind();
+    void activePath();
     const position = kind === "table" ? tablePosition() : undefined;
     let cancelled = false;
     onCleanup(() => {
@@ -219,7 +221,7 @@ function TextDocumentPreview(props: RichPreviewProps) {
       } else if (kind === "markdown" || kind === "key-value" || kind === "formatted-text") {
         await fetchDocumentPreview(query, source, kind, () => cancelled, setters);
       }
-      setPending(false);
+      if (!cancelled) setPending(false);
     }
     void load().catch(failed);
   });

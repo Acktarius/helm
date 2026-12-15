@@ -92,9 +92,14 @@ export function QuickView(props: QuickViewProps) {
   const path = () => displayPath(snap().path ?? snap().folder?.path ?? "");
   const meta = () => {
     const state = snap();
-    const kind = richKind(state.path, state.documentKind);
+    const kind = richKind(state.path, state.documentKind, state.richPreview);
     if (state.modeExplicit || (!kind && !state.documentKind)) return previewMetaLabel(state);
-    const type = kind === "markdown" ? "Markdown" : state.path?.split(".").pop()?.toUpperCase();
+    const type =
+      kind === "markdown"
+        ? "Markdown"
+        : kind === "key-value"
+          ? "Config"
+          : state.path?.split(".").pop()?.toUpperCase();
     return [type, state.fileSize == null ? null : formatBytes(state.fileSize)].filter(Boolean).join(" · ");
   };
   function focusReader() {
