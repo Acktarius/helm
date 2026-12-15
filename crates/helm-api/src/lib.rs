@@ -629,9 +629,10 @@ pub use catalogue::{
     DiscoveryStatusSnapshot, ObservationState, CATALOGUE_DEFAULT_LEN, CATALOGUE_MAX_LEN,
 };
 pub use viewer_preview::{
-    DocumentPreview, MarkdownAlignment, MarkdownKind, MarkdownNode, MarkdownPreview, PdfPageAction,
-    PdfPageSnapshot, PdfPreviewFallback, PdfPreviewSnapshot, PreviewFallback, TableWindow,
-    ViewPdfPageArgs, ViewerDocumentKind, ViewerDocumentPreview,
+    DocumentPreview, FormattedTextPreview, KeyValueFormat, KeyValueItem, KeyValueKind,
+    KeyValuePreview, KeyValueSection, MarkdownAlignment, MarkdownKind, MarkdownNode,
+    MarkdownPreview, PdfPageAction, PdfPageSnapshot, PdfPreviewFallback, PdfPreviewSnapshot,
+    PreviewFallback, TableWindow, ViewPdfPageArgs, ViewerDocumentKind, ViewerDocumentPreview,
 };
 mod dynamic_targets;
 pub use dynamic_targets::{
@@ -5582,6 +5583,11 @@ pub struct ViewResult {
     /// or `None` outside that list. Detection never changes `mode`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_kind: Option<String>,
+    /// Core-advertised rich preview kind when `Query::ViewerDocumentPreview`
+    /// is available for this file (`markdown`, `pdf`, `key-value`, or
+    /// `formatted-text`), or `None` when the file uses raw text/hex/table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rich_preview: Option<ViewerDocumentKind>,
 }
 
 /// Viewer session addressed by search and line-navigation commands.
@@ -5813,6 +5819,12 @@ pub enum ViewSyntaxKind {
     String,
     /// Numeric literal (integer or simple decimal).
     Number,
+    /// Config/object/attribute key or property name.
+    Key,
+    /// Type name, section header, markup tag, or diff hunk header.
+    Type,
+    /// Assignment/delimiter operator, diff marker, or log severity marker.
+    Operator,
 }
 
 /// Bounded hex window (wire mirror of core `HexWindow`).
@@ -12810,6 +12822,7 @@ quick_search: Default::default(),
                     indexed_lines: 1,
                 }),
                 document_kind: Some("word".to_owned()),
+                rich_preview: None,
             }),
             query_result_find: QueryResult::Find(FindResult {
                 window: WindowResult {

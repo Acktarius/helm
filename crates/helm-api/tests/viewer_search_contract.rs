@@ -156,6 +156,7 @@ fn viewer_search_contract_bounded_result_round_trips_with_typed_state() {
             indexed_lines: 2,
         }),
         document_kind: None,
+        rich_preview: None,
     });
 
     let value = serde_json::to_value(&result).expect("viewer result serializes");
@@ -171,6 +172,113 @@ fn viewer_search_contract_bounded_result_round_trips_with_typed_state() {
     let round_tripped: QueryResult =
         serde_json::from_value(value).expect("viewer result deserializes");
     assert_eq!(round_tripped, result);
+}
+
+#[test]
+fn viewer_dev_preview_and_expanded_syntax_kinds_round_trip() {
+    let queries = [
+        json!({"ViewerDocumentPreview": {"target": "quick-view", "kind": "key-value"}}),
+        json!({"ViewerDocumentPreview": {"target": "view", "kind": "formatted-text"}}),
+    ];
+    for wire in queries {
+        let query: helm_api::Query = serde_json::from_value(wire.clone()).expect("preview query");
+        assert_eq!(serde_json::to_value(query).expect("wire query"), wire);
+    }
+
+    let answers = [
+        json!({"ViewerDocumentPreview": {"kind": "key-value", "preview": {
+            "status": "ready",
+            "value": {
+                "format": "dotenv",
+                "sections": [{
+                    "items": [
+                        {"kind": "comment", "text": "we run in development"},
+                        {"kind": "entry", "line": 2, "key": "NODE_ENV", "value": "development", "value_kind": "plain"},
+                        {"kind": "entry", "line": 5, "key": "PORT", "value": "4000", "value_kind": "number"}
+                    ]
+                }]
+            }
+        }}}),
+        json!({"ViewerDocumentPreview": {"kind": "key-value", "preview": {
+            "status": "raw-text",
+            "value": "key-value-too-large"
+        }}}),
+        json!({"ViewerDocumentPreview": {"kind": "formatted-text", "preview": {
+            "status": "ready",
+            "value": {
+                "language": "json",
+                "lines": ["{", "  \"port\": 4000", "}"],
+                "spans": [
+                    {"start": 4, "end": 10, "kind": "key"},
+                    {"start": 10, "end": 11, "kind": "operator"},
+                    {"start": 12, "end": 16, "kind": "number"}
+                ]
+            }
+        }}}),
+        json!({"ViewerDocumentPreview": {"kind": "formatted-text", "preview": {
+            "status": "raw-text",
+            "value": "formatted-invalid-syntax"
+        }}}),
+    ];
+    for wire in answers {
+        let answer: QueryResult = serde_json::from_value(wire.clone()).expect("preview answer");
+        assert_eq!(serde_json::to_value(answer).expect("wire answer"), wire);
+    }
+
+    for kind_wire in ["key", "type", "operator"] {
+        let parsed: helm_api::ViewSyntaxKind =
+            serde_json::from_value(json!(kind_wire)).expect("new syntax kind deserializes");
+        assert_eq!(
+            serde_json::to_value(parsed).expect("syntax kind serializes"),
+            json!(kind_wire)
+        );
+    }
+
+    let legacy_view: QueryResult = serde_json::from_value(json!({
+        "View": {
+            "path": "/.env",
+            "mode": "text",
+            "encoding": "utf8",
+            "file_size": 10,
+            "payload": {
+                "Text": {
+                    "lines": [],
+                    "spans": [],
+                    "exhausted": true
+                }
+            }
+        }
+    }))
+    .expect("legacy ViewResult without rich_preview still deserializes");
+    let QueryResult::View(view) = legacy_view else {
+        panic!("expected View");
+    };
+    assert_eq!(view.rich_preview, None);
+
+    let rich_view: QueryResult = serde_json::from_value(json!({
+        "View": {
+            "path": "/.env",
+            "mode": "text",
+            "encoding": "utf8",
+            "file_size": 10,
+            "payload": {
+                "Text": {
+                    "lines": [],
+                    "spans": [],
+                    "exhausted": true
+                }
+            },
+            "rich_preview": "key-value"
+        }
+    }))
+    .expect("ViewResult with rich_preview deserializes");
+    let QueryResult::View(view) = rich_view else {
+        panic!("expected View");
+    };
+    assert_eq!(
+        view.rich_preview,
+        Some(helm_api::ViewerDocumentKind::KeyValue)
+    );
 }
 
 #[test]

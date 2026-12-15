@@ -1,7 +1,7 @@
 ## 1. Wire Contract (`helm-api`)
 
-- [ ] 1.1 Extend `ViewSyntaxKind` with `Key`, `Type`, and `Operator`, add `rich_preview: Option<ViewerDocumentKind>` to `ViewResult`, and add `KeyValue` / `FormattedText` variants to `ViewerDocumentKind`, `ViewerDocumentPreview`, and `PreviewFallback` (plus `KeyValuePreview`, `KeyValueFormat`, `KeyValueSection`, `KeyValueItem`, `KeyValueKind`, `FormattedTextPreview`) in `crates/helm-api/src/lib.rs` and `crates/helm-api/src/viewer_preview.rs`; verify with `cargo test -p helm-api --jobs 2 -- --test-threads=2` after updating the committed API schema snapshot.
-- [ ] 1.2 Regenerate `apps/helm-desktop/frontend/src/generated/api.ts` (`npm run generate:api` in `apps/helm-desktop/frontend`) and verify TypeScript compilation cleanly recognizes the new union variants (`npm run typecheck`).
+- [x] 1.1 Extend `ViewSyntaxKind` with `Key`, `Type`, and `Operator`, add `rich_preview: Option<ViewerDocumentKind>` to `ViewResult`, and add `KeyValue` / `FormattedText` variants to `ViewerDocumentKind`, `ViewerDocumentPreview`, and `PreviewFallback` (plus `KeyValuePreview`, `KeyValueFormat`, `KeyValueSection`, `KeyValueItem`, `KeyValueKind`, `FormattedTextPreview`) in `crates/helm-api/src/lib.rs` and `crates/helm-api/src/viewer_preview.rs`; verify with `cargo test -p helm-api --jobs 2 -- --test-threads=2` after updating the committed API schema snapshot.
+- [x] 1.2 Regenerate `apps/helm-desktop/frontend/src/generated/api.ts` (`npm run generate:api` in `apps/helm-desktop/frontend`) and verify TypeScript compilation cleanly recognizes the new union variants (`npm run typecheck`).
 
 ## 2. Core Detection & Window-Local Syntax Lexer (`helm-core`)
 

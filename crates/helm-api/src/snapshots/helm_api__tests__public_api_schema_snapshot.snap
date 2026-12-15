@@ -9079,6 +9079,86 @@ expression: rendered
         }
       }
     },
+    "DocumentPreview_for_FormattedTextPreview": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "status",
+            "value"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "ready"
+              ]
+            },
+            "value": {
+              "$ref": "#/definitions/FormattedTextPreview"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "status",
+            "value"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "raw-text"
+              ]
+            },
+            "value": {
+              "$ref": "#/definitions/PreviewFallback"
+            }
+          }
+        }
+      ]
+    },
+    "DocumentPreview_for_KeyValuePreview": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "status",
+            "value"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "ready"
+              ]
+            },
+            "value": {
+              "$ref": "#/definitions/KeyValuePreview"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "status",
+            "value"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "raw-text"
+              ]
+            },
+            "value": {
+              "$ref": "#/definitions/PreviewFallback"
+            }
+          }
+        }
+      ]
+    },
     "DocumentPreview_for_MarkdownPreview": {
       "oneOf": [
         {
@@ -20006,6 +20086,31 @@ expression: rendered
         }
       ]
     },
+    "FormattedTextPreview": {
+      "type": "object",
+      "required": [
+        "language",
+        "lines",
+        "spans"
+      ],
+      "properties": {
+        "language": {
+          "type": "string"
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "spans": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ViewSyntaxSpan"
+          }
+        }
+      }
+    },
     "GitAheadBehind": {
       "type": "object",
       "required": [
@@ -22243,6 +22348,117 @@ expression: rendered
           "additionalProperties": false
         }
       ]
+    },
+    "KeyValueFormat": {
+      "type": "string",
+      "enum": [
+        "dotenv",
+        "ini",
+        "properties"
+      ]
+    },
+    "KeyValueItem": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "text"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "comment"
+              ]
+            },
+            "text": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "key",
+            "kind",
+            "line",
+            "value",
+            "value_kind"
+          ],
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "entry"
+              ]
+            },
+            "line": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "value": {
+              "type": "string"
+            },
+            "value_kind": {
+              "$ref": "#/definitions/KeyValueKind"
+            }
+          }
+        }
+      ]
+    },
+    "KeyValueKind": {
+      "type": "string",
+      "enum": [
+        "empty",
+        "boolean",
+        "number",
+        "url",
+        "quoted",
+        "plain"
+      ]
+    },
+    "KeyValuePreview": {
+      "type": "object",
+      "required": [
+        "format",
+        "sections"
+      ],
+      "properties": {
+        "format": {
+          "$ref": "#/definitions/KeyValueFormat"
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/KeyValueSection"
+          }
+        }
+      }
+    },
+    "KeyValueSection": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/KeyValueItem"
+          }
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
     },
     "KeychainOutcome": {
       "description": "The keychain half of a settled attempt. Never carries the secret.",
@@ -27204,7 +27420,14 @@ expression: rendered
         "markdown-too-large",
         "markdown-invalid-utf8",
         "markdown-too-complex",
-        "table-record-limit"
+        "table-record-limit",
+        "key-value-too-large",
+        "key-value-invalid-utf8",
+        "key-value-too-complex",
+        "formatted-too-large",
+        "formatted-invalid-utf8",
+        "formatted-too-complex",
+        "formatted-invalid-syntax"
       ]
     },
     "ProjectPlaceAddFavoriteArgs": {
@@ -38878,6 +39101,17 @@ expression: rendered
             }
           ]
         },
+        "rich_preview": {
+          "description": "Core-advertised rich preview kind when `Query::ViewerDocumentPreview` is available for this file (`markdown`, `pdf`, `key-value`, or `formatted-text`), or `None` when the file uses raw text/hex/table.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ViewerDocumentKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "search": {
           "description": "Bounded state for the active literal search, if any.",
           "anyOf": [
@@ -39099,6 +39333,27 @@ expression: rendered
           "enum": [
             "number"
           ]
+        },
+        {
+          "description": "Config/object/attribute key or property name.",
+          "type": "string",
+          "enum": [
+            "key"
+          ]
+        },
+        {
+          "description": "Type name, section header, markup tag, or diff hunk header.",
+          "type": "string",
+          "enum": [
+            "type"
+          ]
+        },
+        {
+          "description": "Assignment/delimiter operator, diff marker, or log severity marker.",
+          "type": "string",
+          "enum": [
+            "operator"
+          ]
         }
       ]
     },
@@ -39256,7 +39511,9 @@ expression: rendered
       "type": "string",
       "enum": [
         "markdown",
-        "pdf"
+        "pdf",
+        "key-value",
+        "formatted-text"
       ]
     },
     "ViewerDocumentPreview": {
@@ -39294,6 +39551,42 @@ expression: rendered
             },
             "preview": {
               "$ref": "#/definitions/PdfPreviewSnapshot"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "preview"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "key-value"
+              ]
+            },
+            "preview": {
+              "$ref": "#/definitions/DocumentPreview_for_KeyValuePreview"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "preview"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "formatted-text"
+              ]
+            },
+            "preview": {
+              "$ref": "#/definitions/DocumentPreview_for_FormattedTextPreview"
             }
           }
         }

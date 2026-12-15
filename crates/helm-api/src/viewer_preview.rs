@@ -99,6 +99,13 @@ pub enum PreviewFallback {
     MarkdownInvalidUtf8,
     MarkdownTooComplex,
     TableRecordLimit,
+    KeyValueTooLarge,
+    KeyValueInvalidUtf8,
+    KeyValueTooComplex,
+    FormattedTooLarge,
+    FormattedInvalidUtf8,
+    FormattedTooComplex,
+    FormattedInvalidSyntax,
 }
 
 impl std::fmt::Display for PreviewFallback {
@@ -108,8 +115,68 @@ impl std::fmt::Display for PreviewFallback {
             Self::MarkdownInvalidUtf8 => "markdown-invalid-utf8",
             Self::MarkdownTooComplex => "markdown-too-complex",
             Self::TableRecordLimit => "table-record-limit",
+            Self::KeyValueTooLarge => "key-value-too-large",
+            Self::KeyValueInvalidUtf8 => "key-value-invalid-utf8",
+            Self::KeyValueTooComplex => "key-value-too-complex",
+            Self::FormattedTooLarge => "formatted-too-large",
+            Self::FormattedInvalidUtf8 => "formatted-invalid-utf8",
+            Self::FormattedTooComplex => "formatted-too-complex",
+            Self::FormattedInvalidSyntax => "formatted-invalid-syntax",
         })
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeyValueFormat {
+    Dotenv,
+    Ini,
+    Properties,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeyValueKind {
+    Empty,
+    Boolean,
+    Number,
+    Url,
+    Quoted,
+    Plain,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum KeyValueItem {
+    Comment {
+        text: String,
+    },
+    Entry {
+        line: u64,
+        key: String,
+        value: String,
+        value_kind: KeyValueKind,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KeyValueSection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub items: Vec<KeyValueItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KeyValuePreview {
+    pub format: KeyValueFormat,
+    pub sections: Vec<KeyValueSection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FormattedTextPreview {
+    pub language: String,
+    pub lines: Vec<String>,
+    pub spans: Vec<crate::ViewSyntaxSpan>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -117,6 +184,8 @@ impl std::fmt::Display for PreviewFallback {
 pub enum ViewerDocumentKind {
     Markdown,
     Pdf,
+    KeyValue,
+    FormattedText,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -124,6 +193,8 @@ pub enum ViewerDocumentKind {
 pub enum ViewerDocumentPreview {
     Markdown(DocumentPreview<MarkdownPreview>),
     Pdf(PdfPreviewSnapshot),
+    KeyValue(DocumentPreview<KeyValuePreview>),
+    FormattedText(DocumentPreview<FormattedTextPreview>),
 }
 
 /// A single bounded page raster. Page indices start at one.

@@ -30,6 +30,7 @@ import type {
   ViewSearchArgs,
   ViewSearchNavigateArgs,
   ViewSearchState,
+  ViewSyntaxKind,
   ViewSyntaxSpan,
   ViewTargetArgs,
   ViewTextLine,
@@ -94,7 +95,7 @@ export const PREVIEW_SEARCH_POLL_MS = 80;
 /** One styled run within a rendered text line. */
 export interface PreviewSegment {
   text: string;
-  kind: "plain" | "keyword" | "comment" | "string" | "number";
+  kind: "plain" | ViewSyntaxKind;
   match?: "match" | "active";
 }
 
