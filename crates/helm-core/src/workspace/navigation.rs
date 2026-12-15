@@ -613,12 +613,15 @@ impl Workspace {
                 self.size_jobs.remove(&id);
                 self.previous_selections.remove(&id);
                 self.cancel_pending_cursor_continuity(id);
+                self.last_compare_notice = None;
+                self.prune_unused_git_revisions();
                 self.sync_quick_view();
                 self.mark_session_dirty();
                 Ok(())
             }
             helm_api::PaneRoute::Trash { filter, cursor } => {
                 let res = self.open_trash_tab(side, index, filter, cursor, mode);
+                self.last_compare_notice = None;
                 self.prune_unused_git_revisions();
                 res
             }
@@ -642,6 +645,7 @@ impl Workspace {
                 let id = self.next_tab_id();
                 let tab = Tab::catalogue(id, route)?;
                 self.open_beside_locked(side, index, tab);
+                self.last_compare_notice = None;
                 self.sync_folder_tree_follow();
                 self.sync_quick_view();
                 Ok(())
@@ -672,6 +676,7 @@ impl Workspace {
                 self.size_jobs.remove(&id);
                 self.previous_selections.remove(&id);
                 self.cancel_pending_cursor_continuity(id);
+                self.last_compare_notice = None;
                 self.prune_unused_git_revisions();
                 self.sync_quick_view();
                 self.mark_session_dirty();

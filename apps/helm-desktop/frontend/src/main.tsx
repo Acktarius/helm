@@ -5749,8 +5749,8 @@ function App(props: AppProps) {
           setStale(ws.right.active_tab, (n) => n + 1);
         }
         void query("Workspace").then((res) => {
-          if (res && typeof res === "object" && "Workspace" in res && res.Workspace.compare_notice) {
-            setMessage(res.Workspace.compare_notice);
+          if (res && typeof res === "object" && "Workspace" in res) {
+            setMessage(res.Workspace.compare_notice ?? null);
           }
         }).catch(() => {});
       }

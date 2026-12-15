@@ -1440,4 +1440,67 @@ mod tests {
         );
         assert_eq!(ws.mounted_git_revision_count(), MAX_OPEN_REVISION_MOUNTS);
     }
+
+    #[test]
+    fn history_back_onto_unavailable_route_unmounts_revision_and_clears_compare_notice() {
+        let Some(repo) = TempGitRepo::new() else {
+            return;
+        };
+        repo.write("doc.txt", "v1\n");
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-qm", "v1"]);
+        repo.git(&["tag", "v1"]);
+
+        let root_vpath = VPath::from_os_path(&repo.root).unwrap();
+        let mut ws =
+            Workspace::new(MountTable::platform_local(), root_vpath.clone(), root_vpath).unwrap();
+        ws.set_settings_store(crate::SettingsStore::at(
+            repo.root.join(".git/helm-test-settings.toml"),
+        ));
+        ws.set_git_enabled(true).unwrap();
+
+        // Put the opposite (Right) pane on an Unavailable route.
+        ws.navigate_route(
+            PaneSide::Right,
+            PaneRoute::Unavailable {
+                path: helm_api::VPathRepr::from("/offline/share"),
+                remote: None,
+                cause: helm_api::UnavailableCause::DeliberateDisconnect,
+                has_cached_context: false,
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            ws.column(PaneSide::Right).active().route(),
+            PaneRoute::Unavailable { .. }
+        ));
+
+        // Open a revision over that Unavailable tab so Back history records Unavailable.
+        ws.set_active_side(PaneSide::Left);
+        ws.open_git_revision("v1", Some(PaneSide::Right)).unwrap();
+        let _ = wait_ready(&ws, PaneSide::Right);
+        assert_eq!(ws.mounted_git_revision_count(), 1);
+
+        // Compare revision vs disk so `last_compare_notice` is populated.
+        ws.compare_directories(0).unwrap();
+        assert!(ws.last_compare_notice().is_some());
+
+        // Navigate Back onto Unavailable: must unmount the revision immediately
+        // and clear the stale compare notice.
+        ws.set_active_side(PaneSide::Right);
+        ws.history_back().unwrap();
+        assert!(matches!(
+            ws.column(PaneSide::Right).active().route(),
+            PaneRoute::Unavailable { .. }
+        ));
+        assert_eq!(
+            ws.mounted_git_revision_count(),
+            0,
+            "Unavailable navigation must prune the revision mount it left"
+        );
+        assert!(
+            ws.last_compare_notice().is_none(),
+            "Unavailable navigation must clear stale compare_notice"
+        );
+    }
 }
