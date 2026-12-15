@@ -35,7 +35,8 @@ export type ShellOverlayTarget =
   | "file-properties"
   | "open-with"
   | "system-menu"
-  | "git-history";
+  | "git-history"
+  | "git-revision";
 
 /** Which overlay the shell should open for this command id, if any. */
 export function shellOverlayForCommand(id: string): ShellOverlayTarget | null {
@@ -60,6 +61,7 @@ export function shellOverlayForCommand(id: string): ShellOverlayTarget | null {
   if (id === "file.open_with") return "open-with";
   if (id === "file.system_menu") return "system-menu";
   if (id === "git.file_history") return "git-history";
+  if (id === "git.open_revision") return "git-revision";
   return null;
 }
 
@@ -87,6 +89,14 @@ export function opensProjectPickerWithoutExecute(id: string): boolean {
   return id === "hotlist.project_add_favorite";
 }
 
+/** An argless `git.open_revision` opens the revision picker instead of failing on empty rev. */
+export function opensGitRevisionPickerWithoutExecute(id: string, args: unknown = null): boolean {
+  if (id !== "git.open_revision") return false;
+  if (args == null || typeof args !== "object") return true;
+  const rev = (args as { rev?: unknown }).rev;
+  return typeof rev !== "string" || rev.trim().length === 0;
+}
+
 /** Saved-favorite commands open All. Add from the palette opens Project. */
 export function hotlistPickerSource(id: string): "all" | "project" {
   return id === "hotlist.project_add_favorite" ? "project" : "all";
@@ -107,5 +117,7 @@ export function routeExecutedShellOverlay(
  * open the picker instead (same as the chord `needsHotlist` path).
  */
 export function shouldExecuteFromPalette(id: string): boolean {
-  return !requiresHotlistPicker(id) && !opensProjectPickerWithoutExecute(id);
+  return !requiresHotlistPicker(id)
+    && !opensProjectPickerWithoutExecute(id)
+    && !opensGitRevisionPickerWithoutExecute(id);
 }

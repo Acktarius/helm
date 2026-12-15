@@ -5,8 +5,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use helm_api::{GitRevisionRef, GitRevisionRefKind, GitRevisionsAnswer, MAX_GIT_REVISION_REFS};
-use helm_vcs::revision::{list_revisions, GitRevisionProvider, RevisionRefKind};
-use helm_vfs::{MountedProvider, ProviderKind, VPath, VfsName};
+use helm_vcs::revision::{list_revisions, resolve_revision, GitRevisionProvider, RevisionRefKind};
+use helm_vfs::{MountedProvider, ProviderKind, VPath, VfsName, VfsProvider};
 
 use crate::command::PaneSide;
 use crate::error::{CoreError, Result};
@@ -27,20 +27,52 @@ struct MountedRevision {
     mount_point: VPath,
     repo_root: PathBuf,
     commit_oid: String,
+    short_oid: String,
+    requested_ref: String,
 }
 
 #[derive(Default)]
 pub(super) struct GitRevisionMounts {
     mounts: Vec<MountedRevision>,
     next_id: u64,
+    prune_deferred: bool,
 }
 
 impl GitRevisionMounts {
+    pub(super) fn set_prune_deferred(&mut self, deferred: bool) {
+        self.prune_deferred = deferred;
+    }
+
     fn find(&self, repo_root: &Path, commit_oid: &str) -> Option<VPath> {
         self.mounts
             .iter()
             .find(|m| m.repo_root == repo_root && m.commit_oid == commit_oid)
             .map(|m| m.mount_point.clone())
+    }
+
+    fn find_entry(&self, repo_root: &Path, commit_oid: &str) -> Option<&MountedRevision> {
+        self.mounts
+            .iter()
+            .find(|m| m.repo_root == repo_root && m.commit_oid == commit_oid)
+    }
+
+    /// Look up the pinned [`TabRevision`] for any path inside a live revision mount.
+    pub(super) fn tab_revision_for(&self, path: &VPath) -> Option<TabRevision> {
+        let segs = path.segments();
+        self.mounts.iter().find_map(|entry| {
+            let prefix = entry.mount_point.segments();
+            if prefix.len() <= segs.len() && prefix == &segs[..prefix.len()] {
+                Some(TabRevision {
+                    mount_point: entry.mount_point.clone(),
+                    repo_root: entry.repo_root.to_string_lossy().into_owned(),
+                    commit_oid: entry.commit_oid.clone(),
+                    short_oid: entry.short_oid.clone(),
+                    requested_ref: entry.requested_ref.clone(),
+                })
+            } else {
+                None
+            }
+        })
     }
 
     fn allocate_mount_point(&mut self) -> VPath {
@@ -51,16 +83,38 @@ impl GitRevisionMounts {
         ])
     }
 
-    fn record(&mut self, mount_point: VPath, repo_root: PathBuf, commit_oid: String) {
+    fn record(
+        &mut self,
+        mount_point: VPath,
+        repo_root: PathBuf,
+        commit_oid: String,
+        short_oid: String,
+        requested_ref: String,
+    ) {
         self.mounts.push(MountedRevision {
             mount_point,
             repo_root,
             commit_oid,
+            short_oid,
+            requested_ref,
         });
+    }
+
+    fn remove_mount_point(&mut self, mount_point: &VPath, mounts: &MountedProvider) {
+        self.mounts
+            .retain(|entry| entry.mount_point != *mount_point);
+        mounts.unmount(mount_point);
     }
 
     fn len(&self) -> usize {
         self.mounts.len()
+    }
+
+    fn count_in(&self, referenced: &std::collections::HashSet<VPath>) -> usize {
+        self.mounts
+            .iter()
+            .filter(|entry| referenced.contains(&entry.mount_point))
+            .count()
     }
 
     fn retain_referenced(
@@ -215,12 +269,35 @@ impl Workspace {
                 }
                 Ok(())
             }
-            _ => {
-                if let Some(dest) = request.transfer_destination() {
-                    self.refuse_git_revision_write(dest, "file.write")?;
+            JobRequest::Pack { destination, .. } => {
+                self.refuse_git_revision_write(destination, "file.pack")
+            }
+            JobRequest::Unpack { destination, .. } => {
+                self.refuse_git_revision_write(destination, "file.unpack")
+            }
+            JobRequest::ChangeAttributes { targets, .. } => {
+                for target in targets {
+                    self.refuse_git_revision_write(target, "file.change_attributes")?;
                 }
                 Ok(())
             }
+            JobRequest::SplitFile {
+                destination_dir, ..
+            } => self.refuse_git_revision_write(destination_dir, "file.split"),
+            JobRequest::CombineFiles { destination, .. } => {
+                self.refuse_git_revision_write(destination, "file.combine")
+            }
+            JobRequest::TrashRestore { destination, .. } => {
+                if let helm_ops::TrashRestoreDestination::Folder(folder) = destination {
+                    self.refuse_git_revision_write(folder, "trash.restore_to")?;
+                }
+                Ok(())
+            }
+            JobRequest::TestArchive { .. }
+            | JobRequest::TrashPurge { .. }
+            | JobRequest::ElevatedRetry(_)
+            | JobRequest::Undo { .. }
+            | JobRequest::Redo { .. } => Ok(()),
         }
     }
 
@@ -230,20 +307,31 @@ impl Workspace {
         self.git_revisions.len()
     }
 
-    /// Unmount any Git revision provider no longer referenced by any open tab,
-    /// closing its long-lived `git cat-file --batch` worker immediately.
-    pub(super) fn prune_unused_git_revisions(&mut self) {
-        if self.git_revisions.len() == 0 {
-            return;
-        }
+    fn referenced_git_revision_mounts(
+        &self,
+        excluding_tab: Option<TabId>,
+    ) -> std::collections::HashSet<VPath> {
         let mut referenced = std::collections::HashSet::new();
         for side in [PaneSide::Left, PaneSide::Right] {
             for tab in self.column(side).tabs() {
+                if excluding_tab == Some(tab.id()) {
+                    continue;
+                }
                 if let Some(rev) = tab.git_revision() {
                     referenced.insert(rev.mount_point.clone());
                 }
             }
         }
+        referenced
+    }
+
+    /// Unmount any Git revision provider no longer referenced by any open tab,
+    /// closing its long-lived `git cat-file --batch` worker immediately.
+    pub(super) fn prune_unused_git_revisions(&mut self) {
+        if self.git_revisions.prune_deferred || self.git_revisions.len() == 0 {
+            return;
+        }
+        let referenced = self.referenced_git_revision_mounts(None);
         self.git_revisions
             .retain_referenced(&referenced, &self.mounts);
     }
@@ -320,11 +408,20 @@ impl Workspace {
         }
         let (repo_root, relative_path) = self.active_git_worktree_and_relative()?;
         let cancel = AtomicBool::new(false);
-        let provider = GitRevisionProvider::open_ref(&repo_root, rev, &cancel)
+        let resolved = resolve_revision(&repo_root, rev, &cancel)
             .map_err(|err| revision_refused(err.to_string()))?;
         let side = target_side.unwrap_or_else(|| self.active_side.other());
         let index = self.column(side).active_index();
-        self.install_git_revision_provider(side, index, provider, &relative_path, HistoryMode::Push)
+        self.install_git_revision(
+            side,
+            index,
+            &resolved.repo_root,
+            &resolved.commit_oid,
+            &resolved.short_oid,
+            &resolved.requested_ref,
+            &relative_path,
+            HistoryMode::Push,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -338,34 +435,33 @@ impl Workspace {
         relative_path: &str,
         mode: HistoryMode,
     ) -> Result<()> {
-        let cancel = AtomicBool::new(false);
-        let provider = GitRevisionProvider::open_commit(
-            Path::new(repo_root),
+        let canonical_root =
+            std::fs::canonicalize(repo_root).unwrap_or_else(|_| PathBuf::from(repo_root));
+        let short_oid = &commit_oid[..commit_oid.len().min(8)];
+        self.install_git_revision(
+            side,
+            index,
+            &canonical_root,
             commit_oid,
+            short_oid,
             requested_ref,
-            &cancel,
+            relative_path,
+            mode,
         )
-        .map_err(|err| revision_refused(err.to_string()))?;
-        self.install_git_revision_provider(side, index, provider, relative_path, mode)
     }
 
-    fn install_git_revision_provider(
+    #[allow(clippy::too_many_arguments)]
+    fn install_git_revision(
         &mut self,
         side: PaneSide,
         index: usize,
-        provider: GitRevisionProvider,
+        repo_root: &Path,
+        commit_oid: &str,
+        short_oid: &str,
+        requested_ref: &str,
         relative_path: &str,
         mode: HistoryMode,
     ) -> Result<()> {
-        let resolved = provider.resolved().clone();
-        let effective_rel = if !relative_path.is_empty() && provider.has_directory(relative_path) {
-            relative_path
-        } else {
-            ""
-        };
-        let mount_point = self.mount_git_revision_provider(provider)?;
-        let target = join_relative_path(&mount_point, effective_rel);
-
         let count = self.column(side).tabs().len();
         let tab_ref = self
             .column(side)
@@ -376,6 +472,8 @@ impl Workspace {
                 count,
             })?;
         let id = tab_ref.id();
+        let redirects = self.redirects_navigation(side, index, mode);
+        let replacing_tab = (!redirects).then_some(id);
         let (sort, filter, show_hidden) = tab_ref
             .file()
             .map(|file| {
@@ -394,9 +492,33 @@ impl Workspace {
                 false,
             ));
 
+        let (mount_point, tab_rev) = self.ensure_git_revision_mounted(
+            repo_root,
+            commit_oid,
+            short_oid,
+            requested_ref,
+            replacing_tab,
+        )?;
+        let effective_rel = if !relative_path.is_empty()
+            && self
+                .mounts
+                .metadata(&join_relative_path(&mount_point, relative_path))
+                .is_ok_and(|meta| meta.is_dir())
+        {
+            relative_path
+        } else {
+            ""
+        };
+        let target = join_relative_path(&mount_point, effective_rel);
+
         let locations = self.cached_drive_locations();
-        let session = open_session(&self.mounts, &target, &self.clock, &locations)?;
-        self.bus.spawn_pump(side, id, session.events());
+        let session = match open_session(&self.mounts, &target, &self.clock, &locations) {
+            Ok(session) => session,
+            Err(err) => {
+                self.prune_unused_git_revisions();
+                return Err(err);
+            }
+        };
         session.set_sort(sort.0, sort.1);
         if let Some(pattern) = filter {
             session.set_filter(&pattern);
@@ -404,51 +526,114 @@ impl Workspace {
         session.set_show_hidden(show_hidden);
         let has_parent = super::navigation::parent_target_of(&self.mounts, &target).is_some();
 
+        if redirects {
+            let new_id = self.next_tab_id();
+            self.bus.spawn_pump(side, new_id, session.events());
+            let mut new_tab = Tab::new(new_id, target, session);
+            new_tab.set_git_revision(Some(tab_rev));
+            new_tab.set_has_parent(has_parent);
+            self.open_beside_locked(side, index, new_tab);
+            self.last_compare_notice = None;
+            self.prune_unused_git_revisions();
+            self.sync_folder_tree_follow();
+            self.sync_quick_view();
+            return Ok(());
+        }
+
+        self.bus.spawn_pump(side, id, session.events());
         self.before_favorite_health_route_change(id);
         self.unregister_tab_usage(id);
-        let tab = self
-            .column_mut(side)
-            .tab_mut(index)
-            .ok_or(CoreError::TabIndexOutOfRange {
-                side: side_label(side),
-                index,
-                count,
-            })?;
-        tab.apply_navigation(target.clone(), session, mode);
-        tab.set_git_revision(Some(TabRevision {
-            mount_point,
-            repo_root: resolved.repo_root.to_string_lossy().into_owned(),
-            commit_oid: resolved.commit_oid,
-            short_oid: resolved.short_oid,
-            requested_ref: resolved.requested_ref,
-        }));
+        let tab = match self.column_mut(side).tab_mut(index) {
+            Some(tab) => tab,
+            None => {
+                self.prune_unused_git_revisions();
+                return Err(CoreError::TabIndexOutOfRange {
+                    side: side_label(side),
+                    index,
+                    count,
+                });
+            }
+        };
+        tab.apply_navigation(target, session, mode);
+        tab.set_git_revision(Some(tab_rev));
         tab.set_has_parent(has_parent);
         self.size_jobs.remove(&id);
+        self.last_compare_notice = None;
         self.prune_unused_git_revisions();
         self.mark_session_dirty();
         self.sync_quick_view();
         Ok(())
     }
 
-    fn mount_git_revision_provider(&mut self, provider: GitRevisionProvider) -> Result<VPath> {
-        let resolved = provider.resolved().clone();
-        if let Some(existing) = self
-            .git_revisions
-            .find(&resolved.repo_root, &resolved.commit_oid)
-        {
-            return Ok(existing);
+    fn ensure_git_revision_mounted(
+        &mut self,
+        repo_root: &Path,
+        commit_oid: &str,
+        short_oid: &str,
+        requested_ref: &str,
+        replacing_tab: Option<TabId>,
+    ) -> Result<(VPath, TabRevision)> {
+        if let Some(existing) = self.git_revisions.find(repo_root, commit_oid) {
+            return Ok((
+                existing.clone(),
+                TabRevision {
+                    mount_point: existing,
+                    repo_root: repo_root.to_string_lossy().into_owned(),
+                    commit_oid: commit_oid.to_owned(),
+                    short_oid: short_oid.to_owned(),
+                    requested_ref: requested_ref.to_owned(),
+                },
+            ));
         }
-        self.prune_unused_git_revisions();
-        if self.git_revisions.len() >= MAX_OPEN_REVISION_MOUNTS {
+
+        let referenced_by_others = self.referenced_git_revision_mounts(replacing_tab);
+        if self.git_revisions.count_in(&referenced_by_others) >= MAX_OPEN_REVISION_MOUNTS {
             return Err(revision_refused(format!(
                 "At most {MAX_OPEN_REVISION_MOUNTS} Git revisions can be open at once. Close a revision tab first."
             )));
         }
+
+        let cancel = AtomicBool::new(false);
+        let provider =
+            GitRevisionProvider::open_commit(repo_root, commit_oid, requested_ref, &cancel)
+                .map_err(|err| revision_refused(err.to_string()))?;
+        let resolved = provider.resolved().clone();
+        // Check again against canonical repo_root returned by Git.
+        if let Some(existing) = self
+            .git_revisions
+            .find(&resolved.repo_root, &resolved.commit_oid)
+        {
+            return Ok((
+                existing.clone(),
+                TabRevision {
+                    mount_point: existing,
+                    repo_root: resolved.repo_root.to_string_lossy().into_owned(),
+                    commit_oid: resolved.commit_oid,
+                    short_oid: resolved.short_oid,
+                    requested_ref: resolved.requested_ref,
+                },
+            ));
+        }
+
         let mount_point = self.git_revisions.allocate_mount_point();
         self.mounts.mount(mount_point.clone(), Arc::new(provider));
-        self.git_revisions
-            .record(mount_point.clone(), resolved.repo_root, resolved.commit_oid);
-        Ok(mount_point)
+        self.git_revisions.record(
+            mount_point.clone(),
+            resolved.repo_root.clone(),
+            resolved.commit_oid.clone(),
+            resolved.short_oid.clone(),
+            resolved.requested_ref.clone(),
+        );
+        Ok((
+            mount_point.clone(),
+            TabRevision {
+                mount_point,
+                repo_root: resolved.repo_root.to_string_lossy().into_owned(),
+                commit_oid: resolved.commit_oid,
+                short_oid: resolved.short_oid,
+                requested_ref: resolved.requested_ref,
+            },
+        ))
     }
 }
 
@@ -467,52 +652,95 @@ pub(super) fn restore_git_revision_tab(
     requested_ref: &str,
     relative_path: &str,
 ) -> std::result::Result<Tab, String> {
-    let cancel = AtomicBool::new(false);
-    let provider =
-        GitRevisionProvider::open_commit(Path::new(repo_root), commit_oid, requested_ref, &cancel)
-            .map_err(|err| err.to_string())?;
-    let resolved = provider.resolved().clone();
-    let effective_rel = if !relative_path.is_empty() && provider.has_directory(relative_path) {
-        relative_path
-    } else {
-        ""
-    };
-    let mount_point =
-        if let Some(existing) = git_revisions.find(&resolved.repo_root, &resolved.commit_oid) {
-            existing
+    let canonical_root =
+        std::fs::canonicalize(repo_root).unwrap_or_else(|_| PathBuf::from(repo_root));
+    let (mount_point, newly_mounted, tab_rev) =
+        if let Some(existing) = git_revisions.find_entry(&canonical_root, commit_oid) {
+            let point = existing.mount_point.clone();
+            let rev = TabRevision {
+                mount_point: point.clone(),
+                repo_root: existing.repo_root.to_string_lossy().into_owned(),
+                commit_oid: existing.commit_oid.clone(),
+                short_oid: existing.short_oid.clone(),
+                requested_ref: requested_ref.to_owned(),
+            };
+            (point, false, rev)
         } else {
             if git_revisions.len() >= MAX_OPEN_REVISION_MOUNTS {
                 return Err(format!(
                     "exceeded max open Git revision mounts ({MAX_OPEN_REVISION_MOUNTS})"
                 ));
             }
-            let point = git_revisions.allocate_mount_point();
-            mounts.mount(point.clone(), Arc::new(provider));
-            git_revisions.record(
-                point.clone(),
-                resolved.repo_root.clone(),
-                resolved.commit_oid.clone(),
-            );
-            point
-        };
-    let target = join_relative_path(&mount_point, effective_rel);
-    let (resolved_provider, provider_relative) =
-        mounts.resolve(&target).map_err(|err| err.to_string())?;
-    let policy = crate::ListingBudgets::default()
-        .for_class(crate::listing_deadline::ListingBudgetClass::Local);
-    let session: ListingSession =
-        open_resolved_session(resolved_provider, provider_relative, clock, policy)
+            let cancel = AtomicBool::new(false);
+            let provider = GitRevisionProvider::open_commit(
+                Path::new(repo_root),
+                commit_oid,
+                requested_ref,
+                &cancel,
+            )
             .map_err(|err| err.to_string())?;
+            let resolved = provider.resolved().clone();
+            if let Some(existing) = git_revisions.find(&resolved.repo_root, &resolved.commit_oid) {
+                let rev = TabRevision {
+                    mount_point: existing.clone(),
+                    repo_root: resolved.repo_root.to_string_lossy().into_owned(),
+                    commit_oid: resolved.commit_oid,
+                    short_oid: resolved.short_oid,
+                    requested_ref: resolved.requested_ref,
+                };
+                (existing, false, rev)
+            } else {
+                let point = git_revisions.allocate_mount_point();
+                mounts.mount(point.clone(), Arc::new(provider));
+                git_revisions.record(
+                    point.clone(),
+                    resolved.repo_root.clone(),
+                    resolved.commit_oid.clone(),
+                    resolved.short_oid.clone(),
+                    resolved.requested_ref.clone(),
+                );
+                let rev = TabRevision {
+                    mount_point: point.clone(),
+                    repo_root: resolved.repo_root.to_string_lossy().into_owned(),
+                    commit_oid: resolved.commit_oid,
+                    short_oid: resolved.short_oid,
+                    requested_ref: resolved.requested_ref,
+                };
+                (point, true, rev)
+            }
+        };
+
+    let effective_rel = if !relative_path.is_empty()
+        && mounts
+            .metadata(&join_relative_path(&mount_point, relative_path))
+            .is_ok_and(|meta| meta.is_dir())
+    {
+        relative_path
+    } else {
+        ""
+    };
+    let target = join_relative_path(&mount_point, effective_rel);
+    let session_result = (|| -> std::result::Result<ListingSession, String> {
+        let (resolved_provider, provider_relative) =
+            mounts.resolve(&target).map_err(|err| err.to_string())?;
+        let policy = crate::ListingBudgets::default()
+            .for_class(crate::listing_deadline::ListingBudgetClass::Local);
+        open_resolved_session(resolved_provider, provider_relative, clock, policy)
+            .map_err(|err| err.to_string())
+    })();
+    let session = match session_result {
+        Ok(session) => session,
+        Err(err) => {
+            if newly_mounted {
+                git_revisions.remove_mount_point(&mount_point, mounts);
+            }
+            return Err(err);
+        }
+    };
     bus.spawn_pump(side, id, session.events());
     let has_parent = super::navigation::parent_target_of(mounts, &target).is_some();
     let mut tab = Tab::new(id, target, session);
-    tab.set_git_revision(Some(TabRevision {
-        mount_point,
-        repo_root: resolved.repo_root.to_string_lossy().into_owned(),
-        commit_oid: resolved.commit_oid,
-        short_oid: resolved.short_oid,
-        requested_ref: resolved.requested_ref,
-    }));
+    tab.set_git_revision(Some(tab_rev));
     tab.set_has_parent(has_parent);
     Ok(tab)
 }
@@ -522,11 +750,14 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::process::Command;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     use helm_api::{GitRevisionsAnswer, PaneRoute, ProviderKind};
-    use helm_vfs::{MountTable, VPath};
+    use helm_vcs::revision::GitRevisionProvider;
+    use helm_vfs::{MountTable, MountedProvider, VPath, VfsName};
 
+    use super::MAX_OPEN_REVISION_MOUNTS;
     use crate::command::PaneSide;
     use crate::workspace::compare_dirs::COMPARE_NEEDS_SYNC_NOTICE;
     use crate::workspace::Workspace;
@@ -910,5 +1141,303 @@ mod tests {
             PaneRoute::GitRevision { commit_oid, .. } => assert_eq!(commit_oid, v1_oid),
             other => panic!("expected remounted GitRevision route, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn wire_submit_job_import_files_and_pack_refuse_git_revision_writes() {
+        let Some(repo) = TempGitRepo::new() else {
+            return;
+        };
+        repo.write("doc.txt", "v1\n");
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-qm", "v1"]);
+        repo.git(&["tag", "v1"]);
+
+        let root_vpath = VPath::from_os_path(&repo.root).unwrap();
+        let mut ws = Workspace::new(
+            MountTable::platform_local(),
+            root_vpath.clone(),
+            root_vpath.clone(),
+        )
+        .unwrap();
+        let engine = Arc::new(helm_ops::Engine::new(ws.vfs_provider(), |_| {}));
+        ws.attach_engine(engine);
+        ws.set_settings_store(crate::SettingsStore::at(
+            repo.root.join(".git/helm-test-settings.toml"),
+        ));
+        ws.set_git_enabled(true).unwrap();
+
+        ws.open_git_revision("v1", Some(PaneSide::Right)).unwrap();
+        let _ = wait_ready(&ws, PaneSide::Right);
+        let rev_root = ws
+            .column(PaneSide::Right)
+            .active()
+            .file()
+            .unwrap()
+            .path()
+            .clone();
+        let mut local_doc = root_vpath.clone();
+        local_doc.push(VfsName::from("doc.txt"));
+        let mut rev_doc = rev_root.clone();
+        rev_doc.push(VfsName::from("doc.txt"));
+        let mut rev_archive = rev_root.clone();
+        rev_archive.push(VfsName::from("out.zip"));
+
+        let reg = crate::workspace::commands::build_registry().unwrap();
+
+        // 1. Wire `Command::SubmitJob` Copy, Pack, and Unpack into revision refused upfront.
+        let wire_jobs = vec![
+            helm_api::JobSubmission::Copy {
+                sources: vec![helm_api::VPathRepr::from(local_doc.display())],
+                destination: helm_api::VPathRepr::from(rev_root.display()),
+                options: helm_api::TransferOptions::default(),
+            },
+            helm_api::JobSubmission::Pack {
+                sources: vec![helm_api::VPathRepr::from(local_doc.display())],
+                destination: helm_api::VPathRepr::from(rev_archive.display()),
+                encryption: None,
+                password: None,
+            },
+            helm_api::JobSubmission::Unpack {
+                sources: vec![helm_api::VPathRepr::from(local_doc.display())],
+                destination: helm_api::VPathRepr::from(rev_root.display()),
+                each_to_separate_subdir: false,
+                preserve_paths: true,
+                filter: None,
+                fast_write: None,
+            },
+        ];
+        for submission in wire_jobs {
+            let err = crate::dispatch::handle_command(
+                &mut ws,
+                &reg,
+                helm_api::Command::SubmitJob {
+                    submission,
+                    conflict: helm_api::ConflictPolicy::Ask,
+                    error: helm_api::ErrorPolicy::Ask,
+                },
+            )
+            .unwrap_err();
+            assert!(err.reason.to_lowercase().contains("read-only"), "{err:?}");
+        }
+
+        // 2. Direct `refuse_git_revision_job` coverage for ChangeAttributes, SplitFile,
+        //    CombineFiles, TrashRestore, and PublishLocalFile.
+        let extra_requests = vec![
+            helm_ops::JobRequest::ChangeAttributes {
+                targets: vec![rev_doc.clone()],
+                recursive: false,
+                attributes: helm_vfs::SetAttributesRequest::default(),
+            },
+            helm_ops::JobRequest::SplitFile {
+                source: local_doc.clone(),
+                destination_dir: rev_root.clone(),
+                part_size_bytes: 1024,
+                manifest: helm_ops::SplitManifestKind::None,
+            },
+            helm_ops::JobRequest::CombineFiles {
+                source: helm_ops::CombineSource::Starter(local_doc.clone()),
+                destination: rev_doc.clone(),
+                verify_manifest: false,
+            },
+            helm_ops::JobRequest::TrashRestore {
+                items: Vec::new(),
+                destination: helm_ops::TrashRestoreDestination::Folder(rev_root.clone()),
+            },
+            helm_ops::JobRequest::PublishLocalFile {
+                source: None,
+                target: rev_doc,
+                expected_source_sha256: None,
+                max_source_bytes: None,
+            },
+        ];
+        for req in extra_requests {
+            let err = ws.refuse_git_revision_job(&req).unwrap_err();
+            assert!(
+                err.to_string().to_lowercase().contains("read-only"),
+                "{err}"
+            );
+        }
+
+        // 3. Wire `Command::ImportFiles` into revision refused upfront.
+        let local_os_doc = repo.root.join("doc.txt").to_string_lossy().into_owned();
+        let right_tab_id = ws.column(PaneSide::Right).active().id();
+        let err = crate::dispatch::handle_command(
+            &mut ws,
+            &reg,
+            helm_api::Command::ImportFiles {
+                destination: helm_api::FileDestination {
+                    pane: helm_api::PaneSide::Right,
+                    tab: right_tab_id,
+                    path: helm_api::VPathRepr::from(rev_root.display()),
+                    source_id: None,
+                    row: None,
+                },
+                sources: vec![local_os_doc],
+                intent: helm_api::FileTransferIntent::Copy,
+                conflict: helm_api::ConflictPolicy::Ask,
+                error: helm_api::ErrorPolicy::Ask,
+                options: helm_api::TransferOptions::default(),
+            },
+        )
+        .unwrap_err();
+        assert!(err.reason.to_lowercase().contains("read-only"), "{err:?}");
+    }
+
+    #[test]
+    fn swap_open_in_other_pane_new_tab_and_parent_boundary_preserve_revision_mount() {
+        let Some(repo) = TempGitRepo::new() else {
+            return;
+        };
+        repo.write("sub/doc.txt", "v1\n");
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-qm", "v1"]);
+        let v1_oid = repo.git(&["rev-parse", "HEAD"]);
+        repo.git(&["tag", "v1"]);
+
+        let root_vpath = VPath::from_os_path(&repo.root).unwrap();
+        let mut ws = Workspace::new(
+            MountTable::platform_local(),
+            root_vpath.clone(),
+            root_vpath.clone(),
+        )
+        .unwrap();
+        ws.set_settings_store(crate::SettingsStore::at(
+            repo.root.join(".git/helm-test-settings.toml"),
+        ));
+        ws.set_git_enabled(true).unwrap();
+
+        ws.open_git_revision("v1", Some(PaneSide::Left)).unwrap();
+        let _ = wait_ready(&ws, PaneSide::Left);
+        let rev_root = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .unwrap()
+            .path()
+            .clone();
+
+        // 1. Even if `/` is mounted as a Local provider (Unix layout),
+        //    parent_target_of must stop at the revision mount root.
+        let unix_like_mounts = MountedProvider::new(MountTable::platform_local());
+        unix_like_mounts.mount(VPath::root(), Arc::new(helm_testkit::FakeVfs::default()));
+        let cancel = AtomicBool::new(false);
+        let prov = GitRevisionProvider::open_ref(&repo.root, "v1", &cancel).unwrap();
+        let synthetic =
+            VPath::from_segments(vec![VfsName::from("git-revision"), VfsName::from("1")]);
+        unix_like_mounts.mount(synthetic.clone(), Arc::new(prov));
+        assert_eq!(
+            super::super::navigation::parent_target_of(&unix_like_mounts, &synthetic),
+            None,
+            "parent at revision root must stop even when `/` is mounted"
+        );
+        let mut sub_in_rev = synthetic.clone();
+        sub_in_rev.push(VfsName::from("sub"));
+        assert_eq!(
+            super::super::navigation::parent_target_of(&unix_like_mounts, &sub_in_rev),
+            Some(synthetic),
+            "parent inside revision subfolder still ascends to revision root"
+        );
+
+        // 2. `swap_panes` must keep the revision mount alive and preserve `PaneRoute::GitRevision`
+        //    on the destination pane!
+        ws.swap_panes().unwrap();
+        assert_eq!(ws.mounted_git_revision_count(), 1);
+        match ws.column(PaneSide::Right).active().route() {
+            PaneRoute::GitRevision { commit_oid, .. } => assert_eq!(commit_oid, v1_oid),
+            other => panic!("expected Right to hold GitRevision after swap, got {other:?}"),
+        }
+
+        // 3. `tab.new` on a revision tab duplicates the pinned revision cleanly.
+        ws.new_tab(PaneSide::Right).unwrap();
+        assert_eq!(ws.column(PaneSide::Right).tabs().len(), 2);
+        match ws.column(PaneSide::Right).active().route() {
+            PaneRoute::GitRevision { commit_oid, .. } => assert_eq!(commit_oid, v1_oid),
+            other => panic!("expected duplicated tab to hold GitRevision, got {other:?}"),
+        }
+
+        // 4. `open_in_other_pane` on `sub` inside the revision attaches `TabRevision`
+        //    so leaving/closing the original tab does not unmount the other pane.
+        let mut sub_path = rev_root;
+        sub_path.push(VfsName::from("sub"));
+        ws.navigate(PaneSide::Left, sub_path).unwrap();
+        match ws.column(PaneSide::Left).active().route() {
+            PaneRoute::GitRevision {
+                commit_oid,
+                relative_path,
+                ..
+            } => {
+                assert_eq!(commit_oid, v1_oid);
+                assert_eq!(relative_path, "sub");
+            }
+            other => panic!("expected Left to attach GitRevision, got {other:?}"),
+        }
+        // Navigate both Right tabs back to local disk; Left must still keep the mount alive!
+        ws.navigate(PaneSide::Right, root_vpath.clone()).unwrap();
+        ws.close_tab(PaneSide::Right, 1).unwrap();
+        ws.navigate(PaneSide::Right, root_vpath).unwrap();
+        assert_eq!(
+            ws.mounted_git_revision_count(),
+            1,
+            "mount must stay alive while Left holds a subfolder of the revision"
+        );
+    }
+
+    #[test]
+    fn mount_cap_allows_replacing_sole_holder_tab_at_max_open_mounts() {
+        let Some(repo) = TempGitRepo::new() else {
+            return;
+        };
+        let mut tags = Vec::new();
+        for i in 0..=MAX_OPEN_REVISION_MOUNTS {
+            repo.write("n.txt", &format!("commit {i}\n"));
+            repo.git(&["add", "."]);
+            repo.git(&["commit", "-qm", &format!("c{i}")]);
+            let tag = format!("c{i}");
+            repo.git(&["tag", &tag]);
+            tags.push(tag);
+        }
+
+        let root_vpath = VPath::from_os_path(&repo.root).unwrap();
+        let mut ws = Workspace::new(
+            MountTable::platform_local(),
+            root_vpath.clone(),
+            root_vpath.clone(),
+        )
+        .unwrap();
+        ws.set_settings_store(crate::SettingsStore::at(
+            repo.root.join(".git/helm-test-settings.toml"),
+        ));
+        ws.set_git_enabled(true).unwrap();
+
+        // Open 16 distinct commits across 16 tabs on the Right pane.
+        for (idx, tag) in tags.iter().take(MAX_OPEN_REVISION_MOUNTS).enumerate() {
+            if idx > 0 {
+                ws.set_active_side(PaneSide::Left);
+                ws.new_tab(PaneSide::Right).unwrap();
+            }
+            ws.set_active_side(PaneSide::Left);
+            ws.open_git_revision(tag, Some(PaneSide::Right)).unwrap();
+        }
+        assert_eq!(ws.mounted_git_revision_count(), MAX_OPEN_REVISION_MOUNTS);
+
+        // Replacing the active Right tab (sole holder of c15) with c16 MUST succeed
+        // and leave 16 mounted revisions.
+        ws.set_active_side(PaneSide::Left);
+        ws.open_git_revision(&tags[MAX_OPEN_REVISION_MOUNTS], Some(PaneSide::Right))
+            .unwrap();
+        assert_eq!(ws.mounted_git_revision_count(), MAX_OPEN_REVISION_MOUNTS);
+
+        // Opening a 17th distinct commit (c15 again) in the Left tab while all 16
+        // Right tabs hold 16 distinct commits MUST be refused cleanly.
+        let err = ws
+            .open_git_revision(&tags[MAX_OPEN_REVISION_MOUNTS - 1], Some(PaneSide::Left))
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains(&MAX_OPEN_REVISION_MOUNTS.to_string()),
+            "expected cap error, got {err}"
+        );
+        assert_eq!(ws.mounted_git_revision_count(), MAX_OPEN_REVISION_MOUNTS);
     }
 }

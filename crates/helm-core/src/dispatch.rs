@@ -800,6 +800,7 @@ fn handle_command_core(
             error,
         } => {
             let request = workspace.import_files_request(destination, sources, intent)?;
+            workspace.refuse_git_revision_job(&request)?;
             // The capture seam (`workspace::reconcile`): the marks and view
             // context this request was accepted with, recorded here where both
             // the sources and their destinations are still known.
@@ -856,6 +857,7 @@ fn handle_command_core(
                 None
             };
             let request = to_job_request(submission)?;
+            workspace.refuse_git_revision_job(&request)?;
             // Same capture seam as `Command::ImportFiles` above.
             let capture = workspace.plan_operation_capture(&request);
             let spec = helm_ops::JobSpec::new(request, conflict)

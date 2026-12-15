@@ -1,0 +1,21 @@
+{
+  "change": "git-revision-browse",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "helm-cli-product-loop",
+      "cmd": "cargo test -p helm-cli --test integration git_revision_browse:: --jobs 2 -- --test-threads=2",
+      "expect": "2 passed; 0 failed"
+    },
+    {
+      "name": "helm-tui-picker-and-header",
+      "cmd": "cargo test -p helm-tui --lib git_revision:: --jobs 2 -- --test-threads=2",
+      "expect": "2 passed; 0 failed"
+    },
+    {
+      "name": "helm-desktop-routes-and-picker",
+      "cmd": "npx --prefix apps/helm-desktop/frontend vitest run --root apps/helm-desktop/frontend src/paneRoutes.test.ts src/overlays/routing.test.ts src/overlays/GitRevisionOverlay.test.ts",
+      "expect": "20 passed"
+    }
+  ]
+}

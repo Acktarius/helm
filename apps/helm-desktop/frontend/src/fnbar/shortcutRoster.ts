@@ -137,7 +137,7 @@ export function trashRouteUnavailableReason(_id: string): string {
  */
 export function shortcutRosterButtonsForRoute(
   commands: readonly CommandInfo[],
-  routeKind?: "file" | "network" | "server" | "unavailable" | "trash",
+  routeKind?: "file" | "git_revision" | "network" | "server" | "unavailable" | "trash",
 ): ShortcutButton[] {
   const base = shortcutRosterButtons(commands);
   if (routeKind !== "trash") return base;

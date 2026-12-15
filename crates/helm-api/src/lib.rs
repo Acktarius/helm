@@ -1641,12 +1641,6 @@ pub struct DestinationRow {
     pub generation: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_token: Option<String>,
-    /// Optional provider-scoped content identity (e.g. Git blob/tree object ID).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content_identity: Option<String>,
-    /// Explicit non-ordinary entry marker (e.g. Git submodule or Git LFS pointer).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub entry_kind: Option<RowEntryKind>,
 }
 
 /// Cut only records intent; a move starts when an import is submitted.

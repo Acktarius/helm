@@ -60,6 +60,8 @@ impl Workspace {
         if let Err(error) = self.navigate_route_tab(side, index, closed.route, HistoryMode::Push) {
             let id = self.column(side).active().id();
             self.column_mut(side).close_tab(index)?;
+            self.last_compare_notice = None;
+            self.prune_unused_git_revisions();
             self.prune_unused_archive_mounts();
             self.forget_tab_state(id);
             self.sync_folder_tree_follow();
@@ -173,7 +175,10 @@ impl Workspace {
             self.note_project_places(side);
             return Ok(());
         }
-        if !matches!(route, helm_api::PaneRoute::File { .. }) {
+        if !matches!(
+            route,
+            helm_api::PaneRoute::File { .. } | helm_api::PaneRoute::GitRevision { .. }
+        ) {
             let id = self.alloc_tab_id();
             let tab = Tab::catalogue(id, route)?;
             self.column_mut(side).push_tab(tab);
@@ -182,6 +187,7 @@ impl Workspace {
             self.note_project_places(side);
             return Ok(());
         }
+        let git_rev = self.column(side).active().git_revision().cloned();
         let path = self.column(side).active().file()?.path().clone();
         let locations = self.cached_drive_locations();
         let known_dir_size = self.known_dir_size_for(&path);
@@ -226,6 +232,7 @@ impl Workspace {
         let has_parent = super::navigation::parent_target_of(&self.mounts, &path).is_some();
         let mut tab = Tab::new(id, path, session);
         tab.set_has_parent(has_parent);
+        tab.set_git_revision(git_rev);
         if let helm_api::PaneRoute::File { remote, .. } = route {
             tab.set_remote_identity(remote);
         }
@@ -271,6 +278,7 @@ impl Workspace {
         if let Some(id) = closing {
             self.forget_tab_state(id);
         }
+        self.last_compare_notice = None;
         self.prune_unused_git_revisions();
         self.sync_folder_tree_follow();
         self.mark_session_dirty();
@@ -391,6 +399,7 @@ impl Workspace {
         for tab in closed {
             self.forget_tab_state(tab.id());
         }
+        self.last_compare_notice = None;
         self.prune_unused_git_revisions();
         self.mark_session_dirty();
         Ok(())

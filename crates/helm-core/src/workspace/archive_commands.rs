@@ -318,6 +318,7 @@ fn pack(ws: &mut Workspace, args: PackArgs) -> Result<()> {
         sources,
         destination,
     };
+    ws.refuse_git_revision_job(&request)?;
     let capture = ws.plan_operation_capture(&request);
     let engine = ws.engine().ok_or(CoreError::NoEngine)?;
     let job = submit_pack(

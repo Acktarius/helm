@@ -56,6 +56,11 @@ describe("shellOverlayForCommand", () => {
     expect(shellOverlayForCommand("file.system_menu")).toBe("system-menu");
   });
 
+  it("opens git-revision picker for git.open_revision without blind execute", () => {
+    expect(shellOverlayForCommand("git.open_revision")).toBe("git-revision");
+    expect(shouldExecuteFromPalette("git.open_revision")).toBe(false);
+  });
+
   it("returns null for ordinary workspace commands", () => {
     expect(shellOverlayForCommand("nav.parent")).toBeNull();
     // ui.theme_cycle is a UI entry-point no-op too, but it re-applies the

@@ -193,7 +193,7 @@ export function CataloguePanel(props: CataloguePanelProps) {
   // to `UnavailablePanel` (workspace-network-recovery task 5.1) before this
   // fallback, so an Unavailable route never reaches here in practice.
   const routeFilter = () =>
-    props.route.kind === "file" || props.route.kind === "unavailable"
+    props.route.kind === "file" || props.route.kind === "git_revision" || props.route.kind === "unavailable"
       ? ""
       : props.route.filter ?? "";
   const filterText = () => draftFilter() ?? routeFilter();

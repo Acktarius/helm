@@ -1960,6 +1960,11 @@ export function FilePanel(props: FilePanelProps) {
                   </button>
                 </>
               }</For>
+              <Show when={snapshot().git_revision?.read_only}>
+                <span class="panel__revision-ro" data-testid={`pane-${props.side}-git-revision-ro`}>
+                  Read-only
+                </span>
+              </Show>
             </nav>
             <Show when={crumbMenuOpen() && hiddenCrumbs() > 0}>
               <div class="panel__breadcrumb-menu" role="menu" id={`pane-${props.side}-breadcrumb-menu`} ref={crumbMenu}
@@ -2426,6 +2431,22 @@ export function FilePanel(props: FilePanelProps) {
                               "Waiting" on purpose: a staged Cut has removed
                               nothing, and a pasted one is not finished until
                               core proves each source moved. */}
+                          <Show when={entry().row.entry_kind}>
+                            {(kind) => (
+                              <span
+                                class="row__entry-kind"
+                                data-testid={
+                                  kind().kind === "git_submodule"
+                                    ? "row-entry-kind-submodule"
+                                    : "row-entry-kind-lfs"
+                                }
+                              >
+                                {kind().kind === "git_submodule"
+                                  ? `Submodule ${(kind() as Extract<NonNullable<Row["entry_kind"]>, { kind: "git_submodule" }>).short_commit}`
+                                  : "LFS pointer"}
+                              </span>
+                            )}
+                          </Show>
                           <Show when={entry().row.pending_cut}>
                             <span
                               class="row__cut"

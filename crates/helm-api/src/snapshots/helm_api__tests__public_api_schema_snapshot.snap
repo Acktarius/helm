@@ -8385,24 +8385,6 @@ expression: rendered
         "index"
       ],
       "properties": {
-        "content_identity": {
-          "description": "Optional provider-scoped content identity (e.g. Git blob/tree object ID).",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "entry_kind": {
-          "description": "Explicit non-ordinary entry marker (e.g. Git submodule or Git LFS pointer).",
-          "anyOf": [
-            {
-              "$ref": "#/definitions/RowEntryKind"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "entry_token": {
           "type": [
             "string",

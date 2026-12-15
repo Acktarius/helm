@@ -118,10 +118,9 @@ fn compare_views(
             }
             [Entry(a), Entry(b)] if a.regular && b.regular => match mode {
                 CompareMode::ContentIdentity => {
-                    if let (Some(a_id), Some(b_id)) =
-                        (a.content_identity.as_deref(), b.content_identity.as_deref())
-                    {
-                        if a_id != b_id {
+                    match (a.content_identity.as_deref(), b.content_identity.as_deref()) {
+                        (Some(a_id), Some(b_id)) if a_id == b_id => {}
+                        _ => {
                             left.insert(a.id);
                             right.insert(b.id);
                         }

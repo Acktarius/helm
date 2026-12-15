@@ -9,7 +9,12 @@ import type { WithArchivePassword } from "./keys/archivePasswords";
 import { requiresInlineRename, requiresNamePrompt } from "./keys/namePrompt";
 import type { ChosenScope } from "./generated/api";
 import { captureFolderContext, requiresHotlistPicker, showProjectPlacesFile } from "./overlays/hotlist";
-import { opensFindPanelWithoutExecute, opensProjectPickerWithoutExecute, opensQuickMenuWithoutExecute } from "./overlays/routing";
+import {
+  opensFindPanelWithoutExecute,
+  opensGitRevisionPickerWithoutExecute,
+  opensProjectPickerWithoutExecute,
+  opensQuickMenuWithoutExecute,
+} from "./overlays/routing";
 
 interface ShellConfirmDeleteGate {
   mark: (tab: number | null) => ChosenSetMark;
@@ -71,7 +76,12 @@ export async function routeShellCommand(
   }
   // Shell chrome invokes find.start with no args — open the panel, never
   // start a match-all walk (overlays/routing.ts, opensFindPanelWithoutExecute).
-  if (opensFindPanelWithoutExecute(id) || opensQuickMenuWithoutExecute(id) || opensProjectPickerWithoutExecute(id)) {
+  if (
+    opensFindPanelWithoutExecute(id)
+    || opensQuickMenuWithoutExecute(id)
+    || opensProjectPickerWithoutExecute(id)
+    || opensGitRevisionPickerWithoutExecute(id)
+  ) {
     dependencies.onExecuted(id);
     return { kind: "executed" };
   }

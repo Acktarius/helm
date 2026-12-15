@@ -30,8 +30,17 @@ pub(crate) fn parent_target_of(mounts: &MountedProvider, path: &VPath) -> Option
     if segments.is_empty() {
         return None;
     }
+    let current_kind = mounts.provider_kind_at(path).ok();
     let target = VPath::from_segments(segments[..segments.len() - 1].to_vec());
     mounts.resolve(&target).ok()?;
+    // A Git revision mount is a synthetic root (`/git-revision/<id>`). Even on
+    // Unix where `/` is mounted as Local, stepping up must never walk out of
+    // the revision mount into the local filesystem root.
+    if current_kind == Some(helm_vfs::ProviderKind::GitRevision)
+        && mounts.provider_kind_at(&target).ok() != Some(helm_vfs::ProviderKind::GitRevision)
+    {
+        return None;
+    }
     Some(target)
 }
 
@@ -402,6 +411,15 @@ impl Workspace {
         {
             new_session.set_sort(key, direction);
         }
+        let preserved_rev = self
+            .git_revisions
+            .tab_revision_for(&target)
+            .map(|fallback| {
+                tab.git_revision()
+                    .filter(|existing| existing.mount_point == fallback.mount_point)
+                    .cloned()
+                    .unwrap_or(fallback)
+            });
         if redirects {
             // UX-31: a locked tab keeps its folder; the destination opens in
             // a new tab beside it, already at the target.
@@ -415,7 +433,9 @@ impl Workspace {
             let mut tab = Tab::new(id, target, new_session);
             tab.set_has_parent(has_parent);
             tab.set_remote_identity(remote);
+            tab.set_git_revision(preserved_rev);
             let at = self.open_beside_locked(side, index, tab);
+            self.last_compare_notice = None;
             self.sync_folder_tree_follow();
             self.sync_quick_view();
             let history = matches!(mode, HistoryMode::Back | HistoryMode::Forward);
@@ -442,8 +462,10 @@ impl Workspace {
         if let Some(tab) = self.column_mut(side).tab_mut(index) {
             tab.apply_navigation(target, new_session, mode);
             tab.set_remote_identity(remote);
+            tab.set_git_revision(preserved_rev);
             tab.set_has_parent(has_parent);
         }
+        self.last_compare_notice = None;
         // Drop (and so cancel — see `SizeJobHandle`) any `select.toggle_size`
         // job outstanding for this tab: its `EntryId` and target path belong
         // to the enumeration this navigation just superseded, so a computed
@@ -873,12 +895,32 @@ impl Workspace {
     pub fn swap_panes(&mut self) -> Result<()> {
         let left_path = self.left.active().file()?.path().clone();
         let right_path = self.right.active().file()?.path().clone();
+        let left_rev = self.left.active().git_revision().cloned();
+        let right_rev = self.right.active().git_revision().cloned();
         let left_index = self.left.active_index();
         let right_index = self.right.active_index();
 
-        self.navigate_tab(PaneSide::Left, left_index, right_path, HistoryMode::Push)?;
-        self.navigate_tab(PaneSide::Right, right_index, left_path, HistoryMode::Push)?;
-        Ok(())
+        // Keep any Git revision mount held by left alive until right has also
+        // attached to it, then prune once after both legs finish.
+        self.git_revisions.set_prune_deferred(true);
+        let outcome = (|| {
+            self.navigate_tab(PaneSide::Left, left_index, right_path, HistoryMode::Push)?;
+            if let Some(rev) = right_rev {
+                if let Some(tab) = self.left.tab_mut(self.left.active_index()) {
+                    tab.set_git_revision(Some(rev));
+                }
+            }
+            self.navigate_tab(PaneSide::Right, right_index, left_path, HistoryMode::Push)?;
+            if let Some(rev) = left_rev {
+                if let Some(tab) = self.right.tab_mut(self.right.active_index()) {
+                    tab.set_git_revision(Some(rev));
+                }
+            }
+            Ok(())
+        })();
+        self.git_revisions.set_prune_deferred(false);
+        self.prune_unused_git_revisions();
+        outcome
     }
 
     /// `nav.open_in_other_pane`: open the directory (or allowlisted archive)
@@ -890,9 +932,21 @@ impl Workspace {
     pub fn open_in_other_pane(&mut self, target_side: PaneSide) -> Result<()> {
         let source_side = target_side.other();
         let source = self.column(source_side).active();
+        let source_rev = source.git_revision().cloned();
         let index = self.column(target_side).active_index();
         if let Some(target) = cursor_target(source) {
             self.navigate_tab(target_side, index, target, HistoryMode::Push)?;
+            if let Some(rev) = source_rev {
+                let active_target = self.column(target_side).active_index();
+                if let Some(tab) = self.column_mut(target_side).tab_mut(active_target) {
+                    if tab
+                        .git_revision()
+                        .is_some_and(|r| r.mount_point == rev.mount_point)
+                    {
+                        tab.set_git_revision(Some(rev));
+                    }
+                }
+            }
             self.queue_first_row_landing(target_side, index);
             return Ok(());
         }
@@ -910,7 +964,10 @@ impl Workspace {
     /// route.
     pub fn match_other_pane(&mut self) -> Result<()> {
         let route = self.active_tab().route();
-        let is_file = matches!(route, helm_api::PaneRoute::File { .. });
+        let is_file = matches!(
+            route,
+            helm_api::PaneRoute::File { .. } | helm_api::PaneRoute::GitRevision { .. }
+        );
         let target_side = self.active_side.other();
         self.navigate_route(target_side, route)?;
         if is_file {

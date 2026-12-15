@@ -104,6 +104,7 @@ impl Workspace {
     }
 
     fn prepare_edit_write(&mut self, id: &str, source: VPath, force: bool) -> Result<Pending> {
+        self.refuse_git_revision_write(&source, "file.edit")?;
         self.mount_original_edit_archive(id, &source)?;
         let session = self.edit_sessions.get(id)?;
         self.check_edit_route(session, &source)?;

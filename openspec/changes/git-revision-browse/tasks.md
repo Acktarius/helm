@@ -11,9 +11,9 @@
 ## 3. API and frontends
 
 - [x] 3.1 Add the command, route kind and fields; update snapshots.
-- [ ] 3.2 Revision picker and header in desktop and TUI; `helm-cli` support.
+- [x] 3.2 Revision picker and header in desktop and TUI; `helm-cli` support.
 
 ## 4. Product loop
 
-- [ ] 4.1 In a temp repo with two tagged commits where one file changed, one was added and one is unchanged, open `v1` and `v2` in the two panes through `helm-cli workspace` and assert Directory Compare marks only the changed and unique files. Copy a file out of `v1` to a scratch folder and assert its bytes. Assert writes into the revision pane are refused. Move the branch and assert an open branch route still shows the original commit.
-- [ ] 4.2 Update running-helm and the user guide.
+- [x] 4.1 In a temp repo with two tagged commits where one file changed, one was added and one is unchanged, open `v1` and `v2` in the two panes through `helm-cli workspace` and assert Directory Compare marks only the changed and unique files. Copy a file out of `v1` to a scratch folder and assert its bytes. Assert writes into the revision pane are refused. Move the branch and assert an open branch route still shows the original commit.
+- [x] 4.2 Update running-helm and the user guide.

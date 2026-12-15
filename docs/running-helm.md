@@ -4955,6 +4955,34 @@ or reset something (`SetQuickViewGitDiff` with `"kind":null` and
 
 The product loop is `cargo test -p helm-cli --test integration git_file_diff::`.
 
+### Browsing a Git revision read-only
+
+Any branch, tag, or commit in a local Git worktree can be opened as a read-only
+pane (`PaneRoute::GitRevision`, `ProviderKind::GitRevision`). Opening a ref
+resolves it to a fixed commit SHA immediately so advancing a branch never shifts
+the open pane or a restored session tab. Writes into a revision pane are refused
+upfront as read-only; reads stream raw blobs via a long-lived `git cat-file
+--batch` worker with `GIT_NO_LAZY_FETCH=1` (missing partial-clone objects fail
+without network fetches). Submodules appear as non-enterable entries with their
+pinned commit, and LFS pointers appear as labelled pointer text.
+
+Comparing two revisions from the same repository with `compare-dirs`
+(`Shift+F2`) compares blob object IDs directly without reading file contents,
+marking differing files in both panes. Comparing a revision against a disk
+folder marks only unique names and sets `WorkspaceSnapshot.compare_notice`
+pointing to Directory Sync.
+
+| Goal | Workspace directive |
+| --- | --- |
+| List branches, tags, and recent commits | `query git-revisions` (or `query-api "GitRevisions"`) |
+| Open a revision (opposite pane by default) | `git-open-revision v1` or `exec git.open_revision {"rev":"v1","side":"left"}` or `command {"OpenGitRevision":{"rev":"v1","side":null}}` |
+| Inspect revision header / read-only flag | `query pane-chrome left` (`provider_kind: "GitRevision"`, `git_revision: {requested_ref, commit_oid, short_oid, relative_path, read_only: true}`) |
+| Compare two revisions by blob ID | Open one revision per pane, then `compare-dirs` (`Shift+F2`) |
+| Copy a file out of a revision | Navigate the other pane to a writable folder, select the file in the revision pane, then `exec file.copy` |
+| CDP selectors | Revision picker dialog `git-revision`, input `git-revision-input`, list `git-revision-list`, rows `git-revision-row-<n>`, open button `git-revision-open`, read-only badge `pane-<side>-git-revision-ro`, entry badges `row-entry-kind-submodule` / `row-entry-kind-lfs` |
+
+The product loop is `cargo test -p helm-cli --test integration git_revision_browse::`.
+
 ## SVN Changes
 
 Turn on **SVN integration** in desktop Settings → **Version control**, or press

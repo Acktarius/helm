@@ -2888,6 +2888,23 @@ them in Helm's own comparison view; it never changes your files or the index.
   line you choose. **Next lines** (**N**; **P** goes back in the terminal) moves
   the window. **Stop** cancels a running blame; in the terminal **C** stops or
   closes it. Blame runs only when you ask for it.
+- **Browse a Git revision.** Run **Git: Open Revision** from **Commands** inside
+  a local Git worktree to pick a branch, tag, recent commit, or type any Git
+  revision (such as `HEAD~3` or a commit SHA). Helm opens that revision
+  read-only in the opposite pane, landing on the same relative folder if it exists
+  at that commit (or the repository root otherwise). The pane header shows the
+  requested ref, short commit SHA, and a **Read-only** indicator. Opening a
+  branch pins the pane to its commit at open time — later commits on that branch
+  never shift the view or a restored session. You can view files (`F3` /
+  `Ctrl+Q`), copy files out (`F5`), search (`Alt+F7`), and run **Compare
+  Directories** (`Shift+F2`) across two revisions from the same repository
+  without reading file contents (differing files are marked in both panes).
+  Comparing a revision against a working-tree folder marks only unique files and
+  shows a notice suggesting **Directory Sync** for content comparison.
+  Submodules are shown as pinned non-enterable entries, Git LFS pointers are
+  labelled and read as pointer text without invoking LFS filters, and missing
+  objects in a partial clone report unavailable without fetching over the
+  network.
 
 With Git integration off, Helm refuses these commands (the desktop greys them
 out in **Commands**) and does not run Git.

@@ -37,7 +37,7 @@ export interface FunctionKeyBarProps {
   /** Dispatch a command id through the shell's one gateway + routing. */
   onActivate: (id: string) => void;
   /** Active pane route kind so Trash shows F6/Shift+Delete meanings and disables F8. */
-  routeKind?: "file" | "network" | "server" | "unavailable" | "trash";
+  routeKind?: "file" | "git_revision" | "network" | "server" | "unavailable" | "trash";
   /**
    * Ids the active pane's route makes unavailable, with the reason to show.
    * Core refuses them anyway; the bar must not offer them as enabled.

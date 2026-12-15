@@ -9,6 +9,8 @@ mod comparison;
 mod git_changes;
 #[path = "git_history.rs"]
 mod git_history;
+#[path = "git_revision.rs"]
+mod git_revision;
 #[path = "svn_changes.rs"]
 mod svn_changes;
 #[cfg(test)]
@@ -709,6 +711,7 @@ pub struct App {
     managed_folders: Option<managed_folders::ManagedFolders>,
     git_view: Option<git_changes::GitView>,
     git_history: Option<git_history::GitHistoryView>,
+    git_revision: Option<git_revision::GitRevisionPicker>,
     svn_view: Option<svn_changes::SvnView>,
     git_setting: Option<bool>,
     svn_setting: Option<bool>,
@@ -947,6 +950,7 @@ impl App {
             managed_folders: None,
             git_view: None,
             git_history: None,
+            git_revision: None,
             svn_view: None,
             git_setting: None,
             svn_setting: None,
@@ -3317,6 +3321,15 @@ impl App {
         args: serde_json::Value,
         binding_chord: Option<String>,
     ) -> FeedOutcome {
+        if id == "git.open_revision"
+            && args
+                .get("rev")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(|rev| rev.trim().is_empty())
+        {
+            self.open_git_revision_picker();
+            return self.record_outcome(FeedOutcome::Executed { id: id.to_string() });
+        }
         if matches!(
             id,
             "sync.apply" | "sync.preview" | "sync.set_action" | "sync.cancel" | "compare.cancel"
@@ -3422,6 +3435,13 @@ impl App {
                 }
                 if id == "git.file_history" {
                     self.open_git_history_view();
+                }
+                if id == "panel.compare_dirs" {
+                    if let Ok(snapshot) = self.workspace_snapshot() {
+                        if let Some(notice) = snapshot.compare_notice {
+                            self.place_notice = Some(notice);
+                        }
+                    }
                 }
                 if id == "view.quick_toggle" {
                     self.viewer_input = None;
@@ -3584,6 +3604,9 @@ impl App {
         }
         if self.git_history.is_some() {
             return self.handle_git_history_key(event);
+        }
+        if self.git_revision.is_some() {
+            return self.handle_git_revision_key(event);
         }
         if self.svn_view.is_some() {
             return self.handle_svn_key(event);
@@ -3861,6 +3884,7 @@ impl App {
             && self.pack_dialog.is_none()
             && self.git_view.is_none()
             && self.git_history.is_none()
+            && self.git_revision.is_none()
             && self.svn_view.is_none()
             && self.relocation.is_none()
             && self.network_dialog.is_none()
@@ -8577,6 +8601,10 @@ impl App {
             self.draw_git_history(frame, area, &theme);
             return;
         }
+        if self.git_revision.is_some() {
+            self.draw_git_revision(frame, area, &theme);
+            return;
+        }
         if self.svn_view.is_some() {
             self.draw_svn_view(frame, area, &theme);
             return;
@@ -11515,7 +11543,10 @@ impl App {
         if active && visible_rows > 0 {
             self.page_rows.set(visible_rows);
         }
-        if !matches!(tab.route, helm_api::PaneRoute::File { .. }) {
+        if !matches!(
+            tab.route,
+            helm_api::PaneRoute::File { .. } | helm_api::PaneRoute::GitRevision { .. }
+        ) {
             scroll.cached.borrow_mut().take();
             if body_height > 0 {
                 if matches!(tab.route, helm_api::PaneRoute::Trash { .. }) {
@@ -11531,7 +11562,9 @@ impl App {
                 helm_api::PaneRoute::Unavailable { path, .. } => {
                     format!("Unavailable: {}", path.as_str())
                 }
-                helm_api::PaneRoute::File { .. } => unreachable!(),
+                helm_api::PaneRoute::File { .. } | helm_api::PaneRoute::GitRevision { .. } => {
+                    unreachable!()
+                }
             };
             return Ok(PaneRender {
                 tab: tab_id,
@@ -13626,6 +13659,7 @@ impl App {
         let tab = find_tab(&pane.tabs, pane.active_tab).ok_or_else(not_file_route)?;
         let path = match &tab.route {
             helm_api::PaneRoute::File { path, .. }
+            | helm_api::PaneRoute::GitRevision { path, .. }
             | helm_api::PaneRoute::Unavailable { path, .. } => path.as_str().to_string(),
             helm_api::PaneRoute::Server { host, .. } => format!("Server: {host}"),
             _ => "Network".into(),
@@ -13663,7 +13697,10 @@ impl App {
             // This metadata observation never asks for rows or provider content.
             lines.push(format!("Cursor path: {current_path}"));
         }
-        if matches!(tab.route, helm_api::PaneRoute::File { .. }) {
+        if matches!(
+            tab.route,
+            helm_api::PaneRoute::File { .. } | helm_api::PaneRoute::GitRevision { .. }
+        ) {
             let chrome = self.shell.with_workspace(|ws, reg, km| {
                 match handle_query(Some(ws), reg, km, Query::PaneChrome { tab: tab.tab })? {
                     QueryResult::PaneChrome(chrome) => Ok(chrome),
@@ -14668,21 +14705,32 @@ fn pane_tab_strip(pane: &PaneRender, cells: usize) -> String {
         .iter()
         .enumerate()
         .map(|(index, tab)| {
-            let label = tab.path.as_ref().map_or_else(
-                || match &tab.route {
-                    helm_api::PaneRoute::Server { host, .. } => host.as_str(),
-                    helm_api::PaneRoute::Unavailable { .. } => "Unavailable",
-                    _ => "Network",
-                },
-                |path| {
-                    path.as_str()
-                        .trim_end_matches('/')
-                        .rsplit('/')
-                        .next()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("/")
-                },
-            );
+            let owned_label;
+            let label = match &tab.route {
+                helm_api::PaneRoute::GitRevision {
+                    requested_ref,
+                    short_oid,
+                    ..
+                } => {
+                    owned_label = format!("{requested_ref}@{short_oid}");
+                    owned_label.as_str()
+                }
+                _ => tab.path.as_ref().map_or_else(
+                    || match &tab.route {
+                        helm_api::PaneRoute::Server { host, .. } => host.as_str(),
+                        helm_api::PaneRoute::Unavailable { .. } => "Unavailable",
+                        _ => "Network",
+                    },
+                    |path| {
+                        path.as_str()
+                            .trim_end_matches('/')
+                            .rsplit('/')
+                            .next()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("/")
+                    },
+                ),
+            };
             if tab.tab == pane.tab {
                 format!("[{} {}]", index + 1, presentation::escape(label))
             } else {
@@ -14735,6 +14783,22 @@ fn pane_path_with_git(pane: &PaneRender, cells: usize) -> String {
 }
 
 fn pane_path(pane: &PaneRender, cells: usize) -> String {
+    if let Some(rev) = pane
+        .chrome
+        .as_ref()
+        .and_then(|chrome| chrome.git_revision.as_ref())
+    {
+        let label = if rev.relative_path.is_empty() {
+            format!("Git: {} ({}) [RO]", rev.requested_ref, rev.short_oid)
+        } else {
+            format!(
+                "Git: {} ({}) [RO] | {}",
+                rev.requested_ref, rev.short_oid, rev.relative_path
+            )
+        };
+        let escaped = presentation::escape(&label);
+        return presentation::clip(&escaped, cells, "");
+    }
     let badge = if pane
         .chrome
         .as_ref()
@@ -15217,7 +15281,16 @@ fn format_row_with_details(
     // The link tag belongs to Name, not to the independent state markers.
     // Reserve it before clipping so it survives even without terminal color.
     let link_tag = if row.is_symlink { "@ " } else { "" };
-    let budget = columns.name.saturating_sub(link_tag.len());
+    let entry_tag = match &row.entry_kind {
+        Some(helm_api::RowEntryKind::GitSubmodule { short_commit, .. }) => {
+            format!("[sub {short_commit}] ")
+        }
+        Some(helm_api::RowEntryKind::GitLfsPointer { .. }) => "[LFS] ".to_string(),
+        None => String::new(),
+    };
+    let budget = columns
+        .name
+        .saturating_sub(link_tag.len() + presentation::width(&entry_tag));
     let clipped = if row.is_dir {
         directory_label(&row.name, budget)
     } else {
@@ -15266,6 +15339,9 @@ fn format_row_with_details(
     }
     if !link_tag.is_empty() {
         spans.push(Span::styled(link_tag, kind_style));
+    }
+    if !entry_tag.is_empty() {
+        spans.push(Span::styled(entry_tag, metadata_style));
     }
     spans.push(name);
     if columns.extended {

@@ -200,6 +200,7 @@ import { hotlistPickerSource, routeExecutedShellOverlay } from "./overlays/routi
 import { createShellCommandActivator } from "./shellCommandRoute";
 const GitChangesOverlay = lazy(() => import("./overlays/GitChangesOverlay").then((m) => ({ default: m.GitChangesOverlay })));
 const GitHistoryOverlay = lazy(() => import("./overlays/GitHistoryOverlay").then((m) => ({ default: m.GitHistoryOverlay })));
+const GitRevisionOverlay = lazy(() => import("./overlays/GitRevisionOverlay").then((m) => ({ default: m.GitRevisionOverlay })));
 const SvnChangesOverlay = lazy(() => import("./overlays/SvnChangesOverlay").then((m) => ({ default: m.SvnChangesOverlay })));
 const ManagedFoldersOverlay = lazy(() => import("./overlays/ManagedFoldersOverlay").then((m) => ({ default: m.ManagedFoldersOverlay })));
 const SettingsOverlay = lazy(() => import("./overlays/SettingsOverlay").then((m) => ({ default: m.SettingsOverlay })));
@@ -1042,6 +1043,7 @@ function App(props: AppProps) {
   });
   const [gitChangesOpen, setGitChangesOpen] = createSignal(false);
   const [gitHistoryOpen, setGitHistoryOpen] = createSignal(false);
+  const [gitRevisionOpen, setGitRevisionOpen] = createSignal(false);
   const [svnSettings, { refetch: refetchSvnSettings }] = createResource(async () => {
     const result = await query("SvnSettings").catch(() => undefined);
     return result && typeof result === "object" && "SvnSettings" in result
@@ -1504,7 +1506,7 @@ function App(props: AppProps) {
    * The active pane's route kind when it is a catalogue, else null — the one
    * place the shell asks "are file commands available here?".
    */
-  const activeRouteKind = (): "file" | "network" | "server" | "unavailable" | "trash" | null => {
+  const activeRouteKind = (): "file" | "git_revision" | "network" | "server" | "unavailable" | "trash" | null => {
     const ws = workspace.error != null ? null : workspace();
     if (ws == null) return null;
     const pane = ws.active_side === "left" ? ws.left : ws.right;
@@ -1523,7 +1525,7 @@ function App(props: AppProps) {
     if (ws == null) return false;
     const pane = side === "left" ? ws.left : ws.right;
     const tab = pane.tabs.find((t) => t.tab === pane.active_tab);
-    return tab?.route.kind === "file";
+    return tab?.route.kind === "file" || tab?.route.kind === "git_revision";
   };
 
   async function runTrashCommand(
@@ -5482,6 +5484,7 @@ function App(props: AppProps) {
       else if (target === "open-with") fileToolOpening = openFileTool("OpenWith", null);
       else if (target === "system-menu") fileToolOpening = openSystemMenuFromActivePane();
       else if (target === "git-history") setGitHistoryOpen(true);
+      else if (target === "git-revision") setGitRevisionOpen(true);
     });
     return fileToolOpening;
   }
@@ -5745,6 +5748,11 @@ function App(props: AppProps) {
           setStale(ws.left.active_tab, (n) => n + 1);
           setStale(ws.right.active_tab, (n) => n + 1);
         }
+        void query("Workspace").then((res) => {
+          if (res && typeof res === "object" && "Workspace" in res && res.Workspace.compare_notice) {
+            setMessage(res.Workspace.compare_notice);
+          }
+        }).catch(() => {});
       }
       return;
     }
@@ -6428,7 +6436,7 @@ function App(props: AppProps) {
     historyOpen: historyOpen(),
     locationsOpen: locationsOpen(),
     addNetworkLocationOpen: networkLocationDraft() != null,
-    settingsOpen: settingsOpen() || gitChangesOpen() || gitHistoryOpen() || svnChangesOpen() || managedFoldersOpen(),
+    settingsOpen: settingsOpen() || gitChangesOpen() || gitHistoryOpen() || gitRevisionOpen() || svnChangesOpen() || managedFoldersOpen(),
     settingsMenuOpen: settingsMenuOpen(),
     helpHandoffActive: helpHandoffOpen(),
     viewerOpen: viewerOpen() || (quickViewEnabled() && document.querySelector(".quick-view-window[open]") != null),
@@ -7647,6 +7655,12 @@ function App(props: AppProps) {
           onClose={() => setGitHistoryOpen(false)}
           onViewer={() => setViewerOpen(true)}
           onDiff={() => setComparisonOpen({ kind: "diff" })}
+        />
+      </Show>
+      <Show when={gitRevisionOpen()}>
+        <GitRevisionOverlay
+          onClose={() => setGitRevisionOpen(false)}
+          onOpened={() => void refetch()}
         />
       </Show>
       <Show when={svnChangesOpen()}>

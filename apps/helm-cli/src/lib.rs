@@ -4319,7 +4319,10 @@ fn all_tab_windows(
     };
     let mut windows = Vec::new();
     for tab_snapshot in snapshot.left.tabs.iter().chain(snapshot.right.tabs.iter()) {
-        if !matches!(tab_snapshot.route, helm_api::PaneRoute::File { .. }) {
+        if !matches!(
+            tab_snapshot.route,
+            helm_api::PaneRoute::File { .. } | helm_api::PaneRoute::GitRevision { .. }
+        ) {
             continue;
         }
         match handle_query(
@@ -6369,6 +6372,8 @@ enum Directive {
     QueryExport {
         pane: PaneSide,
     },
+    /// `query git-revisions`: list refs and recent commits for the active pane's repo.
+    QueryGitRevisions,
     /// `exec <command-id>` / `exec <command-id> <json>`: dispatch a
     /// registered command through `Command::Execute`, then settle + wait
     /// for listings to complete.
@@ -7102,6 +7107,26 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             }
             Ok(Directive::FlushSession)
         }
+        "git-open-revision" => {
+            if rest.is_empty() {
+                return Err(CliError::Msg(
+                    "malformed `git-open-revision` directive (missing revision or JSON args)".into(),
+                ));
+            }
+            let args = if rest.starts_with('{') {
+                serde_json::from_str(rest).map_err(|e| {
+                    CliError::Msg(format!(
+                        "invalid JSON args for `git.open_revision`: {e} (got `{rest}`)"
+                    ))
+                })?
+            } else {
+                serde_json::json!({ "rev": rest })
+            };
+            Ok(Directive::Exec {
+                id: "git.open_revision".to_owned(),
+                args,
+            })
+        }
         "exec"
         | "exec-nowait"
         | "exec-refused"
@@ -7340,6 +7365,14 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                 "project-places" => {
                     let pane = parse_pane(it.next().unwrap_or("").trim())?;
                     Ok(Directive::QueryProjectPlaces { pane })
+                }
+                "git-revisions" => {
+                    if !it.next().unwrap_or("").trim().is_empty() {
+                        return Err(CliError::Msg(
+                            "query git-revisions takes no arguments (got trailing tokens)".into(),
+                        ));
+                    }
+                    Ok(Directive::QueryGitRevisions)
                 }
                 "export" | "properties-route" | "shell-menu-route" | "window" | "pane-chrome" | "favorites-quick-menu" | "selection-summary" | "selection" | "cursor" | "path"
                 | "listing-status" | "pending-cut" | "restore-previous" | "reconciliation" => {
@@ -7646,6 +7679,18 @@ fn path_for_pane(
 fn format_route(route: &helm_api::PaneRoute) -> String {
     match route {
         helm_api::PaneRoute::File { path, .. } => path.as_str().to_owned(),
+        helm_api::PaneRoute::GitRevision {
+            requested_ref,
+            short_oid,
+            relative_path,
+            ..
+        } => {
+            if relative_path.is_empty() {
+                format!("GitRevision({requested_ref}@{short_oid})")
+            } else {
+                format!("GitRevision({requested_ref}@{short_oid}:{relative_path})")
+            }
+        }
         helm_api::PaneRoute::Network { .. } => "Network".into(),
         helm_api::PaneRoute::Server { host, .. } => format!("Server: {host}"),
         helm_api::PaneRoute::Unavailable { path, cause, .. } => {
@@ -7687,6 +7732,14 @@ fn format_tab_history(ws: &mut Workspace, ctx: &DispatchContext) -> Result<Strin
 fn format_session_route(route: &helm_api::PaneRoute) -> String {
     match route {
         helm_api::PaneRoute::File { path, .. } => path.as_str().to_owned(),
+        helm_api::PaneRoute::GitRevision {
+            commit_oid,
+            requested_ref,
+            relative_path,
+            ..
+        } => {
+            format!("GitRevision(ref={requested_ref}, commit={commit_oid}, rel={relative_path:?})")
+        }
         helm_api::PaneRoute::Network {
             view,
             filter,
@@ -7828,6 +7881,9 @@ fn format_pane_chrome(
     });
     if let Some(capacity) = chrome.capacity {
         record["capacity"] = serde_json::json!(capacity);
+    }
+    if let Some(git_revision) = chrome.git_revision {
+        record["git_revision"] = serde_json::json!(git_revision);
     }
     json_record("pane-chrome", &record)
 }
@@ -9002,6 +9058,21 @@ pub fn run_workspace_with_queue(
                     ));
                 };
                 print!("{}", json_record("project-places", &snapshot)?);
+            }
+            Directive::QueryGitRevisions => {
+                let result = handle_query(
+                    Some(&mut ws),
+                    &ctx.registry,
+                    &ctx.keymap,
+                    Query::GitRevisions,
+                )
+                .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+                let QueryResult::GitRevisions(answer) = result else {
+                    return Err(CliError::Msg(
+                        "git-revisions query returned an unexpected result".into(),
+                    ));
+                };
+                print!("{}", json_record("git-revisions", &answer)?);
             }
             Directive::QueryWindow { pane } => {
                 let window = window_for_pane(&mut ws, &ctx, pane)?;

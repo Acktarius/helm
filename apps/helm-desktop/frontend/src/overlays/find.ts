@@ -1210,7 +1210,9 @@ export function showInPaneDescription(total: number): string {
 export function findPaneFolder(workspace: WorkspaceSnapshot, side: "left" | "right"): FindPaneFolder | null {
   const column = side === "left" ? workspace.left : workspace.right;
   const route = column.tabs.find((tab) => tab.tab === column.active_tab)?.route;
-  if (route == null || route.kind !== "file") return null;
+  if (route == null) return null;
+  if (route.kind === "git_revision") return { path: route.path };
+  if (route.kind !== "file") return null;
   return route.remote != null ? { path: route.path, remote: route.remote } : { path: route.path };
 }
 
