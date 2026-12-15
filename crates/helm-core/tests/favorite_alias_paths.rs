@@ -68,6 +68,26 @@ fn resolve(ws: &Workspace, text: &str) -> helm_core::Result<helm_api::ResolvedFo
     })
 }
 
+/// A bare drive (`C:`, as cmd.exe accepts) opens the drive root; a
+/// drive-relative path (`C:logs`) stays refused.
+#[test]
+fn bare_drive_letter_opens_the_drive_root() {
+    let (ws, _vfs, _temp, _store) = fixture(Vec::new());
+    for text in ["C:", "c:"] {
+        let result = resolve(&ws, text);
+        if cfg!(windows) {
+            assert_eq!(result.expect(text).target, local("/C"), "{text}");
+        } else {
+            assert!(result.is_err(), "{text}");
+        }
+    }
+    let error = resolve(&ws, "C:logs").expect_err("drive-relative path");
+    assert!(
+        error.to_string().contains("absolute path supported"),
+        "{error}"
+    );
+}
+
 #[test]
 fn resolution_cached_thousand_aliases_both_pick_only_seams_and_remote() {
     let records: Vec<_> = (0..1000)
