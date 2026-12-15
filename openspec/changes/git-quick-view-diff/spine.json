@@ -17,7 +17,7 @@
       "runtimeOwner": "dispatch Command::SetQuickViewGitDiff + Query::QuickViewGitDiff",
       "writes": "Quick View Git diff session for the cursor file",
       "reads": "cursor file's Git marker (no Git run while browsing)",
-      "uiConsumer": "desktop QuickViewPane diff toggle; TUI Quick View diff key; helm-cli workspace",
+      "uiConsumer": "desktop QuickViewPane Staged/Unstaged buttons (QuickViewGitDiff); TUI git.quick_view_diff palette command drawn in Quick View; helm-cli workspace",
       "evidence": "crates/helm-core/tests/git_file_diff.rs; apps/helm-cli/tests/git_file_diff.rs"
     },
     {
@@ -26,7 +26,7 @@
       "runtimeOwner": "dispatch Command::OpenGitFileHistory/LoadMoreGitFileHistory/ViewGitHistoryCommit/DiffGitHistoryCommit + Query::GitFileHistory",
       "writes": "history pages; viewer session at a commit; diff session against the parent",
       "reads": "git log --follow for the file",
-      "uiConsumer": "desktop file history overlay; TUI history view; helm-cli workspace",
+      "uiConsumer": "desktop GitHistoryOverlay (git.file_history); TUI File History screen (git_history.rs); helm-cli workspace",
       "evidence": "crates/helm-core/tests/git_file_history.rs; apps/helm-cli/tests/git_file_diff.rs"
     },
     {
@@ -35,7 +35,7 @@
       "runtimeOwner": "dispatch Command::BlameGitFile/CancelGitBlame + Query::GitBlame",
       "writes": "blame lines for the requested range",
       "reads": "git blame --porcelain -L for the file",
-      "uiConsumer": "desktop viewer blame of visible lines; TUI blame view; helm-cli workspace",
+      "uiConsumer": "desktop GitHistoryOverlay blame section (40-line windows); TUI File History B/N/P/C; helm-cli workspace",
       "evidence": "crates/helm-core/tests/git_file_history.rs; apps/helm-cli/tests/git_file_diff.rs"
     }
   ]
