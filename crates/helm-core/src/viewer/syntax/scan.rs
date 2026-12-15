@@ -506,7 +506,8 @@ fn try_comment(style: CommentStyle, bytes: &[u8], i: usize) -> Option<usize> {
     match style {
         CommentStyle::None | CommentStyle::HtmlBlock => None,
         CommentStyle::SlashSlash => bytes[i..].starts_with(b"//").then(|| line_end(bytes, i)),
-        CommentStyle::SlashBoth => try_slash_both_comment(bytes, i),
+        CommentStyle::SlashBoth => try_slash_both_comment(bytes, i, false),
+        CommentStyle::CssSlashBoth => try_slash_both_comment(bytes, i, true),
         CommentStyle::Hash => (bytes[i] == b'#').then(|| line_end(bytes, i)),
         CommentStyle::HashStrict => try_strict_comment(bytes, i, false),
         CommentStyle::SemicolonOrHash => try_strict_comment(bytes, i, true),
@@ -515,8 +516,8 @@ fn try_comment(style: CommentStyle, bytes: &[u8], i: usize) -> Option<usize> {
     }
 }
 
-fn try_slash_both_comment(bytes: &[u8], i: usize) -> Option<usize> {
-    let is_url = i > 0 && (bytes[i - 1] == b':' || is_css_url_prefix(bytes, i));
+fn try_slash_both_comment(bytes: &[u8], i: usize, css_urls: bool) -> Option<usize> {
+    let is_url = css_urls && i > 0 && (bytes[i - 1] == b':' || is_css_url_prefix(bytes, i));
     if bytes[i..].starts_with(b"//") && !is_url {
         Some(line_end(bytes, i))
     } else {
@@ -526,7 +527,7 @@ fn try_slash_both_comment(bytes: &[u8], i: usize) -> Option<usize> {
 
 fn is_css_url_prefix(bytes: &[u8], i: usize) -> bool {
     let mut j = i;
-    while j > 0 && matches!(bytes[j - 1], b' ' | b'\t') {
+    while j > 0 && matches!(bytes[j - 1], b' ' | b'\t' | b'\n' | b'\r' | 0x0C) {
         j -= 1;
     }
     j >= 4

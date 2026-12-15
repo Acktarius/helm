@@ -18,6 +18,7 @@ pub(super) enum CommentStyle {
     None,
     SlashSlash,
     SlashBoth,
+    CssSlashBoth,
     Hash,
     HashStrict,
     SemicolonOrHash,
@@ -724,7 +725,7 @@ static SPEC_MARKUP: LanguageSpec = LanguageSpec {
 };
 static SPEC_CSS: LanguageSpec = LanguageSpec {
     mode: ScanMode::Code,
-    comments: CommentStyle::SlashBoth,
+    comments: CommentStyle::CssSlashBoth,
     single_quote: true,
     backtick: false,
     key_before_colon: true,
