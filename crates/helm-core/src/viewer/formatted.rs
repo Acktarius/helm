@@ -416,24 +416,28 @@ impl XmlFormatState {
         }
         if let Some((depth, open)) = self.pending_open.take() {
             let text = self.pending_text.take().unwrap_or_default();
-            if !text.contains('\n') && !text.contains('\r') {
-                self.push_line(depth, format!("{open}{text}</{name}>"));
-            } else {
-                let trimmed = text.trim();
-                if trimmed.is_empty() {
-                    self.push_line(depth, format!("{open}</{name}>"));
-                } else if !trimmed.contains('\n') && !trimmed.contains('\r') {
-                    self.push_line(depth, format!("{open}{trimmed}</{name}>"));
-                } else {
-                    self.push_line(depth, open);
-                    self.push_text_lines(depth + 1, trimmed);
-                    self.push_line(depth, format!("</{name}>"));
-                }
-            }
+            self.push_closed_element(depth, open, name, text);
         } else {
             self.push_line(self.stack.len(), format!("</{name}>"));
         }
         Ok(())
+    }
+
+    fn push_closed_element(&mut self, depth: usize, open: String, name: &str, text: String) {
+        if !text.contains('\n') && !text.contains('\r') {
+            self.push_line(depth, format!("{open}{text}</{name}>"));
+            return;
+        }
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            self.push_line(depth, format!("{open}</{name}>"));
+        } else if !trimmed.contains('\n') && !trimmed.contains('\r') {
+            self.push_line(depth, format!("{open}{trimmed}</{name}>"));
+        } else {
+            self.push_line(depth, open);
+            self.push_text_lines(depth + 1, trimmed);
+            self.push_line(depth, format!("</{name}>"));
+        }
     }
 
     fn flush_pending(&mut self) {

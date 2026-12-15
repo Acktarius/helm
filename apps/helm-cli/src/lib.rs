@@ -577,6 +577,8 @@ pub enum CliViewMode {
     Markdown,
     Table,
     Pdf,
+    KeyValue,
+    FormattedText,
     #[default]
     Auto,
 }
@@ -5053,7 +5055,11 @@ fn run_find_with_output(
 fn cli_view_mode_wire(mode: Option<CliViewMode>) -> Option<&'static str> {
     match mode? {
         CliViewMode::Auto => Some("auto"),
-        CliViewMode::Text | CliViewMode::Markdown | CliViewMode::Table => Some("text"),
+        CliViewMode::Text
+        | CliViewMode::Markdown
+        | CliViewMode::Table
+        | CliViewMode::KeyValue
+        | CliViewMode::FormattedText => Some("text"),
         CliViewMode::Pdf => Some("hex"),
         CliViewMode::Hex => Some("hex"),
         CliViewMode::Image => Some("image"),
@@ -5089,7 +5095,13 @@ fn run_view_with_options(
     if search.is_some()
         && matches!(
             mode,
-            Some(CliViewMode::Markdown | CliViewMode::Table | CliViewMode::Pdf)
+            Some(
+                CliViewMode::Markdown
+                    | CliViewMode::Table
+                    | CliViewMode::Pdf
+                    | CliViewMode::KeyValue
+                    | CliViewMode::FormattedText
+            )
         )
     {
         return Err(CliError::Msg("use --mode text to search a document".into()));
@@ -5114,42 +5126,11 @@ fn run_view_with_options(
         },
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
-    let preview = match mode {
-        Some(CliViewMode::Pdf) => return format_pdf_preview(&mut ws, &ctx, page.unwrap_or(1)),
-        Some(CliViewMode::Markdown) => Some(Query::ViewerDocumentPreview {
-            target: helm_api::ViewTarget::View,
-            kind: helm_api::ViewerDocumentKind::Markdown,
-        }),
-        Some(CliViewMode::Table) => Some(Query::ViewerTableWindow {
-            target: helm_api::ViewTarget::View,
-            row_offset: offset,
-            row_len: len,
-            column_offset,
-            column_len: columns,
-        }),
-        _ => None,
-    };
-    if let Some(query) = preview {
-        let preview = handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, query)
-            .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
-        let json = match preview {
-            QueryResult::ViewerDocumentPreview(helm_api::ViewerDocumentPreview::Markdown(
-                preview,
-            )) => preview.map(|value| serde_json::to_string(&value)),
-            QueryResult::ViewerTableWindow(preview) => {
-                preview.map(|value| serde_json::to_string(&value))
-            }
-            _ => return Err(CliError::Msg("unexpected viewer preview response".into())),
-        };
-        return match json {
-            helm_core::DocumentPreview::Ready(json) => json
-                .map(|json| format!("{json}\n"))
-                .map_err(|error| CliError::Msg(error.to_string())),
-            helm_core::DocumentPreview::RawText(reason) => {
-                let text = format_active_view(&mut ws, &ctx, offset, len)?;
-                Ok(format!("preview_fallback: {reason}\n{text}"))
-            }
-        };
+    if mode == Some(CliViewMode::Pdf) {
+        return format_pdf_preview(&mut ws, &ctx, page.unwrap_or(1));
+    }
+    if let Some(query) = build_cli_preview_query(mode, offset, len, column_offset, columns) {
+        return run_cli_preview_query(&mut ws, &ctx, query, offset, len);
     }
     let offset = if let Some(search) = search {
         let args = serde_json::to_value(search).map_err(|e| CliError::Msg(e.to_string()))?;
@@ -5172,6 +5153,72 @@ fn run_view_with_options(
         offset
     };
     format_active_view(&mut ws, &ctx, offset, len)
+}
+
+fn build_cli_preview_query(
+    mode: Option<CliViewMode>,
+    offset: u64,
+    len: u32,
+    column_offset: u32,
+    columns: u32,
+) -> Option<Query> {
+    match mode {
+        Some(CliViewMode::Markdown) => Some(Query::ViewerDocumentPreview {
+            target: helm_api::ViewTarget::View,
+            kind: helm_api::ViewerDocumentKind::Markdown,
+        }),
+        Some(CliViewMode::KeyValue) => Some(Query::ViewerDocumentPreview {
+            target: helm_api::ViewTarget::View,
+            kind: helm_api::ViewerDocumentKind::KeyValue,
+        }),
+        Some(CliViewMode::FormattedText) => Some(Query::ViewerDocumentPreview {
+            target: helm_api::ViewTarget::View,
+            kind: helm_api::ViewerDocumentKind::FormattedText,
+        }),
+        Some(CliViewMode::Table) => Some(Query::ViewerTableWindow {
+            target: helm_api::ViewTarget::View,
+            row_offset: offset,
+            row_len: len,
+            column_offset,
+            column_len: columns,
+        }),
+        _ => None,
+    }
+}
+
+fn run_cli_preview_query(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+    query: Query,
+    offset: u64,
+    len: u32,
+) -> Result<String, CliError> {
+    let preview = handle_query(Some(ws), &ctx.registry, &ctx.keymap, query)
+        .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+    let json = match preview {
+        QueryResult::ViewerDocumentPreview(helm_api::ViewerDocumentPreview::Markdown(preview)) => {
+            preview.map(|value| serde_json::to_string(&value))
+        }
+        QueryResult::ViewerDocumentPreview(helm_api::ViewerDocumentPreview::KeyValue(preview)) => {
+            preview.map(|value| serde_json::to_string(&value))
+        }
+        QueryResult::ViewerDocumentPreview(helm_api::ViewerDocumentPreview::FormattedText(
+            preview,
+        )) => preview.map(|value| serde_json::to_string(&value)),
+        QueryResult::ViewerTableWindow(preview) => {
+            preview.map(|value| serde_json::to_string(&value))
+        }
+        _ => return Err(CliError::Msg("unexpected viewer preview response".into())),
+    };
+    match json {
+        helm_core::DocumentPreview::Ready(json) => json
+            .map(|json| format!("{json}\n"))
+            .map_err(|error| CliError::Msg(error.to_string())),
+        helm_core::DocumentPreview::RawText(reason) => {
+            let text = format_active_view(ws, ctx, offset, len)?;
+            Ok(format!("preview_fallback: {reason}\n{text}"))
+        }
+    }
 }
 
 fn format_pdf_preview(
@@ -16883,6 +16930,7 @@ mod tests {
             search: None,
             navigation: None,
             document_kind: None,
+            rich_preview: None,
             payload: ViewPayload::Text(ViewTextWindow {
                 lines: vec![
                     ViewTextLine {
@@ -16947,6 +16995,7 @@ mod tests {
                 target_line: 1,
             }),
             document_kind: None,
+            rich_preview: None,
             payload: ViewPayload::Text(ViewTextWindow {
                 lines: vec![ViewTextLine {
                     line_index: 1,
@@ -17035,6 +17084,7 @@ mod tests {
             search: None,
             navigation: None,
             document_kind: None,
+            rich_preview: None,
             payload: ViewPayload::Hex(ViewHexWindow {
                 rows: vec![ViewHexRow {
                     offset: 0x10,
@@ -17061,6 +17111,7 @@ mod tests {
             search: None,
             navigation: None,
             document_kind: None,
+            rich_preview: None,
             payload: ViewPayload::Image(ViewImageInfo {
                 format: ViewImageFormat::Png,
                 width: 2,

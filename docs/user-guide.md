@@ -2377,14 +2377,15 @@ to cancel active comparison work.
   | Desktop Preview | Files |
   | --- | --- |
   | Formatted document | Markdown (`.md`, `.markdown`) and PDF (`.pdf`) |
+  | Structured config | `.env`, `.env.*`, `*.env`, `env.<variant>.<suffix>`, `.ini`, `.cfg`, `.conf`, `.properties`, and `.editorconfig` — sections, comments, aligned keys and unmasked values (capped at 1 MiB / 4,096 items; falls back to highlighted raw **Text** when larger or malformed) |
+  | Formatted JSON / JSONC / XML | `.json`, `.jsonc`, `tsconfig*.json`, `.xml`, `.svg`, `.xhtml`, `.plist`, `.csproj`, `.vbproj`, `.fsproj`, `.props`, `.targets`, `.nuspec`, `.resx` — indented and highlighted (capped at 1 MiB / 8,192 lines / depth 64; falls back to raw **Text** when larger or invalid). `.jsonl` and `.ndjson` stay raw highlighted text. |
   | Table | `.csv` and `.tsv`, with row and column navigation |
   | Image or image metadata | PNG, JPEG, GIF and WebP, detected from the file contents |
   | Document information | `.doc`, `.docx`, `.xls`, `.xlsx`, `.ppt`, `.pptx`, `.odt`, `.ods`, `.odp` and `.epub` |
-  | Text with syntax highlighting | Rust, Python, JavaScript, TypeScript, JSON, TOML, C/C++ (`.c`, `.h`, `.cpp`, `.hpp`), Go, Java, Ruby, shell (`.sh`), YAML (`.yaml`, `.yml`), HTML (`.htm`, `.html`), CSS, XML, SQL and Markdown source |
+  | Text with syntax highlighting | Over 50 developer extensions (Rust, Python, JS/TS/JSX/TSX, JSON/JSONC/JSONL, TOML, YAML, INI/env/properties, HTML/XML/CSS/SCSS/Less, C/C++, Go, Java, Kotlin, C#, Swift, Zig, Ruby, PHP, Lua, Perl, Shell/PowerShell/Batch, SQL, GraphQL, Protobuf, Terraform/HCL, Nix, Docker, Make, `.log`, `.diff`/`.patch`, Markdown), exact filenames (`Dockerfile`, `Makefile`, `Justfile`, `CMakeLists.txt`, `Cargo.lock`, `.gitignore`, `.dockerignore`, `.editorconfig`, `.npmrc`, `CODEOWNERS`), compound patterns (`Dockerfile.*`, `*.dockerfile`, `*.mk`), and extensionless files with a `#!` shebang |
   | Other files and extensionless files | Automatically detected text or hex |
 
-- The terminal viewer also renders Markdown and shows a window of CSV or TSV
-  cells. In F3, use **Up** and **Down** or **Page Up** and **Page Down** to
+- The terminal viewer also renders Markdown, structured config files (`.env`/INI/properties), formatted JSON/JSONC/XML, and CSV or TSV tables, and highlights syntax spans on every supported developer file type. In F3, use **Up** and **Down** or **Page Up** and **Page Down** to
   move through the document. In a table, **Left** and **Right** move between
   columns. **T** opens Text, **H** opens Hex, and **A** returns to automatic
   preview.

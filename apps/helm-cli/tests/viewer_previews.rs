@@ -219,3 +219,212 @@ fn viewer_pdf_renders_an_archive_member_through_the_workspace() {
         .expect("PNG")
         .starts_with("iVBORw0KGgo"));
 }
+
+#[test]
+fn viewer_preview_key_value_and_formatted_text_work_and_fall_back() {
+    let dir = tempfile::tempdir().expect("fixture directory");
+    let env_path = dir.path().join(".env");
+    fs::write(
+        &env_path,
+        "# app config\nPORT=4000\nURL=https://example.invalid/#frag\nSECRET=raw-unmasked-value\n",
+    )
+    .expect("write .env");
+    let env_example = dir.path().join(".env.example");
+    fs::write(&env_example, "DEBUG=true\n").expect("write .env.example");
+    let json_path = dir.path().join("pkg.json");
+    fs::write(&json_path, r#"{"b":1,"a":[true,null]}"#).expect("write pkg.json");
+    let xml_path = dir.path().join("data.xml");
+    fs::write(
+        &xml_path,
+        "<root><item id=\"1\">Rock &amp; Roll</item></root>",
+    )
+    .expect("write data.xml");
+    let bad_json = dir.path().join("bad.json");
+    fs::write(&bad_json, "{broken").expect("write bad.json");
+    let huge_env = dir.path().join("huge.env");
+    let mut big = fs::File::create(&huge_env).expect("create huge.env");
+    big.write_all(b"FIRST=1\n").expect("write header");
+    big.set_len(1024 * 1024 + 64).expect("exceed 1 MiB cap");
+    drop(big);
+
+    let env_out: Value =
+        serde_json::from_str(&view(&env_path, &["--mode", "key-value"])).expect("kv json");
+    assert_eq!(env_out["format"], "dotenv");
+    let items = env_out["sections"][0]["items"]
+        .as_array()
+        .expect("kv items");
+    assert_eq!(items[0]["kind"], "comment");
+    assert_eq!(items[1]["key"], "PORT");
+    assert_eq!(items[1]["value_kind"], "number");
+    assert_eq!(items[2]["value"], "https://example.invalid/#frag");
+    assert_eq!(items[2]["value_kind"], "url");
+    assert_eq!(items[3]["key"], "SECRET");
+    assert_eq!(items[3]["value"], "raw-unmasked-value");
+
+    let example_out: Value = serde_json::from_str(&view(&env_example, &["--mode", "key-value"]))
+        .expect("env.example kv json");
+    assert_eq!(example_out["sections"][0]["items"][0]["key"], "DEBUG");
+    assert_eq!(
+        example_out["sections"][0]["items"][0]["value_kind"],
+        "boolean"
+    );
+
+    let json_out: Value = serde_json::from_str(&view(&json_path, &["--mode", "formatted-text"]))
+        .expect("formatted json");
+    assert_eq!(json_out["language"], "json");
+    assert!(json_out["lines"].as_array().expect("lines").len() >= 5);
+    assert!(!json_out["spans"].as_array().expect("spans").is_empty());
+
+    let xml_out: Value = serde_json::from_str(&view(&xml_path, &["--mode", "formatted-text"]))
+        .expect("formatted xml");
+    assert_eq!(xml_out["language"], "xml");
+    let xml_lines = xml_out["lines"].as_array().expect("xml lines");
+    assert!(xml_lines
+        .iter()
+        .any(|line| line.as_str() == Some("  <item id=\"1\">Rock &amp; Roll</item>")));
+
+    let bad_out = view(&bad_json, &["--mode", "formatted-text"]);
+    assert!(
+        bad_out.contains("preview_fallback: formatted-invalid-syntax"),
+        "{bad_out}"
+    );
+    assert!(bad_out.contains("{broken"), "{bad_out}");
+
+    let huge_out = view(&huge_env, &["--mode", "key-value", "--len", "2"]);
+    assert!(
+        huge_out.contains("preview_fallback: key-value-too-large"),
+        "{huge_out}"
+    );
+    assert!(huge_out.contains("FIRST=1"), "{huge_out}");
+}
+
+#[test]
+fn viewer_workspace_dev_syntax_and_quick_view_retarget() {
+    let dir = tempfile::tempdir().expect("fixture directory");
+    let session = tempfile::tempdir().expect("session directory");
+    fs::write(dir.path().join(".env"), "# dev\nPORT=4000\n").expect("write .env");
+    fs::write(dir.path().join(".env.example"), "HOST=localhost\n").expect("write .env.example");
+    fs::write(
+        dir.path().join("Dockerfile"),
+        "FROM rust:1.85\nRUN echo \"hi\"\n",
+    )
+    .expect("write Dockerfile");
+    fs::write(
+        dir.path().join("app.log"),
+        "2026-12-15T10:00:00Z ERROR host=db\n",
+    )
+    .expect("write app.log");
+    fs::write(dir.path().join("pkg.json"), r#"{"name":"helm"}"#).expect("write pkg.json");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_helm-cli"))
+        .arg("workspace")
+        .arg("--root")
+        .arg(dir.path())
+        .arg("--session-store")
+        .arg(session.path().join("session.toml"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("workspace CLI");
+
+    let script = concat!(
+        "exec cursor.to {\"index\":1}\n",
+        "exec view.open {\"mode\":\"auto\"}\n",
+        "query-api {\"View\":{\"offset\":0,\"len\":20}}\n",
+        "exec cursor.to {\"index\":2}\n",
+        "exec view.open {\"mode\":\"auto\"}\n",
+        "query-api {\"View\":{\"offset\":0,\"len\":20}}\n",
+        "exec cursor.to {\"index\":3}\n",
+        "exec view.open {\"mode\":\"auto\"}\n",
+        "query-api {\"View\":{\"offset\":0,\"len\":20}}\n",
+        "exec cursor.to {\"index\":4}\n",
+        "exec view.open {\"mode\":\"auto\"}\n",
+        "query-api {\"View\":{\"offset\":0,\"len\":20}}\n",
+        "exec cursor.to {\"index\":5}\n",
+        "exec view.open {\"mode\":\"auto\"}\n",
+        "query-api {\"View\":{\"offset\":0,\"len\":20}}\n",
+        "exec cursor.to {\"index\":1}\n",
+        "exec view.quick_toggle\n",
+        "query-api {\"QuickView\":{\"offset\":0,\"len\":20}}\n",
+        "query-api {\"ViewerDocumentPreview\":{\"target\":\"quick-view\",\"kind\":\"key-value\"}}\n",
+        "exec cursor.to {\"index\":5}\n",
+        "query-api {\"QuickView\":{\"offset\":0,\"len\":20}}\n",
+        "query-api {\"ViewerDocumentPreview\":{\"target\":\"quick-view\",\"kind\":\"formatted-text\"}}\n",
+    );
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(script.as_bytes())
+        .expect("write script");
+    let output = child.wait_with_output().expect("workspace output");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("UTF-8 stdout");
+    let results: Vec<Value> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("result: "))
+        .map(|raw| serde_json::from_str(raw).expect("valid result json"))
+        .collect();
+    assert_eq!(results.len(), 9, "expected 9 query-api results:\n{stdout}");
+
+    let find_view = |suffix: &str| {
+        results[..5]
+            .iter()
+            .find(|r| {
+                r["View"]["path"]
+                    .as_str()
+                    .is_some_and(|p| p.ends_with(suffix))
+            })
+            .unwrap_or_else(|| panic!("missing View result for {suffix} in:\n{stdout}"))
+    };
+
+    let env_view = find_view("/.env");
+    assert_eq!(env_view["View"]["rich_preview"], "key-value");
+    let env_spans = env_view["View"]["payload"]["Text"]["spans"]
+        .as_array()
+        .expect(".env spans");
+    assert!(env_spans.iter().any(|s| s["kind"] == "key"));
+    assert!(env_spans.iter().any(|s| s["kind"] == "operator"));
+    assert!(env_spans.iter().any(|s| s["kind"] == "comment"));
+
+    let env_example_view = find_view("/.env.example");
+    assert_eq!(env_example_view["View"]["rich_preview"], "key-value");
+
+    let docker_view = find_view("/Dockerfile");
+    assert!(docker_view["View"]["rich_preview"].is_null());
+    let docker_spans = docker_view["View"]["payload"]["Text"]["spans"]
+        .as_array()
+        .expect("Dockerfile spans");
+    assert!(docker_spans.iter().any(|s| s["kind"] == "keyword"));
+
+    let log_view = find_view("/app.log");
+    assert!(log_view["View"]["rich_preview"].is_null());
+    let log_spans = log_view["View"]["payload"]["Text"]["spans"]
+        .as_array()
+        .expect("log spans");
+    assert!(log_spans.iter().any(|s| s["kind"] == "comment"));
+    assert!(log_spans.iter().any(|s| s["kind"] == "operator"));
+    assert!(log_spans.iter().any(|s| s["kind"] == "key"));
+
+    let json_view = find_view("/pkg.json");
+    assert_eq!(json_view["View"]["rich_preview"], "formatted-text");
+
+    // 5-6: Quick View on .env (index 1)
+    assert_eq!(results[5]["View"]["rich_preview"], "key-value");
+    assert_eq!(
+        results[6]["ViewerDocumentPreview"]["preview"]["status"],
+        "ready"
+    );
+
+    // 7-8: Quick View retargeted to pkg.json (index 5)
+    assert_eq!(results[7]["View"]["rich_preview"], "formatted-text");
+    assert_eq!(
+        results[8]["ViewerDocumentPreview"]["preview"]["status"],
+        "ready"
+    );
+}

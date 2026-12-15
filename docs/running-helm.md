@@ -3336,11 +3336,27 @@ card's **"Open in system viewer"** button dispatches `file.open_system` for
 the viewed path. Explicitly switching to hex mode (`t`/`h`/`i`/`a` in the TUI,
 `view.set_mode`) still shows the real hex rows for the same file.
 
+**Developer syntax & bounded formatted previews (`viewer-dev-syntax-and-preview`):**
+`ViewerSession` detects file syntax by exact basename (`Dockerfile`, `Makefile`,
+`Justfile`, `CMakeLists.txt`, `Cargo.lock`, `.gitignore`, `.editorconfig`, `.npmrc`,
+`CODEOWNERS`), compound patterns (`.env`, `.env.*`, `*.env`, `env.<variant>.<suffix>`,
+`Dockerfile.*`, `*.dockerfile`, `*.mk`, `tsconfig*.json`), ~50+ developer extensions
+(including `.log` and `.diff`/`.patch`), and leading `#!` shebangs without extra VFS
+reads. Window-local highlighting emits 7 `ViewSyntaxKind` variants (`keyword`,
+`comment`, `string`, `number`, `key`, `type`, `operator`) strictly over the visible
+window. In `auto` mode, `ViewResult.rich_preview` advertises `key-value` for
+`.env*`/INI/properties (bounded to 1 MiB / 4,096 items, values shown unmasked) and
+`formatted-text` for JSON, comment-preserving JSONC, and DTD-safe XML (bounded to
+1 MiB / 8,192 lines / depth 64); oversized or malformed inputs fall back cleanly to
+syntax-highlighted raw `Text` with a typed `PreviewFallback` reason.
+
 **CLI one-shot** (opens a workspace, runs `view.open`, prints a bounded
 window; `--offset` / `--len` as on `ls`):
 
 ```bash
 helm-cli view /path/to/notes.txt --mode text --len 20
+helm-cli view /path/to/.env --mode key-value         # → KeyValuePreview JSON or preview_fallback
+helm-cli view /path/to/pkg.json --mode formatted-text # → FormattedTextPreview JSON or preview_fallback
 helm-cli view /path/to/bin.dat --mode hex --offset 0 --len 4
 helm-cli view /path/to/pic.png --mode image          # → format=png width=… height=…
 helm-cli viewer /path/to/notes.txt --mode auto       # alias
