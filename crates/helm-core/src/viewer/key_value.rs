@@ -124,7 +124,7 @@ fn parse_line_item(format: KeyValueFormat, line_no: u64, trimmed: &str) -> Optio
     } else {
         trimmed
     };
-    let allow_colon = format == KeyValueFormat::Properties;
+    let allow_colon = matches!(format, KeyValueFormat::Ini | KeyValueFormat::Properties);
     let delim = find_delimiter(body, allow_colon)?;
     let key = body[..delim].trim();
     if key.is_empty() {

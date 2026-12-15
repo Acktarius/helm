@@ -381,14 +381,17 @@ impl XmlFormatState {
     }
 
     fn handle_text(&mut self, bytes: &[u8]) -> std::result::Result<(), PreviewFallback> {
-        let trimmed = utf8_str(bytes)?.trim();
-        if trimmed.is_empty() {
+        let raw = utf8_str(bytes)?;
+        if raw.is_empty() {
             return Ok(());
         }
         if self.pending_open.is_some() {
             let slot = self.pending_text.get_or_insert_with(String::new);
-            slot.push_str(trimmed);
-        } else {
+            slot.push_str(raw);
+            return Ok(());
+        }
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
             self.push_line(self.stack.len(), trimmed.to_owned());
         }
         Ok(())
@@ -415,7 +418,11 @@ impl XmlFormatState {
             return Err(PreviewFallback::FormattedInvalidSyntax);
         }
         if let Some((depth, open)) = self.pending_open.take() {
-            let inline = self.pending_text.take().unwrap_or_default();
+            let inline = match self.pending_text.take() {
+                Some(t) if t.contains('\n') && t.trim().is_empty() => String::new(),
+                Some(t) => t,
+                None => String::new(),
+            };
             self.push_line(depth, format!("{open}{inline}</{name}>"));
         } else {
             self.push_line(self.stack.len(), format!("</{name}>"));
@@ -427,7 +434,10 @@ impl XmlFormatState {
         if let Some((depth, open)) = self.pending_open.take() {
             self.push_line(depth, open);
             if let Some(text) = self.pending_text.take() {
-                self.push_line(depth + 1, text);
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    self.push_line(depth + 1, trimmed.to_owned());
+                }
             }
         }
     }

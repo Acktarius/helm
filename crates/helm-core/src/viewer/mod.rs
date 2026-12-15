@@ -1007,7 +1007,7 @@ mod tests {
     #[test]
     fn key_value_preview_parses_dotenv_ini_and_enforces_caps() {
         let env_body = "# dev\nPORT=4000\nENABLED=true\nURL=mongodb://127.0.0.1:27017/app\nEMPTY=\nQUOTED=\"hello world\" # inline\nexport FOO=bar\n";
-        let ini_body = "# editor\n[*.rs]\nindent_size = 4\n";
+        let ini_body = "# editor\n[*.rs]\nindent_size = 4\ncolor: #fff\n";
         let huge = vec![b'a'; 1_100_000];
         let vfs: Arc<dyn VfsProvider + Send + Sync> = Arc::new(
             FakeVfs::builder()
@@ -1082,6 +1082,10 @@ mod tests {
             .sections
             .iter()
             .any(|s| s.title.as_deref() == Some("*.rs")));
+        assert!(ini.sections.iter().flat_map(|s| &s.items).any(|item| matches!(
+            item,
+            helm_api::KeyValueItem::Entry { key, value, .. } if key == "color" && value == "#fff"
+        )));
 
         let big = ViewerSession::open(Arc::clone(&vfs), vp("/big.env"), opts(ViewerMode::Text))
             .expect("open big");
@@ -1111,7 +1115,7 @@ mod tests {
                 )
                 .file_with_content(
                     "/data.xml",
-                    "<root><child id=\"1\">text</child><empty/></root>",
+                    "<root><child id=\"1\">Rock &amp; Roll</child><space> </space><empty/></root>",
                 )
                 .file_with_content("/bad.json", "{bad")
                 .file_with_content("/big.json", huge)
@@ -1165,7 +1169,11 @@ mod tests {
         assert!(xml_prev
             .lines
             .iter()
-            .any(|l| l.contains("<child id=\"1\">text</child>")));
+            .any(|l| l.contains("<child id=\"1\">Rock &amp; Roll</child>")));
+        assert!(xml_prev
+            .lines
+            .iter()
+            .any(|l| l.contains("<space> </space>")));
         assert!(xml_prev.lines.iter().any(|l| l.contains("<empty/>")));
 
         let bad_sess =
@@ -1272,6 +1280,111 @@ mod tests {
             prev_res,
             helm_api::QueryResult::ViewerDocumentPreview(
                 helm_api::ViewerDocumentPreview::KeyValue(DocumentPreview::Ready(_))
+            )
+        ));
+
+        // Quick View path: enable quick view on /.env, then retarget cursor to /pkg.json.
+        let wait_tab = |ws: &crate::Workspace| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let session = ws
+                .column(ws.active_side())
+                .active()
+                .file()
+                .expect("file")
+                .session();
+            while !session.is_complete() && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            assert!(session.is_complete(), "listing never completed");
+        };
+        let pick_cursor = |ws: &mut crate::Workspace, target_name: &str| {
+            let side = ws.active_side();
+            let session = ws.column(side).active().file().expect("file").session();
+            let total = session.query_window(0, u32::MAX).total;
+            let id = (0..total)
+                .filter_map(|i| session.id_at(i))
+                .find(|&id| session.entry(id).map(|e| e.name).as_deref() == Some(target_name))
+                .unwrap_or_else(|| panic!("entry `{target_name}` missing"));
+            ws.column_mut(side)
+                .active_mut()
+                .file_mut()
+                .expect("file")
+                .set_cursor(Some(id));
+            ws.sync_quick_view();
+        };
+
+        wait_tab(&ws);
+        pick_cursor(&mut ws, ".env");
+        crate::dispatch::handle_command(
+            &mut ws,
+            &registry,
+            helm_api::Command::Execute {
+                id: "view.quick_toggle".into(),
+                args: serde_json::Value::Null,
+                binding_chord: None,
+            },
+        )
+        .expect("toggle quick view on");
+        let qv_env = crate::dispatch::handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            helm_api::Query::QuickView { offset: 0, len: 10 },
+        )
+        .expect("query quick view env");
+        let helm_api::QueryResult::View(qv_env_view) = qv_env else {
+            panic!("expected QuickView ViewResult");
+        };
+        assert_eq!(
+            qv_env_view.rich_preview,
+            Some(helm_api::ViewerDocumentKind::KeyValue)
+        );
+        let qv_env_prev = crate::dispatch::handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            helm_api::Query::ViewerDocumentPreview {
+                target: helm_api::ViewTarget::QuickView,
+                kind: helm_api::ViewerDocumentKind::KeyValue,
+            },
+        )
+        .expect("query quick view kv");
+        assert!(matches!(
+            qv_env_prev,
+            helm_api::QueryResult::ViewerDocumentPreview(
+                helm_api::ViewerDocumentPreview::KeyValue(DocumentPreview::Ready(_))
+            )
+        ));
+
+        pick_cursor(&mut ws, "pkg.json");
+        let qv_json = crate::dispatch::handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            helm_api::Query::QuickView { offset: 0, len: 10 },
+        )
+        .expect("query quick view json");
+        let helm_api::QueryResult::View(qv_json_view) = qv_json else {
+            panic!("expected QuickView ViewResult");
+        };
+        assert_eq!(
+            qv_json_view.rich_preview,
+            Some(helm_api::ViewerDocumentKind::FormattedText)
+        );
+        let qv_json_prev = crate::dispatch::handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            helm_api::Query::ViewerDocumentPreview {
+                target: helm_api::ViewTarget::QuickView,
+                kind: helm_api::ViewerDocumentKind::FormattedText,
+            },
+        )
+        .expect("query quick view formatted");
+        assert!(matches!(
+            qv_json_prev,
+            helm_api::QueryResult::ViewerDocumentPreview(
+                helm_api::ViewerDocumentPreview::FormattedText(DocumentPreview::Ready(_))
             )
         ));
     }
