@@ -27,7 +27,7 @@
 
 use helm_api::{ApiError, Command, Query, QueryResult};
 use serde::Serialize;
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::state::ShellState;
 
@@ -570,17 +570,38 @@ pub(crate) fn current_theme(state: &ShellState) -> Option<helm_api::ThemeChoice>
 #[tauri::command]
 pub async fn dispatch_command(
     app: tauri::AppHandle,
-    state: State<'_, ShellState>,
     command: Command,
 ) -> BridgeResult<Option<QueryResult>> {
-    let may_change_theme = crate::window_theme::command_may_change_theme(&command);
-    let result = dispatch_async(&state, command).await;
-    if result.is_ok() && may_change_theme {
-        if let Some(theme) = current_theme(&state) {
-            crate::window_theme::sync_app(&app, theme);
+    contain_panic(async move {
+        let state = app.state::<ShellState>();
+        let may_change_theme = crate::window_theme::command_may_change_theme(&command);
+        let result = dispatch_async(&state, command).await;
+        if result.is_ok() && may_change_theme {
+            if let Some(theme) = current_theme(&state) {
+                crate::window_theme::sync_app(&app, theme);
+            }
         }
-    }
-    result
+        result
+    })
+    .await
+}
+
+/// Answer a panic in core with an error. A Tauri command that unwinds never
+/// settles its promise, so the frontend waited forever (Quick View stuck on
+/// "Loading…"). The workspace lock already recovers from poisoning.
+async fn contain_panic<T: Send + 'static>(
+    work: impl std::future::Future<Output = BridgeResult<T>> + Send + 'static,
+) -> BridgeResult<T> {
+    tauri::async_runtime::spawn(work)
+        .await
+        .unwrap_or_else(|error| {
+            Err(ApiError {
+                kind: helm_api::ApiErrorKind::Ops,
+                target: None,
+                reason: format!("Helm hit an internal error answering this request: {error}"),
+                action: Some("Try again. If it repeats, report the steps that led to it.".into()),
+            })
+        })
 }
 
 pub(crate) async fn dispatch_async(
@@ -647,8 +668,8 @@ pub(crate) async fn dispatch_async(
 
 /// Answer one [`Query`] against the workspace.
 #[tauri::command]
-pub async fn run_query(state: State<'_, ShellState>, query: Query) -> BridgeResult<QueryResult> {
-    ask_async(&state, query).await
+pub async fn run_query(app: tauri::AppHandle, query: Query) -> BridgeResult<QueryResult> {
+    contain_panic(async move { ask_async(&app.state::<ShellState>(), query).await }).await
 }
 
 /// Admit provider work under the short workspace lock before scheduling it.
@@ -1207,6 +1228,26 @@ mod tests {
             offenders.is_empty(),
             "only the bridge may reach core's command path: {offenders:?}"
         );
+    }
+
+    /// Regression: a core panic during a query left the frontend's promise
+    /// unsettled, so Quick View sat on "Loading…" forever. It must answer
+    /// with an error the view can show.
+    #[test]
+    fn a_panic_in_core_answers_with_an_error() {
+        let answer = tauri::async_runtime::block_on(super::contain_panic(async {
+            if true {
+                panic!("byte index 8 is not a char boundary");
+            }
+            Ok(())
+        }));
+        let error = answer.expect_err("a panic must become an error");
+        assert_eq!(error.kind, helm_api::ApiErrorKind::Ops);
+        assert!(error.reason.contains("internal error"), "{}", error.reason);
+        assert!(error.reason.contains("char boundary"), "{}", error.reason);
+
+        let fine = tauri::async_runtime::block_on(super::contain_panic(async { Ok(7) }));
+        assert_eq!(fine.expect("no panic"), 7);
     }
 
     #[test]
