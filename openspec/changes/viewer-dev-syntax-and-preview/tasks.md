@@ -21,8 +21,8 @@
 
 ## 5. Terminal UI (`helm-tui`)
 
-- [ ] 5.1 Map all 7 `ViewSyntaxKind` variants to semantic `TuiTheme` roles in `apps/helm-tui/src/theme.rs` and apply core `window.spans` in `apps/helm-tui/src/viewer.rs` while keeping search-match highlight precedence and grapheme/cell-width horizontal clipping; verify with TUI unit tests covering `.env`/`.rs` spans, match precedence, and horizontal clipping.
-- [ ] 5.2 Update `apps/helm-tui/src/viewer_document.rs` to consult `ViewResult.rich_preview` and render `KeyValue` and `FormattedText` previews into terminal-portable styled lines with `RawText` fallback and `t`/`h`/`a` mode switching; verify with `cargo test -p helm-tui --jobs 2 -- --test-threads=2`.
+- [x] 5.1 Map all 7 `ViewSyntaxKind` variants to semantic `TuiTheme` roles in `apps/helm-tui/src/theme.rs` and apply core `window.spans` in `apps/helm-tui/src/viewer.rs` while keeping search-match highlight precedence and grapheme/cell-width horizontal clipping; verify with TUI unit tests covering `.env`/`.rs` spans, match precedence, and horizontal clipping.
+- [x] 5.2 Update `apps/helm-tui/src/viewer_document.rs` to consult `ViewResult.rich_preview` and render `KeyValue` and `FormattedText` previews into terminal-portable styled lines with `RawText` fallback and `t`/`h`/`a` mode switching; verify with `cargo test -p helm-tui --jobs 2 -- --test-threads=2`.
 
 ## 6. CLI Product Loop & Docs (`helm-cli`, `docs/`)
 

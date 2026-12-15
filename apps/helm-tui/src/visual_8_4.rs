@@ -483,6 +483,7 @@ fn image_result() -> helm_api::ViewResult {
             preview: Some(vec![1, 2, 3]),
         }),
         document_kind: None,
+        rich_preview: None,
     }
 }
 

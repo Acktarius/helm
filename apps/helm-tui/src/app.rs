@@ -3689,10 +3689,9 @@ impl App {
             }
             if event.modifiers == KeyModifiers::ALT {
                 let target = helm_api::ViewTarget::QuickView;
-                if let Some(result) = self
-                    .viewer_result(target)
-                    .filter(|r| crate::viewer_document::is_rich(r.path.as_str()))
-                {
+                if let Some(result) = self.viewer_result(target).filter(|r| {
+                    crate::viewer_document::is_rich_preview(r.path.as_str(), r.rich_preview)
+                }) {
                     let mode = match event.code {
                         KeyCode::Char('a') => Some("auto"),
                         KeyCode::Char('t') => Some("text"),
@@ -6309,7 +6308,7 @@ impl App {
             r.search.is_none()
                 && self.quick_raw.as_ref() != Some(&r.path)
                 && !self.quick_document.borrow().shows_raw(r.path.as_str())
-                && crate::viewer_document::is_rich(r.path.as_str())
+                && crate::viewer_document::is_rich_preview(r.path.as_str(), r.rich_preview)
         }) {
             if let Some(quick) = self.quick_view.as_mut() {
                 quick.offsets = proposed;
@@ -6411,7 +6410,7 @@ impl App {
                 .is_some_and(|r| {
                     r.search.is_none()
                         && !self.full_document.borrow().shows_raw(r.path.as_str())
-                        && crate::viewer_document::is_rich(r.path.as_str())
+                        && crate::viewer_document::is_rich_preview(r.path.as_str(), r.rich_preview)
                 })
         {
             if let Some(viewer) = self.viewer.as_mut() {
@@ -9400,6 +9399,7 @@ impl App {
         offsets: ViewerOffsets,
         area: Rect,
         target: helm_api::ViewTarget,
+        theme: &TuiTheme,
     ) -> Option<crate::viewer_document::DocumentDisplay> {
         if result.search.is_some()
             || self
@@ -9416,12 +9416,16 @@ impl App {
             }
             _ => return None,
         };
-        cache.borrow_mut().lines(
+        cache.borrow_mut().lines_with_kind(
             result.path.as_str(),
+            result.rich_preview,
             target,
-            offsets,
-            area.width,
-            area.height,
+            crate::viewer_document::PreviewViewport {
+                offsets,
+                width: area.width,
+                rows: area.height,
+            },
+            theme,
             |query| {
                 self.shell
                     .with_workspace(|ws, reg, km| handle_query(Some(ws), reg, km, query))
@@ -9536,6 +9540,7 @@ impl App {
                     state.offsets,
                     inner,
                     helm_api::ViewTarget::View,
+                    theme,
                 )
             })
             .and_then(|document| document.apply(&mut lines));
@@ -11302,6 +11307,7 @@ impl App {
                     state.offsets,
                     inner,
                     helm_api::ViewTarget::QuickView,
+                    theme,
                 )
             })
             .and_then(|document| document.apply(&mut lines));
@@ -24363,6 +24369,7 @@ record_recent_folders = false
             navigation: None,
             payload,
             document_kind: None,
+            rich_preview: None,
         }
     }
 

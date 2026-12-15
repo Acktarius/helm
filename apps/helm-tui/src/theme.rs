@@ -264,6 +264,22 @@ impl TuiTheme {
             monochrome: false,
         }
     }
+
+    /// Map a core syntax span kind onto a terminal-safe semantic role.
+    pub(crate) fn syntax_style(&self, kind: helm_api::ViewSyntaxKind) -> Style {
+        if self.monochrome {
+            return self.primary;
+        }
+        match kind {
+            helm_api::ViewSyntaxKind::Keyword => self.progress,
+            helm_api::ViewSyntaxKind::Comment => self.muted,
+            helm_api::ViewSyntaxKind::String => self.success,
+            helm_api::ViewSyntaxKind::Number => self.warning,
+            helm_api::ViewSyntaxKind::Key => self.symlink,
+            helm_api::ViewSyntaxKind::Type => self.directory,
+            helm_api::ViewSyntaxKind::Operator => self.failure.remove_modifier(Modifier::BOLD),
+        }
+    }
 }
 
 #[cfg(test)]

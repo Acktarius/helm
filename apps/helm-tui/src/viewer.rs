@@ -3,7 +3,17 @@ use helm_api::{DetectedEncoding, ViewImageFormat, ViewPayload, ViewResult};
 use ratatui::text::Span;
 use ratatui::{style::Style, text::Line};
 
-/// Style only core-reported match spans; clipping counts terminal cells.
+/// Shared style and horizontal-clipping parameters for a rendered text row.
+pub(crate) struct RowStyleCtx<'a> {
+    pub syntax_spans: &'a [helm_api::ViewSyntaxSpan],
+    pub match_spans: &'a [helm_api::ViewMatchSpan],
+    pub horizontal: u64,
+    pub width: u16,
+    pub theme: &'a TuiTheme,
+}
+
+/// Style core-reported match and syntax spans; match spans take precedence, and
+/// clipping counts terminal cells.
 pub(crate) fn style_text_matches(
     lines: &mut [Line<'static>],
     result: &ViewResult,
@@ -15,54 +25,103 @@ pub(crate) fn style_text_matches(
     let ViewPayload::Text(window) = &result.payload else {
         return;
     };
+    let ctx = RowStyleCtx {
+        syntax_spans: &window.spans,
+        match_spans: &window.match_spans,
+        horizontal,
+        width,
+        theme,
+    };
     let header_rows = if stale { 2 } else { 1 };
+    let mut global_offset = 0usize;
     for (index, row) in window.lines.iter().enumerate() {
         let Some(line) = lines.get_mut(index + header_rows) else {
             break;
         };
         let prefix = format!("{}: ", row.line_index.saturating_add(1));
-        let mut used = Line::from(prefix.as_str()).width() as u64;
-        let mut skip = horizontal;
-        let mut byte = 0_u64;
-        let mut spans = vec![Span::styled(
-            presentation::clip(&prefix, usize::from(width), ""),
-            theme.muted,
-        )];
-        let source = Line::from(row.text.as_str());
-        for grapheme in source.styled_graphemes(theme.primary) {
-            let start = byte;
-            byte = byte.saturating_add(grapheme.symbol.len() as u64);
-            let escaped = presentation::escape(grapheme.symbol);
-            let cells = Line::from(escaped.as_str()).width() as u64;
-            if skip >= cells && cells > 0 {
-                skip -= cells;
-                continue;
-            }
-            if skip > 0 {
-                skip = 0;
-                continue;
-            }
-            if used.saturating_add(cells) > u64::from(width) {
-                break;
-            }
-            used += cells;
-            let style = window
-                .match_spans
-                .iter()
-                .find(|m| {
-                    m.line_index == row.line_index && start < m.byte_end && byte > m.byte_start
-                })
-                .map_or(theme.primary, |m| {
-                    if m.active {
-                        theme.selection
-                    } else {
-                        theme.warning
-                    }
-                });
-            spans.push(Span::styled(escaped, style));
-        }
-        *line = Line::from(spans);
+        *line = style_text_row(&prefix, &row.text, global_offset, row.line_index, &ctx);
+        global_offset = global_offset
+            .saturating_add(row.text.len())
+            .saturating_add(1);
     }
+}
+
+/// Render a single line with prefix, core syntax spans, optional match spans,
+/// and cell-accurate horizontal clipping.
+pub(crate) fn style_text_row(
+    prefix: &str,
+    text: &str,
+    global_offset: usize,
+    line_index: u64,
+    ctx: &RowStyleCtx<'_>,
+) -> Line<'static> {
+    let mut used = Line::from(prefix).width() as u64;
+    let mut skip = ctx.horizontal;
+    let mut byte = 0_u64;
+    let mut spans = vec![Span::styled(
+        presentation::clip(prefix, usize::from(ctx.width), ""),
+        ctx.theme.muted,
+    )];
+    let source = Line::from(text);
+    for grapheme in source.styled_graphemes(ctx.theme.primary) {
+        let start = byte;
+        byte = byte.saturating_add(grapheme.symbol.len() as u64);
+        let escaped = presentation::escape(grapheme.symbol);
+        let cells = Line::from(escaped.as_str()).width() as u64;
+        if skip >= cells && cells > 0 {
+            skip -= cells;
+            continue;
+        }
+        if skip > 0 {
+            skip = 0;
+            continue;
+        }
+        if used.saturating_add(cells) > u64::from(ctx.width) {
+            break;
+        }
+        used += cells;
+        let style = resolve_cell_style(
+            global_offset,
+            start,
+            byte,
+            line_index,
+            ctx.syntax_spans,
+            ctx.match_spans,
+            ctx.theme,
+        );
+        spans.push(Span::styled(escaped, style));
+    }
+    Line::from(spans)
+}
+
+fn resolve_cell_style(
+    global_offset: usize,
+    start: u64,
+    end: u64,
+    line_index: u64,
+    syntax_spans: &[helm_api::ViewSyntaxSpan],
+    match_spans: &[helm_api::ViewMatchSpan],
+    theme: &TuiTheme,
+) -> Style {
+    if let Some(m) = match_spans
+        .iter()
+        .find(|m| m.line_index == line_index && start < m.byte_end && end > m.byte_start)
+    {
+        return if m.active {
+            theme.selection
+        } else {
+            theme.warning
+        };
+    }
+    let g_start = global_offset.saturating_add(usize::try_from(start).unwrap_or(usize::MAX));
+    let g_end = global_offset.saturating_add(usize::try_from(end).unwrap_or(usize::MAX));
+    if let Some(span) = syntax_spans
+        .iter()
+        .find(|s| g_start < s.end && g_end > s.start)
+    {
+        return theme.syntax_style(span.kind);
+    }
+    theme.primary
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,8 +358,8 @@ mod tests {
     };
 
     use super::{
-        display_columns, parse_goto_offset, project_view, GotoOffsetError, ProjectionState,
-        ViewerOffsets,
+        display_columns, parse_goto_offset, project_view, style_text_matches, GotoOffsetError,
+        Line, ProjectionState, TuiTheme, ViewerOffsets,
     };
 
     #[test]
@@ -363,6 +422,7 @@ mod tests {
             navigation: None,
             payload,
             document_kind: None,
+            rich_preview: None,
         }
     }
 
@@ -544,5 +604,64 @@ mod tests {
 
         assert!(project_view(ProjectionState::Fresh(&empty), 0, 0, 4).is_empty());
         assert!(project_view(ProjectionState::Fresh(&empty), 0, 80, 0).is_empty());
+    }
+
+    #[test]
+    fn syntax_spans_style_tokens_and_preserve_match_precedence_and_clipping() {
+        let view = result(
+            ViewPayload::Text(ViewTextWindow {
+                lines: vec![ViewTextLine {
+                    line_index: 0,
+                    byte_offset: 0,
+                    text: "PORT=4000".into(),
+                }],
+                spans: vec![
+                    helm_api::ViewSyntaxSpan {
+                        start: 0,
+                        end: 4,
+                        kind: helm_api::ViewSyntaxKind::Key,
+                    },
+                    helm_api::ViewSyntaxSpan {
+                        start: 4,
+                        end: 5,
+                        kind: helm_api::ViewSyntaxKind::Operator,
+                    },
+                    helm_api::ViewSyntaxSpan {
+                        start: 5,
+                        end: 9,
+                        kind: helm_api::ViewSyntaxKind::Number,
+                    },
+                ],
+                match_spans: vec![helm_api::ViewMatchSpan {
+                    line_index: 0,
+                    byte_start: 5,
+                    byte_end: 9,
+                    active: true,
+                }],
+                exhausted: true,
+                indexed_lines: 1,
+            }),
+            ResolvedViewerMode::Text,
+        );
+        let theme = TuiTheme::from_choice_with_truecolor(helm_api::ThemeChoice::Dark, false);
+        let mut lines = vec![Line::from("header"), Line::from("1: PORT=4000")];
+        style_text_matches(&mut lines, &view, 0, 40, false, &theme);
+        let styled_spans = &lines[1].spans;
+        assert!(
+            styled_spans.iter().any(|s| s.content == "P"
+                && s.style == theme.syntax_style(helm_api::ViewSyntaxKind::Key)),
+            "Key span should use theme syntax_style(Key): {styled_spans:?}"
+        );
+        assert!(
+            styled_spans.iter().any(|s| s.content == "="
+                && s.style == theme.syntax_style(helm_api::ViewSyntaxKind::Operator)),
+            "Operator span should use theme syntax_style(Operator): {styled_spans:?}"
+        );
+        assert!(
+            styled_spans
+                .iter()
+                .any(|s| s.content == "4" && s.style == theme.selection),
+            "Active match span must take precedence over syntax span: {styled_spans:?}"
+        );
     }
 }
