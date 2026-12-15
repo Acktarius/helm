@@ -476,8 +476,10 @@ mod tests {
 }
 
 mod ancestry;
+pub mod file;
 mod ignore;
 mod ignore_query;
+pub mod latest;
 mod markers;
 mod scans;
 pub use ancestry::{
@@ -491,6 +493,10 @@ mod cleanup;
 pub use cleanup::{cleanup_state, CleanupState};
 pub mod svn;
 
+#[cfg(test)]
+mod file_history_tests;
+#[cfg(test)]
+mod file_tests;
 #[cfg(test)]
 mod git_test_repo;
 #[cfg(test)]

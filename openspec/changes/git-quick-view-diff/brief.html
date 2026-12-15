@@ -1,0 +1,79 @@
+<!-- forge-brief-specs-hash:425d9be324d7d542 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Brief — Git diff in Quick View, file history and blame</title>
+<style>
+  body { font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1d1d1f; background: #fff; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.6rem; margin-bottom: .2rem; }
+  h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #ddd; padding-bottom: .2rem; }
+  code { background: #f3f3f3; padding: 0 .25rem; border-radius: 3px; }
+  li { margin: .25rem 0; }
+  .muted { color: #666; }
+</style>
+</head>
+<body>
+<h1>Git diff in Quick View, file history and blame</h1>
+<p class="muted">Operator brief for the change <code>git-quick-view-diff</code>.</p>
+
+<h2>TL;DR</h2>
+<p>Git Changes already tells you <em>which</em> files changed. After this change Helm also shows <em>what</em> changed: the diff of the changes you have staged and the diff of the ones still only on disk, right in Quick View or in the full diff view. You can also page through a file's commit history, including renames, and ask who last changed the lines you are looking at. Everything is read-only. Helm never stages, commits or rewrites anything.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>Quick View on a changed file in a Git repository can show a diff instead of the file. Choose <strong>staged</strong> (last commit → what the next commit will contain) or <strong>unstaged</strong> (staged → what is on disk). A file that has both kinds of edits offers both choices. Unchanged files keep the normal preview.</li>
+  <li>In Git Changes, <code>F3</code> on a row opens the same diff in the full diff view.</li>
+  <li>A <strong>file history</strong> list shows the commits that touched the selected file, 50 at a time, following renames, with the path the file had in each commit. From a commit you can view the file as it was then, or diff it against the commit before it.</li>
+  <li><strong>Blame</strong> for a range of lines (commit, author and date per line). It runs only when you ask for it and can be stopped.</li>
+  <li>The same operations work in the desktop app, the terminal UI and headless <code>helm-cli</code>.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>Helm runs the installed Git directly, never through a shell, the same way the existing Git integration does. To build a diff it reads the committed and staged versions of the file from Git and the on-disk version from the file itself, then hands the two sides to the diff engine Helm already has, so text, binary and ignore-whitespace handling stay the same. All Git work runs in the background. Moving the cursor cancels the work for the previous file before work for the next one starts, so scrolling through a folder starts at most one Git process at a time. Each file version is capped at 32 MiB. A bigger version reports the limit and is not diffed.</p>
+<pre class="mermaid">
+flowchart LR
+  A[Cursor on changed file<br/>or F3 in Git Changes] --> B{Git turned on?}
+  B -- no --> N[Normal preview /<br/>command refused]
+  B -- yes --> C[Background: read committed / staged<br/>version from Git, capped]
+  C --> D[Existing diff engine]
+  D --> E[Quick View or full diff view]
+  M[Cursor moves] -. cancels .-> C
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>Quick View gains a diff mode with a staged/unstaged choice. It is only offered when Git integration is on and the file has changes.</li>
+  <li><code>F3</code> in Git Changes now opens the diff for that row. Jumping to the file stays on <code>Enter</code>.</li>
+  <li>New commands for file history and blame, also available from the command palette and <code>helm-cli</code>.</li>
+  <li>The working-copy side of a diff is labelled "on disk". If Git converts line endings on checkout, the ignore-whitespace option hides those differences.</li>
+  <li>With Git integration turned off (<code>[vcs] git</code>) every one of these commands is refused and no Git process runs.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>The on-disk bytes can differ from what Git stores because of checkout filters or line-ending conversion. Helm shows the real bytes and does not apply Git's filters.</li>
+  <li>Conflicted files (mid-merge) are not diffed in this change. Helm says to resolve the conflict first.</li>
+  <li>History with <code>--follow</code> follows one rename chain the way Git does, which has known limits on complex copy/rename histories.</li>
+  <li>The file versions are written to temporary files that Helm owns, and those files are deleted when the diff closes. A later change (revision browsing) may replace them with a revision provider.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Staging, unstaging, committing, reverting, or any other change to the repository.</li>
+  <li>Diffs between two arbitrary commits, and browsing a whole revision (both are later changes).</li>
+  <li>Automatic blame. It never runs unless asked.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ol>
+  <li><strong>Git readers</strong> (2 tasks): read committed and staged versions with a size cap, page through history with renames, blame a line range, cancel cleanly.</li>
+  <li><strong>Core and API</strong> (2 tasks): the Quick View diff mode, F3 diff from Git Changes, and the history and blame commands and queries.</li>
+  <li><strong>Frontends</strong> (1 task): desktop, terminal UI and <code>helm-cli</code>.</li>
+  <li><strong>Product loop and docs</strong> (2 tasks): an end-to-end run in a temporary repository through <code>helm-cli</code>, plus the user guide.</li>
+</ol>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

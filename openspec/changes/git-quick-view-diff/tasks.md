@@ -1,7 +1,7 @@
 ## 1. Git readers
 
-- [ ] 1.1 Test and implement index and `HEAD` blob reads with the size cap, missing-in-HEAD (added) and missing-on-disk (deleted) cases.
-- [ ] 1.2 Test and implement paged `log --follow` parsing with renames, and windowed porcelain blame; prove cancellation with a fake runner and count launches during rapid cursor movement.
+- [x] 1.1 Test and implement index and `HEAD` blob reads with the size cap, missing-in-HEAD (added) and missing-on-disk (deleted) cases.
+- [x] 1.2 Test and implement paged `log --follow` parsing with renames, and windowed porcelain blame; prove cancellation with a fake runner and count launches during rapid cursor movement.
 
 ## 2. Core and API
 

@@ -31,6 +31,33 @@ impl Repo {
     pub fn git(&self, args: &[&str]) {
         crate::git(&self.root, args, &self.cancel).unwrap();
     }
+
+    pub fn write(&self, name: &str, contents: &str) {
+        let path = self.root.join(name);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, contents).unwrap();
+    }
+
+    pub fn commit(&self, message: &str) {
+        self.git(&[
+            "-c",
+            "user.name=Tester",
+            "-c",
+            "user.email=tester@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qam",
+            message,
+        ]);
+    }
+
+    pub fn head(&self) -> String {
+        let out = crate::git(&self.root, &["rev-parse", "HEAD"], &self.cancel).unwrap();
+        String::from_utf8(out).unwrap().trim().to_owned()
+    }
 }
 
 impl Drop for Repo {
