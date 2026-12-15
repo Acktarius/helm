@@ -205,3 +205,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0199](0199-external-vcs-quick-actions-via-shared-process-runner.md) | Launch external VCS quick actions through a shared shell-free process runner | Accepted | 2026-12-14 |
 | [0200](0200-user-owned-commands-and-pinned-toolbar-actions.md) | User-owned commands (`commands.toml`) and pinned toolbar actions | Accepted | 2026-12-14 |
 | [0201](0201-read-git-file-versions-into-capped-temp-files-for-the-diff-session.md) | Read Git file versions into capped temporary files and compare them with the existing diff session | Accepted | 2026-12-15 |
+| [0202](0202-window-local-dev-syntax-and-bounded-formatted-previews.md) | Window-local developer syntax highlighting and core-advertised bounded formatted previews | Accepted | 2026-12-15 |

@@ -44,3 +44,7 @@ Helm is a developer-focused file manager, yet Quick View (`Ctrl+Q`) and the inte
 - **`apps/helm-tui`**: `src/viewer.rs`, `src/viewer_document.rs`, `src/theme.rs`, plus TUI viewer tests.
 - **`apps/helm-cli`**: `src/lib.rs` viewer preview subcommand/mode flags and `tests/viewer_previews.rs` e2e coverage.
 - **Docs**: `docs/user-guide.md` and `docs/running-helm.md` viewer/Quick View sections.
+
+## Decision record
+
+This change is recorded as ADR-0202 (`docs/adr/0202-window-local-dev-syntax-and-bounded-formatted-previews.md`).

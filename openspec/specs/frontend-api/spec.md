@@ -1543,11 +1543,18 @@ The shared frontend API SHALL expose OverwriteOlder as a conflict policy and dec
 - **THEN** the bounded diff and sync query/command types match the committed snapshot
 
 ### Requirement: API exposes viewer regex search and bounded rich-preview snapshots
-`helm-api` SHALL expose additive `regex` search parameters on viewer search commands and bounded response types for Markdown blocks, CSV/TSV table windows, and PDF page previews/navigation, guarded by the API schema snapshot.
+`helm-api` SHALL expose additive `regex` search parameters on viewer search
+commands, additive syntax span kinds (`key`, `type`, and `operator` alongside
+`keyword`, `comment`, `string`, and `number`), and bounded response types for
+Markdown blocks, CSV/TSV table windows, PDF page previews/navigation, structured
+key-value previews, and formatted syntax-highlighted text previews (with typed
+fallback reasons), all guarded by the API schema snapshot and regenerated
+desktop bindings.
 
 #### Scenario: API snapshot covers viewer regex and rich-preview contracts
-- **WHEN** `helm-api` schema snapshot tests run
-- **THEN** the additive viewer search and rich-preview shapes match the committed snapshot
+- **WHEN** API schema snapshot tests run
+- **THEN** the additive viewer search, syntax span kinds, and rich-preview shapes
+  match the committed snapshot
 
 ### Requirement: API carries create-and-open flag and setting
 `helm-api` SHALL expose optional `open_in_editor` on `file.create` arguments and `open_created_file_in_editor` on `ToolsSettingsSnapshot` and `Command::UpdateSettings`, maintaining backward compatibility for callers omitting these fields.
