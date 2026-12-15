@@ -82,8 +82,10 @@ pub struct ViewerSession {
     line_index_complete: bool,
     /// Cached image meta (sniffed once).
     image_cache: Option<Option<ImageInfo>>,
-    /// File-name extension (lowered, without dot) for syntax.
+    /// File-name extension (lowered, without dot) for table/document detection.
     extension: String,
+    /// Detected syntax language from basename, compound pattern, extension, or shebang.
+    language: Option<syntax::LanguageId>,
     /// Stable document-kind identifier detected from a curated extension
     /// list at open (`pdf`, `word`, `excel`, `powerpoint`, `opendocument`,
     /// `epub`), or `None` outside that list. Detection reads only the
@@ -127,16 +129,16 @@ impl ViewerSession {
             .into());
         }
 
-        let extension = path
+        let filename = path
             .segments()
             .last()
-            .map(|n| {
-                let name = n.display();
-                name.rsplit_once('.')
-                    .map(|(_, ext)| ext.to_ascii_lowercase())
-                    .unwrap_or_default()
-            })
+            .map(|n| n.display())
             .unwrap_or_default();
+        let extension = filename
+            .rsplit_once('.')
+            .map(|(_, ext)| ext.to_ascii_lowercase())
+            .unwrap_or_default();
+        let language = syntax::detect_filename(&filename);
 
         let mut session = Self {
             vfs,
@@ -152,6 +154,7 @@ impl ViewerSession {
             image_cache: None,
             document_kind: document_kind_for_extension(&extension),
             extension,
+            language,
             table: None,
             pdf_job: None,
             pdf_port: Arc::new(ProcessPdfPreviewPort),
@@ -317,7 +320,7 @@ impl ViewerSession {
             .and_then(|state| state.active_match.as_ref());
         let mut window =
             text::query_window(self, offset, len, regex.as_ref().map(|r| (r, active)))?;
-        window.spans = syntax::spans_for_window(&self.extension, &window.lines);
+        window.spans = syntax::spans_for_window(self.language, &window.lines);
         if let Some(state) = search.as_ref().filter(|state| !state.criteria.regex) {
             window.match_spans = text::match_spans_for_window(
                 &window.lines,
@@ -638,6 +641,15 @@ impl ViewerSession {
         self.line_index.clear();
         self.line_index.push(start);
         self.line_index_complete = self.file_size <= start;
+        if self.language.is_none() {
+            if let Some(first_line) = body
+                .split(|&b| b == b'\n')
+                .next()
+                .and_then(|line| std::str::from_utf8(line).ok())
+            {
+                self.language = syntax::detect_shebang(first_line.trim_end_matches('\r'));
+            }
+        }
         if std::str::from_utf8(body).is_ok() {
             self.encoding = Some(DetectedEncoding::Utf8);
         } else {

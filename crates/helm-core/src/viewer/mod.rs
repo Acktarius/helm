@@ -542,6 +542,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn filename_compound_and_shebang_detection_highlights_without_extra_reads() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/.env", "# dev\nPORT=4000\nENABLED=true\n")
+            .file_with_content("/.env.example", "# sample\nHOST=localhost\n")
+            .file_with_content("/env.production.example", "# prod\nMODE=production\n")
+            .file_with_content("/sample.env", "# alt\nDEBUG=false\n")
+            .file_with_content("/Dockerfile", "# base\nFROM rust:1.80\nRUN cargo build\n")
+            .file_with_content("/Makefile", "# build\nbuild:\n\techo \"ok\"\n")
+            .file_with_content("/Cargo.lock", "# lock\nversion = 3\n")
+            .file_with_content("/.gitignore", "# ignore\ntarget/\n")
+            .file_with_content("/.editorconfig", "# style\n[*.rs]\nindent_size = 4\n")
+            .file_with_content(
+                "/run-tool",
+                "#!/usr/bin/env python3\ndef main():\n    return 1\n",
+            )
+            .build();
+        let vfs: Arc<dyn VfsProvider + Send + Sync> = Arc::new(vfs);
+
+        for path in [
+            "/.env",
+            "/.env.example",
+            "/env.production.example",
+            "/sample.env",
+            "/Dockerfile",
+            "/Makefile",
+            "/Cargo.lock",
+            "/.gitignore",
+            "/.editorconfig",
+            "/run-tool",
+        ] {
+            let mut session =
+                ViewerSession::open(Arc::clone(&vfs), vp(path), opts(ViewerMode::Text))
+                    .expect("open");
+            let window = session.query_text_window(0, 10).expect("window");
+            assert!(
+                !window.spans.is_empty(),
+                "{path} should detect a syntax language and emit spans"
+            );
+        }
+    }
+
     // --- document-kind detection ---------------------------------------------
 
     /// A `.pdf` opened in auto mode carries the `pdf` document kind and

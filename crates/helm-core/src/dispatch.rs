@@ -2324,6 +2324,9 @@ fn handle_query_core(
                     ViewerDocumentPreview::Markdown(viewer.query_markdown_preview()?)
                 }
                 ViewerDocumentKind::Pdf => ViewerDocumentPreview::Pdf(viewer.query_pdf_preview()),
+                ViewerDocumentKind::KeyValue | ViewerDocumentKind::FormattedText => {
+                    return Err(CoreError::Ops("document preview unavailable".into()));
+                }
             };
             Ok(QueryResult::ViewerDocumentPreview(preview))
         }
@@ -2635,6 +2638,7 @@ fn view_query_result(
         navigation: navigation.map(to_api_view_navigation_state),
         payload,
         document_kind,
+        rich_preview: None,
     })
 }
 
@@ -2775,6 +2779,9 @@ fn to_api_view_syntax_kind(kind: crate::viewer::SyntaxKind) -> helm_api::ViewSyn
         crate::viewer::SyntaxKind::Comment => helm_api::ViewSyntaxKind::Comment,
         crate::viewer::SyntaxKind::String => helm_api::ViewSyntaxKind::String,
         crate::viewer::SyntaxKind::Number => helm_api::ViewSyntaxKind::Number,
+        crate::viewer::SyntaxKind::Key => helm_api::ViewSyntaxKind::Key,
+        crate::viewer::SyntaxKind::Type => helm_api::ViewSyntaxKind::Type,
+        crate::viewer::SyntaxKind::Operator => helm_api::ViewSyntaxKind::Operator,
     }
 }
 
