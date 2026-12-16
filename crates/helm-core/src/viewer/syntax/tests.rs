@@ -39,11 +39,26 @@ fn unknown_extension_stays_plain() {
 fn detect_handles_exact_compound_extension_and_shebang() {
     assert_eq!(detect_filename(".env"), Some(LanguageId::Dotenv));
     assert_eq!(detect_filename(".env.example"), Some(LanguageId::Dotenv));
+    assert_eq!(detect_filename("env.example"), Some(LanguageId::Dotenv));
     assert_eq!(
         detect_filename("env.production.example"),
         Some(LanguageId::Dotenv)
     );
     assert_eq!(detect_filename("sample.env"), Some(LanguageId::Dotenv));
+    assert_eq!(
+        detect_filename("deploy.env.example"),
+        Some(LanguageId::Dotenv)
+    );
+    assert_eq!(
+        detect_filename("deploy.env.prod.example"),
+        Some(LanguageId::Dotenv)
+    );
+    assert_eq!(detect_filename("app.env.local"), Some(LanguageId::Dotenv));
+    assert_eq!(detect_filename("app.env.dist"), Some(LanguageId::Dotenv));
+    assert_eq!(detect_filename("app.env.ts"), Some(LanguageId::TypeScript));
+    assert_eq!(detect_filename("config.env.json"), Some(LanguageId::Json));
+    assert_eq!(detect_filename("deploy.sh.example"), None);
+    assert_eq!(detect_filename("readme.example"), None);
     assert_eq!(detect_filename("Dockerfile"), Some(LanguageId::Dockerfile));
     assert_eq!(
         detect_filename("Dockerfile.prod"),

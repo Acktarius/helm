@@ -2377,7 +2377,7 @@ to cancel active comparison work.
   | Desktop Preview | Files |
   | --- | --- |
   | Formatted document | Markdown (`.md`, `.markdown`) and PDF (`.pdf`) |
-  | Structured config | `.env`, `.env.*`, `*.env`, `env.<variant>` ending in `.example`/`.sample`/`.template`/`.local`/`.development`/`.production`/`.staging`/`.test`, `.ini`, `.cfg`, `.conf`, `.properties`, and `.editorconfig` — sections, comments, aligned keys and unmasked values (capped at 1 MiB / 4,096 items; falls back to highlighted raw **Text** when larger or malformed) |
+  | Structured config | `.env`, `.env.*`, `*.env`, and `env*` / `*.env*` variants ending in `.example`/`.sample`/`.template`/`.local`/`.development`/`.dev`/`.production`/`.prod`/`.staging`/`.test`/`.dist`/`.default` (for example `deploy.env.example`), `.ini`, `.cfg`, `.conf`, `.properties`, and `.editorconfig` — sections, comments, aligned keys and unmasked values (capped at 1 MiB / 4,096 items; falls back to highlighted raw **Text** when larger or malformed) |
   | Formatted JSON / JSONC / XML | `.json`, `.jsonc`, `.json5`, `tsconfig*.json`, and `.xml` — indented and highlighted (capped at 1 MiB / 8,192 lines / depth 64; falls back to raw **Text** when larger or invalid). `.jsonl`, `.ndjson`, `.svg`, and `.plist` stay raw highlighted text. |
   | Table | `.csv` and `.tsv`, with row and column navigation |
   | Image or image metadata | PNG, JPEG, GIF and WebP, detected from the file contents |

@@ -73,9 +73,13 @@ const ENV_VARIANT_SUFFIXES: &[&str] = &[
     ".template",
     ".local",
     ".development",
+    ".dev",
     ".production",
+    ".prod",
     ".staging",
     ".test",
+    ".dist",
+    ".default",
 ];
 
 const EXTENSIONS: &[(&str, LanguageId)] = &[
@@ -211,10 +215,7 @@ pub(crate) fn lookup_extension(ext: &str) -> Option<LanguageId> {
 }
 
 fn detect_compound_name(lower: &str) -> Option<LanguageId> {
-    if lower.starts_with(".env.") || lower.ends_with(".env") {
-        return Some(LanguageId::Dotenv);
-    }
-    if lower.starts_with("env.") && ENV_VARIANT_SUFFIXES.iter().any(|s| lower.ends_with(s)) {
+    if is_dotenv_compound(lower) {
         return Some(LanguageId::Dotenv);
     }
     if lower.starts_with("dockerfile.") || lower.starts_with("containerfile.") {
@@ -224,6 +225,20 @@ fn detect_compound_name(lower: &str) -> Option<LanguageId> {
         return Some(LanguageId::Jsonc);
     }
     None
+}
+
+fn is_dotenv_compound(lower: &str) -> bool {
+    if lower.starts_with(".env.") || lower.ends_with(".env") {
+        return true;
+    }
+    ENV_VARIANT_SUFFIXES.iter().any(|suffix| {
+        lower.strip_suffix(suffix).is_some_and(|stem| {
+            stem == "env"
+                || stem.starts_with("env.")
+                || stem.ends_with(".env")
+                || stem.contains(".env.")
+        })
+    })
 }
 
 /// Resolve a language from a leading `#!` shebang line (e.g. `#!/usr/bin/env python3`).

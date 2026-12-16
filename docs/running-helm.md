@@ -3340,9 +3340,10 @@ the viewed path. Explicitly switching to hex mode (`t`/`h`/`i`/`a` in the TUI,
 `ViewerSession` detects file syntax by exact basename (`Dockerfile`, `Makefile`,
 `GNUmakefile`, `Justfile`, `CMakeLists.txt`, `Cargo.lock`, `.gitignore`,
 `.dockerignore`, `.editorconfig`, `.npmrc`, `CODEOWNERS`), compound patterns
-(`.env`, `.env.*`, `*.env`, `env.<variant>` with `.example`/`.sample`/`.template`/
-`.local`/`.development`/`.production`/`.staging`/`.test`, `Dockerfile.*`,
-`*.dockerfile`, `*.mk`, `tsconfig*.json`), ~50+ developer extensions (including
+(`.env`, `.env.*`, `*.env`, and `env*`/`*.env*` variants with `.example`/`.sample`/
+`.template`/`.local`/`.development`/`.dev`/`.production`/`.prod`/`.staging`/`.test`/
+`.dist`/`.default` such as `deploy.env.example`, `Dockerfile.*`, `*.dockerfile`,
+`*.mk`, `tsconfig*.json`), ~50+ developer extensions (including
 `.log` and `.diff`/`.patch`), and leading `#!` shebangs without extra VFS reads.
 Window-local highlighting emits 7 `ViewSyntaxKind` variants (`keyword`, `comment`,
 `string`, `number`, `key`, `type`, `operator`) strictly over the visible window.
