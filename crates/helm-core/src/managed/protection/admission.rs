@@ -139,10 +139,9 @@ impl ManagedStore {
         }
         let id = revision();
         let pid = std::process::id();
-        let _ = self.protect(&StorageRequest {
-            action: StorageAction::Check,
-            ..Default::default()
-        })?;
+        // Job checks are advisory. A concurrent scan must neither veto a
+        // fitting job nor change the scheduled worker's failure record.
+        let _ = self.check_growth(&BTreeMap::new());
         let reserve = || -> Result<u64> {
             let _guard = self.lock_writer().map_err(|e| e.to_string())?;
             let p = policy(&self.dir)?;
@@ -166,22 +165,30 @@ impl ManagedStore {
         };
         let mut missing = reserve()?;
         if missing > 0 {
-            self.check_growth(&bytes)?;
-            missing = reserve()?;
-        }
-        let start = std::time::Instant::now();
-        let wait = std::time::Duration::from_secs(wait_seconds);
-        while missing > 0 && start.elapsed() < wait {
-            std::thread::sleep(
-                wait.saturating_sub(start.elapsed())
-                    .min(std::time::Duration::from_secs(5)),
-            );
-            missing = reserve()?;
-        }
-        if missing > 0 {
-            return Err(format!(
-                "Job held. Space shortfall of {missing} bytes. Free space and retry, or cancel."
-            ));
+            let start = std::time::Instant::now();
+            let wait = std::time::Duration::from_secs(wait_seconds);
+            // Retry a skipped recovery check while waiting, but avoid repeated
+            // scans after a successful check. Only reserve() may admit the job.
+            let mut recovery_error = self.check_growth(&bytes).err();
+            loop {
+                missing = reserve()?;
+                if missing == 0 {
+                    break;
+                }
+                let remaining = wait.saturating_sub(start.elapsed());
+                if remaining.is_zero() {
+                    let detail = recovery_error
+                        .map(|error| format!(" {error}"))
+                        .unwrap_or_default();
+                    return Err(format!(
+                        "Job held. Space shortfall of {missing} bytes. Free space and retry, or cancel.{detail}"
+                    ));
+                }
+                std::thread::sleep(remaining.min(std::time::Duration::from_secs(5)));
+                if recovery_error.is_some() {
+                    recovery_error = self.check_growth(&bytes).err();
+                }
+            }
         }
         let outcome = OsManagedExecRunner.run(&ExecRequest {
             program,
@@ -203,10 +210,7 @@ impl ManagedStore {
             }
             save(&self.dir, REQUESTS, &all)?;
         }
-        let _ = self.protect(&StorageRequest {
-            action: StorageAction::Check,
-            ..Default::default()
-        });
+        let _ = self.check_growth(&BTreeMap::new());
         let result = outcome.map_err(|e| e.to_string())?;
         if let Supervision::Lost(reason) = result.supervision {
             return Err(format!("Reservation retained: {reason}"));

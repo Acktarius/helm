@@ -123,6 +123,48 @@ fn profile_free_inventory_stays_in_place() {
 }
 
 #[test]
+fn active_check_does_not_block_job_admission_or_report_a_background_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let root = setup(base);
+    let config = base.join("config");
+    let check = fs::File::create_new(config.join("protection-run.lock")).unwrap();
+    check.try_lock().unwrap();
+    let launch = |growth: &str| {
+        invoke(
+            base,
+            &[
+                "run",
+                "--volume",
+                root.to_str().unwrap(),
+                "--growth",
+                growth,
+                "--",
+                env!("CARGO_BIN_EXE_helm-cli"),
+                "--help",
+            ],
+        )
+    };
+    let fits = launch("1M");
+    assert!(
+        fits.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fits.stderr)
+    );
+    assert!(!config.join("protection-check-error.json").exists());
+    assert!(String::from_utf8_lossy(&fits.stdout).contains("Usage:"));
+    let held = launch("999999G");
+    assert!(!held.status.success());
+    assert!(
+        String::from_utf8_lossy(&held.stderr).contains("shortfall"),
+        "{held:?}"
+    );
+    let status = run(base, &["status"]);
+    assert_eq!(status["drives"][0]["reserved"], 0);
+    assert!(!config.join("protection-check-error.json").exists());
+}
+
+#[test]
 fn admission_and_release_do_not_change_paths() {
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path();

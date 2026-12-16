@@ -2956,6 +2956,8 @@ is missing, use **Repair schedule**. Manual mode skips scheduling.
 
 **Review** shows where data lives and why Helm keeps it. **Free space now**
 previews a page of eligible files. Check the paths before confirming.
+If the drive is under pressure, Helm stops between folders once it reaches
+the recovery goal. A new review shows what remains.
 Permanent removal has no undo. The estimate describes logical file sizes.
 The result shows the actual increase in free space, which can differ while
 other programs are writing. A pending size is unknown.
@@ -2963,8 +2965,10 @@ other programs are writing. A pending size is unknown.
 If a drive stays below its goal, inspect the largest protected items. Helm
 leaves dependencies, worktrees, shared temp, final binaries, unverified
 tool caches, virtual disks and unknown files alone. A build started through
-`managed protect run` can be held before launch. Other programs can still
-fill the drive between checks. **Turn off** revokes cleanup and keeps existing
+`managed protect run` can be held before launch. Helm reserves the full
+requested growth until the job ends, even as the job writes data. This can
+hold a second build early. A check already in progress does not block a job
+that fits. Other programs can still fill the drive between checks. **Turn off** revokes cleanup and keeps existing
 files and tool integrations.
 
 ## Managed folders

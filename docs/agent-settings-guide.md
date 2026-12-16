@@ -243,7 +243,11 @@ operation requires a fresh review.
 For a participating job use `helm-cli managed protect run --volume S:\Projects
 --growth 6G -- cargo build`. Repeat both options for multiple drives. Helm
 passes the command's output and exit status through. Use `--wait 300` before the command to wait up to five minutes for
-space. Ctrl+C cancels a waiting request before launch. Review uncertain owners before using `release --job ID --dry-run`.
+space. If another check is active, Helm still measures capacity and can start a
+job that fits. A waiting job retries admission and any skipped recovery check.
+The full growth estimate stays reserved until the job exits, including bytes
+already written. Ctrl+C cancels a waiting request before launch. Review
+uncertain owners before using `release --job ID --dry-run`.
 Confirm with `--yes` only after independently checking that all children exited.
 
 The version 1 [machine-local policy example](examples/protection.local.json.example)
