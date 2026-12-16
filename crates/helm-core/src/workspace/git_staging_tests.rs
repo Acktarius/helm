@@ -79,10 +79,12 @@ fn workspace_in_repo(repo: &Path, stores: &Path, git_enabled: bool) -> Workspace
     let mut ws =
         Workspace::new(MountTable::platform_local(), vpath.clone(), vpath).expect("workspace");
     let store = SettingsStore::at(stores.join("settings.toml"));
-    let mut settings = crate::settings::Settings::default();
-    settings.vcs = VcsSettings {
-        git: git_enabled,
-        ..VcsSettings::default()
+    let settings = crate::settings::Settings {
+        vcs: VcsSettings {
+            git: git_enabled,
+            ..VcsSettings::default()
+        },
+        ..crate::settings::Settings::default()
     };
     store.save(&settings).expect("save settings");
     ws.set_settings_store(store);

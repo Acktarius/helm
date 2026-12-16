@@ -66,10 +66,12 @@ fn workspace_at(left_dir: &Path, right_dir: &Path, stores: &Path, git_enabled: b
         VPath::from_os_path(&fs::canonicalize(right_dir).expect("canon right")).expect("vp");
     let mut ws = Workspace::new(MountTable::platform_local(), left_vp, right_vp).expect("ws");
     let store = SettingsStore::at(stores.join("settings.toml"));
-    let mut settings = crate::settings::Settings::default();
-    settings.vcs = VcsSettings {
-        git: git_enabled,
-        ..VcsSettings::default()
+    let settings = crate::settings::Settings {
+        vcs: VcsSettings {
+            git: git_enabled,
+            ..VcsSettings::default()
+        },
+        ..crate::settings::Settings::default()
     };
     store.save(&settings).expect("save settings");
     ws.set_settings_store(store);
