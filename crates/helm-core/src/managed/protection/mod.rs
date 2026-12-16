@@ -571,6 +571,10 @@ impl ManagedStore {
             }
         }
         let current = now().timestamp();
+        let check = r.action == Check;
+        // A successful live check publishes the measured drives before returning,
+        // even when a different worker owns inventory. Previews never publish.
+        let publish_readings = check && !r.dry_run;
         let stale = h.revision != p.revision
             || h.last_check
                 .is_none_or(|t| !(0..=900).contains(&current.saturating_sub(t)));
@@ -595,7 +599,7 @@ impl ManagedStore {
             "Check monitored folders"
         } else if report.drives.iter().any(|d| d.shortfall > 0) {
             "Below free-space goal"
-        } else if stale {
+        } else if stale && !publish_readings {
             "Waiting for a successful check"
         } else if p.automatic {
             "Protection active"
@@ -639,7 +643,6 @@ impl ManagedStore {
         if !p.enabled {
             return Err("Enable Developer Storage first.".into());
         }
-        let check = r.action == Check;
         let mut planned = report.drives.clone();
         for d in &mut planned {
             d.reserved = d
@@ -648,7 +651,7 @@ impl ManagedStore {
         }
         let goals = admission::goals(&planned, &h, now().timestamp());
         // Publish the inexpensive volume readings before trying to own discovery.
-        let _worker = if check && !r.dry_run {
+        let _worker = if publish_readings {
             let _guard = self.lock_writer().map_err(|e| e.to_string())?;
             if policy(dir)? != p {
                 return Err("Settings changed during check".into());
@@ -691,7 +694,7 @@ impl ManagedStore {
                 || h.last_attempt
                     .is_none_or(|t| !(0..900).contains(&current.saturating_sub(t))));
         if !check || due {
-            let paths = if check && !r.dry_run {
+            let paths = if publish_readings {
                 Some(cursor::advance(self, &p, &mut report, &goals)?)
             } else {
                 None
@@ -746,7 +749,7 @@ impl ManagedStore {
                 .map(|c| c.item)
                 .collect();
         }
-        if check && !r.dry_run && due {
+        if publish_readings && due {
             let _guard = self.lock_writer().map_err(|e| e.to_string())?;
             let mut latest = read::<History>(dir, HISTORY)?.unwrap_or_default();
             if latest.revision == p.revision && policy(dir)? == p {

@@ -603,3 +603,36 @@ fn storage_launch_isolates_test_temp_from_supervision() {
     assert!(text.contains("ended") && text.contains("17"), "{text}");
     assert_eq!(run(base, &["status"])["drives"][0]["reserved"], 0);
 }
+
+#[test]
+fn storage_regression_routed_package_caches_are_review_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = setup(tmp.path());
+    let mut cli = Command::new(env!("CARGO_BIN_EXE_helm-cli"));
+    cli.env("HELM_WIRING_SANDBOX", tmp.path().join("wiring"))
+        .args(["managed", "--config-dir"])
+        .arg(tmp.path().join("config"))
+        .args(["--json", "protect", "scan"]);
+    for (name, folder) in [
+        ("pnpm_config_store_dir", "one"),
+        ("npm_config_cache", "two"),
+    ] {
+        let path = root.join(folder);
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("data"), b"keep").unwrap();
+        cli.env(name, path);
+    }
+    let output = cli.output().unwrap();
+    assert!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    for tool in ["pnpm", "npm"] {
+        assert!(
+            report["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| { i["kind"] == tool && i["eligible"] == false }),
+            "{report}"
+        );
+    }
+}

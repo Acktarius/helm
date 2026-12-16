@@ -675,3 +675,44 @@ fn storage_add_keeps_existing_goal() {
     assert_eq!(r.drives[0].reserve, 1 << 20);
     assert_eq!(r.drives[0].folders.len(), 2);
 }
+
+#[test]
+fn storage_regression_first_check_reports_the_reading_it_published() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("projects");
+    fs::create_dir(&root).unwrap();
+    let store = ManagedStore::at(tmp.path().join("config"));
+    let schedule = Schedule::default();
+    let ask = |request: StorageRequest| {
+        store
+            .protect_with(&request, &schedule, &BTreeMap::new())
+            .unwrap()
+    };
+    let mut setup = StorageRequest {
+        action: StorageAction::Configure,
+        watch: vec![root],
+        keep_free: "1M".into(),
+        dry_run: true,
+        ..Default::default()
+    };
+    setup.plan = ask(setup.clone()).plan;
+    setup.dry_run = false;
+    setup.yes = true;
+    assert_eq!(ask(setup).health, "Waiting for a successful check");
+    let check = StorageRequest {
+        action: StorageAction::Check,
+        ..Default::default()
+    };
+    let preview = ask(StorageRequest {
+        dry_run: true,
+        ..check.clone()
+    });
+    assert!(preview.last_check.is_none());
+    assert_eq!(preview.health, "Waiting for a successful check");
+    let _worker = reclaim::lock(&store.dir).unwrap();
+    let report = ask(check);
+    assert!(report.in_progress);
+    assert!(report.last_check.is_some());
+    assert_eq!(report.health, "Monitoring only");
+    assert_eq!(report.health, ask(StorageRequest::default()).health);
+}

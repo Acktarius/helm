@@ -338,6 +338,12 @@ fn configured_caches() -> BTreeMap<(String, String), &'static str> {
         ("UV_CACHE_DIR", "uv"),
     ]
     .into_iter()
+    // Keep legacy aliases and also recognize the exact names used by routing.
+    .chain(
+        ["npm", "pnpm"]
+            .into_iter()
+            .filter_map(|kind| tools::variable(kind).map(|name| (name, kind))),
+    )
     .filter_map(|(name, kind)| {
         let path = PathBuf::from(std::env::var_os(name)?);
         if !path.is_absolute() {
