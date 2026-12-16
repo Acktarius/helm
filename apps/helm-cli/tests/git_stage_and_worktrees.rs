@@ -83,9 +83,9 @@ fn git_stage_confirm_unstage_and_worktrees_end_to_end() {
     assert!(help_out.status.success());
     let help = String::from_utf8_lossy(&help_out.stdout);
     for directive in [
-        "git-stage",
+        "git-stage [",
         "git-stage-confirm",
-        "git-unstage",
+        "git-unstage [",
         "git-open-worktree",
         "query git-worktrees",
         "query git-stage-prompt",
@@ -279,6 +279,18 @@ fn git_stage_confirm_unstage_and_worktrees_end_to_end() {
     assert_eq!(opened_same[0]["fell_back_to_root"], false);
     assert_eq!(opened_same[0]["relative_folder"], "src/parser");
     assert!(
+        opened_same[0]["worktree_root"]
+            .as_str()
+            .unwrap_or("")
+            .contains("wt-feature")
+            && opened_same[0]["opened_path"]
+                .as_str()
+                .unwrap_or("")
+                .contains("wt-feature"),
+        "opposite pane must open inside the linked worktree, not main repo: {}",
+        opened_same[0]
+    );
+    assert!(
         open_same_folder_stdout.contains("mod.rs\t"),
         "opposite pane should list files inside linked worktree's src/parser:\n{open_same_folder_stdout}"
     );
@@ -299,6 +311,14 @@ fn git_stage_confirm_unstage_and_worktrees_end_to_end() {
     let opened_fallback = parse_json_records(&fallback_stdout, "git-worktree-opened: ");
     assert_eq!(opened_fallback.len(), 1, "{fallback_stdout}");
     assert_eq!(opened_fallback[0]["fell_back_to_root"], true);
+    assert!(
+        opened_fallback[0]["opened_path"]
+            .as_str()
+            .unwrap_or("")
+            .contains("wt-feature"),
+        "fallback must open the linked worktree root, not main repo: {}",
+        opened_fallback[0]
+    );
     let fallback_msg = opened_fallback[0]["message"].as_str().unwrap_or("");
     assert!(
         fallback_msg.contains("src/parser") && fallback_msg.contains("worktree root"),
