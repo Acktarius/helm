@@ -1,6 +1,6 @@
 /** Run with HELM_DESKTOP_BIN and HELM_CLI_BIN for the current Windows build. */
 import { execFile, spawn } from "node:child_process";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -24,6 +24,16 @@ try {
   await new Promise((done, reject) => listener.once("error", reject).listen(0, "127.0.0.1", done));
   const { port } = listener.address();
   await new Promise((done, reject) => listener.close(error => error ? reject(error) : done()));
+  const catalog=process.env.HELM_CAPTURE_DIR && process.env.HELM_CAPTURE_TOOLS;
+  if(catalog){
+    const bin=join(fixture.env.LOCALAPPDATA,"probe-bin");
+    await mkdir(bin);
+    for(const key of Object.keys(fixture.env)) if(key.toLowerCase()==="path") delete fixture.env[key];
+    fixture.env.PATH=bin+";"+join(process.env.SystemRoot,"System32");
+    if(catalog==="all") for(const tool of ["cargo","sccache","go","gradle","npm","pnpm","pip","uv","jest","vitest","playwright"]){
+      await writeFile(join(bin,tool+".cmd"),"@exit /b 127");
+    }
+  }
   desktop = spawn(binary, [fixture.start], {
     cwd: fixture.start,
     windowsHide: true,
@@ -53,10 +63,6 @@ try {
   const { keyboard } = page;
   const palette = page.getByRole("dialog", { name: "Command palette" });
   const settings = page.getByTestId("settings-overlay");
-  const wizard = settings.getByRole("form", { name: "Add a managed location" });
-  const add = settings.getByTestId("managed-settings-add");
-  const next = wizard.getByTestId("managed-location-next");
-  const path = wizard.getByTestId("managed-location-path");
   const view = page.getByTestId("managed-folders");
   const folders = view.getByRole("listbox", { name: "Managed folders", exact: true });
   const plans = view.getByRole("listbox", { name: "Planned folders", exact: true });
@@ -106,7 +112,7 @@ try {
   expect(entry).toMatch(/^\.\/assets\/index-[\w-]+\.js$/);
   expect(await readFile(new URL("../dist/index.html", import.meta.url), "utf8")).toContain(`src="${entry}"`);
 
-  phase = "first-location wizard";
+  phase = "isolated monitoring setup";
   await fixture.noConfigYet();
   async function openManagedSettings(setup = false) {
     await command("Open Settings");
@@ -123,10 +129,67 @@ try {
       await keyboard.type(fixture.root);
       await tabTo(storage.getByRole("checkbox", { name: /Check every five minutes/ }));
       await keyboard.press("Space");
-      await activate(storage.getByRole("button", { name: "Review settings" }));
+      const all = storage.getByRole("checkbox", { name: "All detected tools" });
+      if(catalog){
+        const expected=catalog==="all"?11:0;
+        await expect(storage.getByText(expected+" of "+expected+" selected")).toBeVisible();
+        const cdp=await context.newCDPSession(page);
+        for (const [mode, width, height, zoom] of [["light",1440,960,1],["contrast",1280,720,1],["narrow",1280,720,2]]) {
+          await cdp.send("Emulation.setDeviceMetricsOverride",{width:width/zoom,height:height/zoom,deviceScaleFactor:zoom,mobile:false});
+          await page.evaluate(theme=>document.documentElement.dataset.theme=theme,mode==="light"?"light":"dark");
+          await page.emulateMedia({forcedColors:mode==="contrast"?"active":"none"});
+          await expect.poll(()=>storage.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+          const review=storage.getByRole("button",{name:"Review setup"});
+          await tabTo(review);
+          await expect(review).toBeInViewport();
+          await page.screenshot({path:join(process.env.HELM_CAPTURE_DIR,catalog+"-"+mode+".png")});
+        }
+        // The catalog has eleven entries. Stress the narrow layout with one
+        // extra presentation row, after the real selection checks have finished.
+        if (expected === 11) {
+          await storage.locator(".ds-tool").last().evaluate(row => {
+            const extra = row.cloneNode(true);
+            extra.querySelector("label").textContent = "Layout fixture";
+            extra.querySelector("details").remove();
+            row.after(extra);
+            extra.scrollIntoView({block:"center"});
+          });
+          await expect(storage.locator(".ds-tool")).toHaveCount(12);
+          await expect(storage.locator(".ds-tool").last()).toBeInViewport();
+          expect(await storage.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+          await page.screenshot({path:join(process.env.HELM_CAPTURE_DIR,"twelve-layout.png")});
+        }
+        console.log("Verified storage layout with "+expected+" installed tools");
+        return;
+      }
+      await expect(all).toBeChecked();
+      const cargo = storage.getByRole("checkbox", { name: "Monitor Cargo" });
+      await tabTo(cargo);
+      await keyboard.press("Space");
+      await expect(cargo).not.toBeChecked();
+      if (process.env.HELM_CAPTURE_DIR) {
+        const cdp = await context.newCDPSession(page);
+        for (const [width, height, zoom] of [[1440, 960, 1], [1280, 720, 1], [1280, 720, 2]]) {
+          await cdp.send("Emulation.setDeviceMetricsOverride", { width: width / zoom, height: height / zoom, deviceScaleFactor: zoom, mobile: false });
+          await expect.poll(() => storage.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+          await page.screenshot({path:join(process.env.HELM_CAPTURE_DIR, "setup-"+width+"-"+zoom+".png")});
+        }
+        await cdp.send("Emulation.clearDeviceMetricsOverride");
+      }
+      await activate(storage.getByRole("button", { name: "Review setup" }));
+      await activate(storage.getByRole("button", { name: "Back" }));
+      await expect(cargo).not.toBeChecked();
+      await activate(storage.getByRole("button", { name: "Review setup" }));
       await expect(storage.getByText("Will check manually")).toBeVisible();
-      await activate(storage.getByRole("button", { name: "Enable protection" }));
+      await activate(storage.getByRole("button", { name: "Enable monitoring" }));
       await expect(storage.getByText("Manual checks only")).toBeVisible();
+      expect((await fixture.storageStatus()).preferences.excludedTools).toContain("cargo");
+      if (process.env.HELM_CAPTURE_DIR) await page.screenshot({path:join(process.env.HELM_CAPTURE_DIR, "overview.png")});
+      const edit = storage.getByRole("button", {name:"Edit tools"});
+      await activate(edit);
+      await expect(cargo).not.toBeChecked();
+      await activate(storage.getByRole("button", {name:"Cancel"}));
+      await expect(edit).toBeFocused();
       await activate(storage.getByRole("button", { name: "Free space now" }));
       await expect(storage.getByRole("button", { name: "Delete permanently" })).toBeDisabled();
       await activate(storage.getByRole("button", { name: "Cancel" }));
@@ -143,52 +206,19 @@ try {
       } finally {
         await writeFile(policy, manual);
       }
-      phase = "Advanced location setup";
     }
-    const advanced = settings.getByTestId("managed-advanced");
-    if (await advanced.getAttribute("aria-expanded") !== "true") await activate(advanced);
   }
   await openManagedSettings(true);
-  await activate(add);
-  await expect(path).toBeFocused();
-  await keyboard.type(fixture.root);
-  await expect(next).toHaveText("Preview");
-  await activate(next);
-  await expect(wizard.getByRole("heading", { name: "Review this location" })).toBeVisible();
-  await fixture.noConfigYet();
-  await activate(wizard.getByRole("button", { name: "Back", exact: true }));
-  await tabTo(wizard.getByTestId("managed-customize"));
-  await keyboard.press("Space");
-  await activate(next);
-  await expect(wizard.getByTestId("managed-scope-all")).toBeFocused();
-  await keyboard.press("ArrowLeft");
-  await expect(wizard.getByTestId("managed-scope-one")).toBeChecked();
-  const type = wizard.getByTestId("managed-location-type");
-  await tabTo(type);
-  await expect(type).toHaveValue("tmp");
-  await activate(next);
-  const days = wizard.getByTestId("managed-location-days");
-  await expect(days).toBeFocused();
-  await keyboard.press("Control+a");
-  await keyboard.type(String(keepDays));
-  await activate(next);
-  const preview = wizard.getByRole("list", { name: "Folders in preview" });
-  await expect(preview.getByRole("listitem")).toHaveCount(2);
-  const date = await page.evaluate(time => new Date(time).toLocaleDateString(), keepUntil.getTime());
-  for (const folder of [fixture.move, fixture.keep]) {
-    const row = preview.getByRole("listitem").filter({ hasText: folder.name });
-    await expect(row).toContainText(`Keep until ${date}`);
-    await expect(row).toContainText("reclaimable");
-  }
-  await fixture.noConfigYet();
-  await fixture.originalFiles();
-  await activate(wizard.getByTestId("managed-location-save"));
-  await expect(settings.getByText("Location saved.", { exact: true })).toBeVisible();
+  if(!catalog) {
+  await activate(settings.getByRole("button", { name: "Done", exact: true }));
+  await expect(settings).toBeHidden();
+  phase = "legacy migration";
+  await fixture.addLegacyLocation();
   await fixture.savedReport();
   await fixture.originalFiles();
-  const config = await fixture.configBytes();
-
-  phase = "settings search and overlap";
+  const date = await page.evaluate(time => new Date(time).toLocaleDateString(), keepUntil.getTime());
+  await openManagedSettings();
+  phase = "settings search";
   const search = settings.getByTestId("settings-search-input");
   await tabTo(search, "Shift+Tab");
   await keyboard.type("keep");
@@ -202,17 +232,7 @@ try {
   await keyboard.press("Enter");
   const keepControl = settings.locator(`[data-setting-id="${key}"]`);
   await expect(keepControl).toBeFocused();
-  await expect(keepControl).toHaveValue(String(keepDays));
-
-  await activate(add, "Shift+Tab");
-  await expect(path).toBeFocused();
-  await keyboard.type(fixture.move.path);
-  await expect(wizard.getByRole("alert")).toContainText(/overlap[\s\S]*choose a folder outside the other managed location/i);
-  await expect(next).toBeDisabled();
-  await keyboard.press("Enter");
-  expect(await fixture.configBytes()).toEqual(config);
-  await fixture.originalFiles();
-  await activate(wizard.getByRole("button", { name: "Cancel", exact: true }));
+  await expect(keepControl).toContainText(String(keepDays));
   await keyboard.press("Escape");
   await expect(settings).toBeHidden();
 
@@ -275,32 +295,11 @@ try {
   }).toBe(true);
   expect(await exists(quarantined)).toBe(false);
   await fixture.assertPinned();
-  phase = "quick setup and location filter";
-  await openManagedSettings();
-  const before = await fixture.effectiveSettings();
-  await activate(add);
-  await keyboard.type(fixture.start);
-  await activate(next);
-  await expect(wizard.getByTestId("managed-location-wiring")).toHaveCount(0);
-  await activate(wizard.getByTestId("managed-location-save"));
-  await expect(settings.getByText("Location saved.", { exact: true })).toBeVisible();
-  const after = await fixture.effectiveSettings();
-  const id = basename(fixture.start);
-  expect(after.roots.find(root => root.id === id)).toMatchObject({
-    mode: "allocate", kinds: ["all"], layout: "by-kind",
-  });
-  expect(after.sessions).toMatchObject({ root: id, caches: id, scratch: id, autoEnv: true });
-  expect(after.profiles).toEqual(before.profiles);
-  await tabTo(settings.getByTestId("managed-filter"));
-  await keyboard.type(id);
-  await expect(settings.getByTestId(`managed-details-${id}`)).toHaveAttribute("aria-expanded", "false");
-  await expect(settings.getByTestId(`managed-details-${basename(fixture.root)}`)).toHaveCount(0);
-  await fixture.originalFiles();
   phase = "remove missing locations";
-  await activate(settings.getByRole("button", { name: "Done", exact: true }));
-  await expect(settings).toBeHidden();
+  const after = await fixture.effectiveSettings();
   await fixture.addMissingLocations();
   await openManagedSettings();
+  await settings.locator("summary").filter({hasText:"Previous settings"}).press("Enter");
   const removeMissing = settings.getByTestId("managed-remove-missing");
   await activate(removeMissing);
   const review = settings.getByTestId("managed-missing-review");
@@ -309,13 +308,14 @@ try {
   await expect(review).toContainText("watch-two");
   await expect(settings.getByTestId("managed-missing-cancel")).toBeFocused();
   await keyboard.press("Enter");
-  expect((await fixture.effectiveSettings()).roots).toHaveLength(4);
+  expect((await fixture.effectiveSettings()).roots).toHaveLength(3);
   await activate(removeMissing);
   await activate(settings.getByTestId("managed-missing-confirm"));
   await expect(settings.getByText(/Removed 2 missing locations/)).toBeVisible();
   expect(await fixture.effectiveSettings()).toEqual(after);
   await fixture.originalFiles();
   console.log("Windows WebView2 managed folders product journey passed");
+  }
 } catch (error) {
   const screen = page ? await page.locator("body").innerText({ timeout: 2000 }).catch(() => "") : "";
   throw new Error(`${phase}\n${screen.slice(-4500)}\n${stderr}`, { cause: error });

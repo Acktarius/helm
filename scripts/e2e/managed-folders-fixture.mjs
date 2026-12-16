@@ -148,6 +148,8 @@ export async function managedFixture(cli) {
 
     return {
       start, startMarker, root, move, keep, env, cleanup, noConfigYet, originalFiles, savedReport, assertPinned, quarantineReceipt,
+      addLegacyLocation: () => readManaged("config", "add-location", basename(root), "--mode", "observe", "--path", root, "--kind", "tmp", "--retain-days", String(keepDays)),
+      storageStatus: () => readManaged("protect", "status"),
       async addMissingLocations() {
         for (const id of ["watch-one", "watch-two"]) {
           const folder = join(isolation, id);

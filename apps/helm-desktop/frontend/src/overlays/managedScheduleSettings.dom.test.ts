@@ -4,7 +4,10 @@ import { render } from "solid-js/web";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SettingsOverlay } from "./SettingsOverlay";
 
-const { query, dispatch } = vi.hoisted(() => ({ query: vi.fn(), dispatch: vi.fn() }));
+const { query, dispatch } = vi.hoisted(() => ({
+  query: vi.fn(),
+  dispatch: vi.fn(),
+}));
 vi.mock("../api", () => ({ query }));
 vi.mock("../coreCommandGateway", () => ({ dispatch }));
 vi.mock("./AppearanceSection", () => ({ AppearanceSection: () => null }));
@@ -17,10 +20,12 @@ const descriptions = [
   {
     id: "schedule.daily",
     label: "Check daily",
-    description: "Installs a user-level daily task in your operating system’s scheduler.",
+    description:
+      "Installs a user-level daily task in your operating system’s scheduler.",
     allowedValues: "On or Off",
     default: "Off",
-    riskNote: "Runs helm-cli managed run-scheduled once per day as your user; by default it writes a report and changes no files.",
+    riskNote:
+      "Runs helm-cli managed run-scheduled once per day as your user; by default it writes a report and changes no files.",
     synonyms: ["schedule", "daily", "timer"],
   },
   {
@@ -42,34 +47,73 @@ const descriptions = [
   {
     id: "root.<id>.auto_quarantine",
     label: "Set aside expired folders automatically",
-    description: "Moves expired folders from closed sessions into quarantine during the daily check.",
+    description:
+      "Moves expired folders from closed sessions into quarantine during the daily check.",
     allowedValues: "true or false",
     default: "Off",
-    riskNote: "During the daily check, Helm will move expired folders from closed sessions in this location into quarantine; open sessions stay untouched.",
+    riskNote:
+      "During the daily check, Helm will move expired folders from closed sessions in this location into quarantine; open sessions stay untouched.",
     synonyms: ["auto", "automatic", "quarantine"],
   },
   {
     id: "root.<id>.auto_purge",
     label: "Delete set-aside folders after N days",
-    description: "Permanently deletes quarantined folders after the keep period.",
+    description:
+      "Permanently deletes quarantined folders after the keep period.",
     allowedValues: "true or false",
     default: "Off",
-    riskNote: "During the daily check, Helm will permanently delete quarantined folders in this location once they pass the quarantine keep period; deleted folders cannot be restored.",
+    riskNote:
+      "During the daily check, Helm will permanently delete quarantined folders in this location once they pass the quarantine keep period; deleted folders cannot be restored.",
     synonyms: ["auto", "purge", "delete"],
   },
 ];
 
-function makeSnapshot(installed: boolean, autoQuarantine = false, autoPurge = false) {
+function makeSnapshot(
+  installed: boolean,
+  autoQuarantine = false,
+  autoPurge = false,
+) {
   return {
     kinds: [],
     tools: [],
     descriptions,
-    schedule: { installed, backend: "Windows Task Scheduler", taskName: "HelmManagedFoldersCheck" },
+    schedule: {
+      installed,
+      backend: "Windows Task Scheduler",
+      taskName: "HelmManagedFoldersCheck",
+    },
     values: [
-      { key: "root.scratch.id", descriptionId: "root.id", value: "scratch", source: { kind: "user", path: "/managed.toml" } },
-      { key: "root.scratch.quarantine_days", descriptionId: "root.<id>.quarantine_days", value: 7, defaultValue: null, source: { kind: "user", path: "/managed.toml" } },
-      { key: "root.scratch.auto_quarantine", descriptionId: "root.<id>.auto_quarantine", value: autoQuarantine, defaultValue: false, source: autoQuarantine ? { kind: "user", path: "/managed.toml" } : { kind: "default" } },
-      { key: "root.scratch.auto_purge", descriptionId: "root.<id>.auto_purge", value: autoPurge, defaultValue: false, source: autoPurge ? { kind: "user", path: "/managed.toml" } : { kind: "default" } },
+      {
+        key: "root.scratch.id",
+        descriptionId: "root.id",
+        value: "scratch",
+        source: { kind: "user", path: "/managed.toml" },
+      },
+      {
+        key: "root.scratch.quarantine_days",
+        descriptionId: "root.<id>.quarantine_days",
+        value: 7,
+        defaultValue: null,
+        source: { kind: "user", path: "/managed.toml" },
+      },
+      {
+        key: "root.scratch.auto_quarantine",
+        descriptionId: "root.<id>.auto_quarantine",
+        value: autoQuarantine,
+        defaultValue: false,
+        source: autoQuarantine
+          ? { kind: "user", path: "/managed.toml" }
+          : { kind: "default" },
+      },
+      {
+        key: "root.scratch.auto_purge",
+        descriptionId: "root.<id>.auto_purge",
+        value: autoPurge,
+        defaultValue: false,
+        source: autoPurge
+          ? { kind: "user", path: "/managed.toml" }
+          : { kind: "default" },
+      },
     ],
   };
 }
@@ -77,18 +121,26 @@ function makeSnapshot(installed: boolean, autoQuarantine = false, autoPurge = fa
 let dispose: (() => void) | undefined;
 
 function mount() {
-  dispose = render(() => createComponent(SettingsOverlay, {
-    onDismissed: vi.fn(),
-    onCommandRegistryChange: vi.fn(),
-    initialSection: "managed",
-  }), document.body);
+  dispose = render(
+    () =>
+      createComponent(SettingsOverlay, {
+        onDismissed: vi.fn(),
+        onCommandRegistryChange: vi.fn(),
+        initialSection: "managed",
+      }),
+    document.body,
+  );
   document.getElementById("settings-section-option-managed")?.click();
 }
 
 beforeEach(() => {
-  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0));
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) =>
+    setTimeout(() => cb(Date.now()), 0),
+  );
   if (!HTMLDialogElement.prototype.showModal) {
-    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    HTMLDialogElement.prototype.showModal = function () {
+      this.open = true;
+    };
   }
   query.mockReset();
   dispatch.mockReset();
@@ -99,18 +151,29 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("disables automatic options until Check daily is installed and requires confirmation when enabling", async () => {
-  let installed = false;
-  let autoQ = false;
-  query.mockImplementation(async () => ({ ManagedSettings: makeSnapshot(installed, autoQ) }));
+it("retires only the previous daily check after confirmation and preserves the legacy policy", async () => {
+  let installed = true;
+  let autoQ = true;
+  query.mockImplementation(async () => ({
+    ManagedSettings: makeSnapshot(installed, autoQ),
+  }));
   dispatch.mockImplementation(async (command: Record<string, unknown>) => {
     if ("SetManagedSchedule" in command) {
       const req = command.SetManagedSchedule as { enabled: boolean };
       installed = req.enabled;
-      return { ManagedSchedule: { installed, backend: "Windows Task Scheduler", taskName: "HelmManagedFoldersCheck" } };
+      return {
+        ManagedSchedule: {
+          installed,
+          backend: "Windows Task Scheduler",
+          taskName: "HelmManagedFoldersCheck",
+        },
+      };
     }
     if ("EditManagedSettings" in command) {
-      const req = command.EditManagedSettings as { edit: { setting?: string; value?: string }; dry_run: boolean };
+      const req = command.EditManagedSettings as {
+        edit: { setting?: string; value?: string };
+        dry_run: boolean;
+      };
       if (!req.dry_run && req.edit.setting === "root.scratch.auto_quarantine") {
         autoQ = req.edit.value === "true";
       }
@@ -120,54 +183,29 @@ it("disables automatic options until Check daily is installed and requires confi
   });
 
   mount();
-  await vi.waitFor(() => document.querySelector<HTMLButtonElement>('[data-testid="managed-details-scratch"]')!.click());
-  await vi.waitFor(() => {
-    expect(document.querySelector('[data-testid="managed-auto-toggle-root.scratch.auto_quarantine"]')).not.toBeNull();
-  });
-
-  const autoQBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="managed-auto-toggle-root.scratch.auto_quarantine"]')!;
-  const autoPBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="managed-auto-toggle-root.scratch.auto_purge"]')!;
-  const scheduleBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="managed-schedule-toggle"]')!;
-
-  // Automatic options are disabled until Check daily is installed, with a direct link to Automation.
-  expect(autoQBtn().disabled).toBe(true);
-  expect(autoPBtn().disabled).toBe(true);
-  expect(autoPBtn().getAttribute("aria-label")).toBe("Delete set-aside folders after 7 days");
-  expect(document.querySelector('[data-testid="managed-schedule-gate-scratch"]')?.textContent).toContain("Check daily");
-
-  // Jump straight to Automation via the inline gate button and install Check daily.
-  document.querySelector<HTMLButtonElement>('[data-testid="managed-open-automation-scratch"]')!.click();
-  await vi.waitFor(() => expect(scheduleBtn()).not.toBeNull());
-  scheduleBtn().click();
-  await vi.waitFor(() => expect(scheduleBtn().getAttribute("aria-checked")).toBe("true"));
-
-  // Return to Locations; automatic options are now unlocked.
-  document.querySelector<HTMLButtonElement>('[data-testid="managed-tab-locations"]')!.click();
-  await vi.waitFor(() => expect(autoQBtn().disabled).toBe(false));
-  expect(autoPBtn().disabled).toBe(false);
-
-  // Turning on automatic set-aside asks for confirmation with consequence sentence; Cancel saves nothing.
-  autoQBtn().click();
-  await vi.waitFor(() => {
-    expect(document.querySelector('[data-testid="managed-auto-confirm-root.scratch.auto_quarantine"]')).not.toBeNull();
-  });
-  const confirmBox = document.querySelector('[data-testid="managed-auto-confirm-root.scratch.auto_quarantine"]')!;
-  expect(confirmBox.textContent).toContain("closed sessions");
-  expect(confirmBox.textContent).toContain("scratch");
-  expect(autoQ).toBe(false);
-
-  document.querySelector<HTMLButtonElement>('[data-testid="managed-auto-cancel-root.scratch.auto_quarantine"]')!.click();
-  await vi.waitFor(() => {
-    expect(document.querySelector('[data-testid="managed-auto-confirm-root.scratch.auto_quarantine"]')).toBeNull();
-  });
-  expect(autoQ).toBe(false);
-
-  // Confirming saves the setting.
-  autoQBtn().click();
-  await vi.waitFor(() => {
-    expect(document.querySelector('[data-testid="managed-auto-accept-root.scratch.auto_quarantine"]')).not.toBeNull();
-  });
-  document.querySelector<HTMLButtonElement>('[data-testid="managed-auto-accept-root.scratch.auto_quarantine"]')!.click();
-  await vi.waitFor(() => expect(autoQBtn().getAttribute("aria-checked")).toBe("true"));
+  const button = (label: string) =>
+    Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        ".managed-settings > details button",
+      ),
+    ).find((el) => el.textContent?.trim().startsWith(label))!;
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain("Daily check on"),
+  );
+  document.querySelector<HTMLDetailsElement>(
+    ".managed-settings > details",
+  )!.open = true;
+  button("Stop daily check").click();
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain("Drive checks continue"),
+  );
+  button("Cancel").click();
+  expect(installed).toBe(true);
+  expect(dispatch).not.toHaveBeenCalled();
+  button("Stop daily check").click();
+  await vi.waitFor(() => expect(button("Confirm").disabled).toBe(false));
+  button("Confirm").click();
+  await vi.waitFor(() => expect(installed).toBe(false));
   expect(autoQ).toBe(true);
+  expect(dispatch).toHaveBeenCalledTimes(1);
 });

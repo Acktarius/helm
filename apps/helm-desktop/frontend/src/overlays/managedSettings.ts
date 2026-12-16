@@ -142,14 +142,25 @@ export function toolSettingId(id: string): string {
 
 export function managedSettingsSearch(snapshot?: ManagedSettingsSnapshot): SettingsSearchEntry[] {
   const entries: SettingsSearchEntry[] = [{
-    id: ADD_MANAGED_LOCATION, section: "managed", label: "Add a managed location",
-    description: "Choose a folder, a type, and how long to keep folders there.",
-    keywords: [ADD_MANAGED_LOCATION, "folder", "setup", "location"],
+    id: ADD_MANAGED_LOCATION, section: "managed", label: "Monitor a folder",
+    description: "Choose a folder and how much space to keep free on its drive.",
+    keywords: [ADD_MANAGED_LOCATION, "folder", "setup", "location", "managed", "developer storage", "drive"],
+  },{
+    id:"storage.tools",section:"managed",label:"Developer tools",description:"Choose which installed tools to monitor and where new files go.",keywords:["tools","cache","developer folder","redirect","temporary files"],
+  },{
+    id:"storage.cleanup",section:"managed",label:"Automatic cleanup",description:"Review scheduled checks and permanent removal when space is low.",keywords:["cleanup","disk","schedule","space"],
   }];
   if (!snapshot) return entries;
   const descriptions = new Map(snapshot.descriptions.map(item => [item.id, item]));
+  for (const entry of entries) {
+    const shared = descriptions.get(entry.id);
+    if (!shared) continue;
+    entry.label = shared.label;
+    entry.description = shared.description;
+    entry.keywords = [entry.id, ...shared.synonyms];
+  }
   const scheduleDesc = descriptions.get(SCHEDULE_DAILY_SETTING);
-  if (scheduleDesc) {
+  if (scheduleDesc && snapshot.schedule?.installed) {
     entries.push({
       id: SCHEDULE_DAILY_SETTING,
       section: "managed",
@@ -160,18 +171,13 @@ export function managedSettingsSearch(snapshot?: ManagedSettingsSnapshot): Setti
   }
   for (const value of snapshot.values) {
     const description = descriptions.get(value.descriptionId);
-    if (!description) continue;
+    if (!description || value.source.kind==="default") continue;
     const context = managedValueContext(value, snapshot);
     entries.push({
       id: value.key, section: "managed", label: context ? `${description.label} (${context})` : description.label,
       description: description.description, keywords: [value.key, description.id, ...description.synonyms],
     });
-    if (value.descriptionId === "root.id" && value.source.kind !== "project") {
-      const id = String(value.value);
-      entries.push({ id: `managed.stop.${id}`, section: "managed", label: `Stop managing ${id}`,
-        description: "Removes this location from the managed report and leaves its folders in place.",
-        keywords: [`managed.stop.${id}`, "stop", "remove", "location"] });
-    }
+
   }
   for (const tool of snapshot.tools) {
     entries.push({ id: toolSettingId(tool.id), section: "managed", label: toolLabel(tool.id),

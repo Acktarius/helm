@@ -521,7 +521,7 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
         <button
           type="button"
           class="shell-overlay__btn"
-          classList={{ "shell-overlay__btn--primary": true, "settings-overlay__done": true }}
+          classList={{ "shell-overlay__btn--primary": activeSection() !== "managed", "settings-overlay__done": true }}
           data-testid="settings-done"
           onClick={() => requestClose()}
         >Done</button>

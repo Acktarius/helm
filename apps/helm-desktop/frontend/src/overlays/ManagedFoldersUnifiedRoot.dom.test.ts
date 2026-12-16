@@ -6,8 +6,8 @@ import type { CommandInfo, Query } from "../generated/api";
 import { toolbarToolsGroups, withManagedBadge } from "../toolbar/toolsMenu";
 import { composeSwitcherGroups } from "./locationsSwitcher";
 import { ManagedFoldersOverlay } from "./ManagedFoldersOverlay";
-import { localFavoriteTarget, ManagedFoldersSettings } from "./ManagedFoldersSettings";
-import { ManagedLocationWizard } from "./ManagedLocationWizard";
+
+
 
 const { query, pickFolder, execute, dispatch } = vi.hoisted(() => ({
   query: vi.fn(),
@@ -111,83 +111,6 @@ describe("Group 4: quick access, unified root wizard, and Scan & Move", () => {
       "managed:main",
       "managed:main:quarantine",
     ]);
-  });
-
-  it("t4_3 defaults ManagedLocationWizard to All types (unified root) with auto-configure tools and Pin to Favorites", async () => {
-    const onSave = vi.fn().mockResolvedValue(undefined);
-    query.mockResolvedValue({
-      ManagedReportWindow: {
-        pending: false,
-        offset: 0,
-        total: 0,
-        counts: {},
-        issues: [],
-        rows: [],
-      },
-    });
-    dispose = render(
-      () =>
-        createComponent(ManagedLocationWizard, {
-          settings: {
-            kinds: [
-              { id: "tmp", label: "Temporary", example: "Build temp", retainDays: 1 },
-              { id: "cache", label: "Cache", example: "Build cache", retainDays: null },
-              { id: "scratch", label: "Scratch", example: "Scratch work", retainDays: 7 },
-            ],
-            descriptions: [],
-            values: [],
-            tools: [],
-          },
-          busy: false,
-          onCancel: vi.fn(),
-          onSave,
-        }),
-      document.body,
-    );
-
-    document.querySelector<HTMLInputElement>('[data-testid="managed-customize"]')!.click();
-    const pathInput = document.querySelector<HTMLInputElement>('[data-testid="managed-location-path"]')!;
-    pathInput.value = "/dev/managed";
-    pathInput.dispatchEvent(new Event("input", { bubbles: true }));
-
-    await vi.waitFor(() => {
-      const nextBtn = document.querySelector<HTMLButtonElement>('[data-testid="managed-location-next"]')!;
-      expect(nextBtn.disabled).toBe(false);
-    });
-    document.querySelector<HTMLButtonElement>('[data-testid="managed-location-next"]')!.click();
-
-    // Type step defaults to All types (unified root) + auto-configure tools checked
-    const scopeAll = document.querySelector<HTMLInputElement>('[data-testid="managed-scope-all"]');
-    expect(scopeAll?.checked).toBe(true);
-    const autoTools = document.querySelector<HTMLInputElement>('[data-testid="managed-location-auto-tools"]');
-    expect(autoTools?.checked).toBe(true);
-
-    document.querySelector<HTMLButtonElement>('[data-testid="managed-location-next"]')!.click();
-    document.querySelector<HTMLButtonElement>('[data-testid="managed-location-next"]')!.click();
-
-    // Preview step offers Pin to Favorites toggle
-    const pinFav = document.querySelector<HTMLInputElement>('[data-testid="managed-location-pin-favorite"]');
-    expect(pinFav).not.toBeNull();
-    pinFav!.click();
-
-    await vi.waitFor(() => {
-      const saveBtn = document.querySelector<HTMLButtonElement>('[data-testid="managed-location-save"]')!;
-      expect(saveBtn.disabled).toBe(false);
-    });
-    document.querySelector<HTMLButtonElement>('[data-testid="managed-location-save"]')!.click();
-
-    await vi.waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
-    const [edit, options] = onSave.mock.calls[0]!;
-    expect(edit).toMatchObject({
-      action: "add-location",
-      draft: {
-        mode: "allocate",
-        kinds: ["all"],
-        layout: "by-kind",
-        autoConfigureTools: true,
-      },
-    });
-    expect(options).toEqual({ pinToFavorites: true });
   });
 
   it("t4_5 runs Scan & Move review in ManagedFoldersOverlay and confirms only checked candidates", async () => {
@@ -303,87 +226,6 @@ describe("Group 4: quick access, unified root wizard, and Scan & Move", () => {
       expect(intakeCall![0].ManagedIntake.items).toHaveLength(1);
       expect(intakeCall![0].ManagedIntake.items[0].path).toBe("/projects/app/target");
     });
-  });
-
-  it("pins saved unified locations with typed HotlistAddFields record and surfaces failures", async () => {
-    expect(localFavoriteTarget("S:\\work\\managed")).toEqual({
-      kind: "local",
-      segments: [
-        { kind: "text", value: "S" },
-        { kind: "text", value: "work" },
-        { kind: "text", value: "managed" },
-      ],
-    });
-    expect(localFavoriteTarget("/dev/managed")).toEqual({
-      kind: "local",
-      segments: [
-        { kind: "text", value: "dev" },
-        { kind: "text", value: "managed" },
-      ],
-    });
-
-    const onReload = vi.fn().mockResolvedValue(undefined);
-    query.mockResolvedValue({
-      ManagedReportWindow: {
-        pending: false,
-        offset: 0,
-        total: 0,
-        counts: {},
-        issues: [],
-        rows: [],
-      },
-    });
-    dispose = render(
-      () =>
-        createComponent(ManagedFoldersSettings, {
-          snapshot: {
-            kinds: [
-              { id: "tmp", label: "Temporary", example: "Build temp", retainDays: 1 },
-              { id: "cache", label: "Cache", example: "Build cache", retainDays: null },
-              { id: "scratch", label: "Scratch", example: "Scratch work", retainDays: 7 },
-            ],
-            descriptions: [],
-            values: [],
-            tools: [],
-          },
-          busy: false,
-          onReload,
-          trackWrite: (fn) => fn,
-        }),
-      document.body,
-    );
-
-    document.querySelector<HTMLButtonElement>('[data-testid="managed-settings-add"]')!.click();
-    document.querySelector<HTMLInputElement>('[data-testid="managed-customize"]')!.click();
-    const pathInput = document.querySelector<HTMLInputElement>('[data-testid="managed-location-path"]')!;
-    pathInput.value = "S:\\work";
-    pathInput.dispatchEvent(new Event("input", { bubbles: true }));
-    await vi.waitFor(() => {
-      expect(document.querySelector<HTMLButtonElement>('[data-testid="managed-location-next"]')!.disabled).toBe(false);
-    });
-    document.querySelector<HTMLButtonElement>('[data-testid="managed-location-next"]')!.click();
-    document.querySelector<HTMLButtonElement>('[data-testid="managed-location-next"]')!.click();
-    document.querySelector<HTMLButtonElement>('[data-testid="managed-location-next"]')!.click();
-    document.querySelector<HTMLInputElement>('[data-testid="managed-location-pin-favorite"]')!.click();
-    await vi.waitFor(() => {
-      expect(document.querySelector<HTMLButtonElement>('[data-testid="managed-location-save"]')!.disabled).toBe(false);
-    });
-    document.querySelector<HTMLButtonElement>('[data-testid="managed-location-save"]')!.click();
-
-    await vi.waitFor(() => expect(execute).toHaveBeenCalledWith("hotlist.add", {
-      record: {
-        id: "",
-        name: "work",
-        target: {
-          kind: "local",
-          segments: [
-            { kind: "text", value: "S" },
-            { kind: "text", value: "work" },
-          ],
-        },
-      },
-    }));
-    expect(document.body.textContent).toContain("Location saved and pinned to Favorites.");
   });
 
   it("shows failed Scan & Move items and their reasons instead of reporting completion", async () => {

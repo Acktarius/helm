@@ -717,13 +717,6 @@
       "column": 10
     },
     {
-      "file": "overlays/ManagedFoldersSettings.tsx",
-      "imported": "execute",
-      "local": "execute",
-      "line": 4,
-      "column": 10
-    },
-    {
       "file": "overlays/managedSettings.ts",
       "imported": "dispatch",
       "local": "dispatch",
@@ -1851,13 +1844,6 @@
       "local": "execute",
       "line": 337,
       "column": 33
-    },
-    {
-      "file": "overlays/ManagedFoldersSettings.tsx",
-      "imported": "execute",
-      "local": "execute",
-      "line": 334,
-      "column": 19
     },
     {
       "file": "overlays/managedSettings.ts",
