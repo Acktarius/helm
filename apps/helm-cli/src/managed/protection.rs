@@ -14,6 +14,8 @@ pub(super) struct ProtectionArgs {
 enum Operation {
     /// Show actual coverage, drive goals and outstanding reservations.
     Status,
+    /// List installed tools and the paths they use.
+    Tools,
     /// Add folders on a drive and set its free-space goal. Existing files stay in place.
     Configure(Box<Configure>),
     /// Inspect developer output without moving it.
@@ -49,10 +51,18 @@ enum Operation {
         volume: Vec<PathBuf>,
         #[arg(long, required = true)]
         growth: Vec<String>,
+        /// Use a reviewed tool mapping for this child only.
+        #[arg(long)]
+        tool: Option<String>,
+        #[arg(long, requires = "tool")]
+        repo: Option<PathBuf>,
+        /// Show resolved paths without launching a job.
+        #[arg(long, requires = "tool")]
+        dry_run: bool,
         /// Hold until space is available for up to this many seconds. Ctrl+C cancels.
         #[arg(long, default_value_t = 0)]
         wait: u64,
-        #[arg(last = true, required = true)]
+        #[arg(last = true, required_unless_present = "dry_run")]
         argv: Vec<OsString>,
     },
 }
@@ -76,14 +86,38 @@ struct Confirm {
 }
 #[derive(Debug, Args)]
 struct Configure {
-    #[arg(long, required = true)]
+    #[arg(long)]
     watch: Vec<PathBuf>,
     /// Free-space goal for each selected drive, for example 15G.
-    #[arg(long)]
+    #[arg(long, default_value = "")]
     keep_free: String,
+    /// Stop watching a specific folder. Other drives are unchanged.
+    #[arg(long)]
+    forget: Vec<PathBuf>,
+    /// Replace the list of excluded tools. Use 'none' to monitor all.
+    #[arg(long, value_delimiter = ',')]
+    exclude: Option<Vec<String>>,
+    /// Folders inside the watched scope that should always be kept.
+    #[arg(long)]
+    protect_folder: Option<Vec<PathBuf>>,
+    /// Existing local home for future developer output.
+    #[arg(long)]
+    home: Option<PathBuf>,
+    /// Authorize tool-specific paths for future writes.
+    #[arg(long, value_delimiter = ',')]
+    route: Option<Vec<String>>,
+    /// Restore selected Helm-owned tool settings.
+    #[arg(long, value_delimiter = ',')]
+    restore: Vec<String>,
+    /// Tools with reviewed automatic removal permissions.
+    #[arg(long, value_delimiter = ',', requires = "automatic")]
+    cleanup_tool: Option<Vec<String>>,
     /// Do not schedule background checks.
     #[arg(long)]
     manual: bool,
+    /// Schedule checks without automatic cleanup.
+    #[arg(long, conflicts_with_all=["manual","automatic"])]
+    monitor_only: bool,
     /// Allow permanent deletion of verified idle disposable data without undo.
     #[arg(long, conflicts_with = "manual")]
     automatic: bool,
@@ -97,12 +131,30 @@ pub(super) fn run(store: ManagedStore, args: ProtectionArgs, json: bool) -> Resu
     let mut confirm = None;
     let mut paging = None;
     r.action = match *args.command {
-        Status => StorageAction::Status,
+        Status | Tools => StorageAction::Status,
         Configure(c) => {
             r.watch = c.watch;
             r.keep_free = c.keep_free;
-            r.manual = c.manual;
-            r.automatic = c.automatic;
+            r.excluded_tools = c.exclude.map(|mut ids| {
+                if ids == ["none"] {
+                    ids.clear();
+                }
+                ids
+            });
+            r.forget = c.forget;
+            r.protect_folders = c.protect_folder;
+            r.home = c.home;
+            r.routes = c.route;
+            r.restore = c.restore;
+            r.cleanup_tools = c.cleanup_tool;
+            if !c.manual && !c.automatic && !c.monitor_only {
+                let current = store.protect(&StorageRequest::default()).map_err(fail)?;
+                r.automatic = current.automatic;
+                r.manual = current.enabled && !current.scheduled_requested;
+            } else {
+                r.manual = c.manual;
+                r.automatic = c.automatic;
+            }
             confirm = Some(c.confirm);
             StorageAction::Configure
         }
@@ -162,10 +214,26 @@ pub(super) fn run(store: ManagedStore, args: ProtectionArgs, json: bool) -> Resu
             growth,
             wait,
             argv,
+            tool,
+            repo,
+            dry_run,
         } => {
+            if let Some(id) = tool {
+                let cwd = std::env::current_dir().map_err(|e| fail(e.to_string()))?;
+                let repo = cwd.join(repo.unwrap_or_default());
+                let volume = volume.iter().map(|p| cwd.join(p)).collect::<Vec<_>>();
+                if dry_run {
+                    let env = store.preview_tool(&id, &repo).map_err(fail)?;
+                    print_json(serde_json::to_value(env))?;
+                    return Ok(0);
+                }
+                return store
+                    .run_tool(&volume, &growth, &argv, wait, &id, &repo)
+                    .map_err(fail);
+            }
             return store
                 .protected_run(&volume, &growth, &argv, wait)
-                .map_err(fail)
+                .map_err(fail);
         }
     };
     if let Some(c) = confirm {
@@ -188,6 +256,21 @@ pub(super) fn run(store: ManagedStore, args: ProtectionArgs, json: bool) -> Resu
         if let Some(token) = &report.plan {
             println!("Confirm these settings with --plan {token} --yes.")
         }
+    }
+    for tool in &report.tools {
+        println!(
+            "{} · {} · {}",
+            tool.name,
+            if tool.installed {
+                "Installed"
+            } else {
+                "Unavailable"
+            },
+            tool.capability
+        );
+    }
+    for message in report.inventory.blocked.iter().chain(&report.overrides) {
+        println!("{}", crate::escape_cli_controls(message));
     }
     for d in &report.drives {
         println!(

@@ -282,7 +282,18 @@ pub(super) fn qualify(
     })
 }
 
-fn recognize(path: &Path) -> Option<&'static str> {
+// Tool sessions are visible only through an explicitly watched folder.
+// Preserve the shared-temp boundary everywhere else.
+pub(super) fn recognize_in(p: &Policy, path: &Path) -> Option<&'static str> {
+    if path.ends_with("temp")
+        && path.parent() == p.preferences.home.as_deref()
+        && routing::home(p).is_ok()
+    {
+        return None;
+    }
+    recognize(path)
+}
+pub(super) fn recognize(path: &Path) -> Option<&'static str> {
     let name = path.file_name()?.to_str()?.to_ascii_lowercase();
     let parent = path
         .parent()?
@@ -342,6 +353,7 @@ pub(super) fn discover(
     p: &Policy,
     report: &mut StorageReport,
     measure: bool,
+    hints: Option<&[PathBuf]>,
 ) -> Result<Vec<Candidate>> {
     let view = store.config().map_err(|e| e.to_string())?;
     let processes = OsProcessProbe.snapshot().map_err(|e| e.to_string());
@@ -350,14 +362,29 @@ pub(super) fn discover(
     let caches = configured_caches();
     let mut budget = 500_000usize;
     let mut measurements = 500_000u64;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     for scope in &p.scopes {
         if let Err(e) = scope.verify() {
             report.incomplete = true;
             report.notes.push(e);
             continue;
         }
-        let mut dirs = VecDeque::from([(scope.path.clone(), 0usize, false)]);
+        let mut dirs = match hints {
+            Some(paths) => paths
+                .iter()
+                .filter(|path| path.starts_with(&scope.path) && **path != scope.path)
+                .map(|p| (p.clone(), 0usize, false))
+                .collect(),
+            None => VecDeque::from([(scope.path.clone(), 0usize, false)]),
+        };
         while let Some((path, depth, nested)) = dirs.pop_front() {
+            if std::time::Instant::now() >= deadline {
+                report.incomplete = true;
+                report.notes.push(
+                    "Scan paused at its time limit. Some folders are still unmeasured.".into(),
+                );
+                break;
+            }
             if path.starts_with(&store.dir)
                 || matches_never_touch(&path, &view.effective.never_touch).is_some()
             {
@@ -371,8 +398,11 @@ pub(super) fn discover(
             if volume != scope.volume || !seen.insert((volume.clone(), id)) {
                 continue;
             }
-            let kind = cache.or_else(|| recognize(&path));
+            let kind = cache.or_else(|| recognize_in(p, &path));
             if let Some(kind) = kind {
+                if super::tools::skip(p, &path, kind) {
+                    continue;
+                }
                 let proof = if path == scope.path
                     && matches!(kind, "Cargo incremental" | "Temporary session")
                 {
@@ -414,7 +444,8 @@ pub(super) fn discover(
                         .advance(&mut measurements, || {
                             work += 1;
                             work.is_multiple_of(1024)
-                                && !policy(&store.dir).is_ok_and(|v| v.revision == p.revision)
+                                && (std::time::Instant::now() >= deadline
+                                    || !policy(&store.dir).is_ok_and(|v| v.revision == p.revision))
                         })
                         .unwrap_or_else(|e| {
                             report.incomplete = true;
@@ -460,6 +491,9 @@ pub(super) fn discover(
                 if !matches!(kind, "Cargo output" | "Worktree" | "Worktrees") {
                     continue;
                 }
+            }
+            if hints.is_some() {
+                continue;
             }
             if depth >= 12 {
                 report.incomplete = true;

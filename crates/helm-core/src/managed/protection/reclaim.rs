@@ -10,6 +10,9 @@ const JOURNAL: &str = "protection-progress.json";
 const INTERRUPTED: &str = "protection-interrupted.json";
 
 pub(super) fn lock(dir: &Path) -> Result<File> {
+    try_worker(dir)?.ok_or_else(|| "Another protection check is active. Retry shortly.".into())
+}
+pub(super) fn try_worker(dir: &Path) -> Result<Option<File>> {
     let path = dir.join("protection-run.lock");
     let f = match File::create_new(&path) {
         Ok(file) => file,
@@ -18,9 +21,11 @@ pub(super) fn lock(dir: &Path) -> Result<File> {
         }
         Err(e) => return Err(e.to_string()),
     };
-    f.try_lock()
-        .map_err(|_| "Another protection check is active. Retry shortly.".to_owned())?;
-    Ok(f)
+    match f.try_lock() {
+        Ok(()) => Ok(Some(f)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.to_string()),
+    }
 }
 
 fn token(p: &Policy, items: &[Candidate], timestamp: i64) -> String {

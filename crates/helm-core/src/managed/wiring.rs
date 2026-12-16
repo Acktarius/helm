@@ -102,20 +102,20 @@ impl WiringStores {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-struct OwnedVar {
+pub(super) struct OwnedVar {
     /// The value Helm wrote.
-    written: String,
+    pub(super) written: String,
     /// The value before Helm's first write; `None` = the name was unset.
-    previous: Option<UserEnvValue>,
+    pub(super) previous: Option<UserEnvValue>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-struct WiringState {
+pub(super) struct WiringState {
     #[serde(default)]
     system_temp: bool,
     #[serde(default)]
-    user_env: BTreeMap<String, OwnedVar>,
+    pub(super) user_env: BTreeMap<String, OwnedVar>,
 }
 
 impl WiringState {

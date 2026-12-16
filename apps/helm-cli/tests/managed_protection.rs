@@ -6,6 +6,7 @@ use std::process::{Command, Output};
 
 fn invoke(base: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_helm-cli"))
+        .env("HELM_WIRING_SANDBOX", base.join("wiring"))
         .args(["managed", "--config-dir"])
         .arg(base.join("config"))
         .args(["--json", "protect"])
@@ -456,4 +457,149 @@ fn manual_setup_rejects_scheduler_repair() {
     assert!(!invoke(tmp.path(), &["repair", "--dry-run"])
         .status
         .success());
+}
+
+fn organized(base: &Path, tool: &str) -> std::path::PathBuf {
+    let projects = setup(base);
+    let home = base.join("developer");
+    fs::create_dir(&home).unwrap();
+    let mut args = vec![
+        "configure",
+        "--watch",
+        projects.to_str().unwrap(),
+        "--manual",
+        "--keep-free",
+        "1M",
+        "--home",
+        home.to_str().unwrap(),
+        "--route",
+        tool,
+    ];
+    args.push("--dry-run");
+    let preview = run(base, &args);
+    assert!(!base.join("wiring/user-env.json").exists());
+    args.pop();
+    args.extend(["--yes", "--plan", preview["plan"].as_str().unwrap()]);
+    let saved = run(base, &args);
+    assert_eq!(saved["preferences"]["routes"][0], tool);
+    home
+}
+
+#[test]
+fn storage_redirect() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let home = organized(base, "npm");
+    let env = fs::read_to_string(base.join("wiring/user-env.json")).unwrap();
+    assert!(env.contains("npm_config_cache") && env.contains("developer"));
+    assert!(!env.contains("TEMP"));
+    assert!(!base.join("wiring/home").exists());
+    assert!(home.join("cache/npm").is_dir());
+    let projects = base.join("projects");
+    let args = [
+        "configure",
+        "--watch",
+        projects.to_str().unwrap(),
+        "--manual",
+        "--keep-free",
+        "1M",
+        "--restore",
+        "npm",
+    ];
+    let mut args = args.to_vec();
+    args.push("--dry-run");
+    let preview = run(base, &args);
+    args.pop();
+    args.extend(["--yes", "--plan", preview["plan"].as_str().unwrap()]);
+    run(base, &args);
+    assert!(!fs::read_to_string(base.join("wiring/user-env.json"))
+        .unwrap_or_default()
+        .contains("npm_config_cache"));
+    assert!(home.join("cache/npm").exists());
+}
+
+#[test]
+fn storage_launch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let home = organized(base, "cargo");
+    let projects = base.join("projects");
+    let p = projects.to_str().unwrap();
+    let args = [
+        "run", "--volume", p, "--growth", "1M", "--tool", "cargo", "--repo", p,
+    ];
+    let mut dry = args.to_vec();
+    dry.push("--dry-run");
+    let preview = run(base, &dry);
+    let target = preview["CARGO_TARGET_DIR"].as_str().unwrap();
+    assert!(Path::new(target).starts_with(home.join("builds/cargo")));
+    assert!(!Path::new(target).exists());
+    let mut actual = args.to_vec();
+    #[cfg(windows)]
+    actual.extend(["--", "cmd.exe", "/d", "/c", "set CARGO_TARGET_DIR"]);
+    #[cfg(not(windows))]
+    actual.extend(["--", "printenv", "CARGO_TARGET_DIR"]);
+    let out = invoke(base, &actual);
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains(target));
+    assert_eq!(run(base, &["status"])["drives"][0]["reserved"], 0);
+}
+
+#[test]
+fn storage_redirect_does_not_recreate_a_deleted_user_setting() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    organized(base, "npm");
+    let path = base.join("wiring/user-env.json");
+    fs::remove_file(&path).unwrap();
+    let project = base.join("projects");
+    let result = invoke(
+        base,
+        &[
+            "configure",
+            "--manual",
+            "--watch",
+            project.to_str().unwrap(),
+            "--keep-free",
+            "1M",
+            "--route",
+            "npm",
+            "--dry-run",
+        ],
+    );
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("removed outside Helm"));
+    assert!(!path.exists());
+}
+
+#[test]
+fn storage_launch_isolates_test_temp_from_supervision() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let home = organized(base, "jest");
+    let project = base.join("projects");
+    let p = project.to_str().unwrap();
+    let mut args = vec![
+        "run", "--volume", p, "--growth", "1M", "--tool", "jest", "--repo", p,
+    ];
+    #[cfg(windows)]
+    args.extend(["--", "cmd.exe", "/d", "/c", "echo %TEMP% & exit /b 17"]);
+    #[cfg(not(windows))]
+    args.extend(["--", "sh", "-c", "echo $TEMP; exit 17"]);
+    let out = invoke(base, &args);
+    assert_eq!(out.status.code(), Some(17), "{out:?}");
+    let dest = std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    assert!(
+        dest.starts_with(home.join("temp/jest")) && dest.ends_with("tmp"),
+        "{dest:?}"
+    );
+    assert!(dest.is_dir());
+    let record = fs::read_dir(dest.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .find(|f| f.path().is_file())
+        .unwrap();
+    let text = fs::read_to_string(record.path()).unwrap();
+    assert!(text.contains("ended") && text.contains("17"), "{text}");
+    assert_eq!(run(base, &["status"])["drives"][0]["reserved"], 0);
 }

@@ -143,6 +143,30 @@ pub fn settings() -> Vec<SettingDescription> {
             Some("Zero lets you purge a folder as soon as it enters quarantine."),
         ),
         (
+            "managed.add-location",
+            "Monitor a folder",
+            "Choose a folder and how much space to keep free on its drive.",
+            "A local folder and positive byte count, optionally with K, M, G or T",
+            "Existing drive goal or 15 GiB",
+            None,
+        ),
+        (
+            "storage.tools",
+            "Developer tools",
+            "Choose which installed tools to monitor and where new files go.",
+            "Installed tools and an optional existing local developer folder",
+            "Monitor all detected tools in approved folders",
+            Some("Review each redirect. Restart running tools to pick up user cache changes."),
+        ),
+        (
+            "storage.cleanup",
+            "Automatic cleanup",
+            "Review scheduled checks and permanent removal when space is low.",
+            "Manual, monitoring only, or reviewed automatic cleanup",
+            "Off until reviewed",
+            Some("Permanent removal of verified idle output cannot be undone."),
+        ),
+        (
             "schedule.daily",
             "Check daily",
             "Installs a user-level daily task in your operating system’s scheduler to run Helm’s managed folder check without a background daemon.",
@@ -246,6 +270,22 @@ pub(super) fn api_settings() -> Vec<ManagedSettingDescription> {
                     &["keep", "retention", "expiry", "age"]
                 }
                 "root.<id>.quarantine_days" => &["keep", "quarantine", "retention", "undo"],
+                "managed.add-location" => &[
+                    "folder",
+                    "location",
+                    "setup",
+                    "managed",
+                    "developer storage",
+                    "drive",
+                ],
+                "storage.tools" => &[
+                    "tools",
+                    "cache",
+                    "developer folder",
+                    "redirect",
+                    "temporary files",
+                ],
+                "storage.cleanup" => &["cleanup", "disk", "schedule", "space"],
                 "schedule.daily" => &[
                     "schedule",
                     "daily",

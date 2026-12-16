@@ -1,12 +1,18 @@
 //! Drive protection is deliberately independent of session allocation and wiring.
 mod admission;
+mod cursor;
 mod inventory;
+mod launch;
 mod reclaim;
+mod routing;
 #[cfg(test)]
 mod tests;
+mod tools;
 
 use super::{capture_folder_identity, now, plan_file::canonicalize, ManagedStore};
-use helm_api::{StorageAction, StorageDrive, StorageItem, StorageReport, StorageRequest};
+use helm_api::{
+    StorageAction, StorageDrive, StorageItem, StoragePreferences, StorageReport, StorageRequest,
+};
 use helm_platform::{drives::local_available_bytes, fs_no_follow, scheduler::ProtectionSchedule};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -32,6 +38,10 @@ struct Scope {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Policy {
     version: u8,
+    #[serde(default)]
+    preferences: StoragePreferences,
+    #[serde(default)]
+    home_identity: Option<(String, String)>,
     enabled: bool,
     automatic: bool,
     scheduled: bool,
@@ -51,6 +61,8 @@ struct History {
     revision: String,
     last_check: Option<i64>,
     last_recovered: Option<u64>,
+    #[serde(default)]
+    sampled_at: BTreeMap<String, i64>,
     #[serde(default)]
     samples: BTreeMap<String, u64>,
 }
@@ -207,7 +219,9 @@ fn revision() -> String {
 
 fn policy(dir: &Path) -> Result<Policy> {
     let p = read::<Policy>(dir, SETTINGS)?.unwrap_or(Policy {
-        version: 1,
+        version: 2,
+        preferences: StoragePreferences::default(),
+        home_identity: None,
         enabled: false,
         automatic: false,
         scheduled: false,
@@ -216,7 +230,7 @@ fn policy(dir: &Path) -> Result<Policy> {
         revision: String::new(),
         scopes: vec![],
     });
-    if p.version != 1
+    if !matches!(p.version, 1 | 2)
         || (p.enabled && (p.scopes.is_empty() || p.revision.is_empty()))
         || (p.automatic && !p.scheduled)
         || (p.scheduled && !p.enabled)
@@ -242,19 +256,48 @@ fn policy(dir: &Path) -> Result<Policy> {
             "Invalid {SETTINGS}. Review the version, folders, permissions and reserves."
         ));
     }
+    let mut p = p;
+    // v1 automatic cleanup already covered verified Cargo sessions.
+    if p.version == 1 && p.automatic {
+        p.preferences.cleanup_tools = vec!["cargo".into()];
+    }
     Ok(p)
 }
 
 fn configure(mut p: Policy, r: &StorageRequest) -> Result<Policy> {
-    if r.watch.is_empty() {
+    if r.watch.is_empty() && p.scopes.is_empty() {
         return Err("Choose at least one folder to monitor.".into());
     }
     if r.manual && r.automatic {
         return Err("Automatic removal needs scheduled checks.".into());
     }
-    let reserve = size(&r.keep_free)?;
-    for folder in &r.watch {
-        let scope = Scope::new(folder, reserve)?;
+    if !r.goals.is_empty() && r.goals.len() != r.watch.len() {
+        return Err("Supply one goal for each monitored folder.".into());
+    }
+    for folder in &r.forget {
+        let path = canonicalize(folder).unwrap_or_else(|_| folder.clone());
+        let count = p.scopes.len();
+        p.scopes.retain(|s| s.path != path);
+        if count == p.scopes.len() {
+            return Err(format!("{} is not being monitored.", path.display()));
+        }
+    }
+    for (i, folder) in r.watch.iter().enumerate() {
+        let goal = r.goals.get(i).unwrap_or(&r.keep_free);
+        let mut scope = Scope::new(
+            folder,
+            if goal.is_empty() {
+                15 << 30
+            } else {
+                size(goal)?
+            },
+        )?;
+        if goal.is_empty() {
+            if let Some(existing) = p.scopes.iter().find(|s| s.volume == scope.volume) {
+                scope.reserve = existing.reserve;
+            }
+        }
+        let reserve = scope.reserve;
         p.scopes.retain(|s| s.path != scope.path);
         for old in &mut p.scopes {
             if old.volume == scope.volume {
@@ -269,9 +312,16 @@ fn configure(mut p: Policy, r: &StorageRequest) -> Result<Policy> {
         }
         p.scopes.push(scope);
     }
+    if p.scopes.is_empty() {
+        return Err("Keep at least one monitored folder or turn off protection.".into());
+    }
+    tools::update(&mut p, r)?;
     p.enabled = true;
     p.scheduled = !r.manual;
     p.automatic = r.automatic;
+    if !p.automatic {
+        p.preferences.cleanup_tools.clear();
+    }
     p.revision = revision();
     Ok(p)
 }
@@ -331,6 +381,13 @@ impl ManagedStore {
             && self.dir.join(SETTINGS).is_file()
         {
             let name = "protection-check-error.json";
+            if result.as_ref().is_ok_and(|r| r.in_progress)
+                || result
+                    .as_ref()
+                    .is_err_and(|e| e.starts_with("Settings changed during"))
+            {
+                return result;
+            }
             if result.is_err() || self.dir.join(name).is_file() {
                 let failure = result.as_ref().err().cloned().unwrap_or_default();
                 let _ = save(&self.dir, name, &failure);
@@ -383,6 +440,9 @@ impl ManagedStore {
             Cancel => p.revision = revision(),
             _ => {}
         }
+        if editing {
+            p.version = 2;
+        }
         p.removal_pending = !p.scheduled && (old.scheduled || old.removal_pending);
         let install = p.scheduled
             && matches!(r.action, Configure | Repair)
@@ -393,13 +453,22 @@ impl ManagedStore {
                 return Err("Review the schedule repair before changing installations.".into());
             }
         }
+        let mut notes = Vec::new();
+        let mut overrides = Vec::new();
+        let tools = if matches!(r.action, Status | Configure) {
+            tools::detect(dir, &p, &mut notes, &mut overrides)
+        } else {
+            vec![]
+        };
+        let changes = routing::preview(dir, &p, r, &mut notes)?;
         // Bind the entire proposed scope (including folder identities) to the
         // current policy. A preview never grants rights to a later addition.
         let preview = if editing && r.action != Cancel {
             let mut proposed = p.clone();
             proposed.revision.clear();
             let encoded =
-                serde_json::to_vec(&(r.action, &old, &proposed)).map_err(|e| e.to_string())?;
+                serde_json::to_vec(&(r.action, &old, &proposed, &tools, &r.restore, &changes))
+                    .map_err(|e| e.to_string())?;
             Some(blake3::hash(&encoded).to_hex().to_string())
         } else {
             None
@@ -410,11 +479,16 @@ impl ManagedStore {
             }
             let _guard = self.lock_writer().map_err(|e| e.to_string())?;
             if policy(dir)? != old
+                || routing::preview(dir, &p, r, &mut vec![])? != changes
                 || (r.action != Cancel
                     && r.plan != preview
                     && (r.plan.is_some()
                         || r.action == Repair
-                        || (r.action == Configure && (p.automatic || !old.scopes.is_empty()))))
+                        || (r.action == Configure
+                            && (p.automatic
+                                || !old.scopes.is_empty()
+                                || r.routes.is_some()
+                                || !r.restore.is_empty()))))
             {
                 return Err("Settings changed. Review again.".into());
             }
@@ -431,7 +505,7 @@ impl ManagedStore {
                 if install {
                     schedule.install_verified()?;
                 }
-                save(dir, SETTINGS, &p)
+                changes.apply(dir, &p)
             };
             if let Err(e) = commit() {
                 if rollback {
@@ -454,6 +528,24 @@ impl ManagedStore {
         let mut h = read::<History>(dir, HISTORY)?.unwrap_or_default();
         let mut report = StorageReport {
             plan: if r.dry_run { preview } else { None },
+            tools,
+            notes,
+            overrides,
+            suggested_home: if matches!(r.action, Status | Configure) {
+                self.config().ok().and_then(|v| {
+                    let mut roots = v
+                        .effective
+                        .roots
+                        .iter()
+                        .filter_map(|root| root.path.clone());
+                    let first = roots.next()?;
+                    roots.next().is_none().then_some(first)
+                })
+            } else {
+                None
+            },
+            inventory: cursor::status(dir, &p),
+            preferences: p.preferences.clone(),
             enabled: p.enabled,
             scheduled_requested: p.scheduled,
             automatic: p.automatic,
@@ -462,6 +554,9 @@ impl ManagedStore {
             ..Default::default()
         };
         report.drives = drive_status(dir, &p, &mut report.notes)?;
+        for drive in &mut report.drives {
+            drive.sampled_at = h.sampled_at.get(&drive.volume).copied();
+        }
         report.scheduled = p.scheduled
             && match schedule.verified_for(p.worker.as_deref()) {
                 Ok(v) => v,
@@ -470,6 +565,11 @@ impl ManagedStore {
                     false
                 }
             };
+        if h.revision != p.revision {
+            for drive in &mut report.drives {
+                drive.sampled_at = None;
+            }
+        }
         let current = now().timestamp();
         let stale = h.revision != p.revision
             || h.last_check
@@ -504,7 +604,11 @@ impl ManagedStore {
         }
         .into();
         if p.automatic {
-            report.notes.push("Permanently remove verified idle build intermediates and temporary files from expired sessions. No undo.".into())
+            report.notes.push(if p.preferences.cleanup_tools.iter().any(|id|id=="cargo") {
+                "Permanent removal: verified idle Cargo intermediates and expired supervised temporary files. No undo."
+            } else {
+                "Permanent removal: expired supervised temporary files only. No undo."
+            }.into())
         }
         if install && r.dry_run {
             if let Some(worker) = &p.worker {
@@ -524,6 +628,9 @@ impl ManagedStore {
                     }
                 }
             }
+            if let Some(message) = read::<String>(dir, "protection-session-error.json")? {
+                report.notes.push(message);
+            }
             reclaim::progress(dir, &mut report)?;
         }
         if editing || r.action == Status {
@@ -533,11 +640,6 @@ impl ManagedStore {
             return Err("Enable Developer Storage first.".into());
         }
         let check = r.action == Check;
-        let _lock = if check && !r.dry_run {
-            Some(reclaim::lock(dir)?)
-        } else {
-            None
-        };
         let mut planned = report.drives.clone();
         for d in &mut planned {
             d.reserved = d
@@ -545,13 +647,72 @@ impl ManagedStore {
                 .saturating_add(growth.get(&d.volume).copied().unwrap_or(0));
         }
         let goals = admission::goals(&planned, &h, now().timestamp());
+        // Publish the inexpensive volume readings before trying to own discovery.
+        let _worker = if check && !r.dry_run {
+            let _guard = self.lock_writer().map_err(|e| e.to_string())?;
+            if policy(dir)? != p {
+                return Err("Settings changed during check".into());
+            }
+            h = read::<History>(dir, HISTORY)?.unwrap_or_default();
+            if h.revision != p.revision {
+                h = History {
+                    revision: p.revision.clone(),
+                    ..Default::default()
+                };
+            }
+            for d in &mut report.drives {
+                if let Some(bytes) = d.free {
+                    if h.sampled_at.get(&d.volume).is_none_or(|t| *t <= current) {
+                        h.samples.insert(d.volume.clone(), bytes);
+                        h.sampled_at.insert(d.volume.clone(), current);
+                    }
+                }
+                d.sampled_at = h.sampled_at.get(&d.volume).copied();
+            }
+            if report.drives.iter().all(|d| d.free.is_some()) {
+                h.last_check = Some(current.max(h.last_check.unwrap_or_default()));
+            }
+            save(dir, HISTORY, &h)?;
+            report.last_check = h.last_check;
+            let Some(worker) = reclaim::try_worker(dir)? else {
+                report.in_progress = true;
+                report.notes.push("Scanning folders".into());
+                return Ok(report);
+            };
+            Some(worker)
+        } else {
+            None
+        };
         let due = check
-            && (!goals.is_empty()
+            && (report.inventory.state == "scanning"
+                || report.inventory.state.is_empty()
+                || !goals.is_empty()
                 || h.revision != p.revision
                 || h.last_attempt
                     .is_none_or(|t| !(0..900).contains(&current.saturating_sub(t))));
         if !check || due {
-            let mut candidates = inventory::discover(self, &p, &mut report, r.action == Scan)?;
+            let paths = if check && !r.dry_run {
+                Some(cursor::advance(self, &p, &mut report, &goals)?)
+            } else {
+                None
+            };
+            let mut candidates = if paths.as_ref().is_some_and(Vec::is_empty) {
+                vec![]
+            } else {
+                inventory::discover(self, &p, &mut report, r.action == Scan, paths.as_deref())?
+            };
+            if check
+                && !r.dry_run
+                && p.version >= 2
+                && !p.preferences.cleanup_tools.iter().any(|id| id == "cargo")
+            {
+                candidates.retain(|c| c.item.kind != "Cargo incremental");
+                report.estimated = candidates
+                    .iter()
+                    .filter(|c| c.proof.is_some())
+                    .filter_map(|c| c.item.bytes)
+                    .sum();
+            }
             let page_size = if r.limit == 0 { 100 } else { r.limit.min(500) };
             if r.action == Clean || (check && p.automatic && report.scheduled && !goals.is_empty())
             {
@@ -585,28 +746,16 @@ impl ManagedStore {
                 .map(|c| c.item)
                 .collect();
         }
-        if check && !r.dry_run {
-            h.samples = report
-                .drives
-                .iter()
-                .filter_map(|d| Some((d.volume.clone(), d.free?)))
-                .collect();
-            if due {
-                h.revision = p.revision.clone();
-                h.last_attempt = Some(current);
-                h.last_check = if h.samples.len() == report.drives.len() && !report.incomplete {
-                    Some(current)
-                } else {
-                    None
-                };
-            } else if h.last_check.is_some() && h.samples.len() == report.drives.len() {
-                h.last_check = Some(current);
+        if check && !r.dry_run && due {
+            let _guard = self.lock_writer().map_err(|e| e.to_string())?;
+            let mut latest = read::<History>(dir, HISTORY)?.unwrap_or_default();
+            if latest.revision == p.revision && policy(dir)? == p {
+                latest.last_attempt = Some(current);
+                if report.removed > 0 {
+                    latest.last_recovered = Some(report.recovered);
+                }
+                save(dir, HISTORY, &latest)?;
             }
-            if report.removed > 0 {
-                h.last_recovered = Some(report.recovered)
-            }
-            save(dir, HISTORY, &h)?;
-            report.last_check = h.last_check;
         }
         Ok(report)
     }

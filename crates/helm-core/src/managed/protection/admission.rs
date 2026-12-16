@@ -54,9 +54,12 @@ pub(super) fn goals(
     for d in drives {
         let Some(free) = d.free else { continue };
         let recent = history
-            .last_check
+            .sampled_at
+            .get(&d.volume)
+            .copied()
+            .or(history.last_check)
             .and_then(|t| time.checked_sub(t))
-            .filter(|&v| v > 0 && v <= 900);
+            .filter(|&v| (60..=900).contains(&v));
         let predicted = match (recent, history.samples.get(&d.volume)) {
             (Some(dt), Some(previous)) => {
                 previous.saturating_sub(free).saturating_mul(300) / (dt as u64)
@@ -127,6 +130,16 @@ impl ManagedStore {
         argv: &[OsString],
         wait_seconds: u64,
     ) -> Result<i32> {
+        self.admit(volumes, growth, argv, wait_seconds, None)
+    }
+    pub(super) fn admit(
+        &self,
+        volumes: &[PathBuf],
+        growth: &[String],
+        argv: &[OsString],
+        wait_seconds: u64,
+        mut launch: Option<super::launch::Launch>,
+    ) -> Result<i32> {
         let (program, args) = argv.split_first().ok_or("Supply a command after --.")?;
         if volumes.is_empty() || volumes.len() != growth.len() {
             return Err("Give one --growth per --volume.".into());
@@ -136,6 +149,14 @@ impl ManagedStore {
             check_path(path)?;
             let n = bytes.entry(key(path)?.0).or_default();
             *n = n.checked_add(size(text)?).ok_or("Growth is too large.")?;
+        }
+        if let Some(task) = &launch {
+            if !bytes.contains_key(&task.volume()?) {
+                return Err(
+                    "Reserve space on the developer output drive with --volume and --growth."
+                        .into(),
+                );
+            }
         }
         let id = revision();
         let pid = std::process::id();
@@ -169,7 +190,11 @@ impl ManagedStore {
             let wait = std::time::Duration::from_secs(wait_seconds);
             // Retry a skipped recovery check while waiting, but avoid repeated
             // scans after a successful check. Only reserve() may admit the job.
-            let mut recovery_error = self.check_growth(&bytes).err();
+            let recover = || match self.check_growth(&bytes) {
+                Ok(r) if r.in_progress => Some("Another check is in progress.".into()),
+                other => other.err(),
+            };
+            let mut recovery_error = recover();
             loop {
                 missing = reserve()?;
                 if missing == 0 {
@@ -186,16 +211,29 @@ impl ManagedStore {
                 }
                 std::thread::sleep(remaining.min(std::time::Duration::from_secs(5)));
                 if recovery_error.is_some() {
-                    recovery_error = self.check_growth(&bytes).err();
+                    recovery_error = recover();
                 }
             }
         }
+        if let Some(task) = &mut launch {
+            if let Err(e) = task.prepare(self) {
+                let _guard = self.lock_writer().map_err(|e| e.to_string())?;
+                let mut all = jobs(&self.dir)?;
+                all.retain(|j| j.id != id);
+                save(&self.dir, REQUESTS, &all)?;
+                return Err(e);
+            }
+        }
+        let empty = BTreeMap::new();
         let outcome = OsManagedExecRunner.run(&ExecRequest {
             program,
             args,
-            env: &BTreeMap::new(),
-            cwd: None,
-            session_dir: &self.dir,
+            env: launch.as_ref().map_or(&empty, |task| &task.env),
+            cwd: launch.as_ref().map(|task| task.repo.as_path()),
+            session_dir: launch
+                .as_ref()
+                .filter(|task| task.env.contains_key("TMP"))
+                .map_or(&self.dir, |task| &task.path),
         });
         let lost = matches!(&outcome,Ok(o) if matches!(o.supervision,Supervision::Lost(_)));
         {
@@ -211,7 +249,33 @@ impl ManagedStore {
             save(&self.dir, REQUESTS, &all)?;
         }
         let _ = self.check_growth(&BTreeMap::new());
-        let result = outcome.map_err(|e| e.to_string())?;
+        let result = match outcome {
+            Ok(result) => result,
+            Err(error) => {
+                if let Some(task) = &mut launch {
+                    if let Err(failure) = task.finish(-1, Some("Command could not start")) {
+                        return Err(format!(
+                            "{error}. Session record could not be updated: {failure}"
+                        ));
+                    }
+                }
+                return Err(error.to_string());
+            }
+        };
+        if let Some(task) = &mut launch {
+            let reason = match &result.supervision {
+                Supervision::Lost(reason) => Some(reason.as_str()),
+                _ => None,
+            };
+            if let Err(error) = task.finish(result.exit_code, reason) {
+                // A failed receipt must not replace the child process's exit status.
+                let _ = save(
+                    &self.dir,
+                    "protection-session-error.json",
+                    &format!("Session completion could not be verified. Files kept. {error}"),
+                );
+            }
+        }
         if let Supervision::Lost(reason) = result.supervision {
             return Err(format!("Reservation retained: {reason}"));
         }

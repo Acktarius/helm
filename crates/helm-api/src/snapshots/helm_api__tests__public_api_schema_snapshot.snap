@@ -1,6 +1,5 @@
 ---
 source: crates/helm-api/src/lib.rs
-assertion_line: 14843
 expression: rendered
 ---
 {
@@ -36102,6 +36101,14 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "sampledAt": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
         "shortfall": {
           "default": 0,
           "type": "integer",
@@ -36113,6 +36120,36 @@ expression: rendered
         }
       },
       "additionalProperties": false
+    },
+    "StorageInventory": {
+      "type": "object",
+      "properties": {
+        "blocked": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "completedAt": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "state": {
+          "default": "",
+          "type": "string"
+        },
+        "visited": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
     },
     "StorageItem": {
       "type": "object",
@@ -36142,6 +36179,46 @@ expression: rendered
         },
         "reason": {
           "type": "string"
+        }
+      }
+    },
+    "StoragePreferences": {
+      "type": "object",
+      "properties": {
+        "cleanupTools": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "excludedTools": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "home": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "protectFolders": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "routes": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -36205,8 +36282,25 @@ expression: rendered
         "health": {
           "type": "string"
         },
+        "inProgress": {
+          "default": false,
+          "type": "boolean"
+        },
         "incomplete": {
           "type": "boolean"
+        },
+        "inventory": {
+          "default": {
+            "blocked": [],
+            "completedAt": null,
+            "state": "",
+            "visited": 0
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/StorageInventory"
+            }
+          ]
         },
         "items": {
           "type": "array",
@@ -36240,6 +36334,13 @@ expression: rendered
             "type": "string"
           }
         },
+        "overrides": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "pendingCount": {
           "type": "integer",
           "format": "uint",
@@ -36249,6 +36350,20 @@ expression: rendered
           "type": [
             "string",
             "null"
+          ]
+        },
+        "preferences": {
+          "default": {
+            "cleanupTools": [],
+            "excludedTools": [],
+            "home": null,
+            "protectFolders": [],
+            "routes": []
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/StoragePreferences"
+            }
           ]
         },
         "progress": {
@@ -36279,6 +36394,20 @@ expression: rendered
           "default": false,
           "type": "boolean"
         },
+        "suggestedHome": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tools": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/StorageTool"
+          }
+        },
         "total": {
           "type": "integer",
           "format": "uint",
@@ -36301,9 +36430,50 @@ expression: rendered
           "default": false,
           "type": "boolean"
         },
+        "cleanupTools": {
+          "default": null,
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
         "dryRun": {
           "default": false,
           "type": "boolean"
+        },
+        "excludedTools": {
+          "default": null,
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "forget": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "goals": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "home": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "keepFree": {
           "default": "",
@@ -36332,6 +36502,33 @@ expression: rendered
             "null"
           ]
         },
+        "protectFolders": {
+          "default": null,
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "restore": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "routes": {
+          "default": null,
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
         "watch": {
           "default": [],
           "type": "array",
@@ -36345,6 +36542,57 @@ expression: rendered
         }
       },
       "additionalProperties": false
+    },
+    "StorageTool": {
+      "type": "object",
+      "properties": {
+        "canRoute": {
+          "default": false,
+          "type": "boolean"
+        },
+        "capability": {
+          "default": "",
+          "type": "string"
+        },
+        "cleanup": {
+          "default": false,
+          "type": "boolean"
+        },
+        "evidence": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "id": {
+          "default": "",
+          "type": "string"
+        },
+        "installed": {
+          "default": false,
+          "type": "boolean"
+        },
+        "name": {
+          "default": "",
+          "type": "string"
+        },
+        "path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "routed": {
+          "default": false,
+          "type": "boolean"
+        },
+        "selected": {
+          "default": false,
+          "type": "boolean"
+        }
+      }
     },
     "SuggestionSettingsTransition": {
       "description": "Turning suggestions off deletes the files, or names whatever remains.",
