@@ -23,3 +23,7 @@ No discard, commit, hunk staging or network operations.
 - `helm-vcs` gains index mutations and worktree listing through the Git executable.
 - `helm-core` commands, confirmation flow and location entries; `helm-api` additive commands and prompt (snapshot update).
 - Keymap entries only after the commands exist in the registry; desktop, TUI and `helm-cli`.
+
+## Decision record
+
+This change is recorded as ADR-0204 (`docs/adr/0204-whole-file-git-staging-and-sibling-worktrees-via-git-cli.md`).

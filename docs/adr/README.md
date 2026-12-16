@@ -207,3 +207,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0201](0201-read-git-file-versions-into-capped-temp-files-for-the-diff-session.md) | Read Git file versions into capped temporary files and compare them with the existing diff session | Accepted | 2026-12-15 |
 | [0202](0202-window-local-dev-syntax-and-bounded-formatted-previews.md) | Window-local developer syntax highlighting and core-advertised bounded formatted previews | Accepted | 2026-12-15 |
 | [0203](0203-read-git-revisions-via-git-cli-and-batch-cat-file.md) | Read Git revisions via `git ls-tree` and a long-lived `git cat-file --batch` | Accepted | 2026-12-15 |
+| [0204](0204-whole-file-git-staging-and-sibling-worktrees-via-git-cli.md) | Whole-file Git staging and sibling worktrees via the Git CLI | Accepted | 2026-12-16 |
