@@ -1,5 +1,23 @@
 # Benchmarks and budget calibration
 
+## Developer Storage on Windows
+
+Run `node scripts/ci/developer-storage-bench.mjs 200000` with the debug
+`helm-cli` on PATH. The script creates an isolated project, old 4 KiB
+incremental files and a separate manual policy. It times preview, confirmation
+to first file removal, concurrent status and the complete confirmation.
+It checks that the project manifest survives and removes only its own fixture.
+
+On 2026-12-16 on a shared Windows development machine with other builds
+running, 200,003 files took 72.9 s to preview and 349.0 s to clean. The
+first deletion was observed 111.4 s after confirmation. A concurrent status
+call returned in 61 ms. The logical estimate was 819,212,288 bytes and the
+net increase in available bytes was 269,733,888. Timing the first deletion
+does not establish when physical blocks became available. A 503-file run
+took 831 ms to preview and 2.39 s to clean, with a concurrent status call
+at 116 ms. These are development observations before skipping unrelated
+size calculations on the cleanup path. They are not timing gates.
+
 Phase 1 calibration of the [§3 performance budgets](ARCHITECTURE.md#3-performance-budgets)
 for the listing engine. Budgets are spec, and a violation fails CI like a
 failing test — so this file records what was actually measured, on what, and

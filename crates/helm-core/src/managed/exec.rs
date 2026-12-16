@@ -99,6 +99,7 @@ impl ManagedStore {
         };
 
         let session_path = PathBuf::from(&session_env.path);
+        let original = super::protection::session_key(&session_path);
         let request = ExecRequest {
             program: program.as_os_str(),
             args,
@@ -136,7 +137,17 @@ impl ManagedStore {
             Supervision::Confirmed => None,
             Supervision::Lost(reason) => Some(reason.clone()),
         };
+        // A confirmed supervisor can supply missing end evidence if writing
+        // the public lease is interrupted. Never infer this from process exit.
+        let receipt = original.filter(|key| {
+            supervision_lost.is_none()
+                && super::protection::session_key(&session_path).as_ref() == Some(key)
+                && super::protection::record_completion(&self.dir, key, outcome.exit_code)
+        });
         self.finalize_exec_lease(&session_path, Some(&outcome))?;
+        if let Some(key) = receipt {
+            let _ = std::fs::remove_file(self.dir.join(key));
+        }
 
         Ok(ExecResult {
             session: session_env.session,

@@ -65,6 +65,51 @@ fn mutate_receipt(
     mutation(&receipt, &bound_parent)
 }
 
+pub(super) fn bind_disposable_directory(
+    path: &Path,
+    parent: &FolderIdentity,
+) -> io::Result<(Vec<File>, std::path::PathBuf)> {
+    let parents = bind_windows_parent(&path.join("entry"), FILE_READ_DATA.0)?;
+    let handle = parents.last().ok_or(io::ErrorKind::InvalidInput)?;
+    verify_windows_identity(handle, parent)?;
+    let bound = final_windows_directory_path(handle)?;
+    Ok((parents, bound))
+}
+
+pub(super) fn disposable_file(
+    bound: &Path,
+    parent: &FolderIdentity,
+    expected: Option<super::FileProof>,
+) -> io::Result<super::FileProof> {
+    let (file, info) = if expected.is_some() {
+        open_entry(bound, parent, true, 0)?
+    } else {
+        let file = crate::fs_no_follow::open_node(bound, false)?;
+        let info = node_info(&file)?;
+        (file, info)
+    };
+    if is_directory(&info)
+        || info.links != 1
+        || info.attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+        || info.volume_serial.to_le_bytes() != parent.volume()
+    {
+        return Err(io::Error::other("Linked, shared or replaced file."));
+    }
+    let proof = super::FileProof {
+        id: info.file_id,
+        length: info.length,
+        modified: file.metadata()?.modified()?,
+        change: info.change_time.into(),
+    };
+    if let Some(reviewed) = expected {
+        if reviewed != proof {
+            return Err(io::Error::other("File changed after review."));
+        }
+        delete(&file)?;
+    }
+    Ok(proof)
+}
+
 pub(super) fn remove_tree(
     path: &Path,
     parent: &FolderIdentity,

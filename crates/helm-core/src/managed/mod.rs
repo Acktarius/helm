@@ -6,6 +6,7 @@ mod exec;
 mod exec_tests;
 mod intake;
 mod lease;
+mod measurement;
 pub mod plan;
 mod plan_file;
 #[cfg(test)]
@@ -16,6 +17,7 @@ mod profiles;
 mod project_rules;
 #[cfg(test)]
 mod project_rules_tests;
+mod protection;
 mod quarantine;
 mod quarantine_actions;
 mod quarantine_purge;

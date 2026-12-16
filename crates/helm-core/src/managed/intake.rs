@@ -131,6 +131,10 @@ impl ManagedStore {
             include_scratch: request.include_scratch,
             max_depth: request.max_depth.unwrap_or(DEFAULT_MAX_DEPTH),
             max_entries: request.max_entries.unwrap_or(DEFAULT_MAX_ENTRIES).max(1),
+            measure_limit: request
+                .max_entries
+                .unwrap_or(MAX_MEASURE_ENTRIES_PER_CANDIDATE)
+                .clamp(1, 500_000),
             cancel,
             visited_entries: 0,
             incomplete: false,
@@ -151,7 +155,14 @@ impl ManagedStore {
             .filter_map(|c| c.bytes)
             .fold(0u64, u64::saturating_add);
 
+        let pending_count = state
+            .candidates
+            .iter()
+            .filter(|c| c.bytes.is_none())
+            .count();
         Ok(ManagedScanReport {
+            pending_count,
+            total_complete: pending_count == 0 && !state.incomplete && state.warnings.is_empty(),
             version: SCAN_REPORT_VERSION,
             roots: canonical_roots
                 .into_iter()
@@ -1302,6 +1313,7 @@ struct ScanState<'a> {
     include_scratch: bool,
     max_depth: u32,
     max_entries: u64,
+    measure_limit: u64,
     cancel: &'a AtomicBool,
     visited_entries: u64,
     incomplete: bool,
@@ -1676,58 +1688,21 @@ impl ScanState<'_> {
     }
 
     fn measure_dir_bytes(&mut self, root: &Path) -> Option<u64> {
-        let mut total = 0u64;
-        let mut measured_entries = 0u64;
-        let mut stack = vec![root.to_path_buf()];
-        while let Some(dir) = stack.pop() {
-            if self.cancel.load(Ordering::Relaxed) {
-                self.incomplete = true;
-                self.incomplete_reason = Some("Scan was cancelled.".into());
-                return None;
-            }
-            let entries = match fs::read_dir(&dir) {
-                Ok(entries) => entries,
-                Err(error) => {
-                    self.warnings
-                        .push(format!("Could not measure {}: {error}", dir.display()));
-                    return None;
-                }
-            };
-            for entry in entries {
-                if self.cancel.load(Ordering::Relaxed) {
+        let mut cursor = super::measurement::Measurement::new(root);
+        let mut limit = self.measure_limit;
+        match cursor.advance(&mut limit, || self.cancel.load(Ordering::Relaxed)) {
+            Ok(total) => total,
+            Err(error) => {
+                if error.kind() == std::io::ErrorKind::Interrupted {
                     self.incomplete = true;
                     self.incomplete_reason = Some("Scan was cancelled.".into());
-                    return None;
+                } else {
+                    self.warnings
+                        .push(format!("Could not measure {}: {error}", root.display()));
                 }
-                measured_entries += 1;
-                if measured_entries > MAX_MEASURE_ENTRIES_PER_CANDIDATE {
-                    return None;
-                }
-                let entry = match entry {
-                    Ok(entry) => entry,
-                    Err(error) => {
-                        self.warnings.push(format!(
-                            "Could not read entry in {}: {error}",
-                            dir.display()
-                        ));
-                        return None;
-                    }
-                };
-                let path = entry.path();
-                let Ok((meta, is_link)) = fs_no_follow::metadata(&path) else {
-                    continue;
-                };
-                if is_link {
-                    continue;
-                }
-                if meta.is_dir() {
-                    stack.push(path);
-                } else if meta.is_file() {
-                    total = total.saturating_add(meta.len());
-                }
+                None
             }
         }
-        Some(total)
     }
 }
 
@@ -1746,7 +1721,7 @@ fn path_has_no_links_between(base: &Path, full: &Path) -> bool {
     true
 }
 
-fn matches_never_touch<'a>(path: &Path, patterns: &'a [String]) -> Option<&'a str> {
+pub(super) fn matches_never_touch<'a>(path: &Path, patterns: &'a [String]) -> Option<&'a str> {
     let name: Vec<char> = path
         .file_name()
         .unwrap_or_default()

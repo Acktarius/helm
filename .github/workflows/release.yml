@@ -132,7 +132,7 @@ jobs:
         shell: pwsh
         run: |
           $triple = (rustc -vV | Select-String '^host: ').Line.Substring(6)
-          foreach ($name in 'helm-cli','helm-tui','helm-elevate') {
+          foreach ($name in 'helm-cli','helm-tui','helm-elevate','helm-storage-check') {
             Copy-Item -LiteralPath "target/release/$name.exe" -Destination "target/release/$name-$triple.exe"
           }
 
@@ -214,7 +214,7 @@ jobs:
           while ($row = $files.Fetch()) {
             $dirs[($row.StringData(1) -split '\|')[-1]] = $row.StringData(2)
           }
-          foreach ($exe in 'helm-elevate.exe','helm-cli.exe','helm-tui.exe') {
+          foreach ($exe in 'helm-elevate.exe','helm-cli.exe','helm-tui.exe','helm-storage-check.exe') {
             if (!$dirs[$exe] -or $dirs[$exe] -ne $dirs['helm-desktop.exe']) { throw "Missing or misplaced $exe" }
           }
 

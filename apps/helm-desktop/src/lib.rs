@@ -146,6 +146,12 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
         None => ShellState::open(&root)?,
     };
 
+    if matches!(mode, acceptance::AutorunMode::Off) {
+        if let Ok(store) = state.with_workspace(|workspace, _, _| workspace.managed_store_handle())
+        {
+            store.start_storage_check();
+        }
+    }
     let initial_theme = bridge::current_theme(&state).unwrap_or(helm_api::ThemeChoice::System);
 
     let builder = tauri::Builder::default()

@@ -10,11 +10,13 @@ use helm_api::{
     ManagedWiringReport, ManagedWiringRequest, ManagedWiringState, Query,
 };
 use serde_json::Value;
+mod storage;
 
 const PREVIEW_SIZE: usize = 15;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Action {
+    Storage(helm_api::StorageRequest),
     Validate(ManagedConfigEdit, bool),
     Save(ManagedConfigEdit),
     SetSchedule(bool),
@@ -38,6 +40,7 @@ pub(crate) struct ManagedSettings {
 
 #[derive(Debug, Clone)]
 enum Editor {
+    Storage(Box<storage::Storage>),
     Location(Location),
     Value(ValueEdit),
     Retention {
@@ -309,6 +312,7 @@ fn suggested_days(kind: Option<&ManagedLocationKind>) -> String {
 }
 
 pub(crate) enum Entry<'a> {
+    Storage,
     Add,
     Schedule(
         &'a helm_api::ManagedScheduleState,
@@ -356,6 +360,7 @@ fn automatic_setting_label(
 impl Entry<'_> {
     fn matches(&self, query: &str) -> bool {
         match self {
+            Self::Storage => "developer storage protect free space".contains(query),
             Self::Add => [
                 "add a managed location",
                 "managed.add-location",
@@ -398,6 +403,7 @@ impl Entry<'_> {
 
     pub(crate) fn label(&self, snapshot: &ManagedSettingsSnapshot) -> String {
         match self {
+            Self::Storage => "Developer Storage".into(),
             Self::Add => "Add a managed location".into(),
             Self::Schedule(schedule, description) => {
                 let state = if schedule.installed { "On" } else { "Off" };
@@ -444,6 +450,7 @@ impl Entry<'_> {
 
     pub(crate) fn notes(&self, details: bool) -> Vec<String> {
         match self {
+            Self::Storage=>vec!["Monitor free space and clean idle build output in place.".into()],
             Self::Add => {
                 vec!["Choose a folder, a type, and how long to keep folders there.".into()]
             }
@@ -620,7 +627,8 @@ impl ManagedSettings {
             .find(|value| value.key == "profiles")
             .map(|value| &value.source);
         let query = query.trim().to_lowercase();
-        std::iter::once(Entry::Add)
+        [Entry::Storage, Entry::Add]
+            .into_iter()
             .chain(describe("schedule.daily").map(|desc| Entry::Schedule(&snapshot.schedule, desc)))
             .chain(snapshot.values.iter().filter_map(|value| {
                 describe(&value.description_id).map(|desc| Entry::Value(value, desc))
@@ -659,6 +667,12 @@ impl ManagedSettings {
         let snapshot = self.snapshot.as_ref()?;
         let entry = self.entries(query).into_iter().nth(index)?;
         let editor = match entry {
+            Entry::Storage if !reset => {
+                let mut editor = storage::Storage::default();
+                let action = editor.status();
+                self.editor = Some(Editor::Storage(Box::new(editor)));
+                return Some(action);
+            }
             Entry::Add if !reset => Editor::Location(Location::new(snapshot)),
             Entry::Schedule(schedule, _) => {
                 if schedule.unavailable_reason.is_some() {
@@ -814,6 +828,9 @@ impl ManagedSettings {
             self.validate_at = None;
             return None;
         }
+        if let Editor::Storage(storage) = editor {
+            return storage.handle(event);
+        }
         if event.code == KeyCode::Enter && event.modifiers.is_empty() {
             self.validate_at = None;
             if event.kind != KeyEventKind::Press
@@ -861,7 +878,7 @@ impl ManagedSettings {
                     preview: Some(preview),
                     system_temp,
                 } => Some(wiring_request(preview.action, false, *system_temp)),
-                Editor::Wiring { .. } => None,
+                Editor::Wiring { .. } | Editor::Storage(_) => None,
             };
         }
         if let Editor::Wiring {
@@ -881,7 +898,8 @@ impl ManagedSettings {
             Editor::Retention { .. }
             | Editor::Remove { .. }
             | Editor::ConfirmAuto { .. }
-            | Editor::Wiring { .. } => false,
+            | Editor::Wiring { .. }
+            | Editor::Storage(_) => false,
         };
         if changed {
             self.error = None;
@@ -907,7 +925,8 @@ impl ManagedSettings {
             | Editor::Retention { .. }
             | Editor::Remove { .. }
             | Editor::ConfirmAuto { .. }
-            | Editor::Wiring { .. } => None,
+            | Editor::Wiring { .. }
+            | Editor::Storage(_) => None,
             Editor::Value(value) => Some(value.edit()),
         };
         edit.map(|edit| Action::Validate(edit, false))
@@ -979,6 +998,13 @@ impl ManagedSettings {
 
     /// A wiring report from Helm: a dry run waits for Enter; anything else is
     /// the new status.
+    pub(crate) fn storage_report(&mut self, report: helm_api::StorageReport) {
+        self.error = None;
+        if let Some(Editor::Storage(storage)) = &mut self.editor {
+            storage.report(report);
+        }
+    }
+
     pub(crate) fn wiring_report(&mut self, report: ManagedWiringReport) {
         self.error = None;
         if report.dry_run {
@@ -1065,6 +1091,9 @@ impl ManagedSettings {
     }
 
     pub(crate) fn failed(&mut self, error: String) {
+        if let Some(Editor::Storage(storage)) = &mut self.editor {
+            storage.failed();
+        }
         self.notice = None;
         self.error = Some(error);
     }
@@ -1102,6 +1131,7 @@ impl ManagedSettings {
             return Vec::new();
         };
         match &self.editor {
+            Some(Editor::Storage(storage)) => storage.lines(),
             Some(Editor::Location(location)) => location.lines(snapshot),
             Some(Editor::Retention { preview, .. }) => preview.retention_lines(),
             Some(Editor::Remove { id, path }) => {
@@ -1152,6 +1182,7 @@ impl ManagedSettings {
 
     pub(crate) fn footer(&self) -> &'static str {
         match &self.editor {
+            Some(Editor::Storage(storage)) => storage.footer(),
             Some(Editor::Location(location)) => match location.step {
                 Step::Folder | Step::Name => "Enter Next  Tab Folder/Name  Ctrl+A Clear  Esc Back",
                 Step::Kind => "↑/↓ Choose type  Enter Next  Esc Back",

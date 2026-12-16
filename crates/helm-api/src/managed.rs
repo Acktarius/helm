@@ -891,6 +891,11 @@ pub struct ManagedScanReport {
     pub roots: Vec<String>,
     pub candidates: Vec<ManagedScanCandidate>,
     pub total_bytes: u64,
+    /// The sum above covers only entries whose measurement completed.
+    #[serde(default)]
+    pub pending_count: usize,
+    #[serde(default)]
+    pub total_complete: bool,
     pub visited_entries: u64,
     pub incomplete: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

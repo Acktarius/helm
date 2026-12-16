@@ -2,6 +2,7 @@
   "bundle": {
     "externalBin": [
       "../../target/release/helm-elevate",
+      "../../target/release/helm-storage-check",
       "../../target/release/helm-cli",
       "../../target/release/helm-tui"
     ]

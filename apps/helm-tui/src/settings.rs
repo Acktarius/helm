@@ -471,6 +471,13 @@ impl SettingsScreen {
         self.clamp_focus();
     }
 
+    pub(crate) fn open_storage(&mut self) -> Option<managed_settings::Action> {
+        self.section = Section::Managed;
+        self.query.clear();
+        self.focus = Focus::Field(0);
+        self.managed.activate(0, "", false)
+    }
+
     pub(crate) fn open_managed_tools(&mut self) {
         self.section = Section::Managed;
         self.query.clear();

@@ -123,6 +123,41 @@ fn has_var(env: &Value, name: &str) -> bool {
 }
 
 #[test]
+fn protection_never_rewrites_routing_and_hook_removal_is_separate() {
+    let cli = Cli::new();
+    cli.add_location(&["--auto-configure-tools"]);
+    let env = cli.user_env();
+    let hooks = cli.claude_settings().unwrap();
+    let original = fs::read(cli.cfg.join("managed.toml")).unwrap();
+    let keep = cli.unified.join("keep.txt");
+    fs::write(&keep, "preserve").unwrap();
+    cli.json(&[
+        "protect",
+        "configure",
+        "--manual",
+        "--watch",
+        cli.repo.to_str().unwrap(),
+        "--keep-free",
+        "1G",
+        "--yes",
+    ]);
+    cli.json(&["protect", "check"]);
+    cli.json(&["protect", "disable", "--yes"]);
+    assert_eq!(cli.user_env(), env);
+    assert_eq!(fs::read(cli.cfg.join("managed.toml")).unwrap(), original);
+    assert_eq!(cli.claude_settings().as_deref(), Some(hooks.as_str()));
+    cli.json(&["wiring", "remove", "--only", "claude-hook", "--dry-run"]);
+    assert_eq!(cli.claude_settings().as_deref(), Some(hooks.as_str()));
+    cli.json(&["wiring", "remove", "--only", "claude-hook"]);
+    assert!(!cli
+        .claude_settings()
+        .unwrap_or_default()
+        .contains("Helm managed folders"));
+    assert_eq!(cli.user_env(), env);
+    assert_eq!(fs::read_to_string(&keep).unwrap(), "preserve");
+}
+
+#[test]
 fn cli_wiring_status_repair_and_remove_round_trip() {
     let cli = Cli::new();
     cli.add_location(&["--auto-configure-tools", "--no-wiring"]);

@@ -95,6 +95,7 @@ mod managed_cleanup_loop;
 mod managed_exec_and_project_rules;
 mod managed_plan;
 mod managed_product_loop;
+mod managed_protection;
 mod managed_schedule;
 mod managed_unified_root;
 mod managed_view;

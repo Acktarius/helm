@@ -111,6 +111,8 @@ fn settings_keyboard_setup_previews_validates_and_saves_before_search() {
     command(&mut app, "ui.settings_open");
     press(&mut app, KeyCode::Left);
     wait_for(&mut app, "Settings [Managed Folders]");
+    wait_for(&mut app, "Developer Storage");
+    press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Enter);
     type_text(&mut app, root.to_str().unwrap());
@@ -133,12 +135,30 @@ fn settings_keyboard_setup_previews_validates_and_saves_before_search() {
         press(&mut app, KeyCode::Backspace);
     }
     press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Enter);
     type_text(&mut app, child.to_str().unwrap());
     wait_for(&mut app, "outside");
     press(&mut app, KeyCode::Enter);
     assert_eq!(fs::read(config.join("managed.toml")).unwrap(), saved);
     assert_eq!(fs::read(&marker).unwrap(), b"kept unchanged");
+}
+
+#[test]
+fn developer_storage_opens_without_a_location() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ManagedStore::at(temp.path().join("config"));
+    let mut app = isolated_app(temp.path(), store);
+    command(&mut app, "managed.storage");
+    wait_for(&mut app, "Monitor folder");
+    type_text(&mut app, temp.path().to_str().unwrap());
+    press(&mut app, KeyCode::F(3));
+    press(&mut app, KeyCode::Enter);
+    wait_for(&mut app, "Enable monitoring only");
+    assert!(!temp.path().join("config/protection.local.json").exists());
+    press(&mut app, KeyCode::Enter);
+    wait_for(&mut app, "Manual checks only");
+    assert!(temp.path().join("config/protection.local.json").is_file());
 }
 
 #[test]

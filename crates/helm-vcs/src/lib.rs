@@ -497,6 +497,42 @@ pub use ignore::IgnoreCache;
 pub use ignore_query::IgnoreQuery;
 pub use markers::{EntryMarker, MarkerIndex};
 pub use scans::{Page, ScanState, Scans};
+/// Refuse automated removal of tracked paths without running clean filters.
+pub fn contains_tracked_files(
+    tree: &std::path::Path,
+    relative: &std::path::Path,
+) -> std::io::Result<bool> {
+    let relative = if relative.as_os_str().is_empty() {
+        std::path::Path::new(".")
+    } else {
+        relative
+    };
+    let path = relative
+        .to_str()
+        .ok_or(std::io::ErrorKind::InvalidInput)?
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    let found = git_with_input(
+        tree,
+        &[
+            "--no-optional-locks",
+            "--no-lazy-fetch",
+            "--git-dir=.git",
+            "--work-tree=.",
+            "-c",
+            "core.fsmonitor=false",
+            "--literal-pathspecs",
+            "ls-files",
+            "-z",
+            "--",
+            &path,
+        ],
+        &std::sync::atomic::AtomicBool::new(false),
+        None,
+        None,
+    )?;
+    Ok(!found.is_empty())
+}
+
 mod cleanup;
 pub use cleanup::{cleanup_state, CleanupState};
 pub mod svn;

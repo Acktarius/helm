@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+mod protection;
+pub use protection::{ProtectionSchedule, ProtectionTask};
 
 /// Windows Task Scheduler task name owned by Helm.
 pub const WINDOWS_TASK_NAME: &str = "HelmManagedFoldersCheck";
@@ -330,7 +332,11 @@ impl SchedulerWriter for OsSchedulerWriter {
 
         Ok(CommandOutput {
             status: output.status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stdout: if program == "schtasks" && args.contains(&"/XML") {
+                protection::decode_xml(&output.stdout)
+            } else {
+                String::from_utf8_lossy(&output.stdout).into_owned()
+            },
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
     }
@@ -532,6 +538,7 @@ pub struct WindowsTaskScheduler<W: SchedulerWriter> {
     writer: W,
     temp_dir: PathBuf,
     task_name: String,
+    replace_existing: bool,
 }
 
 impl<W: SchedulerWriter> WindowsTaskScheduler<W> {
@@ -541,6 +548,7 @@ impl<W: SchedulerWriter> WindowsTaskScheduler<W> {
             writer,
             temp_dir,
             task_name: WINDOWS_TASK_NAME.to_owned(),
+            replace_existing: true,
         }
     }
 
@@ -552,22 +560,27 @@ impl<W: SchedulerWriter> WindowsTaskScheduler<W> {
 
     fn render_xml(&self, spec: &ScheduleSpec) -> Result<String, SchedulerError> {
         let (exe, config_dir) = spec.validate()?;
-        let args = spec
-            .command_args(config_dir.as_deref())
-            .into_iter()
-            .map(|arg| quote_windows_arg(&arg))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let protection = self.task_name == protection::PROTECTION_TASK;
+        let args = if protection {
+            protection::protection_args(config_dir.as_deref())
+        } else {
+            spec.command_args(config_dir.as_deref())
+                .into_iter()
+                .map(|arg| quote_windows_arg(&arg))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         let start_boundary = format!("2026-01-01T{:02}:{:02}:00", spec.hour, spec.minute);
         Ok(format!(
             concat!(
                 "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n",
                 "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n",
                 "  <RegistrationInfo>\r\n",
-                "    <Description>Helm managed folders daily check</Description>\r\n",
+                "    <Description>{description}</Description>\r\n",
                 "  </RegistrationInfo>\r\n",
                 "  <Triggers>\r\n",
                 "    <CalendarTrigger>\r\n",
+                "{repetition}",
                 "      <StartBoundary>{start}</StartBoundary>\r\n",
                 "      <Enabled>true</Enabled>\r\n",
                 "      <ScheduleByDay>\r\n",
@@ -593,7 +606,7 @@ impl<W: SchedulerWriter> WindowsTaskScheduler<W> {
                 "    <Hidden>false</Hidden>\r\n",
                 "    <RunOnlyIfIdle>false</RunOnlyIfIdle>\r\n",
                 "    <WakeToRun>false</WakeToRun>\r\n",
-                "    <ExecutionTimeLimit>PT1H</ExecutionTimeLimit>\r\n",
+                "    <ExecutionTimeLimit>{limit}</ExecutionTimeLimit>\r\n",
                 "  </Settings>\r\n",
                 "  <Actions Context=\"Author\">\r\n",
                 "    <Exec>\r\n",
@@ -604,6 +617,9 @@ impl<W: SchedulerWriter> WindowsTaskScheduler<W> {
                 "</Task>\r\n"
             ),
             start = start_boundary,
+            limit=if protection{"PT30M"}else{"PT1H"},
+            description = if protection { "Helm Developer Storage" } else { "Helm managed folders daily check" },
+            repetition = if protection { "      <Repetition><Interval>PT5M</Interval><Duration>P1D</Duration></Repetition>\r\n" } else { "" },
             command = escape_xml(&exe),
             arguments = escape_xml(&args),
         ))
@@ -646,18 +662,11 @@ impl<W: SchedulerWriter> TaskScheduler for WindowsTaskScheduler<W> {
         let utf16 = encode_utf16le_with_bom(&xml);
         self.writer.write_file(&xml_path, &utf16)?;
         let xml_path_text = xml_path.to_string_lossy().into_owned();
-        let command_result = self.writer.run_command(
-            "schtasks",
-            &[
-                "/Create",
-                "/TN",
-                &self.task_name,
-                "/XML",
-                &xml_path_text,
-                "/F",
-            ],
-            None,
-        );
+        let mut args = vec!["/Create", "/TN", &self.task_name, "/XML", &xml_path_text];
+        if self.replace_existing {
+            args.push("/F");
+        }
+        let command_result = self.writer.run_command("schtasks", &args, None);
         let _ = self.writer.remove_file(&xml_path);
         let out = command_result?;
         if !out.success() {

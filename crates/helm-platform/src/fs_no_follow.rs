@@ -62,6 +62,7 @@ pub fn entry_identity(path: &Path) -> io::Result<[u64; 4]> {
 #[cfg(windows)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NodeInfo {
+    pub links: u32,
     pub volume_serial: u64,
     pub file_id: u128,
     pub attributes: u32,
@@ -177,6 +178,7 @@ pub fn node_info(file: &File) -> io::Result<NodeInfo> {
         ));
     }
     Ok(NodeInfo {
+        links: standard.NumberOfLinks,
         volume_serial: id.VolumeSerialNumber,
         file_id,
         attributes: basic.FileAttributes,

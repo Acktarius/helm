@@ -13,6 +13,36 @@ fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
 }
 
+#[test]
+fn storage_setup_needs_no_managed_location() {
+    let mut settings = ManagedSettings::default();
+    settings.install(Ok(snapshot()));
+    assert!(matches!(
+        settings.activate(0, "", false),
+        Some(Action::Storage(_))
+    ));
+    settings.storage_report(helm_api::StorageReport::default());
+    for c in "/projects".chars() {
+        settings.handle_key(key(KeyCode::Char(c)));
+    }
+    let Some(Action::Storage(preview)) = settings.handle_key(key(KeyCode::Enter)) else {
+        panic!("missing preview")
+    };
+    assert_eq!(preview.action, helm_api::StorageAction::Configure);
+    assert_eq!(preview.keep_free, "15G");
+    assert!(preview.dry_run && !preview.yes && !preview.automatic);
+    assert!(settings.handle_key(key(KeyCode::Enter)).is_none());
+    settings.storage_report(helm_api::StorageReport {
+        enabled: true,
+        ..Default::default()
+    });
+    let Some(Action::Storage(apply)) = settings.handle_key(key(KeyCode::Enter)) else {
+        panic!("missing confirmation")
+    };
+    assert!(apply.yes && !apply.dry_run);
+    assert_eq!(apply.watch, preview.watch);
+}
+
 fn snapshot() -> ManagedSettingsSnapshot {
     ManagedSettingsSnapshot {
         descriptions: Vec::new(),

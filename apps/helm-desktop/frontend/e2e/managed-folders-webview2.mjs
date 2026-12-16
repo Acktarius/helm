@@ -108,15 +108,34 @@ try {
 
   phase = "first-location wizard";
   await fixture.noConfigYet();
-  async function openManagedSettings() {
+  async function openManagedSettings(setup = false) {
     await command("Open Settings");
     const managedSection = settings.locator("#settings-section-option-managed");
     for (let step = 0; step < 16 && await managedSection.getAttribute("aria-selected") !== "true"; step++) {
       await keyboard.press("ArrowDown");
     }
     await expect(managedSection).toHaveAttribute("aria-selected", "true");
+    if (setup) {
+      phase = "Developer Storage keyboard setup";
+      const storage = settings.getByRole("region", {name: "Developer Storage"});
+      const folder = storage.getByRole("textbox", { name: "Folder to monitor" });
+      await tabTo(folder);
+      await keyboard.type(fixture.root);
+      await tabTo(storage.getByRole("checkbox", { name: /Check every five minutes/ }));
+      await keyboard.press("Space");
+      await activate(storage.getByRole("button", { name: "Review settings" }));
+      await expect(storage.getByText("Will check manually")).toBeVisible();
+      await activate(storage.getByRole("button", { name: "Enable protection" }));
+      await expect(storage.getByText("Manual checks only")).toBeVisible();
+      await activate(storage.getByRole("button", { name: "Free space now" }));
+      await expect(storage.getByRole("button", { name: "Delete permanently" })).toBeDisabled();
+      await activate(storage.getByRole("button", { name: "Cancel" }));
+      await fixture.noConfigYet();
+    }
+    const advanced = settings.getByTestId("managed-advanced");
+    if (await advanced.getAttribute("aria-expanded") !== "true") await activate(advanced);
   }
-  await openManagedSettings();
+  await openManagedSettings(true);
   await activate(add);
   await expect(path).toBeFocused();
   await keyboard.type(fixture.root);

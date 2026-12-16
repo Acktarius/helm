@@ -1,0 +1,385 @@
+#![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+use serde_json::Value;
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn invoke(base: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_helm-cli"))
+        .args(["managed", "--config-dir"])
+        .arg(base.join("config"))
+        .args(["--json", "protect"])
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn run(base: &Path, args: &[&str]) -> Value {
+    let output = invoke(base, args);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn setup(base: &Path) -> std::path::PathBuf {
+    let root = base.join("projects");
+    fs::create_dir(&root).unwrap();
+    let result = run(
+        base,
+        &[
+            "configure",
+            "--watch",
+            root.to_str().unwrap(),
+            "--keep-free",
+            "1M",
+            "--manual",
+            "--yes",
+        ],
+    );
+    assert_eq!(result["scheduled"], false);
+    assert_eq!(result["drives"][0]["reserve"], 1048576);
+    root
+}
+
+#[test]
+fn preview_and_legacy_settings_are_independent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let root = base.join("projects");
+    fs::create_dir(&root).unwrap();
+    let text = root.to_str().unwrap();
+    let plan = run(
+        base,
+        &[
+            "configure",
+            "--watch",
+            text,
+            "--keep-free",
+            "2G",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(plan["drives"][0]["reserve"], 2_u64 << 30);
+    assert!(!base.join("config").exists());
+    for bad in ["0", "-1M", "18446744073709551615G", "3junk"] {
+        assert!(!invoke(
+            base,
+            &[
+                "configure",
+                "--watch",
+                text,
+                "--keep-free",
+                bad,
+                "--manual",
+                "--yes"
+            ]
+        )
+        .status
+        .success());
+    }
+    assert!(fs::read_dir(root).unwrap().next().is_none());
+}
+
+#[test]
+fn profile_free_inventory_stays_in_place() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let root = setup(base);
+    for path in [
+        "repo/target/debug",
+        "cache/cargo/example-hash/release",
+        "repo/node_modules",
+        "npm-cache",
+        "sccache",
+        "pnpm-store",
+        "pip-cache",
+        "uv-cache",
+        "test-results",
+        "user-temp",
+    ] {
+        fs::create_dir_all(root.join(path)).unwrap();
+        fs::write(root.join(path).join("keep"), b"data").unwrap();
+    }
+    fs::write(root.join("repo/Cargo.toml"), b"[workspace]").unwrap();
+    fs::write(
+        root.join("cache/cargo/example-hash/CACHEDIR.TAG"),
+        b"Signature: 8a477f597d28d172789f06886806bc55",
+    )
+    .unwrap();
+    let scan = run(base, &["scan"]);
+    let items = scan["items"].as_array().unwrap();
+    assert!(items.len() >= 10, "{scan}");
+    assert!(items.iter().all(|i| i["eligible"] == false));
+    assert_eq!(run(base, &["clean", "--dry-run"])["removed"], 0);
+    assert!(root.join("repo/target/debug/keep").is_file());
+    assert!(!root.join(".helm-lease.json").exists());
+    assert!(!base.join("config/managed.toml").exists());
+    let first = run(base, &["scan", "--limit", "1"]);
+    assert_eq!(first["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first["total"], scan["total"]);
+}
+
+#[test]
+fn admission_and_release_do_not_change_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let root = setup(base);
+    let path = root.to_str().unwrap();
+    let exe = env!("CARGO_BIN_EXE_helm-cli");
+    let held = invoke(
+        base,
+        &[
+            "run",
+            "--volume",
+            path,
+            "--growth",
+            "999999G",
+            "--",
+            exe,
+            "--version",
+        ],
+    );
+    assert!(!held.status.success());
+    assert!(
+        String::from_utf8_lossy(&held.stderr).contains("shortfall"),
+        "{held:?}"
+    );
+    let child = invoke(
+        base,
+        &[
+            "run", "--volume", path, "--growth", "1M", "--", exe, "--help",
+        ],
+    );
+    assert!(child.status.success(), "{child:?}");
+    let failure = invoke(
+        base,
+        &[
+            "run",
+            "--volume",
+            path,
+            "--growth",
+            "1M",
+            "--",
+            exe,
+            "--invalid",
+        ],
+    );
+    assert_eq!(failure.status.code(), Some(2));
+    assert_eq!(run(base, &["status"])["drives"][0]["reserved"], 0);
+    assert!(fs::read_dir(&root).unwrap().next().is_none());
+    assert!(!invoke(
+        base,
+        &[
+            "run",
+            "--volume",
+            path,
+            "--growth",
+            "1M",
+            "--",
+            "unknown-exe-for-test-helm"
+        ]
+    )
+    .status
+    .success());
+    assert_eq!(run(base, &["status"])["drives"][0]["reserved"], 0);
+    run(base, &["disable", "--yes"]);
+    assert_eq!(run(base, &["status"])["enabled"], false);
+}
+
+fn cargo_session(root: &Path) -> std::path::PathBuf {
+    let path = root.join("repo/target/debug/incremental/crate-id/s-aaaa-bbbb-cccccccccccc");
+    fs::create_dir_all(&path).unwrap();
+    fs::write(root.join("repo/Cargo.toml"), b"[workspace]").unwrap();
+    fs::write(
+        root.join("repo/target/CACHEDIR.TAG"),
+        b"Signature: 8a477f597d28d172789f06886806bc55",
+    )
+    .unwrap();
+    fs::write(root.join("repo/target/.rustc_info.json"), b"{}").unwrap();
+    fs::write(path.with_file_name("s-aaaa-bbbb.lock"), b"").unwrap();
+    for name in [
+        "dep-graph.bin",
+        "query-cache.bin",
+        "work-products.bin",
+        "abcdefghijkl.o",
+    ] {
+        let file = path.join(name);
+        fs::write(&file, b"data").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86400))
+            .unwrap();
+    }
+    path
+}
+
+#[test]
+fn only_reviewed_idle_sessions_may_be_removed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let root = setup(base);
+    let path = cargo_session(&root);
+    let preview = || run(base, &["clean", "--dry-run"]);
+    let commit = |v: &Value| {
+        invoke(
+            base,
+            &["clean", "--plan", v["plan"].as_str().unwrap(), "--yes"],
+        )
+    };
+    let lock = fs::File::open(path.with_file_name("s-aaaa-bbbb.lock")).unwrap();
+    lock.try_lock().unwrap();
+    assert_eq!(preview()["estimated"], 0);
+    drop(lock);
+    fs::write(root.join(".keep"), "").unwrap();
+    assert_eq!(preview()["estimated"], 0);
+    fs::remove_file(root.join(".keep")).unwrap();
+    let first = preview();
+    assert_eq!(first["estimated"], 16, "{first}");
+    fs::write(path.join("important.txt"), "preserve").unwrap();
+    assert!(!commit(&first).status.success());
+    assert!(path.join("dep-graph.bin").exists());
+    fs::remove_file(path.join("important.txt")).unwrap();
+    let stale = preview();
+    run(base, &["cancel", "--yes"]);
+    assert!(!commit(&stale).status.success());
+    assert!(!invoke(base, &["clean", "--plan", "1-old", "--yes"])
+        .status
+        .success());
+    let current = preview();
+    let result = commit(&current);
+    assert!(result.status.success(), "{result:?}");
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["removed"], 4, "{report}");
+    assert!(!path.exists(), "{report}");
+    assert!(root.join("repo/Cargo.toml").exists());
+}
+
+#[test]
+fn configured_cache_paths_and_vm_data_are_review_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let root = setup(base);
+    let mut cli = Command::new(env!("CARGO_BIN_EXE_helm-cli"));
+    cli.args(["managed", "--config-dir"])
+        .arg(base.join("config"))
+        .args(["--json", "protect", "scan"]);
+    for (i, key) in [
+        "SCCACHE_DIR",
+        "NPM_CONFIG_CACHE",
+        "PNPM_STORE_DIR",
+        "PIP_CACHE_DIR",
+        "UV_CACHE_DIR",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let path = root.join(format!("custom-{i}"));
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("data"), [0; 2048]).unwrap();
+        cli.env(key, path);
+    }
+    cli.env("SCCACHE_CACHE_SIZE", "1K");
+    for name in ["worktrees", "Docker", "WSL", "node_modules"] {
+        fs::create_dir(root.join(name)).unwrap();
+        fs::write(root.join(name).join("preserve"), "data").unwrap();
+    }
+    let output = cli.output().unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let items = report["items"].as_array().unwrap();
+    assert_eq!(items.len(), 9, "{report}");
+    assert!(items.iter().all(|i| i["eligible"] == false));
+    assert!(items
+        .iter()
+        .any(|i| i["kind"] == "sccache" && i["reason"].as_str().unwrap().contains("1024")));
+    assert_eq!(report["estimated"], 0);
+    assert_eq!(fs::read(root.join("custom-0/data")).unwrap(), vec![0; 2048]);
+}
+
+#[test]
+fn project_rules_hardlinks_and_tracked_files_prevent_cleanup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let root = setup(base);
+    let path = cargo_session(&root);
+    let repo = root.join("repo");
+    let review = || run(base, &["clean", "--dry-run"]);
+    fs::create_dir(repo.join(".helm")).unwrap();
+    fs::write(repo.join(".helm/managed.toml"), "oops = [").unwrap();
+    assert_eq!(review()["estimated"], 0);
+    fs::remove_file(repo.join(".helm/managed.toml")).unwrap();
+    let object = path.join("abcdefghijkl.o");
+    let alias = repo.join("important.bin");
+    fs::hard_link(&object, &alias).unwrap();
+    assert_eq!(review()["estimated"], 0);
+    fs::remove_file(alias).unwrap();
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(git(&["init", "--quiet"]));
+    assert_eq!(review()["estimated"], 16);
+    assert!(git(&[
+        "add",
+        "-f",
+        "--",
+        object.strip_prefix(&repo).unwrap().to_str().unwrap()
+    ]));
+    assert_eq!(review()["estimated"], 0);
+    assert!(object.exists());
+}
+
+#[test]
+fn settings_preview_is_invalid_after_another_change() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let root = setup(base);
+    let dir = root.to_str().unwrap();
+    let args = ["configure", "--manual", "--watch", dir, "--keep-free", "2M"];
+    let preview = run(base, &[&args[..], &["--dry-run"]].concat());
+    let token = preview["plan"].as_str().unwrap();
+    run(base, &["cancel", "--yes"]);
+    assert!(
+        !invoke(base, &[&args[..], &["--plan", token, "--yes"]].concat())
+            .status
+            .success()
+    );
+    assert_eq!(run(base, &["status"])["drives"][0]["reserve"], 1048576);
+}
+
+#[test]
+fn background_worker_only_accepts_a_saved_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    setup(base);
+    let worker = |op: &str| {
+        Command::new(env!("CARGO_BIN_EXE_helm-storage-check"))
+            .args(["managed", "--config-dir"])
+            .arg(base.join("config"))
+            .args(["protect", op])
+            .status()
+            .unwrap()
+    };
+    assert!(!worker("clean").success());
+    assert!(!base.join("config/protection-history.json").exists());
+    assert!(worker("check").success());
+    assert!(base.join("config/protection-history.json").is_file());
+}
+
+#[test]
+fn manual_setup_rejects_scheduler_repair() {
+    let tmp = tempfile::tempdir().unwrap();
+    setup(tmp.path());
+    assert!(!invoke(tmp.path(), &["repair", "--dry-run"])
+        .status
+        .success());
+}

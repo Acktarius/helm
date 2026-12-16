@@ -2171,6 +2171,29 @@ fn handle_query_core(
             .ok_or(CoreError::NoWorkspace)?
             .preview_managed_retention(edit, offset, limit, refresh)
             .map(QueryResult::ManagedReportWindow),
+        Query::DeveloperStorage { ref request }
+            if !request.dry_run
+                && !matches!(
+                    request.action,
+                    helm_api::StorageAction::Status | helm_api::StorageAction::Scan
+                ) =>
+        {
+            Err(CoreError::Managed {
+                reason: "Run storage changes on a worker outside the workspace lock.".into(),
+                setting: None,
+                fix: None,
+            })
+        }
+        Query::DeveloperStorage { request } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .managed_store_handle()?
+            .protect(&request)
+            .map(QueryResult::DeveloperStorage)
+            .map_err(|reason| CoreError::Managed {
+                reason,
+                setting: None,
+                fix: None,
+            }),
         Query::ManagedScan { request } => workspace
             .ok_or(CoreError::NoWorkspace)?
             .managed_scan(&request)

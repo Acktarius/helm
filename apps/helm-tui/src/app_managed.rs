@@ -60,7 +60,16 @@ impl App {
         let opened = self
             .dispatch_execute_with_origin(&id, args, binding_chord)
             .and_then(|()| {
-                if id == "managed.tools" {
+                if id == "managed.storage" {
+                    self.open_settings()?;
+                    if let Some(action) = self
+                        .settings
+                        .as_mut()
+                        .and_then(|screen| screen.open_storage())
+                    {
+                        self.apply_managed_settings_action(action);
+                    }
+                } else if id == "managed.tools" {
                     self.open_settings()?;
                     if let Some(settings) = &mut self.settings {
                         settings.open_managed_tools();
@@ -250,6 +259,24 @@ impl App {
                     Err(error) => self.managed_settings_error(error),
                 }
             }
+            Action::Storage(request) => {
+                let store = self
+                    .shell
+                    .with_workspace(|workspace, _, _| workspace.managed_store_handle());
+                let Ok(store) = store else {
+                    return self
+                        .managed_settings_error(api_internal("Storage unavailable.".into()));
+                };
+                let (tx, rx) = std::sync::mpsc::channel();
+                match std::thread::Builder::new()
+                    .name("developer-storage".into())
+                    .spawn(move || {
+                        let _ = tx.send(store.protect(&request));
+                    }) {
+                    Ok(_) => self.storage_work = Some(rx),
+                    Err(e) => self.managed_settings_error(api_internal(e.to_string())),
+                }
+            }
             Action::Wiring(request) => match self.query_managed(Query::ManagedWiring { request }) {
                 Ok(QueryResult::ManagedWiring(report)) => {
                     if let Some(screen) = &mut self.settings {
@@ -301,6 +328,24 @@ impl App {
     }
 
     pub(super) fn poll_managed_settings(&mut self) {
+        if let Some(work) = self.storage_work.as_ref() {
+            match work.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                result => {
+                    self.storage_work = None;
+                    match result {
+                        Ok(Ok(report)) => {
+                            if let Some(screen) = &mut self.settings {
+                                screen.managed_mut().storage_report(report);
+                            }
+                        }
+                        Ok(Err(reason)) => self.managed_settings_error(api_internal(reason)),
+                        Err(_) => self
+                            .managed_settings_error(api_internal("Storage worker stopped.".into())),
+                    }
+                }
+            }
+        }
         let validation = self
             .settings
             .as_mut()

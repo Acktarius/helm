@@ -2940,12 +2940,39 @@ Inside a local Git worktree or SVN working copy on Windows with **TortoiseGit** 
 
 Additional actions (`Revert…`, `Fetch…`, `Add…`, `Lock…`, `Unlock…`) are available in **Commands** (`Ctrl+P`) and can be bound to custom shortcuts in `keymap.toml` (none carry default shortcuts). Quick VCS actions work even if `git.exe` or `svn.exe` CLI scanning is disabled or not installed. Toggle them in **Settings → Version control → Quick VCS actions** (terminal Settings: **Alt+V**), or run `helm-cli settings set vcs.quick_actions false` / `helm-cli vcs run <git|svn> <action> [paths...] --dry-run --json`. Returning focus to Helm after an external VCS action refreshes Git/SVN pane status automatically when CLI integration is enabled.
 
+## Developer Storage
+
+Open **Tools → Developer Storage** or **Settings → Developer Storage**.
+Choose a projects or build folder and how much space to keep free on its
+drive. The suggested goal is 15 GiB. You can watch several folders on the
+same drive. They share its goal. Review the paths and choose **Enable
+protection**. No managed location or shell hook is needed.
+
+Monitoring alone leaves all files untouched. You can allow permanent
+cleanup of verified idle build intermediates and temporary files from
+completed, expired sessions. This permission applies to all listed folders.
+Scheduled protection checks at startup and every five minutes. If the task
+is missing, use **Repair schedule**. Manual mode skips scheduling.
+
+**Review** shows where data lives and why Helm keeps it. **Free space now**
+previews a page of eligible files. Check the paths before confirming.
+Permanent removal has no undo. The estimate describes logical file sizes.
+The result shows the actual increase in free space, which can differ while
+other programs are writing. A pending size is unknown.
+
+If a drive stays below its goal, inspect the largest protected items. Helm
+leaves dependencies, worktrees, shared temp, final binaries, unverified
+tool caches, virtual disks and unknown files alone. A build started through
+`managed protect run` can be held before launch. Other programs can still
+fill the drive between checks. **Turn off** revokes cleanup and keeps existing
+files and tool integrations.
+
 ## Managed folders
 
 Use **Managed Folders** to keep temporary folders, scratch work, build caches,
 test output, and worktrees in one organized place. Helm starts with no managed
-locations. Open **Settings → Managed Folders** (or click **Tools → Managed
-Folders** in the toolbar) and choose **Add a managed location**.
+locations. Open **Settings → Developer Storage → Advanced settings** and
+choose **Add a managed location**.
 
 Choose an existing folder, select **Preview**, then **Save location**.
 Helm groups new folders by type and uses each type's usual keep time.

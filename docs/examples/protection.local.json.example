@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "enabled": false,
+  "automatic": false,
+  "scheduled": false,
+  "revision": "",
+  "scopes": []
+}

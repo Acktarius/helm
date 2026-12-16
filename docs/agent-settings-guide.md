@@ -212,6 +212,45 @@ For a real edit, use the person's store after confirmation and read the rules
 back after saving. See [File colours](user-guide.md#file-colours) for matching
 rules and platform limits.
 
+## Developer Storage
+
+Start with `helm-cli managed protect status --json`. Ask for an approved local
+folder and a free-space goal. Do not install hooks or change temporary paths.
+Preview the complete scope, then apply the same options only after approval.
+
+```powershell
+helm-cli managed protect configure --watch S:\Projects --keep-free 15G --dry-run --json
+helm-cli managed protect configure --watch S:\Projects --keep-free 15G --yes --json
+helm-cli managed protect scan --offset 0 --limit 20 --json
+helm-cli managed protect clean --dry-run --json
+helm-cli managed protect check --dry-run --json
+helm-cli managed protect disable --dry-run --json
+```
+
+By default configure schedules monitoring only. Use `--manual` for on-demand
+checks or `--automatic` for approved permanent cleanup under pressure.
+The latter applies across **all** listed scopes. Review the complete preview
+again when adding paths. A missing task requires `repair --dry-run` then
+`repair --plan TOKEN --yes`. Use the returned `plan` token for any automatic
+enable or subsequent settings change. Disable with `disable --yes` before downgrading. This retains
+the audit history, running job commitments and legacy tool configuration.
+
+Manual removal uses `clean --plan TOKEN --yes` with the same page options
+within ten minutes. Obtain explicit consent first. `cancel --yes` revokes
+pending batches. Already removed files cannot be restored. An interrupted
+operation requires a fresh review.
+
+For a participating job use `helm-cli managed protect run --volume S:\Projects
+--growth 6G -- cargo build`. Repeat both options for multiple drives. Helm
+passes the command's output and exit status through. Use `--wait 300` before the command to wait up to five minutes for
+space. Ctrl+C cancels a waiting request before launch. Review uncertain owners before using `release --job ID --dry-run`.
+Confirm with `--yes` only after independently checking that all children exited.
+
+The version 1 [machine-local policy example](examples/protection.local.json.example)
+is disabled. Configure creates the machine-specific revision, canonical paths,
+folder and volume identities and byte reserves. Never copy identities across
+machines. A replacement folder needs fresh approval.
+
 ## Managed folders
 
 Read the current settings with `helm-cli managed config show --json` and the

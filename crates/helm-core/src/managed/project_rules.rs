@@ -619,7 +619,7 @@ fn path_is_prefix(prefix: &str, path: &str) -> bool {
 
 /// Returns true when protecting `target` protects `folder` (exact match,
 /// `target` is an ancestor of `folder`, or `target` lives inside `folder`).
-fn paths_overlap(folder: &str, target: &str) -> bool {
+pub(super) fn paths_overlap(folder: &str, target: &str) -> bool {
     path_is_prefix(target, folder) || path_is_prefix(folder, target)
 }
 

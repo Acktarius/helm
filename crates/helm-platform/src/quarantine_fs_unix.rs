@@ -167,6 +167,34 @@ fn rename_sibling(directory: &File, source: &CStr, destination: &CStr) -> io::Re
     }
 }
 
+pub(super) fn disposable_file(
+    path: &Path,
+    parent: &FolderIdentity,
+    expected: Option<super::FileProof>,
+) -> io::Result<super::FileProof> {
+    let (directory, name) = open_parent(path, parent)?;
+    let file = open_at(&directory, &name, false)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let proof = super::FileProof {
+        id: meta.ino().into(),
+        length: meta.len(),
+        modified: meta.modified()?,
+        change: i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec()),
+    };
+    if let Some(reviewed) = expected {
+        if reviewed != proof {
+            return Err(io::Error::other("File changed after review."));
+        }
+        file.try_lock().map_err(io::Error::from)?;
+        verify_entry(&directory, &name, &meta, mount(&directory)?)?;
+        unlink(&directory, &name, false)?;
+    }
+    Ok(proof)
+}
+
 pub(super) fn remove_tree(
     path: &Path,
     parent: &FolderIdentity,

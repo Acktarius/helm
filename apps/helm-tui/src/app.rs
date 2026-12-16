@@ -737,6 +737,7 @@ pub struct App {
     place_notice: Option<String>,
     /// Calm startup notice loaded from the latest `last-report.json`.
     managed_startup_notice: Option<(String, bool)>,
+    storage_work: Option<std::sync::mpsc::Receiver<Result<helm_api::StorageReport, String>>>,
     favorites_height: std::cell::Cell<u16>,
     folder_intent: u64,
     network_panes: std::cell::RefCell<[Option<network_routes::NetworkPane>; 2]>,
@@ -975,6 +976,7 @@ impl App {
             manager: None,
             place_notice: None,
             managed_startup_notice,
+            storage_work: None,
             favorites_height: std::cell::Cell::new(24),
             folder_intent: 0,
             network_panes: std::cell::RefCell::new([None, None]),
@@ -1700,7 +1702,10 @@ impl App {
                 }),
             };
         }
-        if matches!(id.as_str(), "managed.view" | "managed.tools") {
+        if matches!(
+            id.as_str(),
+            "managed.view" | "managed.tools" | "managed.storage"
+        ) {
             return self.open_managed_command(id, args, binding_chord);
         }
         if let Some(user_id) = id.strip_prefix("user:") {

@@ -773,6 +773,22 @@ pub(crate) async fn ask_async(state: &ShellState, query: Query) -> BridgeResult<
             },
         );
     }
+    if let Query::DeveloperStorage { request } = query {
+        let store = state.with_workspace(|workspace, _, _| {
+            workspace.managed_store_handle().map_err(ApiError::from)
+        })?;
+        let report = tauri::async_runtime::spawn_blocking(move || store.protect(&request))
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|result| result)
+            .map_err(|reason| ApiError {
+                kind: helm_api::ApiErrorKind::Ops,
+                target: None,
+                reason,
+                action: Some("Review Developer Storage settings".into()),
+            })?;
+        return Ok(QueryResult::DeveloperStorage(report));
+    }
     if let Query::ManagedScan { request } = query {
         let store = state.with_workspace(|workspace, _, _| {
             workspace.managed_store_handle().map_err(ApiError::from)

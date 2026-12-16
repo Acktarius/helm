@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
 import { pickFolder } from "../api";
+import { DeveloperStorage } from "./DeveloperStorage";
 import { execute } from "../coreCommandGateway";
 import type {
   FavoritePathSegment,
@@ -263,7 +264,7 @@ export function ManagedFoldersSettings(props: {
     setAdding(false);
     setMissing(undefined);
     setFilter("");
-    if (nextTab !== "locations") setAdvanced(true);
+    setAdvanced(true);
     setActiveTab(nextTab);
     const locId = locationIdForSetting(target.id);
     if (locId) {
@@ -418,13 +419,14 @@ export function ManagedFoldersSettings(props: {
       <header class="managed-settings__hero">
         <div class="managed-settings__hero-row">
           <div class="managed-settings__hero-copy">
-            <h3 class="settings-overlay__panel-title">Managed Folders</h3>
+            <h3 class="settings-overlay__panel-title">Developer Storage</h3>
             <p class="settings-overlay__panel-copy">
-              Choose where Helm keeps temporary files, build output and caches.
+              Monitor free space and clean up idle build files where they are.
             </p>
           </div>
           <Show when={props.snapshot && !adding() && locations().length > 0}>
             <button
+              hidden={!advanced()}
               type="button"
               class="shell-overlay__btn shell-overlay__btn--primary managed-btn-with-icon"
               data-testid="managed-settings-add"
@@ -437,6 +439,7 @@ export function ManagedFoldersSettings(props: {
           </Show>
         </div>
 
+        <Show when={!adding() && !advanced()}><DeveloperStorage /></Show>
         <Show when={props.snapshot}>
           {snapshot => (
             <>
@@ -462,6 +465,7 @@ export function ManagedFoldersSettings(props: {
                   </span>
                   <Show when={activeTab() === "locations" && locations().length > 0}>
                     <button
+                      hidden={!advanced()}
                       type="button"
                       class="shell-overlay__btn managed-remove-missing"
                       data-testid="managed-remove-missing"
@@ -596,6 +600,7 @@ export function ManagedFoldersSettings(props: {
           <Show when={activeTab() === "locations"}>
             <div
               id="managed-tabpanel-locations"
+              hidden={!advanced() && !adding() && !missing()}
               role={advanced() && !adding() && !missing() ? "tabpanel" : undefined}
               aria-labelledby={advanced() && !adding() && !missing() ? "managed-tab-locations" : undefined}
               class="managed-tabpanel"

@@ -139,6 +139,7 @@ impl Review {
 
 pub(super) fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler(CommandId::new("managed.view"), |_, NoArgs| Ok(()))?;
+    registry.attach_handler(CommandId::new("managed.storage"), |_, NoArgs| Ok(()))?;
     registry.attach_handler(CommandId::new("managed.tools"), |_, NoArgs| Ok(()))?;
     registry.attach_handler(CommandId::new("managed.open"), Workspace::open_managed)?;
     registry.attach_handler(CommandId::new("managed.pin"), |ws, args| {

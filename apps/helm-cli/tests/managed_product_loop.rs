@@ -386,6 +386,33 @@ fn json(output: Output) -> serde_json::Value {
 }
 
 #[test]
+fn large_scan_does_not_report_pending_as_zero_bytes() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let project = base.join("project");
+    let cache = project.join("npm-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    for i in 0..25_001 {
+        std::fs::write(cache.join(i.to_string()), b"x").unwrap();
+    }
+    let config = base.join("config");
+    let args = ["scan", project.to_str().unwrap()];
+    let result = managed(&config, &args);
+    assert!(result.status.success(), "{:?}", result.stderr);
+    let text = String::from_utf8(result.stdout).unwrap();
+    assert!(text.contains("total pending"), "{text}");
+    let report = json(managed(&config, &[args[0], args[1], "--json"]));
+    assert_eq!(report["pendingCount"], 1);
+    assert_eq!(report["totalComplete"], false);
+    let measured = json(managed(
+        &config,
+        &[args[0], args[1], "--max-entries", "30000", "--json"],
+    ));
+    assert_eq!(measured["totalComplete"], true);
+    assert_eq!(measured["totalBytes"], 25_001);
+}
+
+#[test]
 fn adoption_requires_explicit_replacement_of_an_invalid_note() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path().canonicalize().unwrap();

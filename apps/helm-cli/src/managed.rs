@@ -15,6 +15,7 @@ use crate::CliError;
 
 #[cfg(test)]
 mod config_tests;
+mod protection;
 
 fn print_recovery(entries: &[ManagedRecoveryEntry]) {
     let path_text = |path: &Path| crate::escape_cli_controls(&path.to_string_lossy());
@@ -99,6 +100,8 @@ pub struct ManagedArgs {
 // within the default 2 MiB Windows test-thread stack.
 #[derive(Subcommand, Debug)]
 enum ManagedAction {
+    /// Monitor development data in place and reserve free space for builds.
+    Protect(Box<protection::ProtectionArgs>),
     /// Show folders, their size, and how long to keep them.
     Report {
         #[arg(long)]
@@ -277,7 +280,7 @@ struct ScanArgs {
     /// Maximum directory depth to descend.
     #[arg(long)]
     max_depth: Option<u32>,
-    /// Maximum entries to visit before stopping.
+    /// Limit discovery and per-folder measurement. Increase to resolve pending sizes.
     #[arg(long)]
     max_entries: Option<u64>,
     /// Target managed root id for recommendations.
@@ -592,6 +595,9 @@ pub fn run(args: ManagedArgs) -> Result<i32, CliError> {
         Some(dir) => ManagedStore::at(dir),
         None => ManagedStore::open_default().map_err(fail)?,
     };
+    if let ManagedAction::Protect(options) = action {
+        return protection::run(store, *options, args.json);
+    }
     if let ManagedAction::Exec(SessionExecArgs {
         kind,
         repo,
@@ -630,6 +636,7 @@ struct NonExecArgs {
 fn run_non_exec(store: ManagedStore, action: ManagedAction, json: bool) -> Result<(), CliError> {
     let args = NonExecArgs { json };
     let (command, dry_run) = match action {
+        ManagedAction::Protect(_) => return Err(fail("Use managed protect directly.")),
         ManagedAction::Report { root } => {
             let report = store.report(ManagedReportQuery { root }).map_err(fail)?;
             if args.json {
@@ -933,10 +940,12 @@ fn run_non_exec(store: ManagedStore, action: ManagedAction, json: bool) -> Resul
                 print_json(serde_json::to_value(report))?;
             } else {
                 let total = crate::format_binary_bytes(report.total_bytes, false);
-                println!(
-                    "Found {} candidate folder(s) totaling {total}.",
-                    report.candidates.len()
-                );
+                let count = report.candidates.len();
+                if report.total_complete {
+                    println!("Found {count} candidate folder(s) totaling {total}.");
+                } else {
+                    println!("Found {count} candidate folder(s), total pending ({total} measured, {} pending).", report.pending_count);
+                }
                 if report.incomplete {
                     if let Some(reason) = &report.incomplete_reason {
                         println!("Scan incomplete: {}", crate::escape_cli_controls(reason));

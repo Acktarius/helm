@@ -5506,9 +5506,9 @@ function App(props: AppProps) {
         setManagedInitialSection("folders");
         setManagedFoldersOpen(true);
       }
-      else if (target === "managed-tools") {
+      else if (target === "managed-tools" || target === "developer-storage") {
         setSettingsEntrySection("managed");
-        setSettingsTargetId("managed.tools-heading");
+        setSettingsTargetId(target === "managed-tools" ? "managed.tools-heading" : undefined);
         setSettingsOpen(true);
       }
       else if (target === "help") helpLifecycle.open();

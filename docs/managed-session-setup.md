@@ -1,6 +1,20 @@
 # Managed sessions in shells and agents
 
-## Automatic setup (recommended)
+## If you only need free space
+
+Open **Tools → Developer Storage**. Choose the folders to watch and the free
+space you want to keep. This works without session hooks, shell changes,
+temporary directories or a cache destination. Existing redirects remain in
+effect until you explicitly retire them. Use `helm-cli managed wiring status
+--json` to see which integrations Helm owns.
+
+To retire one integration, preview `helm-cli managed wiring remove --only
+claude-hook --dry-run --json`. Review the affected hook and any conflicts.
+Repeat without `--dry-run` only if you intend to remove it. Select
+`system-temp` separately to restore recorded temporary paths. Restart affected
+programs so they inherit the new environment. Existing files stay in place.
+
+## Optional automatic session setup
 
 The fastest way to wire tools is to create one **unified managed location** with
 **Auto-configure tools** turned on — either in **Settings → Managed Folders →

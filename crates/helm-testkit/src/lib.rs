@@ -12,6 +12,7 @@ mod name_index;
 mod path_taken;
 pub mod process_probe;
 pub mod remote_fixture;
+pub mod storage;
 mod stress;
 pub mod suggestions_corpus;
 mod trash_fixture;

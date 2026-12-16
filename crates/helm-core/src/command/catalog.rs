@@ -1063,6 +1063,9 @@ fn build_phase2a_commands() -> Vec<CommandMeta> {
             Some("Ctrl+Y"),
         ),
         CommandMeta::new::<NoArgs>(
+            CommandId::new("managed.storage"), "Developer Storage", Category::Ui, None,
+        ).with_description("Protect free space and review developer files where they are."),
+        CommandMeta::new::<NoArgs>(
             CommandId::new("managed.view"), "Managed Folders", Category::Ui, None,
         ).with_description("Report managed folders, review cleanup and return folders from quarantine."),
         CommandMeta::new::<NoArgs>(

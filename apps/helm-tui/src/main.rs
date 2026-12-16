@@ -61,6 +61,10 @@ fn run_tui(state: ShellState) -> io::Result<()> {
         let mut terminal = setup_terminal()?;
         let attached = Arc::new(AttachedTerminal::default());
         state.with_workspace_mut(|workspace, _| workspace.set_terminal_launcher(attached.clone()));
+        if let Ok(store) = state.with_workspace(|workspace, _, _| workspace.managed_store_handle())
+        {
+            store.start_storage_check();
+        }
         let events = state.subscribe();
         run_loop(&mut terminal, App::new(state), events, &attached)
     })();

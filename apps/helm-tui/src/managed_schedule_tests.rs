@@ -155,14 +155,14 @@ fn managed_settings_blocks_auto_cleanup_until_schedule_installed_and_confirms_be
     let mut settings = ManagedSettings::default();
     settings.install(Ok(make_snapshot(false)));
 
-    // Entry 0: Add, Entry 1: Check daily, Entry 2: root.scratch.auto_quarantine.
+    // Developer Storage and Add precede the legacy schedule and cleanup rows.
     assert_eq!(
-        settings.activate(1, "", false),
+        settings.activate(2, "", false),
         Some(Action::SetSchedule(true))
     );
 
     // Activating auto_quarantine while Check daily is off must refuse and not save.
-    assert_eq!(settings.activate(2, "", false), None);
+    assert_eq!(settings.activate(3, "", false), None);
     assert!(
         settings
             .messages()
@@ -175,7 +175,7 @@ fn managed_settings_blocks_auto_cleanup_until_schedule_installed_and_confirms_be
 
     // Once Check daily is installed, activating opens confirmation with consequence text.
     settings.install(Ok(make_snapshot(true)));
-    let action = settings.activate(2, "", false);
+    let action = settings.activate(3, "", false);
     assert!(matches!(action, Some(Action::Validate(_, false))));
     assert!(settings.editing());
     let lines = settings.editor_lines().join("\n");
@@ -190,7 +190,7 @@ fn managed_settings_blocks_auto_cleanup_until_schedule_installed_and_confirms_be
     assert!(!settings.editing());
 
     // Enter after confirmation emits Action::Save with value = "true".
-    let _ = settings.activate(2, "", false);
+    let _ = settings.activate(3, "", false);
     settings.validated(false);
     let confirmed = settings.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(

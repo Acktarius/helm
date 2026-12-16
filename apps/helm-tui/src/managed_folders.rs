@@ -507,7 +507,8 @@ impl ManagedFolders {
                     native_path(&self.scan_root)
                 },
                 report.candidates.len(),
-                super::format_bytes(report.total_bytes),
+                if report.total_complete { super::format_bytes(report.total_bytes) }
+                else { format!("total pending, {} measured", super::format_bytes(report.total_bytes)) },
             ),
             _ if self.page == Page::Scan && !self.scan_root.is_empty() => {
                 format!("Folder: {}", native_path(&self.scan_root))
@@ -833,6 +834,8 @@ mod tests {
                 cross_volume_warning: false,
             }],
             total_bytes: 1024,
+            pending_count: 0,
+            total_complete: true,
             visited_entries: 4,
             incomplete: false,
             incomplete_reason: None,

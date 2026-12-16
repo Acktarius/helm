@@ -1,5 +1,11 @@
 # Settings UX rules
 
+Developer Storage leads with the folder to monitor and a free-space goal per
+drive. Keep automatic permanent removal off by default. Show affected paths,
+the check interval and the irreversible effects before confirmation. Present
+missing scheduling, pending measurements and remaining shortfalls separately.
+Keep routing, quarantine and managed locations under Advanced settings.
+
 Updated: **2026-12-03**. Applies to every setting Helm adds or changes, in the desktop
 Settings overlay, the TUI Settings screen and `helm-cli`. New settings are not finished
 until they meet these rules; reviewers check them like tests.

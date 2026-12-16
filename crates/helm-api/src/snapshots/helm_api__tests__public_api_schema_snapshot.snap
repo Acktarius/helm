@@ -1,5 +1,6 @@
 ---
 source: crates/helm-api/src/lib.rs
+assertion_line: 14841
 expression: rendered
 ---
 {
@@ -25019,6 +25020,13 @@ expression: rendered
             "null"
           ]
         },
+        "pendingCount": {
+          "description": "The sum above covers only entries whose measurement completed.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
         "roots": {
           "type": "array",
           "items": {
@@ -25039,6 +25047,10 @@ expression: rendered
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        },
+        "totalComplete": {
+          "default": false,
+          "type": "boolean"
         },
         "version": {
           "type": "integer",
@@ -28680,6 +28692,27 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Inspect or explicitly change per-drive developer storage protection.",
+          "type": "object",
+          "required": [
+            "DeveloperStorage"
+          ],
+          "properties": {
+            "DeveloperStorage": {
+              "type": "object",
+              "required": [
+                "request"
+              ],
+              "properties": {
+                "request": {
+                  "$ref": "#/definitions/StorageRequest"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Run a bounded discovery scan over user-selected local folders.",
           "type": "object",
           "required": [
@@ -31478,6 +31511,18 @@ expression: rendered
           "properties": {
             "ManagedSettingsChange": {
               "$ref": "#/definitions/ManagedConfigChange"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "DeveloperStorage"
+          ],
+          "properties": {
+            "DeveloperStorage": {
+              "$ref": "#/definitions/StorageReport"
             }
           },
           "additionalProperties": false
@@ -36009,6 +36054,261 @@ expression: rendered
         "Completed",
         "Cancelled"
       ]
+    },
+    "StorageAction": {
+      "type": "string",
+      "enum": [
+        "status",
+        "configure",
+        "scan",
+        "clean",
+        "check",
+        "repair",
+        "disable",
+        "cancel"
+      ]
+    },
+    "StorageDrive": {
+      "type": "object",
+      "required": [
+        "folders",
+        "reserve",
+        "volume"
+      ],
+      "properties": {
+        "folders": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "free": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "reserve": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "reserved": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "shortfall": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "volume": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "StorageItem": {
+      "type": "object",
+      "required": [
+        "eligible",
+        "kind",
+        "path",
+        "reason"
+      ],
+      "properties": {
+        "bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "eligible": {
+          "type": "boolean"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "StorageReport": {
+      "type": "object",
+      "required": [
+        "automatic",
+        "drives",
+        "enabled",
+        "estimated",
+        "health",
+        "incomplete",
+        "items",
+        "measured",
+        "notes",
+        "pendingCount",
+        "recovered",
+        "removed",
+        "scheduled",
+        "total"
+      ],
+      "properties": {
+        "automatic": {
+          "type": "boolean"
+        },
+        "drives": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/StorageDrive"
+          }
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "estimated": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "health": {
+          "type": "string"
+        },
+        "incomplete": {
+          "type": "boolean"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/StorageItem"
+          }
+        },
+        "lastCheck": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "lastRecovered": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "measured": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "pendingCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "plan": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recovered": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "removed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "scheduled": {
+          "type": "boolean"
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        }
+      }
+    },
+    "StorageRequest": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "default": "status",
+          "allOf": [
+            {
+              "$ref": "#/definitions/StorageAction"
+            }
+          ]
+        },
+        "automatic": {
+          "default": false,
+          "type": "boolean"
+        },
+        "dryRun": {
+          "default": false,
+          "type": "boolean"
+        },
+        "keepFree": {
+          "default": "",
+          "type": "string"
+        },
+        "limit": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "manual": {
+          "default": false,
+          "type": "boolean"
+        },
+        "offset": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "plan": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "watch": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "yes": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
     },
     "SuggestionSettingsTransition": {
       "description": "Turning suggestions off deletes the files, or names whatever remains.",

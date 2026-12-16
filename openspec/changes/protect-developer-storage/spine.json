@@ -1,0 +1,42 @@
+{
+  "change": "protect-developer-storage",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Pressure checks and consent",
+      "library": "crates/helm-core/src/managed/protection/mod.rs",
+      "runtimeOwner": "helm-cli managed protect configure / check",
+      "writes": "protection.local.json and protection-history.json",
+      "reads": "local drive identities, available bytes, user schedule",
+      "uiConsumer": "Developer Storage settings and managed protect status",
+      "evidence": "apps/helm-cli/tests/managed_protection.rs"
+    },
+    {
+      "capability": "Discovery and measurement",
+      "library": "crates/helm-core/src/managed/protection/inventory.rs",
+      "runtimeOwner": "helm-cli managed protect scan",
+      "writes": "in-memory paged inventory",
+      "reads": "monitored folders, session evidence, Git and project rules",
+      "uiConsumer": "Developer Storage review",
+      "evidence": "scripts/ci/developer-storage.mjs"
+    },
+    {
+      "capability": "Permanent cleanup",
+      "library": "crates/helm-core/src/managed/protection/reclaim.rs",
+      "runtimeOwner": "helm-cli managed protect clean",
+      "writes": "reviewed disposable files and protection-progress.json",
+      "reads": "policy revision, physical identity, activity, permissions",
+      "uiConsumer": "Developer Storage review and cancellation",
+      "evidence": "apps/helm-cli/tests/managed_protection.rs"
+    },
+    {
+      "capability": "Participating builds",
+      "library": "crates/helm-core/src/managed/protection/admission.rs",
+      "runtimeOwner": "helm-cli managed protect run",
+      "writes": "protection-jobs.json",
+      "reads": "volume free space and owner identity",
+      "uiConsumer": "managed protect status",
+      "evidence": "apps/helm-cli/tests/managed_protection.rs"
+    }
+  ]
+}

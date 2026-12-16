@@ -619,7 +619,9 @@ pub use find_index::{
 mod project_places;
 pub use project_places::*;
 mod managed;
+mod storage;
 pub use managed::*;
+pub use storage::*;
 mod folder_tree;
 mod routes;
 mod viewer_preview;
@@ -2177,6 +2179,10 @@ pub enum Query {
         #[serde(default)]
         refresh: bool,
     },
+    /// Inspect or explicitly change per-drive developer storage protection.
+    DeveloperStorage {
+        request: StorageRequest,
+    },
     /// Run a bounded discovery scan over user-selected local folders.
     ManagedScan {
         request: ManagedScanRequest,
@@ -3149,6 +3155,7 @@ pub enum QueryResult {
     ManagedQuarantineWindow(ManagedQuarantineWindow),
     ManagedSettings(ManagedSettingsSnapshot),
     ManagedSettingsChange(ManagedConfigChange),
+    DeveloperStorage(StorageReport),
     ManagedScan(ManagedScanReport),
     ManagedIntake(ManagedIntakeReport),
     ManagedShellHook(ManagedShellHookReport),

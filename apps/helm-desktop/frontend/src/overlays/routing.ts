@@ -24,6 +24,7 @@ export type ShellOverlayTarget =
   | "locations"
   | "settings"
   | "managed-folders"
+  | "developer-storage"
   | "managed-tools"
   | "help"
   | "viewer"
@@ -50,6 +51,7 @@ export function shellOverlayForCommand(id: string): ShellOverlayTarget | null {
   if (id === "panel.drive_menu") return "locations";
   if (id === "ui.settings_open") return "settings";
   if (id === "managed.view") return "managed-folders";
+  if (id === "managed.storage") return "developer-storage";
   if (id === "managed.tools") return "managed-tools";
   if (id === "ui.help_open") return "help";
   if (id === "view.open") return "viewer";

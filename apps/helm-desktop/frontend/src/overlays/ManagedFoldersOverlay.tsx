@@ -901,7 +901,9 @@ export function ManagedFoldersOverlay(props: {
                       Found {report().candidates.length} {report().candidates.length === 1 ? "folder" : "folders"}
                     </strong>
                     <span class="managed-folders__meta managed-folders__numbers">
-                      {formatBytes(report().totalBytes)} total
+                      {report().incomplete || report().candidates.some(c => c.bytes == null) || report().totalComplete === false
+                        ? `Total pending · ${formatBytes(report().totalBytes)} measured`
+                        : `${formatBytes(report().totalBytes)} total`}
                       <Show when={selectedScanCandidates().length > 0}>
                         {" · "}{selectedScanCandidates().length} selected ({formatBytes(selectedScanBytes())})
                       </Show>

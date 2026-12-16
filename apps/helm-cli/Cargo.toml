@@ -1,5 +1,6 @@
 [package]
 name = "helm-cli"
+default-run = "helm-cli"
 version = "2.4.0"
 license.workspace = true
 edition = "2021"
@@ -9,6 +10,10 @@ autotests = false  # tests/*.rs are modules of tests/integration.rs (see AGENTS.
 [[bin]]
 name = "helm-cli"
 path = "src/main.rs"
+
+[[bin]]
+name = "helm-storage-check"
+path = "src/storage_check.rs"
 
 [features]
 default = ["dev-fixtures"]

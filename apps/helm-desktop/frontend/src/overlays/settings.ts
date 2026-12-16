@@ -25,7 +25,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { id: "general", label: "General" },
   { id: "performance", label: "Performance" },
   { id: "archives", label: "Archives" },
-  { id: "managed", label: "Managed Folders" },
+  { id: "managed", label: "Developer Storage" },
 ];
 
 /** The section shown when the overlay first opens. */

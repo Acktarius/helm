@@ -22,6 +22,7 @@ export const TOOLBAR_TOOLS_TEST_ID = "toolbar-tools-menu";
 export const TOOLBAR_TOOLS_POPOVER_TEST_ID = "toolbar-tools-popover";
 
 export const TOOLBAR_TOOLS_ACTION_IDS = [
+  "managed.storage",
   "managed.view",
   "select.calculate_all_dir_sizes",
   "select.clear_dir_sizes",
@@ -69,6 +70,7 @@ const TOOL_GROUPS: ReadonlyArray<{ heading: string; items: readonly ToolSpec[] }
   {
     heading: "Space usage",
     items: [
+      { id: "managed.storage", icon: "dir" },
       { id: "managed.view", icon: "dir" },
       { id: "select.calculate_all_dir_sizes", icon: "squaresFour" },
       { id: "select.clear_dir_sizes", icon: "close" },
