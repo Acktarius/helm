@@ -70,7 +70,10 @@ fn remote_identity(path: &VPath, locations: &[Location]) -> ProviderIdentity {
 
 fn local_identity(path: &VPath, locations: &[Location]) -> ProviderIdentity {
     let matching = longest_prefix_location(locations, path, |location| {
-        location.kind != LocationKind::Remote
+        !matches!(
+            location.kind,
+            LocationKind::Remote | LocationKind::GitWorktree
+        )
     });
 
     let Some(location) = matching else {
@@ -79,7 +82,9 @@ fn local_identity(path: &VPath, locations: &[Location]) -> ProviderIdentity {
 
     let kind = match location.kind {
         LocationKind::System => ApiProviderKind::System,
-        LocationKind::Local | LocationKind::Managed => ApiProviderKind::Local,
+        LocationKind::Local | LocationKind::Managed | LocationKind::GitWorktree => {
+            ApiProviderKind::Local
+        }
         LocationKind::Network => ApiProviderKind::Network,
         LocationKind::Remote => return fallback(ApiProviderKind::Local, "Local"),
     };

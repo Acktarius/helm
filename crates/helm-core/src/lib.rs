@@ -149,7 +149,10 @@ pub use workspace::{
     FavoriteWriteFailure, FavoriteWriteOutcome, MissingFolderPreparation,
     MissingFolderPreparationOutcome, PreparedFavoriteHealthSettings,
 };
-pub use workspace::{GitIndexActionKind, GitStageOutcome, GitStagePrompt, GIT_INDEX_UNDO_NOTICE};
+pub use workspace::{
+    GitIndexActionKind, GitStageOutcome, GitStagePrompt, GitWorktreeItem, GitWorktreeOpenResult,
+    GitWorktreesResult, GIT_INDEX_UNDO_NOTICE,
+};
 pub use workspace::{PreparedTransferValidation, TransferValidationOutcome};
 // F77 diagnosis (group 1): dev/test-only size accessors — no cost, no
 // symbol, in a default production build (see `ListingTable::diag_sizes`'s

@@ -3542,6 +3542,8 @@ fn to_api_location_kind(kind: crate::LocationKind) -> ApiLocationKind {
         crate::LocationKind::Network => ApiLocationKind::Network,
         crate::LocationKind::Remote => ApiLocationKind::Remote,
         crate::LocationKind::Managed => ApiLocationKind::Managed,
+        // Group 3 (Task 3.1) adds `ApiLocationKind::GitWorktree` and updates API snapshots.
+        crate::LocationKind::GitWorktree => ApiLocationKind::Local,
     }
 }
 
@@ -6312,6 +6314,7 @@ mod dispatch_tests {
                 crate::LocationKind::Network => helm_api::LocationKind::Network,
                 crate::LocationKind::Remote => helm_api::LocationKind::Remote,
                 crate::LocationKind::Managed => helm_api::LocationKind::Managed,
+                crate::LocationKind::GitWorktree => helm_api::LocationKind::Local,
             };
             assert_eq!(info.kind, expected_kind);
             let cached_access = fixture_entries

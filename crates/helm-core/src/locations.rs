@@ -32,6 +32,8 @@ pub enum LocationKind {
     Remote,
     /// Active Managed Folders root or its Quarantine folder.
     Managed,
+    /// Git worktree of the active repository.
+    GitWorktree,
 }
 
 /// A browsable root suitable for VFS navigation.

@@ -15,7 +15,7 @@ pub fn location_availability(
         | LocationKind::Local
         | LocationKind::Remote
         | LocationKind::Managed => LocationAvailability::Available,
-        LocationKind::Network => match cached_access {
+        LocationKind::Network | LocationKind::GitWorktree => match cached_access {
             DriveAccess::Reachable => LocationAvailability::Available,
             DriveAccess::Unavailable => LocationAvailability::Unavailable,
             DriveAccess::Unknown => LocationAvailability::Unknown,

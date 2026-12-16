@@ -5,8 +5,8 @@
 
 ## 2. Worktrees
 
-- [ ] 2.1 Test and implement worktree listing (main, linked, locked, prunable, missing) and opening the same relative folder with root fallback.
-- [ ] 2.2 Add worktrees to the location picker.
+- [x] 2.1 Test and implement worktree listing (main, linked, locked, prunable, missing) and opening the same relative folder with root fallback.
+- [x] 2.2 Add worktrees to the location picker.
 
 ## 3. API and frontends
 

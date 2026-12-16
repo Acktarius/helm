@@ -489,6 +489,7 @@ pub mod latest;
 mod markers;
 pub mod revision;
 mod scans;
+pub mod worktrees;
 pub use ancestry::{
     detect_ancestry, git_ancestor_root, svn_ancestor_root, VcsAncestry, VcsRootKind,
 };

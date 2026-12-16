@@ -466,6 +466,7 @@ impl Workspace {
             git_blame: Default::default(),
             git_revisions,
             git_staging: Default::default(),
+            git_worktrees: Default::default(),
             last_compare_notice: None,
             sync: None,
             sync_session_id: 0,

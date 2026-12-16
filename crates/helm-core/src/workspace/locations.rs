@@ -496,6 +496,7 @@ impl Workspace {
                 .map(|location| (location, DriveAccess::Reachable)),
         );
         locs.extend(self.managed_locations());
+        locs.extend(self.worktree_locations(refresh));
         locs
     }
 
@@ -519,6 +520,7 @@ impl Workspace {
                 .map(|location| (location, DriveAccess::Reachable)),
         );
         locs.extend(self.managed_locations());
+        locs.extend(self.cached_worktree_locations());
         locs
     }
 
@@ -681,6 +683,9 @@ impl Workspace {
                     });
                 }
             }
+        }
+        if location.kind == LocationKind::GitWorktree {
+            return self.open_worktree_location(&location.root, pane);
         }
         let target = VPath::from_os_path(&location.root).map_err(CoreError::Path)?;
         let index = self.column(pane).active_index();

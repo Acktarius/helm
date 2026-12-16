@@ -192,6 +192,7 @@ impl Workspace {
         if !vcs.git {
             self.forget_git_file_views();
             self.git_staging.clear();
+            self.git_worktrees.clear();
         }
         vcs
     }
@@ -221,6 +222,7 @@ impl Workspace {
         if !enabled {
             self.forget_git_file_views();
             self.git_staging.clear();
+            self.git_worktrees.clear();
         }
         Ok(())
     }
