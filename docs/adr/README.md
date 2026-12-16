@@ -209,3 +209,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0203](0203-read-git-revisions-via-git-cli-and-batch-cat-file.md) | Read Git revisions via `git ls-tree` and a long-lived `git cat-file --batch` | Accepted | 2026-12-15 |
 | [0204](0204-whole-file-git-staging-and-sibling-worktrees-via-git-cli.md) | Whole-file Git staging and sibling worktrees via the Git CLI | Accepted | 2026-12-16 |
 | [0205](0205-protect-developer-storage-in-place.md) | Protect developer storage in place | Accepted | 2026-12-16 |
+| [0206](0206-separate-tool-monitoring-from-output-and-cleanup.md) | Separate tool monitoring from output routing and cleanup | Accepted | 2026-12-17 |

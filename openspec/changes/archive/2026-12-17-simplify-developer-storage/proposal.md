@@ -27,3 +27,7 @@ None.
 ## Impact
 
 Rust core, typed API and snapshots, platform discovery and scheduling, CLI, desktop and TUI, agent instructions, settings guidance and user documentation change together. Update the Advanced navigation guidance in ADR-0205 through a follow-up decision. Existing opt-ins stay scoped. No automatic relocation, new deletion category, always-on service or installation of hooks is proposed.
+
+## Decision record
+
+[ADR-0206](../../../../docs/adr/0206-separate-tool-monitoring-from-output-and-cleanup.md) records why monitoring, routing and cleanup require separate decisions.
