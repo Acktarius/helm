@@ -75,20 +75,38 @@ impl IndexActionError {
             completed_files,
         }
     }
-}
 
-impl fmt::Display for IndexActionError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.affected_files.is_empty() {
-            write!(f, "{}", self.message)
-        } else {
+    /// Format the verbatim Git error together with affected files and any
+    /// files already updated by earlier batches.
+    pub fn format_with_action(&self, completed_verb: &str) -> String {
+        let mut details = Vec::new();
+        if !self.affected_files.is_empty() {
             let names: Vec<String> = self
                 .affected_files
                 .iter()
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect();
-            write!(f, "{} (affected files: {})", self.message, names.join(", "))
+            details.push(format!("affected files: {}", names.join(", ")));
         }
+        if !self.completed_files.is_empty() {
+            let names: Vec<String> = self
+                .completed_files
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            details.push(format!("already {completed_verb}: {}", names.join(", ")));
+        }
+        if details.is_empty() {
+            self.message.clone()
+        } else {
+            format!("{} ({})", self.message, details.join("; "))
+        }
+    }
+}
+
+impl fmt::Display for IndexActionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.format_with_action("processed"))
     }
 }
 
@@ -273,7 +291,9 @@ pub fn unstage_paths_with_runner(
     let prefix: &[&str] = if has_head {
         &["--literal-pathspecs", "restore", "--staged", "--"]
     } else {
-        &["--literal-pathspecs", "rm", "--cached", "--"]
+        // With `--cached`, `-f` only removes the index entry and never touches
+        // the working-tree file, allowing unstaging of `AM` files before the first commit.
+        &["--literal-pathspecs", "rm", "--cached", "-f", "--"]
     };
     run_batched(
         runner,

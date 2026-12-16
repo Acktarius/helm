@@ -252,3 +252,98 @@ fn index_lock_is_reported_verbatim_and_not_deleted() {
     assert!(text.contains("a.txt"), "{text}");
     assert!(lock.exists(), "Helm must never delete index.lock");
 }
+
+#[test]
+fn partial_batch_failure_rescans_and_reports_completed_and_affected_files() {
+    let Some((_temp, repo, stores)) = setup_test_repo() else {
+        return;
+    };
+    let mut ws = workspace_in_repo(&repo, &stores, true);
+    let rescans_before = ws.git_staging.rescan_requests();
+
+    struct FailSecondBatch;
+    impl helm_vcs::index::GitRunner for FailSecondBatch {
+        fn run(
+            &self,
+            _root: &Path,
+            args: &[&str],
+            _allowed_exit: Option<i32>,
+            _cancel: &AtomicBool,
+        ) -> std::io::Result<Vec<u8>> {
+            if args.contains(&"b.txt") {
+                return Err(std::io::Error::other(
+                    "fatal: Unable to create '.git/index.lock': File exists.",
+                ));
+            }
+            Ok(Vec::new())
+        }
+    }
+
+    let err = ws
+        .execute_stage(
+            &FailSecondBatch,
+            repo.clone(),
+            vec![PathBuf::from("a.txt"), PathBuf::from("b.txt")],
+            38,
+        )
+        .unwrap_err();
+    let text = err.to_string();
+    assert!(text.contains("index.lock"), "{text}");
+    assert!(text.contains("affected files: b.txt"), "{text}");
+    assert!(text.contains("already staged: a.txt"), "{text}");
+    assert_eq!(
+        ws.git_staging.rescan_requests(),
+        rescans_before + 1,
+        "partial batch failure must trigger rescan for already-staged files"
+    );
+}
+
+#[test]
+fn staging_conflicted_file_is_refused_without_resolving_conflict() {
+    let Some((_temp, repo, stores)) = setup_test_repo() else {
+        return;
+    };
+    run_git(&repo, &["checkout", "-qb", "side"]);
+    fs::write(repo.join("a.txt"), "side-version\n").expect("write side");
+    run_git(&repo, &["commit", "-qam", "side"]);
+    run_git(&repo, &["checkout", "-q", "main"]);
+    fs::write(repo.join("a.txt"), "main-version\n").expect("write main");
+    run_git(&repo, &["commit", "-qam", "main"]);
+    let mut merge_cmd = Command::new("git");
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            merge_cmd.env_remove(name);
+        }
+    }
+    let merge = merge_cmd
+        .current_dir(&repo)
+        .args([
+            "-c",
+            "user.name=Helm Test",
+            "-c",
+            "user.email=helm@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "merge",
+            "side",
+        ])
+        .output()
+        .expect("merge");
+    assert!(!merge.status.success(), "expected merge conflict");
+
+    let mut ws = workspace_in_repo(&repo, &stores, true);
+    let err = ws
+        .stage_git_files(Some(vec!["a.txt".into()]), false)
+        .unwrap_err();
+    let text = err.to_string();
+    assert!(text.contains("conflicted"), "{text}");
+    assert!(text.contains("a.txt"), "{text}");
+    let status = helm_vcs::scan(&repo, &AtomicBool::new(false)).expect("scan");
+    assert!(
+        status
+            .changes
+            .iter()
+            .any(|c| c.path == Path::new("a.txt") && c.conflict),
+        "conflict must remain unresolved"
+    );
+}

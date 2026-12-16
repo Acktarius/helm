@@ -146,23 +146,17 @@ impl Workspace {
         confirmed: bool,
     ) -> Result<GitStageOutcome> {
         let (root, targets) = self.resolve_git_index_targets("git.stage", paths)?;
-        let cancel = AtomicBool::new(false);
-        let status = helm_vcs::scan(&root, &cancel)
-            .map_err(|err| staged_refused("git.stage", err.to_string()))?;
-
-        let mixed: HashSet<String> = status
-            .changes
-            .iter()
-            .filter(|change| helm_vcs::index::has_staged_and_unstaged(change))
-            .filter_map(|change| helm_vcs::file::git_path(&change.path).ok())
-            .collect();
-
-        let all_files = display_specs(&targets);
-        let overwrite_files: Vec<String> = all_files
-            .iter()
-            .filter(|spec| mixed.contains(spec.as_str()))
-            .cloned()
-            .collect();
+        let (conflicted, overwrite_files, all_files) =
+            self.inspect_stage_targets(&root, &targets)?;
+        if !conflicted.is_empty() {
+            return Err(staged_refused(
+                "git.stage",
+                format!(
+                    "Cannot stage conflicted files: {}. Resolve the merge conflict first.",
+                    conflicted.join(", ")
+                ),
+            ));
+        }
 
         if !overwrite_files.is_empty() && !confirmed {
             let prompt = GitStagePrompt {
@@ -180,11 +174,17 @@ impl Workspace {
         }
 
         self.git_staging.clear();
-        self.execute_stage(root, targets)
+        self.execute_stage(
+            &helm_vcs::index::SystemGitRunner,
+            root,
+            targets,
+            helm_vcs::index::DEFAULT_ARG_BUDGET_BYTES,
+        )
     }
 
     /// Resolve a pending stage confirmation prompt. Declining runs no Git
-    /// command and leaves the index untouched.
+    /// command and leaves the index untouched. Re-scans before applying so
+    /// newly conflicted or newly mixed files cannot be silently overwritten.
     pub fn confirm_git_stage(&mut self, confirmed: bool) -> Result<GitStageOutcome> {
         if !self.git_enabled() {
             return Err(staged_refused("git.stage", "Git integration is disabled"));
@@ -200,35 +200,123 @@ impl Workspace {
                 message: "Staging cancelled. The Git index is unchanged.".into(),
             });
         }
-        self.execute_stage(pending.root, pending.paths)
+        let (conflicted, overwrite_files, all_files) =
+            self.inspect_stage_targets(&pending.root, &pending.paths)?;
+        if !conflicted.is_empty() {
+            return Err(staged_refused(
+                "git.stage",
+                format!(
+                    "Cannot stage conflicted files: {}. Resolve the merge conflict first.",
+                    conflicted.join(", ")
+                ),
+            ));
+        }
+        let acknowledged: HashSet<&str> = pending
+            .prompt
+            .overwrite_files
+            .iter()
+            .map(String::as_str)
+            .collect();
+        if overwrite_files
+            .iter()
+            .any(|file| !acknowledged.contains(file.as_str()))
+        {
+            let prompt = GitStagePrompt {
+                message: format_overwrite_message(&overwrite_files),
+                undo_notice: GIT_INDEX_UNDO_NOTICE.to_owned(),
+                overwrite_files,
+                all_files,
+            };
+            self.git_staging.pending = Some(PendingStage {
+                root: pending.root,
+                paths: pending.paths,
+                prompt: prompt.clone(),
+            });
+            return Ok(GitStageOutcome::ConfirmationRequired(prompt));
+        }
+        self.execute_stage(
+            &helm_vcs::index::SystemGitRunner,
+            pending.root,
+            pending.paths,
+            helm_vcs::index::DEFAULT_ARG_BUDGET_BYTES,
+        )
     }
 
     /// Unstage marked whole files (or explicit worktree-relative `paths`) via
-    /// `git restore --staged` (or `git rm --cached` on an unborn branch).
+    /// `git restore --staged` (or `git rm --cached -f` on an unborn branch).
     pub fn unstage_git_files(&mut self, paths: Option<Vec<String>>) -> Result<GitStageOutcome> {
         let (root, targets) = self.resolve_git_index_targets("git.unstage", paths)?;
         self.git_staging.clear();
-        let cancel = AtomicBool::new(false);
-        let summary = helm_vcs::index::unstage_paths(&root, &targets, &cancel)
-            .map_err(|err| staged_refused("git.unstage", err.to_string()))?;
-        self.trigger_post_index_rescan(&root);
-        let files = display_specs(&summary.files);
-        let message = format_applied_message(GitIndexActionKind::Unstage, files.len());
-        Ok(GitStageOutcome::Applied {
-            action: GitIndexActionKind::Unstage,
-            files,
-            batches: summary.batches,
-            used_unborn_rm: summary.used_unborn_rm,
-            undoable: false,
-            undo_notice: GIT_INDEX_UNDO_NOTICE.to_owned(),
-            message,
-        })
+        self.execute_unstage(
+            &helm_vcs::index::SystemGitRunner,
+            root,
+            targets,
+            helm_vcs::index::DEFAULT_ARG_BUDGET_BYTES,
+        )
     }
 
-    fn execute_stage(&mut self, root: PathBuf, targets: Vec<PathBuf>) -> Result<GitStageOutcome> {
+    fn inspect_stage_targets(
+        &self,
+        root: &Path,
+        targets: &[PathBuf],
+    ) -> Result<(Vec<String>, Vec<String>, Vec<String>)> {
         let cancel = AtomicBool::new(false);
-        let summary = helm_vcs::index::stage_paths(&root, &targets, &cancel)
+        let status = helm_vcs::scan(root, &cancel)
             .map_err(|err| staged_refused("git.stage", err.to_string()))?;
+
+        let conflicted_set: HashSet<String> = status
+            .changes
+            .iter()
+            .filter(|change| change.conflict)
+            .filter_map(|change| helm_vcs::file::git_path(&change.path).ok())
+            .collect();
+        let mixed: HashSet<String> = status
+            .changes
+            .iter()
+            .filter(|change| helm_vcs::index::has_staged_and_unstaged(change))
+            .filter_map(|change| helm_vcs::file::git_path(&change.path).ok())
+            .collect();
+
+        let all_files = display_specs(targets);
+        let conflicted: Vec<String> = all_files
+            .iter()
+            .filter(|spec| conflicted_set.contains(spec.as_str()))
+            .cloned()
+            .collect();
+        let overwrite_files: Vec<String> = all_files
+            .iter()
+            .filter(|spec| mixed.contains(spec.as_str()))
+            .cloned()
+            .collect();
+        Ok((conflicted, overwrite_files, all_files))
+    }
+
+    fn execute_stage(
+        &mut self,
+        runner: &dyn helm_vcs::index::GitRunner,
+        root: PathBuf,
+        targets: Vec<PathBuf>,
+        max_batch_bytes: usize,
+    ) -> Result<GitStageOutcome> {
+        let cancel = AtomicBool::new(false);
+        let summary = match helm_vcs::index::stage_paths_with_runner(
+            runner,
+            &root,
+            &targets,
+            max_batch_bytes,
+            &cancel,
+        ) {
+            Ok(summary) => summary,
+            Err(err) => {
+                if !err.completed_files.is_empty() {
+                    self.trigger_post_index_rescan(&root);
+                }
+                return Err(staged_refused(
+                    "git.stage",
+                    err.format_with_action("staged"),
+                ));
+            }
+        };
         self.trigger_post_index_rescan(&root);
         let files = display_specs(&summary.files);
         let message = format_applied_message(GitIndexActionKind::Stage, files.len());
@@ -237,6 +325,46 @@ impl Workspace {
             files,
             batches: summary.batches,
             used_unborn_rm: false,
+            undoable: false,
+            undo_notice: GIT_INDEX_UNDO_NOTICE.to_owned(),
+            message,
+        })
+    }
+
+    fn execute_unstage(
+        &mut self,
+        runner: &dyn helm_vcs::index::GitRunner,
+        root: PathBuf,
+        targets: Vec<PathBuf>,
+        max_batch_bytes: usize,
+    ) -> Result<GitStageOutcome> {
+        let cancel = AtomicBool::new(false);
+        let summary = match helm_vcs::index::unstage_paths_with_runner(
+            runner,
+            &root,
+            &targets,
+            max_batch_bytes,
+            &cancel,
+        ) {
+            Ok(summary) => summary,
+            Err(err) => {
+                if !err.completed_files.is_empty() {
+                    self.trigger_post_index_rescan(&root);
+                }
+                return Err(staged_refused(
+                    "git.unstage",
+                    err.format_with_action("unstaged"),
+                ));
+            }
+        };
+        self.trigger_post_index_rescan(&root);
+        let files = display_specs(&summary.files);
+        let message = format_applied_message(GitIndexActionKind::Unstage, files.len());
+        Ok(GitStageOutcome::Applied {
+            action: GitIndexActionKind::Unstage,
+            files,
+            batches: summary.batches,
+            used_unborn_rm: summary.used_unborn_rm,
             undoable: false,
             undo_notice: GIT_INDEX_UNDO_NOTICE.to_owned(),
             message,

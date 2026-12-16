@@ -134,6 +134,7 @@ fn unstage_uses_rm_cached_on_unborn_head() {
             "--literal-pathspecs",
             "rm",
             "--cached",
+            "-f",
             "--",
             "first.txt",
             "second.txt"
@@ -161,6 +162,8 @@ fn index_lock_error_is_reported_verbatim_without_retry_or_further_batches() {
     assert_eq!(err.message, lock_msg);
     assert_eq!(err.affected_files, vec![PathBuf::from("second.rs")]);
     assert_eq!(err.completed_files, vec![PathBuf::from("first.rs")]);
+    assert!(err.to_string().contains("second.rs"));
+    assert!(err.to_string().contains("first.rs"));
     assert_eq!(runner.calls().len(), 2);
 }
 
@@ -239,6 +242,21 @@ fn real_git_stage_and_unstage_including_unborn_head() {
     assert_eq!(
         std::fs::read_to_string(repo.root.join("hello.txt")).unwrap(),
         "v1\n"
+    );
+    let status = crate::scan(&repo.root, &cancel).unwrap();
+    assert_eq!(status.changes[0].markers, *b"??");
+
+    // Unborn HEAD `AM` case: stage then edit, then unstage must succeed and
+    // preserve the working-tree edits on disk.
+    stage_paths(&repo.root, &[PathBuf::from("hello.txt")], &cancel).unwrap();
+    repo.write("hello.txt", "v1-edited-after-stage\n");
+    let status = crate::scan(&repo.root, &cancel).unwrap();
+    assert_eq!(status.changes[0].markers, *b"AM");
+    let unstaged_am = unstage_paths(&repo.root, &[PathBuf::from("hello.txt")], &cancel).unwrap();
+    assert!(unstaged_am.used_unborn_rm);
+    assert_eq!(
+        std::fs::read_to_string(repo.root.join("hello.txt")).unwrap(),
+        "v1-edited-after-stage\n"
     );
     let status = crate::scan(&repo.root, &cancel).unwrap();
     assert_eq!(status.changes[0].markers, *b"??");
