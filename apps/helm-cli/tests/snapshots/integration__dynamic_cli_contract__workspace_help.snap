@@ -19,8 +19,14 @@ Stdin grammar:
   wait                         # listings and viewer searches
   wait-tree                    # wait for folder-tree loads to settle
   wait-git-markers <tab> <generation>   # block (30 s max) for a GitMarkersChanged on that tab newer than the generation
+  git-stage [<JSON GitStageArgs>]       # stage selected pane files or explicit repo-relative paths
+  git-stage-confirm <true|false>        # confirm or decline staging files with both staged and unstaged edits
+  git-unstage [<JSON GitUnstageArgs>]   # unstage selected pane files or explicit repo-relative paths
+  git-open-worktree <PATH|JSON>         # open a sibling Git worktree in the opposite pane (same relative folder)
   flush-session
   query window <left|right>
+  query git-stage-prompt                # inspect any pending Git stage overwrite confirmation prompt
+  query git-worktrees                   # list worktrees of the active pane's Git repository
   query tree <shared|left|right|tab:ID> [--offset N] [--len N]
   query project-places <left|right>
   query pane-chrome <left|right>

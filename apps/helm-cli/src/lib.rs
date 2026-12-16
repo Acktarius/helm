@@ -7127,7 +7127,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     "malformed `git-open-revision` directive (missing revision or JSON args)".into(),
                 ));
             }
-            let args = if rest.starts_with('{') {
+            let args = if rest.as_bytes().first() == Some(&0x7b) {
                 serde_json::from_str(rest).map_err(|e| {
                     CliError::Msg(format!(
                         "invalid JSON args for `git.open_revision`: {e} (got `{rest}`)"
@@ -7173,7 +7173,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                         .into(),
                 ));
             }
-            let args = if rest.starts_with('{') {
+            let args = if rest.as_bytes().first() == Some(&0x7b) {
                 serde_json::from_str(rest).map_err(|e| {
                     CliError::Msg(format!(
                         "invalid JSON args for `git.open_worktree`: {e} (got `{rest}`)"
