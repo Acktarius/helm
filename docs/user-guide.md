@@ -2905,6 +2905,28 @@ them in Helm's own comparison view; it never changes your files or the index.
   labelled and read as pointer text without invoking LFS filters, and missing
   objects in a partial clone report unavailable without fetching over the
   network.
+- **Stage and unstage files.** In **Git Changes**, press **Space** to mark rows,
+  **S** to stage, or **U** to unstage (or use the **Stage** / **Unstage** buttons
+  on desktop). From any ordinary local repository pane, select files and run
+  **Git: Stage Files** (`git.stage`) or **Git: Unstage Files** (`git.unstage`)
+  from **Commands** (`Ctrl+P`). When a file has both staged and unstaged edits,
+  Helm asks for confirmation before staging, names the affected files, warns that
+  staging replaces the staged version, and reminds you that Git index changes are
+  not part of Helm's file undo. Declining leaves the index untouched. Git errors
+  such as a held `index.lock` or merge conflict are shown verbatim without
+  retrying or removing lock files. Helm does not discard edits, commit, stage
+  partial hunks, or run network Git operations here.
+- **Open a sibling worktree.** Run **Git: Open Sibling Worktree**
+  (`git.open_worktree`) from **Commands** (`Ctrl+P`) inside a local Git
+  worktree to see every worktree of that repository with its branch (or detached
+  HEAD hash), path, and state badges (main, locked, prunable, bare, missing).
+  Choosing one opens it in the opposite pane at the same relative folder, or
+  falls back visibly to the worktree root if that folder does not exist there,
+  without changing any branch. Missing and bare worktrees are shown as
+  unavailable and cannot be opened. Active repository worktrees also appear
+  under **Git worktrees** in the **Locations** picker (`Alt+F1` / `Alt+F2`).
+  These commands do not ship with default global shortcuts yet and can be bound
+  in `keymap.toml`.
 
 With Git integration off, Helm refuses these commands (the desktop greys them
 out in **Commands**) and does not run Git.

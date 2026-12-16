@@ -1,0 +1,21 @@
+{
+  "change": "git-stage-and-worktrees",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "helm-cli-product-loop",
+      "cmd": "cargo test -p helm-cli --test integration git_stage_and_worktrees:: --jobs 2 -- --test-threads=2",
+      "expect": "1 passed; 0 failed"
+    },
+    {
+      "name": "helm-tui-worktrees-and-stage",
+      "cmd": "cargo test -p helm-tui --lib git_worktrees:: --jobs 2 -- --test-threads=2",
+      "expect": "3 passed; 0 failed"
+    },
+    {
+      "name": "helm-desktop-staging-worktrees-and-locations",
+      "cmd": "npx --prefix apps/helm-desktop/frontend vitest run --root apps/helm-desktop/frontend src/overlays/routing.test.ts src/overlays/locationsSwitcher.test.ts src/overlays/GitWorktreeOverlay.test.ts src/coreCommandBoundary.test.ts",
+      "expect": "59 passed"
+    }
+  ]
+}

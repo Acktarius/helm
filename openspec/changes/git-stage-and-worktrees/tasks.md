@@ -15,5 +15,5 @@
 
 ## 4. Product loop
 
-- [ ] 4.1 In a temp repo, mark two modified files and stage them through `helm-cli workspace`; assert `git status` shows them staged. Edit, stage and edit a third file, stage it again, and assert the confirmation appears and declining leaves the index unchanged. Unstage one file and assert the result. Add a linked worktree, open it from a nested folder, and assert the opposite pane shows the same relative folder; remove that folder in the worktree and assert the root fallback is reported.
-- [ ] 4.2 Update running-helm and the user guide.
+- [x] 4.1 In a temp repo, mark two modified files and stage them through `helm-cli workspace`; assert `git status` shows them staged. Edit, stage and edit a third file, stage it again, and assert the confirmation appears and declining leaves the index unchanged. Unstage one file and assert the result. Add a linked worktree, open it from a nested folder, and assert the opposite pane shows the same relative folder; remove that folder in the worktree and assert the root fallback is reported.
+- [x] 4.2 Update running-helm and the user guide.

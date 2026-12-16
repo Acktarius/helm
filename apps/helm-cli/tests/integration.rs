@@ -76,6 +76,7 @@ mod git_dim_ignored;
 mod git_file_diff;
 mod git_markers_ls;
 mod git_revision_browse;
+mod git_stage_and_worktrees;
 mod git_status_badges;
 mod help_command;
 mod history_cleanup;

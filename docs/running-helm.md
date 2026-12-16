@@ -4984,6 +4984,49 @@ pointing to Directory Sync.
 
 The product loop is `cargo test -p helm-cli --test integration git_revision_browse::`.
 
+### Staging, unstaging, and sibling worktrees
+
+With Git integration on (`vcs.git = true`), Helm supports whole-file staging (`git.stage`),
+whole-file unstaging (`git.unstage`), and opening sibling Git worktrees (`git.open_worktree`)
+through the Git executable via argv with `--literal-pathspecs` (never a shell, and never
+discarding working-tree files, committing, staging hunks, or touching the network).
+
+- **Staging & confirmation.** Targeting selected files in an ordinary pane (or marked/cursor
+  rows in **Git Changes**) stages them with `git add -- <paths>`. If any target has both
+  staged and unstaged edits, Helm returns a `GitStageConfirmationPrompt` naming those files,
+  explaining that staging replaces the staged version, and stating that Git index changes are
+  not part of Helm's file undo. Declining (`git-stage-confirm false`) runs no Git command and
+  leaves the index unchanged. Passing `{"confirmed": true}` skips the prompt for scripting
+  only and should never be attached to interactive key bindings.
+- **Unstaging & errors.** Unstaging runs `git restore --staged -- <paths>` (or
+  `git rm --cached -f -- <paths>` on an unborn `HEAD`, touching only the index). Both stage
+  and unstage rescan status after mutating the index and always note that index changes are
+  not part of Helm's file undo. Verbatim Git errors (such as a held `index.lock` or merge
+  conflict) are returned with the affected files — Helm never retries or deletes lock files.
+- **Sibling worktrees.** `query git-worktrees` parses `git worktree list --porcelain -z`
+  (main, linked, detached with short HEAD, bare, locked, prunable, missing). Opening a
+  worktree defaults to the opposite pane at the active pane's relative folder, falling back
+  visibly to the worktree root when that folder is absent, and never changes any branch.
+  Missing and bare worktrees are refused. Active repository worktrees also appear in the
+  **Locations** picker under **Git worktrees** (`LocationKind::GitWorktree`; read-only cache
+  lookups compare normalized paths without extra disk canonicalization, so non-canonical
+  path spellings on Windows miss the cache until refreshed).
+
+| Goal | Workspace directive |
+| --- | --- |
+| Stage selected pane files or explicit paths | `git-stage` or `git-stage {"paths":["a.txt"]}` or `command {"StageGitFiles":{"paths":["a.txt"],"confirmed":false}}` |
+| Inspect a pending overwrite prompt | `query git-stage-prompt` (or `query-api "GitStagePrompt"`) |
+| Confirm or decline a pending stage prompt | `git-stage-confirm true` / `git-stage-confirm false` (or `command {"ConfirmGitStage":{"confirmed":true}}`) |
+| Unstage selected pane files or explicit paths | `git-unstage` or `git-unstage {"paths":["a.txt"]}` or `command {"UnstageGitFiles":{"paths":["a.txt"]}}` |
+| List sibling worktrees | `query git-worktrees` (or `query-api "GitWorktrees"`) |
+| Open a sibling worktree (opposite pane by default) | `git-open-worktree /path/to/wt` or `exec git.open_worktree {"path":"/path/to/wt","side":"right"}` or `command {"OpenGitWorktree":{"path":"/path/to/wt","side":null}}` |
+| List worktrees in the location picker | `exec locations.list {"refresh":true}` then `query locations` (`kind: "GitWorktree"`) |
+| CDP selectors | Overwrite prompt `git-stage-confirm`, worktree picker `git-worktree`, filter `git-worktree-input`, list `git-worktree-list`, rows `git-worktree-row-<n>` |
+
+None of `git.stage`, `git.unstage`, or `git.open_worktree` carry default global keymap
+bindings yet; users may bind them in `keymap.toml`. The product loop is
+`cargo test -p helm-cli --test integration git_stage_and_worktrees::`.
+
 ## SVN Changes
 
 Turn on **SVN integration** in desktop Settings → **Version control**, or press
