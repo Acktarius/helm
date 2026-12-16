@@ -450,7 +450,11 @@ mod tests {
         // Opening the Locations picker populates worktree locations in TUI too.
         app.open_locations_picker(serde_json::json!({ "pane": "left" }))
             .expect("open locations picker");
-        let loc_rows = app.locations.as_ref().expect("locations picker open").rows();
+        let loc_rows = app
+            .locations
+            .as_ref()
+            .expect("locations picker open")
+            .rows();
         assert!(
             loc_rows.iter().any(|r| r.group == "Git worktrees"),
             "expected Git worktrees in TUI locations picker, got: {loc_rows:?}"

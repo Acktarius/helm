@@ -30,7 +30,9 @@ fn git(dir: &Path, args: &[&str]) -> String {
         "git {args:?} failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8_lossy(&output.stdout).trim_end().to_owned()
+    String::from_utf8_lossy(&output.stdout)
+        .trim_end()
+        .to_owned()
 }
 
 fn run_workspace_script(root: &Path, stores: &Path, script: &str) -> String {
@@ -263,13 +265,18 @@ fn git_stage_confirm_unstage_and_worktrees_end_to_end() {
     );
     let wt_answers = parse_json_records(&open_same_folder_stdout, "git-worktrees: ");
     assert_eq!(wt_answers.len(), 1);
-    assert_eq!(wt_answers[0]["Ready"]["worktrees"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        wt_answers[0]["Ready"]["worktrees"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 
     let loc_records = parse_json_records(&open_same_folder_stdout, "location: ");
     assert!(
-        loc_records
-            .iter()
-            .any(|loc| loc["kind"] == "GitWorktree" && loc["label"].as_str().unwrap_or("").contains("feature/wt")),
+        loc_records.iter().any(|loc| loc["kind"] == "GitWorktree"
+            && loc["label"].as_str().unwrap_or("").contains("feature/wt")),
         "expected linked worktree in location picker:\n{open_same_folder_stdout}"
     );
 

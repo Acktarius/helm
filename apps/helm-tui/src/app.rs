@@ -1838,9 +1838,9 @@ impl App {
             .git_settings()
             .is_some_and(|(_, enabled, _, _)| enabled)
         {
-            let _ = self.shell.with_workspace(|ws, reg, km| {
-                handle_query(Some(ws), reg, km, Query::GitWorktrees)
-            });
+            let _ = self
+                .shell
+                .with_workspace(|ws, reg, km| handle_query(Some(ws), reg, km, Query::GitWorktrees));
         }
         let pane = serde_json::from_value::<helm_core::PaneArgs>(args)
             .map_err(|error| api_internal(format!("invalid panel.drive_menu args: {error}")))?
