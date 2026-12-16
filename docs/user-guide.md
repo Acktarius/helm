@@ -2943,18 +2943,33 @@ Additional actions (`Revert…`, `Fetch…`, `Add…`, `Lock…`, `Unlock…`) a
 ## Developer Storage
 
 Open **Tools → Developer Storage** or **Settings → Developer Storage**.
-Choose a projects or build folder and how much space to keep free on its
-drive. The suggested goal is 15 GiB. You can watch several folders on the
-same drive. They share its goal. Review the paths and choose **Enable
-protection**. No managed location or shell hook is needed.
+Choose a projects folder and a free-space goal. The suggested goal is 15 GiB.
+Folders on a drive share its goal. All detected tools start selected. Clear
+a checkbox to exclude a tool, or clear **All** to check drive space alone.
+Use **Review setup** to check the folders, schedule and permissions before
+choosing **Enable monitoring** or **Enable automatic cleanup**.
 
-Monitoring alone leaves all files untouched. You can allow permanent
-cleanup of verified idle build intermediates and temporary files from
-completed, expired sessions. This permission applies to all listed folders.
-Scheduled protection checks at startup and every five minutes. If the task
-is missing, use **Repair schedule**. Manual mode skips scheduling.
+On later visits, click **Edit tools** beside the selected names. Newly
+detected tools are monitored inside approved folders. They get no automatic
+permission to redirect or delete files. Exclusions survive reinstalling a tool.
+Open the folder count on a drive to see every watched folder and its goal.
+**View activity** explains skipped paths and reads that could not finish.
+Space readings stay available while the folder scan continues.
 
-**Review** shows where data lives and why Helm keeps it. **Free space now**
+**Organize new files from supported tools** directs future writes to one
+developer folder. Review each path. Existing files stay where they are.
+Restart programs after a cache change. For separate Cargo build folders and
+private test temp folders, start commands through `helm-cli managed protect run`
+with `--tool`. Other launchers can keep writing to their own paths.
+Helm leaves shell profiles and Windows TEMP and TMP alone.
+
+Scheduled checks run at startup and every five minutes. **Repair schedule**
+is available when the task needs attention. Automatic removal requires a
+separate confirmation and applies to verified disposable output only.
+Expired supervised temporary files and approved idle Cargo intermediates
+can be removed permanently. Manual mode skips scheduling.
+
+**View activity → Review files** shows where data lives and why Helm keeps it. **Free space now**
 previews a page of eligible files. Check the paths before confirming.
 If the drive is under pressure, Helm stops between folders once it reaches
 the recovery goal. A new review shows what remains.
@@ -2973,49 +2988,12 @@ files and tool integrations.
 
 ## Managed folders
 
-Use **Managed Folders** to keep temporary folders, scratch work, build caches,
-test output, and worktrees in one organized place. Helm starts with no managed
-locations. Open **Settings → Developer Storage → Advanced settings** and
-choose **Add a managed location**.
-
-Choose an existing folder, select **Preview**, then **Save location**.
-Helm groups new folders by type and uses each type's usual keep time.
-Helm fills in missing session paths and enables managed folders for new Helm
-terminals and commands. Saving leaves existing files in place and skips
-external shell hooks and additional tool profiles.
-
-To change one location, find it by name or path and open **Details**.
-**Advanced settings** opens Automation, Tools & Shells and Protection.
-Settings search opens the matching controls directly.
-
-To clear old entries, choose **Remove missing locations**. Review the paths,
-then choose **Remove … from Settings**. This checks all locations, even when
-the list is filtered. Helm keeps locations used for sessions, locations with
-no path on this machine and those whose parent folder is unavailable.
-It never deletes files. To forget one location, open **Details → Stop managing**.
-
-For a different setup, select **Customize folder types, keep times and tools**
-before continuing. You can watch one type in an existing folder or choose which
-types to group into subfolders. **Auto-configure tools** connects Helm's bundled
-tool profiles (`cargo`, `sccache`, `go`, `gradle`, `npm`, `pnpm`, `pip`, `uv`,
-`playwright`, plus advisory detection for `jest` and `vitest`) for terminals opened from Helm (`F9`) and the
-Command Dock. You can also choose **Pin to Favorites** in the wizard, or open
-any active managed location and its **Quarantine** folder directly from the
-**Managed** group in the Locations menu (`Alt+F1` / `Alt+F2`).
-
-Auto-configure tools also sets up **tool wiring**, so coding agents (Claude
-Code, T3 Code, Codex, Cursor) and terminals opened outside Helm write into the
-managed folders as well. Helm writes the tool cache folders to your user
-environment, adds its hook to the profile of each installed shell and a
-session hook to Claude Code, and can optionally point `TEMP`/`TMP` at a pinned
-managed temp folder (off by default, because programs cannot write temp files
-if that drive is missing when you sign in). The wizard lists each item with a
-checkbox before saving. **Settings → Managed Folders → Advanced settings → Tools & Shells → Tool
-wiring** shows what a newly started program sees, and offers **Repair wiring**
-(for locations created earlier, or after something changed), **Remove all
-wiring** (gives back the values that were there before), and **Check again**.
-Restart programs that were already open so they pick up the change. See
-[Managed sessions in shells and agents](managed-session-setup.md#tool-wiring-agents-and-outside-terminals).
+Earlier managed locations, schedules, hooks and cache settings still apply.
+Open **Previous settings** under **Developer Storage** to inspect them, review
+missing locations, stop the old daily job or retire individual integrations.
+Use `helm-cli managed config` for legacy policy edits. The **Managed Folders**
+command still provides access to pinned and quarantined data. Turning off
+drive checks leaves the separate daily job and cache mappings unchanged.
 
 To bring existing build caches, test reports, or scratch folders under
 management without hunting for them by hand, open **Managed Folders → Scan &

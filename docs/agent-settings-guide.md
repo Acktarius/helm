@@ -220,7 +220,7 @@ Preview the complete scope, then apply the same options only after approval.
 
 ```powershell
 helm-cli managed protect configure --watch S:\Projects --keep-free 15G --dry-run --json
-helm-cli managed protect configure --watch S:\Projects --keep-free 15G --yes --json
+helm-cli managed protect configure --watch S:\Projects --keep-free 15G --plan TOKEN --yes --json
 helm-cli managed protect scan --offset 0 --limit 20 --json
 helm-cli managed protect clean --dry-run --json
 helm-cli managed protect check --dry-run --json
@@ -250,7 +250,32 @@ already written. Ctrl+C cancels a waiting request before launch. Review
 uncertain owners before using `release --job ID --dry-run`.
 Confirm with `--yes` only after independently checking that all children exited.
 
-The version 1 [machine-local policy example](examples/protection.local.json.example)
+Use `helm-cli managed protect tools --json` to see installation evidence,
+selection and existing paths. A new installation gets monitoring in approved
+folders only. Set `--exclude jest,vitest` to replace the exclusions or
+`--exclude none` to clear them. Use `--protect-folder PATH` for exceptions.
+Always inspect the full proposed list. `--forget PATH` drops a watched folder.
+An automatic setup needs `--cleanup-tool cargo` for verified Cargo sessions.
+Monitoring and organization confer no automatic deletion rights.
+
+To organize future commands, add `--home PATH --route cargo,jest,npm` to the
+configuration preview. Use an existing local directory, review the exact
+cache changes, then repeat with the returned plan and `--yes`. Restore an
+unchanged owned setting with `--restore npm`. Already running tools can
+retain old environment values until restarted. No global temp changes are needed.
+
+```powershell
+helm-cli managed protect run --volume S:\Dev --growth 2G --tool cargo --repo S:\Projects\app --dry-run
+helm-cli managed protect run --volume S:\Dev --growth 2G --tool cargo --repo S:\Projects\app -- cargo build
+helm-cli managed protect run --volume S:\Dev --growth 1G --tool jest --repo S:\Projects\app -- npm test
+```
+
+Estimate actual growth and include the output volume. A test launch gets a
+private temp folder each time. Cargo reuses the worktree's folder.
+Use **View activity** to inspect literal path overrides. Change them in the
+calling tool or project only after review.
+
+The version 2 [machine-local policy example](examples/protection.local.json.example)
 is disabled. Configure creates the machine-specific revision, canonical paths,
 folder and volume identities and byte reserves. Never copy identities across
 machines. A replacement folder needs fresh approval.
@@ -367,10 +392,9 @@ quarantine for you to review before a later purge.
 | “Delete set-aside folders automatically after N days” | Explain that this permanently deletes quarantined folders once older than `quarantine_days` and cannot be undone. Ensure `root.ID.quarantine_days` is set, preview with `managed config set root.ID.auto_purge true --dry-run --json`, confirm, then apply with `--yes --json`. Undo with `managed config set root.ID.auto_purge false --json`. |
 | “Warn me when disk space is low in this location” | Preview with `managed config set root.ID.low_free_space_bytes 10G --dry-run --json` (accepts bytes or K/M/G/T binary units), then save without `--dry-run`. Undo with `managed config reset root.ID.low_free_space_bytes --json`. |
 
-Desktop quick setup uses all types with per-type subfolders and inherited keep times.
-This fills unset session paths and turns on `sessions.auto_env`.
-Omit `--auto-configure-tools` to skip additional profiles and shell hooks. In Settings, **Details** opens one
-location and **Advanced settings** reveals automation, tools and protection.
+The desktop now uses Developer Storage. Inspect legacy effects under **Previous
+settings** and edit legacy policies through the CLI. Keep existing mappings
+when retiring individual hooks. Avoid `--auto-configure-tools` for drive monitoring.
 
 Use `helm-cli managed config remove-missing --dry-run --json` to list missing
 locations in `missingLocations`. The field is absent if none qualify. Run without
@@ -378,7 +402,7 @@ locations in `missingLocations`. The field is absent if none qualify. Run withou
 again on each invocation. No files are deleted. Locations used by sessions,
 unmapped locations and paths with unavailable parents are excluded.
 
-Run `helm-cli managed run-scheduled --json` to execute the scheduled check immediately and update `last-report.json`. Under default settings it writes `last-report.json` and changes nothing. Desktop and terminal show a calm startup notice from `last-report.json` when folders are ready to quarantine or a location's volume is below `low_free_space_bytes`. In Settings → Managed Folders, **Set aside expired folders automatically** and **Delete set-aside folders after N days** stay unavailable until **Check daily** is installed, and enabling either asks for confirmation.
+Run `helm-cli managed run-scheduled --json` to execute the scheduled check immediately and update `last-report.json`. Under default settings it writes `last-report.json` and changes nothing. Desktop and terminal show a calm startup notice from `last-report.json` when folders are ready to quarantine or a location's volume is below `low_free_space_bytes`. Review the separate daily job before changing legacy quarantine or purge policies.
 
 Use `managed config set policy.max_retain_days DAYS` to change the upper limit.
 Each type's keep period must fit within that limit. See [running Helm](running-helm.md#managed-folders).

@@ -1,5 +1,6 @@
 {
-  "version": 1,
+  "version": 2,
+  "preferences": { "excludedTools": [], "protectFolders": [], "cleanupTools": [], "routes": [] },
   "enabled": false,
   "automatic": false,
   "scheduled": false,

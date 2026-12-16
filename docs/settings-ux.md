@@ -4,7 +4,11 @@ Developer Storage leads with the folder to monitor and a free-space goal per
 drive. Keep automatic permanent removal off by default. Show affected paths,
 the check interval and the irreversible effects before confirmation. Present
 missing scheduling, pending measurements and remaining shortfalls separately.
-Keep routing, quarantine and managed locations under Advanced settings.
+Show detected tool names and monitoring checkboxes during setup. On later visits,
+show selected names and one Edit tools action. Keep redirects and irreversible
+cleanup separate from monitoring. Use one inline review with Back and an explicit
+confirmation. Show earlier settings only when there are effects to inspect.
+Use the space readings independently of the progress of a folder inventory.
 
 Updated: **2026-12-03**. Applies to every setting Helm adds or changes, in the desktop
 Settings overlay, the TUI Settings screen and `helm-cli`. New settings are not finished

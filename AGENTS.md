@@ -176,9 +176,12 @@ requests Linux verification; report missing Linux evidence otherwise.
   not override them with `RUSTFLAGS`, `CARGO_PROFILE_*` or a different `debug` level
   unless the user asks for a debugging session: any change rebuilds everything and
   multiplies disk use.
-- Put build output on `S:` when the system drive is short of space
-  (`CARGO_TARGET_DIR=S:/cargo-tgt/<slug>`), and delete that directory when the task ends
-  (see § After a Forge task).
+- When the system drive is short of space, prefer the approved developer
+  folder for builds. Preview with `helm-cli managed protect run --volume <home>
+  --growth <estimate> --tool cargo --repo <worktree> --dry-run`. Replace
+  `--dry-run` with `-- cargo <args>` for an approved launch. If unavailable,
+  use an agreed task-specific build folder on a drive with sufficient space.
+  Never change global temp or tool settings for a build.
 - On a shared development VM, use at most two Cargo build workers (`--jobs 2`) and
   two test threads (`-- --test-threads=2`, for test binaries). Explicitly requested
   stress/parallelism checks may override these limits.
@@ -390,7 +393,7 @@ not to merge or push this task.
    master moved, go back to step 1.
 5. **Clean up what this task created:** remove the worktree (`git worktree remove`),
    delete the task branch locally and on `origin` if it was pushed, delete its Cargo
-   target directory (e.g. `S:/cargo-tgt/<slug>`), and stop any build, test or app
+   target directory (only a private output folder created by this task), and stop any build, test or app
    processes it started. Its Forge session folder goes with the worktree; the archived
    change, ADR and commits are the durable record. Never remove another session's
    worktree, branch, target directory or processes.
