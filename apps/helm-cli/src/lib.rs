@@ -9176,6 +9176,10 @@ pub fn run_workspace_with_queue(
                 if let Some(result) = outcome {
                     print!("{}", format_exec_result(&result)?);
                 }
+                settle_workspace_queue(&mut ws, &ctx, &mut reported_through)?;
+                wait_workspace_ready(&mut ws, &ctx)?;
+                wait_find_ready(&ws)?;
+                wait_viewer_searches_ready(&ws)?;
             }
             Directive::QueryWindow { pane } => {
                 let window = window_for_pane(&mut ws, &ctx, pane)?;

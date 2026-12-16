@@ -212,13 +212,21 @@ impl App {
             for (offset, wt) in filtered.iter().skip(start).take(list_rows).enumerate() {
                 let idx = start + offset;
                 let marker = if idx == selected { ">" } else { " " };
-                let branch = wt.branch.as_deref().unwrap_or(if wt.detached {
-                    "detached"
+                let branch = if let Some(b) = wt.branch.as_deref() {
+                    b.to_string()
+                } else if wt.detached {
+                    match wt.head.as_deref() {
+                        Some(head) if !head.is_empty() => {
+                            let short: String = head.chars().take(7).collect();
+                            format!("detached {short}")
+                        }
+                        _ => "detached".to_string(),
+                    }
                 } else if wt.bare {
-                    "bare"
+                    "bare".to_string()
                 } else {
-                    "unknown"
-                });
+                    "unknown".to_string()
+                };
                 let state = worktree_state_text(wt);
                 let suffix = if state.is_empty() {
                     String::new()
@@ -409,5 +417,58 @@ mod tests {
         app.handle_key(KeyEvent::from(KeyCode::Char('n')));
         assert!(app.pending_git_stage_confirm.is_none());
         assert_eq!(run_git(&repo, &["show", ":doc.txt"]), "v1-staged");
+    }
+
+    #[test]
+    fn palette_route_open_git_worktree_without_path_opens_picker_and_locations_shows_worktrees() {
+        let disk = tempfile::tempdir().unwrap();
+        let repo = disk.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        run_git(&repo, &["init", "-q", "-b", "main", "--template="]);
+        fs::write(repo.join("README.md"), "hi\n").unwrap();
+        run_git(&repo, &["add", "."]);
+        run_git(&repo, &["commit", "-qm", "init"]);
+
+        let linked_dir = disk.path().join("wt-route");
+        run_git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feature/route",
+                linked_dir.to_str().unwrap(),
+            ],
+        );
+
+        let mut app = crate::test_support::open_isolated_app_with_settings(
+            &repo,
+            "version = 1\n[vcs]\ngit = true\n",
+        );
+
+        // Opening the Locations picker populates worktree locations in TUI too.
+        app.open_locations_picker(serde_json::json!({ "pane": "left" }))
+            .expect("open locations picker");
+        let loc_rows = app.locations.as_ref().expect("locations picker open").rows();
+        assert!(
+            loc_rows.iter().any(|r| r.group == "Git worktrees"),
+            "expected Git worktrees in TUI locations picker, got: {loc_rows:?}"
+        );
+        app.locations = None;
+        app.mode = crate::app::UiMode::Normal;
+
+        // Routing `git.open_worktree` with null args (as palette/keymap does) opens the picker.
+        let outcome = app.route_resolved_command_with_origin(
+            "git.open_worktree".into(),
+            serde_json::Value::Null,
+            None,
+        );
+        assert!(matches!(outcome, FeedOutcome::Executed { .. }));
+        let picker = app
+            .git_worktree
+            .as_ref()
+            .expect("palette route must open worktree picker");
+        assert_eq!(picker.worktrees.len(), 2);
     }
 }

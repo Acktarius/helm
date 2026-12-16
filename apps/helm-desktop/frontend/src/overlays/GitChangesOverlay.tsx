@@ -292,6 +292,14 @@ export function GitChangesOverlay(props: { onClose: () => void; onJump: () => vo
   }
 
   function onKeyDown(event: KeyboardEvent) {
+    if (pendingStageConfirm()) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        void resolveStageConfirm(false);
+      }
+      return;
+    }
     if (event.target instanceof HTMLButtonElement && (event.key === "Enter" || event.key === " ")) return;
     const step: Record<string, () => void> = {
       ArrowDown: () => move(active() + 1),

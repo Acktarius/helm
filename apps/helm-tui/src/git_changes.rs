@@ -37,7 +37,7 @@ fn diff_kind(unstaged: char, other: bool) -> GitDiffKind {
 }
 
 impl App {
-    fn git_settings(&self) -> Option<(bool, bool, bool, helm_api::VcsBadgePosition)> {
+    pub(super) fn git_settings(&self) -> Option<(bool, bool, bool, helm_api::VcsBadgePosition)> {
         self.shell.with_workspace(|ws, registry, keymap| {
             match handle_query(Some(ws), registry, keymap, Query::GitSettings).ok()? {
                 QueryResult::GitSettings {
@@ -161,8 +161,13 @@ impl App {
             return FeedOutcome::Ignored;
         };
         if view.pending_stage_confirm.is_some() {
-            let confirmed = matches!(event.code, KeyCode::Char('y' | 'Y') | KeyCode::Enter);
-            if confirmed || matches!(event.code, KeyCode::Char('n' | 'N') | KeyCode::Esc) {
+            let no_mod = !event
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+            let confirmed =
+                no_mod && matches!(event.code, KeyCode::Char('y' | 'Y') | KeyCode::Enter);
+            let declined = no_mod && matches!(event.code, KeyCode::Char('n' | 'N') | KeyCode::Esc);
+            if confirmed || declined {
                 match self.git_index_command(Command::ConfirmGitStage { confirmed }) {
                     Ok(outcome) => Self::apply_git_view_index_outcome(&mut view, outcome),
                     Err(error) => {

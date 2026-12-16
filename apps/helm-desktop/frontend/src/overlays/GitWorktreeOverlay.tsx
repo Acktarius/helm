@@ -200,7 +200,10 @@ export function GitWorktreeOverlay(props: {
                     }}
                   >
                     <span class="git-revision__name">
-                      {wt.branch ?? (wt.detached ? "Detached HEAD" : wt.bare ? "Bare" : "Worktree")}
+                      {wt.branch
+                        ?? (wt.detached
+                          ? (wt.head ? `Detached HEAD (${wt.head.slice(0, 7)})` : "Detached HEAD")
+                          : wt.bare ? "Bare" : "Worktree")}
                     </span>
                     <span class="git-revision__summary">{wt.path}</span>
                     <Show when={worktreeStateBadges(wt).length > 0}>

@@ -1533,7 +1533,11 @@ impl App {
         // Any newly dispatched command cancels any pending user-command confirmation
         // so a second invocation never silently confirms without explicit y/Enter.
         self.pending_user_command_confirm = None;
-        self.pending_git_stage_confirm = None;
+        if self.pending_git_stage_confirm.take().is_some() {
+            let _ = self
+                .shell
+                .dispatch_command(Command::ConfirmGitStage { confirmed: false });
+        }
         // File dialogs normally prepare an action before dispatching it. Let
         // core refuse the command before any dialog can use the hidden list.
         if id.starts_with("file.") && id != "file.clipboard_offer_lost" && self.tree_is_focused() {
@@ -1702,23 +1706,6 @@ impl App {
         if let Some(user_id) = id.strip_prefix("user:") {
             return self.execute_user_command(user_id, false);
         }
-        if matches!(
-            id.as_str(),
-            "git.stage" | "git.unstage" | "git.open_worktree"
-        ) {
-            let result = self.shell.with_workspace(|ws, reg, _| {
-                handle_command(
-                    ws,
-                    reg,
-                    Command::Execute {
-                        id: id.clone(),
-                        args,
-                        binding_chord,
-                    },
-                )
-            });
-            return self.handle_git_stage_or_worktree_result(id, result);
-        }
         if id == "user_command.run" {
             let result = self.shell.with_workspace(|ws, reg, _| {
                 handle_command(
@@ -1847,6 +1834,14 @@ impl App {
     fn open_locations_picker(&mut self, args: serde_json::Value) -> Result<(), ApiError> {
         self.dispatch_execute("panel.drive_menu", args.clone())?;
         self.dispatch_execute("locations.list", serde_json::json!({ "refresh": false }))?;
+        if self
+            .git_settings()
+            .is_some_and(|(_, enabled, _, _)| enabled)
+        {
+            let _ = self.shell.with_workspace(|ws, reg, km| {
+                handle_query(Some(ws), reg, km, Query::GitWorktrees)
+            });
+        }
         let pane = serde_json::from_value::<helm_core::PaneArgs>(args)
             .map_err(|error| api_internal(format!("invalid panel.drive_menu args: {error}")))?
             .pane;
