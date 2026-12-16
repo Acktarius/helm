@@ -1,0 +1,94 @@
+## Purpose
+
+Protect free space on local drives by finding development data in place, coordinating participating jobs and safely reclaiming disposable output.
+
+## ADDED Requirements
+
+### Requirement: Protection needs explicit, scoped consent
+
+Helm SHALL let users select local drives, minimum free bytes per volume and monitored folders independently of managed locations. Monitoring SHALL grant no deletion rights. A single reviewed enable action SHALL show the scope, schedule and permanent consequences of each allowed category. Automation SHALL be off until confirmed. A missing or replaced drive SHALL suspend work for that volume.
+
+#### Scenario: Enable without a destination
+- **WHEN** a user approves a project directory and a free-space goal without any managed folders, shell profiles or agent integrations
+- **THEN** Helm can monitor and clean authorized disposable output there without changing file locations, tool configuration or environment variables
+
+#### Scenario: Review only
+- **WHEN** a user monitors a drive without authorizing automatic removal
+- **THEN** no scheduled check deletes files even if the drive falls below the goal
+
+#### Scenario: Drive letter reused
+- **WHEN** a different device appears at an enrolled path
+- **THEN** Helm reports the mismatch and performs no cleanup on that device
+
+### Requirement: Recovery responds to available space
+
+Helm SHALL evaluate each volume independently, account for outstanding commitments and react to a projected breach before the next check or an actual shortfall. Normal maintenance SHALL respect approved expirations and cache limits. Under pressure Helm SHALL prioritize expired disposable output, then cold verified build intermediates, then authorized cache excess. It SHALL stop at the recovery target or on exhaustion and report any remaining shortfall.
+
+#### Scenario: Rapid consumption
+- **WHEN** recent samples project that the next check will come too late
+- **THEN** Helm starts an early check for eligible data and warns if the reserve remains at risk
+
+#### Scenario: No safe candidates
+- **WHEN** only active or protected data remains on the constrained drive
+- **THEN** Helm reports the deficit and review options without touching protected data or cleaning an unrelated drive
+
+### Requirement: Participating jobs share a reserve
+
+Helm SHALL coordinate concurrent supervised requests across processes by volume identity. It SHALL reserve estimated growth atomically before launch, hold a request that cannot fit after safe recovery and support retry or cancellation. It SHALL release reservations on failed launch, cancellation before launch or confirmed job exit. Uncertain owners SHALL remain visible until resolved. This feature SHALL work without shell injection and SHALL distinguish uncoordinated external writes.
+
+#### Scenario: Two agents request the same space
+- **WHEN** a drive has 23 GiB free, a 15 GiB reserve and two simultaneous 6 GiB requests with nothing safe to remove
+- **THEN** only one job starts and the other reports a 4 GiB deficit
+- **AND** retry checks current free space and commitments again before launching
+
+#### Scenario: Several drives
+- **WHEN** a job needs space on two drives and one lacks capacity
+- **THEN** neither drive retains a partial reservation and the command has not started
+
+#### Scenario: External writer
+- **WHEN** an independent build consumes space without requesting it
+- **THEN** Helm remeasures the volume and reports pressure without claiming to have limited or stopped the build
+
+### Requirement: Only proven disposable data qualifies
+
+Helm SHALL require an approved scope and category, independent evidence of producer and disposable contents, and verified inactivity. It SHALL check identity, path, volume, links, recent writes, locks, active processes, pending jobs, tool references, retention, pins, Git state and project exclusions before destructive work. A name, age, cache marker or dead process alone SHALL NOT authorize removal. Failed or unavailable checks SHALL block removal with reasons.
+
+#### Scenario: Mixed Cargo output
+- **WHEN** two build trees contain cold incremental units, an active compiler output, the running desktop, a configured CLI and an unknown file
+- **THEN** only independently verified idle disposable units can be removed and the remaining files and their paths are preserved
+
+#### Scenario: Unsafe replacement
+- **WHEN** a candidate changes identity, gains a junction, receives a new write or becomes busy after preview
+- **THEN** Helm skips the affected unit, explains the change and never follows a link
+
+#### Scenario: Valuable or unclassified data
+- **WHEN** discovery finds source files, scratch, evidence, worktrees, installed dependencies, shared temp contents of unknown origin or virtual disks
+- **THEN** none is automatically deleted and reviewable costs are shown separately
+
+#### Scenario: Supported cache
+- **WHEN** an authorized cache exceeds its approved budget
+- **THEN** Helm uses only a verified tool-specific operation confined to that cache or reports why manual maintenance is required
+
+### Requirement: Permanent cleanup is bounded and auditable
+
+Helm SHALL execute only a current, authorized plan. Automatic removal requires saved consent and manual permanent removal requires confirmation. Helm SHALL delete eligible data in place without relocation, links or quarantine, using bounded cancellable background work. It SHALL revalidate every batch, persist partial outcomes and distinguish estimated bytes, removed items and observed free-space change. An interruption SHALL NOT authorize replay on a replacement tree.
+
+#### Scenario: Large tree and cancellation
+- **WHEN** an approved disposable unit exceeds 200,000 entries and cleanup is cancelled between batches
+- **THEN** unrelated commands remain available, completed work is reported and further deletion stops until a fresh eligibility check under current consent
+
+#### Scenario: Space has not returned
+- **WHEN** removal or another operation yields no increase in available bytes
+- **THEN** Helm does not count the estimated size as recovered space or admit a waiting job against it
+
+### Requirement: Headless protection and reversibility
+
+`helm-cli managed protect` SHALL expose status, configuration, discovery, preview, manual cleanup, checks, repair, supervised execution and disablement with JSON results. Settings SHALL have shared descriptions, validation with fixes and side-effect-free dry runs. Disabling protection SHALL revoke permission for future batches without discarding running job accounting or changing existing routing.
+
+#### Scenario: Agent previews a change
+- **WHEN** an agent requests a JSON dry run of configuration, repair, disablement or cleanup
+- **THEN** Helm returns proposed effects and blocked reasons without altering settings, files, tasks, reservations or hooks
+
+#### Scenario: Disable during cleanup
+- **WHEN** the user disables protection during background work
+- **THEN** no further batch starts and Helm reports what already completed and cannot be undone
