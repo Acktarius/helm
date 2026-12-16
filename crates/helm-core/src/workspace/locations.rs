@@ -597,6 +597,14 @@ impl Workspace {
             .list_locations(false)
             .into_iter()
             .find(|loc| loc.id == id)
+            .or_else(|| {
+                id.starts_with("git-worktree:").then(|| {
+                    self.worktree_locations(true)
+                        .into_iter()
+                        .map(|(loc, _)| loc)
+                        .find(|loc| loc.id == id)
+                })?
+            })
             .ok_or_else(|| CoreError::UnknownLocation(id.to_owned()))?;
         if location.kind == LocationKind::Managed && location.id.ends_with(":quarantine") {
             match helm_platform::fs_no_follow::metadata(&location.root) {

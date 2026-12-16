@@ -118,7 +118,9 @@ pub(crate) fn classify_listing_budget(
     if provider_kind == VfsProviderKind::Sftp {
         return ListingBudgetClass::Network;
     }
-    match longest_prefix_location(locations, path, |_| true).map(|location| location.kind) {
+    match longest_prefix_location(locations, path, |loc| loc.kind != LocationKind::GitWorktree)
+        .map(|location| location.kind)
+    {
         Some(LocationKind::Network | LocationKind::Remote) => ListingBudgetClass::Network,
         _ => ListingBudgetClass::Local,
     }

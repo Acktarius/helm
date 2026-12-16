@@ -7836,6 +7836,7 @@ fn format_location_kind(kind: helm_core::LocationKind) -> &'static str {
         helm_core::LocationKind::Network => "network",
         helm_core::LocationKind::Remote => "remote",
         helm_core::LocationKind::Managed => "managed",
+        helm_core::LocationKind::GitWorktree => "git-worktree",
     }
 }
 

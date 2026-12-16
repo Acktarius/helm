@@ -229,3 +229,34 @@ fn worktrees_appear_in_location_picker_and_open_location_respects_missing_state(
     assert!(gone.0.label.contains("missing"), "{}", gone.0.label);
     assert!(ws.open_location(&linked_loc.id, PaneSide::Right).is_err());
 }
+
+#[test]
+fn worktree_location_under_network_share_keeps_network_listing_budget() {
+    use crate::listing_deadline::{classify_listing_budget, ListingBudgetClass};
+    use helm_vfs::ProviderKind as VfsProviderKind;
+
+    let network = Location {
+        id: "loc:/mnt/share".into(),
+        label: "share".into(),
+        kind: LocationKind::Network,
+        root: PathBuf::from("/mnt/share"),
+        total_bytes: None,
+        available_bytes: None,
+        smb_identity: None,
+    };
+    let worktree = Location {
+        id: "git-worktree:/mnt/share/repo".into(),
+        label: "repo (main)".into(),
+        kind: LocationKind::GitWorktree,
+        root: PathBuf::from("/mnt/share/repo"),
+        total_bytes: None,
+        available_bytes: None,
+        smb_identity: None,
+    };
+    let nested = VPath::parse("/mnt/share/repo/src").expect("vpath");
+    assert_eq!(
+        classify_listing_budget(VfsProviderKind::Local, &nested, &[network, worktree]),
+        ListingBudgetClass::Network,
+        "GitWorktree location must never shadow an enclosing Network share"
+    );
+}

@@ -140,22 +140,22 @@ impl Workspace {
         // match the full path so archives keep their enclosing Location. Otherwise
         // the root is the enclosing mount: `/` on Unix, the drive on Windows, where
         // the breadcrumb's `/` is not a listable folder.
-        let (root, label) = longest_prefix_location(locations, &path, |_| true)
-            .filter(|location| {
-                matches!(location.kind, LocationKind::Network | LocationKind::Remote)
-            })
-            .and_then(|location| {
-                let root = VPath::from_os_path(&location.root).ok()?;
-                Some((root, location.label.clone()))
-            })
-            .unwrap_or_else(|| {
-                let root = self.folder_tree_mount_root(&path);
-                let label = root
-                    .segments()
-                    .last()
-                    .map_or_else(|| "/".into(), |name| name.display());
-                (root, label)
-            });
+        let (root, label) = longest_prefix_location(locations, &path, |loc| {
+            loc.kind != LocationKind::GitWorktree
+        })
+        .filter(|location| matches!(location.kind, LocationKind::Network | LocationKind::Remote))
+        .and_then(|location| {
+            let root = VPath::from_os_path(&location.root).ok()?;
+            Some((root, location.label.clone()))
+        })
+        .unwrap_or_else(|| {
+            let root = self.folder_tree_mount_root(&path);
+            let label = root
+                .segments()
+                .last()
+                .map_or_else(|| "/".into(), |name| name.display());
+            (root, label)
+        });
         Some(FollowTarget {
             root,
             label,

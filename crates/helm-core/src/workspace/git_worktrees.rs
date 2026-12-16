@@ -59,7 +59,9 @@ pub struct GitWorktreeOpenResult {
 
 #[derive(Default)]
 struct CachedWorktreeLocations {
-    source_dir: Option<PathBuf>,
+    /// Canonical root of the active worktree for which `entries` were listed.
+    /// Keying on worktree root keeps the cache warm while navigating subfolders.
+    worktree_root: Option<PathBuf>,
     entries: Vec<(Location, DriveAccess)>,
 }
 
@@ -74,25 +76,26 @@ impl GitWorktreesState {
             .cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.source_dir = None;
+        guard.worktree_root = None;
         guard.entries.clear();
     }
 
-    fn store(&self, source_dir: PathBuf, entries: Vec<(Location, DriveAccess)>) {
+    fn store(&self, worktree_root: PathBuf, entries: Vec<(Location, DriveAccess)>) {
         let mut guard = self
             .cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.source_dir = Some(source_dir);
+        guard.worktree_root = Some(worktree_root);
         guard.entries = entries;
     }
 
-    fn cached_for(&self, source_dir: &Path) -> Option<Vec<(Location, DriveAccess)>> {
+    fn cached_for_dir(&self, active_dir: &Path) -> Option<Vec<(Location, DriveAccess)>> {
         let guard = self
             .cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.source_dir.as_deref() == Some(source_dir) {
+        let root = guard.worktree_root.as_deref()?;
+        if dir_within_root(active_dir, root) {
             Some(guard.entries.clone())
         } else {
             None
@@ -106,12 +109,46 @@ pub(crate) fn worktree_location_id(path: &Path) -> String {
 }
 
 fn normalize_path_text(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
+    let text = strip_verbatim_prefix(path)
+        .to_string_lossy()
+        .replace('\\', "/");
     let stripped = text.trim_end_matches('/');
     if stripped.is_empty() {
         text
     } else {
         stripped.to_owned()
+    }
+}
+
+/// Remove Windows' `\\?\` verbatim prefix so pane paths and outcome strings
+/// match ordinary OS paths.
+fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(raw) = path.to_str() {
+            if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+                return PathBuf::from(format!(r"\\{unc}"));
+            }
+            if let Some(plain) = raw.strip_prefix(r"\\?\") {
+                return PathBuf::from(plain);
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+fn dir_within_root(dir: &Path, root: &Path) -> bool {
+    if dir.starts_with(root) {
+        return true;
+    }
+    let clean_dir = strip_verbatim_prefix(dir);
+    let clean_root = strip_verbatim_prefix(root);
+    if clean_dir.starts_with(&clean_root) {
+        return true;
+    }
+    match (std::fs::canonicalize(dir), std::fs::canonicalize(root)) {
+        (Ok(a), Ok(b)) => a.starts_with(&b),
+        _ => false,
     }
 }
 
@@ -188,17 +225,26 @@ fn to_location_entries(entries: &[WorktreeEntry]) -> Vec<(Location, DriveAccess)
         .collect()
 }
 
-fn relative_display(root: &Path, dir: &Path) -> String {
-    let rel = std::fs::canonicalize(dir)
-        .ok()
-        .and_then(|canon| canon.strip_prefix(root).ok().map(Path::to_path_buf))
-        .or_else(|| dir.strip_prefix(root).ok().map(Path::to_path_buf))
-        .unwrap_or_default();
+fn format_git_relative(rel: &Path) -> String {
     if rel.as_os_str().is_empty() {
         String::new()
     } else {
-        helm_vcs::file::git_path(&rel).unwrap_or_else(|_| rel.to_string_lossy().replace('\\', "/"))
+        helm_vcs::file::git_path(rel).unwrap_or_else(|_| rel.to_string_lossy().replace('\\', "/"))
     }
+}
+
+fn relative_display(root: &Path, dir: &Path) -> String {
+    let canon_rel = match (std::fs::canonicalize(dir), std::fs::canonicalize(root)) {
+        (Ok(canon_dir), Ok(canon_root)) => canon_dir
+            .strip_prefix(&canon_root)
+            .ok()
+            .map(Path::to_path_buf),
+        _ => None,
+    };
+    let rel = canon_rel
+        .or_else(|| dir.strip_prefix(root).ok().map(Path::to_path_buf))
+        .unwrap_or_default();
+    format_git_relative(&rel)
 }
 
 fn worktree_refused(id: &'static str, reason: impl Into<String>) -> CoreError {
@@ -241,13 +287,17 @@ impl Workspace {
             Err(err) => return GitWorktreesResult::Unavailable(err.to_string()),
         };
         self.git_worktrees
-            .store(directory.clone(), to_location_entries(&entries));
+            .store(root.clone(), to_location_entries(&entries));
 
         let repo_root = entries
             .iter()
             .find(|entry| entry.is_main)
-            .map(|entry| entry.path.to_string_lossy().into_owned())
-            .unwrap_or_else(|| root.to_string_lossy().into_owned());
+            .map(|entry| {
+                strip_verbatim_prefix(&entry.path)
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .unwrap_or_else(|| strip_verbatim_prefix(&root).to_string_lossy().into_owned());
         let current_relative_folder = relative_display(&root, &directory);
         let worktrees = entries
             .into_iter()
@@ -256,7 +306,9 @@ impl Workspace {
                 let can_open = entry.can_open();
                 GitWorktreeItem {
                     id: worktree_location_id(&entry.path),
-                    path: entry.path.to_string_lossy().into_owned(),
+                    path: strip_verbatim_prefix(&entry.path)
+                        .to_string_lossy()
+                        .into_owned(),
                     branch: entry.branch,
                     head: entry.head,
                     detached: entry.detached,
@@ -273,7 +325,7 @@ impl Workspace {
 
         GitWorktreesResult::Ready {
             repo_root,
-            current_worktree: root.to_string_lossy().into_owned(),
+            current_worktree: strip_verbatim_prefix(&root).to_string_lossy().into_owned(),
             current_relative_folder,
             worktrees,
         }
@@ -290,7 +342,9 @@ impl Workspace {
                 ),
             ));
         }
-        let nav_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let nav_root = strip_verbatim_prefix(
+            &std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()),
+        );
         let target = VPath::from_os_path(&nav_root).map_err(CoreError::Path)?;
         let index = self.column(pane).active_index();
         self.navigate_tab(pane, index, target, HistoryMode::Push)
@@ -346,32 +400,25 @@ impl Workspace {
     ) -> Result<GitWorktreeOpenResult> {
         let resolved = self.resolve_worktree_open_target(target)?;
         let target_side = side.unwrap_or_else(|| self.active_side().other());
-        let nav_path =
-            std::fs::canonicalize(&resolved.path).unwrap_or_else(|_| resolved.path.clone());
+        let nav_path = strip_verbatim_prefix(
+            &std::fs::canonicalize(&resolved.path).unwrap_or_else(|_| resolved.path.clone()),
+        );
         let vpath = VPath::from_os_path(&nav_path).map_err(CoreError::Path)?;
         let tab_index = self.column(target_side).active_index();
         self.navigate_tab(target_side, tab_index, vpath, HistoryMode::Push)?;
 
-        let rel_display = if resolved.relative_folder.as_os_str().is_empty() {
-            String::new()
-        } else {
-            helm_vcs::file::git_path(&resolved.relative_folder).unwrap_or_else(|_| {
-                resolved
-                    .relative_folder
-                    .to_string_lossy()
-                    .replace('\\', "/")
-            })
-        };
+        let rel_display = format_git_relative(&resolved.relative_folder);
+        let clean_root = strip_verbatim_prefix(&resolved.worktree_root);
         let message = resolved.fell_back_to_root.then(|| {
             format!(
                 "Folder '{}' does not exist in this worktree; opened worktree root ({}).",
                 rel_display,
-                resolved.worktree_root.display()
+                clean_root.display()
             )
         });
         Ok(GitWorktreeOpenResult {
             side: target_side,
-            worktree_root: resolved.worktree_root.to_string_lossy().into_owned(),
+            worktree_root: clean_root.to_string_lossy().into_owned(),
             opened_path: nav_path.to_string_lossy().into_owned(),
             relative_folder: rel_display,
             fell_back_to_root: resolved.fell_back_to_root,
@@ -381,6 +428,9 @@ impl Workspace {
 
     /// Cached worktree locations for the active pane's repository without
     /// spawning Git (safe for read-only `Query::Locations`).
+    ///
+    /// Reads the cached `git_changes.enabled` flag intentionally because this
+    /// helper takes `&self` and must never perform settings or Git I/O.
     pub(super) fn cached_worktree_locations(&self) -> Vec<(Location, DriveAccess)> {
         if !self.git_changes.enabled {
             return Vec::new();
@@ -389,12 +439,13 @@ impl Workspace {
             return Vec::new();
         };
         self.git_worktrees
-            .cached_for(&directory)
+            .cached_for_dir(&directory)
             .unwrap_or_default()
     }
 
-    /// Worktree locations for the active pane's repository, refreshing when
-    /// requested or when the active folder changed.
+    /// Worktree locations for the active pane's repository. Spawns Git only
+    /// when `refresh` is `true` so read-only callers using `list_locations(false)`
+    /// (such as `Query::Connections`) never pay process-spawn overhead.
     pub(super) fn worktree_locations(&self, refresh: bool) -> Vec<(Location, DriveAccess)> {
         if !self.git_changes.enabled {
             self.git_worktrees.clear();
@@ -405,19 +456,25 @@ impl Workspace {
             return Vec::new();
         };
         if !refresh {
-            if let Some(cached) = self.git_worktrees.cached_for(&directory) {
-                return cached;
-            }
+            return self
+                .git_worktrees
+                .cached_for_dir(&directory)
+                .unwrap_or_default();
         }
         let cancel = AtomicBool::new(false);
-        let entries = match helm_vcs::discover_optional(&directory, &cancel) {
-            Ok(Some(root)) => helm_vcs::worktrees::list_worktrees(&root, &cancel)
-                .map(|list| to_location_entries(&list))
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        };
-        self.git_worktrees.store(directory, entries.clone());
-        entries
+        match helm_vcs::discover_optional(&directory, &cancel) {
+            Ok(Some(root)) => {
+                let entries = helm_vcs::worktrees::list_worktrees(&root, &cancel)
+                    .map(|list| to_location_entries(&list))
+                    .unwrap_or_default();
+                self.git_worktrees.store(root, entries.clone());
+                entries
+            }
+            _ => {
+                self.git_worktrees.clear();
+                Vec::new()
+            }
+        }
     }
 }
 
