@@ -1,0 +1,51 @@
+{
+  "change": "git-stage-and-worktrees",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "vcs-git-staging: batched whole-file stage and unstage via Git executable",
+      "library": "crates/helm-vcs/src/index.rs",
+      "runtimeOwner": "crates/helm-core/src/workspace/git_staging.rs",
+      "writes": "Git index via git add / git restore --staged / git rm --cached + rescan trigger",
+      "reads": "Git status scan + HEAD check (rev-parse --verify -q HEAD^{commit})",
+      "uiConsumer": "helm-api GitIndexOutcome, GitStageConfirmationPrompt, desktop/TUI/CLI",
+      "evidence": "cargo test -p helm-vcs --lib index::"
+    },
+    {
+      "capability": "vcs-git-staging: overwrite confirmation for staged+unstaged files and post-action rescan",
+      "library": "crates/helm-core/src/workspace/git_staging.rs",
+      "runtimeOwner": "crates/helm-core/src/workspace/git_changes.rs",
+      "writes": "pending confirmation state + Scans::request_rescan",
+      "reads": "Workspace active selection, Git Changes rows, current Git scan",
+      "uiConsumer": "helm-api Command::StageGitFiles, ConfirmGitStage, UnstageGitFiles, Query::GitStagePrompt",
+      "evidence": "cargo test -p helm-core --lib git_staging"
+    },
+    {
+      "capability": "vcs-git-worktrees: list worktrees and open sibling worktree at same relative folder with root fallback",
+      "library": "crates/helm-vcs/src/worktrees.rs",
+      "runtimeOwner": "crates/helm-core/src/workspace/git_worktrees.rs",
+      "writes": "Opposite pane tab navigation (no branch change)",
+      "reads": "git worktree list --porcelain -z + directory existence check",
+      "uiConsumer": "helm-api Query::GitWorktrees, Command::OpenGitWorktree, GitWorktreeOpenOutcome",
+      "evidence": "cargo test -p helm-vcs --lib worktrees::"
+    },
+    {
+      "capability": "vcs-git-worktrees: active repository worktrees in location picker",
+      "library": "crates/helm-core/src/locations.rs",
+      "runtimeOwner": "crates/helm-core/src/workspace/locations.rs",
+      "writes": "Cached worktree location entries in Workspace",
+      "reads": "Active pane Git repository worktrees when [vcs] git enabled",
+      "uiConsumer": "helm-api LocationKind::GitWorktree, desktop LocationsOverlay, helm-tui locations, helm-cli",
+      "evidence": "cargo test -p helm-core --lib git_worktrees"
+    },
+    {
+      "capability": "product-loop: end-to-end helm-cli workspace staging, confirmation, unstaging, and sibling worktree fallback",
+      "library": "apps/helm-cli/src/lib.rs",
+      "runtimeOwner": "apps/helm-cli/tests/git_stage_and_worktrees.rs",
+      "writes": "Git index in temp repo + opposite pane navigation",
+      "reads": "git status --porcelain, helm-cli workspace directives",
+      "uiConsumer": "helm-cli, helm-desktop, helm-tui",
+      "evidence": "cargo test -p helm-cli --test integration git_stage_and_worktrees::"
+    }
+  ]
+}

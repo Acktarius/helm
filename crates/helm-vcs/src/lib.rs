@@ -89,6 +89,11 @@ pub fn discover_optional(directory: &Path, cancel: &AtomicBool) -> io::Result<Op
     }
 }
 
+/// Synchronously run a Git status scan for `root`.
+pub fn scan(root: &Path, cancel: &AtomicBool) -> io::Result<Status> {
+    scan_with_cancel(root, cancel)
+}
+
 fn scan_with_cancel(root: &Path, cancel: &AtomicBool) -> io::Result<Status> {
     let mut status = parse(&git(
         root,
@@ -479,6 +484,7 @@ mod ancestry;
 pub mod file;
 mod ignore;
 mod ignore_query;
+pub mod index;
 pub mod latest;
 mod markers;
 pub mod revision;

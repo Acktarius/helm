@@ -1,7 +1,7 @@
 ## 1. Staging
 
-- [ ] 1.1 Test and implement stage and unstage with a fake runner: batching, unborn HEAD, conflicts, index lock errors.
-- [ ] 1.2 Implement the confirmation for files with both staged and unstaged edits and the post-action rescan.
+- [x] 1.1 Test and implement stage and unstage with a fake runner: batching, unborn HEAD, conflicts, index lock errors.
+- [x] 1.2 Implement the confirmation for files with both staged and unstaged edits and the post-action rescan.
 
 ## 2. Worktrees
 

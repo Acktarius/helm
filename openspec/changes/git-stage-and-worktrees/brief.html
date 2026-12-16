@@ -1,0 +1,79 @@
+<!-- forge-brief-specs-hash:ff4d16182e3b79c8 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Brief — Git whole-file staging and sibling worktrees</title>
+<style>
+  body { font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1d1d1f; background: #fff; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.6rem; margin-bottom: .2rem; }
+  h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #ddd; padding-bottom: .2rem; }
+  code { background: #f3f3f3; padding: 0 .25rem; border-radius: 3px; }
+  li { margin: .25rem 0; }
+  .muted { color: #666; }
+</style>
+</head>
+<body>
+<h1>Git whole-file staging and sibling worktrees</h1>
+<p class="muted">Operator brief for the change <code>git-stage-and-worktrees</code>.</p>
+
+<h2>TL;DR</h2>
+<p>Stage and unstage marked whole files directly from Git Changes or an ordinary pane, and open any sibling Git worktree of the current repository in the opposite pane at the same relative folder (or its root with a clear fallback notice). Worktrees of the current repository also appear in the location picker.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li><strong>Whole-file stage and unstage</strong> from Git Changes or an ordinary pane, running through the installed Git executable with argv batching (never a shell) so hooks, filters, line-ending rules, and sparse checkout behave as configured.</li>
+  <li><strong>Safe overwrite confirmation</strong>: before staging, Helm reads the current status scan; if any selected file already has both staged and unstaged edits, Helm names those files and asks for confirmation, explaining that their staged version will be replaced and that Git index changes are not part of Helm's file undo. Declining runs no Git command and leaves the index untouched.</li>
+  <li><strong>Unborn-HEAD and error fidelity</strong>: unstaging uses <code>git restore --staged -- &lt;paths&gt;</code> and falls back to <code>git rm --cached -- &lt;paths&gt;</code> when the repository has no commits yet. Git errors (locked index, unmerged conflicts) are reported verbatim with affected files; Helm never retries or deletes lock files.</li>
+  <li><strong>Post-action rescan</strong>: after staging or unstaging, Helm requests a fresh scan and displays the resulting rows rather than assuming the outcome.</li>
+  <li><strong>Sibling worktree browsing</strong>: list worktrees via <code>git worktree list --porcelain -z</code> showing main, linked, branch/detached, locked, prunable, and missing states. Open a chosen worktree in the opposite pane at the same relative folder, falling back visibly to its root when that folder is absent; missing worktrees cannot be opened and opening never changes any branch.</li>
+  <li><strong>Location picker integration</strong>: worktrees of the current repository appear in the location picker across desktop, TUI, and <code>helm-cli</code>.</li>
+</ul>
+
+<h2>How it works</h2>
+<p><code>helm-vcs</code> gains two focused modules: <code>index</code> (runner-backed batched <code>git add</code>, <code>git restore --staged</code>, and unborn-HEAD <code>git rm --cached</code>) and <code>worktrees</code> (<code>git worktree list --porcelain -z</code> parser and relative-folder resolver). <code>helm-core</code> exposes gated commands (respecting <code>[vcs] git</code>), confirmation state, post-action rescans, and worktree location entries. <code>helm-api</code> adds commands, queries, and typed prompt/outcome shapes, and desktop, TUI, and <code>helm-cli</code> wire them without adding unreviewed default keymap chords.</p>
+<pre class="mermaid">
+flowchart LR
+  A[Marked whole files<br/>Pane or Git Changes] --> B[Read Git scan]
+  B --> C{Any file both staged<br/>and unstaged?}
+  C -- Yes &amp; unconfirmed --> D[Confirmation prompt<br/>names files + not undoable]
+  C -- No or confirmed --> E[Batched git add /<br/>restore --staged / rm --cached]
+  E --> F[Request rescan &amp;<br/>report non-undoable result]
+  G[Open sibling worktree] --> H[git worktree list --porcelain -z]
+  H --> I[Resolve relative folder<br/>or fallback to worktree root]
+  I --> J[Open opposite pane<br/>+ report fallback if used]
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>New commands in the registry and API: <code>git.stage</code>, <code>git.unstage</code>, <code>git.open_worktree</code>, plus stage confirmation handling and worktree query.</li>
+  <li>Git Changes and ordinary panes can stage and unstage marked whole files; results and prompts explicitly remind you that index changes are outside Helm's file undo.</li>
+  <li>The location picker lists worktrees of the active repository alongside drives, remotes, and managed folders.</li>
+  <li>No default global keymap bindings are added before review.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>Windows command-line length limits (~32 KiB) require conservative argv batching and literal pathspecs so filenames starting with dashes or glob characters are never misread.</li>
+  <li>Stale cached status scans could miss external edits before staging; staging reads fresh scan state so staged+unstaged overwrites are reliably caught.</li>
+  <li>All commands must remain strictly gated by <code>[vcs] git</code> and never run Git when Git integration is disabled.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Discarding working-tree edits, committing, hunk/partial staging, or network Git operations.</li>
+  <li>Creating, removing, locking, or pruning worktrees, or switching branches.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ol>
+  <li><strong>Group 1 — Staging</strong> (tasks 1.1–1.2): runner-backed batched stage/unstage (unborn HEAD, conflicts, index lock errors), staged+unstaged confirmation prompt, and post-action rescan.</li>
+  <li><strong>Group 2 — Worktrees</strong> (tasks 2.1–2.2): <code>git worktree list --porcelain -z</code> parser and relative-folder opening with root fallback, plus location picker entries.</li>
+  <li><strong>Group 3 — API and frontends</strong> (tasks 3.1–3.2): registry/API commands, prompt/query shapes, snapshots, and desktop, TUI, and <code>helm-cli</code> wiring (no unreviewed default key bindings).</li>
+  <li><strong>Group 4 — Product loop and docs</strong> (tasks 4.1–4.2): end-to-end <code>helm-cli workspace</code> verification on a real temp repo and updates to <code>docs/running-helm.md</code> and <code>docs/user-guide.md</code>.</li>
+</ol>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

@@ -47,6 +47,24 @@ impl GitChanges {
         }
         self.enabled = enabled;
     }
+
+    pub(super) fn active_worktree_root(&self) -> Option<&Path> {
+        match self.view.as_ref()?.root {
+            Root::Ready(ref root) => Some(&root.canonical_root),
+            _ => None,
+        }
+    }
+
+    pub(super) fn trigger_rescan(&mut self, root: &Path) {
+        if self
+            .view
+            .as_ref()
+            .is_some_and(|view| matches!(&view.root, Root::Ready(wt) if wt.canonical_root == root))
+        {
+            self.generation += 1;
+        }
+        self.markers.request_rescan(root);
+    }
 }
 
 struct View {
@@ -173,6 +191,7 @@ impl Workspace {
         self.git_changes.set_enabled(vcs.git);
         if !vcs.git {
             self.forget_git_file_views();
+            self.git_staging.clear();
         }
         vcs
     }
@@ -201,6 +220,7 @@ impl Workspace {
         self.git_changes.set_enabled(enabled);
         if !enabled {
             self.forget_git_file_views();
+            self.git_staging.clear();
         }
         Ok(())
     }

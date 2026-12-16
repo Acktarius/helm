@@ -113,6 +113,7 @@ mod git_file_diff;
 mod git_history;
 mod git_markers;
 mod git_revision;
+mod git_staging;
 mod svn_changes;
 #[cfg(test)]
 mod svn_workspace_tests;
@@ -185,6 +186,7 @@ pub use connection_attempts::{
 pub use connections::{AutoReconnectOptions, AutoReconnectReport};
 pub use dropped_favorites::{DroppedFavoriteOutcome, PreparedDroppedFavorite};
 pub use events::{EventBus, EventSubscription, TaggedEvent, WorkspaceEvent};
+pub use git_staging::{GitIndexActionKind, GitStageOutcome, GitStagePrompt, GIT_INDEX_UNDO_NOTICE};
 pub use history::History;
 pub use hotlist::{FavoriteWrite, FavoriteWriteFailure, FavoriteWriteOutcome};
 pub use hotlist::{Hotlist, HotlistEntry};
@@ -613,6 +615,7 @@ pub struct Workspace {
     git_history: git_history::GitHistory,
     git_blame: git_history::GitBlame,
     git_revisions: git_revision::GitRevisionMounts,
+    git_staging: git_staging::GitStagingState,
     last_compare_notice: Option<String>,
     sync: Option<directory_sync::scan::SyncSession>,
     sync_session_id: u64,
@@ -1121,6 +1124,7 @@ impl Workspace {
             git_history: Default::default(),
             git_blame: Default::default(),
             git_revisions: Default::default(),
+            git_staging: Default::default(),
             last_compare_notice: None,
             sync: None,
             sync_session_id: 0,
