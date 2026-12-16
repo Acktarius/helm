@@ -30,3 +30,7 @@ Developers still run out of space because Helm misses output created outside man
 ## Impact
 
 Changes span `helm-core`, `helm-platform`, `helm-api`, `helm-ops`, `helm-cli`, desktop, TUI, test fixtures, settings guides and native user schedulers. Existing files, hooks, scheduled policies, command IDs and saved plans retain their meaning. Upgrading grants no new deletion rights. No background service or new third-party dependency is assumed.
+
+## Decision record
+
+[ADR-0205](../../../../docs/adr/0205-protect-developer-storage-in-place.md) records the decision to protect developer storage in place and keep cleanup permission separate from tool routing.

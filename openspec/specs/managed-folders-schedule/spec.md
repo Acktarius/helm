@@ -1,7 +1,7 @@
 # managed-folders-schedule Specification
 
 ## Purpose
-TBD - created by archiving change managed-folders-schedule. Update Purpose after archive.
+Schedule daily managed-folder maintenance and independent free-space checks for the current user. Show when either task needs repair.
 
 ## Requirements
 
@@ -45,3 +45,19 @@ Settings and `helm-cli managed config` SHALL expose the daily check and the auto
 
 - **WHEN** the user turns on automatic set-aside for a location
 - **THEN** Helm states which folders it will move and when, and saves only after the user confirms
+
+### Requirement: Protection runs independently of daily quarantine
+
+With explicit enablement Helm SHALL install and verify a distinct user-level check that runs at least every five minutes while the scheduler is available, even with both UIs closed. It SHALL also evaluate protection at startup and around participating jobs. Overlapping checks SHALL coordinate per volume. The existing daily task, reports and legacy opt-ins SHALL retain their original scope.
+
+#### Scenario: Healthy steady state
+- **WHEN** a scheduled check sees ample headroom with a fresh inventory and no maintenance due
+- **THEN** it records health without walking project trees or creating a temporary session
+
+#### Scenario: Broken setup
+- **WHEN** installation fails, the task disappears, its command is stale or checks stop succeeding
+- **THEN** Helm identifies the affected drive and missing coverage, shows the last successful check if any and offers a reviewed repair without claiming healthy protection
+
+#### Scenario: Independent disablement
+- **WHEN** protection is turned off on a machine with an existing daily check
+- **THEN** only the protection task is removed and the previous daily configuration still operates as before
