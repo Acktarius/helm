@@ -1,9 +1,9 @@
-<!-- forge-brief-specs-hash:d380aa1486a19d1f -->
+<!-- forge-brief-specs-hash:777e77e308531160 -->
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><title>Developer Storage</title>
 <style>body{font:17px/1.5 system-ui;max-width:44rem;margin:3rem auto;padding:0 1rem;color:#203449}h2{font-size:1.15rem}aside{background:#e8f4f3;padding:1rem}strong{color:#116358}</style>
 <h1>Developer Storage</h1>
-<p>Choose a free-space goal and the places you work. Helm watches those drives even when its window is closed. Files stay where your tools put them.</p>
+<p>Choose a free-space goal and the places you work. With scheduled checks enabled, Helm checks those drives every five minutes even when its window is closed. Files stay where your tools put them.</p>
 <h2>Why change it?</h2>
 <p>A single build can fill a drive between daily checks. The old scanner could show zero bytes while still measuring gigabytes of files.</p>
 <h2>How it works</h2>
@@ -11,7 +11,7 @@
 <h2>What changes for you</h2>
 <p>Start in Developer Storage. Review what Helm may permanently delete or choose monitoring alone. See which files it skipped and why. Builds that request space can wait when another build needs it. Existing redirects have a separate removal preview.</p>
 <h2>Risks and limits</h2>
-<p>Removing intermediate files can slow the next build. <strong>Permanent cleanup has no undo.</strong> If ownership or inactivity is uncertain, Helm leaves the files alone. Other programs can still fill a disk.</p>
+<p>Removing intermediate files can slow the next build. <strong>Permanent cleanup has no undo.</strong> If ownership or inactivity is uncertain, Helm leaves the files alone. Helm shows cache usage and any known limits for review. It leaves cache files in place unless a tool can safely clean only the approved cache. Other programs can still fill a disk.</p>
 <h2>Out of scope</h2>
 <p>No mandatory hooks, directory moves, automatic removal of source, worktrees, installed dependencies or virtual disks.</p>
 <h2>Work overview</h2>
