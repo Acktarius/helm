@@ -1,0 +1,33 @@
+{
+  "change": "simplify-developer-storage",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Drive health and inventory",
+      "library": "crates/helm-core/src/managed/protection/cursor.rs",
+      "runtimeOwner": "Scheduled worker, startup and protect check",
+      "writes": "protection-history.json and inventory.json",
+      "reads": "Approved scopes and measured free bytes",
+      "uiConsumer": "Drive status and activity",
+      "evidence": "crates/helm-core/src/managed/protection/tests.rs"
+    },
+    {
+      "capability": "Tool detection and grants",
+      "library": "crates/helm-core/src/managed/protection/tools.rs",
+      "runtimeOwner": "ManagedStore::protect",
+      "writes": "protection.local.json",
+      "reads": "Local executable and project evidence",
+      "uiConsumer": "DeveloperStorage and terminal tool checklist",
+      "evidence": "apps/helm-desktop/frontend/src/overlays/DeveloperStorage.dom.test.ts"
+    },
+    {
+      "capability": "New output destinations",
+      "library": "crates/helm-core/src/managed/protection/routing.rs",
+      "runtimeOwner": "ManagedStore::protect and run_tool",
+      "writes": "Owned user cache variables and private child paths",
+      "reads": "Reviewed settings, original environment and lease",
+      "uiConsumer": "CLI configure and run, desktop and terminal review",
+      "evidence": "apps/helm-cli/tests/managed_protection.rs"
+    }
+  ]
+}

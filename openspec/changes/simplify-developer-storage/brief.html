@@ -1,0 +1,16 @@
+<!-- forge-brief-specs-hash:f3d725da1d7bb546 -->
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Developer Storage in Helm</title>
+<style>body{max-width:48rem;margin:auto;padding:2rem;color:#172734;background:#fff;font:1rem/1.55 system-ui}h2{font-size:1.2rem;margin-top:1.7rem}h1{line-height:1.1}</style>
+<h1>Keep room for your next build</h1>
+<p>Choose how much room to keep on each drive and where new files should go. Helm will show which tools it found and keep checking space while it scans your projects.</p>
+<h2>What you’ll get</h2><ul><li>All detected tools selected for monitoring, with one click to edit them later.</li><li>One optional home for new caches, builds and test files.</li><li>Separate readings for available space and scan progress.</li></ul>
+<h2>How it works</h2><p>Helm measures free space first. A background inventory picks up where it left off. When a drive is low, Helm checks that any approved files are still disposable before removing them.</p>
+<pre class="mermaid">flowchart LR
+ A[Measure space] --> B[Show readings]
+ B --> C[Resume inventory]
+ B --> D[Check shortfall]
+ D --> E[Verify permission and files]</pre>
+<h2>What changes for you</h2><p>Open Developer Storage in Settings. Review the folders and tools once. Newly discovered tools get monitoring in those folders. Approve redirects and permanent removal separately. Existing paths stay put.</p>
+<h2>Risks and open questions</h2><p>Programs can force their own paths and fill a drive faster than checks run. Helm reports gaps and suggests fixes. Permanent deletion has no undo.</p>
+<h2>Out of scope</h2><p>No automatic moves, global temp changes, new hooks or rewriting other projects.</p>
+<h2>Work overview</h2><ol><li>Shared settings and migration (3)</li><li>Space checks and inventory (5)</li><li>Tool selection (4)</li><li>New output paths (4)</li><li>Desktop and terminal controls (6)</li><li>Verification and guidance (5)</li></ol></html>

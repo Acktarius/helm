@@ -1,0 +1,21 @@
+{
+  "change": "simplify-developer-storage",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "Verify tool discovery, private output, exclusion and independent drive monitoring",
+      "cmd": "node scripts/ci/developer-storage.mjs",
+      "expect": "Verified in-place inventory"
+    },
+    {
+      "name": "Permanently remove a reviewed idle unit in place",
+      "cmd": "node scripts/ci/developer-storage-bench.mjs 300",
+      "expect": "removed: 303"
+    },
+    {
+      "name": "Stop a cleanup and refuse stale authorization after replacement",
+      "cmd": "node scripts/ci/developer-storage-bench.mjs 2500 --cancel",
+      "expect": "removed:"
+    }
+  ]
+}
