@@ -5381,6 +5381,110 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Stage marked whole files (or explicit worktree-relative `paths`) via the installed Git executable. Returns [`QueryResult::GitIndexOutcome`].",
+          "type": "object",
+          "required": [
+            "StageGitFiles"
+          ],
+          "properties": {
+            "StageGitFiles": {
+              "type": "object",
+              "properties": {
+                "confirmed": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "paths": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Confirm or decline a pending Git stage overwrite prompt.",
+          "type": "object",
+          "required": [
+            "ConfirmGitStage"
+          ],
+          "properties": {
+            "ConfirmGitStage": {
+              "type": "object",
+              "required": [
+                "confirmed"
+              ],
+              "properties": {
+                "confirmed": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Unstage marked whole files (or explicit worktree-relative `paths`) via the installed Git executable. Returns [`QueryResult::GitIndexOutcome`].",
+          "type": "object",
+          "required": [
+            "UnstageGitFiles"
+          ],
+          "properties": {
+            "UnstageGitFiles": {
+              "type": "object",
+              "properties": {
+                "paths": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Open a sibling Git worktree in `side` (default opposite pane) at the same relative folder, falling back visibly to its root when absent.",
+          "type": "object",
+          "required": [
+            "OpenGitWorktree"
+          ],
+          "properties": {
+            "OpenGitWorktree": {
+              "type": "object",
+              "required": [
+                "path"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "side": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/PaneSide"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "type": "object",
           "required": [
             "SetSvnEnabled"
@@ -20521,6 +20625,102 @@ expression: rendered
         }
       }
     },
+    "GitIndexAction": {
+      "description": "Which whole-file Git index action ran.",
+      "type": "string",
+      "enum": [
+        "stage",
+        "unstage"
+      ]
+    },
+    "GitIndexOutcome": {
+      "description": "Outcome of staging, confirming/declining staging, or unstaging whole files.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "prompt",
+            "status"
+          ],
+          "properties": {
+            "prompt": {
+              "$ref": "#/definitions/GitStageConfirmationPrompt"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "confirmation_required"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "action",
+            "batches",
+            "files",
+            "message",
+            "status",
+            "undo_notice",
+            "undoable",
+            "used_unborn_rm"
+          ],
+          "properties": {
+            "action": {
+              "$ref": "#/definitions/GitIndexAction"
+            },
+            "batches": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0.0
+            },
+            "files": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "applied"
+              ]
+            },
+            "undo_notice": {
+              "type": "string"
+            },
+            "undoable": {
+              "type": "boolean"
+            },
+            "used_unborn_rm": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "message",
+            "status"
+          ],
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "declined"
+              ]
+            }
+          }
+        }
+      ]
+    },
     "GitMarker": {
       "oneOf": [
         {
@@ -20713,6 +20913,40 @@ expression: rendered
         "unavailable"
       ]
     },
+    "GitStageConfirmationPrompt": {
+      "description": "Prompt returned before staging files that already have both staged and unstaged edits.",
+      "type": "object",
+      "required": [
+        "all_files",
+        "message",
+        "overwrite_files",
+        "undo_notice"
+      ],
+      "properties": {
+        "all_files": {
+          "description": "All worktree-relative paths that will be staged if confirmed.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "message": {
+          "description": "Plain-language confirmation message naming the files, explaining staged version replacement, and noting that index changes are not undoable.",
+          "type": "string"
+        },
+        "overwrite_files": {
+          "description": "Worktree-relative paths whose currently staged version will be replaced.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "undo_notice": {
+          "description": "Explicit statement that Git index changes are not part of Helm's file undo.",
+          "type": "string"
+        }
+      }
+    },
     "GitWindow": {
       "description": "Git data for an ordinary directory window.",
       "type": "object",
@@ -20767,6 +21001,162 @@ expression: rendered
           "$ref": "#/definitions/GitScanState"
         }
       }
+    },
+    "GitWorktreeInfo": {
+      "description": "One Git worktree entry returned by [`crate::Query::GitWorktrees`].",
+      "type": "object",
+      "required": [
+        "bare",
+        "can_open",
+        "detached",
+        "id",
+        "is_current",
+        "is_main",
+        "missing",
+        "path"
+      ],
+      "properties": {
+        "bare": {
+          "type": "boolean"
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "can_open": {
+          "type": "boolean"
+        },
+        "detached": {
+          "type": "boolean"
+        },
+        "head": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "is_current": {
+          "type": "boolean"
+        },
+        "is_main": {
+          "type": "boolean"
+        },
+        "locked": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "missing": {
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        },
+        "prunable": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "GitWorktreeOpenOutcome": {
+      "description": "Outcome of opening a sibling Git worktree in a pane.",
+      "type": "object",
+      "required": [
+        "fell_back_to_root",
+        "opened_path",
+        "relative_folder",
+        "side",
+        "worktree_root"
+      ],
+      "properties": {
+        "fell_back_to_root": {
+          "type": "boolean"
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "opened_path": {
+          "type": "string"
+        },
+        "relative_folder": {
+          "type": "string"
+        },
+        "side": {
+          "$ref": "#/definitions/PaneSide"
+        },
+        "worktree_root": {
+          "type": "string"
+        }
+      }
+    },
+    "GitWorktreesAnswer": {
+      "description": "Answer to [`crate::Query::GitWorktrees`].",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Disabled"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "Unavailable"
+          ],
+          "properties": {
+            "Unavailable": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Ready"
+          ],
+          "properties": {
+            "Ready": {
+              "type": "object",
+              "required": [
+                "current_relative_folder",
+                "current_worktree",
+                "repo_root",
+                "worktrees"
+              ],
+              "properties": {
+                "current_relative_folder": {
+                  "type": "string"
+                },
+                "current_worktree": {
+                  "type": "string"
+                },
+                "repo_root": {
+                  "type": "string"
+                },
+                "worktrees": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/GitWorktreeInfo"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
     },
     "GroupEntryOutcome": {
       "type": "object",
@@ -23023,6 +23413,13 @@ expression: rendered
           "type": "string",
           "enum": [
             "Managed"
+          ]
+        },
+        {
+          "description": "Git worktree of the active repository.",
+          "type": "string",
+          "enum": [
+            "GitWorktree"
           ]
         }
       ]
@@ -28569,6 +28966,20 @@ expression: rendered
           ]
         },
         {
+          "description": "Pending confirmation prompt for staging files with both staged and unstaged edits.",
+          "type": "string",
+          "enum": [
+            "GitStagePrompt"
+          ]
+        },
+        {
+          "description": "Worktrees of the active pane's Git repository with branch and state.",
+          "type": "string",
+          "enum": [
+            "GitWorktrees"
+          ]
+        },
+        {
           "description": "Read external VCS quick-actions setting and cached client installation state.",
           "type": "string",
           "enum": [
@@ -31254,6 +31665,61 @@ expression: rendered
           "properties": {
             "GitRevisions": {
               "$ref": "#/definitions/GitRevisionsAnswer"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "GitIndexOutcome"
+          ],
+          "properties": {
+            "GitIndexOutcome": {
+              "$ref": "#/definitions/GitIndexOutcome"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "GitStagePrompt"
+          ],
+          "properties": {
+            "GitStagePrompt": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/GitStageConfirmationPrompt"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "GitWorktrees"
+          ],
+          "properties": {
+            "GitWorktrees": {
+              "$ref": "#/definitions/GitWorktreesAnswer"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "GitWorktreeOpened"
+          ],
+          "properties": {
+            "GitWorktreeOpened": {
+              "$ref": "#/definitions/GitWorktreeOpenOutcome"
             }
           },
           "additionalProperties": false

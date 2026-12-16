@@ -1337,6 +1337,28 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             None => Ok(()),
         },
     )?;
+    registry.attach_handler::<Option<helm_api::GitStageArgs>, _>(
+        CommandId::new("git.stage"),
+        |ws, args| {
+            let args = args.unwrap_or_default();
+            ws.stage_git_files(args.paths, args.confirmed).map(|_| ())
+        },
+    )?;
+    registry.attach_handler::<Option<helm_api::GitUnstageArgs>, _>(
+        CommandId::new("git.unstage"),
+        |ws, args| {
+            let args = args.unwrap_or_default();
+            ws.unstage_git_files(args.paths).map(|_| ())
+        },
+    )?;
+    registry.attach_handler::<Option<helm_api::OpenGitWorktreeArgs>, _>(
+        CommandId::new("git.open_worktree"),
+        |ws, args| match args {
+            Some(args) => ws.open_git_worktree(&args.path, args.side).map(|_| ()),
+            // No args: UI entry-point no-op (ADR-0051); shell opens the worktree picker.
+            None => Ok(()),
+        },
+    )?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("compare.cancel"), |ws, _: NoArgs| {
         ws.cancel_file_diff()
     })?;

@@ -12,6 +12,7 @@ import { captureFolderContext, requiresHotlistPicker, showProjectPlacesFile } fr
 import {
   opensFindPanelWithoutExecute,
   opensGitRevisionPickerWithoutExecute,
+  opensGitWorktreePickerWithoutExecute,
   opensProjectPickerWithoutExecute,
   opensQuickMenuWithoutExecute,
 } from "./overlays/routing";
@@ -81,6 +82,7 @@ export async function routeShellCommand(
     || opensQuickMenuWithoutExecute(id)
     || opensProjectPickerWithoutExecute(id)
     || opensGitRevisionPickerWithoutExecute(id)
+    || opensGitWorktreePickerWithoutExecute(id)
   ) {
     dependencies.onExecuted(id);
     return { kind: "executed" };

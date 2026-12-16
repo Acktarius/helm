@@ -672,6 +672,9 @@ fn handle_command_core(
                     workspace.clear_recent_folders(),
                 )));
             }
+            if id == "git.stage" || id == "git.unstage" || id == "git.open_worktree" {
+                return execute_git_stage_or_worktree(workspace, registry, id, args);
+            }
             if id == "user_command.run" {
                 registry.validate_args(&id, &args)?;
                 let parsed: crate::command::UserCommandRunArgs = serde_json::from_value(args)
@@ -1119,6 +1122,30 @@ fn handle_command_core(
         Command::OpenGitRevision { rev, side } => {
             workspace.open_git_revision(&rev, side)?;
             Ok(None)
+        }
+        Command::StageGitFiles { paths, confirmed } => {
+            let outcome = workspace.stage_git_files(paths, confirmed)?;
+            Ok(Some(QueryResult::GitIndexOutcome(
+                to_api_git_index_outcome(outcome),
+            )))
+        }
+        Command::ConfirmGitStage { confirmed } => {
+            let outcome = workspace.confirm_git_stage(confirmed)?;
+            Ok(Some(QueryResult::GitIndexOutcome(
+                to_api_git_index_outcome(outcome),
+            )))
+        }
+        Command::UnstageGitFiles { paths } => {
+            let outcome = workspace.unstage_git_files(paths)?;
+            Ok(Some(QueryResult::GitIndexOutcome(
+                to_api_git_index_outcome(outcome),
+            )))
+        }
+        Command::OpenGitWorktree { path, side } => {
+            let outcome = workspace.open_git_worktree(&path, side)?;
+            Ok(Some(QueryResult::GitWorktreeOpened(
+                to_api_git_worktree_opened(outcome),
+            )))
         }
         Command::SetSvnEnabled { enabled } => {
             workspace.set_svn_enabled(enabled)?;
@@ -2190,6 +2217,20 @@ fn handle_query_core(
         Query::GitRevisions => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::GitRevisions(workspace.query_git_revisions()))
+        }
+        Query::GitStagePrompt => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::GitStagePrompt(
+                workspace
+                    .pending_git_stage_prompt()
+                    .map(to_api_git_stage_prompt),
+            ))
+        }
+        Query::GitWorktrees => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::GitWorktrees(to_api_git_worktrees(
+                workspace.list_git_worktrees(),
+            )))
         }
         Query::SvnSettings => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
@@ -3542,8 +3583,144 @@ fn to_api_location_kind(kind: crate::LocationKind) -> ApiLocationKind {
         crate::LocationKind::Network => ApiLocationKind::Network,
         crate::LocationKind::Remote => ApiLocationKind::Remote,
         crate::LocationKind::Managed => ApiLocationKind::Managed,
-        // Group 3 (Task 3.1) adds `ApiLocationKind::GitWorktree` and updates API snapshots.
-        crate::LocationKind::GitWorktree => ApiLocationKind::Local,
+        crate::LocationKind::GitWorktree => ApiLocationKind::GitWorktree,
+    }
+}
+
+fn execute_git_stage_or_worktree(
+    workspace: &mut Workspace,
+    registry: &Registry<Workspace>,
+    id: String,
+    args: serde_json::Value,
+) -> Result<Option<QueryResult>> {
+    registry.validate_args(&id, &args)?;
+    let parse_error = |error: serde_json::Error| CoreError::InvalidArguments {
+        id: id.clone(),
+        message: error.to_string(),
+    };
+    match id.as_str() {
+        "git.stage" => {
+            let parsed: Option<helm_api::GitStageArgs> =
+                serde_json::from_value(args).map_err(parse_error)?;
+            let parsed = parsed.unwrap_or_default();
+            let outcome = workspace.stage_git_files(parsed.paths, parsed.confirmed)?;
+            Ok(Some(QueryResult::GitIndexOutcome(
+                to_api_git_index_outcome(outcome),
+            )))
+        }
+        "git.unstage" => {
+            let parsed: Option<helm_api::GitUnstageArgs> =
+                serde_json::from_value(args).map_err(parse_error)?;
+            let parsed = parsed.unwrap_or_default();
+            let outcome = workspace.unstage_git_files(parsed.paths)?;
+            Ok(Some(QueryResult::GitIndexOutcome(
+                to_api_git_index_outcome(outcome),
+            )))
+        }
+        _ => {
+            let parsed: Option<helm_api::OpenGitWorktreeArgs> =
+                serde_json::from_value(args).map_err(parse_error)?;
+            match parsed {
+                Some(args) => {
+                    let outcome = workspace.open_git_worktree(&args.path, args.side)?;
+                    Ok(Some(QueryResult::GitWorktreeOpened(
+                        to_api_git_worktree_opened(outcome),
+                    )))
+                }
+                None => Ok(None),
+            }
+        }
+    }
+}
+
+fn to_api_git_stage_prompt(prompt: crate::GitStagePrompt) -> helm_api::GitStageConfirmationPrompt {
+    helm_api::GitStageConfirmationPrompt {
+        overwrite_files: prompt.overwrite_files,
+        all_files: prompt.all_files,
+        message: prompt.message,
+        undo_notice: prompt.undo_notice,
+    }
+}
+
+fn to_api_git_index_outcome(outcome: crate::GitStageOutcome) -> helm_api::GitIndexOutcome {
+    match outcome {
+        crate::GitStageOutcome::ConfirmationRequired(prompt) => {
+            helm_api::GitIndexOutcome::ConfirmationRequired {
+                prompt: to_api_git_stage_prompt(prompt),
+            }
+        }
+        crate::GitStageOutcome::Applied {
+            action,
+            files,
+            batches,
+            used_unborn_rm,
+            undoable,
+            undo_notice,
+            message,
+        } => helm_api::GitIndexOutcome::Applied {
+            action: match action {
+                crate::GitIndexActionKind::Stage => helm_api::GitIndexAction::Stage,
+                crate::GitIndexActionKind::Unstage => helm_api::GitIndexAction::Unstage,
+            },
+            files,
+            batches,
+            used_unborn_rm,
+            undoable,
+            undo_notice,
+            message,
+        },
+        crate::GitStageOutcome::Declined { message } => {
+            helm_api::GitIndexOutcome::Declined { message }
+        }
+    }
+}
+
+fn to_api_git_worktrees(result: crate::GitWorktreesResult) -> helm_api::GitWorktreesAnswer {
+    match result {
+        crate::GitWorktreesResult::Disabled => helm_api::GitWorktreesAnswer::Disabled,
+        crate::GitWorktreesResult::Unavailable(msg) => {
+            helm_api::GitWorktreesAnswer::Unavailable(msg)
+        }
+        crate::GitWorktreesResult::Ready {
+            repo_root,
+            current_worktree,
+            current_relative_folder,
+            worktrees,
+        } => helm_api::GitWorktreesAnswer::Ready {
+            repo_root,
+            current_worktree,
+            current_relative_folder,
+            worktrees: worktrees
+                .into_iter()
+                .map(|wt| helm_api::GitWorktreeInfo {
+                    id: wt.id,
+                    path: wt.path,
+                    branch: wt.branch,
+                    head: wt.head,
+                    detached: wt.detached,
+                    bare: wt.bare,
+                    is_main: wt.is_main,
+                    is_current: wt.is_current,
+                    locked: wt.locked,
+                    prunable: wt.prunable,
+                    missing: wt.missing,
+                    can_open: wt.can_open,
+                })
+                .collect(),
+        },
+    }
+}
+
+fn to_api_git_worktree_opened(
+    result: crate::GitWorktreeOpenResult,
+) -> helm_api::GitWorktreeOpenOutcome {
+    helm_api::GitWorktreeOpenOutcome {
+        side: result.side,
+        worktree_root: result.worktree_root,
+        opened_path: result.opened_path,
+        relative_folder: result.relative_folder,
+        fell_back_to_root: result.fell_back_to_root,
+        message: result.message,
     }
 }
 
@@ -6314,7 +6491,7 @@ mod dispatch_tests {
                 crate::LocationKind::Network => helm_api::LocationKind::Network,
                 crate::LocationKind::Remote => helm_api::LocationKind::Remote,
                 crate::LocationKind::Managed => helm_api::LocationKind::Managed,
-                crate::LocationKind::GitWorktree => helm_api::LocationKind::Local,
+                crate::LocationKind::GitWorktree => helm_api::LocationKind::GitWorktree,
             };
             assert_eq!(info.kind, expected_kind);
             let cached_access = fixture_entries

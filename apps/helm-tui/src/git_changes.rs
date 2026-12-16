@@ -1,6 +1,9 @@
+use std::collections::BTreeSet;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use helm_api::{
-    Command, GitChangesPage, GitDiffKind, GitMarker, GitScanState, GitWindow, Query, QueryResult,
+    Command, GitChangesPage, GitDiffKind, GitIndexOutcome, GitMarker, GitScanState,
+    GitStageConfirmationPrompt, GitWindow, Query, QueryResult,
 };
 use ratatui::{
     layout::Rect,
@@ -16,6 +19,10 @@ pub(super) struct GitView {
     selected: usize,
     /// Generation, index and unstaged marker of the row on screen.
     painted_jump: Option<(u64, usize, char)>,
+    painted_path: Option<String>,
+    marked: BTreeSet<String>,
+    pending_stage_confirm: Option<GitStageConfirmationPrompt>,
+    notice: Option<String>,
     error: Option<String>,
 }
 
@@ -121,15 +128,83 @@ impl App {
         })
     }
 
+    fn git_index_command(&self, command: Command) -> Result<Option<GitIndexOutcome>, String> {
+        match self.shell.dispatch_command(command) {
+            Ok(Some(QueryResult::GitIndexOutcome(outcome))) => Ok(Some(outcome)),
+            Ok(_) => Ok(None),
+            Err(error) => Err(format_api_error(&error)),
+        }
+    }
+
+    fn apply_git_view_index_outcome(view: &mut GitView, outcome: Option<GitIndexOutcome>) {
+        match outcome {
+            Some(GitIndexOutcome::ConfirmationRequired { prompt }) => {
+                view.pending_stage_confirm = Some(prompt);
+                view.notice = None;
+            }
+            Some(GitIndexOutcome::Applied { message, .. }) => {
+                view.pending_stage_confirm = None;
+                view.marked.clear();
+                view.painted_jump = None;
+                view.notice = Some(message);
+            }
+            Some(GitIndexOutcome::Declined { message }) => {
+                view.pending_stage_confirm = None;
+                view.notice = Some(message);
+            }
+            None => {}
+        }
+    }
+
     pub(super) fn handle_git_key(&mut self, event: KeyEvent) -> FeedOutcome {
         let Some(mut view) = self.git_view.take() else {
             return FeedOutcome::Ignored;
         };
+        if view.pending_stage_confirm.is_some() {
+            let confirmed = matches!(event.code, KeyCode::Char('y' | 'Y') | KeyCode::Enter);
+            if confirmed || matches!(event.code, KeyCode::Char('n' | 'N') | KeyCode::Esc) {
+                match self.git_index_command(Command::ConfirmGitStage { confirmed }) {
+                    Ok(outcome) => Self::apply_git_view_index_outcome(&mut view, outcome),
+                    Err(error) => {
+                        view.pending_stage_confirm = None;
+                        view.error = Some(error);
+                    }
+                }
+            }
+            self.git_view = Some(view);
+            return FeedOutcome::Ignored;
+        }
         if event.code == KeyCode::Esc {
             return FeedOutcome::Ignored;
         }
         view.error = None;
-        if event.code == KeyCode::Char('r') {
+        view.notice = None;
+        if event.code == KeyCode::Char(' ') {
+            if let Some(path) = view.painted_path.clone() {
+                if !view.marked.remove(&path) {
+                    view.marked.insert(path);
+                }
+            }
+        } else if matches!(event.code, KeyCode::Char('s' | 'S')) {
+            let paths = Self::git_view_target_paths(&view);
+            if !paths.is_empty() {
+                match self.git_index_command(Command::StageGitFiles {
+                    paths: Some(paths),
+                    confirmed: false,
+                }) {
+                    Ok(outcome) => Self::apply_git_view_index_outcome(&mut view, outcome),
+                    Err(error) => view.error = Some(error),
+                }
+            }
+        } else if matches!(event.code, KeyCode::Char('u' | 'U')) {
+            let paths = Self::git_view_target_paths(&view);
+            if !paths.is_empty() {
+                match self.git_index_command(Command::UnstageGitFiles { paths: Some(paths) }) {
+                    Ok(outcome) => Self::apply_git_view_index_outcome(&mut view, outcome),
+                    Err(error) => view.error = Some(error),
+                }
+            }
+        } else if event.code == KeyCode::Char('r') {
             view.painted_jump = None;
             if let Err(error) = self.git_command(Command::RefreshGitChanges) {
                 view.error = Some(error);
@@ -179,6 +254,13 @@ impl App {
         FeedOutcome::Ignored
     }
 
+    fn git_view_target_paths(view: &GitView) -> Vec<String> {
+        if !view.marked.is_empty() {
+            return view.marked.iter().cloned().collect();
+        }
+        view.painted_path.iter().cloned().collect()
+    }
+
     fn git_page_size(&self) -> usize {
         usize::from(self.palette_size.get().1.saturating_sub(7)).clamp(1, 250)
     }
@@ -190,6 +272,9 @@ impl App {
         };
         let mut selected = view.selected;
         let error_message = view.error.clone();
+        let notice_message = view.notice.clone();
+        let confirm_prompt = view.pending_stage_confirm.clone();
+        let marked = view.marked.clone();
         let mut offset = selected / page_size * page_size;
         let mut page = self.git_page(offset, page_size);
         if let GitChangesPage::Ready {
@@ -212,6 +297,12 @@ impl App {
             }
         }
         if let Some(view) = self.git_view.as_mut() {
+            view.painted_path = match &page {
+                GitChangesPage::Ready { rows, .. } => {
+                    rows.get(selected - offset).map(|shown| shown.path.clone())
+                }
+                _ => None,
+            };
             view.painted_jump = match &page {
                 GitChangesPage::Ready {
                     generation,
@@ -265,6 +356,7 @@ impl App {
                 }
                 for (index, row) in rows.iter().enumerate() {
                     let cursor = if offset + index == selected { ">" } else { " " };
+                    let mark = if marked.contains(&row.path) { "*" } else { " " };
                     let original = row
                         .original
                         .as_ref()
@@ -272,7 +364,7 @@ impl App {
                         .unwrap_or_default();
                     let conflict = if row.conflict { " (conflict)" } else { "" };
                     lines.push(format!(
-                        "{cursor} {} {} {original}{}{conflict}",
+                        "{cursor}{mark} {} {} {original}{}{conflict}",
                         row.staged,
                         row.unstaged,
                         row.path.escape_debug()
@@ -281,8 +373,16 @@ impl App {
                 lines
             }
         };
+        if let Some(prompt) = confirm_prompt {
+            lines.push(format!(
+                "Confirm [y/Enter replace staged, n/Esc cancel]: {}",
+                prompt.message
+            ));
+        } else if let Some(notice) = notice_message {
+            lines.push(notice);
+        }
         lines.push(error_message.unwrap_or_else(|| {
-            "Staged / unstaged · PgUp/PgDn Page · Enter Jump · F3 Diff (Shift: other side) · R Refresh · Esc Close".into()
+            "Space Mark · S Stage · U Unstage · PgUp/PgDn Page · Enter Jump · F3 Diff · R Refresh · Esc Close".into()
         }));
         frame.render_widget(
             Paragraph::new(lines.join("\n"))

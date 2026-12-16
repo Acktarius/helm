@@ -11,6 +11,8 @@ mod git_changes;
 mod git_history;
 #[path = "git_revision.rs"]
 mod git_revision;
+#[path = "git_worktrees.rs"]
+mod git_worktrees;
 #[path = "svn_changes.rs"]
 mod svn_changes;
 #[cfg(test)]
@@ -712,11 +714,13 @@ pub struct App {
     git_view: Option<git_changes::GitView>,
     git_history: Option<git_history::GitHistoryView>,
     git_revision: Option<git_revision::GitRevisionPicker>,
+    git_worktree: Option<git_worktrees::GitWorktreePicker>,
     svn_view: Option<svn_changes::SvnView>,
     git_setting: Option<bool>,
     svn_setting: Option<bool>,
     vcs_quick_actions_setting: bool,
     pending_user_command_confirm: Option<helm_api::UserCommandRunPlan>,
+    pending_git_stage_confirm: Option<helm_api::GitStageConfirmationPrompt>,
     help: Option<HelpScreen>,
     help_return: bool,
     connections: Option<ConnectionManagerState>,
@@ -951,11 +955,13 @@ impl App {
             git_view: None,
             git_history: None,
             git_revision: None,
+            git_worktree: None,
             svn_view: None,
             git_setting: None,
             svn_setting: None,
             vcs_quick_actions_setting: true,
             pending_user_command_confirm: None,
+            pending_git_stage_confirm: None,
             help: None,
             help_return: false,
             connections: None,
@@ -1527,6 +1533,7 @@ impl App {
         // Any newly dispatched command cancels any pending user-command confirmation
         // so a second invocation never silently confirms without explicit y/Enter.
         self.pending_user_command_confirm = None;
+        self.pending_git_stage_confirm = None;
         // File dialogs normally prepare an action before dispatching it. Let
         // core refuse the command before any dialog can use the hidden list.
         if id.starts_with("file.") && id != "file.clipboard_offer_lost" && self.tree_is_focused() {
@@ -1694,6 +1701,23 @@ impl App {
         }
         if let Some(user_id) = id.strip_prefix("user:") {
             return self.execute_user_command(user_id, false);
+        }
+        if matches!(
+            id.as_str(),
+            "git.stage" | "git.unstage" | "git.open_worktree"
+        ) {
+            let result = self.shell.with_workspace(|ws, reg, _| {
+                handle_command(
+                    ws,
+                    reg,
+                    Command::Execute {
+                        id: id.clone(),
+                        args,
+                        binding_chord,
+                    },
+                )
+            });
+            return self.handle_git_stage_or_worktree_result(id, result);
         }
         if id == "user_command.run" {
             let result = self.shell.with_workspace(|ws, reg, _| {
@@ -3330,6 +3354,29 @@ impl App {
             self.open_git_revision_picker();
             return self.record_outcome(FeedOutcome::Executed { id: id.to_string() });
         }
+        if id == "git.open_worktree"
+            && args
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(|path| path.trim().is_empty())
+        {
+            self.open_git_worktree_picker();
+            return self.record_outcome(FeedOutcome::Executed { id: id.to_string() });
+        }
+        if matches!(id, "git.stage" | "git.unstage" | "git.open_worktree") {
+            let result = self.shell.with_workspace(|ws, reg, _| {
+                handle_command(
+                    ws,
+                    reg,
+                    Command::Execute {
+                        id: id.to_owned(),
+                        args,
+                        binding_chord,
+                    },
+                )
+            });
+            return self.handle_git_stage_or_worktree_result(id.to_owned(), result);
+        }
         if matches!(
             id,
             "sync.apply" | "sync.preview" | "sync.set_action" | "sync.cancel" | "compare.cancel"
@@ -3608,6 +3655,9 @@ impl App {
         if self.git_revision.is_some() {
             return self.handle_git_revision_key(event);
         }
+        if self.git_worktree.is_some() {
+            return self.handle_git_worktree_key(event);
+        }
         if self.svn_view.is_some() {
             return self.handle_svn_key(event);
         }
@@ -3814,6 +3864,11 @@ impl App {
 
         // A place result stays in the status line until the next key.
         self.place_notice = None;
+        if self.pending_git_stage_confirm.take().is_some() {
+            let confirmed = matches!(event.code, KeyCode::Char('y' | 'Y') | KeyCode::Enter)
+                && event.modifiers.is_empty();
+            return self.resolve_git_stage_confirm(confirmed);
+        }
         if let Some(plan) = self.pending_user_command_confirm.take() {
             if matches!(event.code, KeyCode::Char('y' | 'Y') | KeyCode::Enter)
                 && event.modifiers.is_empty()
@@ -3885,6 +3940,7 @@ impl App {
             && self.git_view.is_none()
             && self.git_history.is_none()
             && self.git_revision.is_none()
+            && self.git_worktree.is_none()
             && self.svn_view.is_none()
             && self.relocation.is_none()
             && self.network_dialog.is_none()
@@ -8603,6 +8659,10 @@ impl App {
         }
         if self.git_revision.is_some() {
             self.draw_git_revision(frame, area, &theme);
+            return;
+        }
+        if self.git_worktree.is_some() {
+            self.draw_git_worktree(frame, area, &theme);
             return;
         }
         if self.svn_view.is_some() {
@@ -14143,6 +14203,15 @@ impl App {
         if let Some(err) = &self.last_error {
             return Some((format!("Error: {err}"), theme.failure));
         }
+        if let Some(prompt) = &self.pending_git_stage_confirm {
+            return Some((
+                format!(
+                    "Confirm stage [y/Enter replace, Esc/n cancel]: {}",
+                    prompt.message
+                ),
+                theme.warning,
+            ));
+        }
         if let Some(plan) = &self.pending_user_command_confirm {
             let args = if plan.args.is_empty() {
                 String::new()
@@ -14235,6 +14304,7 @@ impl App {
                     }
                     helm_api::UserCommandRunOutcome::StartedCapture { plan, .. } => {
                         self.pending_user_command_confirm = None;
+                        self.pending_git_stage_confirm = None;
                         self.refresh_dock_output();
                         self.place_notice = Some(format!("Running {}", plan.title));
                     }
@@ -14242,6 +14312,7 @@ impl App {
                     | helm_api::UserCommandRunOutcome::LaunchedTerminal { plan }
                     | helm_api::UserCommandRunOutcome::DryRun { plan } => {
                         self.pending_user_command_confirm = None;
+                        self.pending_git_stage_confirm = None;
                         self.place_notice = Some(format!("Launched {}", plan.title));
                     }
                 }
@@ -14249,10 +14320,12 @@ impl App {
             }
             Ok(_) => {
                 self.pending_user_command_confirm = None;
+                self.pending_git_stage_confirm = None;
                 self.record_outcome(FeedOutcome::Executed { id })
             }
             Err(err) => {
                 self.pending_user_command_confirm = None;
+                self.pending_git_stage_confirm = None;
                 self.record_outcome(FeedOutcome::Failed {
                     message: format_actionable_api_error(&err),
                 })

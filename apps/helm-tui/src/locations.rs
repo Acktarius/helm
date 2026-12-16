@@ -20,10 +20,17 @@ impl From<LocationInfo> for LocationRow {
             label: location.label,
             kind: kind_label(location.kind),
             root: location.root.as_str().to_string(),
-            capacity: capacity_text(location.total_bytes, location.available_bytes),
+            capacity: if location.kind == LocationKind::GitWorktree
+                && location.availability == helm_api::LocationAvailability::Unavailable
+            {
+                "Missing".to_string()
+            } else {
+                capacity_text(location.total_bytes, location.available_bytes)
+            },
             group: match location.kind {
                 LocationKind::System | LocationKind::Local => "This device",
                 LocationKind::Managed => "Managed",
+                LocationKind::GitWorktree => "Git worktrees",
                 LocationKind::Network | LocationKind::Remote => "Other connected",
             },
             connection_id: None,
@@ -178,6 +185,7 @@ fn kind_label(kind: LocationKind) -> &'static str {
         LocationKind::Network => "Network",
         LocationKind::Remote => "Remote",
         LocationKind::Managed => "Managed",
+        LocationKind::GitWorktree => "Worktree",
     }
 }
 

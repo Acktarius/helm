@@ -11,7 +11,13 @@
 import { batch, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import { query } from "../api";
 import { coreCommands } from "../coreCommandGateway";
-import type { GitChangeRow, GitChangesPage, GitDiffKind } from "../generated/api";
+import type {
+  GitChangeRow,
+  GitChangesPage,
+  GitDiffKind,
+  GitIndexOutcome,
+  GitStageConfirmationPrompt,
+} from "../generated/api";
 import { markerLabel } from "../panel/gitMarkers";
 import { Glyph } from "./Glyph";
 import { gitMarkerTone, sameGitPage, splitChangePath, VCS_PAGE_SIZE, VCS_POLL_MS } from "./vcsChanges";
@@ -41,8 +47,11 @@ export function GitChangesOverlay(props: { onClose: () => void; onJump: () => vo
   const [polling, setPolling] = createSignal(false);
   const [scanPending, setScanPending] = createSignal(false);
   const [error, setError] = createSignal("");
-  const [action, setAction] = createSignal<"refresh" | "jump" | "diff">();
+  const [notice, setNotice] = createSignal("");
+  const [action, setAction] = createSignal<"refresh" | "jump" | "diff" | "stage" | "unstage">();
   const [highlight, setHighlight] = createSignal(0);
+  const [marked, setMarked] = createSignal<ReadonlySet<string>>(new Set());
+  const [pendingStageConfirm, setPendingStageConfirm] = createSignal<GitStageConfirmationPrompt | null>(null);
   const busy = () => action() !== undefined;
   let dialog: HTMLDialogElement | undefined;
   let revision = 0;
@@ -152,6 +161,87 @@ export function GitChangesOverlay(props: { onClose: () => void; onJump: () => vo
     }
   }
 
+  function selectedTargetPaths(): string[] {
+    const chosen = marked();
+    if (chosen.size > 0) return [...chosen];
+    const row = rows()[active()];
+    return row ? [row.path] : [];
+  }
+
+  function toggleMark(path: string) {
+    setMarked((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  }
+
+  function applyIndexOutcome(outcome: GitIndexOutcome) {
+    if (outcome.status === "confirmation_required") {
+      setPendingStageConfirm(outcome.prompt);
+      setNotice("");
+      return;
+    }
+    setPendingStageConfirm(null);
+    setNotice(outcome.message);
+    if (outcome.status === "applied") {
+      setMarked(new Set<string>());
+      showPage(offset());
+    }
+  }
+
+  async function stageSelected() {
+    const paths = selectedTargetPaths();
+    if (paths.length === 0 || busy()) return;
+    setAction("stage");
+    setError("");
+    try {
+      const result = await coreCommands.dispatch({ StageGitFiles: { paths, confirmed: false } });
+      if (result && typeof result === "object" && "GitIndexOutcome" in result) {
+        applyIndexOutcome(result.GitIndexOutcome);
+      }
+    } catch (failure) {
+      setError(String(failure));
+    } finally {
+      setAction(undefined);
+    }
+  }
+
+  async function resolveStageConfirm(confirmed: boolean) {
+    if (busy()) return;
+    setAction("stage");
+    setError("");
+    try {
+      const result = await coreCommands.dispatch({ ConfirmGitStage: { confirmed } });
+      if (result && typeof result === "object" && "GitIndexOutcome" in result) {
+        applyIndexOutcome(result.GitIndexOutcome);
+      }
+    } catch (failure) {
+      setError(String(failure));
+    } finally {
+      setAction(undefined);
+    }
+  }
+
+  async function unstageSelected() {
+    const paths = selectedTargetPaths();
+    if (paths.length === 0 || busy()) return;
+    setAction("unstage");
+    setError("");
+    setPendingStageConfirm(null);
+    try {
+      const result = await coreCommands.dispatch({ UnstageGitFiles: { paths } });
+      if (result && typeof result === "object" && "GitIndexOutcome" in result) {
+        applyIndexOutcome(result.GitIndexOutcome);
+      }
+    } catch (failure) {
+      setError(String(failure));
+    } finally {
+      setAction(undefined);
+    }
+  }
+
   const ready = () => {
     const current = page();
     return typeof current === "object" && "Ready" in current ? current.Ready : undefined;
@@ -211,6 +301,14 @@ export function GitChangesOverlay(props: { onClose: () => void; onJump: () => vo
       PageDown: () => { if (canNext()) showPage(offset() + VCS_PAGE_SIZE); },
       PageUp: () => { if (canPrevious()) showPage(offset() - VCS_PAGE_SIZE); },
       Enter: () => open(active()),
+      " ": () => {
+        const row = rows()[active()];
+        if (row) toggleMark(row.path);
+      },
+      s: () => { void stageSelected(); },
+      S: () => { void stageSelected(); },
+      u: () => { void unstageSelected(); },
+      U: () => { void unstageSelected(); },
     };
     const handler = event.ctrlKey && event.key.toLowerCase() === "r"
       ? () => { if (canRefresh()) void refresh(); }
@@ -406,6 +504,9 @@ export function GitChangesOverlay(props: { onClose: () => void; onJump: () => vo
                           }}
                         </For>
                         <span class="git-changes__path">
+                          <Show when={marked().has(row.path)}>
+                            <span class="git-changes__marked" aria-label="Marked">* </span>
+                          </Show>
                           <span class="git-changes__name">{path.name}</span>
                           <Show when={path.folder}>
                             <span class="git-changes__folder">{path.folder}</span>
@@ -430,6 +531,48 @@ export function GitChangesOverlay(props: { onClose: () => void; onJump: () => vo
             </Show>
           </>}</Match>
         </Switch>
+        <Show when={pendingStageConfirm()}>
+          {(prompt) => (
+            <div class="git-changes__banners" data-testid="git-changes-stage-confirm">
+              <div class="git-changes__notice" role="alert">
+                <Glyph name="warning" class="git-changes__notice-icon" />
+                <div class="git-changes__notice-text">
+                  <p>{prompt().message}</p>
+                  <p>
+                    <button
+                      type="button"
+                      class="shell-overlay__btn shell-overlay__btn--primary"
+                      data-testid="git-changes-confirm-stage"
+                      disabled={busy()}
+                      onClick={() => void resolveStageConfirm(true)}
+                    >
+                      Replace staged
+                    </button>
+                    {" "}
+                    <button
+                      type="button"
+                      class="shell-overlay__btn"
+                      data-testid="git-changes-cancel-stage"
+                      disabled={busy()}
+                      onClick={() => void resolveStageConfirm(false)}
+                    >
+                      Cancel
+                    </button>
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+        </Show>
+        <Show when={notice()}>
+          {(text) => (
+            <div class="git-changes__banners">
+              <p class="git-changes__status" role="status" data-testid="git-changes-notice">
+                {text()}
+              </p>
+            </div>
+          )}
+        </Show>
         <Show when={error()}>{message =>
           <div class="git-changes__banners">
             <div class="git-changes__notice" role="alert">
@@ -494,6 +637,9 @@ export function GitChangesOverlay(props: { onClose: () => void; onJump: () => vo
           </Show>
           <div class="git-changes__hints" aria-hidden="true">
             <span class="git-changes__hint"><kbd class="git-changes__kbd">↑↓</kbd><span>Move</span></span>
+            <span class="git-changes__hint"><kbd class="git-changes__kbd">Space</kbd><span>Mark</span></span>
+            <span class="git-changes__hint"><kbd class="git-changes__kbd">S</kbd><span>Stage</span></span>
+            <span class="git-changes__hint"><kbd class="git-changes__kbd">U</kbd><span>Unstage</span></span>
             <span class="git-changes__hint"><kbd class="git-changes__kbd">↵</kbd><span>Open</span></span>
             <span class="git-changes__hint"><kbd class="git-changes__kbd">F3</kbd><span>Diff</span></span>
             <span class="git-changes__hint"><kbd class="git-changes__kbd">Ctrl+R</kbd><span>Refresh</span></span>
@@ -501,6 +647,22 @@ export function GitChangesOverlay(props: { onClose: () => void; onJump: () => vo
           </div>
         </div>
         <div class="git-changes__buttons">
+          <button
+            type="button"
+            class="shell-overlay__btn git-changes__action-btn"
+            title="Stage marked whole files (S)"
+            data-testid="git-changes-stage"
+            disabled={busy() || rows().length === 0}
+            onClick={() => void stageSelected()}
+          >Stage</button>
+          <button
+            type="button"
+            class="shell-overlay__btn git-changes__action-btn"
+            title="Unstage marked whole files (U)"
+            data-testid="git-changes-unstage"
+            disabled={busy() || rows().length === 0}
+            onClick={() => void unstageSelected()}
+          >Unstage</button>
           <button
             type="button"
             class="shell-overlay__btn git-changes__action-btn"

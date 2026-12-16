@@ -172,3 +172,160 @@ pub struct GitRevisionHeader {
     pub relative_path: String,
     pub read_only: bool,
 }
+
+/// Which whole-file Git index action ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitIndexAction {
+    Stage,
+    Unstage,
+}
+
+/// Arguments for the `git.stage` command.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GitStageArgs {
+    /// Optional worktree-relative paths (e.g. marked rows from Git Changes).
+    /// When omitted, stages the active pane's marked whole files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paths: Option<Vec<String>>,
+    /// Must be `true` to replace already-staged edits on files that have both
+    /// staged and unstaged changes.
+    #[serde(default)]
+    pub confirmed: bool,
+}
+
+/// Arguments for the `git.unstage` command.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GitUnstageArgs {
+    /// Optional worktree-relative paths (e.g. marked rows from Git Changes).
+    /// When omitted, unstages the active pane's marked whole files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paths: Option<Vec<String>>,
+}
+
+/// Prompt returned before staging files that already have both staged and
+/// unstaged edits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitStageConfirmationPrompt {
+    /// Worktree-relative paths whose currently staged version will be replaced.
+    pub overwrite_files: Vec<String>,
+    /// All worktree-relative paths that will be staged if confirmed.
+    pub all_files: Vec<String>,
+    /// Plain-language confirmation message naming the files, explaining staged
+    /// version replacement, and noting that index changes are not undoable.
+    pub message: String,
+    /// Explicit statement that Git index changes are not part of Helm's file undo.
+    pub undo_notice: String,
+}
+
+/// Outcome of staging, confirming/declining staging, or unstaging whole files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum GitIndexOutcome {
+    ConfirmationRequired {
+        prompt: GitStageConfirmationPrompt,
+    },
+    Applied {
+        action: GitIndexAction,
+        files: Vec<String>,
+        batches: usize,
+        used_unborn_rm: bool,
+        undoable: bool,
+        undo_notice: String,
+        message: String,
+    },
+    Declined {
+        message: String,
+    },
+}
+
+/// Arguments for the `git.open_worktree` command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpenGitWorktreeArgs {
+    /// Worktree path or `git-worktree:<path>` location id to open.
+    pub path: String,
+    /// Optional target pane; defaults to the opposite pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<crate::PaneSide>,
+}
+
+/// One Git worktree entry returned by [`crate::Query::GitWorktrees`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitWorktreeInfo {
+    pub id: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    pub detached: bool,
+    pub bare: bool,
+    pub is_main: bool,
+    pub is_current: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prunable: Option<String>,
+    pub missing: bool,
+    pub can_open: bool,
+}
+
+/// Answer to [`crate::Query::GitWorktrees`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum GitWorktreesAnswer {
+    Disabled,
+    Unavailable(String),
+    Ready {
+        repo_root: String,
+        current_worktree: String,
+        current_relative_folder: String,
+        worktrees: Vec<GitWorktreeInfo>,
+    },
+}
+
+/// Outcome of opening a sibling Git worktree in a pane.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitWorktreeOpenOutcome {
+    pub side: crate::PaneSide,
+    pub worktree_root: String,
+    pub opened_path: String,
+    pub relative_folder: String,
+    pub fell_back_to_root: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_stage_and_worktree_wire_types_roundtrip() {
+        let prompt = GitIndexOutcome::ConfirmationRequired {
+            prompt: GitStageConfirmationPrompt {
+                overwrite_files: vec!["a.rs".into()],
+                all_files: vec!["a.rs".into(), "b.rs".into()],
+                message: "Staging a.rs will replace its staged version.".into(),
+                undo_notice: "Git index changes are not part of Helm's file undo.".into(),
+            },
+        };
+        let encoded = serde_json::to_string(&prompt).unwrap();
+        let decoded: GitIndexOutcome = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, prompt);
+
+        let opened = GitWorktreeOpenOutcome {
+            side: crate::PaneSide::Right,
+            worktree_root: "/repos/linked".into(),
+            opened_path: "/repos/linked".into(),
+            relative_folder: "src/parser".into(),
+            fell_back_to_root: true,
+            message: Some("Folder 'src/parser' does not exist; opened worktree root.".into()),
+        };
+        let encoded = serde_json::to_string(&opened).unwrap();
+        let decoded: GitWorktreeOpenOutcome = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, opened);
+    }
+}

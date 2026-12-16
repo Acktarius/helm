@@ -27,7 +27,7 @@ import { catalogueRowState } from "../panel/cataloguePanel";
 import { locationProviderKind, type LocationStripItem } from "../panel/paneLocations";
 import type { ProviderKind } from "../generated/api";
 
-export type SwitcherGroupTitle = "This device" | "Managed" | "Saved" | "Other connected";
+export type SwitcherGroupTitle = "This device" | "Git worktrees" | "Managed" | "Saved" | "Other connected";
 
 /** What Enter on a row does. Every arm names an exact core target. */
 export type SwitcherAction =
@@ -120,6 +120,21 @@ function sameDriveName(label: string, path: string): boolean {
   return bare(label) === bare(path);
 }
 
+function worktreeRow(item: Extract<LocationStripItem, { action: "open" }>): SwitcherRow {
+  const missing = item.availability === "Unavailable";
+  return {
+    key: item.locationId,
+    label: item.label,
+    detail: displayPath(item.root),
+    state: missing ? "Missing" : "",
+    action: missing ? { kind: "none" } : { kind: "open", locationId: item.locationIdForOpen },
+    actionCopy: "",
+    glyph: locationProviderKind(item.kind),
+    capacityCopy: null,
+    usedRatio: null,
+  };
+}
+
 function deviceRow(item: Extract<LocationStripItem, { action: "open" }>): SwitcherRow {
   // `capacityPresentation` reports "Space unknown" when the platform measured
   // nothing; that is a non-answer, not a number, so the row carries none.
@@ -175,13 +190,15 @@ export function composeSwitcherGroups(input: {
   const savedNicknames = new Set(input.catalogue.flatMap((row) => row.saved_nicknames));
 
   const device: SwitcherRow[] = [];
+  const worktrees: SwitcherRow[] = [];
   const managed: SwitcherRow[] = [];
   const connections: SwitcherRow[] = [];
   const otherLocal: SwitcherRow[] = [];
   for (const item of input.locations) {
     if (item.action === "open") {
       if (claimed.has(item.locationIdForOpen)) continue;
-      if (item.kind === "Managed") managed.push(deviceRow(item));
+      if (item.kind === "GitWorktree") worktrees.push(worktreeRow(item));
+      else if (item.kind === "Managed") managed.push(deviceRow(item));
       else if (THIS_DEVICE_KINDS.includes(item.kind)) device.push(deviceRow(item));
       else otherLocal.push(deviceRow(item));
       continue;
@@ -199,6 +216,7 @@ export function composeSwitcherGroups(input: {
 
   const composed: SwitcherGroup[] = [
     { title: "This device", rows: device },
+    { title: "Git worktrees", rows: worktrees },
     { title: "Managed", rows: managed },
     { title: "Saved", rows: [...saved, ...connections] },
     { title: "Other connected", rows: [...other.filter((row) => row.action.kind !== "none"), ...otherLocal] },

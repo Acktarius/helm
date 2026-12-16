@@ -7246,12 +7246,152 @@ expression: rendered
     "bindings": []
   },
   {
+    "id": "git.open_worktree",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/OpenGitWorktreeArgs"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "definitions": {
+        "OpenGitWorktreeArgs": {
+          "additionalProperties": false,
+          "description": "Arguments for the `git.open_worktree` command.",
+          "properties": {
+            "path": {
+              "description": "Worktree path or `git-worktree:<path>` location id to open.",
+              "type": "string"
+            },
+            "side": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/PaneSide"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional target pane; defaults to the opposite pane."
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "title": "Nullable_OpenGitWorktreeArgs"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
     "id": "git.quick_view_diff",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
       "title": "NoArgs",
       "type": "null"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "git.stage",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/GitStageArgs"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "definitions": {
+        "GitStageArgs": {
+          "additionalProperties": false,
+          "description": "Arguments for the `git.stage` command.",
+          "properties": {
+            "confirmed": {
+              "default": false,
+              "description": "Must be `true` to replace already-staged edits on files that have both staged and unstaged changes.",
+              "type": "boolean"
+            },
+            "paths": {
+              "description": "Optional worktree-relative paths (e.g. marked rows from Git Changes). When omitted, stages the active pane's marked whole files.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        }
+      },
+      "title": "Nullable_GitStageArgs"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "git.unstage",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/GitUnstageArgs"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "definitions": {
+        "GitUnstageArgs": {
+          "additionalProperties": false,
+          "description": "Arguments for the `git.unstage` command.",
+          "properties": {
+            "paths": {
+              "description": "Optional worktree-relative paths (e.g. marked rows from Git Changes). When omitted, unstages the active pane's marked whole files.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        }
+      },
+      "title": "Nullable_GitUnstageArgs"
     },
     "binding_args_schema": null,
     "bindings": []

@@ -201,6 +201,8 @@ import { createShellCommandActivator } from "./shellCommandRoute";
 const GitChangesOverlay = lazy(() => import("./overlays/GitChangesOverlay").then((m) => ({ default: m.GitChangesOverlay })));
 const GitHistoryOverlay = lazy(() => import("./overlays/GitHistoryOverlay").then((m) => ({ default: m.GitHistoryOverlay })));
 const GitRevisionOverlay = lazy(() => import("./overlays/GitRevisionOverlay").then((m) => ({ default: m.GitRevisionOverlay })));
+const GitWorktreeOverlay = lazy(() => import("./overlays/GitWorktreeOverlay").then((m) => ({ default: m.GitWorktreeOverlay })));
+import { GitStageConfirmDialog } from "./overlays/GitStageConfirmDialog";
 const SvnChangesOverlay = lazy(() => import("./overlays/SvnChangesOverlay").then((m) => ({ default: m.SvnChangesOverlay })));
 const ManagedFoldersOverlay = lazy(() => import("./overlays/ManagedFoldersOverlay").then((m) => ({ default: m.ManagedFoldersOverlay })));
 const SettingsOverlay = lazy(() => import("./overlays/SettingsOverlay").then((m) => ({ default: m.SettingsOverlay })));
@@ -1044,6 +1046,41 @@ function App(props: AppProps) {
   const [gitChangesOpen, setGitChangesOpen] = createSignal(false);
   const [gitHistoryOpen, setGitHistoryOpen] = createSignal(false);
   const [gitRevisionOpen, setGitRevisionOpen] = createSignal(false);
+  const [gitWorktreeOpen, setGitWorktreeOpen] = createSignal(false);
+  const [pendingGitStageConfirm, setPendingGitStageConfirm] = createSignal<
+    import("./generated/api").GitStageConfirmationPrompt | null
+  >(null);
+
+  function handleGitStageOrWorktreeResult(result: unknown) {
+    if (!result || typeof result !== "object") return;
+    if ("GitIndexOutcome" in result) {
+      const outcome = (result as { GitIndexOutcome: import("./generated/api").GitIndexOutcome }).GitIndexOutcome;
+      if (outcome.status === "confirmation_required") {
+        setMessage(null);
+        setPendingGitStageConfirm(outcome.prompt);
+      } else {
+        setPendingGitStageConfirm(null);
+        setMessage(outcome.message);
+        if (outcome.status === "applied") void refetch();
+      }
+      return;
+    }
+    if ("GitWorktreeOpened" in result) {
+      const opened = (result as { GitWorktreeOpened: import("./generated/api").GitWorktreeOpenOutcome }).GitWorktreeOpened;
+      if (opened.message) setMessage(opened.message);
+      void refetch();
+    }
+  }
+
+  async function resolveShellGitStageConfirm(confirmed: boolean) {
+    setPendingGitStageConfirm(null);
+    try {
+      const result = await coreCommands.dispatch({ ConfirmGitStage: { confirmed } });
+      handleGitStageOrWorktreeResult(result);
+    } catch (error) {
+      setMessage(String(error));
+    }
+  }
   const [svnSettings, { refetch: refetchSvnSettings }] = createResource(async () => {
     const result = await query("SvnSettings").catch(() => undefined);
     return result && typeof result === "object" && "SvnSettings" in result
@@ -5485,6 +5522,7 @@ function App(props: AppProps) {
       else if (target === "system-menu") fileToolOpening = openSystemMenuFromActivePane();
       else if (target === "git-history") setGitHistoryOpen(true);
       else if (target === "git-revision") setGitRevisionOpen(true);
+      else if (target === "git-worktree") setGitWorktreeOpen(true);
     });
     return fileToolOpening;
   }
@@ -5816,7 +5854,7 @@ function App(props: AppProps) {
    */
   const routeShellActivation = createShellCommandActivator({
     // A palette or chrome pick of a place command shows its outcome like the picker does.
-    execute: async (id, args) => { const result = await execute(id, args); void placeFeedback.fromResult(result); return result; },
+    execute: async (id, args) => { const result = await execute(id, args); void placeFeedback.fromResult(result); handleGitStageOrWorktreeResult(result); return result; },
     withArchivePassword: archivePasswords.run,
     activeTab: activeTabId,
     confirmDelete: confirmDeleteGate,
@@ -7662,6 +7700,24 @@ function App(props: AppProps) {
           onClose={() => setGitRevisionOpen(false)}
           onOpened={() => void refetch()}
         />
+      </Show>
+      <Show when={gitWorktreeOpen()}>
+        <GitWorktreeOverlay
+          onClose={() => setGitWorktreeOpen(false)}
+          onOpened={(notice) => {
+            if (notice) setMessage(notice);
+            void refetch();
+          }}
+        />
+      </Show>
+      <Show when={pendingGitStageConfirm()} keyed>
+        {(prompt) => (
+          <GitStageConfirmDialog
+            prompt={prompt}
+            onConfirm={() => void resolveShellGitStageConfirm(true)}
+            onCancel={() => void resolveShellGitStageConfirm(false)}
+          />
+        )}
       </Show>
       <Show when={svnChangesOpen()}>
         <SvnChangesOverlay

@@ -1002,6 +1002,31 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         side: Option<PaneSide>,
     },
+    /// Stage marked whole files (or explicit worktree-relative `paths`) via the
+    /// installed Git executable. Returns [`QueryResult::GitIndexOutcome`].
+    StageGitFiles {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        paths: Option<Vec<String>>,
+        #[serde(default)]
+        confirmed: bool,
+    },
+    /// Confirm or decline a pending Git stage overwrite prompt.
+    ConfirmGitStage {
+        confirmed: bool,
+    },
+    /// Unstage marked whole files (or explicit worktree-relative `paths`) via
+    /// the installed Git executable. Returns [`QueryResult::GitIndexOutcome`].
+    UnstageGitFiles {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        paths: Option<Vec<String>>,
+    },
+    /// Open a sibling Git worktree in `side` (default opposite pane) at the
+    /// same relative folder, falling back visibly to its root when absent.
+    OpenGitWorktree {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<PaneSide>,
+    },
     SetSvnEnabled {
         enabled: bool,
     },
@@ -2210,6 +2235,10 @@ pub enum Query {
     GitBlame,
     /// Bounded list of branches, tags, and recent commits for the active pane's Git worktree.
     GitRevisions,
+    /// Pending confirmation prompt for staging files with both staged and unstaged edits.
+    GitStagePrompt,
+    /// Worktrees of the active pane's Git repository with branch and state.
+    GitWorktrees,
     SvnSettings,
     /// Read external VCS quick-actions setting and cached client installation state.
     VcsQuickActionsSettings,
@@ -3140,6 +3169,10 @@ pub enum QueryResult {
     GitFileHistory(GitFileHistoryPage),
     GitBlame(GitBlameAnswer),
     GitRevisions(GitRevisionsAnswer),
+    GitIndexOutcome(GitIndexOutcome),
+    GitStagePrompt(Option<GitStageConfirmationPrompt>),
+    GitWorktrees(GitWorktreesAnswer),
+    GitWorktreeOpened(GitWorktreeOpenOutcome),
     SvnSettings {
         installed: bool,
         enabled: bool,
@@ -6828,6 +6861,8 @@ pub enum LocationKind {
     Remote,
     /// Active Managed Folders root or its Quarantine folder.
     Managed,
+    /// Git worktree of the active repository.
+    GitWorktree,
 }
 
 /// Non-secret authoritative identity of an OS-mounted SMB share.

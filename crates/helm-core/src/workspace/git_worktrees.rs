@@ -143,13 +143,7 @@ fn dir_within_root(dir: &Path, root: &Path) -> bool {
     }
     let clean_dir = strip_verbatim_prefix(dir);
     let clean_root = strip_verbatim_prefix(root);
-    if clean_dir.starts_with(&clean_root) {
-        return true;
-    }
-    match (std::fs::canonicalize(dir), std::fs::canonicalize(root)) {
-        (Ok(a), Ok(b)) => a.starts_with(&b),
-        _ => false,
-    }
+    clean_dir.starts_with(&clean_root)
 }
 
 fn paths_refer_to_same_dir(left: &Path, right: &Path) -> bool {

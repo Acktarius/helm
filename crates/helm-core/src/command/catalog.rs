@@ -1490,6 +1490,33 @@ fn build_phase2a_commands() -> Vec<CommandMeta> {
         .with_description(
             "Opens a Git commit, branch, or tag as a read-only folder in the opposite pane.",
         ),
+        CommandMeta::new::<Option<helm_api::GitStageArgs>>(
+            CommandId::new("git.stage"),
+            "Git: Stage Files",
+            Category::File,
+            None,
+        )
+        .with_description(
+            "Stages marked whole files via Git and rescans status (not part of Helm's file undo).",
+        ),
+        CommandMeta::new::<Option<helm_api::GitUnstageArgs>>(
+            CommandId::new("git.unstage"),
+            "Git: Unstage Files",
+            Category::File,
+            None,
+        )
+        .with_description(
+            "Unstages marked whole files via Git and rescans status (not part of Helm's file undo).",
+        ),
+        CommandMeta::new::<Option<helm_api::OpenGitWorktreeArgs>>(
+            CommandId::new("git.open_worktree"),
+            "Git: Open Sibling Worktree…",
+            Category::File,
+            None,
+        )
+        .with_description(
+            "Opens another worktree of the current Git repository in the opposite pane at the same relative folder.",
+        ),
         CommandMeta::new::<NoArgs>(
             CommandId::new("compare.cancel"),
             "Cancel File Comparison",

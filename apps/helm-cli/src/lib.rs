@@ -6374,6 +6374,14 @@ enum Directive {
     },
     /// `query git-revisions`: list refs and recent commits for the active pane's repo.
     QueryGitRevisions,
+    /// `query git-stage-prompt`: inspect any pending Git stage overwrite confirmation prompt.
+    QueryGitStagePrompt,
+    /// `query git-worktrees`: list worktrees of the active pane's Git repository.
+    QueryGitWorktrees,
+    /// `git-stage-confirm true|false`: resolve a pending Git stage overwrite confirmation.
+    GitStageConfirm {
+        confirmed: bool,
+    },
     /// `exec <command-id>` / `exec <command-id> <json>`: dispatch a
     /// registered command through `Command::Execute`, then settle + wait
     /// for listings to complete.
@@ -7127,6 +7135,52 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                 args,
             })
         }
+        "git-stage" | "git-unstage" => {
+            let id = if keyword == "git-stage" {
+                "git.stage"
+            } else {
+                "git.unstage"
+            };
+            let args = if rest.is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::from_str(rest).map_err(|e| {
+                    CliError::Msg(format!("invalid JSON args for `{id}`: {e} (got `{rest}`)"))
+                })?
+            };
+            Ok(Directive::Exec {
+                id: id.to_owned(),
+                args,
+            })
+        }
+        "git-stage-confirm" => match rest {
+            "true" | "yes" => Ok(Directive::GitStageConfirm { confirmed: true }),
+            "false" | "no" => Ok(Directive::GitStageConfirm { confirmed: false }),
+            _ => Err(CliError::Msg(format!(
+                "malformed `git-stage-confirm` directive (expected true|false, got `{rest}`)"
+            ))),
+        },
+        "git-open-worktree" => {
+            if rest.is_empty() {
+                return Err(CliError::Msg(
+                    "malformed `git-open-worktree` directive (missing worktree path or JSON args)"
+                        .into(),
+                ));
+            }
+            let args = if rest.starts_with('{') {
+                serde_json::from_str(rest).map_err(|e| {
+                    CliError::Msg(format!(
+                        "invalid JSON args for `git.open_worktree`: {e} (got `{rest}`)"
+                    ))
+                })?
+            } else {
+                serde_json::json!({ "path": rest })
+            };
+            Ok(Directive::Exec {
+                id: "git.open_worktree".to_owned(),
+                args,
+            })
+        }
         "exec"
         | "exec-nowait"
         | "exec-refused"
@@ -7366,13 +7420,17 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     let pane = parse_pane(it.next().unwrap_or("").trim())?;
                     Ok(Directive::QueryProjectPlaces { pane })
                 }
-                "git-revisions" => {
+                "git-revisions" | "git-stage-prompt" | "git-worktrees" => {
                     if !it.next().unwrap_or("").trim().is_empty() {
-                        return Err(CliError::Msg(
-                            "query git-revisions takes no arguments (got trailing tokens)".into(),
-                        ));
+                        return Err(CliError::Msg(format!(
+                            "query {sub} takes no arguments (got trailing tokens)"
+                        )));
                     }
-                    Ok(Directive::QueryGitRevisions)
+                    Ok(match sub {
+                        "git-revisions" => Directive::QueryGitRevisions,
+                        "git-stage-prompt" => Directive::QueryGitStagePrompt,
+                        _ => Directive::QueryGitWorktrees,
+                    })
                 }
                 "export" | "properties-route" | "shell-menu-route" | "window" | "pane-chrome" | "favorites-quick-menu" | "selection-summary" | "selection" | "cursor" | "path"
                 | "listing-status" | "pending-cut" | "restore-previous" | "reconciliation" => {
@@ -7973,6 +8031,8 @@ fn format_exec_result(result: &QueryResult) -> Result<String, CliError> {
         QueryResult::GroupOpen(result) => json_record("group-open", result),
         QueryResult::GroupOpenStatus(result) => json_record("group-open-status", result),
         QueryResult::UndoOpen(result) => json_record("undo-open", result),
+        QueryResult::GitIndexOutcome(outcome) => json_record("git-index", outcome),
+        QueryResult::GitWorktreeOpened(outcome) => json_record("git-worktree-opened", outcome),
         QueryResult::Revealed { .. } => json_record("revealed", &revealed_fields(result)?),
         _ => Ok(String::new()),
     }
@@ -9074,6 +9134,48 @@ pub fn run_workspace_with_queue(
                     ));
                 };
                 print!("{}", json_record("git-revisions", &answer)?);
+            }
+            Directive::QueryGitStagePrompt => {
+                let result = handle_query(
+                    Some(&mut ws),
+                    &ctx.registry,
+                    &ctx.keymap,
+                    Query::GitStagePrompt,
+                )
+                .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+                let QueryResult::GitStagePrompt(prompt) = result else {
+                    return Err(CliError::Msg(
+                        "git-stage-prompt query returned an unexpected result".into(),
+                    ));
+                };
+                print!("{}", json_record("git-stage-prompt", &prompt)?);
+            }
+            Directive::QueryGitWorktrees => {
+                let result = handle_query(
+                    Some(&mut ws),
+                    &ctx.registry,
+                    &ctx.keymap,
+                    Query::GitWorktrees,
+                )
+                .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+                let QueryResult::GitWorktrees(answer) = result else {
+                    return Err(CliError::Msg(
+                        "git-worktrees query returned an unexpected result".into(),
+                    ));
+                };
+                print!("{}", json_record("git-worktrees", &answer)?);
+            }
+            Directive::GitStageConfirm { confirmed } => {
+                let outcome = dispatch_releasing_project_probe!(
+                    ws,
+                    ctx,
+                    Command::ConfirmGitStage { confirmed },
+                    true,
+                    groups
+                )?;
+                if let Some(result) = outcome {
+                    print!("{}", format_exec_result(&result)?);
+                }
             }
             Directive::QueryWindow { pane } => {
                 let window = window_for_pane(&mut ws, &ctx, pane)?;

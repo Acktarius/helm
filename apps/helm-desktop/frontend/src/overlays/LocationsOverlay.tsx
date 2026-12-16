@@ -16,6 +16,7 @@
  */
 import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 
+import { query } from "../api";
 import type { CatalogueMount } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import type { ExecutedPane } from "../keys/resolver";
@@ -158,6 +159,31 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
       if (alive && current === read) {
         setSnapshot(loaded);
         setLoadError(null);
+        const hasWorktrees = loaded.locations.some(
+          (item) => item.action === "open" && item.kind === "GitWorktree",
+        );
+        if (!hasWorktrees) {
+          void query("GitWorktrees")
+            .then((result) => {
+              if (
+                alive
+                && current === read
+                && typeof result === "object"
+                && result !== null
+                && "GitWorktrees" in result
+                && typeof result.GitWorktrees === "object"
+                && result.GitWorktrees !== null
+                && "Ready" in result.GitWorktrees
+                && result.GitWorktrees.Ready.worktrees.length > 0
+              ) {
+                return loadSwitcherSnapshot({ commandGateway: coreCommands }).then((refreshed) => {
+                  if (alive && current === read) setSnapshot(refreshed);
+                });
+              }
+              return undefined;
+            })
+            .catch(() => {});
+        }
       }
     } catch (err) {
       if (alive && current === read) setLoadError(err instanceof Error ? err.message : String(err));

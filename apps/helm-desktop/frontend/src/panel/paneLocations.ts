@@ -33,10 +33,11 @@ export function providerGlyph(kind: ProviderKind): { paths: readonly string[] } 
   return { paths: providerPaths[kind] };
 }
 
-/** Locations use `Remote` and `Managed`; map them onto the shared provider glyph vocabulary. */
+/** Locations use `Remote`, `Managed`, and `GitWorktree`; map them onto the shared provider glyph vocabulary. */
 export function locationProviderKind(kind: LocationKind): ProviderKind {
   if (kind === "Remote") return "Sftp";
   if (kind === "Managed") return "Local";
+  if (kind === "GitWorktree") return "GitRevision";
   return kind;
 }
 

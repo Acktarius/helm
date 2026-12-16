@@ -116,6 +116,38 @@ describe("switcher groups", () => {
     expect(device?.rows.every((row) => row.action.kind === "open")).toBe(true);
   });
 
+  it("groups GitWorktree locations and makes missing worktrees non-openable", () => {
+    const strip = composeLocationStrip(
+      [
+        location({
+          id: "git-worktree:/repos/app",
+          label: "app (main)",
+          root: "/repos/app",
+          kind: "GitWorktree",
+          availability: "Available",
+          total_bytes: null,
+          available_bytes: null,
+        }),
+        location({
+          id: "git-worktree:/repos/app-gone",
+          label: "app-gone (old) · missing",
+          root: "/repos/app-gone",
+          kind: "GitWorktree",
+          availability: "Unavailable",
+          total_bytes: null,
+          available_bytes: null,
+        }),
+      ],
+      [],
+    );
+    const wtGroup = groups({ locations: strip, catalogue: [], ...noFilter })
+      .find((group) => group.title === "Git worktrees");
+    expect(wtGroup?.rows).toHaveLength(2);
+    expect(wtGroup?.rows[0]?.action).toEqual({ kind: "open", locationId: "git-worktree:/repos/app" });
+    expect(wtGroup?.rows[1]?.action).toEqual({ kind: "none" });
+    expect(wtGroup?.rows[1]?.state).toBe("Missing");
+  });
+
   it("UX-17 (NW15): a drive row names itself once and carries no Open label", () => {
     const strip = composeLocationStrip(
       [

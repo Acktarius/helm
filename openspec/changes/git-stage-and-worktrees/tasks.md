@@ -10,8 +10,8 @@
 
 ## 3. API and frontends
 
-- [ ] 3.1 Add commands and prompt to the registry and API; update snapshots.
-- [ ] 3.2 Wire desktop, TUI and `helm-cli`; propose key bindings in the keymap only after review.
+- [x] 3.1 Add commands and prompt to the registry and API; update snapshots.
+- [x] 3.2 Wire desktop, TUI and `helm-cli`; propose key bindings in the keymap only after review.
 
 ## 4. Product loop
 
