@@ -37,6 +37,8 @@ struct Policy {
     scheduled: bool,
     #[serde(default)]
     removal_pending: bool,
+    #[serde(default)]
+    worker: Option<PathBuf>,
     revision: String,
     scopes: Vec<Scope>,
 }
@@ -210,6 +212,7 @@ fn policy(dir: &Path) -> Result<Policy> {
         automatic: false,
         scheduled: false,
         removal_pending: false,
+        worker: None,
         revision: String::new(),
         scopes: vec![],
     });
@@ -318,11 +321,22 @@ impl ManagedStore {
     }
 
     pub fn protect(&self, request: &StorageRequest) -> Result<StorageReport> {
-        self.protect_with(
+        let result = self.protect_with(
             request,
             &ProtectionSchedule::new(&self.dir),
             &BTreeMap::new(),
-        )
+        );
+        if request.action == StorageAction::Check
+            && !request.dry_run
+            && self.dir.join(SETTINGS).is_file()
+        {
+            let name = "protection-check-error.json";
+            if result.is_err() || self.dir.join(name).is_file() {
+                let failure = result.as_ref().err().cloned().unwrap_or_default();
+                let _ = save(&self.dir, name, &failure);
+            }
+        }
+        result
     }
 
     fn check_growth(&self, growth: &BTreeMap<String, u64>) -> Result<StorageReport> {
@@ -370,6 +384,15 @@ impl ManagedStore {
             _ => {}
         }
         p.removal_pending = !p.scheduled && (old.scheduled || old.removal_pending);
+        let install = p.scheduled
+            && matches!(r.action, Configure | Repair)
+            && (!old.scheduled || !schedule.verified_for(old.worker.as_deref())?);
+        if install {
+            p.worker = schedule.proposed_worker();
+            if old.scheduled && old.worker != p.worker && r.action != Repair {
+                return Err("Review the schedule repair before changing installations.".into());
+            }
+        }
         // Bind the entire proposed scope (including folder identities) to the
         // current policy. A preview never grants rights to a later addition.
         let preview = if editing && r.action != Cancel {
@@ -403,7 +426,6 @@ impl ManagedStore {
                 admission::commitments(dir, &mut vec![])?;
                 read::<History>(dir, HISTORY)?;
             }
-            let install = p.scheduled && r.action != Cancel;
             let rollback = install && !old.scheduled && !schedule.verified()?;
             let commit = || {
                 if install {
@@ -433,6 +455,7 @@ impl ManagedStore {
         let mut report = StorageReport {
             plan: if r.dry_run { preview } else { None },
             enabled: p.enabled,
+            scheduled_requested: p.scheduled,
             automatic: p.automatic,
             last_check: h.last_check,
             last_recovered: h.last_recovered,
@@ -440,7 +463,7 @@ impl ManagedStore {
         };
         report.drives = drive_status(dir, &p, &mut report.notes)?;
         report.scheduled = p.scheduled
-            && match schedule.verified() {
+            && match schedule.verified_for(p.worker.as_deref()) {
                 Ok(v) => v,
                 Err(e) => {
                     report.notes.push(e);
@@ -483,7 +506,24 @@ impl ManagedStore {
         if p.automatic {
             report.notes.push("Permanently remove verified idle build intermediates and temporary files from expired sessions. No undo.".into())
         }
+        if install && r.dry_run {
+            if let Some(worker) = &p.worker {
+                report
+                    .notes
+                    .push(format!("Scheduled checker: {}", worker.display()));
+            }
+        }
         if r.action == Status {
+            if let Some(failure) = read::<String>(dir, "protection-check-error.json")? {
+                if !failure.is_empty() && p.enabled {
+                    report
+                        .notes
+                        .push(format!("Last background check failed: {failure}"));
+                    if report.scheduled {
+                        report.health = "Background check failed".into();
+                    }
+                }
+            }
             reclaim::progress(dir, &mut report)?;
         }
         if editing || r.action == Status {

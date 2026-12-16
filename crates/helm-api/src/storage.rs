@@ -58,7 +58,19 @@ pub struct StorageItem {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct StorageProgress {
+    pub path: PathBuf,
+    pub removed: u64,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct StorageReport {
+    #[serde(default)]
+    pub progress: Option<StorageProgress>,
+    #[serde(default)]
+    pub scheduled_requested: bool,
     pub enabled: bool,
     pub scheduled: bool,
     pub automatic: bool,

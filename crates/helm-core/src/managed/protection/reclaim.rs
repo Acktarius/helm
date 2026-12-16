@@ -48,6 +48,13 @@ pub(super) fn progress(dir: &Path, report: &mut StorageReport) -> Result<()> {
     }
     if let Some(record) = read::<Progress>(dir, JOURNAL)? {
         if !record.complete {
+            let active = fs_no_follow::open_regular_file(&dir.join("protection-run.lock"))
+                .is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+            report.progress = Some(helm_api::StorageProgress {
+                path: record.path.clone(),
+                removed: record.removed,
+                active,
+            });
             report.notes.push(format!("Cleanup active or interrupted at {}. {} files removed at last checkpoint. Cancel to revoke the plan, then review again.",record.path.display(),record.removed));
         }
     }
@@ -178,7 +185,7 @@ fn remove_unit(
     };
     let mut entries = unit.files.iter().collect::<Vec<_>>();
     entries.sort_by_key(|(file, _)| !file.ends_with("dep-graph.bin"));
-    for batch in entries.chunks(256) {
+    helm_ops::run_storage_batches(&entries, |batch| {
         if policy(dir)? != *p {
             return Err("Cleanup cancelled or permissions changed".into());
         }
@@ -213,7 +220,8 @@ fn remove_unit(
         if let Some(error) = failure {
             return Err(error);
         }
-    }
+        Ok(())
+    })?;
     if cargo {
         let parent = capture_folder_identity(path.parent().ok_or("Missing parent")?)
             .ok_or("Missing parent identity")?;

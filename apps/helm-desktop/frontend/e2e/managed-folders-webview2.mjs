@@ -1,8 +1,8 @@
 /** Run with HELM_DESKTOP_BIN and HELM_CLI_BIN for the current Windows build. */
 import { execFile, spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { chromium, expect as playwrightExpect } from "@playwright/test";
@@ -131,6 +131,19 @@ try {
       await expect(storage.getByRole("button", { name: "Delete permanently" })).toBeDisabled();
       await activate(storage.getByRole("button", { name: "Cancel" }));
       await fixture.noConfigYet();
+      phase = "Developer Storage notices a missing schedule without restarting";
+      // Simulate a missing installation in the disposable profile. Never
+      // register, replace or remove a real Windows task from this test.
+      const policy = join(fixture.env.LOCALAPPDATA, "helm", "protection.local.json");
+      const manual = await readFile(policy, "utf8");
+      try {
+        await writeFile(policy, JSON.stringify({ ...JSON.parse(manual), scheduled: true }));
+        await expect(storage.getByText("Schedule needs repair", { exact: true })).toBeVisible({ timeout: 45000 });
+        await expect(storage.getByRole("button", { name: "Repair schedule" })).toBeEnabled();
+      } finally {
+        await writeFile(policy, manual);
+      }
+      phase = "Advanced location setup";
     }
     const advanced = settings.getByTestId("managed-advanced");
     if (await advanced.getAttribute("aria-expanded") !== "true") await activate(advanced);

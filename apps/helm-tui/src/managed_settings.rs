@@ -909,6 +909,9 @@ impl ManagedSettings {
     }
 
     pub(crate) fn validation_due(&mut self) -> Option<Action> {
+        if let Some(Editor::Storage(storage)) = &mut self.editor {
+            return storage.refresh_due();
+        }
         if self
             .validate_at
             .is_none_or(|deadline| Instant::now() < deadline)

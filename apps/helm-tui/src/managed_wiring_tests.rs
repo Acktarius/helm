@@ -43,6 +43,50 @@ fn storage_setup_needs_no_managed_location() {
     assert_eq!(apply.watch, preview.watch);
 }
 
+#[test]
+fn storage_repair_and_cleanup_require_keyboard_review() {
+    use helm_api::{StorageAction, StorageReport};
+    let mut settings = ManagedSettings::default();
+    settings.install(Ok(snapshot()));
+    settings.activate(0, "", false);
+    let status = StorageReport {
+        enabled: true,
+        scheduled_requested: true,
+        health: "Schedule needs repair".into(),
+        ..Default::default()
+    };
+    settings.storage_report(status.clone());
+    assert!(settings
+        .editor_lines()
+        .join(" ")
+        .contains("Schedule needs repair"));
+    let Some(Action::Storage(repair)) = settings.handle_key(key(KeyCode::Char('p'))) else {
+        panic!("missing repair preview")
+    };
+    assert!(repair.dry_run && !repair.yes && repair.action == StorageAction::Repair);
+    settings.storage_report(status.clone());
+    assert!(settings.handle_key(key(KeyCode::Esc)).is_none());
+    settings.activate(0, "", false);
+    settings.storage_report(status.clone());
+    let Some(Action::Storage(preview)) = settings.handle_key(key(KeyCode::Char('f'))) else {
+        panic!("missing cleanup preview")
+    };
+    assert!(preview.dry_run && !preview.yes && preview.action == StorageAction::Clean);
+    settings.storage_report(StorageReport {
+        estimated: 42,
+        plan: Some("reviewed".into()),
+        ..status
+    });
+    let Some(Action::Storage(clean)) = settings.handle_key(key(KeyCode::Enter)) else {
+        panic!("missing confirmation")
+    };
+    assert!(clean.yes && clean.plan.as_deref() == Some("reviewed"));
+    let Some(Action::Storage(stop)) = settings.handle_key(key(KeyCode::Char('c'))) else {
+        panic!("missing stop request")
+    };
+    assert!(stop.action == StorageAction::Cancel && stop.yes);
+}
+
 fn snapshot() -> ManagedSettingsSnapshot {
     ManagedSettingsSnapshot {
         descriptions: Vec::new(),

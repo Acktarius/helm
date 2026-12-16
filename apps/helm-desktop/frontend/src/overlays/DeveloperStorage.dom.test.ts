@@ -13,7 +13,7 @@ function mount(enabled = false) {
     if (typeof q !== "object" || !("DeveloperStorage" in q)) throw Error("Unexpected request");
     const r = q.DeveloperStorage.request;
     return { DeveloperStorage: {
-      enabled: enabled || r.action === "configure", scheduled: false, automatic: !!r.automatic,
+      enabled: enabled || r.action === "configure", scheduled: false, scheduledRequested: true, automatic: !!r.automatic,
       health: enabled ? "Schedule needs repair" : "Off",
       drives: [{ volume: "S", folders: ["S:\\Projects"], reserve: 100, free: 50, shortfall: 50 }],
       items: [], total: 0, pendingCount: 0, estimated: 20, incomplete: false, measured: 40,

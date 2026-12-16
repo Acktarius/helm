@@ -22,7 +22,7 @@ Helm SHALL let users select local drives, minimum free bytes per volume and moni
 
 ### Requirement: Recovery responds to available space
 
-Helm SHALL evaluate each volume independently, account for outstanding commitments and react to a projected breach before the next check or an actual shortfall. Normal maintenance SHALL respect approved expirations and cache limits. Under pressure Helm SHALL prioritize expired disposable output, then cold verified build intermediates, then authorized cache excess. It SHALL stop at the recovery target or on exhaustion and report any remaining shortfall.
+Helm SHALL evaluate each volume independently, account for outstanding commitments and react to a projected breach before the next check or an actual shortfall. Normal maintenance SHALL respect approved expirations and cache limits. Under pressure Helm SHALL prioritize expired disposable output, then cold verified build intermediates, then authorized cache excess where a verified scoped tool operation exists. When no such operation is available, Helm SHALL report the budget and manual action without deleting cache files. It SHALL stop at the recovery target or on exhaustion and report any remaining shortfall.
 
 #### Scenario: Rapid consumption
 - **WHEN** recent samples project that the next check will come too late

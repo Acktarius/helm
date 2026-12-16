@@ -190,15 +190,20 @@ fn admission_and_release_do_not_change_paths() {
 }
 
 fn cargo_session(root: &Path) -> std::path::PathBuf {
-    let path = root.join("repo/target/debug/incremental/crate-id/s-aaaa-bbbb-cccccccccccc");
-    fs::create_dir_all(&path).unwrap();
+    fs::create_dir_all(root.join("repo")).unwrap();
     fs::write(root.join("repo/Cargo.toml"), b"[workspace]").unwrap();
+    cargo_output(&root.join("repo/target"))
+}
+
+fn cargo_output(target: &Path) -> std::path::PathBuf {
+    let path = target.join("debug/incremental/crate-id/s-aaaa-bbbb-cccccccccccc");
+    fs::create_dir_all(&path).unwrap();
     fs::write(
-        root.join("repo/target/CACHEDIR.TAG"),
+        target.join("CACHEDIR.TAG"),
         b"Signature: 8a477f597d28d172789f06886806bc55",
     )
     .unwrap();
-    fs::write(root.join("repo/target/.rustc_info.json"), b"{}").unwrap();
+    fs::write(target.join(".rustc_info.json"), b"{}").unwrap();
     fs::write(path.with_file_name("s-aaaa-bbbb.lock"), b"").unwrap();
     for name in [
         "dep-graph.bin",
@@ -219,6 +224,32 @@ fn cargo_session(root: &Path) -> std::path::PathBuf {
 }
 
 #[test]
+#[cfg(any(windows, target_os = "linux"))]
+fn independent_cargo_trees_preserve_binaries_and_active_work() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let projects = setup(base);
+    let active = cargo_session(&projects);
+    let lock = fs::File::open(active.with_file_name("s-aaaa-bbbb.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let tree = projects.join("cache/cargo/other-worktree");
+    let inactive = cargo_output(&tree);
+    let hook = tree.join("debug/helm-cli.exe");
+    fs::write(&hook, b"referenced hook executable").unwrap();
+    let plan = run(base, &["clean", "--dry-run"]);
+    assert_eq!(plan["estimated"], 16, "{plan}");
+    let result = run(
+        base,
+        &["clean", "--plan", plan["plan"].as_str().unwrap(), "--yes"],
+    );
+    assert_eq!(result["removed"], 4, "{result}");
+    assert!(active.join("dep-graph.bin").exists());
+    assert!(hook.is_file());
+    assert!(!inactive.exists());
+}
+
+#[test]
+#[cfg(any(windows, target_os = "linux"))]
 fn only_reviewed_idle_sessions_may_be_removed() {
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path();
@@ -301,6 +332,7 @@ fn configured_cache_paths_and_vm_data_are_review_only() {
 }
 
 #[test]
+#[cfg(any(windows, target_os = "linux"))]
 fn project_rules_hardlinks_and_tracked_files_prevent_cleanup() {
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path();

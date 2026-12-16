@@ -13,9 +13,20 @@ pub(super) struct Storage {
     automatic: bool,
     manual: bool,
     page: usize,
+    refreshed: Option<std::time::Instant>,
 }
 
 impl Storage {
+    pub fn refresh_due(&mut self) -> Option<Action> {
+        if self.editing
+            || self.preview.is_some()
+            || self.request.is_some()
+            || self.current.as_ref()?.total > 0
+        {
+            return None;
+        }
+        (self.refreshed?.elapsed().as_secs() >= 30).then(|| self.status())
+    }
     pub fn status(&mut self) -> Action {
         self.send(StorageRequest::default())
     }
@@ -38,10 +49,11 @@ impl Storage {
             self.size = "15G".into();
             self.folder.clear();
             self.automatic = report.automatic;
-            self.manual = report.health == "Manual checks only";
+            self.manual = report.enabled && !report.scheduled_requested;
             self.page = req.offset;
         }
         self.current = Some(report);
+        self.refreshed = Some(std::time::Instant::now());
     }
     pub fn handle(&mut self, event: KeyEvent) -> Option<Action> {
         if event.kind != KeyEventKind::Press {
@@ -128,6 +140,7 @@ impl Storage {
     pub fn failed(&mut self) {
         self.request = None;
         self.preview = None;
+        self.refreshed = Some(std::time::Instant::now());
     }
     pub fn lines(&self) -> Vec<String> {
         let mut lines = vec!["Developer Storage · Protect free space without moving files.".into()];

@@ -36,7 +36,9 @@
 mod archive_test;
 mod elevation;
 mod engine;
+mod storage_worker;
 pub use elevation::{FailureEvidence, FailureStage};
+pub use storage_worker::run_storage_batches;
 mod error;
 mod hashing;
 mod job;

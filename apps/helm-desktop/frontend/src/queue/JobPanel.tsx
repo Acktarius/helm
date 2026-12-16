@@ -32,6 +32,8 @@
  * `createQueueStore`'s `queueWindow`/`refreshQueueWindow` (`store.ts`).
  */
 import { displayPathText } from "../nativePath";
+import { query } from "../api";
+import type { StorageProgress } from "../generated/api";
 import { Index, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
 
 import type { JobErrorWindow, JobInfo, Observation, QueueSummary, QueueView, RevealWhich, UndoInfo } from "../generated/api";
@@ -493,6 +495,23 @@ export function JobPanel(props: JobPanelProps) {
 
 /** Split out so every local signal below is freshly created on each open (the outer `<Show>` unmounts on close). */
 function JobPanelOpen(props: JobPanelProps) {
+  const [storage, setStorage] = createSignal<StorageProgress>();
+  function monitorStorage() {
+    let closed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function refresh() {
+      try {
+        const response = await query({ DeveloperStorage: { request: { action: "status" } } });
+        if (!closed && "DeveloperStorage" in response) setStorage(response.DeveloperStorage.progress ?? undefined);
+      } catch {
+        if (!closed) setStorage(undefined);
+      } finally {
+        if (!closed) timer = setTimeout(() => void refresh(), storage()?.active ? 2000 : 15000);
+      }
+    }
+    void refresh();
+    onCleanup(() => { closed = true; clearTimeout(timer); });
+  }
   const [tab, setTab] = createSignal<QueueView>("Active");
   const [confirmingClear, setConfirmingClear] = createSignal(false);
   const [focusedJobId, setFocusedJobId] = createSignal<number | undefined>(props.focusJobId);
@@ -548,6 +567,7 @@ function JobPanelOpen(props: JobPanelProps) {
     window.addEventListener("resize", resizeWindow);
     props.onLoadWindow("Active", 0, ACTIVE_PAGE_SIZE);
     props.onLoadWindow("History", 0, HISTORY_PAGE_SIZE);
+    monitorStorage();
     const incoming = props.focusJobId;
     if (incoming === undefined) {
       // The idle band's disclosure is labelled History; open that view.
@@ -649,6 +669,11 @@ function JobPanelOpen(props: JobPanelProps) {
       />
       <div class="job-panel__header">
         <span class="job-panel__heading">Operations</span>
+        <Show when={storage()}>{p => (
+          <span role="status" title={p().path}>
+            {p().active ? "Storage cleanup" : "Cleanup interrupted"} · {p().removed} removed
+          </span>
+        )}</Show>
         <div class="job-panel__tabs" role="tablist" aria-label="Operations views">
           <button
             type="button"

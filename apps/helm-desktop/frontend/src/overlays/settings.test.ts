@@ -32,7 +32,7 @@ describe("SETTINGS_SECTIONS", () => {
       "General",
       "Performance",
       "Archives",
-      "Managed Folders",
+      "Developer Storage",
     ]);
   });
 

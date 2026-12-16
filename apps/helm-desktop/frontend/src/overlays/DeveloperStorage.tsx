@@ -69,7 +69,8 @@ export function DeveloperStorage() {
       try {
         const reply = await query({ DeveloperStorage: { request: { action: "status" } } });
         if (current === generation && cleaning() && "DeveloperStorage" in reply) {
-          setCheckpoint(reply.DeveloperStorage.notes.find(n => n.startsWith("Cleanup active")) ?? "");
+          const current = reply.DeveloperStorage.progress;
+          setCheckpoint(current ? `${current.removed} files removed · ${current.path}` : "");
         }
       } catch { /* The active request supplies its own result. */ }
     }, 2000);
@@ -103,7 +104,7 @@ export function DeveloperStorage() {
     setFolder(path);
     setSize(reserve % 2 ** 30 === 0 ? reserve / 2 ** 30 + "G" : String(reserve));
     setAutomatic(status()?.automatic ?? false);
-    setManual(status()?.health === "Manual checks only");
+    setManual(!!status()?.enabled && !status()?.scheduledRequested);
     setEditing(true);
     setResult(undefined);
   }
@@ -133,7 +134,7 @@ export function DeveloperStorage() {
             <button type="button" class={primary} disabled={busy()} onClick={() => void ask({ action: "clean", dryRun: true, limit: pageSize })}>Free space now</button>
             <button type="button" class={btn} disabled={busy()} onClick={() => scan(0)}>Review</button>
             <button type="button" class={btn} disabled={busy()} onClick={() => edit()}>Add folder</button>
-            <Show when={!s().scheduled && s().health !== "Manual checks only"}>
+            <Show when={!s().scheduled && s().scheduledRequested}>
               <button type="button" class={btn} disabled={busy()} onClick={() => void ask({ action: "repair", dryRun: true })}>Repair schedule</button>
             </Show>
             <button type="button" class={btn} disabled={busy()} onClick={() => void ask({ action: "disable", dryRun: true })}>Turn off</button>
@@ -175,6 +176,7 @@ export function DeveloperStorage() {
         </Show>
       </Show>
       <Show when={pending()}>{p => <>
+        <For each={r().notes}>{note => <span class="storage-path">{note}</span>}</For>
         <Show when={p().action === "configure"}>
           <strong>{r().health}</strong>
           <For each={r().drives}>{d => <div class="storage-path">{d.folders.join(" · ")} — keep {formatBytes(d.reserve)} free</div>}</For>

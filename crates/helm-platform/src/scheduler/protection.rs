@@ -18,6 +18,12 @@ pub(super) fn decode_xml(raw: &[u8]) -> String {
 
 pub trait ProtectionTask {
     fn verified(&self) -> Result<bool, String>;
+    fn verified_for(&self, _installed: Option<&Path>) -> Result<bool, String> {
+        self.verified()
+    }
+    fn proposed_worker(&self) -> Option<PathBuf> {
+        None
+    }
     fn install_verified(&self) -> Result<(), String>;
     fn remove_owned(&self) -> Result<(), String>;
 }
@@ -82,20 +88,34 @@ impl ProtectionSchedule {
     }
 }
 
+#[cfg(any(test, windows))]
+fn matches_worker(xml: &str, exe: &Path) -> bool {
+    xml.matches("<Command>").count() == 1
+        && xml.contains(&format!(
+            "<Command>{}</Command>",
+            escape_xml(&exe.to_string_lossy())
+        ))
+        && xml.contains("<Interval>PT5M</Interval>")
+        && !xml.contains("<Enabled>false</Enabled>")
+}
+
 #[cfg(windows)]
 impl ProtectionTask for ProtectionSchedule {
+    fn proposed_worker(&self) -> Option<PathBuf> {
+        self.spec().ok().map(|s| s.executable)
+    }
     fn verified(&self) -> Result<bool, String> {
+        self.verified_for(None)
+    }
+    fn verified_for(&self, installed: Option<&Path>) -> Result<bool, String> {
         let Some(xml) = self.existing()? else {
             return Ok(false);
         };
-        let exe = self.spec()?.executable;
-        Ok(exe.is_file()
-            && xml.contains(&format!(
-                "<Command>{}</Command>",
-                escape_xml(&exe.to_string_lossy())
-            ))
-            && xml.contains("<Interval>PT5M</Interval>")
-            && !xml.contains("<Enabled>false</Enabled>"))
+        // A saved path is only a comparison value. Installation always uses
+        // the binary beside this executable, never a path from a policy file.
+        let local = self.spec()?.executable;
+        let exe = installed.unwrap_or(&local);
+        Ok(exe.is_file() && matches_worker(&xml, exe))
     }
 
     fn install_verified(&self) -> Result<(), String> {
@@ -309,5 +329,14 @@ mod tests {
             .render_xml(&spec)
             .unwrap();
         assert!(xml.contains("PT5M") && xml.contains("protect") && !xml.contains("run-scheduled"));
+        assert!(matches_worker(&xml, &spec.executable));
+        assert!(!matches_worker(
+            &xml,
+            &spec.executable.with_file_name("other-install.exe")
+        ));
+        assert!(!matches_worker(
+            &xml.replace("PT5M", "PT15M"),
+            &spec.executable
+        ));
     }
 }

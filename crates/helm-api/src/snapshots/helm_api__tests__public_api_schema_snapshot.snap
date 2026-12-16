@@ -1,6 +1,6 @@
 ---
 source: crates/helm-api/src/lib.rs
-assertion_line: 14841
+assertion_line: 14843
 expression: rendered
 ---
 {
@@ -36145,6 +36145,27 @@ expression: rendered
         }
       }
     },
+    "StorageProgress": {
+      "type": "object",
+      "required": [
+        "active",
+        "path",
+        "removed"
+      ],
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        },
+        "removed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
     "StorageReport": {
       "type": "object",
       "required": [
@@ -36230,6 +36251,17 @@ expression: rendered
             "null"
           ]
         },
+        "progress": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StorageProgress"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "recovered": {
           "type": "integer",
           "format": "uint64",
@@ -36241,6 +36273,10 @@ expression: rendered
           "minimum": 0.0
         },
         "scheduled": {
+          "type": "boolean"
+        },
+        "scheduledRequested": {
+          "default": false,
           "type": "boolean"
         },
         "total": {
