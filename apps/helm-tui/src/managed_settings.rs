@@ -16,7 +16,7 @@ const PREVIEW_SIZE: usize = 15;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Action {
-    Storage(helm_api::StorageRequest),
+    Storage(Box<helm_api::StorageRequest>),
     Validate(ManagedConfigEdit, bool),
     Save(ManagedConfigEdit),
     SetSchedule(bool),
@@ -60,14 +60,11 @@ enum Editor {
     },
     /// Tool wiring: status, and a dry-run preview waiting for Enter.
     Wiring {
-        /// The system-temp choice to send; `None` until a status report says
-        /// what it is, so a repair keeps the saved choice.
-        system_temp: Option<bool>,
+        index: usize,
+        selected: Option<String>,
         preview: Option<ManagedWiringReport>,
     },
 }
-
-const SYSTEM_TEMP_WARNING: &str = "Every program then writes its temp files to the managed folder. If that drive is missing when you sign in, programs cannot write temp files.";
 
 fn wiring_state_label(state: ManagedWiringState) -> &'static str {
     match state {
@@ -80,31 +77,13 @@ fn wiring_state_label(state: ManagedWiringState) -> &'static str {
     }
 }
 
-fn wiring_request(action: ManagedWiringAction, dry_run: bool, system_temp: Option<bool>) -> Action {
+fn wiring_request(action: ManagedWiringAction, dry_run: bool, selected: Option<String>) -> Action {
     Action::Wiring(ManagedWiringRequest {
         action,
         dry_run,
-        system_temp: system_temp.filter(|_| action == ManagedWiringAction::Repair),
+        only: selected.into_iter().collect(),
         ..ManagedWiringRequest::default()
     })
-}
-
-/// Keys on the Tool wiring screen while no preview waits for Enter.
-fn wiring_key(system_temp: &mut Option<bool>, event: KeyEvent) -> Option<Action> {
-    if !event.modifiers.is_empty() && event.modifiers != KeyModifiers::SHIFT {
-        return None;
-    }
-    let (action, dry_run) = match event.code {
-        KeyCode::Char('r') => (ManagedWiringAction::Repair, true),
-        KeyCode::Char('x') => (ManagedWiringAction::Remove, true),
-        KeyCode::Char('c') => (ManagedWiringAction::Status, false),
-        KeyCode::Char('t') => {
-            *system_temp = Some(!system_temp.unwrap_or(false));
-            return None;
-        }
-        _ => return None,
-    };
-    Some(wiring_request(action, dry_run, *system_temp))
 }
 
 fn needs_repair(item: &ManagedWiringItem) -> bool {
@@ -450,7 +429,9 @@ impl Entry<'_> {
 
     pub(crate) fn notes(&self, details: bool) -> Vec<String> {
         match self {
-            Self::Storage=>vec!["Monitor free space and clean idle build output in place.".into()],
+            Self::Storage => {
+                vec!["Monitor free space and clean idle build output in place.".into()]
+            }
             Self::Add => {
                 vec!["Choose a folder, a type, and how long to keep folders there.".into()]
             }
@@ -527,7 +508,7 @@ impl Entry<'_> {
                 notes
             }
             Self::Wiring(_) => vec![
-                "Points tool caches, terminals and coding agents (Claude Code, T3 Code and others) at the managed folders.".into(),
+                "Review previous tool integrations and remove individual hooks.".into(),
                 "Enter Open".into(),
             ],
         }
@@ -693,19 +674,15 @@ impl ManagedSettings {
                     path,
                 }
             }
-            Entry::Wiring(report) if !reset => {
-                let system_temp = report.map(|report| report.system_temp);
+            Entry::Wiring(_) if !reset => {
                 self.editor = Some(Editor::Wiring {
-                    system_temp,
+                    index: 0,
+                    selected: None,
                     preview: None,
                 });
                 self.notice = None;
                 self.error = None;
-                return Some(wiring_request(
-                    ManagedWiringAction::Status,
-                    false,
-                    system_temp,
-                ));
+                return Some(wiring_request(ManagedWiringAction::Status, false, None));
             }
             Entry::Tool(tool, _, _) => {
                 return Some(Action::Save(ManagedConfigEdit::SetProfile {
@@ -800,6 +777,11 @@ impl ManagedSettings {
         let snapshot = self.snapshot.as_ref()?;
         let editor = self.editor.as_mut()?;
         if event.code == KeyCode::Esc {
+            if let Editor::Storage(storage) = editor {
+                if storage.back() {
+                    return None;
+                }
+            }
             if let Editor::Location(location) = editor {
                 let previous = match location.step {
                     Step::Folder => None,
@@ -876,17 +858,51 @@ impl ManagedSettings {
                 // The same request as the previewed dry run.
                 Editor::Wiring {
                     preview: Some(preview),
-                    system_temp,
-                } => Some(wiring_request(preview.action, false, *system_temp)),
+                    selected: Some(id),
+                    ..
+                } if preview.action == ManagedWiringAction::Remove => {
+                    Some(wiring_request(preview.action, false, Some(id.clone())))
+                }
                 Editor::Wiring { .. } | Editor::Storage(_) => None,
             };
         }
         if let Editor::Wiring {
-            system_temp,
+            index,
+            selected,
             preview: None,
         } = editor
         {
-            return wiring_key(system_temp, event);
+            if !event.modifiers.is_empty() {
+                return None;
+            }
+            match event.code {
+                KeyCode::Char('c') => {
+                    return Some(wiring_request(ManagedWiringAction::Status, false, None))
+                }
+                KeyCode::Up => *index = index.saturating_sub(1),
+                KeyCode::Down => {
+                    *index = (*index + 1).min(self.wiring.as_ref()?.items.len().saturating_sub(1))
+                }
+                KeyCode::Char('x') => {
+                    let item = self.wiring.as_ref()?.items.get(*index)?;
+                    if item.id == "user-env"
+                        || !matches!(
+                            item.state,
+                            ManagedWiringState::Ok | ManagedWiringState::Stale
+                        )
+                    {
+                        return None;
+                    }
+                    *selected = Some(item.id.clone());
+                    return Some(wiring_request(
+                        ManagedWiringAction::Remove,
+                        true,
+                        selected.clone(),
+                    ));
+                }
+                _ => {}
+            }
+            return None;
         }
         let changed = match editor {
             Editor::Value(value) => value.handle_key(event),
@@ -1018,30 +1034,28 @@ impl ManagedSettings {
         }
         self.notice = match report.action {
             ManagedWiringAction::Repair => Some("Tool wiring repaired".into()),
-            ManagedWiringAction::Remove => Some("Tool wiring removed".into()),
+            ManagedWiringAction::Remove => Some("Selected integration removed".into()),
             ManagedWiringAction::Status => None,
         };
         if let Some(Editor::Wiring {
-            system_temp,
+            index,
+            selected,
             preview,
         }) = &mut self.editor
         {
-            *system_temp = Some(report.system_temp);
+            *index = (*index).min(report.items.len().saturating_sub(1));
+            *selected = None;
             *preview = None;
         }
         self.wiring = Some(report);
     }
 
-    fn wiring_lines(
-        &self,
-        system_temp: bool,
-        preview: Option<&ManagedWiringReport>,
-    ) -> Vec<String> {
+    fn wiring_lines(&self, index: usize, preview: Option<&ManagedWiringReport>) -> Vec<String> {
         if let Some(preview) = preview {
-            let mut lines = vec![match preview.action {
-                ManagedWiringAction::Remove => "Remove all wiring? This gives back the values that were there before Helm; values you changed yourself stay.".to_owned(),
-                _ => "Repair will make these changes:".to_owned(),
-            }];
+            let mut lines = vec![
+                "Remove this integration only? Other tool paths and existing files stay in place."
+                    .into(),
+            ];
             let changes: Vec<String> = preview
                 .items
                 .iter()
@@ -1067,9 +1081,16 @@ impl ManagedSettings {
         match &self.wiring {
             None => lines.push("Checking…".into()),
             Some(report) => {
-                for item in &report.items {
+                for (i, item) in report
+                    .items
+                    .iter()
+                    .enumerate()
+                    .skip(index.saturating_sub(2))
+                    .take(5)
+                {
                     lines.push(format!(
-                        "{:<16}{}",
+                        "{} {:<16}{}",
+                        if i == index { ">" } else { " " },
                         wiring_state_label(item.state),
                         item.label
                     ));
@@ -1083,13 +1104,7 @@ impl ManagedSettings {
                 }
             }
         }
-        lines.push(format!(
-            "[{}] Also use the managed temp folder for every program (TEMP and TMP)",
-            if system_temp { "x" } else { " " }
-        ));
-        if system_temp {
-            lines.push(SYSTEM_TEMP_WARNING.into());
-        }
+        lines.push("Use Developer Storage to restore individual cache paths.".into());
         lines
     }
 
@@ -1154,10 +1169,9 @@ impl ManagedSettings {
                 consequence.clone(),
                 "Press Enter to confirm and save, or Esc to cancel.".into(),
             ],
-            Some(Editor::Wiring {
-                system_temp,
-                preview,
-            }) => self.wiring_lines(system_temp.unwrap_or(false), preview.as_ref()),
+            Some(Editor::Wiring { index, preview, .. }) => {
+                self.wiring_lines(*index, preview.as_ref())
+            }
             Some(Editor::Value(edit)) => {
                 let mut lines = vec![format!("Value  {}", edit.display())];
                 if let Some(value) = snapshot
@@ -1199,9 +1213,7 @@ impl ManagedSettings {
             Some(Editor::Wiring {
                 preview: Some(_), ..
             }) => "Enter Apply  Esc Cancel",
-            Some(Editor::Wiring { .. }) => {
-                "r Repair  x Remove all  t System temp  c Check again  Esc Back"
-            }
+            Some(Editor::Wiring { .. }) => "↑/↓ Choose  x Review removal  c Check again  Esc Back",
             Some(Editor::ConfirmAuto { .. }) => "Enter Confirm automatic cleanup  Esc Cancel",
             Some(Editor::Retention { preview, .. }) if preview.page.is_some() => {
                 "Enter Save setting  ↑/↓ Scroll  PgUp/PgDn Pages  Esc Back"

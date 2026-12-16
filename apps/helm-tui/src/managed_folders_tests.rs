@@ -478,3 +478,61 @@ fn reviewed_apply_and_restore_can_be_undone_from_operations() {
     }
     assert_eq!(fs::read(&kept).unwrap(), b"pinned");
 }
+
+#[test]
+fn developer_storage_saved_scope_shows_new_tools_and_mixed_selection() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("config");
+    let store = ManagedStore::at(&config);
+    let root = temp.path().join("projects");
+    fs::create_dir(&root).unwrap();
+    store
+        .protect(&helm_api::StorageRequest {
+            action: helm_api::StorageAction::Configure,
+            watch: vec![root.clone()],
+            manual: true,
+            yes: true,
+            keep_free: "1M".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let file = config.join("protection.local.json");
+    let before = fs::read(&file).unwrap();
+    for tool in ["jest", "vitest"] {
+        let pkg = root.join("node_modules").join(tool);
+        fs::create_dir_all(&pkg).unwrap();
+        fs::write(
+            pkg.join("package.json"),
+            format!(r#"{{"name":"{tool}","version":"1"}}"#),
+        )
+        .unwrap();
+    }
+    let reopened = ManagedStore::at(&config);
+    let status = reopened
+        .protect(&helm_api::StorageRequest::default())
+        .unwrap();
+    let jest = status
+        .tools
+        .iter()
+        .position(|t| t.id == "jest" && t.installed && t.selected)
+        .unwrap();
+    assert!(status
+        .tools
+        .iter()
+        .any(|t| t.id == "vitest" && t.installed && t.selected));
+    let mut app = isolated_app(temp.path(), reopened);
+    command(&mut app, "managed.storage");
+    wait_for(&mut app, "T Edit tools");
+    press(&mut app, KeyCode::Char('t'));
+    let all = screen_at_width(&mut app, 60);
+    assert!(all.contains("[x] All"), "{all}");
+    for _ in 0..jest {
+        press(&mut app, KeyCode::Down);
+    }
+    press(&mut app, KeyCode::Char(' '));
+    let mixed = screen_at_width(&mut app, 60);
+    assert!(mixed.contains("[-] All"), "{mixed}");
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(fs::read(&file).unwrap(), before);
+}

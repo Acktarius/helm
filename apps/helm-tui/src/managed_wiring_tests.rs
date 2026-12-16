@@ -194,87 +194,28 @@ fn tool_wiring_row_checks_status_and_lists_every_item() {
 }
 
 #[test]
-fn repair_is_previewed_and_applied_only_on_enter() {
+fn legacy_wiring_removal_only_applies_to_the_reviewed_hook() {
     let mut settings = opened();
-    let dry = request(settings.handle_key(key(KeyCode::Char('r'))));
-    assert_eq!(dry.action, ManagedWiringAction::Repair);
-    assert!(dry.dry_run);
-    assert_eq!(dry.system_temp, Some(false));
-
-    let mut changed = entry(
-        "user-env",
-        "Tool cache folders for all programs",
-        ManagedWiringState::Ok,
-    );
-    changed.previous = Some(ManagedWiringState::Missing);
-    changed.changed = true;
-    settings.wiring_report(report(&dry, vec![changed.clone()]));
-    let lines = settings.editor_lines().join("\n");
-    assert!(lines.contains("Missing → OK"), "{lines}");
-    assert!(
-        settings.footer().contains("Enter Apply"),
-        "{}",
-        settings.footer()
-    );
-
-    let apply = request(settings.handle_key(key(KeyCode::Enter)));
-    assert_eq!(apply.action, ManagedWiringAction::Repair);
-    assert!(!apply.dry_run);
-    assert_eq!(apply.system_temp, Some(false));
-    settings.wiring_report(report(&apply, vec![changed]));
-    assert_eq!(settings.messages().0, Some("Tool wiring repaired"));
-    assert!(!settings.footer().contains("Enter Apply"));
-}
-
-#[test]
-fn remove_all_asks_first_and_esc_cancels_the_preview() {
-    let mut settings = opened();
-    let dry = request(settings.handle_key(key(KeyCode::Char('x'))));
-    assert_eq!(dry.action, ManagedWiringAction::Remove);
-    assert!(dry.dry_run);
-    settings.wiring_report(report(&dry, Vec::new()));
-
-    // Esc drops the preview but keeps the screen open; Enter then applies nothing.
-    assert_eq!(settings.handle_key(key(KeyCode::Esc)), None);
-    assert!(settings.editing());
-    assert_eq!(settings.handle_key(key(KeyCode::Enter)), None);
-
-    let dry = request(settings.handle_key(key(KeyCode::Char('x'))));
-    settings.wiring_report(report(&dry, Vec::new()));
+    assert!(settings.handle_key(key(KeyCode::Char('x'))).is_none());
+    assert!(settings.handle_key(key(KeyCode::Char('r'))).is_none());
+    assert!(settings.handle_key(key(KeyCode::Char('t'))).is_none());
+    settings.handle_key(key(KeyCode::Down));
+    let req = request(settings.handle_key(key(KeyCode::Char('x'))));
+    assert!(req.dry_run);
+    assert_eq!(req.only, ["claude-hook"]);
+    settings.wiring_report(report(&req, vec![]));
+    assert!(settings
+        .editor_lines()
+        .join(" ")
+        .contains("Remove this integration only"));
+    settings.handle_key(key(KeyCode::Esc));
+    assert!(settings.handle_key(key(KeyCode::Enter)).is_none());
+    let req = request(settings.handle_key(key(KeyCode::Char('x'))));
+    settings.wiring_report(report(&req, vec![]));
     let apply = request(settings.handle_key(key(KeyCode::Enter)));
     assert_eq!(apply.action, ManagedWiringAction::Remove);
     assert!(!apply.dry_run);
-}
-
-#[test]
-fn system_temp_is_a_separate_choice_with_its_warning() {
-    let mut settings = opened();
-    assert!(!settings
-        .editor_lines()
-        .join("\n")
-        .contains("cannot write temp files"));
-    assert_eq!(settings.handle_key(key(KeyCode::Char('t'))), None);
-    let lines = settings.editor_lines().join("\n");
-    assert!(lines.contains("cannot write temp files"), "{lines}");
-    let dry = request(settings.handle_key(key(KeyCode::Char('r'))));
-    assert_eq!(dry.system_temp, Some(true));
-}
-
-/// Review 03: before a status report has arrived (or after it failed), repair
-/// keeps the saved system-temp choice instead of turning it off.
-#[test]
-fn repair_after_a_failed_check_keeps_the_system_temp_choice() {
-    let mut settings = ManagedSettings::default();
-    settings.install(Ok(snapshot()));
-    let index = wiring_index(&settings);
-    request(settings.activate(index, "", false));
-    settings.failed("no access to the user environment".into());
-
-    let dry = request(settings.handle_key(key(KeyCode::Char('r'))));
-    assert_eq!(dry.system_temp, None);
-    settings.wiring_report(report(&dry, Vec::new()));
-    let apply = request(settings.handle_key(key(KeyCode::Enter)));
-    assert!(!apply.dry_run);
+    assert_eq!(apply.only, req.only);
     assert_eq!(apply.system_temp, None);
 }
 
@@ -289,4 +230,71 @@ fn check_again_and_a_failed_check_are_reported() {
         Some("no access to the user environment")
     );
     assert!(settings.editing(), "the screen stays open after a failure");
+}
+
+#[test]
+fn storage_tool_choices_and_activity() {
+    let mut settings = ManagedSettings::default();
+    settings.install(Ok(snapshot()));
+    settings.activate(0, "", false);
+    let mut value = serde_json::to_value(helm_api::StorageReport {
+        enabled: true,
+        ..Default::default()
+    })
+    .unwrap();
+    value["tools"] = serde_json::json!([{"id":"jest","name":"Jest","selected":true,"installed":true,"capability":"Monitor only"}]);
+    value["inventory"] = serde_json::json!({"state":"scanning"});
+    settings.storage_report(serde_json::from_value(value).unwrap());
+    assert!(settings.editor_lines().join(" ").contains("Jest"));
+    assert!(settings.editor_lines().join(" ").contains("Scanning"));
+    settings.handle_key(key(KeyCode::Char('t')));
+    settings.handle_key(key(KeyCode::Char(' ')));
+    assert!(settings.handle_key(key(KeyCode::Enter)).is_none());
+    settings.handle_key(key(KeyCode::F(4)));
+    settings.handle_key(key(KeyCode::Esc));
+    assert!(settings.editing());
+    let Some(Action::Storage(req)) = settings.handle_key(key(KeyCode::Enter)) else {
+        panic!("missing review")
+    };
+    let json = serde_json::to_value(req).unwrap();
+    assert_eq!(json["excludedTools"][0], "jest");
+    assert_eq!(json["dryRun"], true);
+}
+
+#[test]
+fn storage_tool_cursor_stays_visible_on_a_narrow_terminal() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = crate::test_support::open_isolated_app(root.path());
+    app.open_settings().unwrap();
+    let screen = app.settings.as_mut().unwrap();
+    screen.install_managed(Ok(snapshot()));
+    screen.open_storage();
+    let mut value = serde_json::to_value(helm_api::StorageReport {
+        enabled: true,
+        ..Default::default()
+    })
+    .unwrap();
+    value["tools"] = (0..12)
+        .map(|i| {
+            serde_json::json!({
+                "id":format!("tool-{i}"), "name":format!("Tool {i}"), "selected":true,
+                "installed":true, "capability":"Monitor only"
+            })
+        })
+        .collect();
+    let settings = screen.managed_mut();
+    settings.storage_report(serde_json::from_value(value).unwrap());
+    settings.handle_key(key(KeyCode::Char('t')));
+    for _ in 0..11 {
+        settings.handle_key(key(KeyCode::Down));
+    }
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(52, 16)).unwrap();
+    let frame = terminal.draw(|frame| app.draw(frame)).unwrap();
+    let output = frame
+        .buffer
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert!(output.contains("> [x] Tool 11"), "{output}");
 }
