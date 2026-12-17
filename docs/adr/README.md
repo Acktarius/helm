@@ -211,3 +211,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0205](0205-protect-developer-storage-in-place.md) | Protect developer storage in place | Accepted | 2026-12-16 |
 | [0206](0206-separate-tool-monitoring-from-output-and-cleanup.md) | Separate tool monitoring from output routing and cleanup | Accepted | 2026-12-17 |
 | [0207](0207-bounded-local-embedded-file-icons-and-noassoc-fallback.md) | Bounded local embedded file icons and Windows no-association fallback | Accepted | 2026-12-17 |
+| [0208](0208-recover-incomplete-auto-name-searches.md) | Recover incomplete Auto name searches with a folder scan | Accepted | 2026-12-17 |

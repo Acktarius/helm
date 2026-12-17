@@ -281,7 +281,7 @@ Core SHALL filter and deterministically sort the complete collected hit set with
 - **THEN** hits from the valid zip are returned, the problem archive is counted in skipped-archive coverage, and no panic occurs
 
 ### Requirement: Find chooses the system index or the walk for each root
-`find.start` SHALL accept an optional `index` criterion: `off`, `auto` or `require`. When omitted, it SHALL resolve to the `find.use_system_index` setting (`off` or `auto`) at submission, and the resolved value SHALL be recorded in the submitted query. With `off`, Find SHALL behave exactly as before this change. With `auto`, a root SHALL be answered from the system index only when all of these hold: the root is on the Local provider; the criteria are index-eligible; the probe reports `Available`; and coverage for the root is `Covered`. Every other root SHALL be walked, and the status SHALL record a typed fallback reason for it (`setting_off`, `no_backend`, `backend_unavailable`, `root_not_local`, `root_not_covered`, `coverage_unknown`, `criteria_not_supported`, `probe_timeout`). When an index query fails before producing any candidate, that root SHALL be walked with the failure as its reason. When it fails after producing candidates, the root SHALL NOT be re-walked; it SHALL be reported as partial coverage with the error. With `require`, any root that would not be index-answered SHALL fail `find.start` with a typed `IndexUnavailable { root, reason }` error before the prior session, its hits or the search history are changed. Overlapping roots SHALL still yield each entry at most once across both sources.
+`find.start` SHALL accept an optional `index` criterion: `off`, `auto` or `require`. When omitted, it SHALL resolve to the `find.use_system_index` setting (`off` or `auto`) at submission, and the resolved value SHALL be recorded in the submitted query. With `off`, Find SHALL behave exactly as before this change. With `auto`, a root SHALL be answered from the system index only when all of these hold: the root is on the Local provider; the criteria are index-eligible; the probe reports `Available`; and coverage for the root is `Covered`. Every other root SHALL be walked, and the status SHALL record a typed fallback reason for it (`setting_off`, `no_backend`, `backend_unavailable`, `root_not_local`, `root_not_covered`, `coverage_unknown`, `criteria_not_supported`, `probe_timeout`). When an index query fails before producing any candidate, that root SHALL be walked with the failure as its reason. Auto SHALL walk depth-zero roots directly without a probe. Auto SHALL also walk a root after a provider failure or candidate limit even after candidates have arrived, preserving already published identities without duplicating hits. With `require`, any root that would not be index-answered SHALL fail `find.start` with a typed `IndexUnavailable { root, reason }` error before the prior session, its hits or the search history are changed. Overlapping roots SHALL still yield each entry at most once across both sources.
 
 #### Scenario: Auto with no index equals the walk
 - **WHEN** `find.start` runs with `index: auto` and the fake index is unavailable
@@ -298,6 +298,10 @@ Core SHALL filter and deterministically sort the complete collected hit set with
 #### Scenario: Content criteria walk
 - **WHEN** an `auto` search includes a content pattern
 - **THEN** every root is walked with reason `criteria_not_supported` and no index query is issued
+
+#### Scenario: Auto can recover from a partial index
+- **WHEN** Auto reaches the candidate limit or a provider error
+- **THEN** it searches that root directly without duplicating the verified hits
 
 ### Requirement: Index candidates are verified before they become hits
 For an index-answered root, every candidate SHALL become a hit only if all of these hold: the candidate maps to a Local-provider path under the root; the unchanged Find name matcher accepts its basename; depth and folder exclusions pass on its relative path; and fresh `metadata_no_follow` for the candidate and each ancestor below the root shows that it exists, that no ancestor is a directory link, and that hidden handling, kind, size and date criteria pass. Hit rows SHALL be built from that fresh metadata. A candidate that no longer exists SHALL be counted as a stale index entry and SHALL NOT be a hit. Ancestor metadata SHALL be cached per search, with at most 4,096 directories. Verified hits SHALL be appended to the existing session hit table in bounded batches. Jump, feed-to-listbox, refinement, Stop, Cancel and multi-rename SHALL work on them unchanged.
@@ -319,14 +323,14 @@ For an index-answered root, every candidate SHALL become a hit only if all of th
 - **THEN** the fed tab lists the verified hits, and Copy of marked hits from two folders behaves as for walked hits
 
 ### Requirement: Index-answered results state their source and limits
-The find status and submitted-query metadata SHALL report a source for each root: `walk`, or `index` with the backend, freshness, omissions, stale-entry count and whether the candidate limit was reached. An index-answered root SHALL NOT be reported as exhaustive folder coverage. A search with any index-answered root SHALL report its completed outcome as complete from index, distinct from a complete folder search. Reaching the candidate limit SHALL be reported as partial coverage with reason `index_limit_reached`.
+The find status and submitted-query metadata SHALL report a source for each root: `walk`, or `index` with the backend, freshness, omissions, stale-entry count and whether the candidate limit was reached. An index-answered root SHALL NOT be reported as exhaustive folder coverage. A search with any index-answered root SHALL report its completed outcome as complete from index, distinct from a complete folder search. In index-only mode reaching the candidate limit SHALL be reported as partial coverage with reason `index_limit_reached`.
 
 #### Scenario: Locate freshness is reported
 - **WHEN** a search is answered from a fake locate-style index with freshness `AsOf` 30 hours ago
 - **THEN** `FindStatus` reports source `index`, that timestamp and the backend's omissions, and the outcome is complete from index
 
 #### Scenario: Limit is partial coverage
-- **WHEN** an index-answered root reaches the candidate limit
+- **WHEN** an index-only root reaches the candidate limit
 - **THEN** the status reports partial coverage with `index_limit_reached` and the hits verified so far remain queryable
 
 ### Requirement: Find can skip Git-ignored entries

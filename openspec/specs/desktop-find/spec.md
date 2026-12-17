@@ -1,7 +1,8 @@
 # desktop-find Specification
 
 ## Purpose
-TBD - created by archiving change phase-7-iii-deferred-chrome. Update Purpose after archive.
+Define how desktop users search by file name and content, refine or preview
+results, and reuse saved criteria while keeping their search session intact.
 
 ## Requirements
 
@@ -67,7 +68,7 @@ Enter on a highlighted hit SHALL dispatch `find.jump` for that hit, close the pa
 - **THEN** the pane shows Find results with the submitted query summary and Close results, and its breadcrumb row reads "Find results: <query> in <root>" instead of the folder underneath
 
 ### Requirement: Find criteria cannot collapse the results viewport
-The desktop Find dialog SHALL preserve every existing filter, validation rule and bounded result-window contract. The dialog SHALL provide Search, Advanced and Saved searches main tabs. Wide Search layouts SHALL keep name, content, scope, maximum depth, location and file type visible without expanding sections, beside an independently scrollable result region. Maximum depth SHALL appear immediately after Search scope and before Search in on the left. It SHALL retain the existing unlimited default and root-entries-only meaning of 0, and SHALL NOT contribute to the Advanced option count. Advanced and Saved SHALL use full-width pages. Narrow layouts SHALL provide explicit Criteria/Results navigation with retained drafts and result position. Tab changes SHALL preserve drafts, submitted criteria, result cursor, refinement, sort and scroll position without starting a search. The shared footer SHALL retain Search/Stop and current status on every tab. An active Advanced option count SHALL expose off-page criteria. Name, relative location and aligned metadata SHALL remain readable; full paths SHALL remain inspectable. Invalid drafts SHALL leave the previous successful query and results intact.
+The desktop Find dialog SHALL preserve every existing filter, validation rule and bounded result-window contract. The dialog SHALL provide Search, Advanced and Saved searches main tabs. Wide Search layouts SHALL keep name, content, scope, maximum depth, location, search method and file type visible without expanding sections, beside an independently scrollable result region. Maximum depth SHALL appear immediately after Search scope and before Search in on the left. It SHALL retain the existing unlimited default and root-entries-only meaning of 0, and SHALL NOT contribute to the Advanced option count. Advanced and Saved SHALL scroll independently beside the same visible results on wide layouts and use the full width on narrow layouts. Narrow layouts SHALL provide explicit Criteria/Results navigation with retained drafts and result position. Tab changes SHALL preserve drafts, submitted criteria, result cursor, refinement, sort and scroll position without starting a search. The shared footer SHALL retain Search/Stop and current status on every tab. An active Advanced option count SHALL expose off-page criteria. Name, relative location and aligned metadata SHALL remain readable; full paths SHALL remain inspectable. Invalid drafts SHALL leave the previous successful query and results intact.
 
 #### Scenario: Depth is an everyday scope control
 - **WHEN** the user opens Search and sets Maximum depth to 0
@@ -75,7 +76,7 @@ The desktop Find dialog SHALL preserve every existing filter, validation rule an
 
 #### Scenario: Advanced has room without losing results
 - **WHEN** the user opens Advanced and then returns to Search at 1280×800 or 1024×768 client size
-- **THEN** Advanced uses the full body width, all fields and the shared Search action stay reachable, and returning restores the same result viewport and selection
+- **THEN** Advanced appears beside the results, all fields and the shared Search action stay reachable, and returning restores the same result viewport and selection
 
 #### Scenario: Keyboard navigation and validation cross pages
 - **WHEN** the user navigates main tabs by arrow keys or submits an invalid off-page field
@@ -145,15 +146,15 @@ The desktop Find Files dialog SHALL expose a "Search archives" checkbox bound to
 - **THEN** the "Search archives" state and its archive coverage summary are preserved from core
 
 ### Requirement: Desktop Find offers the system index as a search method
-The Search page SHALL include a **Search method** control with the choices "Search folders", "Use <backend> when possible" and "Only use <backend>". These map to `index` `off`, `auto` and `require`, and the control is prefilled from `find.use_system_index`. Beside the control, the page SHALL show the current availability from `Query::FindIndexStatus`: the backend name, whether it is available, its freshness, and for each drafted root whether it is covered. When the backend is unavailable, the page SHALL show the typed reason's fix sentence. When the platform has no backend, the method SHALL be disabled with a reason. Changing the method SHALL NOT start a search or count as an Advanced option. Opening the dialog SHALL NOT probe the index more than once per status cache period.
+The Search page SHALL offer **Search folders**, **Auto** and **Index only**, mapped to `off`, `auto` and `require`. The control SHALL use the configured default and preserve an explicit choice even without a backend. Search folders SHALL skip index probes and troubleshooting. Auto SHALL indicate a direct scan for depth zero or content and a fallback when the index is unavailable. Index only SHALL show availability, freshness and coverage from `Query::FindIndexStatus` and a fix when unavailable. Changing methods SHALL preserve depth and SHALL NOT start a search or count as an Advanced option. Opening the dialog SHALL NOT probe the index more than once per status cache period.
 
 #### Scenario: Unavailable index explains itself
-- **WHEN** the dialog opens on Windows and Everything is not running
-- **THEN** the Search method area reads that Everything is not running, gives the fix sentence, and "Search folders" remains selectable
+- **WHEN** a user chooses Index only and Everything is not running
+- **THEN** the method area explains how to start Everything and the user may select Search folders
 
 #### Scenario: Required method refusal keeps results
-- **WHEN** the user chooses "Only use Everything" for a root Everything does not cover and submits
-- **THEN** the dialog shows the `IndexUnavailable` reason inline and the previous results stay listed with their original label
+- **WHEN** the user submits Index only for an uncovered root
+- **THEN** the dialog shows the refusal inline and keeps the previous results and their original label
 
 ### Requirement: Desktop results show the index source and a folder-search retry
 When any root was index-answered, the results footer and the fed pane's search chrome SHALL name the source, for example "From the Everything index · live" or "From the locate index · updated 30 h ago". They SHALL also list the backend's omissions, the stale-entry count when non-zero, and partial coverage when the limit was reached. Roots that fell back SHALL show their reason ("Searched folders: Everything is not running"). A **Search folders instead** action SHALL submit the same criteria with `index: off`. An index-answered search SHALL NOT be presented with the complete-folder-search state.
@@ -165,3 +166,14 @@ When any root was index-answered, the results footer and the fed pane's search c
 #### Scenario: Search folders instead re-runs as a walk
 - **WHEN** the user activates Search folders instead on index-answered results
 - **THEN** `find.start` is dispatched with the submitted criteria and `index: off`, and the new results are labelled as a folder search
+
+### Requirement: Power search remains accessible
+Desktop SHALL retain Search, Advanced and Saved searches, visible scope, depth, file type and method, a source indication, and saved criteria summaries. A user SHALL be able to save, update, duplicate or load criteria without starting a search.
+
+#### Scenario: Reload search settings
+- **WHEN** a user loads saved criteria
+- **THEN** the draft restores the criteria including depth and method and existing results remain available
+
+#### Scenario: Choose depth independently
+- **WHEN** a user switches between Auto, folder scan and index only
+- **THEN** the chosen maximum depth stays editable and unchanged

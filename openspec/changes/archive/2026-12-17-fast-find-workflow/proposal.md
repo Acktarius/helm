@@ -13,3 +13,7 @@ Make large filename searches fast while keeping all three Find tabs, visible dep
 
 ## Impact
 Rust core, desktop, existing CLI/TUI consumers, documentation and tests. No persistent index.
+
+## Decision record
+
+This change is recorded as [ADR-0208](../../../../docs/adr/0208-recover-incomplete-auto-name-searches.md).
