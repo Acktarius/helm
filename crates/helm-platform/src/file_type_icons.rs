@@ -950,6 +950,8 @@ pub(crate) mod windows_bits {
     pub(crate) const SHGFI_LARGEICON: u32 = 0x0000_0000;
     /// Ask for the small icon.
     pub(crate) const SHGFI_SMALLICON: u32 = 0x0000_0001;
+    /// Ask for the system image-list index (used to detect `SIID_DOCNOASSOC`).
+    pub(crate) const SHGFI_SYSICONINDEX: u32 = 0x0000_4000;
     /// A plain file.
     pub(crate) const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
     /// A directory.
@@ -960,12 +962,13 @@ pub(crate) mod windows_bits {
 const _: () = {
     use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
     use windows::Win32::UI::Shell::{
-        SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES,
+        SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES,
     };
     assert!(windows_bits::SHGFI_USEFILEATTRIBUTES == SHGFI_USEFILEATTRIBUTES.0);
     assert!(windows_bits::SHGFI_ICON == SHGFI_ICON.0);
     assert!(windows_bits::SHGFI_LARGEICON == SHGFI_LARGEICON.0);
     assert!(windows_bits::SHGFI_SMALLICON == SHGFI_SMALLICON.0);
+    assert!(windows_bits::SHGFI_SYSICONINDEX == SHGFI_SYSICONINDEX.0);
     assert!(windows_bits::FILE_ATTRIBUTE_NORMAL == FILE_ATTRIBUTE_NORMAL.0);
     assert!(windows_bits::FILE_ATTRIBUTE_DIRECTORY == FILE_ATTRIBUTE_DIRECTORY.0);
 };
@@ -992,6 +995,88 @@ fn windows_probe(content_type: &ContentType) -> (String, u32) {
     }
 }
 
+/// Decide whether a Windows shell per-type lookup returned only the generic
+/// unassociated-document placeholder (`SIID_DOCNOASSOC`) and should fall back
+/// to Helm's bundled artwork. Directories are never filtered out.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn windows_is_generic_noassoc(
+    content_type: &ContentType,
+    icon_index: i32,
+    stock_noassoc_index: Option<i32>,
+) -> bool {
+    !content_type.is_directory() && stock_noassoc_index == Some(icon_index)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) struct ComApartmentGuard {
+    should_uninit: bool,
+}
+
+#[cfg(target_os = "windows")]
+impl ComApartmentGuard {
+    pub(crate) fn enter() -> Self {
+        use windows::Win32::System::Com::{
+            CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+        };
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        Self {
+            should_uninit: hr.is_ok(),
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for ComApartmentGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe {
+                windows::Win32::System::Com::CoUninitialize();
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_noassoc_icon_index_locked() -> Option<i32> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::sync::OnceLock;
+    use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
+    use windows::Win32::UI::Shell::{
+        SHGetFileInfoW, SHGetStockIconInfo, SHFILEINFOW, SHGFI_FLAGS, SHGFI_SYSICONINDEX,
+        SHGFI_USEFILEATTRIBUTES, SHGSI_SYSICONINDEX, SHSTOCKICONINFO, SIID_DOCNOASSOC,
+    };
+
+    static INDEX: OnceLock<Option<i32>> = OnceLock::new();
+    *INDEX.get_or_init(|| {
+        let mut stock = SHSTOCKICONINFO {
+            cbSize: u32::try_from(std::mem::size_of::<SHSTOCKICONINFO>()).unwrap_or(0),
+            ..Default::default()
+        };
+        if unsafe { SHGetStockIconInfo(SIID_DOCNOASSOC, SHGSI_SYSICONINDEX, &mut stock) }.is_ok() {
+            return Some(stock.iSysImageIndex);
+        }
+        let mut sentinel: Vec<u16> = std::ffi::OsStr::new("helm.__helm_noassoc_sentinel__")
+            .encode_wide()
+            .collect();
+        sentinel.push(0);
+        let mut info = SHFILEINFOW::default();
+        let asked = unsafe {
+            SHGetFileInfoW(
+                windows_core::PCWSTR(sentinel.as_ptr()),
+                FILE_FLAGS_AND_ATTRIBUTES(windows_bits::FILE_ATTRIBUTE_NORMAL),
+                Some(&mut info),
+                u32::try_from(std::mem::size_of::<SHFILEINFOW>()).unwrap_or(0),
+                SHGFI_FLAGS(SHGFI_USEFILEATTRIBUTES.0 | SHGFI_SYSICONINDEX.0),
+            )
+        };
+        if asked != 0 {
+            Some(info.iIcon)
+        } else {
+            None
+        }
+    })
+}
+
 /// Flags for one lookup. The shell offers two icon sizes, so the requested size
 /// picks between them.
 #[cfg(any(target_os = "windows", test))]
@@ -1010,6 +1095,269 @@ fn bgra_to_rgba(pixels: &mut [u8]) {
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn validate_mask_dims(
+    width: u32,
+    height: u32,
+    mask_stride: usize,
+    planes: usize,
+    mask_len: usize,
+) -> Option<(usize, usize, usize)> {
+    let valid_edge = (1..=MAX_ICON_PX).contains(&width) && (1..=MAX_ICON_PX).contains(&height);
+    if !valid_edge {
+        return None;
+    }
+    let w = usize::try_from(width).ok()?;
+    let h = usize::try_from(height).ok()?;
+    let plane_bytes = (mask_stride >= w.div_ceil(8))
+        .then(|| h.checked_mul(mask_stride))
+        .flatten()?;
+    let total = plane_bytes.checked_mul(planes)?;
+    (mask_len >= total).then_some((w, h, plane_bytes))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn mask_bit_set(row: &[u8], x: usize) -> bool {
+    (row[x / 8] & (0x80u8 >> (x & 7))) != 0
+}
+
+/// Apply a 1-bit top-down Win32 AND mask to RGBA pixels when `hbmColor` carries
+/// no real alpha channel (all alpha bytes are zero).
+///
+/// DIB 1-bit scanlines are padded to 4-byte boundaries (`mask_stride`) and
+/// packed MSB-first (`0x80 >> (x & 7)`). A mask bit of `0` marks an opaque
+/// foreground pixel; `1` marks a transparent background pixel.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn composite_icon_mask(
+    rgba: &mut [u8],
+    mask_bits: &[u8],
+    width: u32,
+    height: u32,
+    mask_stride: usize,
+) {
+    let Some((w, h, _)) = validate_mask_dims(width, height, mask_stride, 1, mask_bits.len()) else {
+        return;
+    };
+    let expected_rgba = w.saturating_mul(h).saturating_mul(4);
+    if rgba.len() != expected_rgba || rgba.chunks_exact(4).any(|px| px[3] != 0) {
+        return;
+    }
+    for (y, row_rgba) in rgba.chunks_exact_mut(w * 4).enumerate() {
+        let row_mask = &mask_bits[y * mask_stride..];
+        for (x, pixel) in row_rgba.chunks_exact_mut(4).enumerate() {
+            pixel[3] = if mask_bit_set(row_mask, x) { 0 } else { 255 };
+        }
+    }
+}
+
+/// Decode a monochrome Win32 icon (`hbmColor == NULL`) whose top-down 1-bit
+/// `hbmMask` holds `height` rows of AND mask followed by `height` rows of XOR
+/// mask into RGBA pixels.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn decode_monochrome_icon_mask(
+    mask_bits: &[u8],
+    width: u32,
+    height: u32,
+    mask_stride: usize,
+) -> Option<Vec<u8>> {
+    let (w, h, plane_bytes) = validate_mask_dims(width, height, mask_stride, 2, mask_bits.len())?;
+    let mut out = vec![0u8; w.checked_mul(h)?.checked_mul(4)?];
+    let (and_plane, xor_plane) = mask_bits[..plane_bytes * 2].split_at(plane_bytes);
+    for (y, dst_row) in out.chunks_exact_mut(w * 4).enumerate() {
+        let and_row = &and_plane[y * mask_stride..];
+        let xor_row = &xor_plane[y * mask_stride..];
+        for (x, pixel) in dst_row.chunks_exact_mut(4).enumerate() {
+            let rgba = match (mask_bit_set(and_row, x), mask_bit_set(xor_row, x)) {
+                (true, false) => [0, 0, 0, 0],
+                (false, false) => [0, 0, 0, 255],
+                (_, true) => [255, 255, 255, 255],
+            };
+            pixel.copy_from_slice(&rgba);
+        }
+    }
+    Some(out)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn hicon_to_rgba(
+    hicon: windows::Win32::UI::WindowsAndMessaging::HICON,
+) -> Option<(u32, u32, Vec<u8>)> {
+    use windows::Win32::Graphics::Gdi::{
+        DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, RGBQUAD,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetIconInfo, ICONINFO};
+
+    #[repr(C)]
+    struct MonoBitmapInfo {
+        header: BITMAPINFOHEADER,
+        colors: [RGBQUAD; 2],
+    }
+
+    struct BitmapGuard(HBITMAP);
+    impl Drop for BitmapGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                unsafe {
+                    let _ = DeleteObject(self.0.into());
+                }
+            }
+        }
+    }
+
+    struct ScreenDcGuard(HDC);
+    impl Drop for ScreenDcGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                unsafe {
+                    ReleaseDC(None, self.0);
+                }
+            }
+        }
+    }
+
+    let mut icon_info = ICONINFO::default();
+    if unsafe { GetIconInfo(hicon, &mut icon_info) }.is_err() {
+        return None;
+    }
+    let color_guard = BitmapGuard(icon_info.hbmColor);
+    let mask_guard = BitmapGuard(icon_info.hbmMask);
+
+    let read_1bit_mask =
+        |dc: HDC, mask_bmp: HBITMAP, w: u32, rows: u32| -> Option<(Vec<u8>, usize)> {
+            if mask_bmp.is_invalid() || w == 0 || rows == 0 {
+                return None;
+            }
+            let stride = usize::try_from(w.div_ceil(32)).ok()?.checked_mul(4)?;
+            let len = stride.checked_mul(usize::try_from(rows).ok()?)?;
+            let mut buf = vec![0u8; len];
+            let bi_width = i32::try_from(w).ok()?;
+            let bi_height = i32::try_from(rows).ok()?.checked_neg()?;
+            let mut info = MonoBitmapInfo {
+                header: BITMAPINFOHEADER {
+                    biSize: u32::try_from(std::mem::size_of::<BITMAPINFOHEADER>()).ok()?,
+                    biWidth: bi_width,
+                    biHeight: bi_height,
+                    biPlanes: 1,
+                    biBitCount: 1,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                colors: [
+                    RGBQUAD::default(),
+                    RGBQUAD {
+                        rgbBlue: 255,
+                        rgbGreen: 255,
+                        rgbRed: 255,
+                        rgbReserved: 0,
+                    },
+                ],
+            };
+            let copied = unsafe {
+                GetDIBits(
+                    dc,
+                    mask_bmp,
+                    0,
+                    rows,
+                    Some(buf.as_mut_ptr().cast()),
+                    std::ptr::addr_of_mut!(info).cast(),
+                    DIB_RGB_COLORS,
+                )
+            };
+            if copied == 0 {
+                return None;
+            }
+            Some((buf, stride))
+        };
+
+    let dc = ScreenDcGuard(unsafe { GetDC(None) });
+
+    if !color_guard.0.is_invalid() {
+        let mut bitmap = BITMAP::default();
+        let described = unsafe {
+            GetObjectW(
+                color_guard.0.into(),
+                i32::try_from(std::mem::size_of::<BITMAP>()).unwrap_or(0),
+                Some(std::ptr::addr_of_mut!(bitmap).cast()),
+            )
+        };
+        if described == 0 {
+            return None;
+        }
+        let width = u32::try_from(bitmap.bmWidth).ok()?;
+        let height = u32::try_from(bitmap.bmHeight).ok()?;
+        if width == 0 || height == 0 || width > MAX_ICON_PX || height > MAX_ICON_PX {
+            return None;
+        }
+        let byte_count = usize::try_from(width)
+            .ok()?
+            .checked_mul(usize::try_from(height).ok()?)?
+            .checked_mul(4)?;
+        let mut header = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: u32::try_from(std::mem::size_of::<BITMAPINFOHEADER>()).ok()?,
+                biWidth: bitmap.bmWidth,
+                biHeight: -bitmap.bmHeight,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut data = vec![0u8; byte_count];
+        let copied = unsafe {
+            GetDIBits(
+                dc.0,
+                color_guard.0,
+                0,
+                height,
+                Some(data.as_mut_ptr().cast()),
+                &mut header,
+                DIB_RGB_COLORS,
+            )
+        };
+        if copied == 0 {
+            return None;
+        }
+        bgra_to_rgba(&mut data);
+        if data.chunks_exact(4).all(|px| px[3] == 0) {
+            if let Some((mask_bits, stride)) = read_1bit_mask(dc.0, mask_guard.0, width, height) {
+                composite_icon_mask(&mut data, &mask_bits, width, height, stride);
+            }
+        }
+        return Some((width, height, data));
+    }
+
+    if !mask_guard.0.is_invalid() {
+        let mut bitmap = BITMAP::default();
+        let described = unsafe {
+            GetObjectW(
+                mask_guard.0.into(),
+                i32::try_from(std::mem::size_of::<BITMAP>()).unwrap_or(0),
+                Some(std::ptr::addr_of_mut!(bitmap).cast()),
+            )
+        };
+        if described == 0 {
+            return None;
+        }
+        let width = u32::try_from(bitmap.bmWidth).ok()?;
+        let full_height = u32::try_from(bitmap.bmHeight).ok()?;
+        if full_height < 2 || full_height % 2 != 0 {
+            return None;
+        }
+        let height = full_height / 2;
+        if width == 0 || height == 0 || width > MAX_ICON_PX || height > MAX_ICON_PX {
+            return None;
+        }
+        let (mask_bits, stride) = read_1bit_mask(dc.0, mask_guard.0, width, full_height)?;
+        let data = decode_monochrome_icon_mask(&mask_bits, width, height, stride)?;
+        return Some((width, height, data));
+    }
+
+    None
 }
 
 /// Without a running shell there is no icon cache to ask.
@@ -1037,27 +1385,49 @@ fn windows_resolve(content_type: &ContentType, size: IconSize) -> Result<IconAns
     bounded_native_call(RESOLVE_TIMEOUT, move || windows_shell_icon(&owned, size))?
 }
 
-/// Unverified honesty note (no Windows host here, review Minor 7): `SHGFI_LARGEICON`
-/// is the shell's ~32px icon (see [`windows_icon_flags`]), so every requested
-/// size above [`MIN_ICON_PX`] gets that same bitmap — a 64px row is an upscale
-/// of a 32px source, and six configured sizes cache six copies of one image.
-/// `SHIL_JUMBO` via `SHGetImageList` is the route to genuinely larger
-/// artwork, not used here. Separately, `icon_info.hbmMask` below is fetched
-/// and freed but never composited in; a legacy icon with no real alpha
-/// channel in `hbmColor` will come through fully transparent.
+/// Serialize Windows Shell per-type `SHGetFileInfoW` / `SHGetStockIconInfo`
+/// calls: the process-wide Shell system image list (`shell32.dll`) can fail
+/// concurrent first-time queries from parallel STA threads.
+#[cfg(target_os = "windows")]
+static WINDOWS_SHELL_ICON_LOCK: Mutex<()> = Mutex::new(());
+
 #[cfg(target_os = "windows")]
 fn windows_shell_icon(content_type: &ContentType, size: IconSize) -> Result<IconAnswer, IconError> {
     use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Graphics::Gdi::{
-        DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO,
-        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-    };
     use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW};
-    use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
+    use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
 
+    let _com = ComApartmentGuard::enter();
+    let _shell_guard = WINDOWS_SHELL_ICON_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (name, attributes) = windows_probe(content_type);
     let mut wide: Vec<u16> = std::ffi::OsStr::new(&name).encode_wide().collect();
     wide.push(0);
+
+    if !content_type.is_directory() {
+        let mut idx_info = SHFILEINFOW::default();
+        let idx_asked = unsafe {
+            SHGetFileInfoW(
+                windows_core::PCWSTR(wide.as_ptr()),
+                windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(attributes),
+                Some(&mut idx_info),
+                u32::try_from(std::mem::size_of::<SHFILEINFOW>()).unwrap_or(0),
+                windows::Win32::UI::Shell::SHGFI_FLAGS(
+                    windows_bits::SHGFI_USEFILEATTRIBUTES | windows_bits::SHGFI_SYSICONINDEX,
+                ),
+            )
+        };
+        if idx_asked != 0
+            && windows_is_generic_noassoc(
+                content_type,
+                idx_info.iIcon,
+                windows_noassoc_icon_index_locked(),
+            )
+        {
+            return Ok(IconAnswer::None);
+        }
+    }
 
     let mut info = SHFILEINFOW::default();
     let asked = unsafe {
@@ -1073,76 +1443,13 @@ fn windows_shell_icon(content_type: &ContentType, size: IconSize) -> Result<Icon
         return Ok(IconAnswer::None);
     }
 
-    let mut icon_info = ICONINFO::default();
-    let described = unsafe { GetIconInfo(info.hIcon, &mut icon_info) };
-    if described.is_err() {
-        unsafe {
-            let _ = DestroyIcon(info.hIcon);
-        };
-        return Ok(IconAnswer::None);
-    }
-
-    let mut bitmap = BITMAP::default();
-    let described = unsafe {
-        GetObjectW(
-            icon_info.hbmColor.into(),
-            i32::try_from(std::mem::size_of::<BITMAP>()).unwrap_or(0),
-            Some(std::ptr::addr_of_mut!(bitmap).cast()),
-        )
-    };
-    let width = u32::try_from(bitmap.bmWidth).unwrap_or(0);
-    let height = u32::try_from(bitmap.bmHeight).unwrap_or(0);
-    let pixels = usize::try_from(width)
-        .ok()
-        .zip(usize::try_from(height).ok())
-        .and_then(|(w, h)| w.checked_mul(h))
-        .and_then(|count| count.checked_mul(4));
-    let Some(byte_count) = pixels.filter(|count| described != 0 && *count > 0) else {
-        unsafe {
-            let _ = DeleteObject(icon_info.hbmColor.into());
-            let _ = DeleteObject(icon_info.hbmMask.into());
-            let _ = DestroyIcon(info.hIcon);
-        };
-        return Ok(IconAnswer::None);
-    };
-
-    let mut header = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: u32::try_from(std::mem::size_of::<BITMAPINFOHEADER>()).unwrap_or(0),
-            biWidth: bitmap.bmWidth,
-            // Negative height asks for a top-down image, which is the row order
-            // a canvas expects.
-            biHeight: -bitmap.bmHeight,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let mut data = vec![0u8; byte_count];
-    let screen = unsafe { GetDC(None) };
-    let copied = unsafe {
-        GetDIBits(
-            screen,
-            icon_info.hbmColor,
-            0,
-            height,
-            Some(data.as_mut_ptr().cast()),
-            &mut header,
-            DIB_RGB_COLORS,
-        )
-    };
+    let decoded = hicon_to_rgba(info.hIcon);
     unsafe {
-        ReleaseDC(None, screen);
-        let _ = DeleteObject(icon_info.hbmColor.into());
-        let _ = DeleteObject(icon_info.hbmMask.into());
         let _ = DestroyIcon(info.hIcon);
-    };
-    if copied == 0 {
-        return Ok(IconAnswer::None);
     }
-    bgra_to_rgba(&mut data);
+    let Some((width, height, data)) = decoded else {
+        return Ok(IconAnswer::None);
+    };
     Ok(IconAnswer::Icon(Arc::new(ThemedIcon {
         content_type: content_type.clone(),
         icon_name: name,
@@ -2028,6 +2335,145 @@ mod adapter_tests {
         let mut pixels = vec![1u8, 2, 3, 255, 9, 8, 7, 128];
         bgra_to_rgba(&mut pixels);
         assert_eq!(pixels, vec![3u8, 2, 1, 255, 7, 8, 9, 128]);
+    }
+
+    /// Requirement: legacy Windows icons whose color bitmap has all-zero alpha
+    /// composite their 1-bit AND mask (0 = opaque, 1 = transparent), respecting
+    /// 4-byte-padded DIB row strides.
+    #[test]
+    fn windows_mask_compositing_makes_legacy_non_alpha_icons_visible() {
+        // 3x2 image, DIB 1-bit row stride is 4 bytes (32-bit aligned).
+        // Row 0 mask bits: 0, 1, 0 -> 0b0100_0000 = 0x40
+        // Row 1 mask bits: 1, 0, 1 -> 0b1010_0000 = 0xA0
+        let mut rgba = vec![
+            10, 20, 30, 0, 40, 50, 60, 0, 70, 80, 90, 0, // row 0
+            11, 21, 31, 0, 41, 51, 61, 0, 71, 81, 91, 0, // row 1
+        ];
+        let mask = [0x40u8, 0, 0, 0, 0xA0u8, 0, 0, 0];
+        composite_icon_mask(&mut rgba, &mask, 3, 2, 4);
+
+        let alphas: Vec<u8> = rgba.chunks_exact(4).map(|px| px[3]).collect();
+        assert_eq!(
+            alphas,
+            vec![255, 0, 255, 0, 255, 0],
+            "AND=0 must become opaque (255) and AND=1 must stay transparent (0)"
+        );
+    }
+
+    /// Requirement: icons that already carry a real alpha channel keep their
+    /// per-pixel alpha untouched even if a mask buffer is present.
+    #[test]
+    fn windows_mask_compositing_preserves_existing_alpha_channel() {
+        let mut rgba = vec![10, 20, 30, 128, 40, 50, 60, 0];
+        let mask = [0xFFu8, 0, 0, 0];
+        composite_icon_mask(&mut rgba, &mask, 2, 1, 4);
+
+        assert_eq!(rgba, vec![10, 20, 30, 128, 40, 50, 60, 0]);
+    }
+
+    /// Requirement: monochrome Win32 icons (`hbmColor == NULL`) decode from the
+    /// double-height AND + XOR mask into visible RGBA pixels.
+    #[test]
+    fn windows_monochrome_icon_mask_decodes_and_xor_planes() {
+        // 4x1 monochrome icon -> 2 rows in mask (row 0 = AND, row 1 = XOR), stride = 4.
+        // Pixels:
+        //  0: AND=1, XOR=0 -> transparent (0, 0, 0, 0)
+        //  1: AND=0, XOR=0 -> opaque black (0, 0, 0, 255)
+        //  2: AND=0, XOR=1 -> opaque white (255, 255, 255, 255)
+        //  3: AND=1, XOR=1 -> opaque white (255, 255, 255, 255)
+        // AND bits: 1, 0, 0, 1 -> 0b1001_0000 = 0x90
+        // XOR bits: 0, 0, 1, 1 -> 0b0011_0000 = 0x30
+        let mask = [0x90u8, 0, 0, 0, 0x30u8, 0, 0, 0];
+        let decoded =
+            decode_monochrome_icon_mask(&mask, 4, 1, 4).expect("valid monochrome mask must decode");
+        assert_eq!(
+            decoded,
+            vec![
+                0, 0, 0, 0, // transparent
+                0, 0, 0, 255, // opaque black
+                255, 255, 255, 255, // opaque white
+                255, 255, 255, 255, // inverted -> visible white
+            ]
+        );
+        // Short buffer must return None rather than panic.
+        assert_eq!(decode_monochrome_icon_mask(&[0u8; 4], 4, 1, 4), None);
+    }
+
+    /// Requirement: Windows generic unassociated-document index matches trigger
+    /// fallback for files and unknown types, never for directories or distinct
+    /// indices.
+    #[test]
+    fn windows_noassoc_filter_matches_only_unassociated_files() {
+        assert!(windows_is_generic_noassoc(
+            &ContentType::new("ext/pak"),
+            42,
+            Some(42)
+        ));
+        assert!(windows_is_generic_noassoc(
+            &ContentType::new(UNKNOWN_TYPE),
+            42,
+            Some(42)
+        ));
+        assert!(!windows_is_generic_noassoc(
+            &ContentType::new("ext/html"),
+            7,
+            Some(42)
+        ));
+        assert!(!windows_is_generic_noassoc(
+            &ContentType::new(DIRECTORY_TYPE),
+            42,
+            Some(42)
+        ));
+        assert!(!windows_is_generic_noassoc(
+            &ContentType::new("ext/pak"),
+            42,
+            None
+        ));
+    }
+
+    /// Requirement: on Windows, an unregistered extension and extensionless
+    /// unknown type return explicit absence (`IconAnswer::None`) rather than
+    /// the generic blank sheet, while directories and registered types still
+    /// resolve to themed icons.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_noassoc_unregistered_extension_returns_none_while_registered_resolves() {
+        let source = OsFileTypeIcons::default();
+        let px = IconSize::clamped(48);
+
+        let unregistered = source
+            .resolve(&ContentType::new("ext/__helm_unregistered_test_ext__"), px)
+            .expect("unregistered extension must answer cleanly");
+        assert_eq!(
+            unregistered,
+            IconAnswer::None,
+            "unregistered Windows extension must report IconAnswer::None so Helm uses bundled artwork"
+        );
+
+        let unknown = source
+            .resolve(&ContentType::new(UNKNOWN_TYPE), px)
+            .expect("unknown type must answer cleanly");
+        assert_eq!(
+            unknown,
+            IconAnswer::None,
+            "extensionless unknown type on Windows must fall back to bundled artwork"
+        );
+
+        let dir = source
+            .resolve(&ContentType::new(DIRECTORY_TYPE), px)
+            .expect("directory must answer cleanly");
+        assert!(
+            matches!(dir, IconAnswer::Icon(_)),
+            "directories must still resolve to Windows folder icon, got {dir:?}"
+        );
+
+        let txt = source
+            .resolve(&ContentType::new("ext/txt"), px)
+            .expect("registered .txt must answer cleanly");
+        assert!(
+            matches!(txt, IconAnswer::Icon(_)),
+            "registered .txt extension must still resolve to Windows themed icon, got {txt:?}"
+        );
     }
 
     // ---- macOS: NSWorkspace, from the type alone ---------------------------

@@ -1,0 +1,86 @@
+<!-- forge-brief-specs-hash:56790a6d32a725ba -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Embedded file icons and fallbacks — operator brief</title>
+<style>
+  body { max-width: 48rem; margin: 2rem auto; padding: 0 1.25rem;
+         font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         line-height: 1.6; color: #1b1b1b; background: #fff; }
+  h1 { font-size: 1.6rem; margin-bottom: 0.25rem; }
+  h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #e2e2e2; padding-bottom: 0.25rem; }
+  .sub { color: #555; margin-top: 0; }
+  code { background: #f3f3f3; padding: 0.1rem 0.3rem; border-radius: 3px; font-size: 0.9em; }
+  table { border-collapse: collapse; width: 100%; margin-top: 0.5rem; }
+  th, td { text-align: left; border-bottom: 1px solid #e6e6e6; padding: 0.4rem 0.5rem; vertical-align: top; }
+  th { background: #fafafa; }
+  li { margin: 0.3rem 0; }
+</style>
+</head>
+<body>
+
+<h1>Embedded file icons and unregistered-type fallbacks</h1>
+<p class="sub">Operator brief · change <code>embedded-file-icons</code></p>
+
+<h2>TL;DR</h2>
+<p>
+Executables and shortcuts currently show a generic Windows window icon because Helm
+only looks up icons by file extension. Unregistered extensions on Windows (like
+<code>.json</code>, <code>.bin</code>, <code>.pak</code>, and <code>.dat</code>)
+also show a blank white page instead of Helm's own category icons. This change
+adds bounded, local-only embedded icons for self-iconized files, fixes legacy
+Windows icon transparency masks, and falls back to Helm's bundled artwork whenever
+Windows has no specific file association.
+</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li><strong>Real icons for apps and shortcuts.</strong> Local <code>.exe</code>,
+      <code>.lnk</code>, <code>.ico</code>, <code>.cur</code>, <code>.ani</code>,
+      and <code>.scr</code> files on Windows (plus <code>.app</code>/<code>.icns</code>
+      on macOS and <code>.desktop</code> on Linux) show their own embedded icon.</li>
+  <li><strong>No blank white sheets for unregistered types.</strong> When Windows only
+      returns its generic unassociated-document icon, Helm shows crisp bundled
+      category artwork (code, binary/data, config, executable, shortcut).</li>
+  <li><strong>Legacy Windows icons stay visible.</strong> Old icons without an alpha
+      channel composite their transparency mask instead of turning invisible.</li>
+  <li><strong>Same browsing speed.</strong> Directory listing stays untouched;
+      embedded icons load asynchronously for visible local rows only, with strict
+      memory, worker, and timeout limits and zero cloud-placeholder hydration.</li>
+</ul>
+
+<h2>How it stays fast and safe</h2>
+<ul>
+  <li><strong>Allowlist only:</strong> Ordinary types (<code>.dll</code>, <code>.txt</code>,
+      <code>.html</code>, folders) keep the 1-lookup-per-extension path.</li>
+  <li><strong>Local disks only:</strong> Remote providers, archives, network shares
+      (UNC / <code>DRIVE_REMOTE</code>), and cloud-only placeholder files are skipped.</li>
+  <li><strong>Visible rows + cancellation:</strong> Only visible rows are queued on a
+      small fixed background worker with a 1s per-item deadline; scrolling or changing
+      folders drops stale work immediately.</li>
+  <li><strong>Separate bounded caches:</strong> Backend (4 MiB) and frontend (2 MiB)
+      LRU caches keyed by <code>(path, size, mtime, size_px)</code> keep memory capped
+      without evicting ordinary per-type icons.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Thumbnails in Details mode (covered separately by <code>thumbnails-and-custom-columns</code>).</li>
+  <li>Custom folder icons via <code>desktop.ini</code>.</li>
+  <li>Per-file association probing for ordinary file types outside the allowlist.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>Scope</th></tr>
+  <tr><td>1. Windows per-type fixes</td><td>Shared <code>HICON</code> mask compositing + <code>SIID_DOCNOASSOC</code> detection</td></tr>
+  <tr><td>2. Embedded icon service</td><td><code>EmbeddedFileIconSource</code>, 4 MiB cache, fixed cancellable worker, OS adapters</td></tr>
+  <tr><td>3. Desktop backend bridge</td><td>Secure <code>(tab, generation, name)</code> Tauri command off the workspace lock</td></tr>
+  <tr><td>4. Desktop frontend</td><td>Expanded Phosphor fallback catalog + bounded visible-window embedded scheduler</td></tr>
+  <tr><td>5. Verify &amp; docs</td><td>Tests, lint, live Windows verification, docs, and ADR amendment</td></tr>
+</table>
+
+</body>
+</html>
