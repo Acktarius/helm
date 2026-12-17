@@ -173,7 +173,6 @@
 .managed-folders__tools input::placeholder { color: var(--text-secondary); }
 .managed-folders__tools span { text-align: right; }
 .managed-folders__tools b { color: var(--text-primary); }
-.managed-folders__tools label:focus-within { outline: 2px solid var(--focus-ring); }
 .managed-folders__tools input:focus { outline: none; }
 
 .managed-folders__columns, .managed-folders[data-section="folders"] .managed-folders__row {

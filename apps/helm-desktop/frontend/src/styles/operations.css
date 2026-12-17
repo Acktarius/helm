@@ -144,13 +144,11 @@ dialog.confirm-delete--trash { border-top: 3px solid var(--action); }
 
 .name-prompt .name-prompt__input, .transfer-request .transfer-request__input {
   min-width: 0;
-  min-height: 36px;
   box-sizing: border-box;
-  padding-inline: 10px;
+  padding-inline: var(--space-2);
   font-weight: 400;
   font-size: var(--text-sm);
 }
-.name-prompt .name-prompt__input:not(:focus) { border-color: var(--border-strong); }
 .name-prompt select.name-prompt__input { cursor: pointer; font-family: inherit; }
 .name-prompt .name-prompt__toggle {
   display: flex;
@@ -188,7 +186,6 @@ dialog.confirm-delete--trash { border-top: 3px solid var(--action); }
 }
 .operation-kinds label:has(:disabled) { color: var(--text-secondary); cursor: default; border-color: var(--border-subtle); }
 .operation-kinds label:has(:disabled) input { opacity: .6; }
-.operation-kinds label:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
 .operation-kinds p { margin-top: 6px; }
 .operation-options summary { cursor: pointer; font-weight: 500; }
 .operation-options[open] > * + * { margin-top: 12px; }

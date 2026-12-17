@@ -258,10 +258,6 @@ dialog.favorites-interchange { width: min(52rem, calc(100vw - 2rem)); max-height
   background: var(--row-hover);
   color: var(--text-primary);
 }
-.transfer-request__close:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--focus-ring);
-}
 .transfer-request__close-icon {
   width: var(--chrome-icon);
   height: var(--chrome-icon);

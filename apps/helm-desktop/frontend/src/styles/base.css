@@ -2739,11 +2739,6 @@ img.row__icon {
   user-select: text;
 }
 
-.row__rename:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
-}
-
 /* Out of flow, and deliberately NOT a child of `.row`.
  *
  * `.row` carries `contain: layout paint`, which clips every descendant to the
@@ -5562,14 +5557,6 @@ img.row__icon {
   cursor: pointer;
 }
 
-.name-prompt__input:focus {
-  outline: none;
-  border-color: var(--accent);
-  /* A focus indicator, not decoration: the ring is how a keyboard user
-     finds the field. */
-  box-shadow: 0 0 0 3px var(--focus-ring);
-}
-
 .name-prompt__actions {
   display: flex;
   flex-wrap: wrap;
@@ -5811,12 +5798,6 @@ img.row__icon {
   font: inherit;
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-}
-
-.shell-overlay__filter:focus {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
 .shell-overlay__body {
@@ -6231,11 +6212,6 @@ img.row__icon {
     box-shadow var(--motion-fast) var(--ease-out);
 }
 
-.palette-overlay__search:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--focus-ring);
-}
-
 .palette-overlay__search-icon {
   flex: none;
   width: 15px;
@@ -6245,7 +6221,7 @@ img.row__icon {
 }
 
 .palette-overlay__search:focus-within .palette-overlay__search-icon {
-  color: var(--accent);
+  color: var(--file-color-blue);
 }
 
 .palette-overlay__filter {
@@ -7578,46 +7554,9 @@ button.find-overlay__inline:hover,
   color: var(--text-primary);
 }
 
-.find-overlay :is(.shell-overlay__filter, .find-overlay__select, .find-overlay__sort) {
-  border-radius: var(--radius-md);
-  border-color: var(--border-strong);
-  color: var(--text-primary);
-  background-color: var(--surface-base);
-  caret-color: var(--file-color-blue);
-}
-
-.find-overlay :is(.shell-overlay__filter, .find-overlay__select, .find-overlay__sort):focus {
-  border-color: var(--file-color-blue);
-  outline: 1px solid var(--file-color-blue);
-  outline-offset: -1px;
-  box-shadow: none;
-  background-color: color-mix(in srgb, var(--action) 6%, var(--surface-base));
-}
-
-.find-overlay :is(.shell-overlay__filter, .find-overlay__select)[aria-invalid="true"] {
-  border-color: var(--danger);
-}
-
-.find-overlay button:focus-visible {
-  outline: 1px solid var(--file-color-blue);
-  outline-offset: -1px;
-  box-shadow: none;
-}
-
 .find-overlay__input-wrap:focus-within .find-overlay__prefix,
 .find-overlay__input-wrap:has(#find-search-method) .find-overlay__prefix {
   color: var(--file-color-blue);
-}
-
-.find-overlay select:is(.find-overlay__select, .find-overlay__sort) {
-  appearance: none;
-  background-image: linear-gradient(45deg, transparent 47%, var(--text-secondary) 48% 62%, transparent 63%),
-    linear-gradient(-45deg, transparent 47%, var(--text-secondary) 48% 62%, transparent 63%);
-  background-repeat: no-repeat;
-  background-size: .34rem .34rem;
-  background-position: right .875rem center, right .56rem center;
-  padding-right: 1.625rem;
-  text-overflow: ellipsis;
 }
 
 .find-overlay #find-search-method,
@@ -7635,13 +7574,6 @@ button.find-overlay__inline:hover,
 
 .find-overlay #find-content-input {
   padding-right: 3.75rem;
-}
-
-@media (forced-colors: active) {
-  .find-overlay select:is(.find-overlay__select, .find-overlay__sort) {
-    appearance: auto;
-    background-image: none;
-  }
 }
 
 .find-overlay__tab-count {
@@ -7690,7 +7622,6 @@ button.find-overlay__inline:hover,
 
 .find-overlay__check input {
   margin: 0;
-  accent-color: var(--accent);
 }
 
 /* Segmented Files | Directories | All: one control, one selection — the
@@ -7803,12 +7734,6 @@ button.find-overlay__inline:hover,
   transition:
     border-color var(--motion-fast) var(--ease-out),
     box-shadow var(--motion-fast) var(--ease-out);
-}
-
-.find-overlay__select:focus {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
 /* Active Advanced options, summarized under the everyday fields: at most two
@@ -8682,15 +8607,17 @@ button.find-overlay__inline:hover,
   cursor: pointer;
 }
 
-.find-overlay__type-toggle::after {
-  content: "";
-  width: .4rem;
-  height: .4rem;
-  transform: translateY(-.1rem) rotate(45deg);
-  border: solid var(--text-secondary);
-  border-width: 0 1px 1px 0;
-  flex: none;
-  margin-right: var(--space-1);
+/* The checklist button has no native arrow when forced colors hide gradients. */
+@media (forced-colors: active) {
+  .find-overlay__type-toggle::after {
+    content: "";
+    width: .4rem;
+    height: .4rem;
+    transform: translateY(-.1rem) rotate(45deg);
+    border: solid ButtonText;
+    border-width: 0 1px 1px 0;
+    flex: none;
+  }
 }
 
 .find-overlay__type-list {
@@ -8930,12 +8857,6 @@ button.find-overlay__inline:hover,
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   box-sizing: border-box;
-}
-
-.locations-menu__filter input:focus {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
 .locations-menu__body {
@@ -9350,11 +9271,7 @@ button.find-overlay__inline:hover,
   min-height: 32px;
 }
 
-.settings-overlay__search:focus-visible,
-.settings-overlay .shell-overlay__list:focus-visible,
-.settings-overlay .shell-overlay__btn:focus-visible,
-.settings-overlay__close:focus-visible,
-.settings-overlay input:focus-visible {
+.settings-overlay .shell-overlay__list:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -9733,11 +9650,6 @@ button.find-overlay__inline:hover,
   border-color: var(--action);
   box-shadow: inset 0 0 0 1px var(--action);
   font-weight: 600;
-}
-
-.fc-slot-choice input:focus-visible + .fc-slot-choice__pill {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 
 .fc-preview {
@@ -10600,11 +10512,6 @@ button.find-overlay__inline:hover,
 
 .settings-switch:checked::before {
   transform: translateX(16px);
-}
-
-.settings-switch:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 
 /* Busy or unavailable: still visible, plainly not clickable. */
@@ -13595,7 +13502,6 @@ td.catalogue__name-cell {
   text-align: center;
 }
 .reader-navigation input::-webkit-inner-spin-button { appearance: none; }
-.reader-navigation input:focus-visible { outline: 2px solid var(--accent); }
 .reader-navigation button:disabled { opacity: .4; cursor: default; }
 .reader-glyph { width: 16px; height: 16px; }
 .reader-glyph--previous { transform: rotate(180deg); }

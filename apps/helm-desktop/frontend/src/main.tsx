@@ -462,6 +462,7 @@ import "./styles/base.css";
 import "./styles/editSessions.css";
 import "./styles/folderTree.css";
 import "./styles/history.css";
+import "./styles/forms.css";
 
 /**
  * Warning-triangle icon shared by the two shell-level failure states

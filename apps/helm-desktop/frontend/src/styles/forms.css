@@ -1,0 +1,93 @@
+/* Common form appearance. Keep width, density and icon spacing with the
+   owning surface. Compound searches put the border on the outer box. */
+:root :is(
+  input:not([type]), input[type="text"], input[type="search"], input[type="number"],
+  input[type="password"], input[type="date"], textarea, select, .find-overlay__type-toggle,
+  .palette-overlay__search, .managed-folders__tools label, .history__path, .history__type
+):where(:not(.palette-overlay__filter, .managed-folders__tools input, .history__path input, .history__type select, .row__rename)) {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  background-color: var(--surface-base);
+  caret-color: var(--file-color-blue);
+}
+
+/* Use the same height as Find for ordinary single-line dialog controls.
+   Toolbars, inline editors and compact result filters set their own size. */
+:root :is(.name-prompt__input, .locations-menu__filter input),
+:root dialog :is(input, select).shell-overlay__filter:where(:not(.palette-overlay__filter, .find-overlay__refine-input, .find-overlay__sort)) {
+  min-height: 1.875rem;
+  padding-block: 0;
+}
+
+:root select:not([multiple]):not([size]),
+:root .find-overlay__type-toggle {
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 47%, var(--text-secondary) 48% 62%, transparent 63%),
+    linear-gradient(-45deg, transparent 47%, var(--text-secondary) 48% 62%, transparent 63%);
+  background-repeat: no-repeat;
+  background-size: .34rem .34rem;
+  background-position: right .875rem center, right .56rem center;
+  padding-right: 1.625rem;
+  text-overflow: ellipsis;
+  font-family: var(--font-ui);
+  cursor: pointer;
+}
+
+:root :is(select, .find-overlay__type-toggle):disabled { cursor: default; }
+
+:root select option {
+  background: var(--surface-raised);
+  color: var(--text-primary);
+}
+
+:root :is(input, textarea)::placeholder {
+  color: var(--text-secondary);
+  opacity: 1;
+}
+
+:root .find-overlay__type-toggle:focus,
+:root :is(input:not([type]), input[type="text"], input[type="search"], input[type="number"],
+  input[type="password"], input[type="date"], textarea, select
+):focus:where(:not(.palette-overlay__filter, .managed-folders__tools input, .history__path input, .history__type select)),
+:root :is(.palette-overlay__search, .managed-folders__tools label, .history__path, .history__type):focus-within {
+  border-color: var(--file-color-blue);
+  outline: 1px solid var(--file-color-blue);
+  outline-offset: -1px;
+  box-shadow: none;
+  background-color: color-mix(in srgb, var(--action) 6%, var(--surface-base));
+}
+
+:root :is(input, textarea, select, .find-overlay__type-toggle)[aria-invalid="true"],
+:root :is(input, textarea, select, .find-overlay__type-toggle)[aria-invalid="true"]:focus {
+  border-color: var(--danger);
+  outline-offset: -3px;
+}
+
+:root :is(input[type="checkbox"], input[type="radio"]):where(:not(.row__check)) {
+  accent-color: var(--action);
+}
+
+:root body :is(button, summary, [role="button"]):focus-visible {
+  outline: 1px solid var(--file-color-blue);
+  outline-offset: -1px;
+  box-shadow: none;
+}
+
+:root body :is(input[type="checkbox"], input[type="radio"], input[type="range"]):focus-visible,
+.fc-slot-choice input:focus-visible + .fc-slot-choice__pill {
+  outline: 1px solid var(--file-color-blue);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  :root select:not([multiple]):not([size]) {
+    appearance: auto;
+    background-image: none;
+    padding-right: var(--space-1);
+  }
+  :root body :is(input, textarea, select, button, summary, [role="button"]):focus-visible,
+  :root :is(.palette-overlay__search, .managed-folders__tools label, .history__path, .history__type):focus-within {
+    outline-color: Highlight;
+  }
+}

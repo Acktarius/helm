@@ -60,7 +60,6 @@
 }
 
 .command-dock__row input::placeholder { color: var(--text-secondary); opacity: 1; }
-.command-dock__row input:focus { border-color: var(--accent); }
 .app:has(.command-dock:focus-within) .pane[data-active="true"] { --cursor-outline: var(--cursor-outline-inactive); }
 
 .command-dock button {
@@ -81,7 +80,7 @@
   background: var(--surface-hover);
 }
 
-.command-dock :is(button, input, select, [tabindex]):focus-visible {
+.command-dock [tabindex]:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }

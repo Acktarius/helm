@@ -135,15 +135,6 @@
   color: var(--text-primary);
 }
 
-.history__type-caret {
-  position: absolute;
-  inset-inline-end: var(--space-2);
-  width: 0.75rem;
-  height: 0.75rem;
-  color: var(--text-secondary);
-  pointer-events: none;
-}
-
 .history__path {
   flex: 0 1 18.75rem;
   min-width: 10rem;
@@ -173,9 +164,7 @@
   color: var(--text-secondary);
 }
 
-.history__segment:focus-visible,
-.history__type:focus-within,
-.history__path:focus-within {
+.history__segment:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }

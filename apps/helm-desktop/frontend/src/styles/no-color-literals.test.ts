@@ -18,7 +18,6 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const BASE_CSS_PATH = resolve(here, "./base.css");
 /** The History tab's own layer (history-tab-improvements task 6.2), held to the same rule. */
 const HISTORY_CSS_PATH = resolve(here, "./history.css");
 
@@ -57,9 +56,9 @@ const COLOR_LITERAL = new RegExp(
   "g",
 );
 
-describe("base.css holds no colour literals", () => {
+describe.each(["base.css", "forms.css"])("%s holds no colour literals", (file) => {
   it("references colours only through var(--role-token), never a raw value", () => {
-    const css = readFileSync(BASE_CSS_PATH, "utf8");
+    const css = readFileSync(resolve(here, file), "utf8");
 
     // Attribute selectors name semantic slots. Only declaration values set
     // colours, so a selector such as [data-file-color="red"] is not a literal.

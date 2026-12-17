@@ -669,7 +669,6 @@ export function HistoryTab(props: HistoryTabProps) {
               )}
             </For>
           </select>
-          <Icon name="caretDown" class="history__type-caret" />
         </label>
         <label class="history__path">
           <Icon name="magnifyingGlass" class="history__path-icon" />
