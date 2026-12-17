@@ -1,0 +1,1138 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Helm · Find files study</title>
+    <style>
+      .examples {
+        max-width: 1080px;
+        margin: auto;
+      }
+      button[aria-pressed]:hover {
+        border-color: #75a7d6;
+      }
+      :root {
+        color-scheme: light dark;
+      }
+      @media (prefers-color-scheme: light) {
+        body {
+          --foreground: #243749;
+          --border: #a5b4c2;
+        }
+      }
+      @media (prefers-color-scheme: dark) {
+        body {
+          --foreground: #dce7f1;
+          --border: #3b4e5e;
+        }
+      }
+      #verify {
+        font-size: 12px;
+        color: #90c7ff;
+        border: 1px solid #3a526a;
+        padding: 4px 8px;
+      }
+      #state {
+        min-width: 0;
+      }
+      .names .grid {
+        min-height: 0;
+      }
+      .names #rows {
+        height: 252px;
+      }
+      .names #rows .grid {
+        height: 36px;
+      }
+      @media (max-width: 570px) {
+        .names #rows .grid {
+          height: 50px;
+        }
+        .names #rows {
+          height: 250px;
+        }
+        #verify {
+          padding: 4px 6px;
+          font-size: 11.5px;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font:
+          13px/1.4 "Segoe UI",
+          system-ui,
+          sans-serif;
+        color: var(--foreground, #c8d4e1);
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+        color: inherit;
+      }
+      button,
+      select {
+        cursor: pointer;
+      }
+      button,
+      input,
+      select {
+        border: 1px solid transparent;
+        background: transparent;
+        border-radius: 5px;
+        padding: 6px 10px;
+      }
+      button:hover,
+      select:hover {
+        background: #213446;
+        color: #fff;
+      }
+      button:focus-visible,
+      select:focus-visible,
+      input:focus-visible {
+        outline: 2px solid #e4b451;
+        outline-offset: 1px;
+      }
+      svg {
+        width: 16px;
+        height: 16px;
+        flex-shrink: 0;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.55;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      button,
+      .line,
+      header,
+      footer,
+      .scope,
+      .meta,
+      .examples,
+      .tool {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+      b,
+      h2 {
+        font-weight: 600;
+      }
+      .push {
+        margin-left: auto;
+      }
+      button {
+        justify-content: center;
+        white-space: nowrap;
+      }
+      button[hidden],
+      [hidden] {
+        display: none !important;
+      }
+      .examples {
+        font-size: 12px;
+        gap: 4px;
+        padding-bottom: 10px;
+        flex-wrap: wrap;
+      }
+      .examples button {
+        padding: 4px 9px;
+        border-color: var(--border, #405771);
+        color: var(--foreground, inherit);
+      }
+      .examples button:hover {
+        color: #fff;
+      }
+      .examples button[aria-pressed="true"] {
+        color: #e6f4ff;
+        background: #204772;
+        border-color: #457aac;
+        font-weight: 600;
+      }
+      .examples span {
+        margin-right: 5px;
+      }
+      main {
+        --muted-text: #9fb3c5;
+        --line: #253643;
+        --blue: #77b7ff;
+        background: #0c1721;
+        color: #e3edf6;
+        border: 1px solid #314252;
+        border-radius: 10px;
+        overflow: hidden;
+        color-scheme: dark;
+        max-width: 1080px;
+        margin: auto;
+      }
+      header {
+        padding: 12px 16px 8px;
+      }
+      h2 {
+        font-size: 19px;
+        letter-spacing: -0.4px;
+        margin: 0;
+      }
+      header button,
+      .tool {
+        color: #c4d2e0;
+      }
+      form {
+        padding: 4px 16px 12px;
+      }
+      .inputs {
+        display: grid;
+        grid-template-columns: 1fr 1.07fr auto;
+        align-items: end;
+        gap: 12px;
+      }
+      label {
+        min-width: 0;
+        display: block;
+        font-weight: 600;
+        font-size: 12.5px;
+      }
+      input,
+      select {
+        background: #0a131c;
+        border-color: #384b5c;
+      }
+      input {
+        width: 100%;
+        height: 34px;
+        min-width: 0;
+        font-weight: 400;
+        font-size: 14px;
+        caret-color: #89c1ff;
+      }
+      input::placeholder {
+        color: #91a5b8;
+      }
+      label input {
+        margin-top: 5px;
+      }
+      .search {
+        height: 34px;
+        background: #67aaff;
+        color: #081828;
+        font-weight: 600;
+        padding-inline: 16px;
+      }
+      .search:hover {
+        background: #95c5ff;
+        color: #081828;
+      }
+      .scope {
+        margin-top: 11px;
+        gap: 8px;
+        color: var(--muted-text);
+        font-size: 12.5px;
+      }
+      .scope svg {
+        color: #eac67e;
+      }
+      .scope select {
+        padding: 3px 4px;
+        color: #dceaf8;
+        max-width: 44%;
+      }
+      .path {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: #c0cfdd;
+      }
+      .filters {
+        padding: 5px 8px;
+        border-color: #374859;
+        color: #dce8f4;
+      }
+      .filters svg {
+        color: inherit;
+      }
+      .options {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        padding: 10px 0 0;
+      }
+      .options label {
+        display: flex;
+        gap: 5px;
+        align-items: center;
+        font-weight: 400;
+      }
+      .options input {
+        height: 14px;
+        width: 14px;
+        accent-color: #70aef7;
+        margin: 0;
+      }
+      .meta {
+        border-block: 1px solid var(--line);
+        background: #101f2c;
+        padding: 8px 16px;
+        min-height: 44px;
+      }
+      .meta small {
+        font-size: 12px;
+        color: var(--muted-text);
+      }
+      .meta input {
+        width: 143px;
+        height: 27px;
+        font-size: 12px;
+      }
+      .muted {
+        color: var(--muted-text);
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: minmax(0, 39fr) minmax(0, 54fr) 42px;
+        gap: 10px;
+        align-items: center;
+        text-align: left;
+        width: 100%;
+        border: 0;
+        border-bottom: 1px solid #1e2d38;
+        border-radius: 0;
+        padding: 7px 16px;
+        min-height: 49px;
+      }
+      .grid span {
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      .grid > span:last-child {
+        text-align: right;
+        font-size: 12px;
+        color: #b9cbda;
+        font-variant-numeric: tabular-nums;
+      }
+      .head {
+        min-height: 0;
+        font-size: 12px;
+        padding-block: 6px;
+        background: #0a141e;
+        color: #a8bed0;
+      }
+      .grid[aria-selected="true"] {
+        background: #183655;
+        color: white;
+      }
+      .grid:focus-visible {
+        outline-offset: -2px;
+      }
+      .name {
+        display: flex;
+        gap: 9px;
+        align-items: center;
+      }
+      .name svg {
+        color: #77bdf4;
+        width: 19px;
+        height: 19px;
+      }
+      .name small {
+        display: block;
+        color: #9eb4c9;
+        font-size: 11.5px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .name b {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .snippet,
+      pre {
+        font:
+          12px/1.65 Consolas,
+          "SFMono-Regular",
+          monospace;
+      }
+      .snippet {
+        color: #c9d8e6;
+      }
+      mark {
+        color: #ffe09b;
+        background: #59451d;
+        border-radius: 2px;
+      }
+      #rows {
+        height: 265px;
+        overflow: auto;
+        scrollbar-color: #50687b #101c27;
+        scrollbar-width: thin;
+      }
+      #rows .grid {
+        height: 53px;
+      }
+      .empty {
+        padding: 22px 16px;
+        color: #c1d3e2;
+      }
+      .empty b {
+        display: block;
+        color: #fff;
+        margin-bottom: 5px;
+      }
+      .review {
+        background: #08121b;
+        border-top: 1px solid #314553;
+        min-height: 108px;
+        padding: 8px 16px;
+      }
+      .review .line {
+        font-size: 12px;
+        color: #acc3d6;
+      }
+      .review button {
+        padding: 1px 5px;
+      }
+      pre {
+        margin: 4px 0;
+        overflow: auto;
+        color: #c8d9ea;
+      }
+      pre i {
+        color: #809bb1;
+        font-style: normal;
+        display: inline-block;
+        width: 3.3em;
+      }
+      footer {
+        min-height: 52px;
+        padding: 9px 14px;
+        border-top: 1px solid var(--line);
+        background: #101e2a;
+      }
+      footer button {
+        padding: 5px 8px;
+        border-color: #384c60;
+      }
+      footer span {
+        font-size: 12px;
+        color: #b4c8db;
+      }
+      footer .line {
+        min-width: 0;
+      }
+      footer svg {
+        color: #77cdb3;
+      }
+      footer kbd {
+        font-size: 11px;
+        font-family: inherit;
+        color: #aac0d7;
+      }
+      #jump {
+        color: #91c7ff;
+      }
+      #note {
+        padding: 9px 16px;
+        color: #b6d9fc;
+        border-top: 1px solid var(--line);
+        overflow-wrap: anywhere;
+      }
+      .head .line {
+        gap: 4px;
+      }
+      .head svg {
+        width: 13px;
+      }
+      .names .grid {
+        grid-template-columns: minmax(0, 40fr) minmax(0, 46fr) 65px;
+      }
+      .names .name small {
+        display: none;
+      }
+      .names .snippet {
+        font: inherit;
+        color: #adbed0;
+      }
+      @media (max-width: 570px) {
+        header,
+        form,
+        .grid,
+        footer,
+        .meta,
+        .review {
+          padding-inline: 11px;
+        }
+        .inputs {
+          grid-template-columns: minmax(0, 1fr) auto;
+          gap: 8px;
+        }
+        .inputs label:first-child {
+          grid-column: span 2;
+        }
+        .path {
+          max-width: 100%;
+          order: 4;
+          flex: 0 0 100%;
+          direction: rtl;
+          text-align: left;
+        }
+        .scope,
+        footer,
+        .meta {
+          flex-wrap: wrap;
+        }
+        .meta small {
+          font-size: 11px;
+        }
+        .meta input.push {
+          width: 100%;
+          margin-left: 0;
+        }
+        .scope select {
+          max-width: 58%;
+        }
+        .grid,
+        .names .grid {
+          grid-template-columns: minmax(0, 1fr) 50px;
+          gap: 2px;
+        }
+        .grid .snippet {
+          grid-column: 1/-1;
+          grid-row: 2;
+          padding-left: 28px;
+        }
+        .grid .name small,
+        .head span:nth-child(2) {
+          display: none;
+        }
+        .grid > span:last-child {
+          grid-row: 1;
+          grid-column: 2;
+        }
+        .grid {
+          height: auto;
+        }
+        #rows {
+          height: 265px;
+        }
+        footer .line {
+          width: 100%;
+        }
+        footer .push {
+          margin-left: 0;
+        }
+        footer button {
+          font-size: 12px;
+        }
+        header {
+          gap: 4px;
+        }
+        header button {
+          padding: 4px;
+        }
+        .examples {
+          font-size: 11px;
+        }
+        .examples button {
+          padding-inline: 6px;
+        }
+        .examples span {
+          width: 100%;
+        }
+        h2 {
+          font-size: 17px;
+        }
+        .meta input {
+          width: 120px;
+        }
+        .search {
+          padding-inline: 9px;
+        }
+        .name b {
+          font-size: 13px;
+        }
+        .meta {
+          gap: 4px;
+        }
+      }
+      .grid .name svg {
+        color: #8ac2ff;
+      }
+      .grid[data-ext="toml"] svg,
+      .grid[data-ext="json"] svg {
+        color: #eac67e;
+      }
+      .grid[data-ext="md"] svg {
+        color: #89dbc9;
+      }
+      .grid[data-ext="log"] svg {
+        color: #b4c6d8;
+      }
+      @media (min-width: 940px) {
+        .grid,
+        .names .grid {
+          padding-inline: 20px;
+        }
+        .inputs {
+          grid-template-columns: 1.2fr 1fr auto;
+        }
+        main {
+          font-size: 14px;
+        }
+        .snippet {
+          font-size: 13px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <svg style="position: absolute; width: 0; height: 0" aria-hidden="true">
+      <defs>
+        <symbol id="magnify" viewBox="0 0 24 24">
+          <circle cx="10" cy="10" r="6.8" />
+          <path d="m15 15 6 6" />
+        </symbol>
+        <symbol id="folder" viewBox="0 0 24 24">
+          <path
+            d="M2.5 6q0-2 2-2h5l2 2h8q2 0 2 2v10q0 2-2 2h-15q-2 0-2-2zM3 10h18"
+          />
+        </symbol>
+        <symbol id="tune" viewBox="0 0 24 24">
+          <path d="M3 7h3m5 0h10M3 17h10m5 0h3" />
+          <circle cx="8.5" cy="7" r="2.5" />
+          <circle cx="15.5" cy="17" r="2.5" />
+        </symbol>
+        <symbol id="file" viewBox="0 0 24 24">
+          <path
+            d="M5 3q0-1 1-1h8l5 5v14q0 1-1 1H6q-1 0-1-1zM14 2v6h5M10 12l-2 2 2 2m4-4 2 2-2 2"
+          />
+        </symbol>
+        <symbol id="save" viewBox="0 0 24 24">
+          <path d="M6 4q0-1 1-1h10q1 0 1 1v17l-6-4-6 4z" />
+        </symbol>
+        <symbol id="tick" viewBox="0 0 24 24">
+          <path d="m4 12 5 5L20 6" />
+        </symbol>
+        <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      </defs>
+    </svg>
+    <div class="examples">
+      <span>Sample searches</span><button id="names">File names</button
+      ><button id="texts">File contents</button
+      ><button id="both">Combined</button
+      ><button id="clear" class="push">Clear</button>
+    </div>
+    <main id="box">
+      <header>
+        <h2>Find files</h2>
+        <button class="push" id="saved">
+          <svg><use href="#save" /></svg>Saved searches
+        </button>
+      </header>
+      <form id="criteria">
+        <div class="inputs">
+          <label
+            >File name<input
+              id="pattern"
+              placeholder="Any name or *.rs"
+              autocomplete="off"
+          /></label>
+          <label
+            >Containing text<input
+              id="phrase"
+              placeholder="Words inside a file"
+              autocomplete="off"
+          /></label>
+          <button class="search">
+            <svg><use href="#magnify" /></svg>Search
+          </button>
+        </div>
+        <div class="scope">
+          <svg><use href="#folder" /></svg
+          ><select id="where" aria-label="Search in">
+            <option value="drive">Current drive</option>
+            <option value="">Current folder</option>
+            <option value="src/">Source folder</option>
+            <option value="tests/">Tests folder</option></select
+          ><span class="path" id="path"></span>
+          <button
+            type="button"
+            class="filters push"
+            id="filters"
+            aria-expanded="false"
+          >
+            <svg><use href="#tune" /></svg><span id="filterLabel">Filters</span>
+          </button>
+        </div>
+        <div id="options" class="options" hidden>
+          <label><input id="sensitive" type="checkbox" />Match case</label
+          ><label><input id="whole" type="checkbox" />Whole words</label
+          ><label
+            ><input id="deep" type="checkbox" checked />Include
+            subfolders</label
+          >
+        </div>
+        <div id="library" class="options" hidden>
+          <button type="button" id="saveOne">Save current search</button
+          ><button type="button" id="loadOne">Retry in Rust files</button>
+        </div>
+      </form>
+      <div class="meta">
+        <b id="num" aria-live="polite"></b><small id="source"></small
+        ><button id="verify" hidden>Check folders</button
+        ><input
+          type="search"
+          class="push"
+          aria-label="Filter results"
+          id="refine"
+          placeholder="Filter results"
+        />
+      </div>
+      <div class="grid head">
+        <span>File</span><span id="col">First matching line</span
+        ><span id="last">Line</span>
+      </div>
+      <div id="rows" role="listbox" aria-label="Results"></div>
+      <section class="review" id="review" hidden>
+        <div class="line">
+          <b id="previewFile"></b
+          ><button class="push" id="closePreview">Hide preview</button>
+        </div>
+        <pre id="code"></pre>
+      </section>
+      <div id="note" role="status" hidden></div>
+      <footer>
+        <div class="line">
+          <svg id="done"><use href="#tick" /></svg><span id="state"></span>
+        </div>
+        <button id="preview" class="push">Preview <kbd>F3</kbd></button
+        ><button id="pane">Show in pane</button><button id="jump">Jump</button>
+      </footer>
+    </main>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      // Illustrative data only. This study never reads files or invokes an indexer.
+      const files = [
+        [
+          "client.rs",
+          "src/network/",
+          84,
+          "let delay = retry_delay(attempt);",
+          "7.8 KB",
+          "if attempt < max_attempts {",
+          "    timer.sleep(delay).await;",
+        ],
+        [
+          "retry.rs",
+          "src/network/",
+          19,
+          "pub fn retry_delay(n: u32) -> Duration {",
+          "3.2 KB",
+          "// Exponential backoff",
+          "    Duration::from_secs(2u64.pow(n))",
+        ],
+        [
+          "transfer.rs",
+          "src/queue/",
+          142,
+          "job.retry_after(delay);",
+          "12 KB",
+          "if job.can_resume() {",
+          "    queue.push(job);",
+        ],
+        [
+          "settings.toml",
+          "config/",
+          27,
+          "retry_limit = 3",
+          "1.6 KB",
+          "[network]",
+          "timeout = 30",
+        ],
+        [
+          "network.md",
+          "docs/",
+          46,
+          "Retry failed transfers automatically.",
+          "6.1 KB",
+          "## Connection settings",
+          "Set the timeout in seconds.",
+        ],
+        [
+          "retry_test.rs",
+          "tests/",
+          38,
+          "assert_eq!(retry_count, 2);",
+          "4.4 KB",
+          "let result = run_transfer();",
+          "assert!(result.is_ok());",
+        ],
+        [
+          "retry-policy.md",
+          "docs/",
+          10,
+          "The retry limit defaults to three.",
+          "2.1 KB",
+          "## Policy",
+          "Increase it for unstable links.",
+        ],
+        [
+          "retry.log",
+          "logs/",
+          73,
+          "Retry scheduled in four seconds",
+          "18 KB",
+          "Connection closed",
+          "Transfer resumed",
+        ],
+        [
+          "retry_queue.rs",
+          "src/queue/",
+          93,
+          "let pending = queue.pop_front();",
+          "5.2 KB",
+          "while !queue.is_empty() {",
+          "    run(pending);",
+        ],
+        [
+          "retry.json",
+          "tests/fixtures/",
+          3,
+          '"retry": true',
+          "480 B",
+          '"name": "transfer",',
+          '"timeout": 30',
+        ],
+        [
+          "README.md",
+          "",
+          12,
+          "Run the transfer service locally.",
+          "9.2 KB",
+          "## Getting started",
+          "Use the default configuration.",
+        ],
+      ];
+      let drive = false,
+        indexed = false,
+        hits = [],
+        shown = [],
+        selected = 0,
+        term = "",
+        pattern = "",
+        saved = ["*.rs", "retry", "", false, false, true],
+        sensitive = false,
+        preview = false;
+      const esc = (s) =>
+        s.replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
+      const literal = (s) => s.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&");
+      function mark(s, t) {
+        if (!t || /[*?;]/.test(t)) return esc(s);
+        const i = s.search(new RegExp(literal(t), sensitive ? "" : "i"));
+        return i < 0
+          ? esc(s)
+          : esc(s.slice(0, i)) +
+              "<mark>" +
+              esc(s.slice(i, i + t.length)) +
+              "</mark>" +
+              esc(s.slice(i + t.length));
+      }
+      function message(s = "") {
+        $("note").textContent = s;
+        $("note").hidden = !s;
+      }
+      let typing;
+      function draft() {
+        clearTimeout(typing);
+        $("path").textContent =
+          $("where").value === "drive"
+            ? "D:\\"
+            : "D:\\Projects\\Atlas\\" + $("where").value.replaceAll("/", "\\");
+        const active = [
+          $("sensitive").checked,
+          $("whole").checked,
+          !$("deep").checked,
+        ].filter(Boolean).length;
+        $("filterLabel").textContent =
+          "Filters" + (active ? " · " + active : "");
+        $("verify").hidden = true;
+        $("state").textContent = "Press Enter to update results";
+        $("done").style.display = "none";
+      }
+      function run(forceScan = false) {
+        draft();
+        message();
+        $("refine").hidden = false;
+        drive = $("where").value === "drive";
+        sensitive = $("sensitive").checked;
+        term = $("phrase").value.trim();
+        pattern = $("pattern").value.trim();
+        let root = $("where").value === "drive" ? "" : $("where").value,
+          fold = sensitive ? "" : "i",
+          word = $("whole").checked ? "\\b" : "";
+        let rx = new RegExp(word + literal(term) + word, fold);
+        let patterns = pattern
+          .split(";")
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .map(
+            (s) =>
+              new RegExp(
+                /[*?]/.test(s)
+                  ? "^" +
+                      literal(s)
+                        .replaceAll("\\*", ".*")
+                        .replaceAll("\\?", ".") +
+                      "$"
+                  : literal(s),
+                fold,
+              ),
+          );
+        let pool = files.filter(
+          ([name, path]) =>
+            path.startsWith(root) &&
+            ($("deep").checked || path === root) &&
+            (!patterns.length || patterns.some((r) => r.test(name))),
+        );
+        indexed =
+          !term &&
+          !!pattern &&
+          !root &&
+          $("deep").checked &&
+          !$("sensitive").checked &&
+          !$("whole").checked &&
+          !forceScan;
+        hits = pool.filter(
+          (f) =>
+            (!term || rx.test(f[3])) && (!indexed || f[0] !== "retry.json"),
+        );
+        $("verify").hidden = !indexed;
+        $("refine").value = "";
+        $("box").classList.toggle("names", !term);
+        $("col").textContent = term ? "First matching line" : "Location";
+        $("last").textContent = term ? "Line" : "Size";
+        $("done").style.display = indexed ? "none" : "";
+        $("state").textContent = indexed
+          ? "Index may miss new files"
+          : "Complete · " +
+            (term ? pool.length + " files read" : "Folder scan");
+        $("source").textContent = indexed
+          ? "via Everything"
+          : term
+            ? "with matching text"
+            : "by file name";
+        draw();
+      }
+      function locationOf(path) {
+        return drive ? "Projects/Atlas/" + path : path || "Atlas/";
+      }
+      function draw() {
+        let q = $("refine").value.toLowerCase();
+        shown = hits.filter((f) => (f[1] + f[0]).toLowerCase().includes(q));
+        $("num").textContent =
+          (q ? shown.length + " of " : "") +
+          hits.length +
+          (hits.length === 1 ? " file" : " files");
+        $("rows").innerHTML =
+          shown
+            .map(
+              ([name, path, line, snip, size], i) =>
+                '<button role="option" class="grid" data-ext="' +
+                name.split(".").pop() +
+                '" data-i="' +
+                i +
+                '"><span class="name"><svg><use href="#file"/></svg><span><b>' +
+                mark(name, pattern) +
+                "</b><small>" +
+                esc(locationOf(path)) +
+                '</small></span></span><span class="snippet">' +
+                (term ? mark(snip, term) : esc(locationOf(path))) +
+                "</span><span>" +
+                (term ? line : size) +
+                "</span></button>",
+            )
+            .join("") ||
+          '<div class="empty"><b>' +
+            (indexed && !q ? "No indexed matches" : "No matching files") +
+            "</b>" +
+            (indexed && !q
+              ? "Check folders to look for files missing from the index."
+              : q
+                ? "Clear the result filter to see all matches."
+                : "Try a different name or clear the text field.") +
+            "</div>";
+        $("rows").scrollTop = 0;
+        select(0, false);
+      }
+      function select(i, focus) {
+        selected = Math.max(0, Math.min(shown.length - 1, i));
+        [...$("rows").querySelectorAll("button")].forEach((b, j) => {
+          b.setAttribute("aria-selected", selected === j);
+          b.tabIndex = selected === j ? 0 : -1;
+          if (selected === j && focus) b.focus();
+        });
+        let f = shown[selected];
+        for (let id of ["preview", "jump", "pane"]) $(id).hidden = !f;
+        $("review").hidden = !preview || !f;
+        if (f) {
+          $("previewFile").textContent = locationOf(f[1]) + f[0];
+          $("code").innerHTML = [f[5], f[3], f[6]]
+            .map((s, k) => "<i>" + (f[2] + k - 1) + "</i>" + mark(s, term))
+            .join("\n");
+        }
+      }
+      function example(id, n, t) {
+        for (let key of ["names", "texts", "both", "clear"])
+          $(key).setAttribute("aria-pressed", key === id);
+        $("where").value = id === "names" ? "drive" : "";
+        $("sensitive").checked = $("whole").checked = false;
+        $("deep").checked = true;
+        $("pattern").value = n;
+        $("phrase").value = t;
+        preview = false;
+        $("options").hidden = $("library").hidden = true;
+        $("filters").setAttribute("aria-expanded", "false");
+        run();
+      }
+      $("verify").onclick = () => {
+        let before = hits.length;
+        run(true);
+        message(
+          hits.length > before
+            ? "Folder scan found " +
+                (hits.length - before) +
+                " additional file."
+            : "Folder scan confirmed all matches.",
+        );
+      };
+      $("criteria").onsubmit = (e) => {
+        e.preventDefault();
+        run();
+      };
+      $("criteria").oninput = (e) => {
+        draft();
+        if (
+          e.target === $("pattern") &&
+          $("where").value === "drive" &&
+          !$("phrase").value.trim() &&
+          /^[\w.-]{3,}$/.test($("pattern").value.trim()) &&
+          $("deep").checked &&
+          !$("sensitive").checked &&
+          !$("whole").checked
+        ) {
+          typing = setTimeout(() => {
+            run();
+            $("state").textContent = "Quick matches · Enter to search";
+          }, 180);
+        }
+        for (let key of ["names", "texts", "both", "clear"])
+          $(key).removeAttribute("aria-pressed");
+      };
+      $("refine").oninput = draw;
+      $("names").onclick = () => example("names", "retry", "");
+      $("texts").onclick = () => example("texts", "", "retry");
+      $("both").onclick = () => example("both", "*.rs", "retry");
+      $("clear").onclick = () => {
+        example("clear", "", "");
+        $("pattern").focus();
+        $("rows").innerHTML =
+          '<div class="empty"><b>Find a file or search inside it</b>Enter a name, text, or both. Use * for any part of a name.</div>';
+        $("refine").hidden = true;
+        $("num").textContent = "Ready";
+        $("source").textContent = "";
+        $("state").textContent = "Enter to search";
+        $("done").style.display = "none";
+        shown = [];
+        hits = [];
+        select(0, false);
+      };
+      $("filters").onclick = () => {
+        $("options").hidden = !$("options").hidden;
+        $("filters").setAttribute("aria-expanded", !$("options").hidden);
+      };
+      $("saved").onclick = () => {
+        $("library").hidden = !$("library").hidden;
+      };
+      $("saveOne").onclick = () => {
+        saved = [
+          $("pattern").value,
+          $("phrase").value,
+          $("where").value,
+          $("sensitive").checked,
+          $("whole").checked,
+          $("deep").checked,
+        ];
+        $("loadOne").textContent = "Load saved search";
+        message("Saved for this demo session.");
+      };
+      $("loadOne").onclick = () => {
+        [
+          $("pattern").value,
+          $("phrase").value,
+          $("where").value,
+          $("sensitive").checked,
+          $("whole").checked,
+          $("deep").checked,
+        ] = saved;
+        $("library").hidden = true;
+        draft();
+        $("pattern").focus();
+      };
+      $("rows").onclick = (e) => {
+        let b = e.target.closest("button");
+        if (b) {
+          message();
+          select(+b.dataset.i, true);
+        }
+      };
+      $("preview").onclick = () => {
+        preview = !preview;
+        select(selected, false);
+      };
+      $("closePreview").onclick = () => $("preview").click();
+      $("jump").onclick = () =>
+        message(
+          "Jump to " +
+            locationOf(shown[selected][1]) +
+            shown[selected][0] +
+            " in the active pane.",
+        );
+      $("pane").onclick = () =>
+        message("Show all " + hits.length + " matches in the active pane.");
+      $("box").onkeydown = (e) => {
+        if (e.key === "F3" && shown.length) {
+          e.preventDefault();
+          $("preview").click();
+        }
+        if (e.key === "Escape") {
+          preview = false;
+          select(selected, false);
+          message();
+        }
+        if (e.key === "Enter" && e.target.closest("#rows")) {
+          e.preventDefault();
+          $("jump").click();
+        }
+        if (
+          ["ArrowDown", "ArrowUp"].includes(e.key) &&
+          e.target.tagName !== "SELECT"
+        ) {
+          e.preventDefault();
+          select(
+            e.target.closest("#rows")
+              ? selected + (e.key === "ArrowDown" ? 1 : -1)
+              : 0,
+            true,
+          );
+        }
+      };
+      $("names").click();
+    </script>
+  </body>
+</html>
