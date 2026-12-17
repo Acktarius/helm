@@ -1525,6 +1525,24 @@ impl Workspace {
             .is_some_and(|file| file.session().has_pending_rescan())
     }
 
+    /// Lexically project a live local file tab's directory to an OS path when
+    /// `id` is a normal (non-Find-fed) local directory tab still at
+    /// `expected_generation`. Performs no filesystem I/O.
+    pub fn local_tab_directory_os_path(
+        &self,
+        id: TabId,
+        expected_generation: u64,
+    ) -> Option<std::path::PathBuf> {
+        let tab = self.find_tab(id)?.file().ok()?;
+        if tab.find_view().is_some() || tab.session().generation() != expected_generation {
+            return None;
+        }
+        let projected = helm_vfs::VfsProvider::project_os_path(&self.mounts, tab.path()).ok()?;
+        #[cfg(windows)]
+        let projected = dunce::simplified(&projected).to_path_buf();
+        projected.is_absolute().then_some(projected)
+    }
+
     /// A sink that republishes an engine's events onto this workspace's bus.
     ///
     /// Handed to [`helm_ops::Engine::new`] or `open` at construction, before

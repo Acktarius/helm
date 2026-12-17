@@ -1326,8 +1326,10 @@ pub(crate) fn hicon_to_rgba(
         }
         bgra_to_rgba(&mut data);
         if data.chunks_exact(4).all(|px| px[3] == 0) {
-            if let Some((mask_bits, stride)) = read_1bit_mask(dc.0, mask_guard.0, width, height) {
-                composite_icon_mask(&mut data, &mask_bits, width, height, stride);
+            let (mask_bits, stride) = read_1bit_mask(dc.0, mask_guard.0, width, height)?;
+            composite_icon_mask(&mut data, &mask_bits, width, height, stride);
+            if data.chunks_exact(4).all(|px| px[3] == 0) {
+                return None;
             }
         }
         return Some((width, height, data));
@@ -2371,6 +2373,14 @@ mod adapter_tests {
         composite_icon_mask(&mut rgba, &mask, 2, 1, 4);
 
         assert_eq!(rgba, vec![10, 20, 30, 128, 40, 50, 60, 0]);
+
+        // Malformed dimensions or short stride must leave pixels unchanged without panicking.
+        let mut untouched = vec![1u8, 2, 3, 0, 4, 5, 6, 0];
+        let orig = untouched.clone();
+        composite_icon_mask(&mut untouched, &[0u8; 4], 0, 1, 4);
+        composite_icon_mask(&mut untouched, &[0u8; 4], MAX_ICON_PX + 1, 1, 64);
+        composite_icon_mask(&mut untouched, &[0u8; 4], 2, 1, 0);
+        assert_eq!(untouched, orig);
     }
 
     /// Requirement: monochrome Win32 icons (`hbmColor == NULL`) decode from the

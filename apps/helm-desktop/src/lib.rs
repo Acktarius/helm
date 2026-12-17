@@ -256,6 +256,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             shell_menu::show_system_shell_menu,
             shell_menu::cancel_system_shell_menu,
             file_type_icons::resolve_file_type_icons,
+            file_type_icons::resolve_embedded_file_icons,
             editor_picker::pick_editor_executable,
             editor_picker::pick_terminal_executable,
             editor_picker::pick_folder,

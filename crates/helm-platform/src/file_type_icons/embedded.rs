@@ -612,10 +612,13 @@ impl OsEmbeddedFileIcons {
         }
         let root: [u16; 4] = [drive_letter, u16::from(b':'), u16::from(b'\\'), 0];
         let drive_type = unsafe { GetDriveTypeW(windows_core::PCWSTR(root.as_ptr())) };
-        self.drive_types
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(drive_letter, drive_type);
+        // Do not permanently cache absent/unknown roots so newly plugged drives work without restart.
+        if drive_type > 1 {
+            self.drive_types
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(drive_letter, drive_type);
+        }
         windows_is_local_drive_type(drive_type)
     }
 
@@ -818,6 +821,16 @@ impl OsEmbeddedFileIcons {
 fn linux_path_is_local(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
 
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Ok(EmbeddedIconAnswer::None);
+    };
+    let kind_ok = match kind {
+        EntryKind::Directory => meta.is_dir(),
+        EntryKind::File => meta.is_file(),
+    };
+    if meta.file_type().is_symlink() || !kind_ok {
+        return Ok(EmbeddedIconAnswer::None);
+    }
     let Ok(cpath) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
         return false;
     };
@@ -885,6 +898,16 @@ fn macos_extract_embedded(
     };
     if !path.is_absolute() || !is_allowlisted_for_platform(EmbeddedIconPlatform::MacOs, name, kind)
     {
+        return Ok(EmbeddedIconAnswer::None);
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Ok(EmbeddedIconAnswer::None);
+    };
+    let kind_ok = match kind {
+        EntryKind::Directory => meta.is_dir(),
+        EntryKind::File => meta.is_file(),
+    };
+    if meta.file_type().is_symlink() || !kind_ok {
         return Ok(EmbeddedIconAnswer::None);
     }
     let Ok(cpath) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
@@ -1179,6 +1202,45 @@ mod tests {
             fake.extracted().len(),
             1,
             "cancelled item must never reach source"
+        );
+
+        // Also test cancellation that flips while a job is already queued behind a busy worker.
+        let slow_exe = PathBuf::from("C:\\Apps\\slow-holder.exe");
+        let queued_exe = PathBuf::from("C:\\Apps\\queued-cancel.exe");
+        let slow_fake = Arc::new(
+            FakeEmbeddedFileIcons::available()
+                .with_icon(&slow_exe, IconFormat::Png, b"HOLD".to_vec())
+                .with_icon(&queued_exe, IconFormat::Png, b"SKIP".to_vec())
+                .with_delay(Duration::from_millis(80)),
+        );
+        let slow_worker = Arc::new(EmbeddedIconWorker::with_config(
+            Arc::new(EmbeddedFileIconCache::new(slow_fake.clone())),
+            1,
+            8,
+            Duration::from_secs(2),
+        ));
+        let w1 = Arc::clone(&slow_worker);
+        let k_hold = EmbeddedIconKey::new(&slow_exe, EntryKind::File, 10, Some(1), size48());
+        let holder = std::thread::spawn(move || {
+            let _ = w1.resolve_one(&k_hold, &Arc::new(AtomicBool::new(false)));
+        });
+        std::thread::sleep(Duration::from_millis(15));
+        let queued_cancel = Arc::new(AtomicBool::new(false));
+        let w2 = Arc::clone(&slow_worker);
+        let qc = Arc::clone(&queued_cancel);
+        let k_queued = EmbeddedIconKey::new(&queued_exe, EntryKind::File, 10, Some(1), size48());
+        let waiter = std::thread::spawn(move || w2.resolve_one(&k_queued, &qc));
+        std::thread::sleep(Duration::from_millis(15));
+        queued_cancel.store(true, Ordering::Relaxed);
+        let _ = holder.join();
+        let queued_ans = waiter.join().expect("waiter").expect("fallback");
+        assert_eq!(queued_ans, EmbeddedIconAnswer::None);
+        assert!(
+            !slow_fake
+                .extracted()
+                .iter()
+                .any(|(p, _, _)| p == &queued_exe),
+            "queued job cancelled before worker popped it must not reach source"
         );
     }
 

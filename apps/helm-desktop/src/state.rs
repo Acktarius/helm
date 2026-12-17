@@ -812,6 +812,16 @@ impl ShellState {
         }
     }
 
+    /// Lexically resolve a local directory tab's OS path when `tab` is still at
+    /// `generation`. Releases the workspace lock immediately so callers never
+    /// hold it during OS icon extraction.
+    pub fn local_tab_directory_os_path(&self, tab: u64, generation: u64) -> Option<PathBuf> {
+        let inner = lock(&self.inner);
+        inner
+            .workspace
+            .local_tab_directory_os_path(helm_api::TabId::new(tab), generation)
+    }
+
     /// Run `f` against the workspace — the query path.
     ///
     /// Takes `&mut Workspace` because [`helm_core::handle_query`] may apply
@@ -983,6 +993,98 @@ mod tests {
             let _ = lock(&self.release).recv_timeout(std::time::Duration::from_secs(2));
             helm_platform::discovery::DiscoverySnapshot::default()
         }
+    }
+
+    #[derive(Clone)]
+    struct EmptyDiscoveryProbe;
+
+    impl DiscoveryProbe for EmptyDiscoveryProbe {
+        fn browse(
+            &self,
+            _timeout: std::time::Duration,
+        ) -> helm_platform::discovery::DiscoverySnapshot {
+            helm_platform::discovery::DiscoverySnapshot::default()
+        }
+    }
+
+    #[test]
+    fn local_tab_directory_os_path_validates_generation_and_rejects_non_local_tabs() {
+        let _guard = helm_testkit::env::env_lock();
+        let root = tempfile::tempdir().expect("workspace tempdir");
+        let stores = tempfile::tempdir().expect("store tempdir");
+        let _pinned = crate::test_support::pin_stores_in(stores.path());
+        let state = ShellState::open_with_drives_and_discovery(
+            root.path(),
+            DriveCache::new(Box::new(EmptyDriveProbe)),
+            Arc::new(EmptyDiscoveryProbe),
+        )
+        .expect("shell must open");
+
+        let (tab_id, generation) = state.with_workspace(|ws, registry, keymap| {
+            let id = match helm_core::handle_query(Some(ws), registry, keymap, Query::Workspace) {
+                Ok(QueryResult::Workspace(snap)) => snap.left.active_tab,
+                other => panic!("expected Workspace, got {other:?}"),
+            };
+            let gen = match helm_core::handle_query(
+                Some(ws),
+                registry,
+                keymap,
+                Query::ListWindow {
+                    tab: id,
+                    offset: 0,
+                    len: 10,
+                },
+            ) {
+                Ok(QueryResult::Window(win)) => win.generation,
+                other => panic!("expected Window, got {other:?}"),
+            };
+            (id.get(), gen)
+        });
+
+        let resolved = state
+            .local_tab_directory_os_path(tab_id, generation)
+            .expect("live local tab at matching generation must resolve");
+        let canonical_resolved = std::fs::canonicalize(&resolved).expect("canonical resolved path");
+        let canonical_root = std::fs::canonicalize(root.path()).expect("canonical root path");
+        assert_eq!(
+            canonical_resolved, canonical_root,
+            "projected local directory must match the tab's OS path"
+        );
+        assert!(
+            state.try_with_workspace(|_| ()).is_some(),
+            "workspace lock must be dropped before returning"
+        );
+        assert_eq!(
+            state.local_tab_directory_os_path(tab_id, generation.wrapping_add(1)),
+            None,
+            "stale generation must return None"
+        );
+        assert_eq!(
+            state.local_tab_directory_os_path(999_999, generation),
+            None,
+            "unknown tab must return None"
+        );
+
+        // Non-local provider (FakeVfs does not implement project_os_path) must return None.
+        let fake_vfs = std::sync::Arc::new(helm_testkit::FakeVfs::empty());
+        let mut mounts = MountTable::new();
+        mounts.mount(VPath::root(), fake_vfs);
+        let mut fake_ws =
+            Workspace::new(mounts, VPath::root(), VPath::root()).expect("fake workspace");
+        let fake_tab = match helm_core::handle_query(
+            Some(&mut fake_ws),
+            &helm_core::build_registry().expect("registry"),
+            &helm_core::Keymap::default(),
+            Query::Workspace,
+        ) {
+            Ok(QueryResult::Workspace(snap)) => snap.left.active_tab,
+            other => panic!("expected Workspace, got {other:?}"),
+        };
+        assert_eq!(
+            fake_ws.local_tab_directory_os_path(fake_tab, 0),
+            None,
+            "non-local VFS provider must return None"
+        );
     }
 
     #[test]

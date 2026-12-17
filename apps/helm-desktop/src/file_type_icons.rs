@@ -17,9 +17,18 @@
 //! the user is told nothing. The only error this module can produce is Helm's
 //! own batch bound, which the frontend never crosses.
 
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, OnceLock,
+};
 
 use helm_platform::file_type_icons::{
+    embedded::{
+        EmbeddedFileIconCache, EmbeddedIconAnswer, EmbeddedIconKey, EmbeddedIconWorker,
+        OsEmbeddedFileIcons,
+    },
     EntryKind, FileTypeIconCache, IconAnswer, IconFormat, IconSize, OsFileTypeIcons, ThemedIcon,
 };
 use serde::{Deserialize, Serialize};
@@ -30,6 +39,24 @@ use serde::{Deserialize, Serialize};
 /// enforces on its own side so a frontend bug cannot turn one IPC call into an
 /// unbounded run of theme lookups.
 pub const MAX_ICON_BATCH: usize = 32;
+
+/// Most allowlisted per-file embedded icon entries one IPC call may ask for.
+pub const MAX_EMBEDDED_ICON_BATCH: usize = 16;
+
+/// One local entry whose embedded icon the frontend asks to resolve.
+///
+/// Carries only a single-component listing name plus already-loaded metadata;
+/// the owning directory OS path is projected on the backend from `(tab, generation)`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct EmbeddedFileIconRequest {
+    pub key: String,
+    pub name: String,
+    pub size: u64,
+    #[serde(default)]
+    pub mtime: Option<i64>,
+    #[serde(default)]
+    pub is_dir: bool,
+}
 
 /// One type to resolve: the frontend's dedupe key, and one listing name of
 /// that type for the platform to derive the content type from.
@@ -117,10 +144,14 @@ pub(crate) fn resolve_batch(
 /// The `data:` URL for a resolved icon. Malformed native pixels keep the
 /// bundled fallback; valid RGBA pixels are encoded off the UI/listing path.
 fn data_url(icon: &ThemedIcon) -> Option<String> {
+    encode_icon_data_url(icon.format, &icon.data)
+}
+
+fn encode_icon_data_url(format: IconFormat, raw: &[u8]) -> Option<String> {
     let png;
-    let (mime, data) = match icon.format {
-        IconFormat::Svg => ("image/svg+xml", icon.data.as_slice()),
-        IconFormat::Png => ("image/png", icon.data.as_slice()),
+    let (mime, data) = match format {
+        IconFormat::Svg => ("image/svg+xml", raw),
+        IconFormat::Png => ("image/png", raw),
         IconFormat::Rgba8 { width, height } => {
             // Validate before allocating or entering the encoder. Native
             // adapters cannot introduce an oversized or inconsistent image.
@@ -132,7 +163,7 @@ fn data_url(icon: &ThemedIcon) -> Option<String> {
                 .ok()?
                 .checked_mul(usize::try_from(height).ok()?)?
                 .checked_mul(4)?;
-            if icon.data.len() != expected {
+            if raw.len() != expected {
                 return None;
             }
             let mut bytes = Vec::new();
@@ -140,7 +171,7 @@ fn data_url(icon: &ThemedIcon) -> Option<String> {
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_depth(png::BitDepth::Eight);
             let mut writer = encoder.write_header().ok()?;
-            writer.write_image_data(&icon.data).ok()?;
+            writer.write_image_data(raw).ok()?;
             writer.finish().ok()?;
             png = bytes;
             ("image/png", png.as_slice())
@@ -186,6 +217,144 @@ fn base64(bytes: &[u8]) -> String {
 fn shared_cache() -> &'static FileTypeIconCache {
     static CACHE: OnceLock<FileTypeIconCache> = OnceLock::new();
     CACHE.get_or_init(|| FileTypeIconCache::new(Arc::new(OsFileTypeIcons::default())))
+}
+
+fn is_single_normal_component(name: &str) -> bool {
+    if name.is_empty() || name.contains('\0') || name.contains('/') || name.contains('\\') {
+        return false;
+    }
+    let mut components = Path::new(name).components();
+    matches!(components.next(), Some(std::path::Component::Normal(_)))
+        && components.next().is_none()
+}
+
+/// Resolve one bounded batch of per-file embedded icons against `worker`.
+pub(crate) fn resolve_embedded_batch(
+    worker: &EmbeddedIconWorker,
+    dir_os_path: Option<&Path>,
+    requests: &[EmbeddedFileIconRequest],
+    size_px: u32,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Vec<ResolvedFileTypeIcon>, FileTypeIconRefusal> {
+    if requests.len() > MAX_EMBEDDED_ICON_BATCH {
+        return Err(FileTypeIconRefusal {
+            message: format!(
+                "{} embedded icons asked for at once; Helm resolves at most {MAX_EMBEDDED_ICON_BATCH} per call",
+                requests.len()
+            ),
+        });
+    }
+    let Some(dir) = dir_os_path else {
+        return Ok(Vec::new());
+    };
+    let size = IconSize::clamped(size_px);
+    let mut resolved = Vec::with_capacity(requests.len());
+    for request in requests {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        if request.key.is_empty() || !is_single_normal_component(&request.name) {
+            continue;
+        }
+        let kind = if request.is_dir {
+            EntryKind::Directory
+        } else {
+            EntryKind::File
+        };
+        if !worker.cache().is_allowlisted(&request.name, kind) {
+            continue;
+        }
+        let key = EmbeddedIconKey::new(
+            dir.join(&request.name),
+            kind,
+            request.size,
+            request.mtime,
+            size,
+        );
+        match worker.resolve_one(&key, cancel) {
+            Ok(EmbeddedIconAnswer::Icon(icon)) => {
+                if let Some(src) = encode_icon_data_url(icon.format, &icon.data) {
+                    resolved.push(ResolvedFileTypeIcon {
+                        key: request.key.clone(),
+                        src,
+                    });
+                }
+            }
+            Ok(EmbeddedIconAnswer::None) => {}
+            Err(_) => break,
+        }
+    }
+    Ok(resolved)
+}
+
+fn shared_embedded_worker() -> &'static EmbeddedIconWorker {
+    static WORKER: OnceLock<EmbeddedIconWorker> = OnceLock::new();
+    WORKER.get_or_init(|| {
+        let cache = Arc::new(EmbeddedFileIconCache::new(Arc::new(
+            OsEmbeddedFileIcons::default(),
+        )));
+        EmbeddedIconWorker::new(cache)
+    })
+}
+
+type TabCancelMap = Mutex<HashMap<u64, (u64, Arc<AtomicBool>)>>;
+
+/// Track one cancellation flag per `(tab, generation)`. When a tab advances to
+/// a new generation, the old generation's token is flipped so queued items from
+/// the departed directory are skipped without touching disk.
+fn embedded_cancel_token(tab: u64, generation: u64) -> Arc<AtomicBool> {
+    static TOKENS: OnceLock<TabCancelMap> = OnceLock::new();
+    let map = TOKENS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((seen_gen, token)) = guard.get(&tab) {
+        if *seen_gen == generation {
+            return Arc::clone(token);
+        }
+        token.store(true, Ordering::Relaxed);
+    }
+    let next = Arc::new(AtomicBool::new(false));
+    guard.insert(tab, (generation, Arc::clone(&next)));
+    next
+}
+
+/// Resolve per-file embedded icons for a bounded batch of visible allowlisted
+/// entries in a live local directory tab.
+#[tauri::command]
+pub async fn resolve_embedded_file_icons(
+    state: tauri::State<'_, crate::state::ShellState>,
+    tab: u64,
+    generation: u64,
+    requests: Vec<EmbeddedFileIconRequest>,
+    size_px: u32,
+) -> Result<Vec<ResolvedFileTypeIcon>, FileTypeIconRefusal> {
+    if requests.len() > MAX_EMBEDDED_ICON_BATCH {
+        return Err(FileTypeIconRefusal {
+            message: format!(
+                "{} embedded icons asked for at once; Helm resolves at most {MAX_EMBEDDED_ICON_BATCH} per call",
+                requests.len()
+            ),
+        });
+    }
+    let cancel = embedded_cancel_token(tab, generation);
+    let dir_os_path = state.local_tab_directory_os_path(tab, generation);
+    if dir_os_path.is_none() {
+        return Ok(Vec::new());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        resolve_embedded_batch(
+            shared_embedded_worker(),
+            dir_os_path.as_deref(),
+            &requests,
+            size_px,
+            &cancel,
+        )
+    })
+    .await
+    .unwrap_or_else(|error| {
+        Err(FileTypeIconRefusal {
+            message: format!("the embedded icon request ended without an answer: {error}"),
+        })
+    })
 }
 
 /// Resolve themed icons for a bounded batch of file types.
@@ -541,5 +710,99 @@ mod tests {
         assert!(
             encoded.starts_with("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4v")
         );
+    }
+
+    fn embedded_req(key: &str, name: &str) -> EmbeddedFileIconRequest {
+        EmbeddedFileIconRequest {
+            key: key.to_owned(),
+            name: name.to_owned(),
+            size: 1024,
+            mtime: Some(1_700_000_000),
+            is_dir: false,
+        }
+    }
+
+    #[test]
+    fn embedded_batch_resolves_valid_local_exe_and_encodes_rgba_to_png() {
+        use helm_platform::file_type_icons::embedded::FakeEmbeddedFileIcons;
+        let dir = std::path::PathBuf::from(r"C:\Apps");
+        let exe_path = dir.join("AppLauncher.exe");
+        let pixels = vec![10, 20, 30, 255, 40, 50, 60, 128];
+        let fake = Arc::new(FakeEmbeddedFileIcons::available().with_icon(
+            &exe_path,
+            IconFormat::Rgba8 {
+                width: 2,
+                height: 1,
+            },
+            pixels,
+        ));
+        let worker = EmbeddedIconWorker::new(Arc::new(EmbeddedFileIconCache::new(fake.clone())));
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        let resolved = resolve_embedded_batch(
+            &worker,
+            Some(&dir),
+            &[embedded_req("k1", "AppLauncher.exe")],
+            SIZE_PX,
+            &cancel,
+        )
+        .expect("bounded embedded batch must succeed");
+
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].key, "k1");
+        assert!(resolved[0].src.starts_with("data:image/png;base64,"));
+        assert_eq!(fake.extracted().len(), 1);
+    }
+
+    #[test]
+    fn embedded_batch_refuses_oversized_batch_and_blocks_path_traversal_and_stale_dir() {
+        use helm_platform::file_type_icons::embedded::FakeEmbeddedFileIcons;
+        let dir = std::path::PathBuf::from(r"C:\Apps");
+        let fake = Arc::new(FakeEmbeddedFileIcons::available().with_icon(
+            dir.join("ok.exe"),
+            IconFormat::Png,
+            b"\x89PNG".to_vec(),
+        ));
+        let worker = EmbeddedIconWorker::new(Arc::new(EmbeddedFileIconCache::new(fake.clone())));
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        // Oversized batch refused before asking worker.
+        let oversized: Vec<_> = (0..=MAX_EMBEDDED_ICON_BATCH)
+            .map(|i| embedded_req(&format!("k{i}"), "ok.exe"))
+            .collect();
+        let err = resolve_embedded_batch(&worker, Some(&dir), &oversized, SIZE_PX, &cancel)
+            .expect_err("oversized embedded batch must be refused");
+        assert!(err.message.contains(&MAX_EMBEDDED_ICON_BATCH.to_string()));
+        assert!(fake.extracted().is_empty());
+
+        // Stale / non-local directory returns empty without touching worker.
+        let stale = resolve_embedded_batch(
+            &worker,
+            None,
+            &[embedded_req("k1", "ok.exe")],
+            SIZE_PX,
+            &cancel,
+        )
+        .expect("stale directory is ordinary empty result");
+        assert!(stale.is_empty());
+        assert!(fake.extracted().is_empty());
+
+        // Traversal names and separators are silently dropped; valid sibling resolves.
+        let mixed = vec![
+            embedded_req("t1", r"..\evil.exe"),
+            embedded_req("t2", "sub/evil.exe"),
+            embedded_req("t3", r"sub\evil.exe"),
+            embedded_req("t4", r"C:\evil.exe"),
+            embedded_req("t5", "bad\0.exe"),
+            embedded_req("t6", ".."),
+            embedded_req("ok", "ok.exe"),
+        ];
+        let resolved = resolve_embedded_batch(&worker, Some(&dir), &mixed, SIZE_PX, &cancel)
+            .expect("mixed batch succeeds for safe entry");
+        assert_eq!(
+            resolved.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
+            vec!["ok"]
+        );
+        assert_eq!(fake.extracted().len(), 1);
     }
 }
