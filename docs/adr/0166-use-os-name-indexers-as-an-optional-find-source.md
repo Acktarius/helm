@@ -1,6 +1,6 @@
 # 0166. Use OS name indexers as an optional Find source; Helm keeps no index of its own
 
-- **Status**: Accepted
+- **Status**: Accepted. [ADR-0209](0209-default-find-to-auto.md) supersedes the default setting only.
 - **Date**: 2026-12-03
 - **Area**: Find, workspace and OS integration
 - **Related**: [Indexed name search design](../../openspec/changes/archive/2026-12-04-indexed-name-search/design.md)

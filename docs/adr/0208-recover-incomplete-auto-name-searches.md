@@ -1,6 +1,6 @@
 # 0208. Recover incomplete Auto name searches with a folder scan
 
-- **Status**: Accepted
+- **Status**: Accepted. [ADR-0209](0209-default-find-to-auto.md) supersedes the default setting only.
 - **Date**: 2026-12-17
 - **Area**: Find, workspace and search engine
 - **Related**: [ADR-0166](0166-use-os-name-indexers-as-an-optional-find-source.md), [Fast Find workflow](../../openspec/changes/archive/2026-12-17-fast-find-workflow/proposal.md)

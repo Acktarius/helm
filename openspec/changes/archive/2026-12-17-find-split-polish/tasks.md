@@ -5,4 +5,4 @@
 
 ## Product loop
 
-Pending CLI default and desktop Find checks.
+Passed on Windows. The CLI settings dry run and index routing checks passed. The desktop interaction suite and native WebView2 checks covered default Auto, name focus, opt-in history, sorting and highlighted content at 1280×800 and 1024×768 in light and Night Helm. No native macOS or Linux run.

@@ -20,3 +20,7 @@ Find needs clearer keyboard focus and easier comparison of results without movin
 ## Impact
 
 Desktop, shared settings, CLI and TUI. Existing request shapes and result windows stay intact. This changes the default in ADR 0166.
+
+## Decision record
+
+[ADR-0209](../../../../docs/adr/0209-default-find-to-auto.md) records the Auto default for eligible name searches.
