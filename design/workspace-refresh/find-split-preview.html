@@ -1,0 +1,530 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Helm · Find files</title>
+<style>
+:root{--ink:#eef5ff;--dim:#a2b3c6;--low:#93a9bf;--line:#28394a;--edge:#3a5064;--floor:#0b1520;--chrome:#111f2e;--field:#0b1622;--blue:#6bb4ff;--hover:#1b3045;--active:#173550;--brass:#e9bb6a;--radius:10px}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 "Segoe UI",system-ui,sans-serif}
+main{width:100%;max-width:1080px;margin:auto;container-type:inline-size}
+.app{background:var(--floor);color:var(--ink);border:1px solid var(--edge);border-radius:var(--radius);overflow:hidden;color-scheme:dark;font:14px/1.45 "Segoe UI",system-ui,sans-serif;--pad:22px;--g:14px}
+svg{display:block;width:17px;height:17px;flex-shrink:0;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+h1,h2,p{margin:0}h1{font-size:19px;letter-spacing:-.4px;font-weight:650}h2{font-size:15px;font-weight:600;letter-spacing:-.12px}
+button,input,select{font:inherit;color:inherit;min-width:0;background:none;border:0;margin:0}
+button,select{cursor:pointer}button,.flex,.box,.tabbar,.row,.foot,.top,.tools,.hint{display:flex;align-items:center;gap:8px}
+button{border-radius:5px;padding:0 10px;height:33px;font-weight:500;justify-content:center;white-space:nowrap;line-height:1.2}
+button:hover,.row:hover,summary:hover{background:var(--hover);color:var(--ink)}
+button:active{background:var(--active)}button:focus-visible,summary:focus-visible,.row:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
+button[disabled]{opacity:.48;pointer-events:none}
+[hidden]{display:none!important}.grow{flex:1;min-width:0}.muted,.hint{color:var(--dim)}.link{color:var(--blue)}.right{margin-left:auto}.mono,code{font:13px/1.5 Consolas,"SFMono-Regular",monospace}.clip{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;min-width:0}
+.tabbar button{height:100%;position:relative;padding:0 13px;color:var(--dim);border-radius:0;font-size:14px}
+.tabbar button[aria-selected=true]{font-weight:600;color:var(--ink)}
+.tabbar button[aria-selected=true]:after{content:"";position:absolute;inset:auto 10px 0;height:2px;background:var(--blue)}
+.icon{width:32px;padding:0;color:var(--dim)}.close{margin-right:-7px}.close svg{width:20px;height:20px}
+.secondary{border:1px solid var(--edge);background:#172737}.primary{background:#479afa;color:#041629;font-weight:650;border:1px solid #65aeff;gap:10px}
+.primary:hover{background:#76b8ff;color:#061a2d}.primary:active{background:#3590f5}.primary:focus-visible{outline-color:white;outline-offset:2px}
+.field{display:flex;flex-direction:column;gap:6px;min-width:0}
+label,.label,legend{font-size:13px;font-weight:550;color:#d9e5f2}
+input,select{width:100%;height:100%;padding:0 10px;outline:none}
+input::placeholder{color:#8fa4ba;opacity:1}input{caret-color:var(--blue)}
+.box,select,.plain{height:35px;background:var(--field);border-radius:6px;border:1px solid var(--edge);min-width:0}
+.box{padding:0 5px 0 11px;gap:8px}.box>svg{color:var(--low)}.box input{flex:1;padding:0}
+.box:focus-within,.box.initial,select:focus,.plain:focus{border-color:#64b2ff;background:#0d1d2e;outline:none}
+.box:focus-within>svg,.box.initial>svg{color:var(--blue)}
+
+.app{--pad:16px;--chrome:#101d2a;--floor:#0a1520;--line:#263746;--edge:#374f63;--field:#0a1520;--low:#95abbf;--dim:#a5b8c9;--blue:#69b2ff;background:var(--floor)}
+.top{height:55px;padding:0 var(--pad);gap:14px}.top .close{margin-right:0}
+.tabbar{height:40px;padding:0 10px;gap:4px;border-bottom:1px solid var(--line)}
+.tabbar button{font-weight:500;gap:4px}.tabbar button[aria-selected=true]:after{background:#499dff}
+button:focus-visible,summary:focus-visible{outline:1px solid var(--blue);outline-offset:-1px}
+.secondary{background:transparent;border-color:#364a5c}
+button{font-size:13px;font-weight:500}
+svg{width:16px;height:16px}
+.workspace{display:grid;grid-template-rows:minmax(0,1fr);grid-template-columns:336px minmax(0,1fr);height:548px;min-height:0}
+aside{background:var(--chrome);border-right:1px solid var(--line);overflow:auto;min-width:0;scrollbar-width:thin}
+#query,#advanced,#saved{padding:16px var(--pad)}
+#query{display:grid;grid-template-columns:minmax(0,1fr) 116px;gap:13px 10px;align-items:start}
+#query>.field{grid-column:1/-1;gap:5px}
+#query>.half{grid-column:auto}
+.box{gap:8px;padding:0 5px 0 10px}
+.box:focus-within,.box.initial,.plain:focus,select:focus{border-color:#68b1ff;background:#0d1d2e;outline:0}
+.box input{font-size:14px}
+.box button{border:0;height:26px;padding:0 5px;color:var(--dim);min-width:23px}
+.box button:hover,.box button[aria-pressed=true]{color:var(--blue);background:var(--active)}
+.box .switch{display:flex;gap:1px}
+.switch button{font:13px Consolas,monospace}
+select{appearance:none;padding-right:24px;text-overflow:ellipsis}
+option{background:var(--field);color:var(--ink)}
+.choice{position:relative;min-width:0}
+.choice>svg{position:absolute;right:9px;top:50%;transform:translateY(-50%);pointer-events:none;width:14px;height:14px;color:var(--dim)}
+.method select{padding-left:32px}.method .bolt{left:10px;color:var(--blue);width:16px;height:16px}
+#path{font:13px Consolas,monospace}.place svg:first-child{color:var(--brass)}
+.place button svg:first-child{color:inherit}
+#depthHint,.scopeBtns{font-size:12px;color:var(--dim)}
+.scopeBtns{gap:14px}.scopeBtns button{height:23px;font-size:12.5px;padding:0 2px;color:var(--dim)}
+.scopeBtns button:hover{color:var(--blue)}
+#advanced h2,#saved h2{margin-bottom:10px}
+#advanced>div+div{margin-top:20px;border-top:1px solid var(--line);padding-top:16px}
+#advanced label{display:flex;align-items:center;gap:8px;font-weight:400;margin:9px 0}
+input[type=checkbox]:focus-visible{outline:1px solid var(--blue);outline-offset:2px}
+input[type=checkbox]{width:15px;height:15px;accent-color:var(--blue);flex:none}
+.row{height:auto;justify-content:flex-start;text-align:left;width:100%;padding:8px 0;white-space:normal;gap:9px}
+.row small,.summary{display:block;color:var(--dim);font-size:12.5px;line-height:1.55;font-weight:400}
+.entry{border-bottom:1px solid var(--line);padding-bottom:7px}.entry .flex{gap:1px}
+.entry .icon{height:26px}.entry:last-child{border:0}
+#savebar{border-bottom:1px solid var(--line);margin-bottom:14px;padding-bottom:14px}
+#savebar input{margin:6px 0 8px}
+#results{min-height:0;display:flex;flex-direction:column;min-width:0;position:relative}
+.tools{flex-shrink:0;height:56px;padding:0 var(--pad);border-bottom:1px solid var(--line);gap:10px}
+.tools .box{height:32px;width:185px}.tools .box input{font-size:13px}
+.tools h2{font-size:15px;font-weight:600;white-space:nowrap;letter-spacing:0}
+#queryLabel{font-size:13px;color:var(--dim)}
+#edited{font-size:12px;color:var(--brass)}
+.result{display:grid;align-items:center;gap:14px;grid-template-columns:minmax(0,1fr) 80px 110px;padding:0 var(--pad)}
+.head{background:#101f2c;height:31px;border-bottom:1px solid var(--line);flex-shrink:0}
+.head button{color:var(--dim);font-size:12px;height:26px;justify-content:flex-end;padding:0;gap:5px}
+.head button:first-child{justify-content:flex-start}.head button svg{width:13px;height:13px}
+.head button:hover,.head button.order{color:var(--blue);background:none}
+#table{flex:1;overflow:auto;scrollbar-width:thin;min-height:0;outline:0}
+.hit{min-height:51px;cursor:default;border-bottom:1px solid #1e2e3c;position:relative;line-height:1.35;row-gap:2px;padding-block:6px}
+.hit:hover{background:#152a3a}
+.hit[aria-selected=true]{background:#183957}
+#table:focus-visible .hit[aria-selected=true]{outline:1px solid #66adfa;outline-offset:-1px}
+.filename{display:flex;gap:12px;align-items:center;min-width:0}
+.filetext{min-width:0;flex:1}.filename b{font-weight:550;display:block}
+.location{display:block;font-size:12.5px;color:var(--dim);margin-top:2px}
+.hit[aria-selected=true] .location,.hit[aria-selected=true] .date{color:#c1d9ee}
+.paper{width:23px;flex-shrink:0;display:grid;place-items:center}
+.paper svg{width:22px;height:26px;stroke-width:1.45}
+.size,.date{text-align:right;font-size:13px;font-variant-numeric:tabular-nums;color:#c4d2df}.date{color:var(--dim)}
+mark{border-radius:3px;background:#58431e;color:#ffe2a3;padding:0 1px}
+.snippet{grid-column:1/-1;color:#dae6f3;padding:3px 0 2px 35px;line-height:1.45;font:13px Consolas,monospace}
+.snippet span{color:#91abbe;padding-right:10px;font-size:12px}
+#preview{max-height:180px;border-top:1px solid var(--edge);background:#101e2b;overflow:auto;flex-shrink:0;padding:5px var(--pad) 12px}
+#preview pre{margin:4px 0;font:13px/1.65 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+#preview b{font-size:13px}
+.actions{display:flex;align-items:center;justify-content:flex-end;gap:3px;padding:6px 10px;border-top:1px solid var(--line);flex-shrink:0}
+.actions button{height:30px;gap:6px;padding:0 8px}
+.actions button svg{width:15px;height:15px;color:var(--dim)}
+.actions .secondary{border-color:var(--edge)}
+.actions .chosen{color:var(--blue);background:var(--active)}
+.foot{border-top:1px solid var(--line);min-height:55px;padding:8px var(--pad);color:var(--dim);font-size:13px;gap:6px;flex-wrap:wrap}
+#status{flex:1;min-width:0;line-height:1.4;display:flex;align-items:center;gap:8px}
+#status svg{color:#7ac8a1}#status button{height:26px;font-size:12.5px;color:var(--blue);padding:0 4px}
+#discard{color:var(--dim);font-weight:400}
+#submit{min-width:96px}.primary{color:#061829}
+.note{padding:8px var(--pad);color:#e8c984;background:#302a22;font-size:13px;overflow-wrap:anywhere}
+.note button{display:inline-flex;height:26px;margin-left:10px}
+.blank{display:flex;align-items:center;flex-direction:column;text-align:center;padding:58px 18px;font-size:13px;gap:10px;color:var(--dim)}
+.blank svg{height:32px;width:32px;color:#7294b4}.blank h2{color:var(--ink)}
+#popup{position:absolute;background:#15273a;border:1px solid var(--edge);border-radius:7px;z-index:5;width:285px;max-width:90%;padding:5px;max-height:245px;overflow:auto;box-shadow:0 14px 32px #0005}
+#popup button{justify-content:flex-start;width:100%;height:auto;min-height:36px;text-align:left;overflow-wrap:anywhere;white-space:normal}
+#popup small{display:block;padding:5px 10px;color:var(--dim);font-size:12px}
+#app{position:relative}
+.demo{display:flex;justify-content:center;align-items:center;gap:5px;margin:12px 0 2px;font:12px "Segoe UI",system-ui,sans-serif;color:var(--muted-foreground,#8499ae);flex-wrap:wrap}
+.demo button{height:28px;padding:0 9px;border:1px solid #607c974f;font-size:12px;color:inherit}
+.demo button[aria-pressed=true]{color:#e4f2ff;background:#1d466c;border-color:#528ec7}
+.demo button:hover{color:#e4f2ff}.demo span{margin-right:6px}
+@container(max-width:980px){
+ .workspace{grid-template-columns:300px minmax(0,1fr)}
+ .actions button{padding:0 6px}
+ #query{grid-template-columns:minmax(0,1fr) 111px}
+ .foot{font-size:12.5px}
+}
+@container(max-width:860px){
+ .app{--pad:13px}
+ .workspace{grid-template-columns:265px minmax(0,1fr)}
+ .actions button{padding:0 5px;font-size:12.5px}
+ .actions button svg{display:none}
+ .result{grid-template-columns:minmax(0,1fr) 61px 82px;column-gap:9px}
+ .date,.size{font-size:12px}
+ .tools .box{width:155px}
+ #query{grid-template-columns:minmax(0,1fr) 101px;gap:14px 8px}
+ #query select,#depth,#query input{font-size:13px}
+ #depth{padding-inline:7px}
+ .scopeBtns{gap:8px}
+ #status{flex-wrap:wrap;gap:3px 6px}
+ .foot{gap:4px}.foot button{padding:0 8px}
+ #submit{min-width:78px}
+ .top{height:50px}
+}
+@container(max-width:750px){
+ .workspace{grid-template-columns:250px minmax(0,1fr)}
+ .app{--pad:12px}
+ #query{grid-template-columns:minmax(0,1fr) 98px;gap:14px 7px}
+ .box{padding-left:8px;gap:6px}#query select{padding-left:8px;padding-right:19px}
+ #query .method select{padding-left:30px}
+ .choice>svg{right:6px}
+ .scopeBtns button{padding:0;font-size:12px}
+ #query label{font-size:12.5px}
+ .tools .box{width:140px}
+ .tools h2{font-size:14px}.tools{gap:7px}
+ .filename{gap:8px}.snippet{padding-left:31px}
+ .filetext{font-size:13.5px}.location{font-size:12px}
+ .actions{gap:2px;justify-content:space-between;padding-inline:8px}
+ .actions button{padding:0 4px;font-size:12px}
+ #status{font-size:12px}
+ .foot #discard{font-size:12px}
+ .foot #status button{padding:0}
+ .tabbar button{padding:0 9px;font-size:13px}
+}
+@container(max-width:670px){
+ .workspace{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto;height:auto}
+ aside{border-right:0;border-bottom:1px solid var(--line)}
+ #query{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+ #query .method,#query .type{grid-column:auto}
+ #query #path{font-size:12px}
+ #query label{font-size:13px}
+ #results{height:485px}
+ .foot #status{flex-basis:100%}.foot #discard{margin-right:auto}
+ .tools #queryLabel{display:none}.tools h2{margin-right:auto}
+ .result{grid-template-columns:minmax(0,1fr) 62px}
+ .date,.head button:last-child{display:none}
+ .actions{justify-content:flex-end;flex-wrap:wrap;gap:2px}
+ .actions button{font-size:12px;height:26px}
+ .actions button .aux{display:none}
+ .foot{padding-block:10px}
+ .tabbar{gap:1px;padding:0 4px}
+ .top{gap:9px}
+}
+</style></head>
+<body><main>
+<section class="app" id="app" aria-label="Find files">
+<div id="popup" hidden></div><header class="top">
+<h1>Find files</h1>
+<button id="save" class="secondary right"><i data-i="bookmark"></i>Save search</button>
+<button id="close" class="icon close" aria-label="Close Find" title="Close Find · Esc"><i data-i="x"></i></button>
+</header>
+<nav class="tabbar" aria-label="Find pages" role="tablist">
+<button role="tab" data-tab="search" aria-selected="true">Search</button>
+<button role="tab" data-tab="advanced" aria-selected="false">Advanced<span id="count" hidden></span></button>
+<button role="tab" data-tab="saved" aria-selected="false">Saved searches</button>
+</nav>
+<div class="workspace">
+<aside>
+<form id="find" autocomplete="off">
+<div id="query">
+<div class="field"><label for="name">File name</label>
+<div class="box initial" id="namebox"><i data-i="search"></i>
+<input id="name" type="text" autocomplete="off" spellcheck="false" placeholder="Name or pattern, *.rs" autofocus>
+<button type="button" class="icon" aria-label="Show recent searches" title="Recent searches" id="recent" aria-expanded="false"><i data-i="history"></i></button>
+</div></div>
+<div class="field"><label for="content">Containing text</label>
+<div class="box"><i data-i="text"></i><input id="content" autocomplete="off" spellcheck="false" placeholder="Text inside files">
+<div class="switch"><button id="case" type="button" title="Match text case" aria-label="Match text case" aria-pressed="false">Aa</button><button type="button" id="regex" title="Regular expression" aria-label="Regular expression" aria-pressed="false">.*</button></div></div></div>
+<div class="field half"><label for="scope">Search scope</label>
+<div class="choice"><select id="scope" aria-label="Search scope"><option>Current folder</option><option>Current drive</option><option>Both panes</option><option>Selected folders</option><option>Custom folder</option></select></div>
+</div>
+<div class="field half"><label for="depth">Maximum depth</label><div class="depthbox"><input class="plain" id="depth" type="number" min="0" max="99" placeholder="Unlimited" title="Leave blank for all levels. Use 0 for this folder only."></div><span id="depthHint">All levels</span></div>
+<div class="field"><label for="path">Search in</label>
+<div class="box place"><i data-i="folder"></i><input aria-label="Search path" id="path" autocomplete="off" spellcheck="false" value="S:\Projects\helm"><button type="button" id="folders" aria-label="Choose a sample folder" title="Choose folder"><i data-i="dots"></i></button></div>
+<div class="flex scopeBtns"><button type="button" id="pane">Current pane</button><button type="button" id="drive">Current drive (S:\)</button></div></div>
+<div class="field method"><label for="method">Search method</label><div class="choice"><select id="method"><option selected>Auto</option><option>Search folders</option><option>Index only</option></select><i data-i="bolt"></i></div></div>
+<div class="field type"><label for="type">File type</label><div class="choice"><select id="type"><option>Any type</option><option>Source code</option><option>Documents</option><option>Configuration</option><option>Logs</option></select></div></div>
+</div>
+<div id="advanced" class="options" hidden>
+<div><h2>Name matching</h2><div class="choice"><select id="mode" aria-label="Name matching"><option>Text or wildcards</option><option>Exact name</option><option>Regular expression</option></select></div>
+<label><input type="checkbox" id="nameCase">Match name case</label><label><input id="whole" type="checkbox">Whole words in text</label></div>
+<div><h2>Size and date</h2><label for="size">Minimum size in KB</label><input type="number" min="0" class="plain" id="size" placeholder="No minimum">
+<label for="age">Modified</label><div class="choice"><select id="age"><option>Any time</option><option>Today</option><option>Last 7 days</option></select></div></div>
+<div><h2>Folders and exclusions</h2><label><input id="hidden" type="checkbox">Include hidden files</label><label><input id="git" type="checkbox">Skip Git-ignored files</label>
+<label for="exclude">Exclude names</label><input id="exclude" class="plain" placeholder="target; node_modules"></div>
+</div></form>
+<div id="saved" hidden>
+<div id="savebar" class="formline" hidden><label for="saveName" id="saveLabel">Save criteria as</label><input id="saveName" class="plain" autocomplete="off" placeholder="Search name" maxlength="60"><div class="flex"><button class="primary" id="confirm">Save</button><button id="cancel">Cancel</button></div></div>
+<h2>Saved searches</h2><div id="list"></div></div>
+</aside>
+<section id="results" aria-label="Results">
+<div class="tools"><h2 id="qty" aria-live="polite"></h2><span class="clip grow" id="queryLabel"></span><span id="edited" hidden>Edited</span>
+<div class="box" id="refine"><i data-i="search"></i><input id="filter" type="search" aria-label="Filter results" placeholder="Filter results" autocomplete="off"></div></div>
+<div class="result head" id="heads"></div>
+<div id="table" role="listbox" aria-label="Matching files" tabindex="0"></div>
+<div id="preview" hidden></div>
+<div class="actions" id="actions"></div>
+</section>
+</div>
+<div class="note" role="status" id="notice" hidden></div>
+<div class="foot"><div id="status" role="status"></div><button id="discard">Discard search…</button><button class="secondary" id="closeBottom">Close</button><button class="primary" id="submit" form="find" type="submit">Search</button></div>
+</section>
+<div class="blank" hidden id="closed"><button id="open" class="primary">Open Find files</button></div>
+
+<div class="demo" aria-label="Mockup examples"><span>Sample views</span><button data-demo="empty">Opening</button><button data-demo="names">File names</button><button data-demo="text">Text matches</button></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const paths={
+find:'M19 11V6a2 2 0 0 0-2-2h-6L9 2H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h5 M2 8h17 M20 15.5a4.5 4.5 0 1 1-9 0 4.5 4.5 0 1 1 9 0 M19 19l3 3',
+search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0 M16 16l5.5 5.5',
+sliders:'M3 7h3m5 0h10M3 17h10m5 0h3 M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0 M18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0',
+books:'M4 3h5v18H4zM10 3h4v18h-4zM15 5l4-1 4 16-4 1z M4 8h5',
+bookmark:'M5 4a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v17l-7-5-7 5z',
+x:'M6 6l12 12M6 18 18 6',history:'M3 4v6h6M3 10a9 9 0 1 1 1 7M12 7v5l4 2',
+text:'M3 6V4h18v2M12 4v16M8 20h8',enter:'M20 5v9H4m5-5-5 5 5 5',bolt:'M14 2 4 14h7l-1 8 10-13h-7z',
+folder:'M2 7V5a1 1 0 0 1 1-1h6l2 3h10a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zM2 10h20',
+dots:'M5 12h.2M12 12h.2M19 12h.2',chev:'M5 9l7 7 7-7',arrow:'M3 12h17m-6-6 6 6-6 6',
+eye:'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12 M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+copy:'M8 8h12v13H8zM15 4V3H4v13h1',edit:'M15 5l4 4M4 20l5-1L21 7l-4-4L5 15z',trash:'M3 6h18M9 6h6M5 6l1 15h12l1-15M10 10v7m4-7v7',
+check:'M4 12l5 5L20 6',back:'M21 12H4m6-6-6 6 6 6',panes:'M3 4h18v16H3zM12 4v16',reset:'M4 4v6h6M4 10a8 8 0 1 1 1 6',
+down:'M12 3v17m-5-5 5 5 5-5',up:'M12 21V4m-5 5 5-5 5 5'
+};
+const icon=k=>'<svg aria-hidden="true" viewBox="0 0 24 24" '+(k==='bolt'?'class="bolt"':'')+'><path '+(k==='dots'?'style="stroke-width:3"':'')+' d="'+paths[k]+'"/></svg>';
+document.querySelectorAll('[data-i]').forEach(i=>i.outerHTML=icon(i.dataset.i));
+document.querySelectorAll('.choice').forEach(e=>e.insertAdjacentHTML('beforeend',icon('chev')));
+function paper(type){
+const [color,line]=({rs:['#f5a570','M9 14l-3 3 3 3m6-6 3 3-3 3m-2-7-2 8'],ts:['#70b5ff','M6 15h5m-2.5 0v6m9-6h-3a1.5 1.5 0 0 0 0 3H16a1.5 1.5 0 0 1 0 3h-3'],json:['#d9b1ff','M10 13q-2 0-2 2t-2 2q2 0 2 2t2 2m4-8q2 0 2 2t2 2q-2 0-2 2t-2 2'],log:['#82d6ad','M7 14h10M7 17h7M7 20h9'],md:['#92c4ff','M6 20v-6l3 4 3-4v6m4-6v6m-2-2 2 2 2-2'],toml:['#eac784','M6 15h12M6 20h12M10 13v4m4 1v4']})[type]||['#a8bcd1','M7 14h10M7 18h7'];
+return '<span class="paper" style="color:'+color+'"><svg viewBox="0 0 24 28" aria-hidden="true"><path fill="currentColor" fill-opacity=".09" d="M4 2h10l7 7v15a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4a2 2 0 0 1 1-2Z"/><path d="M14 2v7h7 '+line+'"/></svg></span>';
+}
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const base='S:\\Projects\\helm', second='S:\\Projects\\tools';
+const files=[
+['SearchPanel.ts','apps\\desktop\\src',25,0,'import { search } from "./find";\nconst matches = search(query);'],
+['search.json','config',3,1,'{\n  "index": "auto",\n  "maxDepth": 3\n}'],
+['search_index.rs','src\\find',48,2,'fn lookup(name: &str) {\n    index.search(name);\n}'],
+['search.log','logs',286,3,'Index ready\nSearch completed in 42 ms'],
+['search-cli.md','docs\\guides',8,6,'# Command line\nSearch the current folder.'],
+['main.rs','src',18,0,'use helm_core::search;\nfn main() {\n    search::start();\n}'],
+['search.rs','src',34,0,'pub fn search_files() {\n    let source = index.lookup();\n    report(source);\n}'],
+['search_tests.rs','tests',12,1,'#[test]\nfn search_returns_files() {\n    assert!(search().is_ok());\n}'],
+['index.rs','src\\find',22,2,'fn verify_hit() {\n    let path = index.resolve();\n    search_folder(path);\n}'],
+['build.rs','',4,4,'fn main() {\n    tauri_build::build();\n}'],
+['content.rs','src\\find',16,1,'fn search_content(text: &str) {\n    scan(text);\n}'],
+['settings.json','config',3,2,'{\n  "search": "auto",\n  "preview": true\n}'],
+['package.json','apps\\desktop',6,6,'{\n  "name": "desktop",\n  "version": "2.4.0"\n}'],
+['Cargo.toml','',5,0,'[workspace]\nmembers = ["crates/helm-core"]'],
+['README.md','',9,0,'# Helm\nSearch by name or text.'],
+['search.md','docs',7,8,'# Search methods\nAuto checks the system index.'],
+['release.log','logs',109,0,'Build started\nERROR: source file missing\nRetry succeeded'],
+['desktop.log','logs',44,1,'Starting session\nError loading old preferences\nRecovered defaults'],
+['trace.log','target',73,4,'Trace ready\nError opening file'],
+['.local.json','config',1,0,'{"hidden":true}'],
+['find.ts','apps\\desktop\\src',25,5,'export function search() { return []; }'],
+['new_search.rs','src',2,0,'// New file\nfn search() {}'],
+['runner.rs','',10,3,'fn main() {}',second],
+['build.log','',42,1,'Error: missing file',second]
+].map(([name,path,kb,days,text,root=base])=>({name,dir:root+(path?'\\'+path:''),kb,days,text,ext:name.split('.').pop()}));
+const ids=['name','content','scope','path','depth','type','method','mode','size','age','exclude'];
+const toggles=['nameCase','whole','hidden','git'];
+const read=()=>Object.fromEntries([...ids.map(i=>[i,$(i).value]),...toggles.map(i=>[i,$(i).checked]),...['case','regex'].map(i=>[i,$(i).ariaPressed==='true'])]);
+const initial=read();
+const sample=(title,name,content='',extra={})=>({title,c:{...initial,name,content,...extra}});
+let saved=[sample('Rust sources','*.rs'),sample('Configuration files','*.json; *.toml','',{depth:'2'}),sample('Errors in logs','*.log','error'),sample('Project documentation','*.md','',{scope:'Custom folder',path:base+'\\docs'})];
+let recents=[sample('Readme files','README*'),sample('Search implementation','*search*'),sample('Recent logs','*.log','',{age:'Last 7 days'})];
+let last=null,selected=0,sortBy='',asc=true,filter='',preview=false,copy=null,editing=-1;
+const scopes=[base,'S:\\',base+'  +  '+second,base+'\\src  +  '+base+'\\tests',base];
+function focusName(){ $('name').focus({preventScroll:true});const end=$('name').value.length;$('name').setSelectionRange(end,end) }
+function fill(c){ids.forEach(i=>$(i).value=c[i]);toggles.forEach(i=>$(i).checked=c[i]);['case','regex'].forEach(i=>$(i).ariaPressed=String(c[i]));$('path').readOnly=[2,3].includes($('scope').selectedIndex);$('path').title=c.path;updateCount()}
+function updateCount(){const c=read(),n=[...toggles,'size','age','exclude','mode'].filter(k=>c[k]!==initial[k]).length;$('count').textContent=n?'· '+n:'';$('count').hidden=!n}
+function notice(msg=''){$('notice').hidden=!msg;$('notice').textContent=msg}
+function btn(action,label,ic='',cls='',title=''){return '<button data-do="'+action+'" class="'+cls+'" '+(title?'aria-label="'+esc(title)+'" title="'+esc(title)+'"':'')+'>'+ (ic?icon(ic):'')+label+'</button>'}
+function tab(t){
+ $('query').hidden=t!=='search';$('advanced').hidden=t!=='advanced';$('saved').hidden=t!=='saved';
+ $('savebar').hidden=true;notice();hidePopup();
+ document.querySelectorAll('[data-tab]').forEach(b=>{b.ariaSelected=String(b.dataset.tab===t);b.tabIndex=b.dataset.tab===t?0:-1});
+ if(t==='saved')listSaved();
+ foot()
+}
+function restore(){tab('search');focusName()}
+function source(c){
+ const can=!c.content&&!c.git&&c.mode!=='Regular expression'&&c.name.trim();
+ const covered=c.scope!=='Both panes'&&c.scope!=='Current drive'&&c.path.startsWith(base);
+ if(c.method==='Index only'&&(!can||!covered))return 'refused';
+ return c.method==='Index only'||(c.method==='Auto'&&can&&covered&&c.depth!=='0')?'index':'folders'
+}
+function regexEscape(v){return v.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&')}
+function pattern(v){if(/[\(\){}\\|]/.test(v)||v.length>36)throw Error();return v}
+function nameRE(v,c){const raw=c.mode==='Regular expression'?pattern(v):regexEscape(v),wild=c.mode==='Text or wildcards'&&/[?*]/.test(v);
+ const part=wild?raw.replace(/\\\*/g,'.*').replace(/\\\?/g,'.'):raw;
+ return new RegExp(wild||c.mode==='Exact name'?'^'+part+'$':part,c.nameCase?'':'i')}
+function run(c){
+ notice(); const how=source(c);
+ if(how==='refused'){notice('Index only needs a supported name and indexed folders. Choose Auto to search this scope.');return}
+ let textRE,names,exclude;
+ try{
+  names=c.name.split(';').map(s=>s.trim()).filter(Boolean).map(s=>nameRE(s,c));
+  exclude=c.exclude.split(';').map(s=>s.trim()).filter(Boolean).map(s=>nameRE(s,initial));
+  if(c.content)textRE=new RegExp((c.whole?'\\b':'')+(c.regex?pattern(c.content):regexEscape(c.content))+(c.whole?'\\b':''),c.case?'':'i');
+ }catch{notice('Check your expression. This mockup supports simple patterns only.');return}
+ const locations=c.path.split('  +  ').map(p=>p.trim().replace(/\\+$/,'').toLowerCase()).filter(Boolean);
+ if(!locations.length){notice('Choose a folder.');return}
+ const groups={'Source code':['rs','ts'],Documents:['md'],Configuration:['toml','json'],Logs:['log']};
+ const rows=files.filter(f=>{
+ const path=f.dir.toLowerCase(),root=locations.find(r=>path===r||path.startsWith(r+'\\'));
+ if(!root||c.depth!==''&&path.slice(root.length).split('\\').filter(Boolean).length>+c.depth)return false;
+ return !(how==='index'&&f.name==='new_search.rs')&&(!c.git||!f.dir.endsWith('\\target'))&&(c.hidden||!f.name.startsWith('.'))&&(!groups[c.type]||groups[c.type].includes(f.ext))&&f.kb>=+c.size&&(c.age==='Any time'||f.days<=(c.age==='Today'?0:6))&&(!names.length||names.some(r=>r.test(f.name)))&&(!textRE||textRE.test(f.text))&&!exclude.some(r=>[...f.dir.split('\\'),f.name].some(v=>r.test(v)));
+ });
+ last={rows,c,how,textRE};selected=0;sortBy='';filter='';preview=false;
+ if(c.name||c.content)recents=[{title:c.name||c.content,c},...recents.filter(h=>JSON.stringify(h.c)!==JSON.stringify(c))].slice(0,8);
+ tab('search');results()
+}
+function foot(){
+ const c=read(),d=c.depth;
+ $('depthHint').textContent=d===''?'All levels':+d===0?'This folder only':d+' level'+(+d===1?'':'s')+' down';
+ $('discard').disabled=!last;
+ $('edited').hidden=!last||JSON.stringify(c)===JSON.stringify(last.c);
+ $('status').innerHTML=last?icon('check')+'<span>'+(last.how==='index'?'Everything index':'Folder scan')+' · '+last.rows.length+' '+(last.rows.length===1?'match':'matches')+'</span>'+(last.how==='index'?btn('check','Check folders','','link'):''):'Ready'
+}
+function listSaved(){
+ $('list').innerHTML=saved.map(({title,c},i)=>'<div class="entry">'+
+ btn('load:'+i,'<span>'+esc(title)+'<small>'+esc([c.name,c.content&&'“'+c.content+'”',c.method].filter(Boolean).join(' · '))+'</small></span>','bookmark','row','Load '+title)+
+ '<div class="flex">'+btn('rename:'+i,'','edit','icon','Rename '+title)+btn('copy:'+i,'','copy','icon','Duplicate '+title)+btn('delete:'+i,'','trash','icon','Delete '+title)+'</div></div>').join('')||'<p class="muted">No saved searches</p>'
+}
+function hidePopup(){
+ $('popup').hidden=true;
+ $('recent').ariaExpanded=$('folders').ariaExpanded='false'
+}
+function popup(id){
+ if($(id).ariaExpanded==='true'){hidePopup();return}
+ hidePopup();
+ const el=$('popup'),r=$(id).closest('.box').getBoundingClientRect(),a=$('app').getBoundingClientRect();
+ el.innerHTML=id==='recent'?'<small>Recent searches</small>'+recents.map(({c},i)=>btn('recent:'+i,esc([c.name,c.content&&'“'+c.content+'”'].filter(Boolean).join(' · ')),'history')).join(''):
+ '<small>Choose folder</small>'+[base,base+'\\src',base+'\\docs',second].map(s=>'<button data-dir="'+esc(s)+'">'+icon('folder')+esc(s)+'</button>').join('');
+ el.style.left=r.left-a.left-1+'px';el.style.width=r.width+'px';el.style.top=r.bottom-a.top+4+'px';
+ el.hidden=false;$(id).ariaExpanded='true';el.querySelector('button').focus({preventScroll:true})
+}
+document.addEventListener('pointerdown',e=>{if(!e.target.closest('#popup,#folders,#recent'))hidePopup()});
+$('recent').onclick=()=>popup('recent');
+$('folders').onclick=()=>popup('folders');
+$('pane').onclick=()=>{$('scope').selectedIndex=0;$('scope').onchange()};
+$('drive').onclick=()=>{$('scope').selectedIndex=1;$('scope').onchange()};
+function highlight(str,re){
+ if(!re)return esc(str);const m=re.exec(str);
+ return m?esc(str.slice(0,m.index))+'<mark>'+esc(m[0])+'</mark>'+esc(str.slice(m.index+m[0].length)):esc(str)
+}
+function visible(){
+ let arr=last.rows.filter(f=>(f.name+' '+f.dir).toLowerCase().includes(filter.toLowerCase()));
+ if(sortBy)arr.sort((a,b)=>(asc?1:-1)*(typeof a[sortBy]==='string'?a[sortBy].localeCompare(b[sortBy]):a[sortBy]-b[sortBy]));
+ return arr
+}
+function results(){
+ $('filter').value=filter;$('refine').hidden=!last;
+ $('queryLabel').textContent=last?[last.c.name,last.c.content&&'“'+last.c.content+'”'].filter(Boolean).join(' · '):'';
+ $('queryLabel').title=$('queryLabel').textContent;
+ $('table').scrollTop=0;renderRows();foot()
+}
+function renderRows(){
+ const arr=last?visible():[],n=arr.length;
+ $('qty').textContent=!last?'Results':(filter?n+' of '+last.rows.length:n)+' '+(n===1&&!filter?'match':'matches');
+ $('heads').hidden=!last;
+ $('heads').innerHTML=[['name','Name / folder'],['kb','Size'],['days','Modified']].map(([key,title])=>
+ btn('sort:'+key,title+(sortBy===key?icon(asc?'up':'down'):''),'',sortBy===key?'order':'','Sort by '+title+(sortBy===key?(asc?', ascending':', descending'):''))).join('');
+ const table=$('table');
+ table.removeAttribute('aria-activedescendant');
+ if(!n){
+  table.innerHTML='<div class="blank">'+icon('find')+'<h2>'+(!last?'Find a file or search inside it':filter?'No results match this filter':'No matches')+'</h2>'+
+   (!last?'Enter a file name or text and press Enter.':filter?btn('clear','Clear filter','','link'):last.how==='index'?'Check folders to include files missing from the index.':'Try a different name, text or folder.')+'</div>'
+ }else{
+ const queries=last.c.name.split(';').map(s=>s.trim()).filter(Boolean).map(s=>{
+ const token=last.c.mode==='Text or wildcards'?s.replace(/^\*+|\*+$/g,''):s;
+ return {match:nameRE(s,last.c),mark:token?nameRE(token,last.c):null}
+ });
+ table.innerHTML=arr.map((f,i)=>{
+ const re=queries.find(q=>q.match.test(f.name))?.mark,date=['Today','Yesterday'][f.days]||f.days+' days ago';
+ let snippet='';
+ if(last.textRE){
+ const lines=f.text.split('\n'),j=lines.findIndex(l=>last.textRE.test(l));
+ if(j>=0)snippet='<div class="snippet clip"><span>Line '+(j+1)+'</span>'+highlight(lines[j].trim(),last.textRE)+'</div>'
+ }
+ return '<div class="hit result" role="option" aria-selected="'+(i===selected)+'" data-idx="'+i+'" id="row-'+i+'"><div class="filename">'+paper(f.ext)+
+ '<div class="filetext"><b class="clip">'+highlight(f.name,re)+'</b><span class="location clip" title="'+esc(f.dir)+'">'+esc(f.dir)+'</span></div></div>'+
+ '<span class="size">'+f.kb+' KB</span><span class="date">'+date+'</span>'+snippet+'</div>'
+ }).join('');
+ table.setAttribute('aria-activedescendant','row-'+selected)
+ }
+ $('actions').innerHTML=btn('view','View','eye')+btn('edit','Edit','edit')+btn('preview','Preview','panes',preview?'chosen':'')+
+ btn('path','Copy path','copy')+btn('pane','Show in pane','arrow')+btn('jump','Jump','enter','secondary');
+ $('actions').querySelectorAll('button').forEach(b=>b.disabled=!n);
+ const f=arr[selected];$('preview').hidden=!preview||!f;
+ if(preview&&f)$('preview').innerHTML='<div class="flex"><b class="grow clip">'+esc(f.name)+'</b>'+btn('preview','','x','icon','Close preview')+'</div><pre>'+f.text.split('\n').map((l,i)=>(i+1)+'   '+highlight(l,last.textRE)).join('\n')+'</pre>';
+}
+function saveAs(i=-1,action='save'){
+ const entry=saved[i];copy=entry?entry.c:null;editing=action==='rename'?i:-1;
+ $('savebar').hidden=false;$('saveLabel').textContent=action==='rename'?'Rename search':action==='copy'?'Save copy as':'Save criteria as';
+ $('saveName').value=entry?entry.title+(action==='copy'?' copy':''):'';
+ $('confirm').textContent='Save';$('saveName').focus();$('saveName').select();notice()
+}
+$('confirm').onclick=()=>{
+ const title=$('saveName').value.trim();if(!title){notice('Enter a search name.');return}
+ let at=saved.findIndex(x=>x.title.toLowerCase()===title.toLowerCase());
+ if(at>=0&&at!==editing){
+ if(editing>=0){notice('Choose a different name.');return}
+ if($('confirm').textContent!=='Overwrite'){$('confirm').textContent='Overwrite';notice('A saved search already has this name. Overwrite its criteria?');return}
+ }
+ let entry={title,c:copy||read()};
+ if(editing>=0)saved[editing]=entry;else if(at>=0)saved[at]=entry;else saved.unshift(entry);
+ $('savebar').hidden=true;notice();tab('saved')
+};
+$('saveName').oninput=()=>{$('confirm').textContent='Save';notice()};
+$('saveName').onkeydown=e=>{if(e.key==='Enter')$('confirm').click()};
+$('cancel').onclick=()=>{$('savebar').hidden=true;restore()};
+$('save').onclick=()=>{tab('saved');saveAs()};
+$('find').onsubmit=e=>{e.preventDefault();run(read())};
+$('find').oninput=()=>{updateCount();foot();notice();if(last)$('queryLabel').title='Results reflect the last submitted search'};
+$('scope').onchange=()=>{const i=$('scope').selectedIndex;$('path').value=scopes[i];$('path').readOnly=i===2||i===3;$('path').title=$('path').value;if(i===4)$('path').focus();foot()};
+$('path').oninput=()=>{$('scope').selectedIndex=4;$('path').title=$('path').value};
+['case','regex'].forEach(id=>$(id).onclick=()=>{$(id).ariaPressed=String($(id).ariaPressed!=='true');$('content').focus();foot()});
+$('filter').oninput=()=>{filter=$('filter').value;selected=0;$('table').scrollTop=0;renderRows()};
+$('discard').onclick=()=>{$('notice').hidden=false;$('notice').innerHTML='Discard this search and reset the fields? '+btn('start','Discard')+btn('keep','Cancel')};
+$('closeBottom').onclick=()=>$('close').click();
+$('close').onclick=()=>{$('app').hidden=true;$('closed').hidden=false;$('open').focus()};
+$('open').onclick=()=>{$('app').hidden=false;$('closed').hidden=true;restore()};
+const tabs=[...document.querySelectorAll('[data-tab]')];
+tabs.forEach((b,i)=>{b.onclick=()=>tab(b.dataset.tab);b.onkeydown=e=>{
+ if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();
+ const j=e.key==='Home'?0:e.key==='End'?2:(i+(e.key==='ArrowRight'?1:2))%3;
+ tabs[j].click();tabs[j].focus()
+}});
+function select(i){
+ selected=Math.max(0,Math.min(visible().length-1,i));renderRows();$('table').focus({preventScroll:true});
+ const hit=$('table').querySelector('[aria-selected=true]');if(hit){const r=hit.getBoundingClientRect(),t=$('table').getBoundingClientRect();if(r.bottom>t.bottom)$('table').scrollTop+=r.bottom-t.bottom;if(r.top<t.top)$('table').scrollTop-=t.top-r.top}
+}
+function action(a){
+ const [kind,num]=a.split(':'),i=+num;
+ if(kind==='start'){last=null;preview=false;fill(initial);filter='';selected=0;results();return restore()}
+ if(kind==='load'||kind==='recent'){const item=(kind==='recent'?recents:saved)[i];fill(item.c);return restore()}
+ if(kind==='copy'||kind==='rename')return saveAs(i,kind);
+ if(kind==='delete'){
+ $('notice').hidden=false;$('notice').innerHTML='Delete “'+esc(saved[i].title)+'”? <span style="display:inline-flex">'+btn('remove:'+i,'Delete')+btn('keep','Cancel')+'</span>';return
+ }
+ if(kind==='remove'){saved.splice(i,1);notice();listSaved();return}
+ if(kind==='keep'){notice();return}
+ if(kind==='sort'){asc=sortBy===num?!asc:true;sortBy=num;selected=0;$('table').scrollTop=0;renderRows();$('heads').querySelector('.order').focus({preventScroll:true});return}
+ if(kind==='check'){const original=last.c;run({...original,method:'Search folders'});last.c=original;foot();return}
+ if(kind==='clear'){filter='';selected=0;results();$('filter').focus();return}
+ const f=visible()[selected];if(!f)return;
+ if(kind==='preview'){preview=!preview;select(selected);return}
+ if(kind==='path'){const p=f.dir+'\\'+f.name;notice(p);navigator.clipboard?.writeText(p).catch(()=>{});return}
+ if(kind==='view'||kind==='edit')notice('In Helm, '+f.name+' would open in the '+(kind==='view'?'viewer.':'editor.'));
+ if(kind==='jump'||kind==='pane')notice(kind==='jump'?'In Helm, Jump opens '+f.dir+' and selects '+f.name+'.':'In Helm, the active pane would show all '+last.rows.length+' collected files.');
+}
+document.addEventListener('click',e=>{
+ const target=e.target.closest('[data-do],[data-dir],[data-idx]');if(!target)return;
+ if(target.dataset.dir){fill({...read(),path:target.dataset.dir,scope:'Custom folder'});restore()}
+ else if(target.dataset.idx!=null)select(+target.dataset.idx);
+ else action(target.dataset.do)
+});
+document.addEventListener('keydown',e=>{
+ if(e.altKey&&e.key==='F7'){e.preventDefault();$('open').click();return}
+ if($('app').hidden)return;
+ if(e.key==='Escape'){
+ e.preventDefault();if(!$('popup').hidden){const b=$('recent').ariaExpanded==='true'?'recent':'folders';hidePopup();$(b).focus()}else if(!$('savebar').hidden)$('cancel').click();else if(!$('notice').hidden)notice();
+
+ else if(preview)action('preview');else $('close').click();return
+ }
+ if(last&&visible().length){
+ if(e.key==='F3'){e.preventDefault();action('preview')}
+ if(e.key==='Enter'&&e.target===$('table')){e.preventDefault();action('jump')}
+ if((e.target===$('table')||e.target===$('name'))&&['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();select(e.target===$('name')?0:selected+(e.key==='ArrowDown'?1:-1))}
+ }
+});
+document.addEventListener('pointerdown',()=>$('namebox').classList.remove('initial'));
+document.addEventListener('focusin',()=>$('namebox').classList.remove('initial'));
+function demo(mode){
+ $('app').hidden=false;$('closed').hidden=true;
+ document.querySelectorAll('[data-demo]').forEach(b=>b.ariaPressed=String(b.dataset.demo===mode));
+ if(mode==='empty')return action('start');
+ fill({...initial,name:mode==='names'?'search':'',content:mode==='text'?'search':''});
+ run(read());
+ if(mode==='names')focusName();else $('content').focus({preventScroll:true})
+}
+document.querySelectorAll('[data-demo]').forEach(b=>b.onclick=()=>demo(b.dataset.demo));
+demo('names')
+</script></body></html>
