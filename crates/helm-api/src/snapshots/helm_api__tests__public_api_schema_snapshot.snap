@@ -15127,6 +15127,33 @@ expression: rendered
         }
       ]
     },
+    "FindContentProgress": {
+      "description": "Content work after metadata filtering, including archive members.",
+      "type": "object",
+      "required": [
+        "discovered",
+        "discovery_complete",
+        "processed"
+      ],
+      "properties": {
+        "discovered": {
+          "description": "Candidates found so far. Can grow until discovery finishes.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "discovery_complete": {
+          "description": "All participating folders have finished listing.",
+          "type": "boolean"
+        },
+        "processed": {
+          "description": "Checks that reached a verdict, including skips but excluding cancellation.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
     "FindCoverage": {
       "description": "What a find has covered so far — one status per submitted root, and what it left out on purpose. Intentional exclusions are counted here, apart from anything that could not be searched (a `failed` / `partial` root).",
       "type": "object",
@@ -16511,6 +16538,31 @@ expression: rendered
         }
       ]
     },
+    "FindProgress": {
+      "description": "Time spent searching, independent of how often the UI polls.",
+      "type": "object",
+      "required": [
+        "elapsed_ms"
+      ],
+      "properties": {
+        "content": {
+          "description": "Absent for searches that do not inspect file contents.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindContentProgress"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "elapsed_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
     "FindQueryInfo": {
       "description": "Bounded summary of the criteria a find session was started with, as core resolved them at `find.start` (an omitted root is the pane path the walk used; empty content is no content criterion). Field names match `find.start`'s arguments so a frontend can reopen the search from it.\n\nBounded: every free text is a [`FindQueryText`] (at most [`FIND_QUERY_TEXT_MAX_BYTES`] each); `roots` holds at most [`FIND_MAX_ROOTS`]; each exclusion list at most [`FIND_MAX_EXCLUDE_PATTERNS`] patterns of at most [`FIND_EXCLUDE_PATTERN_MAX_BYTES`]; `extension_groups` at most [`FIND_MAX_EXTENSION_GROUPS`] ids of at most [`FIND_EXTENSION_GROUP_ID_MAX_BYTES`]; a date range's zone at most [`FIND_TIMEZONE_MAX_BYTES`]. Everything else is fixed-size.\n\nThe legacy fields (`root`, `match_case`, `regex`, `whole_words`, `modified_within_days`) keep being reported for older readers: `root` is the first resolved root, `match_case` the name case flag, `regex` whether the name mode is regex, `whole_words` the content whole-word flag, and `modified_within_days` the day count of a `within … days` age. The fields after them are the full typed model; every one is defaulted, so a summary from an older core reads as today's defaults.",
       "type": "object",
@@ -17695,6 +17747,17 @@ expression: rendered
           "allOf": [
             {
               "$ref": "#/definitions/FindOutcome"
+            }
+          ]
+        },
+        "progress": {
+          "description": "Older providers can omit progress.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindProgress"
+            },
+            {
+              "type": "null"
             }
           ]
         },

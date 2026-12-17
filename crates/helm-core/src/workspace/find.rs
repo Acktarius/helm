@@ -476,6 +476,7 @@ impl Workspace {
         if let Some(dates) = &dates {
             criteria.modified = Some(dates.recorded.clone());
         }
+        let started = std::time::Instant::now();
         let roots = self.resolve_find_roots(&criteria, &aliases)?;
         let mode = self.resolve_find_index_mode(criteria.index);
         let choices = self.resolve_find_index_roots(mode, &criteria, &roots)?;
@@ -538,8 +539,9 @@ impl Workspace {
             .with_filters(filters);
         // Validates the name regex (typed error, nothing spawned) before the
         // prior session is cancelled.
-        let session = FindSession::start_with_index(self.vfs_provider(), query, choices, git)?
-            .with_submitted(submitted);
+        let session =
+            FindSession::start_with_index(self.vfs_provider(), query, choices, git, started)?
+                .with_submitted(submitted);
         if let Some(prev) = self.find_session.take() {
             prev.cancel();
         }

@@ -8422,6 +8422,14 @@ button.find-overlay__inline:hover,
 
 /* Indeterminate search progress: the queue strip's track/bar animation,
    laid out full-width under the summary instead of flexing in a row. */
+.find-overlay__work {
+  flex: none;
+  padding: var(--space-1) var(--space-4);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
 .find-overlay__progress {
   flex: none;
   width: 100%;

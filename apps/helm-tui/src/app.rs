@@ -23098,6 +23098,7 @@ theme = \"dark\"
             .collect();
         SearchView {
             status: helm_api::FindStatus {
+                progress: None,
                 session: 1,
                 generation: 1,
                 total,

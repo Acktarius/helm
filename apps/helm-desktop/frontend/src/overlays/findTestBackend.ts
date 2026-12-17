@@ -45,6 +45,7 @@ export interface FakeHit {
 }
 
 export interface FindBackendOptions {
+  progress?: FindStatus["progress"];
   hits: FakeHit[];
   /** Folders the session searched (what core resolved at `find.start`). */
   roots?: string[];
@@ -471,6 +472,7 @@ export function findBackend(options: FindBackendOptions) {
       return {
         FindStatus: {
           session,
+          progress: options.progress,
           complete,
           enumeration_phase: phase,
           generation: 1,

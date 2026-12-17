@@ -1116,18 +1116,33 @@ mod tests {
     #[test]
     fn content_search_publishes_ready_prefix_before_last_read() {
         let (provider, release_b) = GatedReadProvider::blocking("/b.txt");
-        let session = start_with_workers(
+        let clock = Arc::new(LocalTestClock::new());
+        let session = FindSession::start_with_options(
             provider,
             FindQuery::new(root(), "", Some("needle".into())),
-            2,
-        );
+            walk_options(2),
+            clock.clone(),
+            ListingDeadlinePolicy::default(),
+        )
+        .unwrap();
         assert!(wait_for(
             || session.query_window(0, 10).total == 1,
             POLL_TIMEOUT
         ));
         assert_eq!(hit_paths(&session), ["/a.txt"]);
+        clock.advance(Duration::from_millis(1500));
+        let running = serde_json::to_value(session.status()).unwrap();
+        assert_eq!(running["progress"]["elapsed_ms"], 1500);
+        let work = &running["progress"]["content"];
+        assert_eq!(work["processed"], 1);
+        assert_eq!(work["discovered"], 2);
+        assert_eq!(work["discovery_complete"], true);
         drop(release_b);
         wait_complete(&session);
+        clock.advance(Duration::from_secs(30));
+        let done = serde_json::to_value(session.status()).unwrap();
+        assert_eq!(done["progress"]["elapsed_ms"], 1500);
+        assert_eq!(done["progress"]["content"]["processed"], 2);
         assert_eq!(hit_paths(&session), ["/a.txt", "/b.txt"]);
     }
 

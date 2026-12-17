@@ -2180,6 +2180,15 @@ to cancel active comparison work.
   matches you can see a short excerpt from the original scan, with the
   line and column. Click **Name / folder**, **Size** or **Modified** to
   sort the collected matches. Click again to reverse the order.
+
+  The footer shows elapsed time and keeps the final duration when you
+  reopen a search. For **Containing text**, the count above the results
+  tracks files processed, including files skipped during reading. The
+  number found so far can grow as Helm visits more folders. The estimate
+  covers only known files and can change with file size or disk speed.
+  Once all folders have been listed, the bar shows the overall percentage.
+  Name searches count visited entries or index candidates as they arrive.
+
   Above the matches, **Filter
   results** narrows the matches already collected by name or path (it does
   not search again; **Clear result filter** brings them all back), the sort

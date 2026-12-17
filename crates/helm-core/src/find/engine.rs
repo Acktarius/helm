@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{self, Cursor, Read};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -344,7 +344,36 @@ impl FindHit {
     }
 }
 
+struct SearchTimer {
+    clock: Arc<dyn Clock>,
+    started: Instant,
+}
+
+struct ContentWork {
+    folders_left: AtomicU64,
+    discovered: AtomicU64,
+    processed: AtomicU64,
+}
+
+impl ContentWork {
+    fn snapshot(&self) -> helm_api::FindContentProgress {
+        // Read in this order so a concurrent enqueue cannot make the
+        // sampled numerator larger than its denominator.
+        let discovery_complete = self.folders_left.load(Ordering::SeqCst) == 0;
+        let processed = self.processed.load(Ordering::SeqCst);
+        let discovered = self.discovered.load(Ordering::SeqCst);
+        helm_api::FindContentProgress {
+            processed,
+            discovered,
+            discovery_complete,
+        }
+    }
+}
+
 struct Shared {
+    timer: SearchTimer,
+    content_work: Option<ContentWork>,
+    final_progress: OnceLock<helm_api::FindProgress>,
     source_id: u64,
     hits: Mutex<Vec<FindHit>>,
     generation: AtomicU64,
@@ -404,6 +433,21 @@ struct Shared {
 }
 
 impl Shared {
+    fn progress(&self) -> helm_api::FindProgress {
+        if let Some(progress) = self.final_progress.get() {
+            return *progress;
+        }
+        let elapsed = self
+            .timer
+            .clock
+            .now()
+            .saturating_duration_since(self.timer.started);
+        helm_api::FindProgress {
+            elapsed_ms: elapsed.as_millis().try_into().unwrap_or(u64::MAX),
+            content: self.content_work.as_ref().map(ContentWork::snapshot),
+        }
+    }
+
     fn phase(&self) -> EnumerationPhase {
         EnumerationPhase::from_u8(self.phase.load(Ordering::SeqCst))
     }
@@ -494,6 +538,7 @@ impl Shared {
 
     /// Record how the walk settled unless it already has (first wins).
     fn settle_outcome(&self, outcome: FindOutcome) {
+        let _ = self.final_progress.set(self.progress());
         // A lost race means an earlier settle already recorded the outcome.
         let _already_settled = self.outcome.compare_exchange(
             outcome_to_u8(FindOutcome::Running),
@@ -865,7 +910,10 @@ impl FindSession {
             provider,
             query,
             options,
-            clock,
+            SearchTimer {
+                started: clock.now(),
+                clock,
+            },
             policy,
             Vec::new(),
             Arc::new(SystemGit),
@@ -877,12 +925,16 @@ impl FindSession {
         query: FindQuery,
         roots: Vec<RootChoice>,
         git: Arc<dyn GitIgnoreBackend>,
+        started: Instant,
     ) -> Result<Self> {
         Self::start_search(
             provider,
             query,
             FindOptions::default(),
-            Arc::new(SystemClock),
+            SearchTimer {
+                clock: Arc::new(SystemClock),
+                started,
+            },
             default_find_deadline_policy(),
             roots,
             git,
@@ -893,7 +945,7 @@ impl FindSession {
         provider: Arc<dyn VfsProvider + Send + Sync>,
         query: FindQuery,
         options: FindOptions,
-        clock: Arc<dyn Clock>,
+        timer: SearchTimer,
         policy: ListingDeadlinePolicy,
         roots: Vec<RootChoice>,
         git: Arc<dyn GitIgnoreBackend>,
@@ -957,8 +1009,15 @@ impl FindSession {
             slot.state = FindRootState::Searching;
         }
         let walked_roots = walked.len() + 1;
-        let started = clock.now();
+        let started = timer.clock.now();
         let shared = Arc::new(Shared {
+            timer,
+            final_progress: OnceLock::new(),
+            content_work: content_matcher.as_ref().map(|_| ContentWork {
+                folders_left: AtomicU64::new(walked_roots as u64),
+                discovered: AtomicU64::new(0),
+                processed: AtomicU64::new(0),
+            }),
             source_id: crate::session::next_source_id(),
             hits: Mutex::new(Vec::new()),
             generation: AtomicU64::new(0),
@@ -1027,7 +1086,6 @@ impl FindSession {
             archive_scan_limit: options.archive_scan_limit,
             archive_max_expansion_ratio: options.archive_max_expansion_ratio,
             max_workers: options.workers.max(1),
-            clock,
             policy,
             started,
         });
@@ -1086,6 +1144,7 @@ impl FindSession {
         let coverage = self.coverage();
         let query = self.submitted_with_roots(&coverage.roots);
         FindStatus {
+            progress: Some(self.shared.progress()),
             session: window.source_id,
             generation: window.generation,
             total: window.total,
@@ -1756,7 +1815,6 @@ struct WalkContext {
     archive_scan_limit: u64,
     archive_max_expansion_ratio: u64,
     max_workers: usize,
-    clock: Arc<dyn Clock>,
     policy: ListingDeadlinePolicy,
     started: Instant,
 }
@@ -1805,7 +1863,7 @@ fn walk_worker(context: &Arc<WalkContext>) {
                 if context.index_root(list).is_none()
                     && apply_deadlines(
                         shared,
-                        context.clock.as_ref(),
+                        shared.timer.clock.as_ref(),
                         context.policy,
                         context.started,
                         &mut walk.last_progress,
@@ -1852,11 +1910,26 @@ fn walk_worker(context: &Arc<WalkContext>) {
                 };
                 let mut walk = lock_or_recover(&shared.walk);
                 if index_result.is_some() {
-                    walk.last_progress =
-                        (shared.scanned.load(Ordering::SeqCst), context.clock.now());
+                    walk.last_progress = (
+                        shared.scanned.load(Ordering::SeqCst),
+                        shared.timer.clock.now(),
+                    );
                 }
                 if walk.finished {
                     return;
+                }
+                if let Some(work) = &shared.content_work {
+                    // Count children before retiring their parent. Publication
+                    // waits for file checks, but discovery need not wait.
+                    if let Ok((outcome, scans)) = &listed {
+                        work.discovered
+                            .fetch_add(scans.len() as u64, Ordering::SeqCst);
+                        work.folders_left
+                            .fetch_add(outcome.subdirs.len() as u64, Ordering::SeqCst);
+                    }
+                    if !shared.cancelled() {
+                        work.folders_left.fetch_sub(1, Ordering::SeqCst);
+                    }
                 }
                 match listed {
                     Ok((outcome, scans)) => {
@@ -1943,6 +2016,11 @@ fn walk_worker(context: &Arc<WalkContext>) {
                     }
                     outcome.waiting[slot] = false;
                     outcome.pending_scans -= 1;
+                    if let Some(work) = &shared.content_work {
+                        if !shared.cancelled() {
+                            work.processed.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
                 }
                 if walk.publish(shared) {
                     drop(walk);
@@ -2811,6 +2889,9 @@ fn scan_archive_member_content(
     let shared = &context.shared;
     let negated = context.filters.content_negated;
     shared.content_reads.fetch_add(1, Ordering::SeqCst);
+    if let Some(work) = &shared.content_work {
+        work.discovered.fetch_add(1, Ordering::SeqCst);
+    }
     let scan = content_scan_reader(
         stream,
         matcher,
@@ -2818,6 +2899,11 @@ fn scan_archive_member_content(
         member_scan_limit,
         || shared.cancelled(),
     );
+    if let Some(work) = &shared.content_work {
+        if !matches!(scan, Ok(ContentScan::Cancelled)) {
+            work.processed.fetch_add(1, Ordering::SeqCst);
+        }
+    }
     let slot = outcome.hits.len();
     match scan {
         Err(err) => {

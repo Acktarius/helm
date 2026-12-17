@@ -161,6 +161,7 @@ import {
   fileTypeSummary,
   findFieldPage,
   findFooterLabel,
+  findWorkLabel,
   findRefusalMessage,
   findViewState,
   gitIgnoreCoverageNotes,
@@ -1249,6 +1250,15 @@ export function FindOverlay(props: FindOverlayProps) {
     return !s.complete && !s.failed && (s.polling || s.loading);
   }
 
+  const knownWork = () => {
+    const work = snap().progress?.content;
+    return work?.discovery_complete && work.discovered > 0 ? work : undefined;
+  };
+  const workWidth = () => {
+    const work = knownWork();
+    return work ? 100 * work.processed / work.discovered + "%" : undefined;
+  };
+
   /** Where the find stands (ready, searching, stopped, complete, …). */
   const viewState = () => findViewState(snap());
 
@@ -2268,16 +2278,26 @@ export function FindOverlay(props: FindOverlayProps) {
                 </button>
               </div>
 
-              {/* One line, always: the label stays put and the in-progress
-                  directory truncates (see the footer). */}
               <Show when={searching()}>
+                <Show when={snap().progress?.content}>
+                  <div class="find-overlay__work" data-testid="find-progress-detail">
+                    {findWorkLabel(snap().progress)}
+                  </div>
+                </Show>
                 <div
                   class="progress-strip__track find-overlay__progress"
                   data-testid="find-progress"
                   role="progressbar"
                   aria-label="Search in progress"
+                  aria-valuenow={knownWork()?.processed}
+                  aria-valuemax={knownWork()?.discovered}
+                  aria-valuetext={snap().progress?.content ? findWorkLabel(snap().progress) : undefined}
                 >
-                  <div class="progress-strip__bar progress-strip__bar--indeterminate" />
+                  <div
+                    class="progress-strip__bar"
+                    classList={{ "progress-strip__bar--indeterminate": !knownWork() }}
+                    style={{ width: workWidth() }}
+                  />
                 </div>
               </Show>
 

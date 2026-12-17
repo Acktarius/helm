@@ -302,6 +302,7 @@ export interface FindSnapshot {
   outcome: FindOutcome | null;
   /** Entries the walk has visited so far — progress, not hits. */
   scanned: number;
+  progress?: FindStatus["progress"];
   /** Directory the walk is currently listing; null once the walk settles. */
   currentDir: string | null;
   phase: EnumerationPhase | null;
@@ -1404,6 +1405,37 @@ export function findViewState(
   return snap.coverage.complete === true ? "complete" : "incomplete";
 }
 
+const fileCount = new Intl.NumberFormat();
+
+function searchDuration(ms: number): string {
+  if (ms < 1000) return ms === 0 ? "<1 ms" : ms + " ms";
+  if (ms < 60000) return Math.floor(ms / 100) / 10 + "s";
+  const seconds = Math.floor(ms / 1000);
+  const two = (n: number) => String(n).padStart(2, "0");
+  if (seconds < 3600) return Math.floor(seconds / 60) + "m " + two(seconds % 60) + "s";
+  return Math.floor(seconds / 3600) + "h " + two(Math.floor(seconds / 60) % 60) + "m " + two(seconds % 60) + "s";
+}
+
+/** The candidate set can grow until every folder has been listed. */
+export function findWorkLabel(progress: FindSnapshot["progress"]): string {
+  const work = progress?.content;
+  if (!work || !work.discovered) return "Finding files…";
+  const { processed, discovered, discovery_complete: final } = work;
+  const count = fileCount.format(processed) + " of " + fileCount.format(discovered);
+  const unit = discovered === 1 ? " file" : " files";
+  let label = "Processed " + count + unit + (final ? "" : " found so far");
+  if (final) label += " · " + Math.floor(100 * processed / discovered) + "%";
+  // A session average is noisy on startup. Never extrapolate to unseen folders.
+  const elapsed = progress.elapsed_ms;
+  if (processed >= 10 && elapsed >= 2000 && processed < discovered) {
+    const remaining = Math.ceil(elapsed * (discovered - processed) / processed / 1000);
+    label += " · ~" + searchDuration(remaining * 1000) + (final ? " left" : " for known files");
+  } else if (!final && processed === discovered) {
+    label += " · Finding more…";
+  }
+  return label;
+}
+
 /**
  * Honest progress footer copy — the one status line of the dialog. Failed
  * never collapses to "0 hits"; a session that has reported progress always
@@ -1428,15 +1460,20 @@ export function findFooterLabel(
     | "loading"
     | "polling"
   > &
-    Partial<Pick<FindSnapshot, "outcome" | "coverage" | "stale" | "errorField" | "failure">>,
+    Partial<Pick<FindSnapshot, "outcome" | "coverage" | "stale" | "errorField" | "failure" | "progress">>,
 ): string {
+  const time = snap.progress == null ? "" : " · " + searchDuration(snap.progress.elapsed_ms) + (snap.complete ? "" : " elapsed");
   if (snap.failed) {
     // The session's own cause; `error` may since hold a refused request's.
     const cause = snap.failure !== undefined ? snap.failure : snap.error;
-    return cause != null && cause !== "" ? `Failed: ${cause}` : "Failed";
+    return (cause != null && cause !== "" ? `Failed: ${cause}` : "Failed") + time;
   }
   const hits = `${snap.total} hit${snap.total === 1 ? "" : "s"}`;
-  const scanned = ` · ${snap.scanned} scanned`;
+  const content = snap.progress?.content;
+  const scanned = (content && snap.complete
+    ? " · " + fileCount.format(content.processed) + (content.processed === 1 ? " file processed" : " files processed")
+    : content ? " · " + fileCount.format(snap.scanned) + " entries visited"
+    : " · " + (snap.progress ? fileCount.format(snap.scanned) : snap.scanned) + " scanned") + time;
   if (snap.stale === true) {
     return `Not refreshed · ${hits}${scanned}`;
   }
@@ -1467,7 +1504,7 @@ export function findFooterLabel(
       : "";
   if (snap.complete) {
     if (snap.outcome === "complete_from_index" || (hasIndexResults(snap.coverage) && snap.outcome !== "stopped")) {
-      return `Index results · ${hits}`;
+      return `Index results · ${hits}` + time;
     }
     if (snap.outcome === undefined) return `Complete · ${hits}${scanned}`;
     if (snap.outcome === "stopped") return `Stopped · ${hits}${scanned}`;
@@ -2285,6 +2322,7 @@ function applyFindPage(
     query: status.query ?? null,
     outcome: status.outcome ?? null,
     scanned: status.scanned,
+    progress: status.progress,
     currentDir: status.current_dir ?? null,
     phase: status.enumeration_phase,
     complete: status.complete && page.complete,
@@ -2339,6 +2377,7 @@ function applyFindStatus(status: FindStatus, prev: FindSnapshot): FindSnapshot {
     query: status.query ?? null,
     outcome: status.outcome ?? null,
     scanned: status.scanned,
+    progress: status.progress,
     currentDir: status.current_dir ?? null,
     phase: status.enumeration_phase,
     complete: status.complete,
@@ -2914,6 +2953,7 @@ export function createFindController(deps: {
       failed: false,
       failure: null,
       scanned: 0,
+      progress: undefined,
       currentDir: null,
       cursorHit: null,
       offset: 0,

@@ -454,6 +454,25 @@ fn fresh_status(result: &SearchView) -> String {
         }
     };
     let mut parts = vec![state];
+    if let Some(progress) = status.progress {
+        if let Some(work) = progress.content {
+            let suffix = if work.discovery_complete {
+                ""
+            } else {
+                " so far"
+            };
+            parts.push(format!(
+                "{}/{} files processed{suffix}",
+                work.processed, work.discovered
+            ));
+        }
+        let ms = progress.elapsed_ms;
+        parts.push(if ms < 1000 {
+            format!("{ms} ms")
+        } else {
+            format!("{}.{:01} s", ms / 1000, ms / 100 % 10)
+        });
+    }
     let coverage = &status.coverage;
     if coverage.skipped_git_ignored > 0 {
         parts.push(format!("Git-ignored: {}", coverage.skipped_git_ignored));
@@ -700,6 +719,7 @@ mod tests {
         };
         SearchView {
             status: FindStatus {
+                progress: None,
                 session: 1,
                 generation: 1,
                 total,

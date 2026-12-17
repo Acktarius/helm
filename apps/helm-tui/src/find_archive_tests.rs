@@ -111,6 +111,7 @@ fn archive_search_controls_toggle_depth_and_submit_roundtrip() {
 fn archive_search_status_line_reports_archive_coverage_skips() {
     let view = SearchView {
         status: FindStatus {
+            progress: None,
             session: 1,
             generation: 1,
             total: 1,

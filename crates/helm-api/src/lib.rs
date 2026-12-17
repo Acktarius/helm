@@ -5158,11 +5158,34 @@ pub struct FindQueryInfo {
     pub max_archive_depth: u8,
 }
 
+/// Time spent searching, independent of how often the UI polls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindProgress {
+    pub elapsed_ms: u64,
+    /// Absent for searches that do not inspect file contents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<FindContentProgress>,
+}
+
+/// Content work after metadata filtering, including archive members.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindContentProgress {
+    /// Checks that reached a verdict, including skips but excluding cancellation.
+    pub processed: u64,
+    /// Candidates found so far. Can grow until discovery finishes.
+    pub discovered: u64,
+    /// All participating folders have finished listing.
+    pub discovery_complete: bool,
+}
+
 /// Wire answer for [`Query::FindStatus`]: the active find session's status
 /// and counts without any hit row — what a hidden dialog's background-search
 /// control polls.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FindStatus {
+    /// Older providers can omit progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<FindProgress>,
     /// This session's identity — the same value as
     /// [`FindResult::window`]'s `source_id`, new for every `find.start`.
     /// Name it in [`Query::FindStatus`] to have a replaced session refused,
@@ -12978,6 +13001,7 @@ quick_search: None,
                 },
             }),
             query_result_find_status: QueryResult::FindStatus(FindStatus {
+                progress: None,
                 session: 7,
                 generation: 2,
                 total: 1,

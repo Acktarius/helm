@@ -442,11 +442,13 @@ fn an_exhausted_search_stays_exhausted_when_stopped_afterwards() {
     assert_eq!(done["outcome"], "exhausted", "{done}");
     assert_eq!(done["complete"], true);
     assert_eq!(done["total"], hits.len() as u64);
+    assert!(done["progress"]["elapsed_ms"].is_u64());
 
     // A stop that arrives after exhaustion must not rewrite the outcome.
     session.send("exec find.stop");
     let requery = session.json("query find-status", "find-status: ");
     assert_eq!(requery["session"], done["session"]);
+    assert_eq!(requery["progress"], done["progress"]);
     assert_eq!(requery["outcome"], "exhausted", "{requery}");
     assert_eq!(requery["total"], hits.len() as u64);
     let find = session.json(r#"query-api {"Find":{"offset":0,"len":1000}}"#, "result: ");
@@ -458,6 +460,14 @@ fn an_exhausted_search_stays_exhausted_when_stopped_afterwards() {
             .len(),
         hits.len()
     );
+    // A replacement search counts checked candidates across subfolders,
+    // even when none contains the requested text.
+    session.send(r#"exec find.start {"name":"*.txt","content":"absent"}"#);
+    let status = session.json("query find-status", "find-status: ");
+    assert_eq!(status["total"], 0);
+    assert_eq!(status["progress"]["content"]["processed"], 6);
+    assert_eq!(status["progress"]["content"]["discovered"], 6);
+    assert_eq!(status["progress"]["content"]["discovery_complete"], true);
     session.finish_ok();
 }
 

@@ -40,6 +40,41 @@ async function searched(options: Parameters<typeof mountFind>[0]) {
   return mounted;
 }
 
+describe("Search progress", () => {
+  it("counts processed files separately from entries and matches", async () => {
+    await searched({ hits: HITS, complete: false, progress: {
+      elapsed_ms: 5000, content: { processed: 100, discovered: 400, discovery_complete: true },
+    } });
+    const bar = byTestId("find-progress");
+    expect(bar.getAttribute("aria-valuenow")).toBe("100");
+    expect(bar.getAttribute("aria-valuemax")).toBe("400");
+    const text = byTestId("find-progress-detail").textContent;
+    expect(text).toContain("100 of 400 files");
+    expect(text).toContain("25%");
+    expect(text).toContain("15s left");
+    expect(footer()).toContain("2 hits");
+  });
+
+  it("labels growing totals without claiming an overall percentage", async () => {
+    await searched({ hits: [], complete: false, progress: {
+      elapsed_ms: 5000, content: { processed: 100, discovered: 400, discovery_complete: false },
+    } });
+    expect(byTestId("find-progress").hasAttribute("aria-valuenow")).toBe(false);
+    const text = byTestId("find-progress-detail").textContent;
+    expect(text).toContain("100 of 400 files found so far");
+    expect(text).not.toContain("%");
+    expect(text).toContain("15s for known files");
+  });
+
+  it("keeps the final duration on an empty search after a draft edit", async () => {
+    await searched({ hits: [], progress: { elapsed_ms: 65321 } });
+    await typeInto("find-name-input", "another");
+    expect(footer()).toContain("No matches");
+    expect(footer()).toContain("1m 05s");
+    expect(maybeTestId("find-progress")).toBeNull();
+  });
+});
+
 describe("Ready", () => {
   it("invites a search without a fake zero-results state", async () => {
     mountFind({ hits: [], activePanePath: "/search" });
