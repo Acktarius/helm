@@ -249,6 +249,17 @@ try {
   await keyboard.press("/");
   const filter = view.getByRole("searchbox", { name: "Filter folders" });
   await expect(filter).toBeFocused();
+  // Measure before the async report can replace the loading message.
+  const folderLeft = (await view.getByRole("button", { name: /^Sort by Folder/ }).boundingBox()).x;
+  const loadingLeft = await filter.evaluate(input => {
+    input.value = "no-matching-managed-folder";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    const text = document.createRange();
+    text.selectNodeContents(input.closest("dialog").querySelector('.shell-overlay__loading[role="status"]'));
+    return text.getBoundingClientRect().left;
+  });
+  expect(loadingLeft).toBeCloseTo(folderLeft, 0);
+  await expect(view.getByText("No matching folders.", { exact: false })).toBeVisible();
   await filter.fill(fixture.move.name);
   await expect(folders.getByRole("option")).toHaveCount(1);
   await expect(openRow).toBeVisible();

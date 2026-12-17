@@ -98,6 +98,7 @@
 
 .managed-folders__table { flex-direction: column; }
 .managed-folders[data-section="folders"] .managed-folders__body { padding: 0; }
+.managed-folders[data-section="folders"] .shell-overlay__loading,
 .managed-folders[data-section="folders"] .managed-folders__messages { margin-inline: var(--space-4); }
 .managed-folders[data-section="folders"] .shell-overlay__header {
   background: var(--surface-sunken);
