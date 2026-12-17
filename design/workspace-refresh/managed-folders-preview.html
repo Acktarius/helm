@@ -1,0 +1,504 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Managed Folders · Helm design preview</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0}
+main{width:min(1060px,100%);margin:auto}
+.helm{
+  --base:#0d1924;--chrome:#111f2c;--panel:#152535;--field:#0b1620;
+  --line:#2a3c4d;--faint:#203141;--ink:#f0f5fb;--dim:#b3c4d5;--quiet:#9eb3c7;
+  --blue:#87c4ff;--hover:#1e3347;--selected:#204569;--gold:#edc071;--mint:#87d8bb;
+  color-scheme:dark;background:var(--base);color:var(--ink);border:1px solid #35495b;
+  border-radius:11px;overflow:hidden;font:14px/1.45 "Segoe UI",system-ui,sans-serif;
+  font-variant-numeric:tabular-nums;position:relative;
+}
+.helm *{scrollbar-color:#40566a var(--base);scrollbar-width:thin}
+::selection{background:#386694;color:var(--ink)}
+button,input{font:inherit;color:inherit;min-width:0}
+button,.flex,header,nav,footer,.tools,.search,.actions,.name,.number,.measure,.summary{
+  display:flex;align-items:center;gap:8px;
+}
+button{border:1px solid transparent;cursor:pointer;background:none;padding:0 10px;height:33px;
+  border-radius:5px;justify-content:center;white-space:nowrap;font-size:13px;font-weight:500}
+button:hover{background:var(--hover);color:var(--ink)}
+button:active{background:var(--selected)}
+:focus-visible,.search:focus-within{outline:2px solid var(--blue);outline-offset:-2px}
+svg{display:block;width:17px;height:17px;flex-shrink:0}
+button svg{color:var(--dim)}
+.icon{width:32px;padding:0}
+.push{margin-left:auto}
+header,footer{background:var(--chrome);padding:0 18px}
+header{height:60px;gap:4px}
+h1,h2,h3,p{margin:0}
+h1{font-size:20px;letter-spacing:-.025em;font-weight:600;white-space:nowrap;margin-right:auto}
+header>svg{width:23px;height:23px;color:var(--blue);margin-right:6px}
+.divider{height:19px;width:1px;background:var(--line);margin:0 7px}
+nav{background:var(--chrome);padding:0 18px;gap:25px;border-bottom:1px solid var(--line);overflow:auto}
+nav button{height:40px;padding:0 1px;color:var(--dim);border:0;border-radius:0;font-size:14px;
+  gap:7px;position:relative}
+nav button span{font-size:12px;color:var(--quiet)}
+nav button[aria-pressed=true]{color:var(--ink);font-weight:600}
+nav button[aria-pressed=true]::after{content:"";position:absolute;bottom:0;left:0;right:0;height:2px;background:var(--blue)}
+nav button[aria-pressed=true] span{color:var(--blue)}
+nav .warning span{color:var(--gold)}
+.workspace{display:grid;grid-template-columns:minmax(0,1fr) 32%}
+.tools{height:57px;padding:0 18px;justify-content:space-between}
+.search{width:44%;border:1px solid #35485a;background:var(--field);border-radius:5px;height:32px;
+  color:var(--quiet);padding:0 9px;gap:7px}
+input{width:100%;border:0;background:none;outline:0!important;caret-color:var(--blue);font-size:13px;color:var(--ink);padding:0}
+input::placeholder{color:var(--quiet)}
+.measure{color:var(--dim);font-size:13px;gap:5px;white-space:nowrap}
+.measure b,.summary b{font-weight:600;color:var(--ink)}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 41% 17%;align-items:center;padding:0 18px;gap:5px}
+.cols{height:31px;background:var(--chrome);border-block:1px solid var(--line)}
+.cols button{color:var(--dim);padding:0;height:28px;justify-self:end;font-size:12px;gap:3px}
+.cols button:first-child{justify-self:start}
+.cols button:nth-child(2){padding-right:1px}
+.cols .sort,.cols .sort svg{color:var(--blue)}
+.cols svg{width:14px;height:14px}
+.list{height:396px;overflow-y:auto;outline-offset:-2px}
+.row{height:36px;border-bottom:1px solid var(--faint);cursor:default}
+.row:hover{background:var(--hover)}
+.row[aria-selected=true]{background:var(--selected);color:white;border-color:#39638b}
+.list:focus-visible{outline:0}
+.list:focus-visible [aria-selected=true]{outline:1px solid var(--blue);outline-offset:-1px}
+.name{gap:10px;overflow:hidden}
+.name span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.name svg{color:var(--gold);width:18px;height:18px}
+.name .pin{color:var(--blue);width:14px}
+.row[aria-selected=true] .name{font-weight:600}
+.number{justify-content:end;gap:12px}
+.number span{text-align:right;min-width:68px}
+.bar{height:5px;flex:1;background:#23384a;border-radius:2px;max-width:148px}
+.bar i{display:block;height:100%;background:#609bd2;min-width:2px;border-radius:inherit}
+[aria-selected=true] .bar{background:#375e80}
+[aria-selected=true] .bar i{background:#a2d4ff}
+.age,.pending{color:var(--dim);font-size:13px;text-align:right}
+[aria-selected=true] .age,[aria-selected=true] .pending{color:#dcecff}
+@media(min-width:661px){
+  aside{height:523px;overflow:auto}
+}
+@media(min-width:661px) and (max-width:900px){
+  aside{height:490px}
+}
+aside{background:var(--panel);border-left:1px solid var(--line);padding:22px;min-width:0}
+h2{font-size:19px;letter-spacing:-.018em;font-weight:600;overflow-wrap:anywhere;line-height:1.26}
+h2 svg{color:var(--gold);width:25px;height:25px}
+.path{overflow-wrap:anywhere;color:var(--dim);font-size:13px;user-select:all;line-height:1.55;margin-top:8px}
+.actions{margin-top:17px;gap:8px;flex-wrap:wrap}
+.outline{border-color:#3b5064;background:#1a2e40}
+.outline:hover{border-color:#6787a4;background:#233d54}
+.block{margin-top:20px;border-top:1px solid #304355;padding-top:17px}
+h3{font-size:14px;font-weight:600;margin-bottom:6px}
+.block p,.sheet p{color:var(--dim);font-size:13px;line-height:1.55}
+.keep{color:var(--mint)}
+.warn{color:var(--gold)}
+.info{color:var(--blue)}
+dl{display:grid;grid-template-columns:auto minmax(0,1fr);margin:10px 0 0;gap:9px 16px;font-size:13px}
+dt{color:var(--quiet)}
+dd{margin:0;overflow-wrap:anywhere}
+.summary{border-top:1px solid var(--line);height:39px;padding:0 18px;color:var(--dim);font-size:12px}
+.summary button{height:28px;width:28px}
+.summary svg{width:15px}
+footer{border-top:1px solid var(--line);height:65px;gap:10px}
+footer>svg{color:var(--blue);width:21px;height:21px}
+footer strong{font-weight:600;font-size:17px;letter-spacing:-.015em}
+footer small{display:block;color:var(--dim);font-size:12px}
+.primary{background:#82bdff;color:#08192a;height:35px;font-weight:600;padding:0 14px}
+.primary svg{color:inherit}
+.primary:hover{background:#a4d2ff;color:#08192a}
+.empty{padding:42px 18px;color:var(--dim);text-align:center}
+.empty h3{color:var(--ink)}
+[hidden]{display:none!important}
+.shade{position:absolute;inset:0;background:#030c15bb;display:grid;place-items:center;padding:14px}
+.sheet{max-height:100%;overflow:auto;width:min(460px,100%);padding:20px;background:var(--panel);
+  border:1px solid #425970;border-radius:9px}
+.sheet p{margin:12px 0;overflow-wrap:anywhere}
+.sheet .items{max-height:235px;overflow:auto}
+.item{display:flex;justify-content:space-between;gap:12px;padding:7px 0;font-size:13px;border-top:1px solid var(--line)}
+.sheet .actions{justify-content:end}
+@media(max-width:900px){
+  .helm{font-size:13px}
+  .workspace{grid-template-columns:minmax(0,1fr) 36%}
+  header,nav,footer,.tools,.grid,.summary{padding-inline:13px}
+  nav{gap:20px}
+  header button{padding:0 6px;gap:6px}
+  aside{padding:17px 15px}
+  .actions button{padding:0 8px;gap:5px}
+  .measure{font-size:12px}
+  .number{gap:7px}
+  .number span{min-width:60px}
+  .row{height:33px}
+  .list{height:363px}
+  .grid{grid-template-columns:minmax(0,1fr) 39% 16%}
+  dl{gap:8px 11px}
+  .block{margin-top:15px;padding-top:13px}
+}
+@media(max-width:760px){
+  header button svg{display:none}
+  header .icon svg{display:block}
+  header button{font-size:12px}
+  h1{font-size:18px}
+  .actions button{font-size:12px}
+  .actions button svg{width:15px}
+  .divider{margin:0 2px}
+  nav{justify-content:space-between;gap:12px}
+  nav button{font-size:13px;gap:5px}
+}
+@media(max-width:660px){
+  .workspace{display:block}
+  header{height:auto;flex-wrap:wrap;padding-top:9px;padding-bottom:5px}
+  header button:not(.icon){order:2;flex:1;padding:0 3px}
+  header button svg{display:block}
+  header::after{content:"";width:100%;order:1}
+  .divider{display:none}
+  nav{display:grid;grid-template-columns:repeat(5,max-content);gap:0;justify-content:space-between;padding-inline:8px}
+  nav button{flex-direction:column;justify-content:center;height:48px;font-size:12px;gap:0}
+  nav button span{font-size:11px}
+
+  aside{border:0;border-top:1px solid var(--line)}
+  .list{height:264px}
+  .tools{height:50px}
+  .measure{white-space:normal;display:block;text-align:right;max-width:50%}
+  .search{width:49%}
+  .name{gap:6px}
+  .age,.pending{font-size:12px}
+  .grid{grid-template-columns:minmax(0,1fr) 34% 17%;padding-inline:10px}
+  .summary{height:34px}
+  .actions{margin-top:12px}
+  footer{height:auto;min-height:62px;padding:9px 12px}
+  footer>svg,footer small{display:none}
+  footer strong{font-size:13px}
+  .primary{padding:0 9px}
+  header button:not(.icon) svg{display:none}
+}
+
+@media(max-width:365px){
+  nav{grid-template-columns:repeat(3,1fr)}
+  nav button{flex-direction:row;gap:4px;height:32px}
+  footer strong{font-size:12px}
+}
+@media(min-width:661px) and (max-width:710px){
+  .actions button svg{display:none}
+}
+@media(min-width:901px){
+  footer strong{font-size:18px}
+  .summary{font-size:13px}
+}
+button:disabled,button:disabled:hover{opacity:.42;cursor:default;background:none}
+@media(min-width:661px) and (max-width:760px){.search{width:40%}}
+@media(max-width:660px){.summary{gap:4px}.measure{line-height:1.35}}
+</style>
+</head>
+<body>
+<main>
+<section class="helm" aria-label="Managed Folders design preview" id="app">
+<div id="screen">
+<header>
+  <span data-icon="folders"></span><h1>Managed Folders</h1>
+  <button data-action="scan"><span data-icon="scan"></span>Scan &amp; Move</button>
+  <button data-action="quarantine"><span data-icon="box"></span>Quarantine</button>
+  <button data-action="operations"><span data-icon="queue"></span>Operations</button>
+  <span class="divider"></span>
+  <button class="icon" data-action="refresh" aria-label="Refresh" title="Refresh folder sizes"><span data-icon="refresh"></span></button>
+  <button class="icon" data-action="close" aria-label="Close" title="Close"><span data-icon="close"></span></button>
+</header>
+<nav aria-label="Folder groups"></nav>
+<div class="workspace">
+  <section aria-label="Folders">
+    <div class="tools">
+      <label class="search"><span data-icon="search"></span><input id="filter" type="search" aria-label="Filter folders" placeholder="Filter folders"></label>
+      <div class="measure" id="measure" aria-live="polite"></div>
+    </div>
+    <div class="grid cols"></div>
+    <div class="list" tabindex="0" role="listbox" aria-label="Folders"></div>
+    <div class="summary"></div>
+  </section>
+  <aside aria-label="Selected folder"></aside>
+</div>
+<footer></footer>
+</div>
+<div class="shade" hidden><section class="sheet" role="dialog" aria-modal="true" aria-labelledby="dialogTitle"></section></div>
+</section>
+</main>
+<script>
+// All examples are local to the preview. No file or network access.
+const $ = s => document.querySelector(s)
+const paths = {
+  folders:'M3 16V4h7l3 3h8v11H6V8h15M3 19v2h15',
+  scan:'M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5m4-3h10m-3-3 3 3-3 3',
+  box:'M3 4h18v5H3zM5 9v11h14V9M10 13h4',
+  queue:'M9 6h12M9 12h12M9 18h12M3 5l1 1 2-2M3 11l1 1 2-2M3 18h2',
+  refresh:'M20 5v6h-6M20 11a8 8 0 1 0-1.6 6',
+  close:'M5 5l14 14M5 19 19 5',
+  search:'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6',
+  down:'M12 4v16m-6-6 6 6 6-6', up:'M12 20V4m-6 6 6-6 6 6',
+  right:'M4 12h16m-6-6 6 6-6 6',left:'M20 12H4m6-6-6 6 6 6',
+  open:'M13 4h7v7m0-7L10 14m0-9H4v15h15v-6',
+  pin:'m10 3 11 11m-2-2-6 3-2 5-7-7 5-2 3-6m-5 12-5 5',
+  shield:'M12 2 3 5v6c0 5 4 9 9 11 5-2 9-6 9-11V5zM8 12l3 3 5-6',
+  clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l4 2',
+  warn:'M12 3 1.5 21h21zM12 10v4m0 3v.2',
+  disk:'M2 14l3-9h14l3 9v5H2zm0 0h20m-4 2.5h.2M14 16.5h.2',
+  info:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 11v5m0-9v.3'
+}
+function icon(name, cls=''){
+  const shape = name==='folder'
+    ? '<path fill="#cb9642" stroke="none" d="M1 5a2 2 0 0 1 2-2h6l3 3h9a2 2 0 0 1 2 2v10H1Z"/><path fill="#f3c877" stroke="none" d="M1 9h22v9a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2Z"/><path stroke="#ffdfa1" d="M2 9h20"/>'
+    : '<path d="'+paths[name]+'"/>'
+  return '<svg class="'+cls+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+shape+'</svg>'
+}
+document.querySelectorAll('[data-icon]').forEach(s=>s.outerHTML=icon(s.dataset.icon))
+const root = 'S:\\tmp\\managed-data\\'
+const groups = ['Reclaimable','Active','Blocked','Worktrees','Caches']
+const folders = []
+function add(group,name,mb,days,kind,tool,from=''){
+  folders.push({id:folders.length,group,name,mb,days,kind,tool,from,pinned:false,
+    path:root+kind+'\\'+name})
+}
+;[
+  ['helm-release',4820,21,'build','Cargo'],
+  ['webview-tests',3240,15,'test-output','Playwright'],
+  ['desktop-debug',2160,18,'build','Cargo'],
+  ['installer-staging',1430,32,'scratch','helm-cli'],
+  ['preview-renders',940,12,'scratch','helm-cli'],
+  ['test-recordings',720,25,'evidence','Playwright'],
+  ['archive-extract',485,10,'temp','Helm'],
+  ['coverage-report',310,23,'test-output','Cargo'],
+  ['benchmark-run',250,14,'scratch','helm-cli'],
+  ['frontend-dist',180,16,'build','Vite'],
+  ['import-preview',130,19,'scratch','Helm'],
+  ['index-check',93,11,'temp','Helm'],
+  ['icon-tests',71,22,'test-output','Cargo'],
+  ['lint-output',45,30,'temp','Cargo'],
+  ['diff-export',32,28,'temp','Helm'],
+  ['parser-repro',14,26,'scratch','helm-cli']
+].forEach(row=>add(0,...row))
+for(let i=0;i<159;i++){
+  const tool=['Cargo','Playwright','Helm','Vite'][i%4]
+  add(1,['build','test-run','preview','dist'][i%4]+'-'+String(159-i).padStart(3,'0'),2010-12*i,i%7+1,'temp',tool)
+}
+add(2,'migration-backup',670,24,'scratch','Unknown')
+;[
+  ['pnpm-store',3640,8,'helm-cli','S:\\.pnpm-store'],
+  ['cargo',2410,6,'Cargo'],['playwright',1540,7,'Playwright'],
+  ['npm',914,5,'npm'],['gradle',645,13,'Gradle'],['go-build',438,2,'Go'],
+  ['yarn',221,9,'Yarn'],['nuget',182,5,'NuGet'],['uv',126,3,'uv'],
+  ['pip',null,4,'pip'],['sccache',null,8,'sccache']
+].forEach(([name,mb,days,tool,from])=>add(4,name,mb,days,'cache',tool,from))
+const fmt = n => n===null ? 'Unknown' : n>=1000 ? (n/1000).toFixed(2)+' GB' : n+' MB'
+const total = a => a.reduce((s,f)=>s+(f.mb??0),0)
+const age = n => n+' day'+(n===1?'':'s')
+const count = n => n+' folder'+(n===1?'':'s')
+const all = group => folders.filter(f=>f.group===group)
+let group=0, sort='mb', direction=-1, selected=0, rows=[], focusBefore
+const list=$('.list'), filter=$('#filter'), shade=$('.shade')
+function draw(){
+  const data=all(group)
+  const term=filter.value.trim().toLowerCase()
+  rows=data.filter(f=>f.path.toLowerCase().includes(term)).sort((a,b)=>{
+    if(a[sort]===null || b[sort]===null) return (a[sort]===null)-(b[sort]===null)
+    return direction*(sort==='name'?a.name.localeCompare(b.name):a[sort]-b[sort])
+  })
+  $('nav').innerHTML=groups.map((g,i)=>'<button data-group="'+i+'" class="'+(i===2?'warning':'')+'" aria-pressed="'+(i===group)+'">'+g+' <span>'+all(i).length+'</span></button>').join('')
+  const unknown=rows.filter(f=>f.mb===null).length
+  $('#measure').innerHTML=!rows.length?'':(unknown===rows.length?'': '<b>'+fmt(total(rows))+'</b> '+(unknown?'measured':term?'matching':group===0?'in this group':'total'))+(unknown?' · '+unknown+' unknown':'')
+  $('.cols').innerHTML=[['name','Folder'],['mb','Size'],['days','Age']].map(([key,title])=>
+    '<button data-key="'+key+'" class="'+(sort===key?'sort':'')+'" aria-label="Sort by '+title+(sort===key?(direction<0?', descending':', ascending'):'')+'">'+title+(sort===key?icon(direction<0?'down':'up'):'')+'</button>').join('')
+  const max=Math.max(1,...data.map(f=>f.mb||0))
+  list.innerHTML=rows.map(f=>'<div class="grid row" role="option" id="row'+f.id+'" data-id="'+f.id+'" title="'+f.path+'">'+
+    '<div class="name">'+icon('folder')+'<span>'+f.name+'</span>'+(f.pinned?icon('pin','pin'):'')+'</div>'+
+    (f.mb===null?'<div class="pending">Unknown</div>':'<div class="number"><div class="bar" aria-hidden="true"><i style="width:'+100*f.mb/max+'%"></i></div><span>'+fmt(f.mb)+'</span></div>')+
+    '<div class="age">'+age(f.days)+'</div></div>').join('') ||
+    '<div class="empty"><h3>'+(term?'No matching folders':'No '+groups[group].toLowerCase()+' folders')+'</h3>'+(term?'Try a shorter name or clear the filter.':group===3?'Managed Git worktrees will appear here.':'Choose another group to continue.')+'</div>'
+  const biggest = [...rows].sort((a,b)=>b.mb-a.mb).slice(0,3)
+  const highlight = !unknown && rows.length>3 ? 'Largest 3 folders · <b>'+fmt(total(biggest))+'</b> ('+Math.round(100*total(biggest)/total(rows))+'%)' : ''
+  if(group===0 && !term && highlight) $('#measure').innerHTML='<span>'+highlight+'</span>'
+  $('.summary').innerHTML='<span id="range"></span><span class="push">'+
+    (group===4||group===2?'Excluded from cleanup':group===1?'In use or kept':term?'Filtered':'')+'</span>'+
+    (rows.length>list.clientHeight/(list.firstElementChild?.offsetHeight||1)?
+      '<button class="icon" aria-label="Previous page" data-action="prev">'+icon('left')+'</button><button class="icon" aria-label="Next page" data-action="next">'+icon('right')+'</button>':'')
+  range()
+  const eligible=all(0)
+  $('footer').innerHTML=icon('disk')+'<div><strong>'+fmt(total(eligible))+' reclaimable</strong><small>Full plan · '+count(eligible.length)+' · Space is freed after deletion</small></div>'+
+    '<button class="primary push" data-action="plan">Review plan '+icon('right')+'</button>'
+  select(rows.find(f=>f.id===selected)??rows[0])
+}
+function range(){
+  if(!$('#range'))return
+  const height=list.firstElementChild?.offsetHeight||1
+  const start=Math.floor(list.scrollTop/height)
+  const end=Math.min(rows.length, Math.ceil((list.scrollTop+list.clientHeight)/height))
+  $('#range').textContent=(rows.length>end-start ? (start+1)+'–'+end+' of ':'')+count(rows.length)
+  if($('[data-action=prev]')){
+    $('[data-action=prev]').disabled=!start
+    $('[data-action=next]').disabled=end===rows.length
+  }
+}
+list.onscroll=range
+window.addEventListener('resize',range)
+function select(f){
+  selected=f?.id??-1
+  list.querySelectorAll('[role=option]').forEach(el=>el.setAttribute('aria-selected',Number(el.dataset.id)===selected))
+  if(!f){
+    list.removeAttribute('aria-activedescendant')
+    $('aside').innerHTML='<p class="path">Select a folder to see its details.</p>'
+    return
+  }
+  const row=$('#row'+f.id)
+  list.setAttribute('aria-activedescendant',row.id)
+  const y=row.getBoundingClientRect().top-list.getBoundingClientRect().top
+  if(y<0) list.scrollTop+=y
+  if(y+row.offsetHeight>list.clientHeight) list.scrollTop+=y+row.offsetHeight-list.clientHeight
+  const reason=f.pinned?['shield','keep','Kept by you','Helm will skip this folder in cleanup plans until you release it.']:
+    [
+      ['clock','info','Ready to set aside','The keep period has ended. Helm will check again before moving this folder to quarantine.'],
+      ['shield','keep','Still active','This tool still needs the folder. Helm will skip it during cleanup.'],
+      ['warn','warn','Missing folder note','Helm can’t verify when this folder expires. Check its contents before managing it.'],
+      [],
+      ['shield','keep','Kept automatically','Cache folders stay in place regardless of age. Cleanup skips this folder.']
+    ][group]
+  const detail=(key,value)=>'<dt>'+key+'</dt><dd>'+value+'</dd>'
+  $('aside').innerHTML='<h2 class="flex">'+icon('folder')+f.name+'</h2><p class="path">'+f.path+'</p>'+
+    '<div class="actions"><button class="outline" data-action="open">'+icon('open')+'Open</button>'+
+    '<button class="outline" data-action="pin">'+icon('pin')+(f.pinned?'Release folder':'Keep folder')+'</button></div>'+
+    '<div class="block"><h3 class="flex '+reason[1]+'">'+icon(reason[0])+reason[2]+'</h3><p>'+reason[3]+'</p></div>'+
+    '<div class="block"><h3>Folder details</h3><dl>'+detail('Size',fmt(f.mb)+(group===0?' · '+(100*f.mb/total(all(0))<1?'&lt;1':Math.round(100*f.mb/total(all(0))))+'% of plan':''))+detail('Age',age(f.days))+
+    detail('Type',f.kind.replace('-', ' '))+detail('Created by',f.tool)+(f.from?detail('Moved from',f.from)+detail('Method','Scan &amp; Move'):'')+'</dl></div>'+
+    (f.mb===null?'<div class="block"><h3 class="flex warn">'+icon('info')+'Size unknown</h3><p>The scan stopped early. Refresh to try again.</p></div>':'')
+}
+function show(title,description,items=[],extra=''){
+  focusBefore=document.activeElement
+  $('.sheet').innerHTML='<h2 id="dialogTitle">'+title+'</h2><p>'+description+'</p>'+
+    '<div class="items">'+items.map(f=>'<div class="item"><span>'+f.name+'</span><b>'+fmt(f.mb)+'</b></div>').join('')+'</div>'+
+    '<div class="actions"><button class="outline" data-action="back">Back</button>'+extra+'</div>'
+  $('#screen').inert=true
+  shade.hidden=false
+  $('.sheet button').focus({preventScroll:true})
+}
+function back(){
+  $('#screen').inert=false
+  shade.hidden=true
+  if(focusBefore?.isConnected) focusBefore.focus({preventScroll:true})
+  else list.focus({preventScroll:true})
+}
+function action(key){
+  const f=folders[selected]
+  switch(key){
+    case 'prev':
+    case 'next':
+      list.scrollTop+=(key==='prev'?-1:1)*list.clientHeight
+      select(rows[Math.round(list.scrollTop/list.firstElementChild.offsetHeight)])
+      range()
+      list.focus({preventScroll:true})
+      break
+    case 'back':back();break
+    case 'plan':{
+      const eligible=all(0)
+      show('Review cleanup plan',eligible.length?
+        '<strong>'+count(eligible.length)+' · '+fmt(total(eligible))+'</strong><br>Includes all reclaimable folders, even those hidden by a filter. Setting them aside moves them to quarantine. Disk space is freed only after deletion.':
+        'No folders are ready to set aside.',eligible,eligible.length?'<button class="primary" data-action="confirm">Confirm set aside</button>':'')
+      break
+    }
+    case 'confirm':
+      show('Preview complete','In Helm, this would recheck each folder and move eligible ones to quarantine. This mockup hasn’t changed any files.')
+      break
+    case 'pin':
+      f.pinned=!f.pinned
+      if(f.group===0&&f.pinned) f.group=2
+      else if(f.group===2&&!f.pinned&&f.tool!=='Unknown') f.group=0
+      const changed=f.group!==group
+      if(changed)selected=(rows[rows.findIndex(r=>r.id===f.id)+1]??rows[0])?.id
+      draw()
+      if(changed){
+        const summary=$('.summary')
+        $('#range').hidden=true
+        summary.querySelector('.push').hidden=true
+        summary.insertAdjacentHTML('afterbegin','<span>'+(f.pinned?'Kept by you':'Released')+' · '+f.name+'</span><button class="push" style="width:auto;color:var(--blue)" data-undo="'+f.id+'">Undo</button>')
+        list.focus({preventScroll:true})
+      }else $('[data-action=pin]').focus({preventScroll:true})
+      break
+    case 'open':show('Open folder','Helm would open this path in the active pane.<br><br>'+f.path);break
+    case 'refresh':
+      all(4).forEach(item=>{if(item.mb===null)item.mb=item.name==='pip'?74:630})
+      draw()
+      show('Folder sizes refreshed','The sample scan now includes the sizes of pip and sccache. No disk scan ran.')
+      break
+    case 'scan':show('Scan &amp; Move','In Helm, choose where to look for build outputs, caches and temporary folders. Review the suggested moves before confirming.');break
+    case 'quarantine':show('Quarantine','No folders have been set aside in this preview. In Helm you can restore quarantined folders here.');break
+    case 'operations':show('Operations','No operations are running in this preview.');break
+    case 'close':$('#screen').hidden=true;$('#reopen').hidden=false;$('#reopen button').focus({preventScroll:true});break
+    case 'reopen':$('#screen').hidden=false;$('#reopen').hidden=true;break
+  }
+}
+$('#app').insertAdjacentHTML('beforeend','<div id="reopen" class="empty" hidden><button class="outline" style="margin:auto" data-action="reopen">Reopen Managed Folders</button></div>')
+$('#app').addEventListener('click',event=>{
+  const button=event.target.closest('button')
+  if(event.target===shade) return back()
+  if(button?.dataset.undo!==undefined){
+    const f=folders[Number(button.dataset.undo)]
+    f.group=group
+    f.pinned=!f.pinned
+    selected=f.id
+    draw()
+    list.focus({preventScroll:true})
+    return
+  }
+  if(button?.dataset.action) return action(button.dataset.action)
+  if(button?.dataset.group!==undefined){
+    group=Number(button.dataset.group)
+    filter.value=''
+    selected=-1
+    list.scrollTop=0
+    draw()
+    $('nav [aria-pressed=true]').focus({preventScroll:true})
+  }else if(button?.dataset.key){
+    const key=button.dataset.key
+    direction=key===sort?-direction:key==='name'?1:-1
+    sort=key
+    selected=-1
+    list.scrollTop=0
+    draw()
+    $('.cols .sort').focus({preventScroll:true})
+  }else{
+    const row=event.target.closest('.row')
+    if(row){select(folders[Number(row.dataset.id)]);list.focus({preventScroll:true})}
+  }
+})
+list.ondblclick=e=>{if(e.target.closest('.row'))action('open')}
+filter.oninput=()=>{selected=-1;list.scrollTop=0;draw()}
+$('#app').addEventListener('keydown',e=>{
+  if(!shade.hidden){
+    if(e.key==='Escape')back()
+    if(e.key==='Tab'){
+      e.preventDefault()
+      const buttons=[...$('.sheet').querySelectorAll('button')]
+      buttons[(buttons.indexOf(document.activeElement)+1)%buttons.length].focus({preventScroll:true})
+    }
+    return
+  }
+  if(e.key==='Escape'){
+    if(filter.value){filter.value='';filter.oninput()}
+    else action('close')
+    return
+  }
+  if(e.key==='/'&&e.target!==filter){e.preventDefault();filter.focus();return}
+  if(e.target===filter&&['Enter','ArrowDown'].includes(e.key)){e.preventDefault();list.focus();return}
+  if(e.target!==list||!rows.length)return
+  const i=rows.findIndex(f=>f.id===selected)
+  const page=Math.floor(list.clientHeight/list.firstElementChild.offsetHeight)
+  const move={ArrowDown:i+1,ArrowUp:i-1,PageDown:i+page,PageUp:i-page,Home:0,End:rows.length-1}
+  if(e.key==='Enter')action('open')
+  if(Object.hasOwn(move,e.key)){
+    e.preventDefault()
+    select(rows[Math.max(0,Math.min(rows.length-1,move[e.key]))])
+  }
+})
+draw()
+</script>
+</body>
+</html>
