@@ -1,0 +1,435 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Helm · Find files</title>
+<style>
+:root{--ink:#eef5ff;--dim:#a2b3c6;--low:#93a9bf;--line:#28394a;--edge:#3a5064;--floor:#0b1520;--chrome:#111f2e;--field:#0b1622;--blue:#6bb4ff;--hover:#1b3045;--active:#173550;--brass:#e9bb6a;--radius:10px}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 "Segoe UI",system-ui,sans-serif}
+main{width:100%;max-width:1080px;margin:auto;container-type:inline-size}
+.app{background:var(--floor);color:var(--ink);border:1px solid var(--edge);border-radius:var(--radius);overflow:hidden;color-scheme:dark;font:14px/1.45 "Segoe UI",system-ui,sans-serif;--pad:22px;--g:14px}
+svg{display:block;width:17px;height:17px;flex-shrink:0;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+h1,h2,p{margin:0}h1{font-size:19px;letter-spacing:-.4px;font-weight:650}h2{font-size:15px;font-weight:600;letter-spacing:-.12px}
+button,input,select{font:inherit;color:inherit;min-width:0;background:none;border:0;margin:0}
+button,select{cursor:pointer}button,.flex,.box,.tabbar,.row,.foot,.top,.tools,.hint{display:flex;align-items:center;gap:8px}
+button{border-radius:5px;padding:0 10px;height:33px;font-weight:500;justify-content:center;white-space:nowrap;line-height:1.2}
+button:hover,.row:hover,summary:hover{background:var(--hover);color:var(--ink)}
+button:active{background:var(--active)}button:focus-visible,summary:focus-visible,.row:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
+button[disabled]{opacity:.48;pointer-events:none}
+[hidden]{display:none!important}.grow{flex:1;min-width:0}.muted,.hint{color:var(--dim)}.link{color:var(--blue)}.right{margin-left:auto}.mono,code{font:13px/1.5 Consolas,"SFMono-Regular",monospace}.clip{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;min-width:0}
+.top{height:61px;gap:18px;padding:0 var(--pad);background:var(--chrome);border-bottom:1px solid var(--line)}
+.brand{gap:10px;white-space:nowrap}.brand svg{width:23px;height:23px;color:var(--blue);stroke-width:2}
+.tabbar{align-self:stretch;gap:2px;margin-left:12px}
+.tabbar button{height:100%;position:relative;padding:0 13px;color:var(--dim);border-radius:0;font-size:14px}
+.tabbar button[aria-selected=true]{font-weight:600;color:var(--ink)}
+.tabbar button[aria-selected=true]:after{content:"";position:absolute;inset:auto 10px 0;height:2px;background:var(--blue)}
+.tabbar svg{width:16px;height:16px}.tabbar button[aria-selected=true] svg{color:var(--blue)}
+.icon{width:32px;padding:0;color:var(--dim)}.close{margin-right:-7px}.close svg{width:20px;height:20px}
+.secondary{border:1px solid var(--edge);background:#172737}.primary{background:#479afa;color:#041629;font-weight:650;border:1px solid #65aeff;gap:10px}
+.primary:hover{background:#76b8ff;color:#061a2d}.primary:active{background:#3590f5}.primary:focus-visible{outline-color:white;outline-offset:2px}
+.query{background:var(--chrome);padding:17px var(--pad) 18px;border-bottom:1px solid var(--line)}
+.inputs{display:grid;grid-template-columns:1.05fr 1fr auto;align-items:end;gap:var(--g)}
+.field{display:flex;flex-direction:column;gap:6px;min-width:0}
+label,.label,legend{font-size:13px;font-weight:550;color:#d9e5f2}
+input,select{width:100%;height:100%;padding:0 10px;outline:none}
+input::placeholder{color:#8fa4ba;opacity:1}input{caret-color:var(--blue)}
+.box,select,.plain{height:35px;background:var(--field);border-radius:6px;border:1px solid var(--edge);min-width:0}
+.box{padding:0 5px 0 11px;gap:8px}.box>svg{color:var(--low)}.box input{flex:1;padding:0}
+.box:focus-within,.box.initial,select:focus,.plain:focus{border-color:#64b2ff;background:#0d1d2e;outline:none}
+.box:focus-within>svg,.box.initial>svg{color:var(--blue)}
+.box.initial input:placeholder-shown{background:linear-gradient(var(--blue),var(--blue)) 0 center/1px 19px no-repeat;padding-left:4px}
+.inputs .box,.inputs .primary{height:43px}.inputs .box{font-size:15px}.inputs .primary{font-size:15px;padding:0 20px;gap:10px}
+.inputs .primary svg{width:19px;height:19px;stroke-width:2}
+.box button{height:28px;min-width:27px;padding:0 5px;color:var(--dim);font-size:13px}
+.box button[aria-pressed=true]{color:var(--blue);background:var(--active)}
+.box .switch{display:flex;gap:2px}.box .switch button{font-family:Consolas,monospace}
+.controls{display:grid;grid-template-columns:minmax(210px,1fr) 126px 145px 148px;gap:var(--g);margin-top:15px}
+select{appearance:none; padding-right:25px}option{color:var(--ink);background:var(--field)}.choice{position:relative;min-width:0}
+.choice>svg{position:absolute;right:9px;top:50%;transform:translateY(-50%);pointer-events:none;width:14px;height:14px;color:var(--dim)}
+.method select{padding-left:32px}.method .bolt{left:10px;color:var(--blue);width:16px;height:16px}
+.place{display:flex;position:relative;min-width:0;align-items:stretch}
+.place>.choice{flex:0 0 145px}.place select{border-radius:6px 0 0 6px}
+.place .box{border-radius:0 6px 6px 0;flex:1;margin-left:-1px;position:relative}
+.place .box>svg{color:var(--brass)}
+.place input{font-family:Consolas,monospace;font-size:13px}
+.depthbox{position:relative}.depthbox input{padding:0 8px;font-size:14px}
+.depthbox input::-webkit-inner-spin-button{opacity:.7}.body:not(.split) .resultsRegion{display:flex;flex-direction:column;flex:1}
+.body{min-height:298px;display:flex;flex-direction:column}
+.tools{min-height:51px;padding:8px var(--pad);border-bottom:1px solid var(--line);gap:10px;flex-wrap:wrap}
+.tools h2{margin-right:auto}.tools button,.foot button{font-size:13px}.tools button:last-child.link{margin-right:-9px}
+.history{position:relative}.history button{font-size:13px}
+.shortcut{color:var(--dim);font-size:12px}
+kbd{font:12px "Segoe UI",system-ui,sans-serif;line-height:18px;min-width:21px;padding:0 5px;text-align:center;border-radius:4px;display:inline-block;color:#bbcadc;background:#172636;border:1px solid #33495d}
+.examples{width:100%}.row{height:59px;border-bottom:1px solid #213141;border-radius:0;width:100%;gap:13px;padding:0 var(--pad);justify-content:flex-start;text-align:left;white-space:normal;font-size:14px}
+.examples .row{border:0}.examples>.flex{border-bottom:1px solid #213141}.examples>.flex:last-child{border:0}
+.examples{max-height:300px;overflow:auto}
+.tabbar button[aria-selected=true]{font-weight:600}
+.table:focus{outline:none}.table:focus-visible .hit[aria-selected=true]{outline:1px solid var(--blue);outline-offset:-1px}
+.app:has(#preview:not([hidden])) .table{max-height:182px}
+.hit{scroll-margin:32px}
+@container(min-width:950px){
+.body.split{display:grid;grid-template-columns:335px minmax(0,1fr);align-content:start}
+.split aside{border-right:1px solid var(--line);min-height:320px}
+.split .row .pattern,.split .row .go,.split .row .paper,.split .hideSmall{display:none}
+.split .row{padding-right:0}
+.split .tools{gap:4px;padding-inline:14px}
+.split .tools button,.split .actions button{padding-inline:6px}
+.split .result{grid-template-columns:minmax(100px,1.05fr) minmax(90px,1fr) 56px 83px;padding-inline:14px;gap:8px}
+.split .resultsRegion{min-width:0}
+.split .actions{gap:2px;justify-content:center;padding-inline:6px}
+.split .row .labelblock small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+}
+.row .labelblock{flex:1;min-width:0}
+.labelblock small{display:block;font-weight:400;font-size:12.5px;line-height:1.7;color:var(--dim)}
+.row .pattern{width:28%;padding-right:8px;color:#bccfe3}.row .go{color:var(--low);font-size:12px;gap:7px}
+.row:hover .go,.row:focus-visible .go{color:var(--blue)}
+.paper{width:28px;height:32px;flex-shrink:0;display:grid;place-items:center}
+.paper svg{width:27px;height:31px;stroke-width:1.45}
+.foot{border-top:1px solid var(--line);background:#101d2a;min-height:46px;padding:7px var(--pad);font-size:12.5px;gap:16px;color:var(--dim);flex-wrap:wrap}
+.foot .hint{gap:6px}.foot .hint svg{color:var(--blue)}
+.foot .hint:first-child{margin-right:auto}
+.foot button{height:28px;padding:0 6px}.foot .right{gap:10px}
+.options{padding:18px var(--pad);display:grid;grid-template-columns:1fr 1fr 1fr;gap:22px;border-bottom:1px solid var(--line)}
+.options h2{margin-bottom:11px}.options label{display:flex;align-items:center;gap:8px;font-weight:400;margin:8px 0}
+input[type=checkbox]{width:15px;height:15px;accent-color:var(--blue);flex:none}.options select{margin-bottom:4px}
+.options input[type=number]{width:100%}.options>div{min-width:0}
+.tools .box{height:31px;max-width:190px;font-size:13px}.result{display:grid;grid-template-columns:minmax(180px,1.05fr) minmax(150px,1.5fr) 80px 110px;gap:12px;align-items:center;text-align:left;padding:0 var(--pad);width:100%;border-radius:0}
+.head{color:var(--dim);background:#101e2c;font-size:12px;height:32px;border-bottom:1px solid var(--line)}.head button{font-size:12px;padding:0;justify-content:flex-start;height:28px}
+.head button:nth-child(3){justify-content:flex-end}.result .date,.head button:last-child{justify-content:flex-end;text-align:right}
+.hit{min-height:38px;border-bottom:1px solid #1d2c3b;font-weight:400;line-height:1.45;cursor:pointer}
+.hit>span:first-child{gap:9px;font-weight:500}.hit .paper,.hit .paper svg{width:19px;height:22px}
+.hit:hover{background:var(--hover)}.hit[aria-selected=true]{background:var(--active)}
+.hit .snippet{grid-column:1/-1;margin:-10px 0 6px 28px;color:#bfcee0;line-height:1.65}
+.location,.date,.size{color:#a7bacd;font-size:13px}.size{text-align:right;font-variant-numeric:tabular-nums}
+mark{background:#4a3c20;color:#ffdb8d;border-radius:2px}
+.table{max-height:332px;overflow:auto;flex:1}.head{position:sticky;top:0;z-index:1}
+.actions{margin-top:auto;display:flex;align-items:center;justify-content:flex-end;gap:4px;padding:7px var(--pad);border-top:1px solid var(--line);flex-wrap:wrap}
+.actions button{font-size:13px}.actions .hint{font-size:12px;margin-right:auto}
+.preview{border-top:1px solid var(--edge);padding:12px var(--pad);background:#0e1b28}
+.preview pre{overflow:auto;max-height:155px;font:13px/1.8 Consolas,monospace;color:#dcecff;white-space:pre-wrap;overflow-wrap:anywhere}
+.note{padding:8px var(--pad);color:#e0c799;background:#302a22;font-size:13px;overflow-wrap:anywhere}
+.blank{padding:35px var(--pad);color:var(--dim);text-align:center}.blank h2{color:var(--ink);margin-bottom:6px}.blank button{margin:14px auto 0}
+.formline{padding:12px var(--pad);display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--edge);flex-wrap:wrap}
+.formline input{flex:1;min-width:120px}.formline label{font-size:14px}
+.caption{margin:8px auto 0;font:12px/1.45 "Segoe UI",system-ui,sans-serif;color:var(--muted-foreground,#8293a7);text-align:center}
+@container(max-width:900px){
+.app{--pad:16px;--g:10px}.top{gap:10px;height:56px}.tabbar{margin-left:4px}.tabbar button{padding:0 9px;font-size:13px}.brand{gap:7px}h1{font-size:17px}
+.inputs .primary{padding:0 15px}.inputs .box{font-size:14px}.controls{grid-template-columns:minmax(220px,1fr) 110px 120px 125px}
+.place>.choice{flex-basis:133px}.place .box{gap:6px;padding-left:8px}.place .box>svg{display:none}.place input{font-size:12px}
+.result{grid-template-columns:minmax(145px,1.05fr) minmax(135px,1.35fr) 69px 92px}
+.row{height:57px}.row .pattern{width:25%}.row .go{font-size:12px}.foot{gap:10px}.options{gap:14px}
+}
+@container(max-width:770px){
+.controls{grid-template-columns:1fr 1fr 1fr}.scope{grid-column:1/-1}
+.place>.choice{flex-basis:158px}.place .box>svg{display:block}.place input{font-size:13px}
+.top .tabbar svg{display:none}.top{gap:8px}.top .secondary{font-size:13px}
+.inputs .primary{padding:0 12px}.row .pattern{width:29%}.foot{font-size:12px}
+.inputs .box{padding-left:9px;gap:6px}.inputs .switch button{padding:0 3px;min-width:24px}.actions{gap:1px}.actions button{padding:0 7px}
+}
+@container(max-width:640px){
+.app{--pad:13px}.top{height:auto;flex-wrap:wrap;padding-top:10px;gap:6px 10px}.tabbar{order:4;flex-basis:100%;height:39px;margin:0;justify-content:space-between}.tabbar button{padding:0 5px}
+.inputs{grid-template-columns:1fr auto}.inputs .field:first-child{grid-column:1/-1}.inputs .box,.inputs .primary{height:38px}
+.inputs .primary svg{display:none}.inputs .primary{font-size:14px}
+.controls{grid-template-columns:1fr 1fr;gap:10px}.controls .scope{grid-column:1/-1}.controls .method{grid-column:1/-1}
+.place>.choice{flex-basis:128px}.place .box>svg{display:none}.options{grid-template-columns:1fr}
+.row .pattern,.row .go span,.foot .shortcut,.result .date,.head button:last-child,.hideSmall{display:none}
+.row{gap:8px;min-height:61px;height:auto;padding-block:8px}.row .labelblock{line-height:1.4}.row .go{margin-left:auto}
+.result{grid-template-columns:minmax(0,1fr) 66px;gap:2px 6px}.hit{padding-block:7px}.hit .location{grid-area:2/1/3/3;padding-left:28px;font-size:12px}.head button:nth-child(2){display:none}
+.hit .snippet{margin:0 0 0 28px}.foot{gap:4px;min-height:44px}.actions{justify-content:flex-start}
+.tools{gap:6px}.tools .box{max-width:none;flex-basis:100%}.formline{gap:6px}.formline label{width:100%}
+}
+</style></head>
+<body><main>
+<section class="app" id="app" aria-label="Find files">
+<header class="top">
+<div class="brand flex"><i data-i="find"></i><h1>Find files</h1></div>
+<nav class="tabbar" aria-label="Find pages" role="tablist">
+<button role="tab" data-tab="search" aria-selected="true"><i data-i="search"></i>Search</button>
+<button role="tab" data-tab="advanced" aria-selected="false"><i data-i="sliders"></i>Advanced<span id="count" hidden></span></button>
+<button role="tab" data-tab="saved" aria-selected="false"><i data-i="books"></i>Saved searches</button>
+</nav>
+<button id="save" class="secondary right"><i data-i="bookmark"></i>Save search</button>
+<button id="close" class="icon close" aria-label="Close Find" title="Close Find · Esc"><i data-i="x"></i></button>
+</header>
+<form id="find" autocomplete="off">
+<div class="query">
+<div class="inputs">
+<div class="field"><label for="name">File name</label>
+<div class="box initial" id="namebox"><i data-i="search"></i>
+<input id="name" type="text" autocomplete="off" spellcheck="false" placeholder="Name or pattern, e.g. *.rs" autofocus>
+<button type="button" class="icon" aria-label="Show recent searches" title="Recent searches" id="recent" aria-expanded="false"><i data-i="history"></i></button>
+</div></div>
+<div class="field"><label for="content">Containing text</label>
+<div class="box"><i data-i="text"></i><input id="content" autocomplete="off" spellcheck="false" placeholder="Text inside files">
+<div class="switch"><button id="case" type="button" title="Match text case" aria-label="Match text case" aria-pressed="false">Aa</button><button type="button" id="regex" title="Regular expression" aria-label="Regular expression" aria-pressed="false">.*</button></div></div></div>
+<button class="primary" type="submit" id="submit" title="Search · Enter">Search<i data-i="enter"></i></button>
+</div>
+<div class="controls">
+<div class="field scope"><label for="scope">Search in</label>
+<div class="place"><div class="choice"><select id="scope" aria-label="Search scope"><option>Current folder</option><option>Current drive</option><option>Both panes</option><option>Selected folders</option><option>Custom folder</option></select></div>
+<div class="box"><i data-i="folder"></i><input aria-label="Search path" id="path" autocomplete="off" spellcheck="false" value="S:\Projects\helm"><button type="button" id="folders" aria-label="Choose a sample folder" title="Choose folder"><i data-i="dots"></i></button></div>
+</div></div>
+<div class="field"><label for="depth">Max depth</label><div class="depthbox"><input class="plain" id="depth" type="number" min="0" max="99" placeholder="Unlimited" title="Leave blank for all levels. Use 0 for this folder only."></div></div>
+<div class="field"><label for="type">File type</label><div class="choice"><select id="type"><option>Any type</option><option>Source code</option><option>Documents</option><option>Configuration</option><option>Logs</option></select></div></div>
+<div class="field method"><label for="method">Search method</label><div class="choice"><select id="method"><option selected>Auto</option><option>Search folders</option><option>Index only</option></select><i data-i="bolt"></i></div></div>
+</div></div>
+<div id="advanced" class="options" hidden>
+<div><h2>Name matching</h2><div class="choice"><select id="mode" aria-label="Name matching"><option>Text or wildcards</option><option>Exact name</option><option>Regular expression</option></select></div>
+<label><input type="checkbox" id="nameCase">Match name case</label><label><input id="whole" type="checkbox">Whole words in text</label></div>
+<div><h2>Size and date</h2><label for="size">Minimum size in KB</label><input type="number" min="0" class="plain" id="size" placeholder="No minimum">
+<label for="age">Modified</label><div class="choice"><select id="age"><option>Any time</option><option>Today</option><option>Last 7 days</option></select></div></div>
+<div><h2>Folders and exclusions</h2><label><input id="hidden" type="checkbox">Include hidden files</label><label><input id="git" type="checkbox">Skip Git-ignored files</label>
+<label for="exclude">Exclude names</label><input id="exclude" class="plain" placeholder="target; node_modules"></div>
+</div></form>
+<div id="savebar" class="formline" hidden><label for="saveName" id="saveLabel">Save criteria as</label><input id="saveName" class="plain" autocomplete="off" placeholder="Search name" maxlength="60"><button class="primary" id="confirm">Save</button><button id="cancel">Cancel</button></div>
+<div class="note" role="status" id="notice" hidden></div>
+<div id="body" class="body"></div>
+<div id="foot" class="foot"></div>
+</section>
+<div class="blank" hidden id="closed"><button id="open" class="primary">Open Find files</button></div>
+<div class="caption">Interactive mockup · Sample files only · Try <code>*.rs</code> and press Enter</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const paths={
+find:'M19 11V6a2 2 0 0 0-2-2h-6L9 2H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h5 M2 8h17 M20 15.5a4.5 4.5 0 1 1-9 0 4.5 4.5 0 1 1 9 0 M19 19l3 3',
+search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0 M16 16l5.5 5.5',
+sliders:'M3 7h3m5 0h10M3 17h10m5 0h3 M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0 M18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0',
+books:'M4 3h5v18H4zM10 3h4v18h-4zM15 5l4-1 4 16-4 1z M4 8h5',
+bookmark:'M5 4a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v17l-7-5-7 5z',
+x:'M6 6l12 12M6 18 18 6',history:'M3 4v6h6M3 10a9 9 0 1 1 1 7M12 7v5l4 2',
+text:'M3 6V4h18v2M12 4v16M8 20h8',enter:'M20 5v9H4m5-5-5 5 5 5',bolt:'M14 2 4 14h7l-1 8 10-13h-7z',
+folder:'M2 7V5a1 1 0 0 1 1-1h6l2 3h10a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zM2 10h20',
+dots:'M5 12h.2M12 12h.2M19 12h.2',chev:'M5 9l7 7 7-7',arrow:'M3 12h17m-6-6 6 6-6 6',
+eye:'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12 M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+copy:'M8 8h12v13H8zM15 4V3H4v13h1',edit:'M15 5l4 4M4 20l5-1L21 7l-4-4L5 15z',trash:'M3 6h18M9 6h6M5 6l1 15h12l1-15M10 10v7m4-7v7',
+check:'M4 12l5 5L20 6',back:'M21 12H4m6-6-6 6 6 6',panes:'M3 4h18v16H3zM12 4v16',reset:'M4 4v6h6M4 10a8 8 0 1 1 1 6',
+down:'M12 3v17m-5-5 5 5 5-5',up:'M12 21V4m-5 5 5-5 5 5'
+};
+const icon=k=>'<svg aria-hidden="true" viewBox="0 0 24 24" '+(k==='bolt'?'class="bolt"':'')+'><path '+(k==='dots'?'style="stroke-width:3"':'')+' d="'+paths[k]+'"/></svg>';
+document.querySelectorAll('[data-i]').forEach(i=>i.outerHTML=icon(i.dataset.i));
+document.querySelectorAll('.choice').forEach(e=>e.insertAdjacentHTML('beforeend',icon('chev')));
+function paper(type){
+const [color,line]=({rs:['#f5a570','M9 14l-3 3 3 3m6-6 3 3-3 3m-2-7-2 8'],ts:['#70b5ff','M6 15h5m-2.5 0v6m9-6h-3a1.5 1.5 0 0 0 0 3H16a1.5 1.5 0 0 1 0 3h-3'],json:['#d9b1ff','M10 13q-2 0-2 2t-2 2q2 0 2 2t2 2m4-8q2 0 2 2t2 2q-2 0-2 2t-2 2'],log:['#82d6ad','M7 14h10M7 17h7M7 20h9'],md:['#92c4ff','M6 20v-6l3 4 3-4v6m4-6v6m-2-2 2 2 2-2'],toml:['#eac784','M6 15h12M6 20h12M10 13v4m4 1v4']})[type]||['#a8bcd1','M7 14h10M7 18h7'];
+return '<span class="paper" style="color:'+color+'"><svg viewBox="0 0 24 28" aria-hidden="true"><path fill="currentColor" fill-opacity=".09" d="M4 2h10l7 7v15a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4a2 2 0 0 1 1-2Z"/><path d="M14 2v7h7 '+line+'"/></svg></span>';
+}
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const base='S:\\Projects\\helm', second='S:\\Projects\\tools';
+const files=[
+['main.rs','src',18,0,'use helm_core::search;\nfn main() {\n    search::start();\n}'],
+['search.rs','src',34,0,'pub fn search_files() {\n    let source = index.lookup();\n    report(source);\n}'],
+['search_tests.rs','tests',12,1,'#[test]\nfn search_returns_files() {\n    assert!(search().is_ok());\n}'],
+['index.rs','src\\find',22,2,'fn verify_hit() {\n    let path = index.resolve();\n    search_folder(path);\n}'],
+['build.rs','',4,4,'fn main() {\n    tauri_build::build();\n}'],
+['content.rs','src\\find',16,1,'fn search_content(text: &str) {\n    scan(text);\n}'],
+['settings.json','config',3,2,'{\n  "search": "auto",\n  "preview": true\n}'],
+['package.json','apps\\desktop',6,6,'{\n  "name": "desktop",\n  "version": "2.4.0"\n}'],
+['Cargo.toml','',5,0,'[workspace]\nmembers = ["crates/helm-core"]'],
+['README.md','',9,0,'# Helm\nSearch by name or text.'],
+['search.md','docs',7,8,'# Search methods\nAuto checks the system index.'],
+['release.log','logs',109,0,'Build started\nERROR: source file missing\nRetry succeeded'],
+['desktop.log','logs',44,1,'Starting session\nError loading old preferences\nRecovered defaults'],
+['trace.log','target',73,4,'Trace ready\nError opening file'],
+['.local.json','config',1,0,'{"hidden":true}'],
+['find.ts','apps\\desktop\\src',25,5,'export function search() { return []; }'],
+['new_file.rs','src',2,0,'// New file\nfn search() {}'],
+['runner.rs','',10,3,'fn main() {}',second],
+['build.log','',42,1,'Error: missing file',second]
+].map(([name,path,kb,days,text,root=base])=>({name,dir:root+(path?'\\'+path:''),kb,days,text,ext:name.split('.').pop()}));
+const ids=['name','content','scope','path','depth','type','method','mode','size','age','exclude'];
+const toggles=['nameCase','whole','hidden','git'];
+const read=()=>Object.fromEntries([...ids.map(i=>[i,$(i).value]),...toggles.map(i=>[i,$(i).checked]),...['case','regex'].map(i=>[i,$(i).ariaPressed==='true'])]);
+const initial=read();
+const sample=(title,name,content='',extra={})=>({title,c:{...initial,name,content,...extra}});
+let saved=[sample('Rust sources','*.rs'),sample('Configuration files','*.json; *.toml','',{depth:'2'}),sample('Errors in logs','*.log','error'),sample('Project documentation','*.md','',{scope:'Custom folder',path:base+'\\docs'})];
+let recents=[sample('Readme files','README*'),sample('Search implementation','*search*'),sample('Recent logs','*.log','',{age:'Last 7 days'})];
+let page='search',stage='start',last=null,selected=0,sortBy='',asc=true,filter='',preview=false,copy=null,editing=-1;
+const scopes=[base,'S:\\',base+'  +  '+second,base+'\\src  +  '+base+'\\tests',base];
+function focusName(){ $('name').focus({preventScroll:true});$('name').select() }
+function fill(c){ids.forEach(i=>$(i).value=c[i]);toggles.forEach(i=>$(i).checked=c[i]);['case','regex'].forEach(i=>$(i).ariaPressed=String(c[i]));$('path').readOnly=[2,3].includes($('scope').selectedIndex);$('path').title=c.path;updateCount()}
+function updateCount(){const c=read(),n=[...toggles,'size','age','exclude','mode'].filter(k=>c[k]!==initial[k]).length;$('count').textContent=n?'· '+n:'';$('count').hidden=!n}
+function notice(msg=''){$('notice').hidden=!msg;$('notice').textContent=msg}
+function btn(action,label,ic='',cls='',title=''){return '<button data-do="'+action+'" class="'+cls+'" '+(title?'aria-label="'+esc(title)+'" title="'+esc(title)+'"':'')+'>'+ (ic?icon(ic):'')+label+'</button>'}
+function tab(t){
+ page=t;$('advanced').hidden=t!=='advanced';$('savebar').hidden=true;notice();
+ document.querySelectorAll('[data-tab]').forEach(b=>{b.ariaSelected=String(b.dataset.tab===t);b.tabIndex=b.dataset.tab===t?0:-1});
+ if(t==='saved')stage='saved';else if(!['results','start'].includes(stage))stage=last?'results':'start';
+ draw()
+}
+function restore(){tab('search');focusName()}
+function source(c){
+ const can=!c.content&&!c.git&&c.mode!=='Regular expression'&&c.name.trim();
+ const covered=c.scope!=='Both panes'&&c.scope!=='Current drive'&&c.path.startsWith(base);
+ if(c.method==='Index only'&&(!can||!covered))return 'refused';
+ return c.method==='Index only'||(c.method==='Auto'&&can&&covered&&c.depth!=='0')?'index':'folders'
+}
+function regexEscape(v){return v.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&')}
+function pattern(v){if(/[\(\){}\\|]/.test(v)||v.length>36)throw Error();return v}
+function nameRE(v,c){const raw=c.mode==='Regular expression'?pattern(v):regexEscape(v),wild=c.mode==='Text or wildcards'&&/[?*]/.test(v);
+ const part=wild?raw.replace(/\\\*/g,'.*').replace(/\\\?/g,'.'):raw;
+ return new RegExp(wild||c.mode==='Exact name'?'^'+part+'$':part,c.nameCase?'':'i')}
+function run(c){
+ notice(); const how=source(c);
+ if(how==='refused'){notice('Index only needs a supported name and indexed folders. Choose Auto to search this scope.');return}
+ let textRE,names,exclude;
+ try{
+  names=c.name.split(';').map(s=>s.trim()).filter(Boolean).map(s=>nameRE(s,c));
+  exclude=c.exclude.split(';').map(s=>s.trim()).filter(Boolean).map(s=>nameRE(s,initial));
+  if(c.content)textRE=new RegExp((c.whole?'\\b':'')+(c.regex?pattern(c.content):regexEscape(c.content))+(c.whole?'\\b':''),c.case?'':'i');
+ }catch{notice('Check your expression. This mockup supports simple patterns only.');return}
+ const locations=c.path.split('  +  ').map(p=>p.trim().replace(/\\+$/,'').toLowerCase()).filter(Boolean);
+ if(!locations.length){notice('Choose a folder.');return}
+ const groups={'Source code':['rs','ts'],Documents:['md'],Configuration:['toml','json'],Logs:['log']};
+ const rows=files.filter(f=>{
+ const path=f.dir.toLowerCase(),root=locations.find(r=>path===r||path.startsWith(r+'\\'));
+ if(!root||c.depth!==''&&path.slice(root.length).split('\\').filter(Boolean).length>+c.depth)return false;
+ return !(how==='index'&&f.name==='new_file.rs')&&(!c.git||!f.dir.endsWith('\\target'))&&(c.hidden||!f.name.startsWith('.'))&&(!groups[c.type]||groups[c.type].includes(f.ext))&&f.kb>=+c.size&&(c.age==='Any time'||f.days<=(c.age==='Today'?0:6))&&(!names.length||names.some(r=>r.test(f.name)))&&(!textRE||textRE.test(f.text))&&!exclude.some(r=>[...f.dir.split('\\'),f.name].some(v=>r.test(v)));
+ });
+ last={rows,c,how,textRE};selected=0;sortBy='';filter='';preview=false;stage='results';
+ if(c.name||c.content)recents=[{title:c.name||c.content,c},...recents.filter(h=>JSON.stringify(h.c)!==JSON.stringify(c))].slice(0,8);
+ tab('search')
+}
+function foot(){
+ const c=read();let label=c.method==='Auto'?'Auto uses the index when available and scans folders if needed.':c.method==='Index only'?'Only indexed files are included.':'Scans folders directly.';
+ if(c.method==='Auto'&&c.content)label='Auto scans file contents directly.';
+ if(c.depth!=='')label=+c.depth===0?'Only files in the chosen folder.':'Includes up to '+c.depth+' folder levels.';
+ if((stage==='results'||(stage==='saved'&&wide()))&&last)label=last.how==='index'?'Everything index · New or excluded files may be missing.':'Folder scan · '+(last.c.depth==='0'?'This folder only':last.c.content?'File contents checked':'Search complete');
+ if((stage==='saved'&&!(last&&wide()))||stage==='recent')label='Loading criteria keeps your results until you search again.';
+ $('foot').innerHTML='<div class="hint">'+icon(stage==='results'?'check':'bolt')+esc(label)+'</div>'+ ((stage==='results'||(stage==='saved'&&last&&wide()))&&last.how==='index'?btn('check','Check folders','folder','link'):btn('reset','Reset','reset'))+'<span class="shortcut"><kbd>Esc</kbd> Close</span>'
+}
+const wide=()=>document.querySelector('main').clientWidth>=950;
+function draw(){
+ $('recent').ariaExpanded=String(stage==='recent');
+ const el=$('body');foot();el.classList.remove('split');
+ if(stage==='results'){el.innerHTML='<section id="resultsRegion" class="resultsRegion"></section>';results();return}
+ const manage=stage==='saved',hist=stage==='recent',folders=stage==='folders',entries=hist?recents:saved;
+ let html='<div class="tools"><h2>'+(hist?'Recent searches':folders?'Choose a folder':manage?'Saved searches':'Quick access')+'</h2>'+
+ (hist||folders||manage?btn('back',last?'Back to results':'Back to search','back','link'):btn('manage','Manage saved searches','bookmark','link'))+'</div>';
+ if(folders)html+=[base,base+'\\src',base+'\\tests',base+'\\logs',second].map(dir=>'<button class="row" data-dir="'+esc(dir)+'">'+icon('folder')+'<span class="mono clip">'+esc(dir)+'</span></button>').join('');
+ else {
+ html+=entries.map(({title,c},i)=>{
+ const ext=c.name.split('.')[1]?.split(';')[0],desc=(c.content?'Contains “'+c.content+'” · ':'')+(c.scope==='Custom folder'?c.path:c.scope)+' · '+(c.depth===''?'All levels':+c.depth===0?'This folder only':'Depth '+c.depth)+(manage?' · '+c.method:'');
+ return '<div class="flex">'+ '<button class="row grow" data-do="load:'+i+'" title="Load '+esc(title+' · '+desc)+'">'+paper(ext)+'<span class="labelblock clip">'+esc(title)+'<small class="clip">'+esc(desc)+'</small></span><span class="pattern mono clip">'+esc(c.name||'Any name')+'</span><span class="go flex"><span>Load</span>'+icon('arrow')+'</span></button>'+
+ (manage?'<div class="flex" style="padding-right:10px;gap:2px">'+btn('rename:'+i,'','edit','icon','Rename')+btn('copy:'+i,'','copy','icon','Duplicate')+btn('delete:'+i,'','trash','icon','Delete')+'</div>':'')+'</div>';
+ }).join('');
+ if(!entries.length)html+='<p class="blank">Use Save search to keep a set of criteria here.</p>'
+ }
+ const split=manage&&last&&wide();
+ el.classList.toggle('split',!!split);
+ const wrap=html.replace('</div>','</div><div class="examples">')+'</div>';
+ el.innerHTML=split?'<aside>'+wrap+'</aside><section id="resultsRegion" class="resultsRegion"></section>':wrap;
+ if(split)results()
+}
+function highlight(str,re){
+ if(!re)return esc(str);const m=re.exec(str);
+ return m?esc(str.slice(0,m.index))+'<mark>'+esc(m[0])+'</mark>'+esc(str.slice(m.index+m[0].length)):esc(str)
+}
+function visible(){
+ let arr=last.rows.filter(f=>(f.name+' '+f.dir).toLowerCase().includes(filter.toLowerCase()));
+ if(sortBy)arr.sort((a,b)=>(asc?1:-1)*(typeof a[sortBy]==='string'?a[sortBy].localeCompare(b[sortBy]):a[sortBy]-b[sortBy]));
+ return arr
+}
+function results(){
+ const q=[last.c.name,last.c.content?'“'+last.c.content+'”':''].filter(Boolean).join(' · ')||'All files';
+ $('resultsRegion').innerHTML='<div class="tools"><h2 id="qty" aria-live="polite"></h2><span class="muted clip grow" id="queryLabel">'+esc(q)+'</span><div class="box">'+icon('search')+'<input autocomplete="off" placeholder="Filter results" aria-label="Filter results" id="filter"></div>'+btn('start','New search','reset','link')+'</div><div class="table" id="table" role="listbox" aria-label="Search results" tabindex="0"></div><div id="preview" class="preview" hidden></div><div class="actions" id="actions"></div>';
+ $('filter').value=filter;$('filter').oninput=e=>{filter=e.target.value;selected=0;renderRows()};renderRows()
+}
+function renderRows(){
+ const arr=visible(),t=$('table');$('qty').textContent=arr.length+' '+(arr.length===1?'match':'matches');
+ const head=(key,title)=>btn('sort:'+key,title,sortBy===key?(asc?'down':'up'):'');
+ t.innerHTML=arr.length?'<div class="result head">'+head('name','Name')+head('dir','Location')+head('kb','Size')+head('days','Modified')+'</div>'+arr.map((f,i)=>{
+ const lines=f.text.split('\n'),n=last.textRE?lines.findIndex(l=>last.textRE.test(l)):-1;
+ return '<div class="result hit" id="row-'+i+'" role="option" aria-selected="'+(i===selected)+'" data-idx="'+i+'"><span class="flex">'+paper(f.ext)+'<span class="clip">'+highlight(f.name,filter?new RegExp(regexEscape(filter),'i'):last.c.name&&!/[;*?]/.test(last.c.name)?new RegExp(regexEscape(last.c.name),'i'):null)+'</span></span><span class="location clip" title="'+esc(f.dir)+'">'+esc(f.dir)+'</span><span class="size">'+f.kb+' KB</span><span class="date">'+(f.days?f.days===1?'Yesterday':f.days+' days ago':'Today')+'</span>'+(n<0?'':'<span class="snippet mono clip">Line '+(n+1)+' · '+highlight(lines[n],last.textRE)+'</span>')+'</div>'
+ }).join(''):'<div class="blank"><h2>No matches</h2>'+(filter?'Clear the results filter.':'Try a broader name or remove the depth limit.')+btn('clear',filter?'Clear filter':'Edit criteria','','secondary')+'</div>';
+ if(arr.length)t.setAttribute('aria-activedescendant','row-'+selected);else t.removeAttribute('aria-activedescendant');
+ $('actions').hidden=!arr.length;
+ $('actions').innerHTML='<span class="hint hideSmall"><kbd>↑</kbd><kbd>↓</kbd> Select</span>'+btn('preview',preview?'Hide preview':'Preview <kbd>F3</kbd>','eye')+btn('path','Copy path','copy')+btn('pane','Show in pane','panes')+btn('jump','Jump','enter','secondary');
+ const f=arr[selected];$('preview').hidden=!preview||!f;
+ if(preview&&f)$('preview').innerHTML='<div class="flex"><b class="grow clip">'+esc(f.name)+'</b>'+btn('preview','','x','icon','Close preview')+'</div><pre>'+f.text.split('\n').map((l,i)=>(i+1)+'   '+highlight(l,last.textRE)).join('\n')+'</pre>';
+}
+function saveAs(i=-1,action='save'){
+ const entry=saved[i];copy=entry?entry.c:null;editing=action==='rename'?i:-1;
+ $('savebar').hidden=false;$('saveLabel').textContent=action==='rename'?'Rename search':action==='copy'?'Save copy as':'Save criteria as';
+ $('saveName').value=entry?entry.title+(action==='copy'?' copy':''):'';
+ $('confirm').textContent='Save';$('saveName').focus();$('saveName').select();notice()
+}
+$('confirm').onclick=()=>{
+ const title=$('saveName').value.trim();if(!title){notice('Enter a search name.');return}
+ let at=saved.findIndex(x=>x.title.toLowerCase()===title.toLowerCase());
+ if(at>=0&&at!==editing){
+ if(editing>=0){notice('Choose a different name.');return}
+ if($('confirm').textContent!=='Overwrite'){$('confirm').textContent='Overwrite';notice('A saved search already has this name. Overwrite its criteria?');return}
+ }
+ let entry={title,c:copy||read()};
+ if(editing>=0)saved[editing]=entry;else if(at>=0)saved[at]=entry;else saved.unshift(entry);
+ $('savebar').hidden=true;notice();tab('saved')
+};
+$('saveName').oninput=()=>{$('confirm').textContent='Save';notice()};
+$('saveName').onkeydown=e=>{if(e.key==='Enter')$('confirm').click()};
+$('cancel').onclick=()=>{$('savebar').hidden=true;notice();focusName()};
+$('save').onclick=()=>saveAs();
+$('find').onsubmit=e=>{e.preventDefault();run(read())};
+$('find').oninput=()=>{updateCount();foot();notice();if(stage==='results')$('queryLabel').title='Results reflect the last submitted search'};
+$('scope').onchange=()=>{const i=$('scope').selectedIndex;$('path').value=scopes[i];$('path').readOnly=i===2||i===3;$('path').title=$('path').value;if(i===4)$('path').focus();foot()};
+$('path').oninput=()=>{$('scope').selectedIndex=4;$('path').title=$('path').value};
+['case','regex'].forEach(id=>$(id).onclick=()=>{$(id).ariaPressed=String($(id).ariaPressed!=='true');$('content').focus()});
+$('recent').onclick=()=>{if(stage==='recent')restore();else{tab('search');stage='recent';draw()}};
+$('folders').onclick=()=>{if(stage==='folders')restore();else{tab('search');stage='folders';draw()}};
+$('close').onclick=()=>{$('app').hidden=true;$('closed').hidden=false;$('open').focus()};
+$('open').onclick=()=>{$('app').hidden=false;$('closed').hidden=true;focusName()};
+const tabs=[...document.querySelectorAll('[data-tab]')];
+tabs.forEach((b,i)=>{b.onclick=()=>tab(b.dataset.tab);b.onkeydown=e=>{
+ if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();
+ const j=e.key==='Home'?0:e.key==='End'?2:(i+(e.key==='ArrowRight'?1:2))%3;
+ tabs[j].click();tabs[j].focus()
+}});
+function select(i){
+ selected=Math.max(0,Math.min(visible().length-1,i));renderRows();$('table').focus({preventScroll:true});
+ const hit=$('table').querySelector('[aria-selected=true]');if(hit){const r=hit.getBoundingClientRect(),t=$('table').getBoundingClientRect();if(r.bottom>t.bottom)$('table').scrollTop+=r.bottom-t.bottom;if(r.top<t.top+32)$('table').scrollTop-=t.top+32-r.top}
+}
+function action(a){
+ const [kind,num]=a.split(':'),i=+num;
+ if(kind==='manage')return tab('saved');
+ if(kind==='back')return restore();
+ if(kind==='start'){last=null;stage='start';preview=false;fill(initial);return restore()}
+ if(kind==='reset'){fill(initial);notice();restore();foot();return}
+ if(kind==='load'){const item=(stage==='recent'?recents:saved)[i];fill(item.c);return restore()}
+ if(kind==='copy'||kind==='rename')return saveAs(i,kind);
+ if(kind==='delete'){
+ $('notice').hidden=false;$('notice').innerHTML='Delete “'+esc(saved[i].title)+'”? <span style="display:inline-flex">'+btn('remove:'+i,'Delete')+btn('keep','Cancel')+'</span>';return
+ }
+ if(kind==='remove'){saved.splice(i,1);notice();draw();return}
+ if(kind==='keep'){notice();return}
+ if(kind==='sort'){asc=sortBy===num?!asc:true;sortBy=num;selected=0;renderRows();return}
+ if(kind==='check'){const original=last.c;run({...original,method:'Search folders'});last.c=original;return}
+ if(kind==='clear'){if(filter){filter='';results()}else focusName();return}
+ const f=visible()[selected];if(!f)return;
+ if(kind==='preview'){preview=!preview;renderRows();$('table').focus({preventScroll:true});return}
+ if(kind==='path'){const p=f.dir+'\\'+f.name;notice(p);navigator.clipboard?.writeText(p).catch(()=>{});return}
+ if(kind==='jump'||kind==='pane')notice(kind==='jump'?'In Helm, Jump opens '+f.dir+' and selects '+f.name+'.':'In Helm, the active pane would show all '+last.rows.length+' collected files.');
+}
+document.addEventListener('click',e=>{
+ const target=e.target.closest('[data-do],[data-dir],[data-idx]');if(!target)return;
+ if(target.dataset.dir){fill({...read(),path:target.dataset.dir,scope:'Custom folder'});restore()}
+ else if(target.dataset.idx!=null)select(+target.dataset.idx);
+ else action(target.dataset.do)
+});
+document.addEventListener('keydown',e=>{
+ if(e.altKey&&e.key==='F7'){e.preventDefault();$('open').click();return}
+ if($('app').hidden)return;
+ if(e.key==='Escape'){
+ e.preventDefault();if(!$('savebar').hidden)$('cancel').click();else if(!$('notice').hidden)notice();
+ else if(['recent','folders'].includes(stage))restore();
+ else if(preview&&$('table'))action('preview');else $('close').click();return
+ }
+ if($('table')&&visible().length){
+ if(e.key==='F3'){e.preventDefault();action('preview')}
+ if(e.key==='Enter'&&e.target===$('table')){e.preventDefault();action('jump')}
+ if((e.target===$('table')||e.target===$('name'))&&['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();select(e.target===$('name')?0:selected+(e.key==='ArrowDown'?1:-1))}
+ }
+});
+document.addEventListener('pointerdown',()=>$('namebox').classList.remove('initial'));
+document.addEventListener('focusin',()=>$('namebox').classList.remove('initial'));
+tab('search');
+let wasWide=wide();new ResizeObserver(()=>{if(wide()!==wasWide){wasWide=wide();if(stage==='saved')draw()}}).observe(document.querySelector('main'));
+focusName();
+</script></body></html>
