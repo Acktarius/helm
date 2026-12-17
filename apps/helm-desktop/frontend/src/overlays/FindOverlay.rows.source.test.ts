@@ -1,16 +1,5 @@
-/**
- * workspace-find-redesign task 3.3 — the declared layout of result rows:
- *
- * - Name, Location, Size and Modified sit on one grid shared by the column
- *   heads and every row, so the columns actually align;
- * - long names truncate inside their cell (ellipsis on the head, extension
- *   kept) and never widen the row;
- * - the results region is its own size container: as it narrows, Modified
- *   is dropped first, and only after that the Location column folds into a
- *   secondary line inside the Name cell — filename space is the last thing
- *   given up;
- * - the cursor row has its own treatment, separate from the match mark.
- */
+/** Every result keeps its location under the name. The size and date align
+ * with their headings and narrow layouts drop the date first. */
 import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
@@ -64,9 +53,8 @@ describe("aligned columns", () => {
     expect(hit["display"]).toBe("grid");
     expect(hit["grid-template-columns"]).toBe(head["grid-template-columns"]);
     const tracks = head["grid-template-columns"]!.replace(/\([^)]*\)/g, "").trim().split(/\s+/);
-    expect(tracks, "icon, name, location, size, modified").toHaveLength(5);
-    expect(SOURCE).toMatch(/<span>Name<\/span>/);
-    expect(SOURCE).toMatch(/find-overlay__head-location[^>]*>Location</);
+    expect(tracks, "icon, name with folder, size, modified").toHaveLength(4);
+    expect(SOURCE).toContain('sortHeading("name", "Name / folder")');
     expect(decl("find-overlay__hit-size")["text-align"]).toBe("right");
     expect(decl("find-overlay__hit-size")["font-variant-numeric"]).toBe("tabular-nums");
   });
@@ -85,7 +73,7 @@ describe("long names", () => {
     const tail = decl("find-overlay__hit-name-tail");
     expect(tail["flex"]).toBe("none");
     expect(tail["white-space"]).toBe("pre");
-    for (const cls of ["find-overlay__hit-location", "find-overlay__hit-sub"]) {
+    for (const cls of ["find-overlay__hit-location"]) {
       expect(decl(cls)["text-overflow"], cls).toBe("ellipsis");
       expect(decl(cls)["white-space"], cls).toBe("nowrap");
       expect(decl(cls)["overflow"], cls).toBe("hidden");
@@ -98,31 +86,21 @@ describe("narrowing results", () => {
     expect(decl("find-overlay__results")["container"]).toBe("find-results / inline-size");
   });
 
-  it("drops Modified first, then folds Location into the Name cell", () => {
-    expect(decl("find-overlay__hit-sub")["display"], "no secondary line when wide").toBe("none");
+  it("keeps the folder in the name column when Modified drops out", () => {
     const points = resultBreakpoints();
-    const modified = points.filter((p) => hidesIn(p.body, "find-overlay__hit-modified"));
-    const location = points.filter((p) => hidesIn(p.body, "find-overlay__hit-location"));
-    expect(modified.length).toBeGreaterThan(0);
-    expect(location.length).toBeGreaterThan(0);
-    const modifiedAt = Math.max(...modified.map((p) => p.width));
-    const locationAt = Math.max(...location.map((p) => p.width));
-    expect(modifiedAt, "Modified goes at a wider size than Location").toBeGreaterThan(locationAt);
-    const fold = points.find((p) => p.width === locationAt)!;
-    expect(fold.body).toMatch(/\.find-overlay__hit-sub\s*\{[^}]*display:\s*block/);
-    // Heads follow the rows so every column keeps its header.
-    expect(hidesIn(points.find((p) => p.width === modifiedAt)!.body, "find-overlay__head-modified")).toBe(true);
-    expect(hidesIn(fold.body, "find-overlay__head-location")).toBe(true);
+    const narrow = points.find((p) => hidesIn(p.body, "find-overlay__hit-modified"));
+    expect(narrow).toBeDefined();
+    expect(hidesIn(narrow!.body, "find-overlay__head-modified")).toBe(true);
+    expect(points.some((p) => hidesIn(p.body, "find-overlay__hit-location"))).toBe(false);
+    expect(SOURCE).toMatch(/find-overlay__hit-main[^]*?find-overlay__hit-location/);
   });
 });
 
 describe("cursor versus match", () => {
   it("styles the cursor row on its own, apart from the match mark", () => {
-    // The pane's cursor language: the brass cursor outline on the quiet
-    // (inactive) selection fill, whose text pairs are the ordinary ones.
     const cursor = decl("find-overlay__hit--cursor");
     expect(cursor["background"]).toBe("var(--selection-bg-inactive)");
-    expect(cursor["outline"]).toBe("2px solid var(--cursor-outline)");
+    expect(CSS).toMatch(/\.find-overlay__list:focus-visible \.find-overlay__hit--cursor\s*\{[^}]*outline: 1px solid var\(--file-color-blue\)/);
     // The mark keeps its own gated fill, so it reads the same on the cursor
     // row — never the selection fill (the themes alias `--match-bg` to it).
     const mark = decl("find-overlay__hit-match");

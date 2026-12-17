@@ -18,22 +18,26 @@ fn read_saved_index_mode(store: &SettingsStore) -> String {
 }
 
 #[test]
-fn legacy_find_settings_default_to_off() {
+fn missing_find_method_defaults_to_auto() {
     let dir = tempfile::tempdir().unwrap();
     let store = SettingsStore::at(dir.path().join("settings.toml"));
+    assert_eq!(
+        store.load().unwrap().find.use_system_index,
+        UseSystemIndex::Auto
+    );
     let legacy = "version = 1\n[find]\nrecord_recent_searches = true\n";
     std::fs::write(store.path(), legacy).unwrap();
 
     let settings = store.load().unwrap();
     assert!(settings.find.record_recent_searches);
-    assert_eq!(settings.find.use_system_index, UseSystemIndex::Off);
+    assert_eq!(settings.find.use_system_index, UseSystemIndex::Auto);
     assert_eq!(std::fs::read_to_string(store.path()).unwrap(), legacy);
     store.save(&settings).unwrap();
-    assert_eq!(read_saved_index_mode(&store), "off");
+    assert_eq!(read_saved_index_mode(&store), "auto");
 }
 
 #[test]
-fn system_index_values_round_trip_and_the_example_defaults_off() {
+fn system_index_values_round_trip_and_the_example_defaults_auto() {
     let dir = tempfile::tempdir().unwrap();
     let store = SettingsStore::at(dir.path().join("settings.toml"));
     for (raw, mode) in [("off", UseSystemIndex::Off), ("auto", UseSystemIndex::Auto)] {
@@ -46,7 +50,7 @@ fn system_index_values_round_trip_and_the_example_defaults_off() {
 
     std::fs::write(store.path(), include_str!("../settings.toml.example")).unwrap();
     store.load().unwrap();
-    assert_eq!(read_saved_index_mode(&store), "off");
+    assert_eq!(read_saved_index_mode(&store), "auto");
 }
 
 fn assert_invalid_choice_is_refused(raw: &str) {

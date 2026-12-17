@@ -2161,14 +2161,22 @@ Open **Commands** with **Ctrl+P** on desktop or in the terminal.
 to cancel active comparison work.
 
 - **Alt+F7** — find files by name (optional content search, which skips
-  binary files); jump to a hit or feed matches into the panel. **Search in**
+  binary files). The cursor starts in **File name**. Use its clock button
+  to open **Recent searches**. Loading one fills the fields and waits for
+  you to press **Search**. Recording stays off until you enable it.
+  **Aa** and `.*` beside **Containing text** control case and regular
+  expressions. The same choices are available on **Advanced**. **Search in**
   takes one folder, both panes' folders, the folders selected in the active
   pane, or a **custom list** of up to 16 folders (type one and press
   **Add folder**, or add either pane's folder); a folder listed twice, or
   inside another listed folder, is flagged and searched once. **File type**
   accepts several groups at once. **Show in pane** feeds every match the
   search collected into the active pane, not only the rows listed in the
-  dialog; that view has no selection or sorting. Above the matches, **Filter
+  dialog. Each result shows its folder under its name. For positive text
+  matches you can see a short excerpt from the original scan, with the
+  line and column. Click **Name / folder**, **Size** or **Modified** to
+  sort the collected matches. Click again to reverse the order.
+  Above the matches, **Filter
   results** narrows the matches already collected by name or path (it does
   not search again; **Clear result filter** brings them all back), the sort
   list orders them by discovery, name, size or date either way, and the
@@ -2413,9 +2421,9 @@ A system index is a list of file and folder names kept by your computer or a
 separate tool. Find (**Alt+F7**) can use that list for supported name searches
 in covered local folders.
 
-On the desktop **Search** page, open **Search method**. **Search folders** is
-the default. Choose **Auto** to use an available index for covered folders
-and scan the rest. If the index fails or reaches its candidate limit, Auto
+On the desktop **Search** page, open **Search method**. **Auto** is the default when you have no saved preference.
+It uses an available index for covered folders and scans the rest. Choose
+**Search folders** to scan directly. If the index fails or reaches its candidate limit, Auto
 scans that folder and keeps the matches already shown. **Index only**
 requires coverage for every folder and reports incomplete results if it
 reaches the limit. To change the default, open **Settings** > **General** >

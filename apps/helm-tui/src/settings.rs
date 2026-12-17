@@ -386,7 +386,7 @@ impl SettingsScreen {
                 return SettingsAction::Save;
             }
             KeyCode::Char('0') if self.focused_id() == Some(FieldId::IndexDefault) => {
-                self.edits.index_default = Some(FindIndexSetting::Off);
+                self.edits.index_default = Some(FindIndexSetting::default());
                 return SettingsAction::Save;
             }
             KeyCode::Char('x') if matches!(self.focused_id(), Some(FieldId::Exclusion(_))) => {

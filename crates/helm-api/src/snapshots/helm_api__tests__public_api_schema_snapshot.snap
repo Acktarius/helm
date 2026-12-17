@@ -16061,6 +16061,26 @@ expression: rendered
         "timeout"
       ]
     },
+    "FindMatchExcerpt": {
+      "description": "Single-line context from at most 192 source bytes around the first match.",
+      "type": "object",
+      "required": [
+        "after",
+        "before",
+        "matched"
+      ],
+      "properties": {
+        "after": {
+          "type": "string"
+        },
+        "before": {
+          "type": "string"
+        },
+        "matched": {
+          "type": "string"
+        }
+      }
+    },
     "FindModified": {
       "description": "A modified-date criterion. Relative ages are resolved once at submission.",
       "oneOf": [
@@ -16958,6 +16978,17 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "match_excerpt": {
+          "description": "Positive content matches only. No extra reads are made for this field.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindMatchExcerpt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "match_line": {
           "description": "One-based line and scalar column of the first positive content match.",
           "type": [
@@ -17346,7 +17377,7 @@ expression: rendered
         },
         "use_system_index": {
           "description": "Default method for Find submissions without an index override.",
-          "default": "off",
+          "default": "auto",
           "allOf": [
             {
               "$ref": "#/definitions/FindIndexSetting"
@@ -35751,7 +35782,7 @@ expression: rendered
           "description": "`[find]` section. Defaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries it.",
           "default": {
             "record_recent_searches": false,
-            "use_system_index": "off"
+            "use_system_index": "auto"
           },
           "allOf": [
             {

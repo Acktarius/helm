@@ -235,10 +235,9 @@ fn find_criteria_legacy_arguments_map_onto_the_new_fields_and_find_the_same_hits
     // The legacy summary reports the new fields it maps onto…
     for (field, value) in [
         ("scope", json!("custom")),
-        // indexed-name-search: an `off` search records the walk and why.
         (
             "roots",
-            json!([{ "path": text(SEARCH), "source": { "kind": "walk" }, "fallback_reason": "setting_off" }]),
+            json!([{ "path": text(SEARCH), "source": { "kind": "walk" }, "fallback_reason": "criteria_not_supported" }]),
         ),
         ("name_mode", json!("regex")),
         ("name_target", json!("name")),
@@ -310,10 +309,9 @@ fn find_criteria_omitted_criteria_default_to_todays_search() {
     assert_eq!(hits, expected);
     for (field, value) in [
         ("scope", json!("current_pane")),
-        // indexed-name-search: an `off` search records the walk and why.
         (
             "roots",
-            json!([{ "path": text(SEARCH), "source": { "kind": "walk" }, "fallback_reason": "setting_off" }]),
+            json!([{ "path": text(SEARCH), "source": { "kind": "walk" }, "fallback_reason": "no_backend" }]),
         ),
         ("name_mode", json!("text")),
         ("name_target", json!("name")),

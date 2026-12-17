@@ -7495,6 +7495,155 @@ img.row__icon {
   border-color: var(--danger);
 }
 
+.find-overlay__input-wrap,
+.find-overlay__root-row {
+  position: relative;
+  min-width: 0;
+}
+
+.find-overlay__prefix {
+  position: absolute;
+  left: var(--space-2);
+  top: calc((var(--control-height) - 1rem) / 2);
+  width: 1rem;
+  height: 1rem;
+  pointer-events: none;
+  color: var(--text-secondary);
+}
+
+.find-overlay__root-row .find-overlay__prefix {
+  color: var(--accent);
+}
+
+.find-overlay__inline {
+  position: absolute;
+  display: flex;
+  top: 50%;
+  right: var(--space-1);
+  transform: translateY(-50%);
+}
+
+.find-overlay__inline svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+button.find-overlay__inline,
+.find-overlay__inline button,
+.find-overlay__history button {
+  background: transparent;
+  color: var(--text-secondary);
+  border: none;
+  border-radius: var(--radius-sm);
+  padding: var(--space-1);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.find-overlay__inline button {
+  min-width: 1.55rem;
+  font-family: var(--font-mono);
+}
+
+.find-overlay__inline button:disabled {
+  opacity: .5;
+  cursor: default;
+}
+
+.find-overlay__history {
+  position: absolute;
+  z-index: 2;
+  inset: calc(100% + var(--space-1)) 0 auto;
+  display: grid;
+  padding: var(--space-2);
+  max-height: 15rem;
+  overflow: auto;
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+}
+
+.find-overlay__history :is(button, strong, span) {
+  text-align: left;
+  padding: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.find-overlay__history button:hover,
+button.find-overlay__inline:hover,
+.find-overlay__inline button:is(:hover, [aria-pressed="true"]):enabled {
+  background: var(--selection-bg-inactive);
+  color: var(--text-primary);
+}
+
+.find-overlay :is(.shell-overlay__filter, .find-overlay__select, .find-overlay__sort) {
+  border-radius: var(--radius-md);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+  background-color: var(--surface-base);
+  caret-color: var(--file-color-blue);
+}
+
+.find-overlay :is(.shell-overlay__filter, .find-overlay__select, .find-overlay__sort):focus {
+  border-color: var(--file-color-blue);
+  outline: 1px solid var(--file-color-blue);
+  outline-offset: -1px;
+  box-shadow: none;
+  background-color: color-mix(in srgb, var(--action) 6%, var(--surface-base));
+}
+
+.find-overlay :is(.shell-overlay__filter, .find-overlay__select)[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.find-overlay button:focus-visible {
+  outline: 1px solid var(--file-color-blue);
+  outline-offset: -1px;
+  box-shadow: none;
+}
+
+.find-overlay__input-wrap:focus-within .find-overlay__prefix,
+.find-overlay__input-wrap:has(#find-search-method) .find-overlay__prefix {
+  color: var(--file-color-blue);
+}
+
+.find-overlay select:is(.find-overlay__select, .find-overlay__sort) {
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 47%, var(--text-secondary) 48% 62%, transparent 63%),
+    linear-gradient(-45deg, transparent 47%, var(--text-secondary) 48% 62%, transparent 63%);
+  background-repeat: no-repeat;
+  background-size: .34rem .34rem;
+  background-position: right .875rem center, right .56rem center;
+  padding-right: 1.625rem;
+  text-overflow: ellipsis;
+}
+
+.find-overlay #find-search-method,
+.find-overlay #find-root-input,
+.find-overlay #find-name-input,
+.find-overlay #find-content-input {
+  padding-left: 2rem;
+}
+
+.find-overlay #find-name-input,
+.find-overlay #find-content-input {
+  padding-right: 2rem;
+  font-family: inherit;
+}
+
+.find-overlay #find-content-input {
+  padding-right: 3.75rem;
+}
+
+@media (forced-colors: active) {
+  .find-overlay select:is(.find-overlay__select, .find-overlay__sort) {
+    appearance: auto;
+    background-image: none;
+  }
+}
+
 .find-overlay__tab-count {
   color: var(--action);
   font-variant-numeric: tabular-nums;
@@ -7784,12 +7933,11 @@ img.row__icon {
   display: none;
 }
 
-/* Name, Location, Size and Modified on one grid shared by the heads and
-   every row, so the columns line up; names get the widest flexible track. */
+/* The folder shares the name column at every width. */
 .find-overlay__head,
 .find-overlay__hit {
   display: grid;
-  grid-template-columns: var(--row-icon) minmax(0, 3fr) minmax(0, 2fr) 5rem 9rem;
+  grid-template-columns: 1.5rem minmax(0, 1fr) 5rem 9rem;
   gap: var(--space-3);
   align-items: center;
 }
@@ -7825,7 +7973,7 @@ img.row__icon {
   row-gap: 0;
   gap: var(--space-2);
   min-width: 0;
-  padding: 0 var(--space-4);
+  padding: var(--space-1) var(--space-4);
   border-bottom: 1px solid var(--border-subtle);
   color: var(--text-secondary);
   font-size: var(--text-xs);
@@ -7860,8 +8008,9 @@ img.row__icon {
 }
 
 .find-overlay__counts {
+  order: -1;
   flex: none;
-  margin-left: auto;
+  margin-right: auto;
   white-space: nowrap;
 }
 
@@ -7994,34 +8143,39 @@ img.row__icon {
   gap: var(--space-3);
 }
 
-/* Rows are bounded: one line per cell (two in the Name cell only when the
-   location folds into it), whatever the name length or script. */
 .find-overlay__hit {
+  flex: none;
+  height: auto;
+  min-height: 3.2rem;
   padding: var(--space-1) var(--space-2);
+  row-gap: var(--space-1);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
-/* The cursor: the pane's language — the brass cursor outline on the quiet
-   selection fill. Independent of the match mark, which keeps its own fill. */
 .find-overlay__hit--cursor,
 .find-overlay__hit--cursor:hover {
   background: var(--selection-bg-inactive);
-  outline: 2px solid var(--cursor-outline);
-  outline-offset: -2px;
+}
+
+.find-overlay__list:focus-visible .find-overlay__hit--cursor {
+  outline: 1px solid var(--file-color-blue);
+  outline-offset: -1px;
 }
 
 /* On that fill the quiet secondary role drops under the body-text floor in
    Night and Dark, so the highlighted row's Location, Size and Modified read
    in the primary role (gated in scripts/check-contrast.mjs). */
 .find-overlay__hit--cursor .find-overlay__hit-location,
-.find-overlay__hit--cursor .find-overlay__hit-sub,
+.find-overlay__hit--cursor .find-overlay__excerpt,
+.find-overlay__hit--cursor .find-overlay__excerpt > span,
 .find-overlay__hit--cursor .find-overlay__hit-size,
 .find-overlay__hit--cursor .find-overlay__hit-modified {
   color: var(--text-primary);
 }
 
 .find-overlay__hit-icon {
-  width: var(--row-icon);
-  height: var(--row-icon);
+  width: 1.375rem;
+  height: 1.5rem;
 }
 
 .find-overlay__hit-icon--dir {
@@ -8062,8 +8216,7 @@ img.row__icon {
   white-space: pre;
 }
 
-.find-overlay__hit-location,
-.find-overlay__hit-sub {
+.find-overlay__hit-location {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -8072,9 +8225,36 @@ img.row__icon {
   font-size: var(--text-xs);
 }
 
-/* Location's second line in the Name cell — only once the column folds. */
-.find-overlay__hit-sub {
-  display: none;
+.find-overlay__excerpt {
+  grid-column: 2 / -1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  font: var(--text-xs) var(--font-mono);
+  color: var(--text-primary);
+}
+
+.find-overlay__excerpt > span {
+  margin-right: var(--space-3);
+  color: var(--text-secondary);
+}
+
+.find-overlay__hit-name {
+  font-weight: 600;
+}
+
+.find-overlay__head button {
+  font: inherit;
+  color: inherit;
+  border: none;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: inherit;
+}
+
+.find-overlay__head button:is(:hover, .find-overlay__order) {
+  color: var(--file-color-blue);
 }
 
 .find-overlay__hit-size {
@@ -8161,6 +8341,25 @@ img.row__icon {
   padding: var(--space-4);
   color: var(--text-secondary);
   font-size: var(--text-sm);
+}
+
+.find-overlay__ready {
+  align-items: center;
+  text-align: center;
+  padding-top: 3.5rem;
+}
+
+.find-overlay__ready svg {
+  color: var(--text-secondary);
+  width: 2rem;
+  height: 2rem;
+}
+
+.find-overlay__ready strong,
+.find-overlay__summary strong,
+.find-overlay__counts {
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 .find-overlay__state-text {
@@ -8476,9 +8675,14 @@ img.row__icon {
 }
 
 .find-overlay__type-toggle::after {
-  content: "▾";
+  content: "";
+  width: .4rem;
+  height: .4rem;
+  transform: translateY(-.1rem) rotate(45deg);
+  border: solid var(--text-secondary);
+  border-width: 0 1px 1px 0;
   flex: none;
-  color: var(--text-secondary);
+  margin-right: var(--space-1);
 }
 
 .find-overlay__type-list {
@@ -8619,33 +8823,15 @@ img.row__icon {
   text-align: left;
 }
 
-/* A narrower results region drops Modified before it squeezes names … */
-@container find-results (max-width: 600px) {
+@container find-results (max-width: 500px) {
   .find-overlay__head,
   .find-overlay__hit {
-    grid-template-columns: var(--row-icon) minmax(0, 3fr) minmax(0, 2fr) 5rem;
+    grid-template-columns: 1.5rem minmax(0, 1fr) 5rem;
   }
 
   .find-overlay__hit-modified,
   .find-overlay__head-modified {
     display: none;
-  }
-}
-
-/* … and only then folds Location into a second line of the Name cell. */
-@container find-results (max-width: 420px) {
-  .find-overlay__head,
-  .find-overlay__hit {
-    grid-template-columns: var(--row-icon) minmax(0, 1fr) 5rem;
-  }
-
-  .find-overlay__hit-location,
-  .find-overlay__head-location {
-    display: none;
-  }
-
-  .find-overlay__hit-sub {
-    display: block;
   }
 }
 

@@ -125,7 +125,7 @@ fn index_completion_and_start_refusal_are_distinct_wire_values() {
 fn settings_use_off_or_auto_and_preserve_invalid_updates_for_typed_refusal() {
     let legacy = json!({"record_recent_searches": true});
     let snapshot = round_trip::<helm_api::FindSettingsSnapshot>(legacy);
-    assert_eq!(snapshot["use_system_index"], "off");
+    assert_eq!(snapshot["use_system_index"], "auto");
     assert!(
         serde_json::from_value::<helm_api::FindSettingsSnapshot>(json!({
             "record_recent_searches": true,

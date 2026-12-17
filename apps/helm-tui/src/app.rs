@@ -23093,6 +23093,7 @@ theme = \"dark\"
                 mtime: None,
                 match_line: None,
                 match_column: None,
+                match_excerpt: None,
             })
             .collect();
         SearchView {

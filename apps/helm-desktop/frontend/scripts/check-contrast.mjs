@@ -319,7 +319,8 @@ const BASE_CSS_PATH = resolve(here, "../src/styles/base.css");
 const COMPONENT_PAIRS = [
   ...[
     ".find-overlay__hit--cursor .find-overlay__hit-location",
-    ".find-overlay__hit--cursor .find-overlay__hit-sub",
+    ".find-overlay__hit--cursor .find-overlay__excerpt",
+    ".find-overlay__hit--cursor .find-overlay__excerpt > span",
     ".find-overlay__hit--cursor .find-overlay__hit-size",
     ".find-overlay__hit--cursor .find-overlay__hit-modified",
   ].map((selector) => ({

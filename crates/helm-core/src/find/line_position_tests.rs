@@ -39,6 +39,15 @@ fn check(before: &str, matching: &str, chunk_size: usize, query: impl FnOnce(&mu
     assert_eq!(session.hit_at(0).unwrap().path.display(), "/sample.txt");
     let window = session.query_window(0, 1);
     let page = session.results_page(None, 0, Some(1)).unwrap();
+    let modern = serde_json::to_value(&page.hits[0]).unwrap();
+    if expected.0.is_null() {
+        assert!(modern.get("match_excerpt").is_none());
+    } else {
+        let excerpt = &modern["match_excerpt"];
+        let matched = matching.split_whitespace().next().unwrap();
+        assert_eq!(excerpt["matched"], matched);
+        assert!(!excerpt["before"].as_str().unwrap().contains('\n'));
+    }
     for row in [
         serde_json::to_value(&window.rows[0]).unwrap(),
         serde_json::to_value(&page.hits[0]).unwrap(),

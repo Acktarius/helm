@@ -5224,6 +5224,14 @@ pub enum FindResultSort {
     Modified,
 }
 
+/// Single-line context from at most 192 source bytes around the first match.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindMatchExcerpt {
+    pub before: String,
+    pub matched: String,
+    pub after: String,
+}
+
 /// One hit of a [`FindResultsPage`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FindResultHit {
@@ -5248,6 +5256,9 @@ pub struct FindResultHit {
     pub match_line: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub match_column: Option<u64>,
+    /// Positive content matches only. No extra reads are made for this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_excerpt: Option<Box<FindMatchExcerpt>>,
 }
 
 /// The find session's result cursor ([`FindResultsPage::cursor`]): held by

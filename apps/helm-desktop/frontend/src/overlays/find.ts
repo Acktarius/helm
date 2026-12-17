@@ -3564,11 +3564,11 @@ export function createFindController(deps: {
     loadIndexDefault: async () => {
       const result = await deps.query("Settings");
       if ("Settings" in result) {
-        indexDefault = result.Settings.find?.use_system_index ?? "off";
+        indexDefault = result.Settings.find?.use_system_index ?? "auto";
         notify();
       }
     },
-    indexDefault: () => indexDefault ?? "off",
+    indexDefault: () => indexDefault ?? "auto",
     indexStatus: (roots) => readFindIndexStatus(deps.query, roots),
     searchFolders,
     addRoot,

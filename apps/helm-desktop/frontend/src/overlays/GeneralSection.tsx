@@ -87,7 +87,7 @@ export function GeneralSection(props: {
   const [problems, setProblems] = createSignal<ConfigProblem[]>([]);
   const [transfer, setTransfer] = createSignal<TransferSettingsSnapshot | null>();
   const [loaded, setLoaded] = createSignal(false);
-  const [indexDefault, setIndexDefault] = createSignal<FindIndexSetting>("off");
+  const [indexDefault, setIndexDefault] = createSignal<FindIndexSetting>("auto");
   const [historyLimits, setHistoryLimits] = createSignal<HistoryLimits | null>(null);
   const [undoLimits, setUndoLimits] = createSignal<UndoLimits | null>(null);
 
@@ -142,7 +142,7 @@ export function GeneralSection(props: {
         sortKey.initialize(settings.sortKey);
         sortDirection.initialize(settings.sortDirection);
         contextMenuMode.initialize(settings.contextMenuMode);
-        setIndexDefault(snapshot.find?.use_system_index ?? "off");
+        setIndexDefault(snapshot.find?.use_system_index ?? "auto");
         setHistoryLimits(historyLimitsFrom(snapshot));
         setUndoLimits(undoLimitsFrom(snapshot));
         setTransfer(snapshot.transfer);

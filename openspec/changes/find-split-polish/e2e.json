@@ -1,0 +1,17 @@
+{
+  "change": "find-split-polish",
+  "steps": [
+    {
+      "name": "CLI settings and index routing",
+      "cmd": "cargo test -p helm-cli --test integration --jobs 2 -- settings_json_dry_run:: find_index_product_loop:: --test-threads=2",
+      "expect": "passed",
+      "timeoutMs": 1200000
+    },
+    {
+      "name": "Desktop Find interaction",
+      "cmd": "node apps/helm-desktop/frontend/node_modules/vitest/vitest.mjs run --root apps/helm-desktop/frontend --maxWorkers=2 FindOverlay",
+      "expect": "passed",
+      "timeoutMs": 240000
+    }
+  ]
+}

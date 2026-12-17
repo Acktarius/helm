@@ -264,6 +264,7 @@ fn to_result_hit(id: usize, hit: &FindHit) -> FindResultHit {
         mtime: hit.mtime,
         match_line: hit.match_line,
         match_column: hit.match_column,
+        match_excerpt: hit.match_excerpt.clone(),
     }
 }
 
@@ -292,6 +293,7 @@ mod tests {
             mtime,
             match_line: None,
             match_column: None,
+            match_excerpt: None,
         }
     }
 

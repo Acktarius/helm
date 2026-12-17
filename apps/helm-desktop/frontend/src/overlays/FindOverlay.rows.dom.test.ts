@@ -63,15 +63,14 @@ describe("result rows", () => {
     await search("logo");
     const [first, second, third, fourth] = rows() as [HTMLElement, HTMLElement, HTMLElement, HTMLElement];
     expect(cell(first, "find-overlay__hit-name")).toBe("logo.svg");
-    expect(cell(first, "find-overlay__hit-location")).toBe(".");
+    expect(cell(first, "find-overlay__hit-location")).toBe("search");
     expect(cell(second, "find-overlay__hit-name")).toBe("logo-dark.png");
     expect(cell(second, "find-overlay__hit-location")).toBe("assets/brand");
     expect(cell(third, "find-overlay__hit-location")).toBe("写真");
     expect(cell(second, "find-overlay__hit-size")).toBe("5.0 MB");
     expect(cell(fourth, "find-overlay__hit-size")).toBe("—");
     expect(cell(third, "find-overlay__hit-modified")).toBe("—");
-    // The narrow layout's secondary line carries the same location.
-    expect(cell(second, "find-overlay__hit-sub")).toBe("assets/brand");
+    expect(second.querySelector(".find-overlay__hit-main .find-overlay__hit-location")?.textContent).toBe("assets/brand");
     // Full path on hover for every row.
     expect(rows().map((row) => row.title)).toEqual(HITS.map((hit) => hit.path));
   });
@@ -88,6 +87,14 @@ describe("result rows", () => {
     expect(cell(row, "find-overlay__hit-name")).toBe(LONG_NAME);
     expect(row.querySelector(".find-overlay__hit-name-tail")?.textContent).toBe(".jpeg");
     expect(row.title).toBe(`/search/写真/${LONG_NAME}`);
+  });
+
+  it("sorts through the shared results view when a heading is activated", async () => {
+    await search("logo");
+    await clickTestId("find-sort-size");
+    expect(byTestId<HTMLSelectElement>("find-refine-sort").value).toBe("size:asc");
+    await clickTestId("find-sort-size");
+    expect(byTestId<HTMLSelectElement>("find-refine-sort").value).toBe("size:desc");
   });
 
   it("mark the match separately from the cursor", async () => {

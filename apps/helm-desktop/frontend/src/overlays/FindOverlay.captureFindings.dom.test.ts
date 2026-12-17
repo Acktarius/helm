@@ -172,7 +172,7 @@ describe("finding 8: an unavailable remote folder refused by core", () => {
     expect(footer).toMatch(/not started/i);
     const state = byTestId("find-state-ready").textContent ?? "";
     expect(state).toMatch(/not started/i);
-    expect(state, "not the first-run invitation").not.toBe("Enter what to look for and press Search.");
+    expect(state, "not the first-run invitation").not.toContain("Enter a file name or text and press Enter.");
   });
 });
 

@@ -26,6 +26,7 @@ import { buildFindStartArgs, defaultFindForm } from "./find";
 import {
   byTestId,
   clickTestId,
+  key,
   maybeTestId,
   mountFind,
   settle,
@@ -772,6 +773,39 @@ describe("Saved searches page — Recent searches", () => {
     expect(maybeTestId("find-recent-off")).toBeNull();
     expect(byTestId("find-recent-empty").textContent).toMatch(/no recent searches/i);
     expect(feedback().dataset.tone).toBe("success");
+  });
+
+  it("focuses File name without browser suggestions and recalls history only on request", async () => {
+    const recent = recentDrafts(1);
+    const { backend } = mountFind({ hits: HITS, recording: true, recent });
+    await settle();
+    const name = input("find-name-input");
+    expect(document.activeElement).toBe(name);
+    expect(name.autocomplete).toBe("off");
+    expect(byTestId("find-recent-toggle").getAttribute("aria-expanded")).toBe("false");
+    await clickTestId("find-recent-toggle");
+    await key(byTestId("find-history-load"), "Escape");
+    expect(document.activeElement).toBe(name);
+    expect(maybeTestId("find-history-load")).toBeNull();
+    await clickTestId("find-recent-toggle");
+    await clickTestId("find-history-load");
+    expect(name.value).toBe(recent[0]!.name);
+    expect(backend.starts()).toHaveLength(0);
+  });
+
+  it("uses arrows inside history without moving the results cursor", async () => {
+    const { controller } = await searched({ hits: HITS, recording: true, recent: recentDrafts(2) });
+    const before = controller.snapshot().cursorHit;
+    await clickTestId("find-recent-toggle");
+    const items = document.querySelectorAll<HTMLElement>('[data-testid="find-history-load"]');
+    items[0]!.focus();
+    await key(items[0]!, "ArrowDown");
+    expect(document.activeElement).toBe(items[1]);
+    expect(controller.snapshot().cursorHit).toBe(before);
+    items[1]!.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+    expect(byTestId("find-recent-toggle").getAttribute("aria-expanded")).toBe("true");
+    byTestId("find-results").dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    expect(byTestId("find-recent-toggle").getAttribute("aria-expanded")).toBe("false");
   });
 
   it("lists the recent searches newest first and loads one as a draft only", async () => {

@@ -1212,8 +1212,8 @@ fn distinct_repo_references_in_one_find_keep_their_original_starts() {
         found["Find"]["query"]["roots"],
         json!([
             // indexed-name-search: each root also records how it was searched.
-            {"path":{"text":path("source").display(),"truncated":false},"source":{"kind":"walk"},"fallback_reason":"setting_off"},
-            {"path":{"text":path("other").display(),"truncated":false},"source":{"kind":"walk"},"fallback_reason":"setting_off"}
+            {"path":{"text":path("source").display(),"truncated":false},"source":{"kind":"walk"},"fallback_reason":"no_backend"},
+            {"path":{"text":path("other").display(),"truncated":false},"source":{"kind":"walk"},"fallback_reason":"no_backend"}
         ])
     );
     let rows = found["Find"]["window"]["rows"]

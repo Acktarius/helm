@@ -33,7 +33,7 @@ use super::git_ignore::{require_git, GitDirectory, GitIgnoreBackend, GitIgnoreSe
 use super::results::ResultView;
 
 use super::content::{
-    content_scan, content_scan_reader, ContentMatchOptions, ContentMatcher, ContentPosition,
+    content_scan, content_scan_reader, ContentMatch, ContentMatchOptions, ContentMatcher,
     ContentScan,
 };
 use super::preview::{preview_hit, PreviewSource};
@@ -269,6 +269,7 @@ impl Default for FindOptions {
 ///     mtime: None,
 ///     match_line: None,
 ///     match_column: None,
+///     match_excerpt: None,
 /// };
 /// assert_eq!(hit.display_name, "notes.txt");
 /// # Ok(())
@@ -287,6 +288,7 @@ pub struct FindHit {
     pub mtime: Option<i64>,
     pub match_line: Option<u64>,
     pub match_column: Option<u64>,
+    pub match_excerpt: Option<Box<helm_api::FindMatchExcerpt>>,
 }
 
 impl FindHit {
@@ -302,12 +304,16 @@ impl FindHit {
             mtime: entry.metadata.mtime,
             match_line: None,
             match_column: None,
+            match_excerpt: None,
         }
     }
 
-    fn record_position(&mut self, position: Option<ContentPosition>) {
-        self.match_line = position.map(|pos| pos.line);
-        self.match_column = position.map(|pos| pos.column);
+    fn record_position(&mut self, found: Option<ContentMatch>) {
+        if let Some(found) = found {
+            self.match_line = Some(found.position.line);
+            self.match_column = Some(found.position.column);
+            self.match_excerpt = found.excerpt;
+        }
     }
 
     fn to_row(&self) -> Row {
@@ -1914,17 +1920,17 @@ fn walk_worker(context: &Arc<WalkContext>) {
             }
             Task::Scan { seq, slot, path } => {
                 read_buf.resize(context.chunk_size.max(1), 0);
-                let verdict = scan_file(context, &path, &mut read_buf);
+                let mut verdict = scan_file(context, &path, &mut read_buf);
                 let mut walk = lock_or_recover(&shared.walk);
                 if walk.finished {
                     return;
                 }
                 if let Some(outcome) = walk.outcomes.get_mut(&seq) {
                     if let Some(hit) = outcome.hits.get_mut(slot) {
-                        match &verdict {
+                        match &mut verdict {
                             ScanVerdict::Hit(position) => {
                                 if let Some(hit) = hit {
-                                    hit.record_position(*position);
+                                    hit.record_position(position.take());
                                 }
                             }
                             ScanVerdict::Miss | ScanVerdict::Skip(..) => *hit = None,
@@ -2924,7 +2930,7 @@ fn record_archive_inspect_outcome(
 
 /// What a content scan made of one candidate.
 enum ScanVerdict {
-    Hit(Option<ContentPosition>),
+    Hit(Option<ContentMatch>),
     Miss,
     /// Not judged: why, and the provider's error when there is one.
     Skip(FindSkipReason, Option<CoreError>),

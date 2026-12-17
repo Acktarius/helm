@@ -86,12 +86,12 @@ fn preview_reports_the_change_without_touching_the_store() {
     let modified = fs::metadata(&store).unwrap().modified().unwrap();
 
     let shown = success(settings(&store, &["show", "--json", "--dry-run"]));
-    assert_eq!(shown["find"]["use_system_index"], "off");
+    assert_eq!(shown["find"]["use_system_index"], "auto");
     assert_eq!(shown["safety"]["confirm_trash"], true);
     assert_eq!(shown["vcs"]["git"], false);
     assert_eq!(shown["vcs"]["svn"], false);
     for (field, input, before, value) in [
-        ("find.use_system_index", "auto", json!("off"), json!("auto")),
+        ("find.use_system_index", "off", json!("auto"), json!("off")),
         ("ui.pane_split_percent", "65", json!(50), json!(65)),
         ("safety.confirm_trash", "false", json!(true), json!(false)),
         ("vcs.git", "false", json!(false), json!(false)),
@@ -113,24 +113,24 @@ fn preview_reports_the_change_without_touching_the_store() {
 
     let written = success(settings(
         &store,
-        &["set", "find.use_system_index", "auto", "--json"],
+        &["set", "find.use_system_index", "off", "--json"],
     ));
-    assert_eq!(written["value"], "auto");
+    assert_eq!(written["value"], "off");
     assert_eq!(written["dry_run"], false);
     let shown = success(settings(&store, &["show", "--json"]));
-    assert_eq!(shown["find"]["use_system_index"], "auto");
+    assert_eq!(shown["find"]["use_system_index"], "off");
 
     let missing = dir.path().join("missing.toml");
     let output = settings(
         &missing,
-        &["set", "find.use_system_index", "auto", "--dry-run"],
+        &["set", "find.use_system_index", "off", "--dry-run"],
     );
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(String::from_utf8_lossy(&output.stdout).contains("off -> auto"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("auto -> off"));
     assert!(!missing.exists());
 }
 

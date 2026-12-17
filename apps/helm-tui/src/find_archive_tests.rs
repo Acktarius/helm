@@ -147,6 +147,7 @@ fn archive_search_status_line_reports_archive_coverage_skips() {
                 mtime: None,
                 match_line: None,
                 match_column: None,
+                match_excerpt: None,
                 is_dir: false,
                 is_hidden: false,
                 is_symlink: false,

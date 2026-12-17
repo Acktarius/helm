@@ -48,9 +48,9 @@ fn settled(app: &mut App) -> super::SearchView {
 #[test]
 fn find_index_tui_uses_setting_labels_source_and_repeats_submitted_search_as_folders() {
     let dir = tempfile::tempdir().unwrap();
-    let mut app =
-        open_isolated_app_with_settings(dir.path(), "[find]\nuse_system_index = \"auto\"\n");
-    let logical = helm_vfs::VPath::from_os_path(dir.path()).unwrap();
+    let mut app = open_isolated_app_with_settings(dir.path(), "");
+    // Use the same canonical spelling as the startup pane for the fake index.
+    let logical = helm_vfs::VPath::from_os_path(&dir.path().canonicalize().unwrap()).unwrap();
     let root = app
         .shell
         .with_workspace_mut(|ws, _| ws.vfs_provider().to_os_path(&logical))
@@ -168,7 +168,7 @@ fn find_index_tui_uses_setting_labels_source_and_repeats_submitted_search_as_fol
 fn find_index_tui_settings_explains_the_index_and_can_reset_it() {
     let dir = tempfile::tempdir().unwrap();
     let mut app =
-        open_isolated_app_with_settings(dir.path(), "[find]\nuse_system_index = \"auto\"\n");
+        open_isolated_app_with_settings(dir.path(), "[find]\nuse_system_index = \"off\"\n");
     app.shell.with_workspace_mut(|ws, _| {
         ws.set_name_index(Arc::new(FakeNameIndex::available(BackendId::Everything)));
     });
@@ -195,14 +195,15 @@ fn find_index_tui_settings_explains_the_index_and_can_reset_it() {
 
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Char('0'));
-    assert!(screen(&mut app).contains("[Search folders]"));
+    assert!(screen(&mut app).contains("[Use index when possible]"));
 }
 
 #[test]
 fn find_index_tui_require_refusal_keeps_draft_panes_and_prior_results() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("report.txt"), b"report").unwrap();
-    let mut app = open_isolated_app_with_settings(dir.path(), "");
+    let mut app =
+        open_isolated_app_with_settings(dir.path(), "[find]\nuse_system_index = \"off\"\n");
     app.shell.with_workspace_mut(|ws, _| {
         let fake = FakeNameIndex::available(BackendId::Plocate);
         ws.set_name_index(Arc::new(fake));

@@ -292,7 +292,7 @@ fn find_outcome_submitted_query_records_every_find_start_criterion() {
 
     let expected = FindQueryInfo {
         skip_git_ignored: false,
-        index: helm_api::FindIndexMode::Off,
+        index: helm_api::FindIndexMode::Auto,
         root: text(SEARCH),
         name: text("al.*"),
         content: Some(text("needle")),
@@ -308,7 +308,7 @@ fn find_outcome_submitted_query_records_every_find_start_criterion() {
         scope: helm_api::FindScope::Custom,
         roots: vec![helm_api::FindQueryRoot {
             source: helm_api::FindSource::Walk,
-            fallback_reason: Some(helm_api::FindIndexFallbackReason::SettingOff),
+            fallback_reason: Some(helm_api::FindIndexFallbackReason::CriteriaNotSupported),
             path: text(SEARCH),
             remote: None,
         }],

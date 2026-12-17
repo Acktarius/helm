@@ -54,7 +54,7 @@ impl Workspace {
                 .favorite_health
                 .settings_publications
                 .latest()
-                .map_or(UseSystemIndex::Off, |published| {
+                .map_or(UseSystemIndex::default(), |published| {
                     published.settings.find.use_system_index
                 });
             match setting {

@@ -172,12 +172,12 @@ is refused with `SettingsInvalidChoice`, and the reason names the accepted range
 - `safety.confirm_trash` takes `true` or `false`, like `safety.confirm_permanent_delete`:
   explain the risk before turning it off. Permanent deletion from Trash (`trash.purge`
   and `trash.empty`) always requires confirmation and is not controlled by any setting.
-- `find.use_system_index` takes `off` (default) or `auto`. `auto` uses the
+- `find.use_system_index` takes `auto` (default) or `off`. `auto` uses the
   system index for supported name searches in covered local folders and searches
   other folders directly. Results can lag behind the disk. Helm checks every
   hit and reports the source. Run `helm-cli find index-status --root . --json`
   to check availability and coverage for the current folder. Run
-  `helm-cli settings set find.use_system_index auto --dry-run --json`
+  `helm-cli settings set find.use_system_index off --dry-run --json`
   to preview the setting without writing it. For one search that must use the
   index, pass `--index require` to `helm-cli find`.
 

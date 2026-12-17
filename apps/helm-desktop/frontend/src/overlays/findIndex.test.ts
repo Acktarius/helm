@@ -22,7 +22,7 @@ const coverage: FindCoverage = {
   }],
 };
 
-function mountIndex(indexStatus = status, indexCoverage = coverage) {
+function mountIndex(indexStatus = status, indexCoverage = coverage, setting: Promise<"off" | "auto"> = Promise.resolve("auto")) {
   let folderSearch = false;
   const backend = findBackend({
     hits: [{ path: root + "/report.txt" }],
@@ -37,7 +37,7 @@ function mountIndex(indexStatus = status, indexCoverage = coverage) {
   const controller = createFindController({
     query: async (q) => {
       queries.push(q);
-      if (q === "Settings") return { Settings: { find: { use_system_index: "auto" } } } as never;
+      if (q === "Settings") return { Settings: { find: { use_system_index: await setting } } } as never;
       if (typeof q === "object" && "FindIndexStatus" in q) return { FindIndexStatus: indexStatus };
       const result = await backend.query(q);
       if (folderSearch && "FindStatus" in result) {
@@ -64,6 +64,16 @@ async function changeMethod(value: string) {
   method.dispatchEvent(new Event("change", { bubbles: true }));
   await settle();
 }
+
+it("does not probe while the stored folder-only choice is still loading", async () => {
+  let finish!: (mode: "off") => void;
+  const { queries } = mountIndex(status, coverage, new Promise(resolve => { finish = resolve; }));
+  await settle();
+  finish("off");
+  await settle();
+  expect(byTestId<HTMLSelectElement>("find-search-method").value).toBe("off");
+  expect(queries.filter(q => typeof q === "object" && "FindIndexStatus" in q)).toEqual([]);
+});
 
 it("prefills Search method and asks for coverage of the draft without forcing a probe", async () => {
   const { backend, queries } = mountIndex();

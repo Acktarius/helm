@@ -27,7 +27,7 @@ export function FindIndexSettingRow(props: { initial: FindIndexSetting }) {
     setFeedback(null);
     setBusy(true);
     try {
-      const confirmed = (await updateSettings({ use_system_index: value })).find?.use_system_index ?? "off";
+      const confirmed = (await updateSettings({ use_system_index: value })).find?.use_system_index ?? "auto";
       setSaved(confirmed);
       setDraft(confirmed);
       setFeedback({ text: "Saved", failed: false });
@@ -56,8 +56,8 @@ export function FindIndexSettingRow(props: { initial: FindIndexSetting }) {
           <option value="off" selected={draft() === "off"}>Search folders</option>
           <option value="auto" selected={draft() === "auto"}>Use {indexBackendName(probe()?.backend)} when possible</option>
         </select>
-        <button type="button" class="shell-overlay__btn settings-reset-btn" disabled={busy() || (saved() === "off" && draft() === "off")}
-          aria-label="Reset fast name search to default" onClick={() => void save("off")}>Reset to default</button>
+        <button type="button" class="shell-overlay__btn settings-reset-btn" disabled={busy() || (saved() === "auto" && draft() === "auto")}
+          aria-label="Reset fast name search to default" onClick={() => void save("auto")}>Reset to default</button>
       </div>
     </div>
     <Show when={feedback()}>{result =>

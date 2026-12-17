@@ -1,0 +1,23 @@
+{
+  "change": "find-split-polish",
+  "rows": [
+    {
+      "capability": "settings-store",
+      "library": "crates/helm-core/src/settings.rs",
+      "runtimeOwner": "SettingsStore::load",
+      "reads": "v1 settings",
+      "writes": "FindSettings",
+      "uiConsumer": "helm-cli settings, TUI and desktop Find",
+      "evidence": "apps/helm-cli/tests/settings_json_dry_run.rs"
+    },
+    {
+      "capability": "desktop-find",
+      "library": "apps/helm-desktop/frontend/src/overlays/find.ts",
+      "runtimeOwner": "FindOverlay",
+      "reads": "FindWindow and recent searches",
+      "writes": "draft and result rows",
+      "uiConsumer": "Find files dialog",
+      "evidence": "FindOverlay DOM tests and WebView2"
+    }
+  ]
+}

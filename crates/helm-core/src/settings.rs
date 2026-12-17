@@ -47,7 +47,7 @@
 //! record_health = true          # off clears health, retains identity
 //! [find]
 //! record_recent_searches = false  # opt-in recent find criteria history
-//! use_system_index = "off"       # off | auto
+//! use_system_index = "auto"       # off | auto
 //! [archive]
 //! remember_passwords = "while_open" # while_open | until_exit
 //! [ops]
@@ -885,9 +885,9 @@ impl NavigationSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UseSystemIndex {
     /// Search folders by default.
-    #[default]
     Off,
     /// Use the system index for eligible searches where it covers the root.
+    #[default]
     Auto,
 }
 

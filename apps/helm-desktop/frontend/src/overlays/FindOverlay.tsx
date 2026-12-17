@@ -172,6 +172,7 @@ import {
   previewLocation,
   previewSegments,
   relativeHitLocation,
+  rootParts,
   RESULT_SORT_CHOICES,
   resultCounts,
   rootLabel,
@@ -253,11 +254,33 @@ type SearchView = "criteria" | "results";
 /** Main tab order (arrow / Home / End navigation). */
 const PAGES: readonly FindPage[] = ["search", "advanced", "saved"];
 
-/** A hit's leading glyph: folder, link arrow, or file — same choice and
- *  token size (`--row-icon`) as the panel rows. */
+/** Local path art keeps results independent of shell lookups and disk reads. */
+const fileGlyphs: Record<string, [string, string]> = {
+  rs: ["orange", "M9 14l-3 3 3 3m6-6 3 3-3 3m-2-7-2 8"],
+  ts: ["blue", "M6 15h5m-2.5 0v6m9-6h-3a1.5 1.5 0 0 0 0 3H16a1.5 1.5 0 0 1 0 3h-3"],
+  json: ["purple", "M10 13q-2 0-2 2t-2 2q2 0 2 2t2 2m4-8q2 0 2 2t2 2q-2 0-2 2t-2 2"],
+  log: ["green", "M7 14h10M7 17h7M7 20h9"],
+  md: ["blue", "M6 20v-6l3 4 3-4v6m4-6v6m-2-2 2 2 2-2"],
+  toml: ["yellow", "M6 15h12M6 20h12M10 13v4m4 1v4"],
+};
+
 function HitIcon(props: { hit: FindResultHit }) {
   const kind = (): "dir" | "file" | "symlink" =>
     props.hit.is_symlink ? "symlink" : props.hit.is_dir ? "dir" : "file";
+  if (kind() === "file") {
+    const dot = props.hit.name.lastIndexOf(".");
+    const ext = dot > 0 ? props.hit.name.slice(dot + 1).toLowerCase() : "";
+    const [color, detail] = Object.hasOwn(fileGlyphs, ext)
+      ? fileGlyphs[ext]! : ["muted", "M7 14h10M7 18h7"];
+    return (
+      <svg class="find-overlay__hit-icon find-overlay__hit-icon--file"
+        style={{ color: "var(--file-color-" + color + ")" }}
+        viewBox="0 0 24 28" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" fill="none" aria-hidden="true">
+        <path d="M4 2h10l7 7v15a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4a2 2 0 0 1 1-2Z" />
+        <path d={"M14 2v7h7 " + detail} />
+      </svg>
+    );
+  }
   return (
     <svg
       class={`find-overlay__hit-icon find-overlay__hit-icon--${kind()}`}
@@ -315,7 +338,7 @@ function HitName(props: { hit: FindResultHit; submitted: FindQueryInfo | null })
           <Segments parts={parts().tail} />
         </span>
       </Show>
-      <Show when={matchPosition(props.hit.match_line, props.hit.match_column)}>
+      <Show when={!props.hit.match_excerpt && matchPosition(props.hit.match_line, props.hit.match_column)}>
         {(position) => <span class="find-overlay__hit-name-tail">{` · Line ${position()}`}</span>}
       </Show>
     </span>
@@ -428,6 +451,30 @@ export function FindOverlay(props: FindOverlayProps) {
   const [typesError, setTypesError] = createSignal<string | null>(null);
   const [skippedOpen, setSkippedOpen] = createSignal(false);
   const [hitOpenError, setHitOpenError] = createSignal<string | null>(null);
+  const [indexPreferenceLoaded, setIndexPreferenceLoaded] = createSignal(false);
+  const [historyOpen, setHistoryOpen] = createSignal(false);
+
+  function toggleHistory() {
+    if (historyOpen()) {
+      setHistoryOpen(false);
+      return;
+    }
+    setHistoryOpen(true);
+    void controller.refreshSaved().then(() => {
+      if (historyOpen()) dialogRef?.querySelector<HTMLButtonElement>("#find-history button")?.focus();
+    });
+  }
+
+  function historyKeys(event: KeyboardEvent) {
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    event.stopPropagation();
+    const items = Array.from(dialogRef?.querySelectorAll<HTMLButtonElement>("#find-history button:enabled") ?? []);
+    const current = items.findIndex(item => item === document.activeElement);
+    const next = current + (event.key === "ArrowDown" ? 1 : -1);
+    items.at(next === items.length ? 0 : next)?.focus();
+  }
+
   /** The File type checklist is expanded. */
   const [typesOpen, setTypesOpen] = createSignal(false);
   /** The Saved page's name field, and which row is being renamed / deleted. */
@@ -512,7 +559,13 @@ export function FindOverlay(props: FindOverlayProps) {
         nameInputRef?.focus();
       }
     };
-    void controller.loadIndexDefault().catch(() => undefined);
+    // Do not probe even briefly when Settings is about to supply an explicit Off.
+    void controller.loadIndexDefault().then(() => setIndexPreferenceLoaded(true)).catch(() => undefined);
+    const outsideHistory = (event: PointerEvent) => {
+      if (historyOpen() && !(event.target as Element).closest?.(".find-overlay__name-field")) setHistoryOpen(false);
+    };
+    document.addEventListener("pointerdown", outsideHistory, true);
+    onCleanup(() => document.removeEventListener("pointerdown", outsideHistory, true));
     // File type choices come from core's versioned extension-group table.
     void controller.loadExtensionGroups().catch((err) => {
       setTypesError(err instanceof Error ? err.message : String(err));
@@ -576,6 +629,7 @@ export function FindOverlay(props: FindOverlayProps) {
   }
 
   function selectPage(next: FindPage, focusTab = false) {
+    setHistoryOpen(false);
     if (next !== "saved" && copyFrom()) {
       setCopyFrom(undefined);
       setSavedName("");
@@ -826,6 +880,7 @@ export function FindOverlay(props: FindOverlayProps) {
   };
   const indexRoots = createMemo(() => {
     const draft = snap().form;
+    if (draft.index == null && !indexPreferenceLoaded()) return null;
     if (searchMethod() === "off" || (searchMethod() === "auto" &&
         (draft.content !== "" || draft.maxDepth.trim() === "0" || draft.skipGitIgnored ||
           draft.searchArchives || draft.regex || draft.nameMode === "regex" || draft.nameTarget !== "name"))) return null;
@@ -1083,6 +1138,18 @@ export function FindOverlay(props: FindOverlayProps) {
     const choice = RESULT_SORT_CHOICES.find((entry) => entry.value === value);
     if (choice == null) return;
     void refineResults({ sort: choice.sort, descending: choice.descending });
+  }
+
+  function sortHeading(key: "name" | "size" | "modified", label: string) {
+    const active = () => snap().resultSort === key;
+    return (
+      <button type="button" classList={{ "find-overlay__order": active() }}
+        data-testid={"find-sort-" + key}
+        aria-label={"Sort by " + label + (active() ? snap().resultDescending ? ", descending" : ", ascending" : "")}
+        onClick={() => chooseSort(key + (active() && !snap().resultDescending ? ":desc" : ":asc"))}>
+        {label}{active() ? snap().resultDescending ? " ↓" : " ↑" : ""}
+      </button>
+    );
   }
 
   /** The sort choice core applied. */
@@ -1361,6 +1428,13 @@ export function FindOverlay(props: FindOverlayProps) {
       return;
     }
     if (event.key === "Escape") {
+      if (historyOpen()) {
+        event.preventDefault();
+        event.stopPropagation();
+        setHistoryOpen(false);
+        nameInputRef?.focus();
+        return;
+      }
       // Nested Escape: an open text context closes first (focus back to
       // what opened it); the dialog keeps its search, results and cursor.
       if (previewOpen() && resultsShown(page(), view())) {
@@ -1594,18 +1668,52 @@ export function FindOverlay(props: FindOverlayProps) {
                 <label class="find-overlay__label" for="find-name-input">
                   File name
                 </label>
-                <input
-                  id="find-name-input"
-                  ref={nameInputRef}
-                  class="shell-overlay__filter find-overlay__control"
-                  type="text"
-                  placeholder="*.rs; README*"
-                  value={form().name}
-                  data-testid="find-name-input"
-                  disabled={busy()}
-                  {...invalidProps("name", "find-name-error")}
-                  onInput={(e) => edit({ name: e.currentTarget.value })}
-                />
+                <div class="find-overlay__input-wrap find-overlay__name-field" onFocusOut={(event) => {
+                  if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node | null)) setHistoryOpen(false);
+                }}>
+                  <svg class="find-overlay__prefix" aria-hidden="true" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor">
+                    <path d={phosphorPaths.magnifyingGlass} />
+                  </svg>
+                  <input
+                    id="find-name-input"
+                    ref={nameInputRef}
+                    class="shell-overlay__filter find-overlay__control"
+                    type="text"
+                    autocomplete="off"
+                    spellcheck={false}
+                    placeholder="*.rs; README*"
+                    value={form().name}
+                    data-testid="find-name-input"
+                    disabled={busy()}
+                    {...invalidProps("name", "find-name-error")}
+                    onInput={(e) => edit({ name: e.currentTarget.value })}
+                  />
+                  <button type="button" class="find-overlay__inline" data-testid="find-recent-toggle"
+                    aria-label="Recent searches" title="Recent searches" aria-expanded={historyOpen()}
+                    aria-controls="find-history" disabled={busy()} onClick={toggleHistory}>
+                    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                      <path d="M3 4v6h6M3 10a9 9 0 1 1 1 7M12 7v5l4 2" />
+                    </svg>
+                  </button>
+                  <Show when={historyOpen()}>
+                    <div class="find-overlay__history" id="find-history" onKeyDown={historyKeys} role="group" aria-label="Recent searches">
+                      <strong>Recent searches</strong>
+                      <Show when={saved().recentError || !saved().recent.length}>
+                        <span>{saved().recentError ?? (saved().recording === false ? "Recent searches are off." : saved().listed ? "No recent searches yet." : "Loading…")}</span>
+                      </Show>
+                      <For each={saved().recent}>{entry =>
+                        <button type="button" data-testid="find-history-load" disabled={saved().pending}
+                          onClick={() => { setHistoryOpen(false); void loadInto(() => controller.loadRecent(entry.index)); }}>
+                          {entry.summary}
+                        </button>}
+                      </For>
+                      <button type="button" onClick={() => { selectPage("saved"); queueMicrotask(() =>
+                        dialogRef?.querySelector<HTMLButtonElement>('[data-testid="find-recent-section"] button:not(:disabled)')?.focus()); }}>
+                        Manage recent searches
+                      </button>
+                    </div>
+                  </Show>
+                </div>
                 <Show when={fieldError("name")}>
                   {(message) => (
                     <p class="find-overlay__field-error" id="find-name-error" data-testid="find-name-error" role="alert">
@@ -1619,17 +1727,33 @@ export function FindOverlay(props: FindOverlayProps) {
                 <label class="find-overlay__label" for="find-content-input">
                   Containing text
                 </label>
-                <input
-                  id="find-content-input"
-                  class="shell-overlay__filter find-overlay__control"
-                  type="text"
-                  placeholder="text inside files…"
-                  value={form().content}
-                  data-testid="find-content-input"
-                  disabled={busy()}
-                  {...invalidProps("content", "find-content-error")}
-                  onInput={(e) => edit({ content: e.currentTarget.value })}
-                />
+                <div class="find-overlay__input-wrap">
+                  <svg class="find-overlay__prefix" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                    <path d="M3 7V4h18v3M12 4v16M8 20h8" />
+                  </svg>
+                  <input
+                    id="find-content-input"
+                    class="shell-overlay__filter find-overlay__control"
+                    type="text"
+                    autocomplete="off"
+                    spellcheck={false}
+                    placeholder="text inside files…"
+                    value={form().content}
+                    data-testid="find-content-input"
+                    disabled={busy()}
+                    {...invalidProps("content", "find-content-error")}
+                    onInput={(e) => edit({ content: e.currentTarget.value })}
+                  />
+                  <div class="find-overlay__inline">
+                    <button type="button" title="Match text case" aria-label="Match text case" disabled={busy()}
+                      aria-pressed={form().contentMatchCase ?? form().matchCase}
+                      onClick={() => setCase("content", !(form().contentMatchCase ?? form().matchCase))}>Aa</button>
+                    <button type="button" title="Regular expression" aria-label="Regular expression"
+                      disabled={busy() || form().contentMode === "not_contains"}
+                      aria-pressed={form().contentMode === "regex"}
+                      onClick={() => edit({ contentMode: form().contentMode === "regex" ? "contains" : "regex" })}>.*</button>
+                  </div>
+                </div>
                 <Show when={fieldError("content")}>
                   {(message) => (
                     <p class="find-overlay__field-error" id="find-content-error" data-testid="find-content-error" role="alert">
@@ -1715,8 +1839,10 @@ export function FindOverlay(props: FindOverlayProps) {
                   Search in
                 </label>
                 <div class="find-overlay__root-row">
+                  <svg class="find-overlay__prefix" aria-hidden="true" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor"><path d={phosphorPaths.dir} /></svg>
                   <input
                     id="find-root-input"
+                    autocomplete="off"
                     ref={rootInput}
                     onBlur={() => queueMicrotask(showRootEnd)}
                     title={paneResolvedScope() ? undefined : form().root}
@@ -1914,19 +2040,24 @@ export function FindOverlay(props: FindOverlayProps) {
 
               <div class="find-overlay__field">
                 <label class="find-overlay__label" for="find-search-method">Search method</label>
-                <select
-                  id="find-search-method"
-                  class="find-overlay__select"
-                  data-testid="find-search-method"
-                  disabled={busy()}
-                  aria-invalid={fieldError("index") != null}
-                  aria-describedby={fieldError("index") ? "find-index-availability find-index-error" : "find-index-availability"}
-                  onChange={event => edit({ index: event.currentTarget.value as FindIndexMode })}
-                >
-                  <option value="off" selected={searchMethod() === "off"}>Search folders</option>
-                  <option value="auto" selected={searchMethod() === "auto"}>Auto</option>
-                  <option value="require" selected={searchMethod() === "require"}>Index only</option>
-                </select>
+                <div class="find-overlay__input-wrap">
+                  <svg class="find-overlay__prefix" aria-hidden="true" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" fill="none">
+                    <path d="M14 2 4 14h7l-1 8 10-13h-7z" />
+                  </svg>
+                  <select
+                    id="find-search-method"
+                    class="find-overlay__select"
+                    data-testid="find-search-method"
+                    disabled={busy()}
+                    aria-invalid={fieldError("index") != null}
+                    aria-describedby={fieldError("index") ? "find-index-availability find-index-error" : "find-index-availability"}
+                    onChange={event => edit({ index: event.currentTarget.value as FindIndexMode })}
+                  >
+                    <option value="off" selected={searchMethod() === "off"}>Search folders</option>
+                    <option value="auto" selected={searchMethod() === "auto"}>Auto</option>
+                    <option value="require" selected={searchMethod() === "require"}>Index only</option>
+                  </select>
+                </div>
                 <div class="find-overlay__hint find-overlay__index-availability" id="find-index-availability" data-testid="find-index-availability" role="status" hidden={searchMethod() === "off"}>
                   <Show when={indexRoots() != null} fallback={searchMethod() === "auto" ? "Auto · Folder scan" : ""}>
                   <Show when={indexStatus()} fallback={indexStatusFailed() ? "Index availability could not be checked." : "Checking index availability…"}>
@@ -2043,7 +2174,7 @@ export function FindOverlay(props: FindOverlayProps) {
               <div class="find-overlay__summary">
                 <Show
                   when={snap().query}
-                  fallback={<span class="find-overlay__summary-text">No search yet</span>}
+                  fallback={<strong class="find-overlay__summary-text">Results</strong>}
                 >
                   {(submitted) => {
                     const locations = () => submittedLocations(submitted());
@@ -2236,7 +2367,8 @@ export function FindOverlay(props: FindOverlayProps) {
                   data-testid="find-refine-input"
                   aria-label="Filter collected matches by name or path"
                   title="Narrows the matches this search already collected, by name or path. It does not search again."
-                  placeholder="Filter results by name or path"
+                  placeholder="Filter results"
+                  autocomplete="off"
                   value={refineText()}
                   aria-invalid={refineError() != null}
                   aria-describedby={refineError() != null ? "find-refine-error" : undefined}
@@ -2334,11 +2466,17 @@ export function FindOverlay(props: FindOverlayProps) {
               </Show>
 
               <Show when={viewState() === "ready"}>
-                <p class="find-overlay__state" data-testid="find-state-ready">
+                <div class="find-overlay__state find-overlay__ready" data-testid="find-state-ready">
                   {snap().errorField != null
                     ? "The search was not started. Fix the criterion marked in red, then press Search."
-                    : "Enter what to look for and press Search."}
-                </p>
+                    : <>
+                        <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                          <path d={phosphorPaths.magnifyingGlass} />
+                        </svg>
+                        <strong>Find a file or search inside it</strong>
+                        <span>Enter a file name or text and press Enter.</span>
+                      </>}
+                </div>
               </Show>
               <Show when={viewState() === "empty"}>
                 <div class="find-overlay__state" data-testid="find-state-empty">
@@ -2356,13 +2494,12 @@ export function FindOverlay(props: FindOverlayProps) {
                 </div>
               </Show>
 
-              <div class="find-overlay__head" aria-hidden="true" hidden={!listShown()}>
+              <div class="find-overlay__head" hidden={!listShown()}>
                 <span />
-                <span>Name</span>
-                <span class="find-overlay__head-location">Location</span>
-                <span class="find-overlay__head-cell--right">Size</span>
+                {sortHeading("name", "Name / folder")}
+                <span class="find-overlay__head-cell--right">{sortHeading("size", "Size")}</span>
                 <span class="find-overlay__head-cell--right find-overlay__head-modified">
-                  Modified
+                  {sortHeading("modified", "Modified")}
                 </span>
               </div>
               <ul
@@ -2380,7 +2517,11 @@ export function FindOverlay(props: FindOverlayProps) {
               >
                 <For each={snap().failed ? [] : snap().hits}>
                   {(hit) => {
-                    const location = () => displayPath(relativeHitLocation(hit.path, submittedRoots()));
+                    const location = () => {
+                      const roots = submittedRoots();
+                      const parent = relativeHitLocation(hit.path, roots);
+                      return displayPath(parent === "." && roots[0] ? rootParts(roots[0]).name : parent);
+                    };
                     const isCursor = () => highlighted()?.hit === hit.hit;
                     return (
                       <li
@@ -2400,15 +2541,20 @@ export function FindOverlay(props: FindOverlayProps) {
                         <HitIcon hit={hit} />
                         <span class="find-overlay__hit-main">
                           <HitName hit={hit} submitted={snap().query} />
-                          <span class="find-overlay__hit-sub">{location()}</span>
+                          <span class="find-overlay__hit-location">{location()}</span>
                         </span>
-                        <span class="find-overlay__hit-location">{location()}</span>
                         <span class="find-overlay__hit-size">
                           {hit.is_dir ? "—" : formatBytes(hit.size)}
                         </span>
                         <span class="find-overlay__hit-modified">
                           {formatModified(hit.mtime)}
                         </span>
+                        <Show when={hit.match_excerpt}>
+                          {excerpt => <span class="find-overlay__excerpt">
+                            <span>Line {matchPosition(hit.match_line, hit.match_column)}</span>
+                            {excerpt().before}<mark class="find-overlay__hit-match">{excerpt().matched}</mark>{excerpt().after}
+                          </span>}
+                        </Show>
                       </li>
                     );
                   }}

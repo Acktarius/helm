@@ -121,9 +121,9 @@ offer_elevated_retry = true
 # the recent-searches history beside saved-searches.json. Off by default:
 # criteria can hold private content text. Turning it off clears the history.
 record_recent_searches = false
-# Set to "auto" to use the system index for name searches on covered local
-# drives. Results may miss files changed since the index last updated.
-use_system_index = "off"
+# Auto uses the system index for covered name searches. Recent changes may
+# be missing. Set to "off" to always search folders.
+use_system_index = "auto"
 
 [archive]
 # Keep passwords in memory while an archive is open or a job still uses it.

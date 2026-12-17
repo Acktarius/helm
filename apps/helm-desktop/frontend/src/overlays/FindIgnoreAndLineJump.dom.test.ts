@@ -52,11 +52,13 @@ it("submits Git ignore only when selected and restores saved criteria", async ()
 
 it("displays the match position and opens the viewer and editor at that match", async () => {
   const { backend } = mountFind({ hits: [{ path: "/search/hit.txt" }], cursor: 0, session: 37 });
-  Object.assign(backend.hits[0]!, { match_line: 2, match_column: 3 });
+  Object.assign(backend.hits[0]!, { match_line: 2, match_column: 3, match_excerpt: { before: "a ", matched: "hit", after: " here" } });
   await typeInto("find-name-input", "*.txt");
   await clickTestId("find-start");
   await settle();
   expect(byTestId("find-hit-0").textContent).toContain("2:3");
+  expect(byTestId("find-hit-0").querySelector(".find-overlay__excerpt mark")?.textContent).toBe("hit");
+  expect(byTestId("find-hit-0").querySelector(".find-overlay__excerpt")?.textContent).toContain("a hit here");
   await clickTestId("find-view-hit");
   expect(backend.commands).toContainEqual({ Execute: { id: "view.open", args: { find_session: 37, find_hit: 0 } } });
   await key(byTestId("find-results"), "F4");
