@@ -11,3 +11,5 @@ Share Find's field surface, caret, dropdown chevron and thin blue focus treatmen
 ## Impact
 
 Desktop presentation only. No change to operations, settings, headless behavior or the API.
+
+No ADR — non-architectural change

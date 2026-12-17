@@ -694,3 +694,15 @@ When `ui.folder_tree` is `shared`, the desktop SHALL render one tree column at t
 #### Scenario: Temporary tree closes after opening
 - **WHEN** the layout is `off`, `Alt+F10` is pressed, and `Enter` opens a node
 - **THEN** the active pane navigates to the node, the temporary tree closes, and focus returns to that pane
+
+### Requirement: Shared desktop form controls
+
+Desktop forms SHALL share Find's theme-aware field edges, surfaces, caret, single-select chevron and thin blue focus indicator. Compound fields SHALL show one focus indicator. Validation, keyboard behavior, compact control layouts and active pane cues SHALL remain distinct. Forced colors SHALL allow the system to draw the select arrow and focus indicator.
+
+#### Scenario: Move through Copy with the keyboard
+- **WHEN** focus moves from Destination through Filter and Verify copies to Speed limit
+- **THEN** each control shows the shared focus treatment and the dropdown retains a visible arrow
+
+#### Scenario: Invalid field in a dialog
+- **WHEN** a field marked invalid has keyboard focus
+- **THEN** the error border and the focus indicator are both visible
