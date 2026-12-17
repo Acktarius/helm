@@ -1363,7 +1363,7 @@ export function FindOverlay(props: FindOverlayProps) {
     if (event.key === "Escape") {
       // Nested Escape: an open text context closes first (focus back to
       // what opened it); the dialog keeps its search, results and cursor.
-      if (previewOpen() && page() === "search") {
+      if (previewOpen() && resultsShown(page(), view())) {
         event.preventDefault();
         event.stopPropagation();
         closePreview();

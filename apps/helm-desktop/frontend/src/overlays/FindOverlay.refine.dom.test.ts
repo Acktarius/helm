@@ -383,6 +383,37 @@ describe("F3 text context", () => {
     expect(shown(byTestId("find-preview-open-folder"))).toBe(true);
   });
 
+  it.each(["advanced", "saved"])("lets Escape close the visible preview on %s before the dialog", async (tab) => {
+    const { onClose } = await searched();
+    document.querySelector<HTMLElement>(".find-overlay__views")!.style.display = "none";
+    document.getElementById(`find-tab-${tab}`)!.click();
+    await settle();
+    const list = byTestId("find-results");
+    list.focus();
+    await key(list, "F3");
+    expect(shown(byTestId("find-preview"))).toBe(true);
+    byTestId("find-preview-close").focus();
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    byTestId("find-preview-close").dispatchEvent(escape);
+    await settle();
+    expect(escape.defaultPrevented).toBe(true);
+    expect(maybeTestId("find-preview")).toBeNull();
+    expect(document.activeElement).toBe(list);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("leaves Escape to the dialog when narrow Criteria hides the preview", async () => {
+    await searched();
+    document.querySelector<HTMLElement>(".find-overlay__views")!.style.display = "flex";
+    await key(byTestId("find-results"), "F3");
+    expect(shown(byTestId("find-preview"))).toBe(true);
+    document.getElementById("find-view-criteria")!.click();
+    await settle();
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    byTestId("find-name-input").dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(false);
+  });
+
   it("closes first on Escape, returning focus to its trigger with results intact", async () => {
     const { onClose } = await searched();
     const toggle = byTestId<HTMLButtonElement>("find-preview-toggle");
