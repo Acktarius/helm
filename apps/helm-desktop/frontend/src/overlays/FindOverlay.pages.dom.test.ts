@@ -178,7 +178,12 @@ describe("main tabs", () => {
       const [search, advanced] = mainTabs() as [HTMLElement, HTMLElement];
       advanced.click();
       await settle();
-      expect(list.scrollTop, "the emulated browser dropped the hidden offset").toBe(0);
+      expect(shown(list)).toBe(true);
+      expect(list.scrollTop).toBe(120);
+      mainTabs()[2]!.click();
+      await settle();
+      expect(shown(list)).toBe(true);
+      expect(list.scrollTop).toBe(120);
       search.click();
       await settle();
 

@@ -76,6 +76,14 @@ impl Workspace {
                 .map(|_| RootChoice::Walk(Reason::SettingOff))
                 .collect());
         }
+        // A non-recursive listing avoids a potentially volume-wide candidate set.
+        // Explicit index-only requests still use the verifier's depth filter.
+        if mode == FindIndexMode::Auto && criteria.max_depth == Some(0) {
+            return Ok(roots
+                .iter()
+                .map(|_| RootChoice::Walk(Reason::CriteriaNotSupported))
+                .collect());
+        }
         let eligible = index_name_mode(criteria).and_then(|name_mode| {
             let backend = self.find_index.backend.as_ref().ok_or(Reason::NoBackend)?;
             Ok((backend, name_mode))

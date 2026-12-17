@@ -7,9 +7,9 @@
  * Home / End); a page area; and one shared footer carrying the status line
  * and Search/Stop on every page. The Search page puts the everyday criteria
  * in a short left column beside a results region that scrolls on its own, so
- * no criterion can take height from the results. The six everyday fields —
+ * no criterion can take height from the results. The seven everyday fields —
  * File name, Containing text, Search scope, Maximum depth (directly after
- * scope; empty = unlimited, 0 = the folder's own entries), Search in and
+ * scope; empty = unlimited, 0 = the folder's own entries), Search in, Search method and
  * File type (core's extension groups) — fit that column at the standard
  * desktop size; everything else is on Advanced, whose tab label counts its
  * active options (never the everyday ones) and the Search page summarizes
@@ -20,8 +20,8 @@
  * criterion — by the dialog (malformed or reversed bounds) or by core
  * (`InvalidFindCriteria`) — is reported on its own field with a linked
  * error, on the page that owns it, which is brought forward and focused;
- * the results on screen are kept. Advanced and Saved are full-width pages
- * that scroll on their own. When the dialog is narrow (its
+ * the results on screen are kept. Advanced and Saved scroll independently
+ * beside the same results. When the dialog is narrow (its
  * own container width, see `base.css`), Search gets explicit Criteria /
  * Results navigation; a started search shows Results, with an Edit criteria
  * route back.
@@ -147,7 +147,7 @@ import type {
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { formatBytes, formatModified } from "../panel/format";
 import { copyDisplayedPath } from "../queue/transferDetails";
-import { findSourceLabels, hasIndexResults, indexAvailabilityLabel, indexBackendName } from "./findIndex";
+import { findSourceLabels, hasIndexResults, indexAvailabilityLabel } from "./findIndex";
 import { closeShellDialog } from "./dialog";
 import {
   advancedOptionCount,
@@ -431,6 +431,8 @@ export function FindOverlay(props: FindOverlayProps) {
   /** The File type checklist is expanded. */
   const [typesOpen, setTypesOpen] = createSignal(false);
   /** The Saved page's name field, and which row is being renamed / deleted. */
+  let saveInput: HTMLInputElement | undefined;
+  const [copyFrom, setCopyFrom] = createSignal<string>();
   const [savedName, setSavedName] = createSignal("");
   const [renaming, setRenaming] = createSignal<string | null>(null);
   const [renameDraft, setRenameDraft] = createSignal("");
@@ -439,6 +441,7 @@ export function FindOverlay(props: FindOverlayProps) {
   const [discardOpen, setDiscardOpen] = createSignal(false);
   let dialogRef: HTMLDialogElement | undefined;
   let composing = false;
+  let rootInput: HTMLInputElement | undefined;
   let nameInputRef: HTMLInputElement | undefined;
   let typesToggleRef: HTMLButtonElement | undefined;
   let discardRef: HTMLButtonElement | undefined;
@@ -553,9 +556,7 @@ export function FindOverlay(props: FindOverlayProps) {
 
   /** Whether the result list is on screen for the given page/view. */
   function resultsShown(p: FindPage, v: SearchView): boolean {
-    // The narrow layout hides the Results column while Criteria is picked;
-    // the wide one shows both, so only the page matters there.
-    return p === "search" && (v === "results" || !narrowLayout());
+    return !narrowLayout() || (p === "search" && v === "results");
   }
 
   function narrowLayout(): boolean {
@@ -575,6 +576,10 @@ export function FindOverlay(props: FindOverlayProps) {
   }
 
   function selectPage(next: FindPage, focusTab = false) {
+    if (next !== "saved" && copyFrom()) {
+      setCopyFrom(undefined);
+      setSavedName("");
+    }
     if (next !== page()) showSearchState(next, view());
     // The list is core's, not a copy from when the dialog opened.
     if (next === "saved") {
@@ -614,10 +619,12 @@ export function FindOverlay(props: FindOverlayProps) {
    * with the name field focused. Never starts a search; on a refusal the
    * Saved page stays in front with the reason.
    */
-  async function loadInto(op: () => Promise<boolean>) {
+  async function loadInto(op: () => Promise<boolean>, name = "") {
     const loaded = await op();
     setTick((n) => n + 1);
     if (!loaded) return;
+    setCopyFrom(undefined);
+    setSavedName(name);
     showSearchState("search", "criteria");
     queueMicrotask(() => nameInputRef?.focus());
   }
@@ -625,12 +632,24 @@ export function FindOverlay(props: FindOverlayProps) {
   /** The Overwrite button is offered for the name that was just refused as taken. */
   const overwriteOffered = () => {
     const taken = saved().overwriteName;
-    return taken != null && taken === savedName().trim();
+    return !copyFrom() && taken != null && taken === savedName().trim();
   };
+
+  function beginSave(from?: string) {
+    if (page() !== "saved") selectPage("saved");
+    if (from || copyFrom()) setSavedName(from ? `${from} copy` : "");
+    setCopyFrom(from);
+    queueMicrotask(() => { saveInput?.focus(); saveInput?.select(); });
+  }
 
   async function saveNamed(overwrite: boolean) {
     const name = overwrite ? (saved().overwriteName ?? "") : savedName();
-    if (await controller.saveCurrent(name, overwrite)) setSavedName("");
+    const source = copyFrom();
+    const ok = source ? await controller.duplicateSaved(source, name) : await controller.saveCurrent(name, overwrite);
+    if (ok) {
+      setSavedName("");
+      setCopyFrom(undefined);
+    }
   }
 
   async function renameNamed(from: string) {
@@ -681,7 +700,7 @@ export function FindOverlay(props: FindOverlayProps) {
    * focus it; the results on screen stay.
    */
   async function startSearch() {
-    await run(() => controller.start(noIndexBackend() ? "off" : undefined));
+    await run(() => controller.start());
     const after = controller.snapshot();
     if (after.errorField != null) {
       const owner = findFieldPage(after.errorField);
@@ -789,8 +808,27 @@ export function FindOverlay(props: FindOverlayProps) {
         : null;
   const otherFolder = (): FindPaneFolder | null => props.panes?.other ?? null;
 
+  // Keep the final directory readable without moving a user's caret.
+  function showRootEnd() {
+    if (rootInput && document.activeElement !== rootInput) rootInput.scrollLeft = rootInput.scrollWidth;
+  }
+  createEffect(on([() => snap().form.root, page, view], () => queueMicrotask(showRootEnd)));
+
+  const driveRoot = () => {
+    const folder = activeFolder();
+    if (!folder || folder.remote) return undefined;
+    return displayPath(folder.path).match(/^[A-Za-z]:[\\/]/)?.[0];
+  };
+
+  const searchMethod = () => {
+    tick();
+    return snap().form.index ?? controller.indexDefault();
+  };
   const indexRoots = createMemo(() => {
     const draft = snap().form;
+    if (searchMethod() === "off" || (searchMethod() === "auto" &&
+        (draft.content !== "" || draft.maxDepth.trim() === "0" || draft.skipGitIgnored ||
+          draft.searchArchives || draft.regex || draft.nameMode === "regex" || draft.nameTarget !== "name"))) return null;
     let roots: Pick<FindRoot, "path" | "remote">[];
     if (draft.scope === "selected_folders") roots = [];
     else if (draft.scope === "both_panes") {
@@ -810,6 +848,10 @@ export function FindOverlay(props: FindOverlayProps) {
     let current = true;
     setIndexStatus(previous => previous == null ? null : { ...previous, roots: [] });
     setIndexStatusFailed(false);
+    if (roots == null) {
+      setIndexStatus(null);
+      return;
+    }
     const read = () => {
       void controller.indexStatus(JSON.parse(roots)).then(
         status => { if (current) setIndexStatus(status); },
@@ -819,12 +861,6 @@ export function FindOverlay(props: FindOverlayProps) {
     const timer = setTimeout(read, previous == null ? 0 : 180);
     onCleanup(() => { current = false; clearTimeout(timer); });
   }));
-  const backendName = () => indexBackendName(indexStatus()?.probe.backend);
-  const noIndexBackend = () => {
-    const availability = indexStatus()?.probe.availability;
-    return availability?.kind === "unavailable" && availability.reason === "no_backend";
-  };
-  const searchMethod = () => noIndexBackend() ? "off" : form().index ?? controller.indexDefault();
   const sources = createMemo(() => findSourceLabels(snap().coverage, snap().query));
 
   /** Add a folder to the list; refusals appear on the Search in field. */
@@ -1375,11 +1411,11 @@ export function FindOverlay(props: FindOverlayProps) {
       return;
     }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      // Hits move only while the results are on screen (the Search page, and
-      // its Results view in the narrow layout) — never a hidden cursor. Tabs
+      // Arrows on Advanced and Saved belong to their controls. Tabs
       // own their arrows, and inside a select or a number field arrows
       // change the value, not the hit.
       if (!resultsShown(page(), view())) return;
+      if (page() !== "search" && !target?.closest("#find-results-region")) return;
       if (target?.closest("select, [role='tablist'], input[type='number']")) {
         return;
       }
@@ -1423,6 +1459,8 @@ export function FindOverlay(props: FindOverlayProps) {
     >
       <header class="shell-overlay__header find-overlay__header">
         <h2 class="shell-overlay__title">Find files</h2>
+        <button type="button" class="shell-overlay__btn find-overlay__save" data-testid="find-save-shortcut"
+          disabled={saved().pending} onClick={() => beginSave()}>Save search</button>
         <button
           type="button"
           class="find-overlay__close"
@@ -1651,12 +1689,18 @@ export function FindOverlay(props: FindOverlayProps) {
                   data-testid="find-max-depth"
                   disabled={busy()}
                   aria-invalid={fieldError("maxDepth") != null}
-                  aria-describedby={fieldError("maxDepth") != null ? "find-max-depth-error" : undefined}
+                  aria-describedby={fieldError("maxDepth") != null ? "find-max-depth-error" : "find-depth-hint"}
                   onInput={(e) => {
                     controller.setForm({ maxDepth: e.currentTarget.value });
                     setTick((n) => n + 1);
                   }}
                 />
+                <Show when={!fieldError("maxDepth")}>
+                  <span class="find-overlay__hint" title="Leave blank for all levels. Enter 0 for this folder only." id="find-depth-hint" data-testid="find-depth-hint">
+                    {form().maxDepth.trim() === "" ? "All levels" : Number(form().maxDepth) === 0
+                      ? "This folder only" : `${form().maxDepth} level${Number(form().maxDepth) === 1 ? "" : "s"} down`}
+                  </span>
+                </Show>
                 <Show when={fieldError("maxDepth")}>
                   {(message) => (
                     <p class="find-overlay__field-error" id="find-max-depth-error" data-testid="find-max-depth-error" role="alert">
@@ -1673,6 +1717,9 @@ export function FindOverlay(props: FindOverlayProps) {
                 <div class="find-overlay__root-row">
                   <input
                     id="find-root-input"
+                    ref={rootInput}
+                    onBlur={() => queueMicrotask(showRootEnd)}
+                    title={paneResolvedScope() ? undefined : form().root}
                     class="shell-overlay__filter find-overlay__control"
                     type="text"
                     value={paneResolvedScope() ? "" : form().root}
@@ -1711,6 +1758,12 @@ export function FindOverlay(props: FindOverlayProps) {
                   >
                     Current pane
                   </button>
+                  <Show when={driveRoot()}>{root =>
+                    <button type="button" class="find-overlay__quiet-btn" data-testid="find-drive"
+                      disabled={busy()} onClick={() => edit({ scope: "custom", root: root(), roots: [] })}>
+                      Current drive ({root()})
+                    </button>
+                  }</Show>
                 </div>
                 {/* A custom search is a list: add the typed folder, or either
                     pane's; core resolves pane scopes when the search is sent. */}
@@ -1865,26 +1918,29 @@ export function FindOverlay(props: FindOverlayProps) {
                   id="find-search-method"
                   class="find-overlay__select"
                   data-testid="find-search-method"
-                  disabled={busy() || noIndexBackend()}
+                  disabled={busy()}
                   aria-invalid={fieldError("index") != null}
                   aria-describedby={fieldError("index") ? "find-index-availability find-index-error" : "find-index-availability"}
                   onChange={event => edit({ index: event.currentTarget.value as FindIndexMode })}
                 >
                   <option value="off" selected={searchMethod() === "off"}>Search folders</option>
-                  <option value="auto" selected={searchMethod() === "auto"}>Use {backendName()} when possible</option>
-                  <option value="require" selected={searchMethod() === "require"}>Only use {backendName()}</option>
+                  <option value="auto" selected={searchMethod() === "auto"}>Auto</option>
+                  <option value="require" selected={searchMethod() === "require"}>Index only</option>
                 </select>
-                <div class="find-overlay__hint find-overlay__index-availability" id="find-index-availability" data-testid="find-index-availability" role="status">
+                <div class="find-overlay__hint find-overlay__index-availability" id="find-index-availability" data-testid="find-index-availability" role="status" hidden={searchMethod() === "off"}>
+                  <Show when={indexRoots() != null} fallback={searchMethod() === "auto" ? "Auto · Folder scan" : ""}>
                   <Show when={indexStatus()} fallback={indexStatusFailed() ? "Index availability could not be checked." : "Checking index availability…"}>
                     {status => <>
-                      <span>{indexAvailabilityLabel(status().probe)}</span>
-                      <For each={status().roots ?? []}>{({ root, coverage }) =>
+                      <span>{searchMethod() === "auto" && status().probe.availability.kind === "unavailable"
+                        ? "Auto · Folder scan (index unavailable)" : indexAvailabilityLabel(status().probe)}</span>
+                      <For each={searchMethod() === "require" ? status().roots ?? [] : []}>{({ root, coverage }) =>
                         <div>{rootLabel(root)} · {coverage.kind === "covered" ? "Covered" : coverage.kind === "not_covered" ? "Not covered" : "Coverage unknown"}</div>
                       }</For>
                       <Show when={form().scope === "selected_folders"}>
                         <div>Coverage for selected folders is checked when you search.</div>
                       </Show>
                     </>}
+                  </Show>
                   </Show>
                 </div>
                 <Show when={fieldError("index")}>
@@ -1973,6 +2029,8 @@ export function FindOverlay(props: FindOverlayProps) {
                   lives in the shared footer. */}
               <button type="submit" class="find-overlay__submit" tabIndex={-1} />
             </form>
+          </div>
+        </section>
 
             <section
               id="find-results-region"
@@ -2522,8 +2580,6 @@ export function FindOverlay(props: FindOverlayProps) {
                 </button>
               </div>
             </section>
-          </div>
-        </section>
 
         <section
           id="find-page-advanced"
@@ -3052,9 +3108,10 @@ export function FindOverlay(props: FindOverlayProps) {
             </Show>
 
             <fieldset class="find-overlay__group">
-              <legend class="find-overlay__group-title">Save current criteria</legend>
+              <legend class="find-overlay__group-title">{copyFrom() ? `Copy “${copyFrom()}”` : "Save current criteria"}</legend>
               <div class="find-overlay__root-row">
                 <input
+                  ref={saveInput}
                   id="find-saved-name"
                   aria-label="Name for the saved search"
                   class="shell-overlay__filter find-overlay__control"
@@ -3077,8 +3134,11 @@ export function FindOverlay(props: FindOverlayProps) {
                   disabled={saved().pending}
                   onClick={() => void saveNamed(false)}
                 >
-                  Save current criteria
+                  {copyFrom() ? "Save copy" : "Save"}
                 </button>
+                <Show when={copyFrom()}>
+                  <button type="button" class="find-overlay__quiet-btn" onClick={() => beginSave()}>Cancel</button>
+                </Show>
                 <Show when={overwriteOffered()}>
                   <button
                     type="button"
@@ -3176,9 +3236,13 @@ export function FindOverlay(props: FindOverlayProps) {
                                       data-testid="find-saved-load"
                                       disabled={saved().pending}
                                       title="Fill the Search and Advanced pages with these criteria — nothing is run"
-                                      onClick={() => void loadInto(() => controller.loadSaved(entry.name))}
+                                      onClick={() => void loadInto(() => controller.loadSaved(entry.name), entry.name)}
                                     >
                                       Load
+                                    </button>
+                                    <button type="button" class="find-overlay__quiet-btn" data-testid="find-saved-duplicate"
+                                      disabled={saved().pending} onClick={() => beginSave(entry.name)}>
+                                      Duplicate
                                     </button>
                                     <button
                                       type="button"

@@ -89,7 +89,9 @@ export function findSourceLabels(coverage: FindCoverage | null | undefined, quer
       ].join(" · ")];
     }
     const reason = root.fallback_reason;
-    if (reason == null || reason === "setting_off") return [];
+    if (!source && !reason) return [];
+    if (reason == null || reason === "setting_off") return [`${location}Folder scan`];
+    if (reason === "criteria_not_supported" && query?.max_depth === 0) return [`${location}Folder scan · This folder only`];
     return [`${location}Searched folders: ${indexFallbackLabel(reason)}`];
   });
 }

@@ -1113,6 +1113,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn content_search_publishes_ready_prefix_before_last_read() {
+        let (provider, release_b) = GatedReadProvider::blocking("/b.txt");
+        let session = start_with_workers(
+            provider,
+            FindQuery::new(root(), "", Some("needle".into())),
+            2,
+        );
+        assert!(wait_for(
+            || session.query_window(0, 10).total == 1,
+            POLL_TIMEOUT
+        ));
+        assert_eq!(hit_paths(&session), ["/a.txt"]);
+        drop(release_b);
+        wait_complete(&session);
+        assert_eq!(hit_paths(&session), ["/a.txt", "/b.txt"]);
+    }
+
     /// A chain of single-child directories never has two tasks to run at
     /// once, so the walk must never start a second thread for it.
     #[test]
@@ -1210,16 +1228,22 @@ mod tests {
     /// `a.txt` blocks until the returned sender drops; reading `b.txt` sets
     /// `b_read`.
     struct GatedReadProvider {
-        a_gate: Mutex<Option<Receiver<()>>>,
+        blocked: &'static str,
+        gate: Mutex<Option<Receiver<()>>>,
         b_read: AtomicBool,
     }
 
     impl GatedReadProvider {
         fn new() -> (Arc<Self>, Sender<()>) {
+            Self::blocking("/a.txt")
+        }
+
+        fn blocking(blocked: &'static str) -> (Arc<Self>, Sender<()>) {
             let (tx, rx) = mpsc::channel();
             (
                 Arc::new(Self {
-                    a_gate: Mutex::new(Some(rx)),
+                    blocked,
+                    gate: Mutex::new(Some(rx)),
                     b_read: AtomicBool::new(false),
                 }),
                 tx,
@@ -1257,12 +1281,13 @@ mod tests {
         }
 
         fn read(&self, path: &VPath) -> helm_vfs::Result<ReadHandle> {
-            if path.display() == "/a.txt" {
-                let gate = lock_or_recover(&self.a_gate).take();
+            if path.display() == self.blocked {
+                let gate = lock_or_recover(&self.gate).take();
                 if let Some(gate) = gate {
                     let _ = gate.recv();
                 }
-            } else {
+            }
+            if path.display() == "/b.txt" {
                 self.b_read.store(true, Ordering::SeqCst);
             }
             struct Needle(usize);

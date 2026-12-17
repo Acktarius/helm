@@ -7302,7 +7302,12 @@ img.row__icon {
      rem-sized chrome would otherwise leave the results a strip. */
   height: min(43.75rem, calc(100vh - 2rem));
   max-height: calc(100vh - 2rem);
-  --find-criteria-width: 18.75rem;
+  --find-criteria-width: 21rem;
+}
+
+.find-overlay__save {
+  margin-left: auto;
+  margin-right: var(--space-2);
 }
 
 /* Header, main tabs and the footer bar have fixed block sizes (in rem, so
@@ -7391,14 +7396,16 @@ img.row__icon {
 }
 
 .find-overlay__pages {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: var(--find-criteria-width) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   flex: 1;
   min-height: 0;
 }
 
 .find-overlay__page {
-  flex: 1;
+  grid-area: 1 / 1;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -7422,7 +7429,8 @@ img.row__icon {
 
 .find-overlay__columns {
   display: grid;
-  grid-template-columns: var(--find-criteria-width) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   flex: 1;
   min-height: 0;
 }
@@ -7430,8 +7438,9 @@ img.row__icon {
 /* Everyday criteria: bounded by the page and scrolling on its own, so a long
    form (or enlarged text) can never take height from the results. */
 .find-overlay__criteria {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(7rem, 38%);
+  align-content: start;
   gap: var(--space-3);
   margin: 0;
   padding: var(--space-4);
@@ -7439,6 +7448,24 @@ img.row__icon {
   overflow-y: auto;
   border-right: 1px solid var(--border-subtle);
   background: var(--surface-chrome);
+}
+
+.find-overlay__criteria > * {
+  grid-column: 1 / -1;
+}
+
+.find-overlay__field:has(#find-scope),
+.find-overlay__field:has(#find-max-depth) {
+  grid-column: auto;
+}
+
+.find-overlay__root-row:has(#find-root-input) {
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+}
+
+.find-overlay__root-row #find-root-input {
+  flex-basis: 100%;
 }
 
 .find-overlay__field {
@@ -7695,6 +7722,7 @@ img.row__icon {
    container (`find-results`): the columns it can afford follow its width,
    not the window's (breakpoints at the end of this section). */
 .find-overlay__results {
+  grid-area: 1 / 2;
   container: find-results / inline-size;
   display: flex;
   flex-direction: column;
@@ -8201,17 +8229,18 @@ img.row__icon {
   margin: 0;
 }
 
-/* Advanced / Saved searches: full-width pages that scroll on their own. */
+/* Advanced and Saved searches scroll independently beside the same results. */
 .find-overlay__settings {
   min-height: 0;
   overflow-y: auto;
-  padding: var(--space-4) var(--space-6);
+  padding: var(--space-4);
+  border-right: 1px solid var(--border-subtle);
   background: var(--surface-chrome);
 }
 
 .find-overlay__settings-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-6) var(--space-8);
   align-items: start;
   margin: 0;
@@ -8291,7 +8320,8 @@ img.row__icon {
 
 .find-overlay__saved-row {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   justify-content: space-between;
   gap: var(--space-3);
   padding: var(--space-2) 0;
@@ -8316,15 +8346,14 @@ img.row__icon {
 }
 
 .find-overlay__saved-summary {
-  overflow: hidden;
+  overflow-wrap: anywhere;
   color: var(--text-secondary);
   font-size: var(--text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .find-overlay__saved-actions {
   display: flex;
+  flex-wrap: wrap;
   flex-shrink: 0;
   align-items: center;
   gap: var(--space-2);
@@ -8622,15 +8651,15 @@ img.row__icon {
 
 /* 1024×768 and similar: a narrower criteria column, results keep the rest. */
 @container find-dialog (max-width: 1000px) {
-  .find-overlay__columns {
-    --find-criteria-width: 16.5rem;
+  .find-overlay__pages {
+    --find-criteria-width: 19rem;
   }
 }
 
 /* Below ~900px of dialog width: explicit Criteria / Results navigation
    inside Search only; one column at a time, full width. Also below 40 text
    units (rem), what the two columns need side by side — the criteria's
-   18.75rem and about as much for the results — so enlarged text narrows the
+   21rem and about as much for the results — so enlarged text narrows the
    dialog the way a smaller window does: 1080px at 2x text is under 34rem,
    where two columns left the results under 500px and ~1.5 visible rows. */
 @container find-dialog (max-width: 900px) or (max-width: 40rem) {
@@ -8638,7 +8667,7 @@ img.row__icon {
     display: flex;
   }
 
-  .find-overlay__columns {
+  .find-overlay__pages {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -8650,7 +8679,13 @@ img.row__icon {
     display: none;
   }
 
-  .find-overlay__search[data-view="criteria"] .find-overlay__results {
+  .find-overlay__results {
+    grid-area: 1 / 1;
+    margin-top: 2.5rem;
+  }
+
+  .find-overlay__search[hidden] ~ .find-overlay__results,
+  .find-overlay__search[data-view="criteria"] ~ .find-overlay__results {
     display: none;
   }
 

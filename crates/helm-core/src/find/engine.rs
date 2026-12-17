@@ -1477,8 +1477,39 @@ struct DirOutcome {
     subdirs: Vec<(VPath, u32)>,
     /// Content scans of `hits` still outstanding.
     pending_scans: usize,
+    /// Pending content slots block only later hits in this directory.
+    waiting: Vec<bool>,
+    published: usize,
     /// Entries skipped instead of judged (counted when this publishes).
     skips: Vec<Skip>,
+}
+
+impl DirOutcome {
+    fn track_scans(&mut self, scans: &[(usize, VPath)]) {
+        self.pending_scans = scans.len();
+        if !scans.is_empty() {
+            self.waiting.resize(self.hits.len(), false);
+            for &(slot, _) in scans {
+                self.waiting[slot] = true;
+            }
+        }
+    }
+
+    fn publish_ready_prefix(&mut self, shared: &Shared) {
+        // Slots never shift under outstanding workers. Publish only the
+        // contiguous completed prefix, preserving discovery order and IDs.
+        let start = self.published;
+        while self.published < self.waiting.len() && !self.waiting[self.published] {
+            self.published += 1;
+        }
+        if self.published > start {
+            shared.push_hits(
+                self.hits[start..self.published]
+                    .iter_mut()
+                    .filter_map(Option::take),
+            );
+        }
+    }
 }
 
 enum Task {
@@ -1520,6 +1551,8 @@ struct Walk {
     /// directory is numbered once every directory before it has published,
     /// so walk order is root order, then breadth-first order.
     current_root: usize,
+    /// Published hits of this root only, when Auto resumes with a walk.
+    indexed_hits: Option<(bool, HashSet<VPath>)>,
     pending_roots: VecDeque<(usize, VPath)>,
     /// How many roots are walked, and the first failure of each one that
     /// could not be listed.
@@ -1551,6 +1584,7 @@ impl Walk {
             idle: 0,
             finished: false,
             current_root: root_index,
+            indexed_hits: None,
             pending_roots,
             walked_roots,
             root_failures: Vec::new(),
@@ -1585,11 +1619,12 @@ impl Walk {
     /// published (which can make new work claimable).
     fn publish(&mut self, shared: &Shared) -> bool {
         let mut published = false;
-        while let Some(next) = self.outcomes.first_entry() {
-            if *next.key() != self.next_publish
-                || next.get().pending_scans > 0
-                || shared.cancelled()
-            {
+        while let Some(mut next) = self.outcomes.first_entry() {
+            if *next.key() != self.next_publish || shared.cancelled() {
+                break;
+            }
+            if next.get().pending_scans > 0 {
+                next.get_mut().publish_ready_prefix(shared);
                 break;
             }
             let outcome = next.remove();
@@ -1597,7 +1632,14 @@ impl Walk {
                 .skipped_git_ignored
                 .fetch_add(outcome.git_ignored, Ordering::SeqCst);
             shared.record_skips(outcome.skips);
-            shared.push_hits(outcome.hits.into_iter().flatten());
+            let hits = outcome.hits.into_iter().flatten();
+            if let Some((folds, paths)) = &self.indexed_hits {
+                shared.push_hits(
+                    hits.filter(|hit| !paths.contains(&index::path_key(&hit.path, *folds))),
+                );
+            } else {
+                shared.push_hits(hits);
+            }
             for (dir, depth) in outcome.subdirs {
                 self.dirs.push_back(DirTask {
                     seq: self.next_seq,
@@ -1612,6 +1654,7 @@ impl Walk {
             published = true;
             if self.next_publish == self.next_seq {
                 // The current root is exhausted: on to the next one.
+                self.indexed_hits = None;
                 shared.finish_root(self.current_root);
                 if let Some((index, dir)) = self.pending_roots.pop_front() {
                     shared.set_root_state(index, FindRootState::Searching, None);
@@ -1727,6 +1770,7 @@ impl WalkContext {
 fn walk_worker(context: &Arc<WalkContext>) {
     let shared = &context.shared;
     let mut matchers = context.matchers.clone();
+    let mut read_buf = Vec::new();
     loop {
         let (task, start_another, spare) = {
             let mut walk = lock_or_recover(&shared.walk);
@@ -1869,7 +1913,8 @@ fn walk_worker(context: &Arc<WalkContext>) {
                 shared.work.notify_all();
             }
             Task::Scan { seq, slot, path } => {
-                let verdict = scan_file(context, &path);
+                read_buf.resize(context.chunk_size.max(1), 0);
+                let verdict = scan_file(context, &path, &mut read_buf);
                 let mut walk = lock_or_recover(&shared.walk);
                 if walk.finished {
                     return;
@@ -1890,7 +1935,8 @@ fn walk_worker(context: &Arc<WalkContext>) {
                             .skips
                             .push(Skip::new(shared, (slot, 1), || path, reason, failure));
                     }
-                    outcome.pending_scans = outcome.pending_scans.saturating_sub(1);
+                    outcome.waiting[slot] = false;
+                    outcome.pending_scans -= 1;
                 }
                 if walk.publish(shared) {
                     drop(walk);
@@ -2319,7 +2365,7 @@ fn list_dir(
     if local_scanned > 0 {
         shared.scanned.fetch_add(local_scanned, Ordering::SeqCst);
     }
-    outcome.pending_scans = scans.len();
+    outcome.track_scans(&scans);
     Ok((outcome, scans))
 }
 
@@ -2896,7 +2942,7 @@ enum ScanVerdict {
 /// over-limit files — never hits, not even negative ones: a `not_contains`
 /// hit needs [`ContentScan::NotFound`], a complete read of valid text. A
 /// cancelled scan is simply not a hit (the walk is stopping).
-fn scan_file(context: &WalkContext, path: &VPath) -> ScanVerdict {
+fn scan_file(context: &WalkContext, path: &VPath, read_buf: &mut [u8]) -> ScanVerdict {
     let Some(matcher) = &context.content_matcher else {
         return ScanVerdict::Hit(None);
     };
@@ -2910,7 +2956,7 @@ fn scan_file(context: &WalkContext, path: &VPath) -> ScanVerdict {
             content_scan(
                 &mut handle,
                 matcher,
-                context.chunk_size,
+                read_buf,
                 context.content_scan_limit,
                 || context.shared.cancelled(),
             )

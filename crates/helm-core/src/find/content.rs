@@ -242,11 +242,11 @@ impl ChunkRead for IoReader<'_> {
 pub(crate) fn content_scan(
     handle: &mut ReadHandle,
     matcher: &ContentMatcher,
-    chunk_size: usize,
+    buf: &mut [u8],
     limit: u64,
     is_cancelled: impl FnMut() -> bool,
 ) -> Result<ContentScan> {
-    scan_source(handle, matcher, chunk_size, limit, is_cancelled)
+    scan_source(handle, matcher, buf, limit, is_cancelled)
 }
 
 /// Same streaming content scan as [`content_scan`], over a borrowed
@@ -259,13 +259,19 @@ pub(crate) fn content_scan_reader(
     is_cancelled: impl FnMut() -> bool,
 ) -> Result<ContentScan> {
     let mut source = IoReader(reader);
-    scan_source(&mut source, matcher, chunk_size, limit, is_cancelled)
+    scan_source(
+        &mut source,
+        matcher,
+        &mut vec![0; chunk_size.max(1)],
+        limit,
+        is_cancelled,
+    )
 }
 
 fn scan_source(
     source: &mut impl ChunkRead,
     matcher: &ContentMatcher,
-    chunk_size: usize,
+    buf: &mut [u8],
     limit: u64,
     is_cancelled: impl FnMut() -> bool,
 ) -> Result<ContentScan> {
@@ -278,11 +284,11 @@ fn scan_source(
                 return Ok(ContentScan::Matched(ContentPosition::START));
             }
             let mut literal = LiteralScan::new(finder, *whole_words);
-            drive(source, &mut literal, chunk_size, limit, is_cancelled)
+            drive(source, &mut literal, buf, limit, is_cancelled)
         }
         ContentKind::Regex(regex) => {
             let mut lines = RegexScan::new(regex);
-            drive(source, &mut lines, chunk_size, limit, is_cancelled)
+            drive(source, &mut lines, buf, limit, is_cancelled)
         }
     }
 }
@@ -296,7 +302,13 @@ pub(crate) fn content_contains(
     is_cancelled: impl FnMut() -> bool,
 ) -> Result<bool> {
     Ok(matches!(
-        content_scan(handle, matcher, chunk_size, u64::MAX, is_cancelled)?,
+        content_scan(
+            handle,
+            matcher,
+            &mut vec![0; chunk_size.max(1)],
+            u64::MAX,
+            is_cancelled
+        )?,
         ContentScan::Matched(_)
     ))
 }
@@ -316,11 +328,11 @@ trait StreamMatch {
 fn drive(
     handle: &mut impl ChunkRead,
     matcher: &mut dyn StreamMatch,
-    chunk_size: usize,
+    buf: &mut [u8],
     limit: u64,
     mut is_cancelled: impl FnMut() -> bool,
 ) -> Result<ContentScan> {
-    let mut buf = vec![0u8; chunk_size.max(1)];
+    debug_assert!(!buf.is_empty());
     let mut inspected: u64 = 0;
     // Leading bytes proven NUL-free so far.
     let mut probed = 0usize;
@@ -333,7 +345,7 @@ fn drive(
         if is_cancelled() {
             return Ok(ContentScan::Cancelled);
         }
-        let read = handle.read_chunk(&mut buf)?;
+        let read = handle.read_chunk(buf)?;
         if read == 0 {
             break if let Some(position) = matched.or_else(|| matcher.finish()) {
                 ContentScan::Matched(position)
@@ -479,11 +491,10 @@ impl<'a> LiteralScan<'a> {
 impl StreamMatch for LiteralScan<'_> {
     fn feed(&mut self, chunk: &[u8]) -> Option<ContentPosition> {
         // Search window = overlap carry + this chunk (bytes; no UTF-8 slice).
-        let mut window = Vec::with_capacity(self.carry.len().saturating_add(chunk.len()));
-        window.extend_from_slice(&self.carry);
+        let window = &mut self.carry;
         window.extend_from_slice(chunk);
         if let Some(start) =
-            window_match(&window, self.finder, self.whole_words, self.context, false)
+            window_match(window, self.finder, self.whole_words, self.context, false)
         {
             return Some(self.position.after(&window[..start]));
         }
@@ -497,12 +508,8 @@ impl StreamMatch for LiteralScan<'_> {
             if overlap > 0 {
                 self.context = Some(window[keep_from - 1]);
             }
-            self.carry.clear();
-            self.carry.extend_from_slice(&window[keep_from..]);
-        } else {
-            // Carry grows (window not yet longer than overlap); the byte
-            // before it is unchanged.
-            self.carry = window;
+            window.copy_within(keep_from.., 0);
+            window.truncate(overlap);
         }
         None
     }

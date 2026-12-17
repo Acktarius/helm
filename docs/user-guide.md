@@ -2255,7 +2255,12 @@ to cancel active comparison work.
   Recent searches record those accepted roots; an unrepresentable native root
   reports a history-recording diagnostic rather than storing a lossy path.
 
-  **Saved** stores concrete criteria under a name. A draft still containing an
+  **Save search** opens **Saved searches** with the name field focused.
+  **Load** fills the form and keeps the saved name ready for an update.
+  **Duplicate** makes a separately named copy without changing the form.
+  On wide screens all three tabs share the same results and selection.
+
+  **Saved searches** stores concrete criteria under a name. A draft still containing an
   alias cannot be saved: replace it with the resolved folder, as the message
   requests. Refusal changes neither saved bytes nor existing results. Ordinary
   unstarted drafts remain saveable. Saving and loading only fill in the
@@ -2409,12 +2414,18 @@ separate tool. Find (**Alt+F7**) can use that list for supported name searches
 in covered local folders.
 
 On the desktop **Search** page, open **Search method**. **Search folders** is
-the default. Choose **Use Everything when possible**, for example, to use the
-index for covered folders and search the others directly. **Only use
-Everything** requires the index to cover every folder and handle the criteria
-before Find starts. Find shows the index name, availability and coverage for
-your selected folders. To change the default, open **Settings** > **General** >
+the default. Choose **Auto** to use an available index for covered folders
+and scan the rest. If the index fails or reaches its candidate limit, Auto
+scans that folder and keeps the matches already shown. **Index only**
+requires coverage for every folder and reports incomplete results if it
+reaches the limit. To change the default, open **Settings** > **General** >
 **Search** and set **Fast name search with the system index**.
+
+**Maximum depth** applies to all methods. Leave it blank for all levels.
+Enter **0** for the selected folder’s own entries or **1** to include the
+next level. Auto scans the folder directly at depth zero. Index only checks
+each candidate’s depth even if the index returns deeper paths. On Windows,
+**Current drive** fills in the active drive as a custom search location.
 
 - On **Windows**, run Everything 1.4.1 or a later 1.4 release and wait for its
   database to load. Helm can confirm coverage for indexed NTFS drives.

@@ -270,8 +270,8 @@ describe("enlarged text", () => {
     const narrowerAt1000 = [...CSS.matchAll(/--find-criteria-width:\s*([^;]+);/g)].map((match) => match[1]!.trim());
     expect(narrowerAt1000.length).toBeGreaterThanOrEqual(2);
     for (const value of narrowerAt1000) expect(value, "every criteria width scales with text").toMatch(/rem$/);
-    // At the standard size the column keeps the design's ~300px.
-    expect(px(wide!, { width: 1280, height: 800, font: 16 })).toBe(300);
+    // At the standard size the column keeps the design's 336px.
+    expect(px(wide!, { width: 1280, height: 800, font: 16 })).toBe(336);
   });
 });
 

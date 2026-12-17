@@ -172,6 +172,7 @@ export function draftFromArgs(a: Record<string, unknown>): FindCriteriaDraft {
       ? { kind: "within" as const, amount: a.modified_within_days, unit: "days" as const }
       : null);
   return {
+    ...(a.index != null ? { index: a.index as FindCriteriaDraft["index"] } : {}),
     name: typeof a.name === "string" ? a.name : "",
     content,
     content_mode:

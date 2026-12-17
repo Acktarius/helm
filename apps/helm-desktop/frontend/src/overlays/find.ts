@@ -502,6 +502,7 @@ export interface FindController {
    * unless `overwrite`. Resolves whether it was saved. The draft, the search
    * and its results are untouched either way.
    */
+  duplicateSaved: (from: string, name: string) => Promise<boolean>;
   saveCurrent: (name: string, overwrite?: boolean) => Promise<boolean>;
   /** Load a saved search into the draft only (`Query::SavedSearch`); never starts a search. */
   loadSaved: (name: string) => Promise<boolean>;
@@ -1763,6 +1764,7 @@ export function criteriaSummary(criteria: FindCriteriaDraft): string {
   );
   const groups = criteria.extension_groups ?? [];
   if (groups.length > 0) out.push(`Types: ${groups.join(", ")}`);
+  if (criteria.index != null) out.push({ off: "Search folders", auto: "Auto", require: "Index only" }[criteria.index]);
   if (criteria.max_depth != null) out.push(`Depth ${criteria.max_depth}`);
   const roots = criteria.roots ?? [];
   const first = roots[0];
@@ -2583,7 +2585,7 @@ export function createFindController(deps: {
     }
   }
 
-  function beginPolling(): void {
+  function beginPolling(delay = pollMs): void {
     // Tear down only the timer here — routing through stopPolling() would
     // commit a transient polling:false. Subscribers now repaint on every
     // commit, and that one-frame dip unmounted the overlay's progress bar,
@@ -2603,8 +2605,12 @@ export function createFindController(deps: {
       commit({ ...state, polling: true });
     }
     timer = schedule(() => {
+      // Re-arm when the window lands. Overlapping polls can invalidate a
+      // slower reply before the first matching page is ever displayed.
+      if (timer != null) unschedule(timer);
+      timer = null;
       void fetchWindow(state.offset, { fromPoll: true });
-    }, pollMs);
+    }, delay);
   }
 
   function stopBackground(): void {
@@ -2718,6 +2724,9 @@ export function createFindController(deps: {
       if (!("FindResults" in pageResult)) {
         throw new Error(`expected a FindResults result, got ${Object.keys(pageResult)[0]}`);
       }
+      // A fast index can finish just after the initial window. Check once
+      // sooner for that first hit, without increasing steady-state polling.
+      const firstEmpty = !opts.fromPoll && state.session == null && status.total === 0;
       const next = applyFindPage(status, pageResult.FindResults, state);
       // Decide continuation BEFORE committing: applyFindPage's snapshot
       // carries polling:false, and landing it as-is then correcting in a
@@ -2730,7 +2739,7 @@ export function createFindController(deps: {
         // search has no session before it lands): watch it from here.
         if (!state.open && hiddenWatch) watchInBackground();
       } else if (timer == null) {
-        beginPolling();
+        beginPolling(firstEmpty && deps.pollMs == null ? 80 : pollMs);
       }
     } catch (err) {
       if (gen !== fetchGeneration) return;
@@ -3320,12 +3329,36 @@ export function createFindController(deps: {
     return true;
   }
 
-  async function saveCurrent(name: string, overwrite = false): Promise<boolean> {
+  function savedName(name: string): string {
     const trimmed = name.trim();
-    if (trimmed === "") {
-      setSaved({ feedback: failure("Enter a name for the saved search."), overwriteName: null });
-      return false;
-    }
+    if (!trimmed) setSaved({ feedback: failure("Enter a name for the saved search."), overwriteName: null });
+    return trimmed;
+  }
+
+  async function duplicateSaved(from: string, name: string): Promise<boolean> {
+    const trimmed = savedName(name);
+    if (!trimmed) return false;
+    return savedWrite(
+      `Copying “${from}”…`,
+      async () => {
+        const result = await deps.query({ SavedSearch: { name: from } });
+        if (!("SavedSearch" in result)) throw new Error("expected SavedSearch");
+        const draft = result.SavedSearch;
+        const built = savedCriteriaArgs(formOfCriteria(draft.criteria, draft.roots, ""));
+        if ("error" in built) throw new Error(built.error);
+        await deps.dispatch({
+          Execute: { id: "find.saved.save", args: { name: trimmed, criteria: built.args } },
+        });
+      },
+      `Saved a copy as “${trimmed}”.`,
+      problem => ({ feedback: failure(`Not copied: ${problem.message}`) }),
+      "saved",
+    );
+  }
+
+  async function saveCurrent(name: string, overwrite = false): Promise<boolean> {
+    const trimmed = savedName(name);
+    if (!trimmed) return false;
     const form = state.form;
     await Promise.all(rootTexts(form).map(text => rootReads.get(text)));
     if (state.form !== form) {
@@ -3487,6 +3520,7 @@ export function createFindController(deps: {
     cancelRootTarget,
     saved: () => ({ ...savedState, entries: [...savedState.entries], recent: [...savedState.recent] }),
     refreshSaved,
+    duplicateSaved,
     saveCurrent,
     loadSaved,
     loadRecent,

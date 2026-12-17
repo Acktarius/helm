@@ -246,6 +246,36 @@ describe("Saved searches page — listing", () => {
   });
 });
 
+it("saves from Search and duplicates saved criteria without replacing the active draft or hits", async () => {
+  const criteria = { ...HERE, max_depth: 1, index: "require" as const };
+  const { backend } = await searched({ hits: HITS, saved: [{ name: "Rust", criteria }] });
+  await clickTestId("find-save-shortcut");
+  expect(document.activeElement).toBe(input("find-saved-name"));
+  expect(row("Rust").textContent).toContain("Index only");
+  await press(row("Rust"), "find-saved-duplicate");
+  expect(input("find-saved-name").value).toBe("Rust copy");
+  await typeInto("find-saved-name", "   ");
+  const before = backend.executed().length;
+  await clickTestId("find-saved-save");
+  expect(backend.executed()).toHaveLength(before);
+  expect(byTestId("find-saved-feedback").textContent).toContain("Enter a name");
+  await typeInto("find-saved-name", "Rust copy");
+  await clickTestId("find-saved-save");
+  expect(backend.savedNow().find(entry => entry.name === "Rust copy")?.criteria).toEqual(criteria);
+  expect(input("find-name-input").value).toBe("txt");
+  expect(resultRows()).toBe(2);
+  expect(backend.starts()).toHaveLength(1);
+});
+
+it("keeps the depth meaning visible while selecting a method", async () => {
+  mountFind({ hits: HITS, activePanePath: "/search" });
+  await settle();
+  await typeInto("find-max-depth", "0");
+  expect(byTestId("find-depth-hint").textContent).toMatch(/only/i);
+  await typeInto("find-max-depth", "1");
+  expect(byTestId("find-depth-hint").textContent).toContain("1 level");
+});
+
 describe("Saved searches page — Load", () => {
   it("fills the draft and goes to Search without starting or replacing anything", async () => {
     const { backend, controller } = await searched({

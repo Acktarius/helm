@@ -71,7 +71,9 @@ describe("everyday criteria", () => {
       expect(document.querySelector(`label[for="${control.id}"]`)?.textContent?.trim()).toBe(label);
     });
     const results = byTestId("find-results");
-    for (const [id] of EVERYDAY) expect(pageOf(byTestId(id))).toBe(pageOf(results));
+    for (const [id] of EVERYDAY) expect(pageOf(byTestId(id))?.id).toBe("find-page-search");
+    expect(results.closest('[role="tabpanel"]')).toBeNull();
+    expect(results.closest(".find-overlay__pages")).toBe(pageOf(byTestId("find-scope"))?.parentElement);
   });
 
   it("offers core's file types and the four search scopes", async () => {

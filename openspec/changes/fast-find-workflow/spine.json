@@ -1,0 +1,24 @@
+{
+  "change": "fast-find-workflow",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Index fallback and depth",
+      "library": "crates/helm-core/src/find/engine/index.rs",
+      "runtimeOwner": "Workspace::resolve_find_index_roots",
+      "reads": "FindCriteria and NameIndex",
+      "writes": "FindSession hits and coverage",
+      "uiConsumer": "FindOverlay",
+      "evidence": "crates/helm-core/src/workspace/find_index_worker_tests.rs"
+    },
+    {
+      "capability": "Power search",
+      "library": "apps/helm-desktop/frontend/src/overlays/find.ts",
+      "runtimeOwner": "FindOverlay",
+      "reads": "FindFormState",
+      "writes": "find.start, find.saved.save",
+      "uiConsumer": "FindOverlay",
+      "evidence": "apps/helm-desktop/frontend/src/overlays/FindOverlay.saved.dom.test.ts"
+    }
+  ]
+}

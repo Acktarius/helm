@@ -481,7 +481,7 @@ describe("Load keeps the results", () => {
     expect(byTestId("find-file-type").textContent?.trim()).toBe("Documents, Images");
     // ... and the results are exactly what they were. (jsdom counts as the
     // narrow layout, where Criteria is in front after a Load: open Results.)
-    expect(list.scrollTop, "the emulated browser dropped the hidden offset").toBe(0);
+    expect(list.scrollTop, "the results remain visible on Saved").toBe(90);
     document.getElementById("find-view-results")!.click();
     await settle();
     expect(shown(byTestId("find-results"))).toBe(true);

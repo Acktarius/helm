@@ -145,7 +145,7 @@ describe("the Advanced page", () => {
     await settle();
     const summary = byTestId("find-advanced-summary");
     expect(shown(summary)).toBe(true);
-    expect(pageOf(summary)).toBe(pageOf(byTestId("find-results")));
+    expect(pageOf(summary)).toBe(pageOf(byTestId("find-scope")));
     expect(summary.textContent).toContain("Exact name");
     expect(summary.textContent).toContain("No hidden");
     expect(summary.textContent).toContain("Skip folders: .git; node_modules; target");

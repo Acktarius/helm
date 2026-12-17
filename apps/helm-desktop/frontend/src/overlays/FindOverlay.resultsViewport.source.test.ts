@@ -40,7 +40,7 @@ import {
  * incidental markup:
  *
  * - main Search / Advanced / Saved searches tabs exist as one ARIA tablist;
- * - the everyday fields and the results region share the Search tab panel,
+ * - the everyday fields share Search beside the persistent results region,
  *   as two separate layout columns laid side by side, each scrolling on its
  *   own — so no amount of criteria can take height from the results;
  * - Advanced criteria live in a different tab panel from the results.
@@ -96,12 +96,13 @@ describe("Find dialog main tabs (screenshot cases: ready, results, Advanced)", (
 });
 
 describe("Search page keeps everyday criteria beside the results (screenshot cases: ready, results)", () => {
-  it("puts name, content and location fields in the same tab panel as the results region", () => {
+  it("keeps name, content and location on Search beside the shared results", () => {
     const results = only("find-results");
-    const panel = pageOf(results);
-    expect(panel, "the results region must sit inside the Search page (a main tab panel)").toBeDefined();
+    expect(pageOf(results)).toBeUndefined();
+    const panel = pageOf(only("find-scope"));
+    expect(panel).toBeDefined();
     for (const id of ["find-name-input", "find-content-input", "find-root-input"]) {
-      expect(pageOf(only(id)), `${id} must share the results' main page`).toBe(panel);
+      expect(pageOf(only(id)), `${id} must share the Search page`).toBe(panel);
     }
   });
 
@@ -140,7 +141,7 @@ describe("Search page keeps everyday criteria beside the results (screenshot cas
 describe("Advanced criteria cannot collapse the results (screenshot case: Advanced expanded)", () => {
   it("renders size and modified criteria in a different tab panel from the results region", () => {
     const resultsPanel = pageOf(only("find-results"));
-    expect(resultsPanel, "the results region must sit inside a tab panel").toBeDefined();
+    expect(resultsPanel, "results must stay available across tab switches").toBeUndefined();
     for (const id of ["find-size-min", "find-size-max", "find-modified"]) {
       const panel = pageOf(only(id));
       expect(panel, `${id} must live on a tab panel (the Advanced page)`).toBeDefined();

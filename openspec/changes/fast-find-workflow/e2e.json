@@ -1,0 +1,17 @@
+{
+  "change": "fast-find-workflow",
+  "steps": [
+    {
+      "name": "Headless workspace Find routing",
+      "cmd": "cargo test -p helm-core --lib --jobs 2 find_index_worker_ -- --test-threads=2",
+      "expect": "passed",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "Desktop Find interaction",
+      "cmd": "node apps/helm-desktop/frontend/node_modules/vitest/vitest.mjs run --root apps/helm-desktop/frontend --maxWorkers=2 FindOverlay",
+      "expect": "passed",
+      "timeoutMs": 180000
+    }
+  ]
+}

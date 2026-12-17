@@ -212,7 +212,69 @@ fn find_index_worker_limits_across_alternatives() {
 }
 
 #[test]
-fn find_index_worker_falls_back_only_before_candidates_in_auto() {
+fn find_index_worker_auto_depth_zero_never_queries_the_index() {
+    let (mut ws, _) = indexed_workspace(fixture());
+    let backend = Arc::new(scripted(vec![]));
+    ws.set_name_index(backend.clone());
+    let registry = build_registry().unwrap();
+    registry
+        .dispatch(
+            &mut ws,
+            "find.start",
+            json!({"name":"*.txt","index":"auto","max_depth":0}),
+        )
+        .unwrap();
+    wait_for_find(&ws);
+    assert_eq!(hits(&ws), BTreeSet::from(["/report.txt".into()]));
+    assert_eq!(backend.calls().probe, 0);
+    assert_eq!(backend.calls().query, 0);
+    registry
+        .dispatch(
+            &mut ws,
+            "find.start",
+            json!({"name":"*.txt","index":"require","max_depth":0}),
+        )
+        .unwrap();
+    wait_for_find(&ws);
+    assert_eq!(backend.calls().query, 1);
+    assert!(hits(&ws).is_empty());
+}
+
+#[test]
+fn find_index_worker_auto_recovers_truncated_root_once() {
+    let root = native_root();
+    let vfs = FakeVfs::builder()
+        .dir("/")
+        .file("/first.txt", 1)
+        .file("/second.txt", 2)
+        .build();
+    let (mut ws, _) = indexed_workspace(vfs);
+    let backend = scripted(vec![root.join("first.txt"); CANDIDATE_LIMIT + 1]);
+    ws.set_name_index(Arc::new(backend));
+    build_registry()
+        .unwrap()
+        .dispatch(
+            &mut ws,
+            "find.start",
+            json!({"name":"*.txt","index":"auto"}),
+        )
+        .unwrap();
+    wait_for_find(&ws);
+    let status = ws.find_session().unwrap().status();
+    assert_eq!(status.total, 2);
+    assert_eq!(
+        hits(&ws),
+        BTreeSet::from(["/first.txt".into(), "/second.txt".into()])
+    );
+    assert_eq!(status.outcome, FindOutcome::Exhausted);
+    assert_eq!(
+        status.coverage.roots[0].fallback_reason,
+        Some(Reason::IndexLimitReached)
+    );
+}
+
+#[test]
+fn find_index_worker_auto_recovers_after_provider_errors() {
     for (mode, fault, hits_expected, outcome, reason) in [
         (
             "auto",
@@ -231,8 +293,8 @@ fn find_index_worker_falls_back_only_before_candidates_in_auto() {
         (
             "auto",
             QueryFault::FailAfter(1),
-            0,
-            FindOutcome::CompleteFromIndex,
+            1,
+            FindOutcome::Exhausted,
             Reason::IndexQueryFailed,
         ),
         (

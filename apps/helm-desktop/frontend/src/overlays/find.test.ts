@@ -178,6 +178,23 @@ describe("createFindController", () => {
     expect(snap.polling).toBe(false);
   });
 
+  it("checks once for early matches then resumes the normal bounded poll interval", async () => {
+    const waiting = findFixture({ rows: [], total: 0, complete: false, phase: "Streaming" });
+    const done = findFixture({ rows: [hitRow("/search/a.txt")], total: 1, complete: true, phase: "Complete" });
+    const session = steppedSession([waiting, waiting, done]);
+    const find = createFindController({ query: session.query, dispatch: async () => null });
+    find.setForm({ name: "*.txt", root: "/search" });
+    find.setOpen(true);
+    await find.start();
+    await vi.advanceTimersByTimeAsync(80);
+    expect(session.fetches()).toBe(2);
+    await vi.advanceTimersByTimeAsync(FIND_POLL_MS - 1);
+    expect(session.fetches()).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(find.snapshot().hits[0]?.path).toBe("/search/a.txt");
+    assertEveryFindQueryBounded(session.queries);
+  });
+
   it("polls status and results every FIND_POLL_MS while open until complete", async () => {
     const pageStreaming = findFixture({
       rows: [hitRow("/search/a.txt")],

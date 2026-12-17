@@ -71,11 +71,12 @@ it("prefills Search method and asks for coverage of the draft without forcing a 
   const method = byTestId<HTMLSelectElement>("find-search-method");
   expect(method.value).toBe("auto");
   expect([...method.options].map((option) => option.label)).toEqual([
-    "Search folders", "Use Everything when possible", "Only use Everything",
+    "Search folders", "Auto", "Index only",
   ]);
   expect(queries).toContainEqual({ FindIndexStatus: { roots: [{ path: root }] } });
-  expect(byTestId("find-index-availability").textContent).toContain(root + " · Covered");
   await changeMethod("require");
+  await settle();
+  expect(byTestId("find-index-availability").textContent).toContain(root + " · Covered");
   expect(backend.starts()).toEqual([]);
 });
 
@@ -110,10 +111,14 @@ it("keeps the submitted label and rows on refusal and retries the submitted crit
   expect(byTestId("find-footer").textContent?.trim()).toMatch(/^Complete ·/);
 });
 
-it("explains an unavailable index and disables the method on a platform without a backend", async () => {
+it("keeps methods selectable and only details an unavailable index for Index only", async () => {
   const fix = "Use Search folders on this platform.";
   mountIndex({ probe: { availability: { kind: "unavailable", reason: "no_backend", fix } } });
   await settle();
-  expect(byTestId<HTMLSelectElement>("find-search-method").disabled).toBe(true);
+  expect(byTestId<HTMLSelectElement>("find-search-method").disabled).toBe(false);
+  expect(byTestId("find-index-availability").textContent).toContain("Folder scan");
+  await changeMethod("require");
   expect(byTestId("find-index-availability").textContent).toContain(fix);
+  await changeMethod("off");
+  expect(byTestId("find-index-availability").hidden).toBe(true);
 });

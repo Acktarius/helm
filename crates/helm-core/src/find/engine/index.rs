@@ -39,12 +39,33 @@ pub(super) enum Next {
     Done,
 }
 
+pub(super) fn path_key(candidate: &VPath, folds: bool) -> VPath {
+    if folds {
+        VPath::from_segments(
+            candidate
+                .segments()
+                .iter()
+                .map(|name| {
+                    name.as_os_str().to_str().map_or_else(
+                        || name.clone(),
+                        |text| VfsName::from(text.chars().map(simple_upper).collect::<String>()),
+                    )
+                })
+                .collect(),
+        )
+    } else {
+        candidate.clone()
+    }
+}
+
 pub(super) fn search(
     context: &WalkContext,
     matchers: &mut Matchers,
     task: &DirTask,
     plan: &IndexRoot,
 ) -> Next {
+    // Roots run sequentially. Only materialize a deduplication set on recovery.
+    let first_hit = lock_or_recover(&context.shared.hits).len();
     let mut verifier = Verifier {
         context,
         matchers,
@@ -62,8 +83,7 @@ pub(super) fn search(
         }
         // The cap is spent but alternatives remain: they may hold more hits.
         if remaining == 0 {
-            verifier.partial(Reason::IndexLimitReached, None);
-            break;
+            return verifier.recover(plan, first_hit, Reason::IndexLimitReached, None);
         }
         let request = QueryRequest {
             root: &plan.native,
@@ -86,8 +106,7 @@ pub(super) fn search(
             Ok(QueryEnd::Exhausted) => {}
             Ok(QueryEnd::Cancelled) | Err(IndexError::Cancelled) => break,
             Ok(QueryEnd::LimitReached) => {
-                verifier.partial(Reason::IndexLimitReached, None);
-                break;
+                return verifier.recover(plan, first_hit, Reason::IndexLimitReached, None);
             }
             Err(error) => {
                 let reason = match &error {
@@ -101,13 +120,6 @@ pub(super) fn search(
                 if context.shared.cancelled() {
                     break;
                 }
-                if remaining == CANDIDATE_LIMIT && plan.fallback_to_walk {
-                    let mut roots = lock_or_recover(&context.shared.roots);
-                    let root = &mut roots[task.root];
-                    root.source = FindSource::Walk;
-                    root.fallback_reason = Some(reason);
-                    return Next::Walk;
-                }
                 let failure = CoreError::FindIndexUnavailable {
                     root: Box::new(FindRoot {
                         path: task.dir.display(),
@@ -116,8 +128,7 @@ pub(super) fn search(
                     reason,
                     detail: error.to_string(),
                 };
-                verifier.partial(reason, Some(failure));
-                break;
+                return verifier.recover(plan, first_hit, reason, Some(failure));
             }
         }
     }
@@ -157,7 +168,26 @@ impl Verifier<'_> {
         }
     }
 
-    fn partial(&self, reason: Reason, failure: Option<CoreError>) {
+    fn recover(
+        &self,
+        plan: &IndexRoot,
+        first_hit: usize,
+        reason: Reason,
+        failure: Option<CoreError>,
+    ) -> Next {
+        let shared = &self.context.shared;
+        if plan.fallback_to_walk && !shared.cancelled() {
+            let paths = lock_or_recover(&shared.hits)[first_hit..]
+                .iter()
+                .map(|hit| path_key(&hit.path, self.folds))
+                .collect();
+            lock_or_recover(&shared.walk).indexed_hits = Some((self.folds, paths));
+            let mut roots = lock_or_recover(&shared.roots);
+            let root = &mut roots[self.task.root];
+            root.source = FindSource::Walk;
+            root.fallback_reason = Some(reason);
+            return Next::Walk;
+        }
         let mut roots = lock_or_recover(&self.context.shared.roots);
         let root = &mut roots[self.task.root];
         root.partial = true;
@@ -166,6 +196,7 @@ impl Verifier<'_> {
         if let FindSource::Index { limited, .. } = &mut root.source {
             *limited = reason == Reason::IndexLimitReached;
         }
+        Next::Done
     }
 
     fn verify(&mut self, native: &Path) -> Option<FindHit> {
@@ -174,25 +205,7 @@ impl Verifier<'_> {
             shared.scanned.fetch_add(1, Ordering::SeqCst);
             return None;
         };
-        let key = if self.folds {
-            VPath::from_segments(
-                candidate
-                    .segments()
-                    .iter()
-                    .map(|name| {
-                        name.as_os_str().to_str().map_or_else(
-                            || name.clone(),
-                            |text| {
-                                VfsName::from(text.chars().map(simple_upper).collect::<String>())
-                            },
-                        )
-                    })
-                    .collect(),
-            )
-        } else {
-            candidate.clone()
-        };
-        if !self.seen.insert(key) {
+        if !self.seen.insert(path_key(&candidate, self.folds)) {
             return None;
         }
         shared.scanned.fetch_add(1, Ordering::SeqCst);
