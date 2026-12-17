@@ -16,3 +16,7 @@ Repeated folder notes obscure the largest candidates. Users need to compare size
 ## Impact
 
 Add optional query and response fields to the shared API, regenerate the schema and update the TUI caller. Cover the CLI workspace and desktop. No new dependencies or cleanup policy changes.
+
+## Decision record
+
+No ADR — non-architectural change
