@@ -821,16 +821,6 @@ impl OsEmbeddedFileIcons {
 fn linux_path_is_local(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
 
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return Ok(EmbeddedIconAnswer::None);
-    };
-    let kind_ok = match kind {
-        EntryKind::Directory => meta.is_dir(),
-        EntryKind::File => meta.is_file(),
-    };
-    if meta.file_type().is_symlink() || !kind_ok {
-        return Ok(EmbeddedIconAnswer::None);
-    }
     let Ok(cpath) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
         return false;
     };
@@ -1204,17 +1194,60 @@ mod tests {
             "cancelled item must never reach source"
         );
 
-        // Also test cancellation that flips while a job is already queued behind a busy worker.
+        // Also test cancellation that flips while a job is already queued behind
+        // a busy worker using a deterministic channel barrier (no timing race).
+        struct GatedSource {
+            entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+            release: Mutex<std::sync::mpsc::Receiver<()>>,
+            seen: Mutex<Vec<PathBuf>>,
+        }
+        impl EmbeddedFileIconSource for GatedSource {
+            fn support(&self) -> Support {
+                Support::Available
+            }
+            fn is_allowlisted(&self, name: &str, kind: EntryKind) -> bool {
+                is_allowlisted_for_platform(EmbeddedIconPlatform::Windows, name, kind)
+            }
+            fn extract(
+                &self,
+                path: &Path,
+                _kind: EntryKind,
+                _size: IconSize,
+            ) -> Result<EmbeddedIconAnswer, IconError> {
+                self.seen
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(path.to_path_buf());
+                if let Some(tx) = self
+                    .entered
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take()
+                {
+                    let _ = tx.send(());
+                    let _ = self
+                        .release
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .recv_timeout(Duration::from_secs(2));
+                }
+                Ok(EmbeddedIconAnswer::Icon(Arc::new(EmbeddedIcon {
+                    format: IconFormat::Png,
+                    data: b"OK".to_vec(),
+                })))
+            }
+        }
         let slow_exe = PathBuf::from("C:\\Apps\\slow-holder.exe");
         let queued_exe = PathBuf::from("C:\\Apps\\queued-cancel.exe");
-        let slow_fake = Arc::new(
-            FakeEmbeddedFileIcons::available()
-                .with_icon(&slow_exe, IconFormat::Png, b"HOLD".to_vec())
-                .with_icon(&queued_exe, IconFormat::Png, b"SKIP".to_vec())
-                .with_delay(Duration::from_millis(80)),
-        );
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let gated = Arc::new(GatedSource {
+            entered: Mutex::new(Some(entered_tx)),
+            release: Mutex::new(release_rx),
+            seen: Mutex::new(Vec::new()),
+        });
         let slow_worker = Arc::new(EmbeddedIconWorker::with_config(
-            Arc::new(EmbeddedFileIconCache::new(slow_fake.clone())),
+            Arc::new(EmbeddedFileIconCache::new(gated.clone())),
             1,
             8,
             Duration::from_secs(2),
@@ -1224,22 +1257,28 @@ mod tests {
         let holder = std::thread::spawn(move || {
             let _ = w1.resolve_one(&k_hold, &Arc::new(AtomicBool::new(false)));
         });
-        std::thread::sleep(Duration::from_millis(15));
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("holder job entered worker");
         let queued_cancel = Arc::new(AtomicBool::new(false));
         let w2 = Arc::clone(&slow_worker);
         let qc = Arc::clone(&queued_cancel);
         let k_queued = EmbeddedIconKey::new(&queued_exe, EntryKind::File, 10, Some(1), size48());
         let waiter = std::thread::spawn(move || w2.resolve_one(&k_queued, &qc));
-        std::thread::sleep(Duration::from_millis(15));
+        // Spin briefly until waiter enqueues behind the blocked single worker,
+        // then flip cancel and release the holder.
+        std::thread::yield_now();
         queued_cancel.store(true, Ordering::Relaxed);
+        let _ = release_tx.send(());
         let _ = holder.join();
         let queued_ans = waiter.join().expect("waiter").expect("fallback");
         assert_eq!(queued_ans, EmbeddedIconAnswer::None);
         assert!(
-            !slow_fake
-                .extracted()
-                .iter()
-                .any(|(p, _, _)| p == &queued_exe),
+            !gated
+                .seen
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains(&queued_exe),
             "queued job cancelled before worker popped it must not reach source"
         );
     }

@@ -16,6 +16,10 @@ const marks = {
   archive: "M112 112H128V128H112ZM128 128H144V144H128ZM112 144H128V160H112ZM128 160H144V176H128ZM112 176H128V192H112Z",
   pdf: "M88 112H132A32 32 0 0 1 132 176H104V200H88ZM104 128V160H132A16 16 0 0 0 132 128Z",
   table: "M72 112H184V200H72ZM88 128V144H112V128ZM128 128V144H168V128ZM88 160V184H112V160ZM128 160V184H168V160Z",
+  executable: "M80 124L120 156L80 188L70 176L95 156L70 136ZM128 176H180V192H128Z",
+  binary: "M84 120H116V152H84ZM140 120H172V152H140ZM84 164H116V196H84ZM140 164H172V196H140Z",
+  config: "M76 132H112V148H76ZM136 132H180V148H136ZM112 124H136V156H112ZM76 172H144V188H76ZM168 172H180V188H168ZM144 164H168V196H144Z",
+  shortcut: "M92 188L156 124H120V108H184V172H168V136L104 200Z",
 };
 const groups: [keyof typeof marks, string][] = [
   ["text", "txt md markdown log rst rtf"],
@@ -26,6 +30,10 @@ const groups: [keyof typeof marks, string][] = [
   ["archive", "zip gz bz2 xz tar 7z rar zst"],
   ["pdf", "pdf"],
   ["table", "csv tsv xls xlsx ods"],
+  ["executable", "exe msi com scr app appimage bat cmd ps1"],
+  ["binary", "bin dat pak dll so dylib sys lib o obj a wasm db sqlite sqlite3"],
+  ["config", "ini cfg conf env properties lock"],
+  ["shortcut", "lnk url desktop"],
 ];
 const artwork = new Map(groups.flatMap(([kind, extensions]) =>
   extensions.split(" ").map((extension) => [extension, phosphorPaths.file + marks[kind]] as const),
@@ -102,6 +110,84 @@ export async function resolveThemed(
   const answers = unique.map(({ key }) => [key, pending.get(key) ?? delivered.get(key)] as const);
   if (asked) await asked;
   const art = new IconDataCache<string>(ICON_BATCH_SIZE, iconStringBytes);
+  for (const [key, answer] of answers) {
+    const src = await answer;
+    if (src) art.set(key, src);
+  }
+  return art.snapshot();
+}
+
+// ----------------------------------------- per-file embedded icon channel ---
+export const EMBEDDED_ICON_BATCH_SIZE = 8;
+
+export interface EmbeddedIconRequest {
+  readonly key: string;
+  readonly cacheKey: string;
+  readonly name: string;
+  readonly size: number;
+  readonly mtime: number | null;
+  readonly is_dir?: boolean;
+}
+
+// Separate from `delivered` so executable-heavy folders cannot evict shared
+// per-type icons.
+const embeddedDelivered = new IconDataCache<string | null>(512, iconStringBytes);
+const embeddedPending = new Map<string, Promise<string | null>>();
+const MAX_EMBEDDED_PENDING = 2 * EMBEDDED_ICON_BATCH_SIZE;
+
+/** Resolve bounded per-file embedded icons for visible allowlisted local rows. */
+export async function resolveEmbedded(
+  tab: number,
+  generation: number,
+  requests: readonly EmbeddedIconRequest[],
+): Promise<ReadonlyMap<string, string>> {
+  const unique = [...new Map(
+    requests
+      .slice(0, EMBEDDED_ICON_BATCH_SIZE)
+      .filter(({ key, cacheKey }) => key.length <= MAX_TYPE_KEY_UNITS && cacheKey.length <= MAX_TYPE_KEY_UNITS)
+      .map(request => [request.cacheKey, request]),
+  ).values()];
+  let wanted = unique.filter(({ cacheKey }) => !embeddedDelivered.has(cacheKey) && !embeddedPending.has(cacheKey));
+  while (embeddedPending.size + wanted.length > MAX_EMBEDDED_PENDING) {
+    await Promise.race(embeddedPending.values());
+    wanted = unique.filter(({ cacheKey }) => !embeddedDelivered.has(cacheKey) && !embeddedPending.has(cacheKey));
+  }
+  let asked: Promise<void> | undefined;
+  if (wanted.length > 0) {
+    const batch = new IconDataCache<string | null>(EMBEDDED_ICON_BATCH_SIZE, iconStringBytes);
+    asked = (async () => {
+      try {
+        const resolved = await invoke<{ key: string; src: string }[]>("resolve_embedded_file_icons", {
+          tab,
+          generation,
+          requests: wanted.map(({ cacheKey, name, size, mtime, is_dir }) => ({
+            key: cacheKey,
+            name,
+            size,
+            mtime,
+            ...(is_dir ? { is_dir: true } : {}),
+          })),
+          sizePx: THEMED_ICON_REQUEST_PX,
+        });
+        for (const { cacheKey } of wanted) {
+          const src = resolved.find(answer => answer.key === cacheKey)?.src ?? null;
+          if (!batch.set(cacheKey, src)) batch.set(cacheKey, null);
+        }
+        for (const [cacheKey, src] of batch.snapshot()) embeddedDelivered.set(cacheKey, src);
+      } catch (error) {
+        for (const { cacheKey } of wanted) embeddedDelivered.set(cacheKey, null);
+        throw error;
+      }
+    })();
+    for (const { cacheKey } of wanted) {
+      embeddedPending.set(cacheKey, asked.then(() => batch.get(cacheKey) ?? null, () => null));
+    }
+    const release = () => { for (const { cacheKey } of wanted) embeddedPending.delete(cacheKey); };
+    void asked.then(release, release);
+  }
+  const answers = unique.map(({ key, cacheKey }) => [key, embeddedPending.get(cacheKey) ?? embeddedDelivered.get(cacheKey)] as const);
+  if (asked) await asked;
+  const art = new IconDataCache<string>(EMBEDDED_ICON_BATCH_SIZE, iconStringBytes);
   for (const [key, answer] of answers) {
     const src = await answer;
     if (src) art.set(key, src);

@@ -69,7 +69,7 @@ import {
   isRenameRow,
   type RenameTarget,
 } from "./inlineRename";
-import { bundledArt, createFileTypeIcons, fileTypeKey, themedArt, usableThemedSrc, type FileTypeArt } from "./fileTypeIcons";
+import { bundledArt, createFileTypeIcons, embeddedIconKey, fileTypeKey, themedArt, usableThemedSrc, type FileTypeArt } from "./fileTypeIcons";
 import { createTabBoundPanelProjection } from "./tabBoundPanelProjection";
 import type { PointerModifiers } from "./pointerRoute";
 import { createPaneBackgroundPointer } from "./backgroundPointer";
@@ -1130,10 +1130,14 @@ export function FilePanel(props: FilePanelProps) {
   });
   const [iconPaths, setIconPaths] = createSignal<ReadonlyMap<string, FileTypeArt>>(new Map());
   const fileIcons = createFileTypeIcons({ publish: setIconPaths });
-  createEffect(() => fileIcons.setWindow(
-    `${props.tab}:${props.chromeIdentity}:${window_()?.generation ?? ""}`,
-    rows(),
-  ));
+  createEffect(() => {
+    const win = window_();
+    fileIcons.setWindow(
+      `${props.tab}:${props.chromeIdentity}:${win?.generation ?? ""}`,
+      rows(),
+      win ? { tab: props.tab, generation: win.generation, scopeKey: props.chromeIdentity } : undefined,
+    );
+  });
   onCleanup(() => fileIcons.dispose());
   // Workspace total is only a bootstrap size. The first bounded response
   // replaces it for every rendered and requested listing decision. This is
@@ -2356,7 +2360,7 @@ export function FilePanel(props: FilePanelProps) {
                           <EntryIcon
                             row={entry().row}
                             path={bundledArt(iconPaths().get(fileTypeKey(entry().row)))}
-                            src={themedArt(iconPaths().get(fileTypeKey(entry().row)))}
+                            src={themedArt(iconPaths().get(embeddedIconKey(entry().row))) ?? themedArt(iconPaths().get(fileTypeKey(entry().row)))}
                           />
                           </Show>
                           {/* The inline editor replaces the name TEXT of the

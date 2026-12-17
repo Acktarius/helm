@@ -297,24 +297,26 @@ fn shared_embedded_worker() -> &'static EmbeddedIconWorker {
     })
 }
 
-type TabCancelMap = Mutex<HashMap<u64, (u64, Arc<AtomicBool>)>>;
+type TabCancelMap = Mutex<HashMap<u64, Arc<AtomicBool>>>;
 
-/// Track one cancellation flag per `(tab, generation)`. When a tab advances to
-/// a new generation, the old generation's token is flipped so queued items from
-/// the departed directory are skipped without touching disk.
-fn embedded_cancel_token(tab: u64, generation: u64) -> Arc<AtomicBool> {
-    static TOKENS: OnceLock<TabCancelMap> = OnceLock::new();
-    let map = TOKENS.get_or_init(|| Mutex::new(HashMap::new()));
+/// Supersede any prior embedded-icon batch for `tab` (whether from a previous
+/// generation or an earlier scroll viewport in the same generation) and return
+/// a fresh cancellation token for the accepted live batch.
+///
+/// Must be called *only after* verifying `(tab, generation)` is still live so a
+/// stale concurrent request can never cancel the active directory's batch.
+fn supersede_tab_cancel_token(map: &TabCancelMap, tab: u64) -> Arc<AtomicBool> {
     let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some((seen_gen, token)) = guard.get(&tab) {
-        if *seen_gen == generation {
-            return Arc::clone(token);
-        }
-        token.store(true, Ordering::Relaxed);
-    }
     let next = Arc::new(AtomicBool::new(false));
-    guard.insert(tab, (generation, Arc::clone(&next)));
+    if let Some(previous) = guard.insert(tab, Arc::clone(&next)) {
+        previous.store(true, Ordering::Relaxed);
+    }
     next
+}
+
+fn shared_tab_cancel_map() -> &'static TabCancelMap {
+    static TOKENS: OnceLock<TabCancelMap> = OnceLock::new();
+    TOKENS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// Resolve per-file embedded icons for a bounded batch of visible allowlisted
@@ -335,11 +337,13 @@ pub async fn resolve_embedded_file_icons(
             ),
         });
     }
-    let cancel = embedded_cancel_token(tab, generation);
     let dir_os_path = state.local_tab_directory_os_path(tab, generation);
     if dir_os_path.is_none() {
+        // Stale generation or non-local tab: return empty without cancelling
+        // whatever live batch the tab is currently running.
         return Ok(Vec::new());
     }
+    let cancel = supersede_tab_cancel_token(shared_tab_cancel_map(), tab);
     tauri::async_runtime::spawn_blocking(move || {
         resolve_embedded_batch(
             shared_embedded_worker(),
@@ -804,5 +808,21 @@ mod tests {
             vec!["ok"]
         );
         assert_eq!(fake.extracted().len(), 1);
+    }
+
+    #[test]
+    fn supersede_tab_cancel_token_cancels_previous_batch_for_same_tab_only() {
+        let map: TabCancelMap = Mutex::new(HashMap::new());
+        let tab1_first = supersede_tab_cancel_token(&map, 1);
+        let tab2_first = supersede_tab_cancel_token(&map, 2);
+        assert!(!tab1_first.load(Ordering::Relaxed));
+        assert!(!tab2_first.load(Ordering::Relaxed));
+
+        // Successor batch for tab 1 (e.g., scroll within same generation or nav)
+        // cancels tab 1's previous batch without touching tab 2.
+        let tab1_second = supersede_tab_cancel_token(&map, 1);
+        assert!(tab1_first.load(Ordering::Relaxed));
+        assert!(!tab1_second.load(Ordering::Relaxed));
+        assert!(!tab2_first.load(Ordering::Relaxed));
     }
 }

@@ -237,3 +237,68 @@ it("forwards a folder's loaded kind and exact name to the desktop bridge", async
     requests: [request], sizePx: catalog.THEMED_ICON_REQUEST_PX,
   });
 });
+
+describe("expanded bundled fallback artwork and embedded icon catalog", () => {
+  it("provides distinct bundled fallback artwork for unregistered executable, binary, config, and shortcut extensions", async () => {
+    const catalog = await freshCatalog();
+    const exe = catalog.lookup("exe");
+    const bin = catalog.lookup("bin");
+    const pak = catalog.lookup("pak");
+    const dat = catalog.lookup("dat");
+    const ini = catalog.lookup("ini");
+    const lnk = catalog.lookup("lnk");
+    const json = catalog.lookup("json");
+
+    expect(exe).not.toBeNull();
+    expect(bin).not.toBeNull();
+    expect(pak).toBe(bin);
+    expect(dat).toBe(bin);
+    expect(ini).not.toBeNull();
+    expect(lnk).not.toBeNull();
+    expect(json).not.toBeNull();
+    expect(new Set([exe, bin, ini, lnk, json]).size).toBe(5);
+  });
+
+  it("invokes resolve_embedded_file_icons with tab, generation, and bounded coalesced caching", async () => {
+    const catalog = await freshCatalog();
+    invoke.mockResolvedValue([
+      { key: "scopeA\u0000AppLauncher.exe\u00001024\u0000100", src: "data:image/png;base64,QUJD" },
+    ]);
+
+    const req = {
+      key: "/embedded/AppLauncher.exe\u00001024\u0000100",
+      cacheKey: "scopeA\u0000AppLauncher.exe\u00001024\u0000100",
+      name: "AppLauncher.exe",
+      size: 1024,
+      mtime: 100,
+    };
+    const first = await catalog.resolveEmbedded(7, 42, [req]);
+    expect(first).toEqual(new Map([[req.key, "data:image/png;base64,QUJD"]]));
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith("resolve_embedded_file_icons", {
+      tab: 7,
+      generation: 42,
+      requests: [{
+        key: req.cacheKey,
+        name: "AppLauncher.exe",
+        size: 1024,
+        mtime: 100,
+      }],
+      sizePx: catalog.THEMED_ICON_REQUEST_PX,
+    });
+
+    // Second request for same cacheKey hits resident embedded cache without another IPC call.
+    const second = await catalog.resolveEmbedded(7, 42, [req]);
+    expect(second).toEqual(first);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    // Same filename in a different directory scope uses a distinct cacheKey and asks again.
+    const otherScope = { ...req, cacheKey: "scopeB\u0000AppLauncher.exe\u00001024\u0000100" };
+    invoke.mockResolvedValueOnce([
+      { key: otherScope.cacheKey, src: "data:image/png;base64,WFlZ" },
+    ]);
+    const third = await catalog.resolveEmbedded(8, 1, [otherScope]);
+    expect(third).toEqual(new Map([[otherScope.key, "data:image/png;base64,WFlZ"]]));
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+});

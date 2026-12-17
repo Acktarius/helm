@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import type { FileTypeArt, FileTypeRequest } from "./fileTypeIcons";
+import type { EmbeddedIconRequest, FileTypeArt, FileTypeRequest } from "./fileTypeIcons";
 import {
   bundledArt,
   createFileTypeIcons,
+  embeddedIconKey,
   fileTypeKey,
+  isEmbeddedIconCandidate,
   themedArt,
   usableThemedSrc,
+  EMBEDDED_ICON_BATCH_SIZE,
   ICON_BATCH_SIZE,
   ICON_WINDOW_LIMIT,
 } from "./fileTypeIcons";
@@ -284,5 +287,96 @@ describe("directory and extensionless icon wiring", () => {
     ];
     expect(new Set(keys).size).toBe(keys.length);
     expect(keys.every(Boolean)).toBe(true);
+  });
+});
+
+describe("embedded per-file icon scheduling", () => {
+  it("identifies allowlisted self-iconized rows and excludes symlinks and ordinary files", () => {
+    expect(isEmbeddedIconCandidate({ name: "AppLauncher.exe", is_dir: false, is_symlink: false })).toBe(true);
+    expect(isEmbeddedIconCandidate({ name: "App.lnk", is_dir: false, is_symlink: false })).toBe(true);
+    expect(isEmbeddedIconCandidate({ name: "Safari.app", is_dir: true, is_symlink: false })).toBe(true);
+    expect(isEmbeddedIconCandidate({ name: "Firefox.desktop", is_dir: false, is_symlink: false })).toBe(true);
+    expect(isEmbeddedIconCandidate({ name: "link.exe", is_dir: false, is_symlink: true })).toBe(false);
+    expect(isEmbeddedIconCandidate({ name: "ffmpeg.dll", is_dir: false, is_symlink: false })).toBe(false);
+    expect(isEmbeddedIconCandidate({ name: "data.json", is_dir: false, is_symlink: false })).toBe(false);
+    expect(isEmbeddedIconCandidate({ name: "folder", is_dir: true, is_symlink: false })).toBe(false);
+  });
+
+  it("upgrades visible local executables in bounded batches while keeping per-type artwork intact and dropping stale deliveries", async () => {
+    const jobs = new Map<number, () => void>();
+    let seq = 0;
+    let resolvePending!: (value: ReadonlyMap<string, string>) => void;
+    const resolveEmbedded = vi.fn((_tab: number, _gen: number, requests: readonly EmbeddedIconRequest[]) => {
+      if (requests.some((r) => r.name === "slow.exe")) {
+        return new Promise<ReadonlyMap<string, string>>((resolve) => { resolvePending = resolve; });
+      }
+      return Promise.resolve<ReadonlyMap<string, string>>(
+        new Map(requests.map((r) => [r.key, `data:image/png;base64,EMB:${r.name}`])),
+      );
+    });
+    const publish = vi.fn();
+    const icons = createFileTypeIcons({
+      publish,
+      load: () => Promise.resolve({
+        lookup: (ext) => `bundled:${ext}`,
+        resolveThemed: (reqs) => Promise.resolve(new Map(reqs.map((r) => [r.key, `data:image/png;base64,TYPE:${r.key}`]))),
+        resolveEmbedded,
+      }),
+      schedule: (job) => { const id = ++seq; jobs.set(id, job); return () => { jobs.delete(id); }; },
+    });
+    const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
+    const drain = async () => {
+      for (let guard = 0; jobs.size > 0 && guard < 200; guard++) {
+        const next = jobs.entries().next().value;
+        if (next) { jobs.delete(next[0]); next[1](); }
+        await settle();
+      }
+    };
+
+    const rows = [
+      ...Array.from({ length: 10 }, (_, i) => ({ name: `app${i}.exe`, is_dir: false, is_symlink: false, size: 100 + i, mtime: 50 })),
+      { name: "lib.dll", is_dir: false, is_symlink: false, size: 500, mtime: 50 },
+    ];
+    icons.setWindow("1:local:/apps:1", rows, { tab: 1, generation: 1, scopeKey: "local:/apps" });
+    await drain();
+
+    expect(resolveEmbedded).toHaveBeenCalledTimes(2);
+    expect(resolveEmbedded.mock.calls[0]![2].length).toBeLessThanOrEqual(EMBEDDED_ICON_BATCH_SIZE);
+    const art = publish.mock.lastCall![0] as ReadonlyMap<string, FileTypeArt>;
+    expect(themedArt(art.get(embeddedIconKey(rows[0]!)))).toBe("data:image/png;base64,EMB:app0.exe");
+    expect(themedArt(art.get(fileTypeKey(rows[0]!)))).toBe("data:image/png;base64,TYPE:exe");
+    expect(art.has(embeddedIconKey(rows[10]!))).toBe(false);
+
+    const slowRow = { name: "slow.exe", is_dir: false, is_symlink: false, size: 42, mtime: 7 };
+    icons.setWindow("1:local:/dirA:2", [slowRow], { tab: 1, generation: 2, scopeKey: "local:/dirA" });
+    await drain();
+    const otherRow = { name: "other.txt", is_dir: false, is_symlink: false, size: 10, mtime: 8 };
+    icons.setWindow("1:local:/dirB:3", [otherRow], { tab: 1, generation: 3, scopeKey: "local:/dirB" });
+    resolvePending(new Map([[embeddedIconKey(slowRow), "data:image/png;base64,STALE"]]));
+    await settle();
+    await drain();
+
+    const afterNav = publish.mock.lastCall![0] as ReadonlyMap<string, FileTypeArt>;
+    expect(afterNav.has(embeddedIconKey(slowRow))).toBe(false);
+    expect(themedArt(afterNav.get(fileTypeKey(otherRow)))).toBe("data:image/png;base64,TYPE:txt");
+  });
+
+  it("does not request embedded icons when no local tab/generation context is supplied", async () => {
+    const resolveEmbedded = vi.fn(() => Promise.resolve(new Map<string, string>()));
+    const jobs = new Map<number, () => void>();
+    let seq = 0;
+    const icons = createFileTypeIcons({
+      publish: vi.fn(),
+      load: () => Promise.resolve({ lookup: () => null, resolveEmbedded }),
+      schedule: (job) => { const id = ++seq; jobs.set(id, job); return () => { jobs.delete(id); }; },
+    });
+    icons.setWindow("remote", [{ name: "app.exe", is_dir: false, is_symlink: false, size: 1, mtime: 1 }]);
+    for (let i = 0; i < 10 && jobs.size > 0; i++) {
+      const next = jobs.entries().next().value;
+      if (next) { jobs.delete(next[0]); next[1](); }
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    expect(resolveEmbedded).not.toHaveBeenCalled();
   });
 });
