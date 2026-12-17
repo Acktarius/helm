@@ -239,7 +239,21 @@ try {
   phase = "open a folder and pin the other";
   await command("Managed Folders");
   const openRow = await selectFolder(fixture.move.name);
-  await expect(openRow).toContainText(`Keep until ${date}`);
+  await expect(openRow.locator("meter")).toBeVisible();
+  await expect(view.locator("aside")).toContainText(fixture.move.name);
+  await expect(view.locator("aside dt").filter({ hasText: "Keep until" })).toBeVisible();
+  await expect(view.locator("aside")).toContainText(date);
+  if (process.env.HELM_CAPTURE_DIR) {
+    await view.screenshot({path:join(process.env.HELM_CAPTURE_DIR, "managed-folders.png")});
+  }
+  await keyboard.press("/");
+  const filter = view.getByRole("searchbox", { name: "Filter folders" });
+  await expect(filter).toBeFocused();
+  await filter.fill(fixture.move.name);
+  await expect(folders.getByRole("option")).toHaveCount(1);
+  await expect(openRow).toBeVisible();
+  await keyboard.press("ArrowDown");
+  await expect(folders).toBeFocused();
   await keyboard.press("Enter");
   await expect(view).toBeHidden();
   await expect(pane("left").getByRole("option", { name: fixture.move.marker, exact: true })).toBeVisible();

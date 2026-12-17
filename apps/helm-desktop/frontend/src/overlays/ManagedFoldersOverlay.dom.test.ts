@@ -11,6 +11,7 @@ vi.mock("../coreCommandGateway", () => ({ execute }));
 
 let dispose: (() => void) | undefined;
 const pageSize = 25;
+const defaultView = { sort: "size", descending: true, filter: "" };
 const folder: ManagedFolderReport = {
   path: "/managed/expired",
   kind: "scratch",
@@ -89,6 +90,7 @@ afterEach(() => {
 it("loads one bounded report page, keeps native actions on the selected folder and switches groups", async () => {
   const callbacks = mount();
   await vi.waitFor(() => expect(textOnScreen()).toContain("keep time elapsed"));
+  expect(button("Worktrees 0").disabled).toBe(false);
   for (const detail of ["scratch", "forge", "12 days", "2.0 KB", "Keep until"]) {
     expect(textOnScreen()).toContain(detail);
   }
@@ -103,10 +105,54 @@ it("loads one bounded report page, keeps native actions on the selected folder a
   await vi.waitFor(() => expect(textOnScreen()).toContain("expired"));
   expect(query.mock.calls.filter(([request]) => request.ManagedReportWindow).map(([request]) => request.ManagedReportWindow))
     .toEqual([
-      { group: "reclaimable", offset: 0, limit: pageSize },
-      { group: "reclaimable", offset: pageSize, limit: pageSize },
-      { group: "active", offset: 0, limit: pageSize },
+      { group: "reclaimable", offset: 0, limit: pageSize, view: defaultView },
+      { group: "reclaimable", offset: pageSize, limit: pageSize, view: defaultView },
+      { group: "active", offset: 0, limit: pageSize, view: defaultView },
     ]);
+});
+
+it("compares measured sizes, keeps reasons in the inspector and shows the global estimate while filtering", async () => {
+  query.mockImplementation(async (request: Query) => {
+    if (request === "ManagedMutation") return { ManagedMutation: { state: "idle" } };
+    const data = report("reclaimable", 0).ManagedReportWindow;
+    return { ManagedReportWindow: { ...data,
+      summary: {
+        matching: { bytes: 4096, unknown: 1, largest: 4096, largestThree: 4096 },
+        reclaimable: { bytes: 8192, unknown: 2 },
+      },
+      rows: [...data.rows, { group: "reclaimable", root: "managed",
+        folder: { ...folder, path: "S:\\tmp\\second", size: { state: "pending" }, reasons: ["Scan incomplete"] } }],
+    } };
+  });
+  mount();
+  await vi.waitFor(() => expect(textOnScreen()).toContain("8.0 KB"));
+  const options = document.querySelectorAll('[role="option"]');
+  expect(options.item(0).textContent).not.toContain("keep time elapsed");
+  expect(options.item(0).querySelector("meter")?.value).toBe(2048);
+  expect(options.item(0).querySelector("meter")?.max).toBe(4096);
+  expect(options.item(1).textContent).toContain("Unknown");
+  expect(options.item(1).querySelector("meter")).toBeNull();
+  expect(document.querySelector("aside")?.textContent).not.toContain("% of reclaimable space");
+  key("ArrowDown");
+  expect(document.querySelector("aside")?.textContent).toContain("Scan incomplete");
+  expect(textOnScreen()).toContain("2 unknown");
+  button("Age").click();
+  const input = document.querySelector<HTMLInputElement>('input[type=search]')!;
+  input.focus();
+  input.value = "second";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await vi.waitFor(() => expect(query).toHaveBeenCalledWith({ ManagedReportWindow: {
+    group: "reclaimable", offset: 0, limit: pageSize, view: { sort: "age", descending: true, filter: "second" },
+  } }));
+  expect(document.activeElement).toBe(input);
+  expect(textOnScreen()).toContain("8.0 KB");
+  key("Escape");
+  expect(input.value).toBe("");
+  expect(document.querySelector('[aria-label="Sort by Age, descending"]')).not.toBeNull();
+  input.value = "second";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  button("Review Plan").click();
+  expect(execute).toHaveBeenCalledWith("managed.plan", {});
 });
 
 it("pages on scroll without appending and discards a late page from a different group", async () => {
@@ -133,6 +179,33 @@ it("pages on scroll without appending and discards a late page from a different 
   await Promise.resolve();
   expect(textOnScreen()).not.toContain("later-page");
   expect(document.querySelectorAll('[role="option"]')).toHaveLength(1);
+});
+
+it("shows a folder's share only when the overall estimate is complete", async () => {
+  const data = report("reclaimable", 0).ManagedReportWindow;
+  const sizes = { bytes: 8192, largest: 4096, largestThree: 7168, unknown: 0 };
+  query.mockImplementation(async (request: Query) => request === "ManagedMutation"
+    ? { ManagedMutation: { state: "idle" } }
+    : { ManagedReportWindow: { ...data, summary: { matching: sizes, reclaimable: sizes } } });
+  mount();
+  await vi.waitFor(() => expect(textOnScreen()).toContain("Largest 3 folders"));
+  expect(textOnScreen()).toContain("7.0 KB");
+  expect(document.querySelector("aside")?.textContent).toContain("25% of reclaimable space");
+  button("Active 1").click();
+  await vi.waitFor(() => expect(textOnScreen()).toContain("8.0 KB measured"));
+  expect(textOnScreen()).not.toContain("Largest 3 folders");
+});
+
+it("offers an immediate undo for a keep without depending on the new selection", async () => {
+  mount();
+  await vi.waitFor(() => button("Keep folder"));
+  button("Keep folder").click();
+  await vi.waitFor(() => button("Undo"));
+  button("Undo").click();
+  await vi.waitFor(() => expect(execute.mock.calls).toEqual([
+    ["managed.pin", { path: folder.path }],
+    ["managed.unpin", { path: folder.path }],
+  ]));
 });
 
 it("refreshes the report after keep and release commands", async () => {

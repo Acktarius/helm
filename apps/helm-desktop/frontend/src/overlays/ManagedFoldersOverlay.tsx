@@ -5,7 +5,7 @@ import { execute } from "../coreCommandGateway";
 import type {
   ManagedFolderGroup, ManagedFolderReport, ManagedIntakeAction, ManagedIntakeChoice,
   ManagedIntakeReport, ManagedMutation, ManagedPlanWindow, ManagedQuarantineWindow,
-  ManagedReportWindow, ManagedScanReport, ManagedVerdict,
+  ManagedReportView, ManagedReportWindow, ManagedScanReport, ManagedVerdict,
 } from "../generated/api";
 import { displayPath, displayPathText } from "../nativePath";
 import { formatBytes } from "../panel/format";
@@ -47,15 +47,8 @@ function dateTime(value: string): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
-function folderDetails(folder: ManagedFolderReport): string[] {
-  return [
-    folder.kind,
-    folder.size.state === "known" ? formatBytes(folder.size.bytes) : "Measuring size",
-    age(folder.ageSeconds),
-    folder.retainUntil ? `Keep until ${dateTime(folder.retainUntil)}` : undefined,
-    folder.producer ? `Produced by ${folder.producer}` : undefined,
-    folder.pins.includes("user") ? "Kept by you" : undefined,
-  ].filter((detail): detail is string => !!detail);
+function folderName(path: string) {
+  return displayPath(path).split(/[\\/]/).pop() || displayPath(path);
 }
 
 function folderReasons(folder: ManagedFolderReport): string[] {
@@ -89,12 +82,15 @@ export function ManagedFoldersOverlay(props: {
 }) {
   const [section, setSection] = createSignal<Section>(props.initialSection ?? "folders");
   const [group, setGroup] = createSignal<ManagedFolderGroup>("reclaimable");
+  const [view, setView] = createSignal<ManagedReportView>({ sort: "size", descending: true, filter: "" });
   const [counts, setCounts] = createSignal<ManagedReportWindow["counts"]>();
+  const [estimate, setEstimate] = createSignal<NonNullable<ManagedReportWindow["summary"]>["reclaimable"]>();
   const [page, setPage] = createSignal<Page>();
   const [offset, setOffset] = createSignal(0);
   const [highlight, setHighlight] = createSignal(0);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal("");
+  const [lastPin, setLastPin] = createSignal<{ path: string; pinned: boolean }>();
   const [acting, setActing] = createSignal(false);
   const [scanning, setScanning] = createSignal(false);
   const [intakeProgress, setIntakeProgress] = createSignal<{
@@ -115,6 +111,7 @@ export function ManagedFoldersOverlay(props: {
   const [scanChecked, setScanChecked] = createSignal<Record<string, boolean>>({});
   const [intakeReport, setIntakeReport] = createSignal<ManagedIntakeReport>();
   let dialog: HTMLDialogElement | undefined;
+  let filterInput: HTMLInputElement | undefined;
   let list: HTMLUListElement | undefined;
   let pageRevision = 0;
   let mutationRevision = 0;
@@ -125,13 +122,11 @@ export function ManagedFoldersOverlay(props: {
   let disposed = false;
 
   const busy = () => acting() || mutation().state === "pending";
-  const rows = createMemo(() => {
+  const rows = createMemo<Array<{ path: string; folder?: ManagedFolderReport; meta?: string; reasons?: string[] }>>(() => {
     const current = page();
     switch (current?.section) {
       case "folders": return current.data.rows.map(({ folder }) => ({
-        path: folder.path,
-        meta: folderDetails(folder).join(" · "),
-        reasons: folderReasons(folder),
+        path: folder.path, folder,
       }));
       case "plan": return current.data.rows.map(row => ({
         path: row.path,
@@ -147,10 +142,12 @@ export function ManagedFoldersOverlay(props: {
     }
   });
   const total = () => page()?.data.total ?? 0;
-  const selectedFolder = () => {
+  const report = () => {
     const current = page();
-    return current?.section === "folders" ? current.data.rows[highlight()]?.folder : undefined;
+    return current?.section === "folders" ? current.data : undefined;
   };
+  const summary = () => report()?.summary;
+  const selectedFolder = () => report()?.rows[highlight()]?.folder;
   const selectedReceipt = () => {
     const current = page();
     return current?.section === "quarantine" ? current.data.rows[highlight()]?.receipt : undefined;
@@ -182,7 +179,7 @@ export function ManagedFoldersOverlay(props: {
     switch (target) {
       case "folders": {
         const reply = await query({ ManagedReportWindow: {
-          group: selectedGroup, offset: start, limit: PAGE_SIZE, ...(refresh ? { refresh } : {}),
+          group: selectedGroup, view: view(), offset: start, limit: PAGE_SIZE, ...(refresh ? { refresh } : {}),
         } });
         if ("ManagedReportWindow" in reply) {
           const data = reply.ManagedReportWindow;
@@ -237,6 +234,7 @@ export function ManagedFoldersOverlay(props: {
       }
       if (result.section === "folders") {
         setCounts(result.data.counts);
+        setEstimate(result.data.summary?.reclaimable);
         props.onReclaimableCount?.(result.data.counts.reclaimable ?? 0);
       }
       setPage(result);
@@ -249,6 +247,8 @@ export function ManagedFoldersOverlay(props: {
   }
 
   function showPage(target: Section, start = 0, refresh = false) {
+    setLastPin(undefined);
+    if (refresh || section() !== "folders" || acting()) setEstimate(undefined);
     clearTimeout(pageTimer);
     setSection(target);
     setPage(undefined);
@@ -293,17 +293,25 @@ export function ManagedFoldersOverlay(props: {
     }
   }
 
+  function changeView(next: ManagedReportView) {
+    setView(next);
+    showPage("folders");
+  }
+
+  function sortBy(sort: ManagedReportView["sort"]) {
+    changeView({ ...view(), sort, descending: view().sort === sort ? !view().descending : sort !== "name" });
+  }
+
   function openFolder() {
     const folder = selectedFolder();
     if (folder) void run(() => execute("managed.open", { path: folder.path }), props.onOpenFolder);
   }
 
-  function changeKeep() {
-    const folder = selectedFolder();
-    if (!folder) return;
-    const id = folder.pins.includes("user") ? "managed.unpin" : "managed.pin";
-    void run(() => execute(id, { path: folder.path }), () => {
+  function changeKeep(path: string, pinned: boolean, undo = false) {
+    const id = pinned ? "managed.pin" : "managed.unpin";
+    void run(() => execute(id, { path }), () => {
       showPage("folders", offset());
+      if (!undo) setLastPin({ path, pinned });
       focusList();
     });
   }
@@ -365,6 +373,14 @@ export function ManagedFoldersOverlay(props: {
   function onListKey(event: KeyboardEvent) {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     switch (event.key) {
+      case "Escape":
+        if (section() !== "folders" || !view().filter) return;
+        changeView({ ...view(), filter: "" });
+        break;
+      case "/":
+        if (section() !== "folders") return;
+        filterInput?.focus();
+        break;
       case "ArrowUp": select(highlight() - 1); break;
       case "ArrowDown": select(highlight() + 1); break;
       case "Home": select(0); break;
@@ -385,6 +401,8 @@ export function ManagedFoldersOverlay(props: {
 
   function openScanSection() {
     clearTimeout(pageTimer);
+    ++pageRevision;
+    setPage(undefined);
     setSection("scan");
     setLoading(false);
     setError("");
@@ -615,24 +633,77 @@ export function ManagedFoldersOverlay(props: {
     clearInterval(intakePollTimer);
   });
 
+  function shareOfEstimate(folder: ManagedFolderReport) {
+    const sizes = estimate();
+    if (group() !== "reclaimable" || !sizes?.bytes || sizes.unknown || folder.size.state !== "known") return "";
+    const share = 100 * folder.size.bytes / sizes.bytes;
+    return ` · ${share > 0 && share < 1 ? "<1" : Math.round(share)}% of reclaimable space`;
+  }
+
+  function operations() {
+    const result = mutation();
+    props.onOperations(result.state === "restored" ? result.job ?? undefined : undefined);
+  }
+
+  function Pager() {
+    return <Show when={total() > 0}>
+      <div class="managed-folders__pager managed-folders__numbers">
+        <span>{offset() + 1}–{offset() + rows().length} of {total()}</span>
+        <Show when={total() > PAGE_SIZE}>
+          <button type="button" class="shell-overlay__btn" aria-label="Previous page"
+            disabled={!canPage(-1)} onClick={() => { turnPage(-1); focusList(); }}>
+            <Glyph name="arrowLeft" class="managed-icon" />
+          </button>
+          <button type="button" class="shell-overlay__btn" aria-label="Next page"
+            disabled={!canPage(1)} onClick={() => { turnPage(1); focusList(); }}>
+            <Glyph name="arrowRight" class="managed-icon" />
+          </button>
+        </Show>
+      </div>
+    </Show>;
+  }
+
   return (
-    <dialog ref={dialog} class="shell-overlay managed-folders" data-testid="managed-folders"
+    <dialog ref={dialog} class="shell-overlay managed-folders" data-testid="managed-folders" data-section={section()}
       aria-labelledby="managed-folders-title" onClose={props.onClose}>
       <header class="shell-overlay__header">
-        <h2 class="shell-overlay__title" id="managed-folders-title">Managed Folders</h2>
+        <div class="managed-folders__toolbar">
+          <h2 class="shell-overlay__title" id="managed-folders-title">Managed Folders</h2>
+          <Show when={section() === "folders"}>
+            <button type="button" class="shell-overlay__btn" disabled={busy()}
+              data-testid="managed-tab-scan" onClick={openScanSection}>
+              <Glyph name="folderPlus" class="managed-icon" />Scan &amp; Move
+            </button>
+            <button type="button" class="shell-overlay__btn" disabled={busy()}
+              data-testid="managed-folders-quarantine" onClick={() => showSection("quarantine")}>
+              <Glyph name="provArchive" class="managed-icon" />Quarantine
+            </button>
+            <button type="button" class="shell-overlay__btn" data-testid="managed-folders-operations" onClick={operations}>
+              <Glyph name="emptyQueue" class="managed-icon" />Operations
+            </button>
+            <button type="button" class="shell-overlay__btn" disabled={busy() || loading()} aria-label="Refresh" title="Refresh"
+              onClick={() => { showPage("folders", offset(), true); focusList(); }}>
+              <Glyph name="arrowClockwise" class="managed-icon" />
+            </button>
+            <button type="button" class="shell-overlay__btn" aria-label="Close" title="Close" onClick={props.onClose}>
+              <Glyph name="close" class="managed-icon" />
+            </button>
+          </Show>
+        </div>
         <Show when={section() === "folders"}>
           <div class="managed-folders__groups" role="group" aria-label="Folder groups">
             <For each={GROUPS}>{([id, label]) =>
-              <button type="button" class="shell-overlay__btn" aria-pressed={group() === id}
+              <button type="button" class="shell-overlay__btn" aria-pressed={group() === id} classList={{ "managed-folders__blocked": id === "blocked" }}
                 data-testid={`managed-folders-group-${id}`} disabled={busy()}
-                onClick={() => { setGroup(id); showSection("folders"); }}>
-                {label}<Show when={counts()}> {counts()?.[id] ?? 0}</Show>
+                onClick={() => { setGroup(id); setView({ ...view(), filter: "" }); showSection("folders"); }}>
+                {label} <span>{counts() ? counts()?.[id] ?? 0 : "…"}</span>
               </button>
             }</For>
           </div>
         </Show>
         <Show when={section() === "plan"}>
           <h3>Review Plan</h3>
+          <p class="shell-overlay__hint">This plan covers all managed folders. Moving folders to quarantine frees no space until deletion.</p>
           <Show when={plan()}>{reviewed =>
             <p class="shell-overlay__hint managed-folders__numbers" data-testid="managed-folders-plan-totals">
               {reviewed().quarantineCount} to set aside ({formatBytes(reviewed().bytes)}) · {reviewed().keepCount} to keep
@@ -653,32 +724,139 @@ export function ManagedFoldersOverlay(props: {
 
       <div class="managed-folders__body">
         <Show when={section() === "scan"} fallback={
-          <>
-            <Show when={loading()}>
-              <p class="shell-overlay__loading" role="status">
-                {section() === "plan" ? "Preparing the plan…" : "Loading managed folders…"}
-              </p>
+          <div class="managed-folders__workspace">
+            <div class="managed-folders__table">
+              <Show when={section() === "folders"}>
+                <div class="managed-folders__tools">
+                  <label>
+                    <Glyph name="magnifyingGlass" class="managed-icon" />
+                    <input ref={filterInput} type="search" aria-label="Filter folders" placeholder="Filter folders"
+                      value={view().filter} disabled={busy()}
+                      onInput={event => changeView({ ...view(), filter: event.currentTarget.value })}
+                      onKeyDown={event => {
+                        if (event.key === "Escape" && view().filter) {
+                          event.preventDefault();
+                          changeView({ ...view(), filter: "" });
+                        } else if (event.key === "ArrowDown" || event.key === "Enter") {
+                          event.preventDefault();
+                          focusList();
+                        }
+                      }} />
+                  </label>
+                  <Show when={summary()?.matching}>{sizes =>
+                    <span aria-live="polite">
+                      <Show when={group() === "reclaimable" && sizes().unknown === 0 && sizes().bytes > 0 && total() > 3 && !view().filter.trim()}
+                        fallback={<>{formatBytes(sizes().bytes)} measured{sizes().unknown ? " · " + sizes().unknown + " unknown" : ""}</>}>
+                        Largest 3 folders · <b>{formatBytes(sizes().largestThree)}</b> ({Math.round(100 * sizes().largestThree / sizes().bytes)}%)
+                      </Show>
+                    </span>
+                  }</Show>
+                </div>
+                <div class="managed-folders__columns">
+                  <For each={["name", "size", "age"] as const}>{column =>
+                    <button type="button" disabled={busy()} aria-pressed={view().sort === column}
+                      aria-label={`Sort by ${{ name: "Folder", size: "Size", age: "Age" }[column]}${view().sort === column ? (view().descending ? ", descending" : ", ascending") : ""}`}
+                      onClick={() => sortBy(column)}>
+                      {{ name: "Folder", size: "Size", age: "Age" }[column]}
+                      <Show when={view().sort === column}>
+                        <Glyph name={view().descending ? "caretDown" : "caretUp"} class="managed-icon" />
+                      </Show>
+                    </button>
+                  }</For>
+                </div>
+              </Show>
+              <Show when={loading()}>
+                <p class="shell-overlay__loading" role="status">
+                  {section() === "plan" ? "Preparing the plan…" : "Loading managed folders…"}
+                </p>
+              </Show>
+              <Show when={!loading() && !error() && !rows().length}>
+                <p class="shell-overlay__loading">{section() === "quarantine" ? "No folders to restore." : view().filter ? "No matching folders. Try a shorter name." : "No folders to show."}</p>
+              </Show>
+              <ul ref={list} class="shell-overlay__list managed-folders__list" role="listbox" tabIndex={0}
+                aria-label={section() === "plan" ? "Planned folders" : section() === "quarantine" ? "Quarantined folders" : "Managed folders"}
+                aria-activedescendant={rows().length ? `managed-folder-row-${highlight()}` : undefined}
+                aria-busy={loading()} onKeyDown={onListKey} onWheel={onListWheel}>
+                <For each={rows()}>{(row, index) =>
+                  <li id={`managed-folder-row-${index()}`} class="shell-overlay__row managed-folders__row"
+                    classList={{ "shell-overlay__row--active": index() === highlight() }}
+                    role="option" aria-selected={index() === highlight()}
+                    onClick={() => { select(index()); focusList(); }}
+                    onDblClick={() => { select(index()); openFolder(); }}>
+                    <Show when={row.folder} keyed fallback={
+                      <>
+                        <span class="managed-folders__path">{displayPath(row.path)}</span>
+                        <span class="managed-folders__meta">{row.meta}</span>
+                        <For each={row.reasons}>{reason => <span class="managed-folders__reason">{displayPathText(reason)}</span>}</For>
+                      </>
+                    }>{folder =>
+                      <>
+                        <span class="managed-folders__name" title={displayPath(row.path)}>
+                          <Glyph name="dir" class="managed-icon" /><span>{folderName(row.path)}</span>
+                        </span>
+                        <span class="managed-folders__size">
+                          <Show when={folder.size.state === "known" && folder.size} fallback="Unknown">{size =>
+                            <>
+                              <meter aria-hidden="true" min="0" max={Math.max(1, summary()?.matching.largest ?? size().bytes)} value={size().bytes} />
+                              {formatBytes(size().bytes)}
+                            </>
+                          }</Show>
+                        </span>
+                        <span>{age(folder.ageSeconds)?.replace(/ old$/, "") ?? "Unknown"}</span>
+                      </>
+                    }</Show>
+                  </li>
+                }</For>
+              </ul>
+              <Show when={section() === "folders"}>
+                <Show when={lastPin()} fallback={<Pager />}>{change =>
+                  <div class="managed-folders__pager">
+                    <span role="status">{change().pinned ? "Kept" : "Released"} · {folderName(change().path)}</span>
+                    <button class="shell-overlay__btn" type="button" disabled={busy()}
+                      onClick={() => changeKeep(change().path, !change().pinned, true)}>Undo</button>
+                    <button class="shell-overlay__btn" type="button" aria-label="Dismiss" onClick={() => { setLastPin(undefined); focusList(); }}>
+                      <Glyph name="close" class="managed-icon" />
+                    </button>
+                  </div>
+                }</Show>
+              </Show>
+            </div>
+            <Show when={section() === "folders"}>
+              <aside class="managed-folders__inspector" aria-label="Selected folder" tabIndex={0}>
+                <Show when={selectedFolder()} fallback={<p>Select a folder to see its details.</p>} keyed>{folder =>
+                  <>
+                    <h3><Glyph name="dir" class="managed-icon" />{folderName(folder.path)}</h3>
+                    <p class="managed-folders__path">{displayPath(folder.path)}</p>
+                    <div class="managed-folders__commands">
+                      <button type="button" class="shell-overlay__btn" disabled={busy()}
+                        data-testid="managed-folders-open" onClick={openFolder}>
+                        <Glyph name="dirOpen" class="managed-icon" />Open
+                      </button>
+                      <button type="button" class="shell-overlay__btn" disabled={busy()}
+                        data-testid="managed-folders-keep" onClick={() => changeKeep(folder.path, !folder.pins.includes("user"))}>
+                        <Glyph name="lock" class="managed-icon" />{folder.pins.includes("user") ? "Release folder" : "Keep folder"}
+                      </button>
+                    </div>
+                    <h4><Glyph name="info" class="managed-icon" />
+                      {folder.pins.includes("user") ? "Kept by you" : {
+                        reclaimable: "Ready to set aside", active: "Active", blocked: "Blocked",
+                        worktrees: "Worktree", caches: "Kept automatically",
+                      }[group()]}
+                    </h4>
+                    <For each={folderReasons(folder)}>{reason => <p>{displayPathText(reason)}</p>}</For>
+                    <h4>Folder details</h4>
+                    <dl>
+                      <dt>Size</dt><dd>{folder.size.state === "known" ? formatBytes(folder.size.bytes) + shareOfEstimate(folder) : "Unknown"}</dd>
+                      <Show when={age(folder.ageSeconds)}>{value => <><dt>Age</dt><dd>{value()}</dd></>}</Show>
+                      <Show when={folder.kind}><dt>Type</dt><dd>{folder.kind}</dd></Show>
+                      <Show when={folder.producer}><dt>Created by</dt><dd>{folder.producer}</dd></Show>
+                      <Show when={folder.retainUntil}>{date => <><dt>Keep until</dt> <dd>{dateTime(date())}</dd></>}</Show>
+                    </dl>
+                  </>
+                }</Show>
+              </aside>
             </Show>
-            <Show when={!loading() && !error() && !rows().length}>
-              <p class="shell-overlay__loading">{section() === "quarantine" ? "No folders to restore." : "No folders to show."}</p>
-            </Show>
-            <ul ref={list} class="shell-overlay__list managed-folders__list" role="listbox" tabIndex={0}
-              aria-label={section() === "plan" ? "Planned folders" : section() === "quarantine" ? "Quarantined folders" : "Managed folders"}
-              aria-activedescendant={rows().length ? `managed-folder-row-${highlight()}` : undefined}
-              aria-busy={loading()} onKeyDown={onListKey} onWheel={onListWheel}>
-              <For each={rows()}>{(row, index) =>
-                <li id={`managed-folder-row-${index()}`} class="shell-overlay__row managed-folders__row"
-                  classList={{ "shell-overlay__row--active": index() === highlight() }}
-                  role="option" aria-selected={index() === highlight()}
-                  onClick={() => { select(index()); focusList(); }}
-                  onDblClick={() => { select(index()); openFolder(); }}>
-                  <span class="managed-folders__path">{displayPath(row.path)}</span>
-                  <span class="managed-folders__meta">{row.meta}</span>
-                  <For each={row.reasons}>{reason => <span class="managed-folders__reason">{displayPathText(reason)}</span>}</For>
-                </li>
-              }</For>
-            </ul>
-          </>
+          </div>
         }>
           <div class="managed-folders__scan">
             <div class="managed-scan-box">
@@ -1033,29 +1211,20 @@ export function ManagedFoldersOverlay(props: {
       </div>
 
       <footer class="shell-overlay__actions managed-folders__actions">
-        <Show when={total() > 0}>
-          <div class="managed-folders__pager managed-folders__numbers">
-            <button type="button" class="shell-overlay__btn" aria-label="Previous page"
-              disabled={!canPage(-1)} onClick={() => { turnPage(-1); focusList(); }}>Previous</button>
-            <span>{offset() + 1}–{offset() + rows().length} of {total()}</span>
-            <button type="button" class="shell-overlay__btn" aria-label="Next page"
-              disabled={!canPage(1)} onClick={() => { turnPage(1); focusList(); }}>Next</button>
-          </div>
-        </Show>
+        <Show when={section() !== "folders"}><Pager /></Show>
         <Switch>
           <Match when={section() === "folders"}>
-            <button type="button" class="shell-overlay__btn" disabled={!selectedFolder() || busy()}
-              data-testid="managed-folders-open" onClick={openFolder}>Open</button>
-            <button type="button" class="shell-overlay__btn" disabled={!selectedFolder() || busy()}
-              data-testid="managed-folders-keep" onClick={changeKeep}>
-              {selectedFolder()?.pins.includes("user") ? "Release folder" : "Keep folder"}
-            </button>
-            <button type="button" class="shell-overlay__btn" disabled={busy()}
-              data-testid="managed-folders-review" onClick={reviewPlan}>Review Plan</button>
-            <button type="button" class="shell-overlay__btn" disabled={busy()}
-              data-testid="managed-tab-scan" onClick={openScanSection}>Scan &amp; Move</button>
-            <button type="button" class="shell-overlay__btn" disabled={busy()}
-              data-testid="managed-folders-quarantine" onClick={() => showSection("quarantine")}>Quarantine</button>
+            <Show when={estimate()}>{sizes =>
+              <div class="managed-folders__estimate">
+                <Glyph name="provLocal" class="managed-icon" />
+                <div>
+                  <strong>{formatBytes(sizes().bytes)} {sizes().unknown ? "measured" : "reclaimable"}</strong>
+                  <div>All reclaimable folders · {counts()?.reclaimable ?? 0}{sizes().unknown ? " · " + sizes().unknown + " unknown" : ""} · Space is freed after deletion</div>
+                </div>
+              </div>
+            }</Show>
+            <button type="button" class="shell-overlay__btn shell-overlay__btn--primary" disabled={busy()}
+              data-testid="managed-folders-review" onClick={reviewPlan}>Review Plan <Glyph name="arrowRight" class="managed-icon" /></button>
           </Match>
           <Match when={section() === "scan"}>
             <button type="button" class="shell-overlay__btn" disabled={busy()}
@@ -1088,15 +1257,17 @@ export function ManagedFoldersOverlay(props: {
               disabled={!selectedReceipt() || busy()} data-testid="managed-folders-restore" onClick={restoreFolder}>Restore</button>
           </Match>
         </Switch>
-        <Show when={section() !== "scan"}>
-          <button type="button" class="shell-overlay__btn" disabled={busy() || section() === "plan" || loading()}
-            onClick={() => { showPage(section(), offset(), true); focusList(); }}>Refresh</button>
+        <Show when={section() !== "folders"}>
+          <Show when={section() !== "scan"}>
+            <button type="button" class="shell-overlay__btn" disabled={busy() || section() === "plan" || loading()}
+              onClick={() => { showPage(section(), offset(), true); focusList(); }}>Refresh</button>
+          </Show>
+          <button type="button" class="shell-overlay__btn" data-testid="managed-folders-operations"
+            onClick={operations}>
+            Operations
+          </button>
+          <button type="button" class="shell-overlay__btn" onClick={props.onClose}>Close</button>
         </Show>
-        <button type="button" class="shell-overlay__btn" data-testid="managed-folders-operations"
-          onClick={() => { const result = mutation(); props.onOperations(result.state === "restored" ? result.job ?? undefined : undefined); }}>
-          Operations
-        </button>
-        <button type="button" class="shell-overlay__btn" onClick={props.onClose}>Close</button>
       </footer>
     </dialog>
   );

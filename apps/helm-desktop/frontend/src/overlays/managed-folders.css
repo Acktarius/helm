@@ -17,12 +17,6 @@
   gap: var(--space-1);
 }
 
-.managed-folders__groups [aria-pressed="true"] {
-  background: var(--surface-hover);
-  border-color: var(--border-subtle);
-  font-weight: 600;
-}
-
 .managed-folders__body {
   display: flex;
   flex: 1;
@@ -85,6 +79,225 @@
   margin-right: auto;
   color: var(--text-secondary);
   font-size: var(--text-sm);
+}
+
+/* Compare a bounded inventory window. The plan and quarantine keep their multi-line rows. */
+.managed-folders[data-section="folders"] {
+  width: min(66.25rem, 96vw);
+  height: min(43.25rem, 94vh);
+  max-height: 94vh;
+  font-variant-numeric: tabular-nums;
+}
+
+.managed-folders__workspace, .managed-folders__table {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.managed-folders__table { flex-direction: column; }
+.managed-folders[data-section="folders"] .managed-folders__body { padding: 0; }
+.managed-folders[data-section="folders"] .managed-folders__messages { margin-inline: var(--space-4); }
+.managed-folders[data-section="folders"] .shell-overlay__header {
+  background: var(--surface-sunken);
+  padding-block: var(--space-3) 0;
+}
+
+.managed-icon {
+  width: 1.1rem;
+  height: 1.1rem;
+  flex: none;
+}
+
+.managed-folders__toolbar, .managed-folders__commands, .managed-folders__estimate,
+.managed-folders__tools, .managed-folders__tools label, .managed-folders__name,
+.managed-folders__inspector :is(h3, h4), .managed-folders .shell-overlay__btn {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.managed-folders__toolbar, .managed-folders__commands { flex-wrap: wrap; }
+.managed-folders__toolbar h2, .managed-folders__estimate { margin-right: auto; }
+.managed-folders__toolbar button, .managed-folders__pager button {
+  padding-inline: var(--space-2);
+  border-color: transparent;
+}
+
+.managed-folders__groups { gap: var(--space-1) var(--space-4); }
+.managed-folders__groups button.shell-overlay__btn {
+  border: none;
+  border-radius: 0;
+  padding: var(--space-2) var(--space-1);
+  color: var(--text-secondary);
+}
+
+.managed-folders__groups button.shell-overlay__btn[aria-pressed="true"] {
+  color: var(--text-primary);
+  background: transparent;
+  box-shadow: inset 0 -2px var(--action);
+  font-weight: 600;
+}
+
+.managed-folders__groups span { font-size: var(--text-xs); }
+.managed-folders__groups [aria-pressed="true"] span { color: var(--action); }
+.managed-folders__blocked span { color: var(--attention); }
+
+.managed-folders__tools {
+  padding: var(--space-3) var(--space-4);
+  justify-content: space-between;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.managed-folders__tools label {
+  width: 45%;
+  min-width: 8rem;
+  padding-inline: var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+}
+
+.managed-folders__tools input {
+  min-width: 0;
+  width: 100%;
+  min-height: var(--control-height);
+  border: 0;
+  color: var(--text-primary);
+  background: transparent;
+  font: inherit;
+}
+
+.managed-folders__tools input::placeholder { color: var(--text-secondary); }
+.managed-folders__tools span { text-align: right; }
+.managed-folders__tools b { color: var(--text-primary); }
+.managed-folders__tools label:focus-within { outline: 2px solid var(--focus-ring); }
+.managed-folders__tools input:focus { outline: none; }
+
+.managed-folders__columns, .managed-folders[data-section="folders"] .managed-folders__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 38% minmax(6rem, 17%);
+  gap: var(--space-2);
+  align-items: center;
+  text-align: right;
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+}
+
+.managed-folders__columns {
+  background: var(--surface-sunken);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.managed-folders__columns button {
+  display: flex;
+  align-items: center;
+  justify-content: end;
+  gap: var(--space-1);
+  border: 0;
+  padding: 0;
+  color: var(--text-secondary);
+  background: none;
+  font: inherit;
+  font-size: var(--text-sm);
+  min-height: var(--control-height);
+  cursor: pointer;
+}
+
+.managed-folders__columns button:first-child { justify-content: start; }
+.managed-folders__columns button:hover { background: var(--surface-hover); }
+.managed-folders__columns [aria-pressed="true"] { color: var(--action); }
+.managed-folders[data-section="folders"] .managed-folders__list { padding: 0; gap: 0; }
+.managed-folders[data-section="folders"] .managed-folders__row {
+  min-height: 2.25rem;
+  flex: none;
+}
+
+.managed-folders__name { min-width: 0; text-align: left; }
+.managed-folders__name span { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.managed-folders__name svg, .managed-folders__inspector h3 svg { color: var(--accent); }
+.managed-folders[data-section="folders"] .managed-folders__row[aria-selected="true"] {
+  background: var(--selection-bg);
+  color: var(--selection-text);
+}
+.managed-folders__row[aria-selected="true"] .managed-folders__name { font-weight: 600; }
+.managed-folders__row[aria-selected="true"] svg { color: inherit; }
+.managed-folders__size { display: flex; align-items: center; justify-content: end; gap: var(--space-2); }
+.managed-folders__size meter {
+  appearance: none;
+  width: min(9rem, 100% - 5rem);
+  min-width: 0;
+  height: 0.32rem;
+  margin-right: auto;
+  border: none;
+  background: none;
+}
+
+.managed-folders__size meter::-webkit-meter-bar {
+  border: none;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.managed-folders__size meter::-webkit-meter-optimum-value { background: var(--action); }
+.managed-folders__row[aria-selected="true"] meter::-webkit-meter-optimum-value { background: var(--selection-text); }
+
+.managed-folders__table .managed-folders__pager {
+  margin: 0;
+  min-height: 2.5rem;
+  border-top: 1px solid var(--border-subtle);
+  padding-inline: var(--space-4);
+}
+.managed-folders__pager span { margin-right: auto; overflow-wrap: anywhere; min-width: 0; }
+.managed-folders__inspector {
+  width: 32%;
+  min-width: 16rem;
+  padding: var(--space-4);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  border-left: 1px solid var(--border-subtle);
+  background: var(--surface-sunken);
+  font-size: var(--text-sm);
+  user-select: text;
+}
+.managed-folders__inspector h3, .managed-folders__estimate strong { font-size: var(--text-lg); }
+.managed-folders__inspector h3 svg { width: 1.5rem; height: 1.5rem; }
+.managed-folders__inspector h4 {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: var(--space-4);
+  margin: var(--space-4) 0 var(--space-2);
+}
+.managed-folders__inspector h4 svg, .managed-folders__estimate svg { color: var(--action); }
+.managed-folders__inspector p {
+  margin: var(--space-2) 0;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.managed-folders__commands { margin-top: var(--space-4); }
+.managed-folders__inspector dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-2) var(--space-4);
+}
+.managed-folders__inspector dt, .managed-folders__estimate { color: var(--text-secondary); }
+.managed-folders__inspector dd { margin: 0; }
+.managed-folders__estimate { font-size: var(--text-xs); }
+.managed-folders__estimate strong { display: block; color: var(--text-primary); }
+
+@media (max-width: 900px) {
+  .managed-folders__toolbar button:not([aria-label]) svg { display: none; }
+  .managed-folders__inspector { padding: var(--space-3); }
+  .managed-folders__groups { gap: var(--space-1); }
+}
+@media (max-width: 740px), (max-height: 520px) {
+  .shell-overlay.managed-folders { overflow-y: auto; }
+  .managed-folders .managed-folders__body { flex: 1 0 auto; overflow: visible; }
+  .managed-folders__workspace { flex-direction: column; }
+  .managed-folders__table { flex: 1 0 auto; }
+  .managed-folders .managed-folders__list { flex: 1 0 auto; max-height: 42vh; min-height: 5rem; }
+  .managed-folders__inspector { width: auto; min-width: 0; border: 0; border-top: 1px solid var(--border-subtle); }
+  .managed-folders__tools { flex-wrap: wrap; }
 }
 
 /* ---- Scan & Move UI ---- */

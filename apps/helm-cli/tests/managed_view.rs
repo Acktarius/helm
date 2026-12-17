@@ -126,6 +126,62 @@ fn managed(config: &Path, args: &[&str]) -> Value {
 }
 
 #[test]
+fn compare_managed_sizes_across_pages_before_filtering_the_plan() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("managed");
+    let config = base.path().join("config");
+    std::fs::create_dir(&root).unwrap();
+    for (name, bytes) in [
+        ("alpha", 7),
+        ("beta-match-dir", 17),
+        ("gamma", 23),
+        ("delta-match-dir", 9),
+    ] {
+        std::fs::create_dir(root.join(name)).unwrap();
+        std::fs::write(root.join(name).join("data"), vec![1; bytes]).unwrap();
+    }
+    managed(
+        &config,
+        &[
+            "config",
+            "add-root",
+            "scratch",
+            "--path",
+            root.to_str().unwrap(),
+            "--mode",
+            "observe",
+        ],
+    );
+    let mut workspace = Workspace::start(&root, &config);
+    workspace.send("exec managed.view");
+    let baseline = workspace.report(Some("blocked"), 0, 1);
+    assert_eq!(baseline["total"], 4);
+    let mut view = |filter: &str, sort: &str, descending: bool, offset: usize| {
+        workspace.query(json!({"ManagedReportWindow": {
+            "group":"blocked","offset":offset,"limit":1,
+            "view":{"filter":filter,"sort":sort,"descending":descending}
+        }}))["ManagedReportWindow"]
+            .clone()
+    };
+    let page = view("", "size", true, 1);
+    assert_eq!(page["summary"]["matching"]["bytes"], 56);
+    assert_eq!(page["summary"]["matching"]["largestThree"], 49);
+    assert_eq!(page["summary"]["matching"]["largest"], 23);
+    assert_eq!(page["summary"]["reclaimable"]["bytes"], 0);
+    assert_eq!(page["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(page["rows"][0]["folder"]["size"]["bytes"], 17);
+    let filtered = view("MATCH-DIR", "name", false, 0);
+    assert_eq!(filtered["total"], 2);
+    assert_eq!(filtered["counts"]["blocked"], 4);
+    assert_eq!(filtered["summary"]["matching"]["bytes"], 26);
+    assert_eq!(filtered["rows"][0]["folder"]["size"]["bytes"], 17);
+    assert_eq!(
+        view("", "size", false, 0)["rows"][0]["folder"]["size"]["bytes"],
+        7
+    );
+}
+
+#[test]
 fn workspace_pages_the_cli_report_and_opens_and_pins_a_folder() {
     let base = tempfile::tempdir().unwrap();
     let root = base.path().join("managed");

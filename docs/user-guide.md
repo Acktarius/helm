@@ -2994,6 +2994,25 @@ files and tool integrations.
 
 ## Managed folders
 
+Open **Tools → Managed Folders** to compare folders. The desktop starts in
+**Reclaimable**, largest first. The bars compare each measured size with
+the largest matching folder across all pages. **Unknown** means the scan
+could not finish measuring that folder. The total includes measured sizes
+only. Use **Refresh** to request a new scan.
+
+Choose **Folder**, **Size** or **Age** to sort, and choose the same heading
+again to reverse the order. Press **/** in the list to filter by name or
+path. Press **Down** to return to the list, **Page Up** or **Page Down** to
+change pages, and **Enter** to open the selected folder. The details pane
+shows the full path and cleanup reasons. **Keep folder** adds a user pin.
+**Release folder** removes that pin. **Undo** below the list reverses
+the last pin change. Other protections still apply.
+
+The estimate at the bottom covers all reclaimable folders, even when you
+filter or switch groups. **Review Plan** checks all managed folders. Check
+the actual decisions and totals before confirming. Setting a folder aside
+moves it to quarantine. It still uses disk space until it is deleted.
+
 Earlier managed locations, schedules, hooks and cache settings still apply.
 Open **Previous settings** under **Developer Storage** to inspect them, review
 missing locations, stop the old daily job or retire individual integrations.

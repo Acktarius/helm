@@ -2122,12 +2122,13 @@ fn handle_query_core(
         }
         Query::ManagedReportWindow {
             group,
+            view,
             offset,
             limit,
             refresh,
         } => workspace
             .ok_or(CoreError::NoWorkspace)?
-            .managed_report_window(group, offset, limit, refresh)
+            .managed_report_window(group, view.as_ref(), offset, limit, refresh)
             .map(QueryResult::ManagedReportWindow),
         Query::ManagedPlanWindow { offset, limit } => Ok(QueryResult::ManagedPlanWindow(
             workspace

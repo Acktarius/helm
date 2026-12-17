@@ -280,6 +280,7 @@ impl Workspace {
     pub(crate) fn managed_report_window(
         &mut self,
         group: Option<ManagedFolderGroup>,
+        view: Option<&helm_api::ManagedReportView>,
         offset: usize,
         limit: usize,
         refresh: bool,
@@ -300,20 +301,13 @@ impl Workspace {
             self.managed.report_stale = false;
         }
         match &self.managed.report {
-            Work::Ready(inventory) => Ok(inventory.window(group, offset, limit)),
+            Work::Ready(inventory) => Ok(inventory.window(group, view, offset, limit)),
             Work::Failed(error) => Err(CoreError::Managed {
                 reason: error.reason.clone(),
                 setting: error.target.clone(),
                 fix: error.action.clone(),
             }),
-            _ => Ok(ManagedReportWindow {
-                pending: true,
-                total: 0,
-                offset,
-                counts: Default::default(),
-                rows: Vec::new(),
-                issues: Vec::new(),
-            }),
+            _ => Ok(pending_report(offset)),
         }
     }
 
@@ -487,7 +481,7 @@ impl Workspace {
             self.managed.preview_cursor = cursor;
         }
         match &self.managed.preview {
-            Work::Ready(inventory) => Ok(inventory.window(None, offset, limit)),
+            Work::Ready(inventory) => Ok(inventory.window(None, None, offset, limit)),
             Work::Failed(error) => Err(managed_error(error)),
             _ => Ok(pending_report(offset)),
         }
@@ -610,6 +604,7 @@ fn managed_error(error: &ApiError) -> CoreError {
 
 fn pending_report(offset: usize) -> ManagedReportWindow {
     ManagedReportWindow {
+        summary: None,
         pending: true,
         total: 0,
         offset,

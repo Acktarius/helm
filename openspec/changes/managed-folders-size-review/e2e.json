@@ -1,0 +1,17 @@
+{
+  "change": "managed-folders-size-review",
+  "steps": [
+    {
+      "name": "drive CLI inventory windows",
+      "cmd": "cargo test -p helm-cli --jobs 2 --test integration managed_view::compare_managed_sizes -- --test-threads=2",
+      "expect": "1 passed",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "exercise desktop dialog",
+      "cmd": "node apps/helm-desktop/frontend/node_modules/vitest/vitest.mjs run --root apps/helm-desktop/frontend ManagedFoldersOverlay.dom.test.ts",
+      "expect": "passed",
+      "timeoutMs": 120000
+    }
+  ]
+}

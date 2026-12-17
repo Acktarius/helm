@@ -96,6 +96,7 @@ impl ManagedFolders {
         Some(match self.page {
             Page::Report => Query::ManagedReportWindow {
                 group: Some(GROUPS[self.group].0),
+                view: None,
                 offset,
                 limit,
                 refresh,

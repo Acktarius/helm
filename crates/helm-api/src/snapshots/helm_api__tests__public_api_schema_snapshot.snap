@@ -24851,6 +24851,48 @@ expression: rendered
         }
       }
     },
+    "ManagedReportSort": {
+      "type": "string",
+      "enum": [
+        "name",
+        "size",
+        "age"
+      ]
+    },
+    "ManagedReportSummary": {
+      "type": "object",
+      "required": [
+        "matching",
+        "reclaimable"
+      ],
+      "properties": {
+        "matching": {
+          "$ref": "#/definitions/ManagedSizeSummary"
+        },
+        "reclaimable": {
+          "$ref": "#/definitions/ManagedSizeSummary"
+        }
+      }
+    },
+    "ManagedReportView": {
+      "type": "object",
+      "required": [
+        "descending",
+        "filter",
+        "sort"
+      ],
+      "properties": {
+        "descending": {
+          "type": "boolean"
+        },
+        "filter": {
+          "type": "string"
+        },
+        "sort": {
+          "$ref": "#/definitions/ManagedReportSort"
+        }
+      }
+    },
     "ManagedReportWindow": {
       "type": "object",
       "required": [
@@ -24889,6 +24931,16 @@ expression: rendered
           "items": {
             "$ref": "#/definitions/ManagedReportRow"
           }
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ManagedReportSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "total": {
           "type": "integer",
@@ -25504,6 +25556,37 @@ expression: rendered
           }
         }
       ]
+    },
+    "ManagedSizeSummary": {
+      "type": "object",
+      "required": [
+        "bytes",
+        "largest",
+        "largestThree",
+        "unknown"
+      ],
+      "properties": {
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "largest": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "largestThree": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "unknown": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        }
+      }
     },
     "ManagedVerdict": {
       "type": "string",
@@ -28535,6 +28618,16 @@ expression: rendered
                 "refresh": {
                   "default": false,
                   "type": "boolean"
+                },
+                "view": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/ManagedReportView"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               }
             }

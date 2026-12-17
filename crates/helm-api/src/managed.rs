@@ -45,6 +45,36 @@ pub enum ManagedFolderGroup {
     Caches,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ManagedReportSort {
+    Name,
+    Size,
+    Age,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+pub struct ManagedReportView {
+    pub sort: ManagedReportSort,
+    pub descending: bool,
+    pub filter: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedSizeSummary {
+    pub bytes: u64,
+    pub unknown: usize,
+    pub largest: u64,
+    pub largest_three: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+pub struct ManagedReportSummary {
+    pub matching: ManagedSizeSummary,
+    pub reclaimable: ManagedSizeSummary,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedReportWindow {
@@ -52,6 +82,8 @@ pub struct ManagedReportWindow {
     pub total: usize,
     pub offset: usize,
     pub counts: BTreeMap<ManagedFolderGroup, usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<ManagedReportSummary>,
     pub rows: Vec<ManagedReportRow>,
     pub issues: Vec<String>,
 }

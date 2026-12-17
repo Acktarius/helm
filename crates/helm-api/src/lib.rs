@@ -2142,6 +2142,8 @@ pub enum Query {
     /// An offset into the current report, optionally limited to one group.
     ManagedReportWindow {
         group: Option<ManagedFolderGroup>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<ManagedReportView>,
         offset: usize,
         limit: usize,
         #[serde(default)]

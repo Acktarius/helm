@@ -1,0 +1,15 @@
+{
+    "change":  "managed-folders-size-review",
+    "notApplicable":  null,
+    "rows":  [
+                 {
+                     "runtimeOwner":  "Workspace::managed_report_window",
+                     "capability":  "Managed folder size review",
+                     "reads":  "ManagedInventory",
+                     "evidence":  "apps/helm-cli/tests/managed_view.rs and ManagedFoldersOverlay.dom.test.ts",
+                     "uiConsumer":  "ManagedFoldersOverlay",
+                     "writes":  "ManagedReportWindow rows and summary",
+                     "library":  "crates/helm-core/src/managed/view.rs"
+                 }
+             ]
+}

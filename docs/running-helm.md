@@ -1085,6 +1085,21 @@ covered by Playwright against the real webview.
 
 ### Managed folders
 
+To reproduce the desktop comparison in a running `helm-cli workspace`,
+request a bounded report window. Repeat the query while `pending` is true.
+
+```text
+query-api {"ManagedReportWindow":{"group":"reclaimable","offset":0,"limit":25,"view":{"sort":"size","descending":true,"filter":""}}}
+```
+
+The optional `view` sorts by `name`, `size` or `age` and filters paths
+case-insensitively before paging. Unknown values sort last. With a view,
+`summary.matching` covers all matches and `summary.reclaimable` covers all
+reclaimable folders. Each gives measured `bytes`, the `unknown` count,
+the largest measured size (`largest`) and the sum of the three largest
+measurements (`largestThree`). Omit `view` for the original inventory order.
+The cleanup plan is independent of these options.
+
 Helm starts with no managed locations. In the desktop app or `helm-tui`, open
 **Tools → Managed Folders** (or press `Ctrl+P`, run **Open Settings**, and go
 to **Managed Folders**). Choose **Add a managed location**, enter the full path

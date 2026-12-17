@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -5,8 +6,9 @@ use std::sync::Arc;
 use chrono::DateTime;
 use helm_api::{
     ManagedCheck, ManagedCheckStatus, ManagedConfigEdit, ManagedFolderGroup, ManagedLeaseState,
-    ManagedQuarantineRow, ManagedQuarantineWindow, ManagedReportRow, ManagedReportWindow,
-    ManagedSize, ManagedVerdict, MANAGED_WINDOW_LIMIT,
+    ManagedQuarantineRow, ManagedQuarantineWindow, ManagedReportRow, ManagedReportSort,
+    ManagedReportSummary, ManagedReportView, ManagedReportWindow, ManagedSize, ManagedSizeSummary,
+    ManagedVerdict, MANAGED_WINDOW_LIMIT,
 };
 use helm_platform::process_probe::{OsProcessProbe, ProcessProbe};
 use helm_vfs::{LocalProvider, VPath};
@@ -60,29 +62,121 @@ impl QuarantineInventory {
     }
 }
 
+fn measured(row: &ManagedReportRow) -> Option<u64> {
+    match row.folder.size {
+        ManagedSize::Known { bytes } => Some(bytes),
+        ManagedSize::Pending => None,
+    }
+}
+
+fn summarize<'a>(rows: impl Iterator<Item = &'a ManagedReportRow>) -> ManagedSizeSummary {
+    let mut result = ManagedSizeSummary::default();
+    let mut top = [0; 3];
+    for row in rows {
+        if let Some(bytes) = measured(row) {
+            result.bytes = result.bytes.saturating_add(bytes);
+            if bytes > top[0] {
+                top[0] = bytes;
+                top.sort_unstable();
+            }
+        } else {
+            result.unknown += 1;
+        }
+    }
+    result.largest = top[2];
+    result.largest_three = top.into_iter().fold(0, u64::saturating_add);
+    result
+}
+
+fn compare_known<T: Ord>(a: Option<T>, b: Option<T>, descending: bool) -> Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) if descending => b.cmp(&a),
+        (Some(a), Some(b)) => a.cmp(&b),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+fn compare_rows(a: &ManagedReportRow, b: &ManagedReportRow, view: &ManagedReportView) -> Ordering {
+    let (left, right) = (&a.folder, &b.folder);
+    match view.sort {
+        ManagedReportSort::Name => compare_known(
+            Path::new(&left.path).file_name(),
+            Path::new(&right.path).file_name(),
+            view.descending,
+        ),
+        ManagedReportSort::Size => compare_known(measured(a), measured(b), view.descending),
+        ManagedReportSort::Age => {
+            compare_known(left.age_seconds, right.age_seconds, view.descending)
+        }
+    }
+    .then_with(|| left.path.cmp(&right.path))
+    .then_with(|| a.root.cmp(&b.root))
+}
+
+/// Partition at the page boundaries so only the returned rows need a full sort.
+fn sorted_page(
+    matching: &mut [&ManagedReportRow],
+    offset: usize,
+    limit: usize,
+    view: &ManagedReportView,
+) -> Vec<ManagedReportRow> {
+    if offset >= matching.len() || limit == 0 {
+        return Vec::new();
+    }
+    let order = |a: &&ManagedReportRow, b: &&ManagedReportRow| compare_rows(a, b, view);
+    if offset > 0 {
+        matching.select_nth_unstable_by(offset, order);
+    }
+    let page = &mut matching[offset..];
+    let page = if page.len() > limit {
+        page.select_nth_unstable_by(limit, order).0
+    } else {
+        page
+    };
+    page.sort_unstable_by(order);
+    page.iter().copied().cloned().collect()
+}
+
 impl ManagedInventory {
     pub(crate) fn window(
         &self,
         group: Option<ManagedFolderGroup>,
+        view: Option<&ManagedReportView>,
         offset: usize,
         limit: usize,
     ) -> ManagedReportWindow {
-        let mut total = 0;
-        let mut skip = offset;
-        let mut rows = Vec::new();
         let limit = limit.min(MANAGED_WINDOW_LIMIT);
-        for (_, group) in self
+        let groups = self
             .groups
             .iter()
             .filter(|(key, _)| group.is_none_or(|group| group == **key))
-        {
-            total += group.len();
-            if skip < group.len() {
-                rows.extend(group[skip..].iter().take(limit - rows.len()).cloned());
-            }
-            skip = skip.saturating_sub(group.len());
-        }
+            .map(|(_, rows)| rows);
+        let (total, rows, summary) = if let Some(view) = view {
+            let filter = view.filter.trim().to_lowercase();
+            let mut matching: Vec<_> = groups
+                .flatten()
+                .filter(|row| filter.is_empty() || row.folder.path.to_lowercase().contains(&filter))
+                .collect();
+            let summary = ManagedReportSummary {
+                matching: summarize(matching.iter().copied()),
+                reclaimable: summarize(
+                    self.groups
+                        .get(&ManagedFolderGroup::Reclaimable)
+                        .into_iter()
+                        .flatten(),
+                ),
+            };
+            let rows = sorted_page(&mut matching, offset, limit, view);
+            (matching.len(), rows, Some(summary))
+        } else {
+            let total = groups.clone().map(Vec::len).sum();
+            let rows = groups.flatten().skip(offset).take(limit).cloned().collect();
+            (total, rows, None)
+        };
         ManagedReportWindow {
+            summary,
             pending: false,
             total,
             offset,
@@ -365,5 +459,62 @@ impl ManagedStore {
         }
         inventory.issues.truncate(MANAGED_WINDOW_LIMIT);
         inventory
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+
+    #[test]
+    fn comparison_keeps_unknowns_last_and_unfiltered_totals_independent() {
+        let group = ManagedFolderGroup::Reclaimable;
+        let row = |name: &str, bytes: Option<u64>, age: Option<u64>| ManagedReportRow {
+            group,
+            root: "root".into(),
+            folder: serde_json::from_value(serde_json::json!({
+                "path": name,
+                "size": bytes.map_or(ManagedSize::Pending, |bytes| ManagedSize::Known { bytes }),
+                "state": "bound", "ageSeconds": age, "pins": [], "reasons": []
+            }))
+            .unwrap(),
+        };
+        let inventory = ManagedInventory {
+            groups: BTreeMap::from([(
+                group,
+                vec![
+                    row("missing", None, None),
+                    row("data-b", Some(5), Some(6)),
+                    row("data-a", Some(5), Some(8)),
+                    row("empty", Some(0), Some(0)),
+                ],
+            )]),
+            issues: Vec::new(),
+        };
+        let page = |sort, descending, filter: &str, offset| {
+            let view = ManagedReportView {
+                sort,
+                descending,
+                filter: filter.into(),
+            };
+            inventory.window(Some(group), Some(&view), offset, 1)
+        };
+        for sort in [ManagedReportSort::Age, ManagedReportSort::Size] {
+            for descending in [true, false] {
+                assert_eq!(page(sort, descending, "", 3).rows[0].folder.path, "missing");
+            }
+            assert_eq!(page(sort, true, "", 0).rows[0].folder.path, "data-a");
+            assert_eq!(page(sort, false, "", 0).rows[0].folder.path, "empty");
+        }
+        let filtered = page(ManagedReportSort::Size, true, "DATA-B", 0);
+        let summary = filtered.summary.unwrap();
+        assert_eq!(summary.matching.bytes, 5);
+        assert_eq!(summary.matching.unknown, 0);
+        assert_eq!(summary.reclaimable.bytes, 10);
+        assert_eq!(summary.reclaimable.unknown, 1);
+        assert_eq!(filtered.counts[&group], 4);
+        assert!(page(ManagedReportSort::Size, true, "", usize::MAX)
+            .rows
+            .is_empty());
     }
 }
