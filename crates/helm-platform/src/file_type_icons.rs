@@ -23,6 +23,8 @@ use std::{
     time::Duration,
 };
 
+pub mod embedded;
+
 #[cfg(any(target_os = "linux", test))]
 mod freedesktop;
 
