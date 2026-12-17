@@ -197,3 +197,14 @@ The desktop SHALL preserve Search, Advanced and Saved searches and the split lay
 #### Scenario: Compare submitted matches
 - **WHEN** the user inspects a page of results and edits the draft
 - **THEN** rows keep their submitted match context and selection until another search runs
+
+### Requirement: Visible Find progress and duration
+Find SHALL show elapsed time for the submitted search and keep its final duration with the outcome. It SHALL distinguish files processed from hits, label provisional totals and limit remaining-time estimates to known work.
+
+#### Scenario: More folders remain
+- **WHEN** the search is still discovering files
+- **THEN** the display identifies the discovered count as provisional and does not claim a whole-search percentage
+
+#### Scenario: No hits
+- **WHEN** a search finishes without matches
+- **THEN** the no-match status includes its duration

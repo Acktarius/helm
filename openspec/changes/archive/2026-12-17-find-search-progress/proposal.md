@@ -16,3 +16,5 @@ Show processed files against discovered candidates during content searches and r
 ## Impact
 
 Additive FindStatus fields for desktop, CLI and TUI.
+
+No ADR — non-architectural change
