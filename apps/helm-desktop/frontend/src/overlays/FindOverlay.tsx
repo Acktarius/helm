@@ -128,7 +128,7 @@ import {
   type Accessor,
 } from "solid-js";
 
-import { configDiagnostics, query } from "../api";
+import { configDiagnostics, pickFolder, query } from "../api";
 import { dispatch } from "../coreCommandGateway";
 import type {
   FindAgeUnit,
@@ -212,7 +212,7 @@ export interface FindOverlayProps {
    */
   onClose: (refreshPanes: boolean, returnFocus: HTMLElement | null) => void;
   onViewerOpened?: () => void;
-  /** Active-pane path to prefill into the root field when empty. */
+  /** Live path for the Current folder scope. */
   activePanePath?: string;
   /**
    * Each pane's folder — the sources of "Add this pane" / "Add other pane"
@@ -448,6 +448,8 @@ export function FindOverlay(props: FindOverlayProps) {
   const remembered = controller.dialogMemory();
   const [page, setPage] = createSignal<FindPage>(remembered.page);
   const [view, setView] = createSignal<SearchView>(remembered.view);
+  const [pickerError, setPickerError] = createSignal<string | null>(null);
+  const [pickingFolder, setPickingFolder] = createSignal(false);
   const [typesError, setTypesError] = createSignal<string | null>(null);
   const [skippedOpen, setSkippedOpen] = createSignal(false);
   const [hitOpenError, setHitOpenError] = createSignal<string | null>(null);
@@ -537,11 +539,6 @@ export function FindOverlay(props: FindOverlayProps) {
     // Whatever the modal focused by itself (its first control, the header's
     // Close) is not a user's choice — the name field still gets focus.
     const modalFocus = document.activeElement;
-    const root = displayPath(props.activePanePath ?? "");
-    if (root !== "" && controller.snapshot().form.root === "") {
-      controller.prefillRoot(root);
-      setTick((n) => n + 1);
-    }
     // Spec: focus lands in the name field when the panel opens. The mount
     // resume sets busy, which DISABLES the inputs — a focus() queued during
     // that window silently no-ops and the dialog opens focusing nothing. So
@@ -834,8 +831,34 @@ export function FindOverlay(props: FindOverlayProps) {
    */
   const jumpIsPrimary = () => hasHits() && resultsShown(page(), view());
 
+  // The controller outlives the dialog. Only Current folder follows the
+  // active pane on reopen or when loading a pane-relative saved search.
+  createEffect(() => {
+    const draft = snap().form;
+    if (draft.scope !== "current_pane" || props.activePanePath == null) return;
+    const root = displayPath(props.activePanePath);
+    if (root !== draft.root) controller.prefillRoot(root);
+  });
+
+  async function browseFolder() {
+    setPickerError(null);
+    setPickingFolder(true);
+    try {
+      const path = await pickFolder("Choose folder to search");
+      if (path == null || !dialogRef?.open) return;
+      if (loadedRoots()) addFolder({ path });
+      else edit({ scope: "custom", root: displayPath(path), roots: [] });
+      rootInput?.focus();
+    } catch {
+      setPickerError("Could not open the folder picker. Type a path in Search in.");
+    } finally {
+      setPickingFolder(false);
+    }
+  }
+
   /** Scope change: the current folder is the active pane's, refilled. */
   function chooseScope(scope: FindScope) {
+    setPickerError(null);
     if (scope === "current_pane" && props.activePanePath != null) {
       controller.setForm({ scope, root: displayPath(props.activePanePath), roots: [] });
     } else {
@@ -938,7 +961,7 @@ export function FindOverlay(props: FindOverlayProps) {
 
   /** The Search in field's own refusal — not a row's. */
   const rootFieldError = (): string | null =>
-    (snap().errorField === "root" && snap().errorRoot == null ? snap().error : null) ?? rootPreviewError(form().root);
+    pickerError() ?? (snap().errorField === "root" && snap().errorRoot == null ? snap().error : null) ?? rootPreviewError(form().root);
 
   function rootPreviewError(text: string): string | null {
     snap();
@@ -1864,6 +1887,7 @@ export function FindOverlay(props: FindOverlayProps) {
                     aria-describedby={[rootFieldError() != null ? "find-root-error" : "", rootPreviewLabel(form().root) ? "find-root-alias-preview" : ""].filter(Boolean).join(" ") || undefined}
                     onKeyDown={onRootKeyDown}
                     onInput={(e) => {
+                      setPickerError(null);
                       if (loadedRoots()) {
                         // Beside a list, typing is the next folder to add.
                         controller.setForm({ root: e.currentTarget.value });
@@ -1874,6 +1898,16 @@ export function FindOverlay(props: FindOverlayProps) {
                       setTick((n) => n + 1);
                     }}
                   />
+                  <button
+                    type="button"
+                    class="find-overlay__quiet-btn"
+                    data-testid="find-root-browse"
+                    disabled={busy() || pickingFolder() || atRootLimit()}
+                    title={loadedRoots() ? "Add a folder to the search" : "Choose folder to search"}
+                    onClick={() => void browseFolder()}
+                  >
+                    Browse…
+                  </button>
                   <button
                     type="button"
                     class="find-overlay__quiet-btn"

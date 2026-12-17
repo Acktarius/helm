@@ -379,6 +379,7 @@ describe("Saved searches page — Load", () => {
       saved: [{ name: "Here", criteria: HERE }],
     });
     await settle();
+    await typeInto("find-root-input", "/custom");
     await openSaved();
 
     await press(row("Here"), "find-saved-load");

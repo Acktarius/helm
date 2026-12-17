@@ -2165,11 +2165,15 @@ to cancel active comparison work.
   to open **Recent searches**. Loading one fills the fields and waits for
   you to press **Search**. Recording stays off until you enable it.
   **Aa** and `.*` beside **Containing text** control case and regular
-  expressions. The same choices are available on **Advanced**. **Search in**
-  takes one folder, both panes' folders, the folders selected in the active
-  pane, or a **custom list** of up to 16 folders (type one and press
-  **Add folder**, or add either pane's folder); a folder listed twice, or
-  inside another listed folder, is flagged and searched once. **File type**
+  expressions. The same choices are available on **Advanced**.
+  **Current folder** follows the active pane each time you open Find.
+  Type a path in **Search in** or choose **Browse…** to use a custom folder.
+  Find remembers that choice until you switch back with **Current pane**.
+  Earlier results keep their original location until you run a new search.
+  You can also search both panes, selected folders, or a **custom list**
+  of up to 16 folders. Use **Add folder** to start a list, then browse,
+  type another path, or add either pane's folder. Helm flags overlapping
+  folders and searches each one once. **File type**
   accepts several groups at once. **Show in pane** feeds every match the
   search collected into the active pane, not only the rows listed in the
   dialog. Each result shows its folder under its name. For positive text

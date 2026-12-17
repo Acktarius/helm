@@ -29,12 +29,16 @@ import {
   key,
   maybeTestId,
   mountFind,
+  mountWith,
   settle,
   shown,
   typeInto,
   unmountAll,
 } from "./findOverlayHarness";
 import { draftFromArgs } from "./findTestBackend";
+
+const pickFolder = vi.hoisted(() => vi.fn<() => Promise<string | null>>());
+vi.mock("../api", async (original) => ({ ...(await original<typeof import("../api")>()), pickFolder }));
 
 const writeText = vi.fn(async (_text: string) => undefined);
 
@@ -104,6 +108,82 @@ function emulateHiddenScrollReset(): () => void {
 function rowCount(): number {
   return byTestId("find-results").querySelectorAll('[role="option"]').length;
 }
+
+describe("Search in", () => {
+  it("rebinds Current folder on reopen without changing the last submitted search", async () => {
+    const { controller, backend, unmount } = await mounted();
+    await typeInto("find-name-input", "report");
+    await clickTestId("find-start");
+    await clickTestId("find-close");
+    unmount();
+
+    mountWith(controller, { activePanePath: "/archive", resumeOnMount: true });
+    await settle();
+    expect(byTestId<HTMLInputElement>("find-root-input").value).toBe("/archive");
+    expect(controller.snapshot().draftChanged).toBe(true);
+    expect(backend.starts()).toEqual([{ name: "report", root: "/search" }]);
+    await clickTestId("find-start");
+    expect(backend.starts()[1]).toEqual({ name: "report", root: "/archive" });
+  });
+
+  it("sends the active Windows directory or the typed drive path to core", async () => {
+    const host = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT");
+    try {
+      const { backend } = await mounted({ activePanePath: "/S/Archive" });
+      expect(byTestId<HTMLInputElement>("find-root-input").value).toBe("S:\\Archive");
+      await typeInto("find-name-input", "report");
+      await clickTestId("find-start");
+      await typeInto("find-root-input", "D:\\Reports");
+      await clickTestId("find-start");
+      expect(backend.starts().map(args => args.root)).toEqual(["/S/Archive", "/D/Reports"]);
+    } finally {
+      host.mockRestore();
+    }
+  });
+
+  it("keeps a typed location on reopen and lets the user browse or return to the pane", async () => {
+    const { controller, backend, unmount } = await mounted();
+    await typeInto("find-name-input", "report");
+    await typeInto("find-root-input", "/typed");
+    await clickTestId("find-close");
+    unmount();
+
+    mountWith(controller, { activePanePath: "/archive", resumeOnMount: true });
+    await settle();
+    const root = byTestId<HTMLInputElement>("find-root-input");
+    expect(root.value).toBe("/typed");
+    pickFolder.mockResolvedValueOnce(null).mockResolvedValueOnce("/chosen");
+    await clickTestId("find-root-browse");
+    expect(root.value).toBe("/typed");
+    await clickTestId("find-root-browse");
+    expect(root.value).toBe("/chosen");
+    expect(backend.starts()).toEqual([]);
+    await clickTestId("find-start");
+    expect(backend.starts()[0]).toEqual({ name: "report", root: "/chosen" });
+    await clickTestId("find-root-current");
+    expect(root.value).toBe("/archive");
+  });
+
+  it("keeps the path editable if the system picker cannot open", async () => {
+    await mounted();
+    pickFolder.mockRejectedValueOnce(new Error("unavailable"));
+    await clickTestId("find-root-browse");
+    expect(byTestId("find-root-error").textContent).toContain("Type a path");
+    await typeInto("find-root-input", "/typed");
+    expect(maybeTestId("find-root-error")).toBeNull();
+  });
+
+  it("browses from Current folder and adds more folders without replacing the list", async () => {
+    const { controller } = await mounted();
+    pickFolder.mockResolvedValueOnce("/chosen").mockResolvedValueOnce("/another");
+    await clickTestId("find-root-browse");
+    expect(controller.snapshot().form.scope).toBe("custom");
+    expect(controller.snapshot().form.root).toBe("/chosen");
+    await clickTestId("find-root-add");
+    await clickTestId("find-root-browse");
+    expect(listed()).toEqual(["/chosen", "/another"]);
+  });
+});
 
 describe("the custom folder list", () => {
   it("adds typed folders with the button or Enter, and searches exactly those", async () => {

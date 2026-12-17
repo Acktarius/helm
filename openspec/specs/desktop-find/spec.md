@@ -13,6 +13,15 @@ Executing `find.start`'s chord SHALL open a find panel containing a query form a
 - **WHEN** Alt+F7 is pressed with the active pane on a directory
 - **THEN** the find panel opens with the root field prefilled to that directory and focus in the name field
 
+#### Scenario: Reopen Current folder after navigating
+- **WHEN** Find reopens on a different active directory with Current folder selected, or a pane-relative saved search loads
+- **THEN** Search in and the next submission use that directory while earlier results keep their submitted location
+
+#### Scenario: Choose another search location
+- **WHEN** the user types a path or chooses a folder with Browse
+- **THEN** Find keeps the custom location across reopening until the user changes it, and cancelling Browse leaves the draft unchanged
+- **AND** browsing with a custom list appends a folder without replacing its existing entries
+
 #### Scenario: Reopen shows the live session
 - **WHEN** a find is still running, the panel was closed without cancel, and Alt+F7 is pressed again
 - **THEN** the panel shows the running session's results and progress instead of a blank form
