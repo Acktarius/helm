@@ -44,3 +44,7 @@ We can show real per-file embedded icons for this narrow set of self-iconized fi
   - No breaking changes to `helm-api` schema v1 or settings (`Row` already carries `name`, `size`, `mtime`, `is_dir`, `is_symlink`). Any local-path projection helper added on `Workspace` is internal to Rust callers and non-breaking.
 - **Docs & ADRs**:
   - New ADR amending ADR-0098 upon archive; update `docs/user-guide.md` and `docs/running-helm.md` icon notes.
+
+## Decision record
+
+Recorded in [ADR-0207](../../../../docs/adr/0207-bounded-local-embedded-file-icons-and-noassoc-fallback.md), which narrowly amends ADR-0098 to permit bounded, local-only, visible-window embedded icon extraction for the self-iconized allowlist alongside Windows `hbmMask` compositing and `SIID_DOCNOASSOC` bundled-fallback detection.

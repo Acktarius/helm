@@ -528,31 +528,82 @@ stopped.
 - **THEN** the pane remains on the cancelled directory without reporting an error
 
 ### Requirement: Deferred bounded file-type icons
-File rows SHALL show an immediate generic icon and enrich it with the system icon theme's artwork for the file's type, falling back to Helm's bundled file-type artwork whenever the theme has no icon for that type or themed resolution is unavailable. Resolution SHALL use only names/kinds already present in bounded listing windows, coalesce duplicate types, bound cache and scheduled work, and ignore stale deliveries after navigation or disposal. Icons MUST NOT add file metadata/content reads, per-entry native probes, whole-directory frontend state, blocking listing dependencies, or row-height changes.
+File rows SHALL show an immediate generic icon and enrich it with the system
+icon theme's artwork for the file's type, falling back to Helm's bundled
+file-type artwork whenever the theme has no icon for that type (including when
+the platform returns only a generic unassociated-file sheet) or themed
+resolution is unavailable.
 
-Falling back to bundled artwork SHALL be ordinary operation and MUST NOT be presented to the user as an error.
+For ordinary file types, resolution SHALL use only names and kinds already
+present in bounded listing windows, coalesce duplicate types, bound cache and
+scheduled work, and ignore stale deliveries after navigation or disposal.
+
+For visible rows in a local directory listing whose entry matches the platform's
+self-iconized allowlist (such as `.exe`, `.lnk`, `.ico`, `.cur`, `.ani`, and
+`.scr` on Windows; `.app` and `.icns` on macOS; `.desktop` on Linux), the panel
+MAY upgrade the row asynchronously from its per-type icon to its embedded
+per-file icon. Per-file icon requests SHALL be restricted to the currently
+visible bounded window, batched in small bounded chunks, validated on the
+backend against the owning tab and listing generation (never trusting raw
+arbitrary filesystem paths from the webview), cancelled and ignored when stale
+after scrolling, navigation, or disposal, and governed by explicit retained-byte
+and entry caps. Neither per-type nor per-file icons SHALL add blocking listing
+dependencies, whole-directory frontend state, per-entry probing for
+non-allowlisted types, or row-height changes.
+
+Falling back to bundled or per-type artwork SHALL be ordinary operation and
+MUST NOT be presented to the user as an error.
 
 #### Scenario: Icons are slow or unavailable
-- **WHEN** the icon catalog is delayed or fails to load
-- **THEN** navigation, filtering and scrolling continue with generic icons and no unbounded retries
+- **WHEN** the icon catalog or per-file embedded icon resolution is delayed or
+  fails to load
+- **THEN** navigation, filtering and scrolling continue with generic or
+  per-type icons and no unbounded retries
 
 #### Scenario: Many files share one type
-- **WHEN** a large directory contains repeated file extensions
-- **THEN** resolution work is limited by the visible window's distinct types and the bounded cache, not directory size
+- **WHEN** a large directory contains repeated ordinary file extensions
+- **THEN** per-type resolution work is limited by the visible window's distinct
+  types and the bounded cache, not directory size, and no per-file extraction
+  is scheduled for those entries
 
 #### Scenario: Listing refresh preserves resident artwork
 - **WHEN** a refreshed listing generation still contains already-resolved types
+  or unchanged local allowlisted entries
 - **THEN** their resident artwork remains published without an intermediate
   fallback that removes and recreates the visible images
-- **AND** only types requested by the new bounded window remain in its artwork map
+- **AND** only keys requested by the new bounded window remain in its artwork
+  map
 
 #### Scenario: Themed icons replace the bundled glyphs where available
 - **WHEN** a pane lists files whose types the system icon theme can answer
-- **THEN** those rows show the theme's icons, visibly distinguishing types from one another, while rows the theme cannot answer keep their bundled artwork in the same row geometry
+- **THEN** those rows show the theme's icons, visibly distinguishing types from
+  one another, while rows the theme cannot answer (including unregistered
+  Windows extensions) keep Helm's bundled artwork in the same row geometry
+
+#### Scenario: Visible local executables upgrade to their embedded icons
+- **WHEN** a pane displays a local directory containing visible allowlisted
+  executables or shortcuts
+- **THEN** each row renders immediately with its generic or per-type icon and
+  upgrades asynchronously to its own embedded icon without changing row height
+  or delaying directory reveal
+
+#### Scenario: Non-local panes do not trigger per-file icon extraction
+- **WHEN** a pane displays a remote location, archive, or virtual listing
+  containing `.exe` or `.lnk` entries
+- **THEN** those rows use only per-type or bundled artwork and never issue
+  per-file embedded icon requests
+
+#### Scenario: Navigation cancels stale per-file icon delivery
+- **WHEN** a user navigates to another directory or scrolls away while a
+  per-file embedded icon batch is in flight
+- **THEN** the stale delivery is ignored and cannot paint icons onto the
+  replacement rows
 
 #### Scenario: A row is never left without an icon
-- **WHEN** themed resolution is unavailable, still pending, or returns no icon for a type
-- **THEN** the row shows bundled or generic artwork instead, with no empty icon cell and no error surfaced
+- **WHEN** themed or embedded resolution is unavailable, still pending, or
+  returns no icon
+- **THEN** the row shows per-type, bundled, or generic artwork instead, with no
+  empty icon cell and no error surfaced
 
 #### Scenario: Standard directories and extensionless files reach the icon service
 - **WHEN** visible rows include ordinary directories, README, Makefile or dotfiles
@@ -564,6 +615,12 @@ Falling back to bundled artwork SHALL be ordinary operation and MUST NOT be pres
 #### Scenario: Symlinks retain their link symbol
 - **WHEN** a visible row is a symbolic link, including a link to a directory
 - **THEN** it keeps Helm's bundled link glyph without resolving target artwork
+
+#### Scenario: Unregistered developer and binary extensions show bundled category artwork
+- **WHEN** a pane displays unregistered extensions such as `.json`, `.toml`,
+  `.yaml`, `.bin`, `.pak`, `.dat`, or `.exe` without a themed/embedded icon
+- **THEN** Helm displays recognizable bundled category artwork rather than an
+  unthemed blank white page
 
 ### Requirement: Extension column reuses loaded names and existing sort
 Panes SHALL show Name, Ext, Size, and Modified columns with aligned headers and cells. For files the extension SHALL be the suffix after the last non-leading dot, and Name SHALL display the filename without that suffix while the Ext column shows it beside it (Total Commander; UX-23, 2026-11-21 — this supersedes the approved images' full-filename Name cell); directories and dotfiles without another dot SHALL retain their full name and an empty extension. Full filenames SHALL remain accessible and authoritative for paths, filters, selection, and activation. Ext sorting SHALL use existing core `SortKey::Ext`, with no extra I/O, listing fields, or full-list frontend processing. The active column's sort caret SHALL sit directly after its label (`Name ↑`). A Modified cell too narrow for the full date SHALL show a compact form — `06 Sep 13:22` for the current year, `06 Sep 2025` otherwise — rather than cutting the time. The Ext, Size and Modified columns SHALL be resizable by dragging their left header edge (Name takes the remainder); one set of widths SHALL apply to both panes and SHALL persist through core's typed `ui.column_widths` setting when a drag completes. A press on a column edge MUST NOT sort.

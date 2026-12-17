@@ -1,0 +1,33 @@
+{
+  "change": "embedded-file-icons",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "file-type-icons: Windows hbmMask compositing and SIID_DOCNOASSOC fallback",
+      "library": "crates/helm-platform/src/file_type_icons.rs",
+      "runtimeOwner": "apps/helm-desktop/src/file_type_icons.rs::resolve_file_type_icons",
+      "writes": "FileTypeIconCache (in-memory 2 MiB LRU)",
+      "reads": "SHGetFileInfoW / SHGetStockIconInfo (name/attributes only)",
+      "uiConsumer": "apps/helm-desktop/frontend/src/panel/fileTypeIconCatalog.ts::resolveThemed -> FilePanel.tsx::EntryIcon",
+      "evidence": ".forge/sessions/20261217T110350Z-embedded-file-icons-c10dcf/verify-evidence.md"
+    },
+    {
+      "capability": "file-type-icons: Bounded local-only per-file embedded icon service and worker",
+      "library": "crates/helm-platform/src/file_type_icons/embedded.rs",
+      "runtimeOwner": "apps/helm-desktop/src/file_type_icons.rs::resolve_embedded_file_icons",
+      "writes": "EmbeddedFileIconCache (in-memory 4 MiB LRU)",
+      "reads": "Local allowlisted file icon resources via PrivateExtractIconsW / SHGetFileInfoW / NSWorkspace / .desktop",
+      "uiConsumer": "apps/helm-desktop/frontend/src/panel/fileTypeIconCatalog.ts::resolveEmbedded -> fileTypeIcons.ts -> FilePanel.tsx::EntryIcon",
+      "evidence": ".forge/sessions/20261217T110350Z-embedded-file-icons-c10dcf/verify-evidence.md"
+    },
+    {
+      "capability": "file-panel: Local directory projection, visible-window embedded scheduling, and expanded bundled fallbacks",
+      "library": "crates/helm-core/src/workspace/mod.rs; apps/helm-desktop/src/state.rs; apps/helm-desktop/frontend/src/panel/fileTypeIcons.ts",
+      "runtimeOwner": "apps/helm-desktop/frontend/src/panel/FilePanel.tsx",
+      "writes": "Pane iconPaths signal and separate 2 MiB IconDataCache instances",
+      "reads": "Workspace::local_tab_directory_os_path and chrome().provider_kind / listing_kind",
+      "uiConsumer": "apps/helm-desktop/frontend/src/panel/FilePanel.tsx::EntryIcon",
+      "evidence": ".forge/sessions/20261217T110350Z-embedded-file-icons-c10dcf/verify-evidence.md"
+    }
+  ]
+}

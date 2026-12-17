@@ -1,0 +1,18 @@
+{
+  "change": "embedded-file-icons",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "windows-live-embedded-exe-and-noassoc-desktop-bridge",
+      "cmd": "cargo test -p helm-desktop --lib file_type_icons::tests::windows_live_embedded_exe_and_noassoc_fallback_encode_through_bridge --jobs 2 -- --test-threads=2",
+      "expect": "test result: ok. 1 passed; 0 failed",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "frontend-icon-scheduling-and-boundary-contract",
+      "cmd": "node apps/helm-desktop/frontend/node_modules/vitest/vitest.mjs run --root apps/helm-desktop/frontend src/panel/fileTypeIcons.test.ts src/panel/themedFileTypeIcons.test.ts src/panel/themedFileTypeIconCatalog.test.ts src/panel/FilePanel.fileDetails.source.test.ts src/panel/themedRowIcon.source.test.ts src/coreCommandBoundary.test.ts",
+      "expect": "73 passed",
+      "timeoutMs": 120000
+    }
+  ]
+}
