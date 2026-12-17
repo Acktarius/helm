@@ -825,4 +825,59 @@ mod tests {
         assert!(!tab1_second.load(Ordering::Relaxed));
         assert!(!tab2_first.load(Ordering::Relaxed));
     }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_live_embedded_exe_and_noassoc_fallback_encode_through_bridge() {
+        let windir = std::env::var_os("WINDIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+        let exe_name = if windir.join("explorer.exe").is_file() {
+            "explorer.exe"
+        } else {
+            "notepad.exe"
+        };
+        let meta = std::fs::metadata(windir.join(exe_name)).expect("system exe metadata");
+
+        let type_cache = FileTypeIconCache::new(Arc::new(OsFileTypeIcons::default()));
+        let generic_exe = resolve_batch(&type_cache, &[request("exe", exe_name)], SIZE_PX)
+            .expect("generic exe lookup");
+        let unregistered = resolve_batch(
+            &type_cache,
+            &[request("__helm_unreg__", "blob.__helm_unreg__")],
+            SIZE_PX,
+        )
+        .expect("unregistered lookup");
+        assert!(
+            unregistered.is_empty(),
+            "unregistered Windows extension must fall back to Helm bundled artwork"
+        );
+
+        let worker = EmbeddedIconWorker::new(Arc::new(EmbeddedFileIconCache::new(Arc::new(
+            OsEmbeddedFileIcons::default(),
+        ))));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let embedded = resolve_embedded_batch(
+            &worker,
+            Some(&windir),
+            &[EmbeddedFileIconRequest {
+                key: "emb".to_owned(),
+                name: exe_name.to_owned(),
+                size: meta.len(),
+                mtime: None,
+                is_dir: false,
+            }],
+            SIZE_PX,
+            &cancel,
+        )
+        .expect("embedded exe batch");
+        assert_eq!(embedded.len(), 1);
+        assert!(embedded[0].src.starts_with("data:image/png;base64,"));
+        if let Some(generic) = generic_exe.first() {
+            assert_ne!(
+                embedded[0].src, generic.src,
+                "embedded {exe_name} icon must differ from generic .exe type icon"
+            );
+        }
+    }
 }

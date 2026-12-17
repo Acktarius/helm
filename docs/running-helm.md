@@ -4429,15 +4429,27 @@ are cached past results; querying them does not probe current availability.
   Path writes each file's OS-accessible location (or its Helm path when the provider has none)
   and Copy Names the exact filenames, one per line; both are plain text, so neither needs a
   native file handoff
-- File-type icons use the system theme, resolved from visible names only, deferred and
-  bounded, with immediate generic and bundled fallback artwork. Windows native RGBA
-  pixels are encoded as PNG before webview delivery; dimensions and byte lengths are
-  validated first. Appearance differs by platform and installed theme. Listing reads no file contents, loads no thumbnails, and
-  performs no per-file association lookup. Linux uses GIO name-only type guessing and a
-  worker-side Freedesktop theme index (GTK's theme API requires the UI thread). The
-  platform cache retains at most 2 MiB; desktop requests contain at most 32 types.
+- File-type icons use the system theme, resolved from visible names only for ordinary
+  types, deferred and bounded, with immediate generic and bundled fallback artwork.
+  Windows native RGBA pixels composite legacy monochrome `hbmMask` transparency when
+  `hbmColor` carries no alpha channel and are encoded as PNG before webview delivery;
+  dimensions and byte lengths are validated first. Unregistered Windows extensions
+  whose shell lookup returns only `SIID_DOCNOASSOC` report absence so Helm shows its
+  bundled category artwork (including executable, binary/data, config, and shortcut
+  marks) instead of a blank white sheet. Appearance differs by platform and installed
+  theme. Listing reads no file contents, loads no thumbnails, and performs no per-file
+  association lookup. For visible local rows matching the self-iconized allowlist
+  (`.exe`/`.lnk`/`.ico`/`.cur`/`.ani`/`.scr` on Windows, `.app`/`.icns` on macOS,
+  `.desktop` on Linux), a separate bounded worker and 4 MiB `(path, size, mtime, size_px)`
+  cache upgrade rows asynchronously via `resolve_embedded_file_icons` after validating
+  `(tab, generation)` on the backend (skipping remote mounts, archives, UNC/`DRIVE_REMOTE`,
+  and Windows offline/cloud-recall placeholders). Linux uses GIO name-only type guessing
+  and a worker-side Freedesktop theme index (GTK's theme API requires the UI thread). The
+  per-type platform cache retains at most 2 MiB; desktop per-type requests contain at
+  most 32 types (embedded requests at most 16, scheduled in batches of 8).
   Frontend shared results, each pane cache and visible artwork each have a 2 MiB
-  string-data budget, counting two bytes per character and entry overhead.
+  string-data budget (with separate 2 MiB caches for embedded icons), counting two bytes
+  per character and entry overhead.
   Resident types are reused across panes; eviction allows a new request instead
   of permanently disabling icons. In-flight requests remain coalesced. Standard folders use the loaded directory
   kind and one shared folder-type key; extensionless names retain their exact

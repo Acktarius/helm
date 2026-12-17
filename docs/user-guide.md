@@ -1017,11 +1017,17 @@ The **Ext** column shows the final filename extension; folders and dotfiles such
 as `.bashrc` keep their full names in **Name**. Sorting by Ext uses the same order
 as **Ctrl+F4**. Tooltips and accessible row labels retain the complete filename.
 File-type icons use your system icon theme, with bundled artwork when no themed
-icon is available and a generic icon shown immediately. The colours and shapes
-therefore differ between Linux themes, Windows and macOS. Resolution uses visible
-filenames and already loaded entry kinds only: it does not read the files or
-load thumbnails. Ordinary folders use the standard system folder icon;
-symbolic links keep Helm's link symbol.
+icon is available (including unregistered Windows extensions that only return
+the system's generic blank sheet) and a generic icon shown immediately. The
+colours and shapes therefore differ between Linux themes, Windows and macOS.
+Ordinary file types resolve from visible filenames and already loaded entry
+kinds only without reading file contents. For a narrow allowlist of local
+self-iconized entries (`.exe`, `.lnk`, `.ico`, `.cur`, `.ani`, `.scr` on
+Windows; `.app` and `.icns` on macOS; `.desktop` on Linux), visible rows
+upgrade asynchronously to their embedded icon off the listing path while
+skipping remote locations, archives, network drives, and cloud-only offline
+placeholders. Ordinary folders use the standard system folder icon; symbolic
+links keep Helm's link symbol.
 
 In **Settings → Appearance**, the principal theme tiles show **Daylight** for
 the `light` theme and **Night Helm** for `night-helm`, with **System**

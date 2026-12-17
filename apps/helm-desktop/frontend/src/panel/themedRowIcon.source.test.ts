@@ -45,5 +45,11 @@ describe("themed row icon rendering", () => {
 
   it("keeps the shell call out of the pane controller and inside the catalog", () => {
     expect(catalog).toMatch(/invoke<[^>]*>\("resolve_file_type_icons",/);
+    expect(catalog).toMatch(/invoke<[^>]*>\("resolve_embedded_file_icons",/);
+  });
+
+  it("gates embedded icon context on local non-find-results directories in FilePanel", () => {
+    expect(panel).toContain('ch?.provider_kind === "Local" && ch.listing_kind !== "find_results"');
+    expect(panel).toContain("themedArt(iconPaths().get(embeddedIconKey(entry().row)))");
   });
 });

@@ -382,14 +382,14 @@
       "file": "panel/fileTypeIconCatalog.ts",
       "local": "invoke",
       "command": "resolve_embedded_file_icons",
-      "line": 160,
+      "line": 156,
       "column": 32
     },
     {
       "file": "panel/fileTypeIconCatalog.ts",
       "local": "invoke",
       "command": "resolve_file_type_icons",
-      "line": 88,
+      "line": 93,
       "column": 32
     },
     {

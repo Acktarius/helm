@@ -1,7 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 
 import { phosphorPaths } from "../icons/phosphor";
-import { ICON_BATCH_SIZE, type FileTypeRequest } from "./fileTypeIcons";
+import {
+  EMBEDDED_ICON_BATCH_SIZE,
+  ICON_BATCH_SIZE,
+  type EmbeddedIconRequest,
+  type FileTypeRequest,
+} from "./fileTypeIcons";
 import { IconDataCache, iconStringBytes } from "./iconDataCache";
 
 // Bundled, authored type marks on Helm's existing Phosphor file outline.
@@ -118,16 +123,7 @@ export async function resolveThemed(
 }
 
 // ----------------------------------------- per-file embedded icon channel ---
-export const EMBEDDED_ICON_BATCH_SIZE = 8;
-
-export interface EmbeddedIconRequest {
-  readonly key: string;
-  readonly cacheKey: string;
-  readonly name: string;
-  readonly size: number;
-  readonly mtime: number | null;
-  readonly is_dir?: boolean;
-}
+export { EMBEDDED_ICON_BATCH_SIZE, type EmbeddedIconRequest };
 
 // Separate from `delivered` so executable-heavy folders cannot evict shared
 // per-type icons.

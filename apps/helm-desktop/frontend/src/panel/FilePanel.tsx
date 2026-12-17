@@ -1132,10 +1132,14 @@ export function FilePanel(props: FilePanelProps) {
   const fileIcons = createFileTypeIcons({ publish: setIconPaths });
   createEffect(() => {
     const win = window_();
+    const ch = chrome();
+    const localDirectory = ch?.provider_kind === "Local" && ch.listing_kind !== "find_results";
     fileIcons.setWindow(
       `${props.tab}:${props.chromeIdentity}:${win?.generation ?? ""}`,
       rows(),
-      win ? { tab: props.tab, generation: win.generation, scopeKey: props.chromeIdentity } : undefined,
+      win && localDirectory
+        ? { tab: props.tab, generation: win.generation, scopeKey: props.chromeIdentity }
+        : undefined,
     );
   });
   onCleanup(() => fileIcons.dispose());

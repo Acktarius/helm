@@ -989,6 +989,51 @@ mod tests {
         IconSize::clamped(48)
     }
 
+    struct GatedSource {
+        entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+        seen: Mutex<Vec<PathBuf>>,
+    }
+
+    impl EmbeddedFileIconSource for GatedSource {
+        fn support(&self) -> Support {
+            Support::Available
+        }
+
+        fn is_allowlisted(&self, name: &str, kind: EntryKind) -> bool {
+            is_allowlisted_for_platform(EmbeddedIconPlatform::Windows, name, kind)
+        }
+
+        fn extract(
+            &self,
+            path: &Path,
+            _kind: EntryKind,
+            _size: IconSize,
+        ) -> Result<EmbeddedIconAnswer, IconError> {
+            self.seen
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(path.to_path_buf());
+            if let Some(tx) = self
+                .entered
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+            {
+                let _ = tx.send(());
+                let _ = self
+                    .release
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .recv_timeout(Duration::from_secs(2));
+            }
+            Ok(EmbeddedIconAnswer::Icon(Arc::new(EmbeddedIcon {
+                format: IconFormat::Png,
+                data: b"OK".to_vec(),
+            })))
+        }
+    }
+
     #[test]
     fn allowlist_matches_exact_self_iconized_entries_per_platform() {
         for ext in ["exe", "EXE", "lnk", "ico", "cur", "ani", "scr"] {
@@ -1195,48 +1240,8 @@ mod tests {
         );
 
         // Also test cancellation that flips while a job is already queued behind
-        // a busy worker using a deterministic channel barrier (no timing race).
-        struct GatedSource {
-            entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
-            release: Mutex<std::sync::mpsc::Receiver<()>>,
-            seen: Mutex<Vec<PathBuf>>,
-        }
-        impl EmbeddedFileIconSource for GatedSource {
-            fn support(&self) -> Support {
-                Support::Available
-            }
-            fn is_allowlisted(&self, name: &str, kind: EntryKind) -> bool {
-                is_allowlisted_for_platform(EmbeddedIconPlatform::Windows, name, kind)
-            }
-            fn extract(
-                &self,
-                path: &Path,
-                _kind: EntryKind,
-                _size: IconSize,
-            ) -> Result<EmbeddedIconAnswer, IconError> {
-                self.seen
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .push(path.to_path_buf());
-                if let Some(tx) = self
-                    .entered
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .take()
-                {
-                    let _ = tx.send(());
-                    let _ = self
-                        .release
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .recv_timeout(Duration::from_secs(2));
-                }
-                Ok(EmbeddedIconAnswer::Icon(Arc::new(EmbeddedIcon {
-                    format: IconFormat::Png,
-                    data: b"OK".to_vec(),
-                })))
-            }
-        }
+        // a busy worker using a deterministic channel barrier (cancel is stored
+        // before the holder releases the single worker).
         let slow_exe = PathBuf::from("C:\\Apps\\slow-holder.exe");
         let queued_exe = PathBuf::from("C:\\Apps\\queued-cancel.exe");
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
@@ -1265,9 +1270,6 @@ mod tests {
         let qc = Arc::clone(&queued_cancel);
         let k_queued = EmbeddedIconKey::new(&queued_exe, EntryKind::File, 10, Some(1), size48());
         let waiter = std::thread::spawn(move || w2.resolve_one(&k_queued, &qc));
-        // Spin briefly until waiter enqueues behind the blocked single worker,
-        // then flip cancel and release the holder.
-        std::thread::yield_now();
         queued_cancel.store(true, Ordering::Relaxed);
         let _ = release_tx.send(());
         let _ = holder.join();
