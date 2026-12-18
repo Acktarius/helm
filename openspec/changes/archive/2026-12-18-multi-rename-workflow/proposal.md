@@ -16,3 +16,5 @@ Follow the approved multi-rename preview. Put the pattern, date formats and coun
 ## Impact
 
 Desktop presentation and controller, focused tests and guide. Reuse existing core previews, explicit names, editor, jobs and global Undo.
+
+No ADR — non-architectural change
