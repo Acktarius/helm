@@ -38,7 +38,7 @@ fn execute(ws: &mut Workspace, id: &str, args: Value) -> Result<(), helm_api::Ap
 #[allow(clippy::unwrap_used)] // Shared test helper.
 fn compare(ws: &mut Workspace, options: Value) -> Value {
     execute(ws, "sync.start", options).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(90);
     let registry = build_registry().unwrap();
     let keymap = default_keymap().unwrap();
     loop {
@@ -54,6 +54,46 @@ fn compare(ws: &mut Workspace, options: Value) -> Value {
         assert!(Instant::now() < deadline, "sync scan did not finish");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn default_scan_exceeds_125000_and_indexes_sparse_matches_before_slicing() {
+    let mut fixture = FakeVfs::builder()
+        .dir("/left")
+        .dir("/right")
+        .file("/right/a000000", 1)
+        .dir("/right/a125000");
+    for index in 0..=125_000 {
+        fixture = fixture.file(&format!("/left/a{index:06}"), 1);
+    }
+    let mut ws = workspace(fixture.build());
+    let first = compare(&mut ws, json!({"ignore_date":true}));
+    assert_eq!(first["status"], "ready");
+    assert_eq!(first["total_rows"], 125_001);
+    assert_eq!(first["rows"].as_array().unwrap().len(), 256);
+    let registry = build_registry().unwrap();
+    let keymap = default_keymap().unwrap();
+    let mut read = |show: &str, offset: u64| {
+        let query =
+            serde_json::from_value(json!({"SyncWindow":{"offset":offset,"len":500,"show":show}}))
+                .unwrap();
+        let result = handle_query(Some(&mut ws), &registry, &keymap, query).unwrap();
+        serde_json::to_value(result).unwrap()["SyncWindow"].clone()
+    };
+    let tail = read("all", 125_000);
+    assert_eq!(tail["rows"][0]["relative_path"], "a125000");
+    let different = read("different", 124_999);
+    assert_eq!(different["total_rows"], 125_000);
+    assert_eq!(different["rows"], tail["rows"]);
+    let issues = read("issues", 0);
+    assert_eq!(issues["total_rows"], 1);
+    assert_eq!(issues["rows"], tail["rows"]);
+    assert_eq!(
+        issues["counts"],
+        json!({"all":125001,"different":125000,"issues":1})
+    );
+    assert_eq!(read("issues", u64::MAX)["rows"], json!([]));
+    assert_eq!(read("all", 0)["rows"].as_array().unwrap().len(), 256);
 }
 
 #[test]

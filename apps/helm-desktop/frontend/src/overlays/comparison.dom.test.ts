@@ -69,7 +69,7 @@ it("invalidates a reviewed sync preview on selection changes and applies only th
   expect(shellOverlayForCommand("sync.apply")).toBeNull();
   const scan = {
     session: 21, left: "/left", right: "/right", status: "ready", observed_entries: [2, 0],
-    bytes_read: [0, 0], unreadable: 0, offset: 0, total_rows: 2, plan_status: "idle", completed_jobs: 0,
+    bytes_read: [0, 0], unreadable: 0, offset: 0, total_rows: 2, counts: { all: 2, different: 2, issues: 0 }, plan_status: "idle", completed_jobs: 0,
     rows: ["a.txt", "b.txt"].map(relative_path => ({ relative_path, classification: "left_only", action: "copy_left_to_right",
       kinds: ["file", null], mtimes: [42, null], size_bytes: [6, null] })),
   };
@@ -106,6 +106,7 @@ it("invalidates a reviewed sync preview on selection changes and applies only th
 const paired = {
   session: 8, left: "/work", right: "/backup", status: "ready", observed_entries: [32, 12],
   bytes_read: [0, 0], unreadable: 1, offset: 0, total_rows: 70, plan_status: "idle", completed_jobs: 0,
+  counts: { all: 70, different: 6, issues: 1 },
   rows: [
     { relative_path: "docs/a", classification: "right_newer", action: "copy_left_to_right",
       kinds: ["file", "file"], mtimes: [500, 600], size_bytes: [1024, 17] },
@@ -132,8 +133,10 @@ it("aligns paired observations around a constrained action and identifies a newe
   expect(host.querySelector('[aria-label="Action for c"]')).toBeNull();
   host.querySelector<HTMLButtonElement>('[aria-label="Right: docs/a"]')!.click();
   expect(host.textContent).toContain("Overwrite the newer file on the right");
+  vi.mocked(query).mockResolvedValue({ SyncWindow: { ...paired, total_rows: 1, rows: [paired.rows[2]] } } as never);
   host.querySelector<HTMLButtonElement>('[aria-label="Issues"]')!.click();
-  expect(host.textContent).not.toContain("docs/a");
+  await vi.waitFor(() => expect(query).toHaveBeenLastCalledWith({ SyncWindow: { offset: 0, len: 96, show: "issues" } }));
+  await vi.waitFor(() => expect(host.textContent).not.toContain("docs/a"));
   expect(host.textContent).toContain("Permission denied");
 });
 
@@ -143,8 +146,37 @@ it("explains a truncated scan and blocks changes while retaining navigation", as
   await vi.waitFor(() => expect(host.textContent).toContain("Incomplete comparison"));
   expect(button("Preview plan")?.disabled).toBe(true);
   expect(host.querySelector(".comparison-sync select")).toBeNull();
-  button("Next page")!.click();
-  await vi.waitFor(() => expect(query).toHaveBeenLastCalledWith({ SyncWindow: { offset: 32, len: 32 } }));
+  expect(button("Next page")).toBeUndefined();
+  expect(button("Previous page")).toBeUndefined();
+});
+
+it("keeps a bounded scroll window, ignores stale replies and finds remote issues", async () => {
+  const total = 1_000_000;
+  const result = (offset: number, issues = false) => ({ SyncWindow: {
+    ...paired, offset, total_rows: issues ? 1 : total, counts: { all: total, different: total, issues: 1 },
+    rows: issues ? [paired.rows[2]] : Array.from({ length: 96 }, (_, i) =>
+      ({ ...paired.rows[0], relative_path: "file-" + (offset + i) })),
+  } });
+  let release!: () => void;
+  vi.mocked(query).mockResolvedValueOnce(result(0) as never)
+    .mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(result(total - 96) as never); }))
+    .mockResolvedValueOnce(result(0, true) as never);
+  const { host } = mount("sync");
+  await vi.waitFor(() => expect(host.textContent).toContain("file-0"));
+  const list = host.querySelector<HTMLElement>(".comparison-window")!;
+  Object.defineProperty(list, "clientHeight", { value: 520 });
+  list.scrollTop = 90;
+  list.dispatchEvent(new Event("scroll"));
+  expect(query).toHaveBeenCalledTimes(1);
+  list.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+  await vi.waitFor(() => expect(query).toHaveBeenLastCalledWith({ SyncWindow: { offset: total - 96, len: 96, show: "all" } }));
+  expect(host.querySelectorAll(".sync-file").length).toBeLessThanOrEqual(192);
+  host.querySelector<HTMLButtonElement>('[aria-label="Issues"]')!.click();
+  release();
+  await vi.waitFor(() => expect(host.textContent).toContain("Permission denied"));
+  expect(host.textContent).not.toContain("file-999999");
+  expect(list.scrollTop).toBe(0);
+  expect(query).toHaveBeenLastCalledWith({ SyncWindow: { offset: 0, len: 96, show: "issues" } });
 });
 
 it("keeps the distinguishing end of a long path and restores keyboard focus after an override", async () => {

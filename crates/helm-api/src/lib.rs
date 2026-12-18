@@ -1,4 +1,7 @@
 //! Helm frontend API types (commands, queries, events) — v2.
+//! SyncWindow adds a defaulted display filter and returns counts for all
+//! filters. Old wire requests still read all results. Rust constructors and
+//! generated clients using the new fields need the matching v2 bindings.
 //! Copy and move options, transfer settings, and bounded verification and
 //! throttle observations extend API v2. Strict enum decoders need the new
 //! command, query, result, refusal and file outcome variants.
@@ -2726,6 +2729,8 @@ pub enum Query {
     SyncWindow {
         offset: u64,
         len: u32,
+        #[serde(default)]
+        show: SyncRowFilter,
     },
     /// Bounded window over the quick-view preview session (synced to the
     /// active cursor). Same answer shape as [`Self::View`]

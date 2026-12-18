@@ -2153,12 +2153,16 @@ Open **Commands** with **Ctrl+P** on desktop or in the terminal.
   contains the file wildcard, **Ignore dates** and timestamp tolerance.
   Select **Compare** after changing settings. This starts a new comparison
   and clears row overrides.
-- **All**, **Different** and **Issues** filter the current page. Enter a page
-  number to jump directly to it. If a folder reaches the scan limit, open
-  a smaller folder or clear **Include subdirectories** and compare again.
-  A wildcard filters results after scanning and cannot avoid the limit.
+- **All**, **Different** and **Issues** cover the whole comparison. Scroll
+  continuously or focus the results and use the arrow keys, Page Up, Page Down,
+  Home and End. The counts update as Helm compares the folders. In the terminal,
+  press **f** to cycle filters.
+- The default scan continues past 125,000 entries. Memory use grows with the
+  number of files and folders scanned. If a scan stops at an explicit limit
+  or a path or depth safety boundary, open a smaller folder and compare again.
+  A file wildcard filters results after scanning.
 - Select **Preview plan** and review the copy, overwrite, and new-folder
-  counts across all pages before choosing **Approve and apply**. The preview separates items
+  counts for the whole comparison before choosing **Approve and apply**. The preview separates items
   that go to Trash from items that will be permanently removed. Changing the
   options or row selection, or replacing the comparison, requires a fresh preview. An
   incomplete or unreadable scan cannot authorize mirror deletions. Approved

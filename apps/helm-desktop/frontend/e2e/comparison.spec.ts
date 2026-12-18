@@ -15,6 +15,13 @@ test("opens comparisons from Commands and copies only after the displayed plan i
   await writeFile(join(left, "content.txt"), "left version\n");
   await writeFile(join(right, "content.txt"), "right version\n");
   await writeFile(join(left, "one-way.txt"), payload);
+  for (let i = 0; i < 110; i++) {
+    const name = `sample-${i}`;
+    await mkdir(join(left, name));
+    await mkdir(join(right, name));
+  }
+  await mkdir(join(left, "z-conflict"));
+  await writeFile(join(right, "z-conflict"), "keep");
 
   const desktop = await startDesktopWithFixture(fixture);
   try {
@@ -55,6 +62,16 @@ test("opens comparisons from Commands and copies only after the displayed plan i
 
     await run("Compare Directory Trees");
     const sync = page.locator('dialog[aria-label="Synchronize Directories"]');
+    await expect(sync.getByTestId("sync-preview")).toBeEnabled();
+    const list = sync.locator(".comparison-window");
+    await list.focus();
+    await page.keyboard.press("End");
+    await expect(list).toContainText("z-conflict");
+    await expect(list.locator("tr.sync-row")).toHaveCount(96);
+    await sync.locator('button[aria-label="Issues"]').click();
+    await expect(list.locator("tr.sync-row")).toHaveCount(1);
+    await expect(list).toContainText("Type conflict");
+    await sync.locator('button[aria-label="All"]').click();
     const pair = sync.locator(".comparison-sync tbody tr").filter({ hasText: "one-way.txt" });
     await expect(pair.locator("td").nth(0)).toContainText("one-way.txt");
     await expect(pair.locator("td").nth(1)).toContainText("Left only");

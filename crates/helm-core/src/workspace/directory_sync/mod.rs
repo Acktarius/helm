@@ -1,7 +1,7 @@
 mod plan;
 pub(super) mod scan;
 
-use helm_api::{SyncStartArgs, SyncWindowAnswer, MAX_SYNC_ENTRIES_PER_SIDE};
+use helm_api::{SyncRowFilter, SyncStartArgs, SyncWindowAnswer};
 use helm_vfs::VPath;
 
 use self::scan::{Root, SyncSession};
@@ -10,9 +10,7 @@ use crate::{CoreError, Result};
 
 impl Workspace {
     pub(super) fn start_sync(&mut self, options: SyncStartArgs) -> Result<()> {
-        if options
-            .entry_limit
-            .is_some_and(|limit| limit == 0 || limit > MAX_SYNC_ENTRIES_PER_SIDE)
+        if options.entry_limit == Some(0)
             || options
                 .filter
                 .as_ref()
@@ -105,8 +103,13 @@ impl Workspace {
         Ok(())
     }
 
-    pub(crate) fn sync_window(&self, offset: u64, len: u32) -> Result<SyncWindowAnswer> {
-        Ok(self.sync_session()?.window(offset, len))
+    pub(crate) fn sync_window(
+        &self,
+        offset: u64,
+        len: u32,
+        show: SyncRowFilter,
+    ) -> Result<SyncWindowAnswer> {
+        Ok(self.sync_session()?.window(offset, len, show))
     }
 
     fn sync_session(&self) -> Result<&SyncSession> {

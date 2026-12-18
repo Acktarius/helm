@@ -1,11 +1,12 @@
-import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { query } from "../api";
 import { applyReviewedSync, execute, executeComparisonControl } from "../coreCommandGateway";
 import { onComparisonChanged } from "../events";
 import type { CompareFilesArgs, DiffWindowAnswer, SyncWindowAnswer, SyncPlanPreview, SyncStartArgs } from "../generated/api";
 import { displayPath } from "../nativePath";
 import { closeShellDialog, restoreDialogFocus } from "./dialog";
-import { different, hasIssue, SyncTable } from "./SyncTable";
+import { SyncDetail, SyncTable } from "./SyncTable";
+import { syncScroll, SYNC_ROW_HEIGHT, SYNC_WINDOW } from "./syncScroll";
 import "./comparison.css";
 
 const WINDOW_ROWS = 32;
@@ -57,6 +58,45 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
   const [selectedPath, setSelectedPath] = createSignal<string>();
   const [reviewedDigest, setReviewedDigest] = createSignal<string>();
 
+  const [scrollTop, setScrollTop] = createSignal(0);
+  const [height, setHeight] = createSignal(600);
+  const geometry = createMemo(() => {
+    const view = sync();
+    return syncScroll(view?.total_rows ?? 0, height(), scrollTop(), view?.offset ?? 0, view?.rows.length ?? 0);
+  });
+  const selected = () => sync()?.rows.find(row => row.relative_path === selectedPath());
+
+  function scrollSync() {
+    if (isDiff || !sync() || replaced()) return;
+    setScrollTop(results.scrollTop);
+    if (busy() || !sync()?.rows.length) return;
+    const next = geometry().start;
+    if (next === offset()) return;
+    revision += 1;
+    setOffset(next);
+    void refresh();
+  }
+
+  function measureSync() {
+    if (!alive || isDiff || !sync()) return;
+    const header = results.querySelector("thead")?.offsetHeight ?? 0;
+    setHeight(Math.max(1, results.clientHeight - header));
+    scrollSync();
+  }
+
+  function filterSync(filter: "all" | "different" | "issues") {
+    if (busy() || replaced() || filter === rowFilter()) return;
+    revision += 1;
+    clearReview();
+    setSelectedPath(undefined);
+    setRowFilter(filter);
+    setOffset(0);
+    setScrollTop(0);
+    results.scrollTop = 0;
+    setSync(previous => previous && { ...previous, total_rows: previous.counts[filter], offset: 0, rows: [] });
+    void refresh();
+  }
+
   const current = () => diff() ?? sync();
   const textRows = () => {
     const window = diff()?.window;
@@ -75,6 +115,7 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
     session = undefined;
     setReplaced(false);
     setOffset(0);
+    setScrollTop(0);
     results.scrollTop = 0;
     setDiff(undefined);
     setSync(undefined);
@@ -87,9 +128,9 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
     reading = true;
     const from = offset();
     const observedRevision = revision;
-    const request = { offset: from, len: WINDOW_ROWS };
+    const request = { offset: from, len: isDiff ? WINDOW_ROWS : SYNC_WINDOW };
     try {
-      const answer = await query(isDiff ? { DiffWindow: request } : { SyncWindow: request });
+      const answer = await query(isDiff ? { DiffWindow: request } : { SyncWindow: { ...request, show: rowFilter() } });
       if (!alive || busy() || observedRevision !== revision) return;
       const window = "DiffWindow" in answer ? answer.DiffWindow :
         "SyncWindow" in answer ? answer.SyncWindow : undefined;
@@ -105,7 +146,10 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
       if ("DiffWindow" in answer) setDiff(answer.DiffWindow);
       if ("SyncWindow" in answer) {
         const next = answer.SyncWindow;
+        const hadFocus = results.contains(document.activeElement);
         setSync(next);
+        if (hadFocus) restoreDialogFocus(dialog, () => results);
+        queueMicrotask(measureSync);
         if (wantedPreview && next.plan_status === "previewed" && next.preview) {
           setReviewedDigest(next.preview.plan_digest);
           wantedPreview = false;
@@ -166,6 +210,11 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
 
   onMount(() => {
     dialog.showModal();
+    if (!isDiff && typeof ResizeObserver !== "undefined") {
+      const resize = new ResizeObserver(measureSync);
+      resize.observe(results);
+      onCleanup(() => resize.disconnect());
+    }
     heading.focus();
     void onComparisonChanged((kind, changed) => {
       if (kind !== props.kind || (session != null && changed < session)) return;
@@ -207,8 +256,7 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
     revision += 1;
     setOffset(next);
     results.scrollTop = 0;
-    if (isDiff) setDiff((previous) => previous && { ...previous, window: null, error: null });
-    else setSync((previous) => previous && { ...previous, rows: [] });
+    setDiff((previous) => previous && { ...previous, window: null, error: null });
     void refresh();
   }
 
@@ -235,9 +283,6 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
     sync()?.plan_status === "preparing" || sync()?.plan_status === "applying";
   const readOnly = () => syncLocked() || optionsDirty() || sync()?.status !== "ready" ||
     sync()?.plan_status === "applied" || (sync()?.completed_jobs ?? 0) > 0;
-  const filters = { all: () => true, different, issues: hasIssue };
-  const pageCount = () => Math.max(1, Math.ceil(extent() / pageSize()));
-  const page = () => Math.floor(offset() / pageSize()) + 1;
   const preview = () => {
     const plan = sync()?.preview;
     return plan && reviewedDigest() === plan.plan_digest ? plan : undefined;
@@ -280,14 +325,11 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
           <div class="sync-tabs">
             <For each={["all", "different", "issues"] as const}>{(filter) => {
               const name = filter.charAt(0).toUpperCase() + filter.slice(1);
-              return <button type="button" aria-label={name} aria-pressed={rowFilter() === filter} onClick={() => {
-                clearReview();
-                setSelectedPath(undefined);
-                setRowFilter(filter);
-                results.scrollTop = 0;
-              }}>{name} <span>{sync()?.rows.filter(filters[filter]).length ?? 0}</span></button>;
+              return <button type="button" aria-label={name} aria-pressed={rowFilter() === filter}
+                disabled={busy() || replaced()} onClick={() => filterSync(filter)}>
+                {name} <span>{quantity(sync()?.counts[filter] ?? 0)}</span>
+              </button>;
             }}</For>
-            <Show when={pageCount() > 1}><span>This page</span></Show>
           </div>
           <label>Compare by <select aria-label="Compare by" disabled={syncLocked()} value={syncOptions().by_content ? "content" : "metadata"}
             onChange={(e) => editOptions({ by_content: e.currentTarget.value === "content" })}>
@@ -329,8 +371,8 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
             <div class="sync-notice">Mirroring can overwrite newer files on the right and delete right-only entries.</div>
           </Show>
           <Show when={sync()?.status === "truncated"}>
-            <div role="alert" class="sync-notice"><strong>Incomplete comparison.</strong> Scan limit reached. Sync is blocked.
-              Open a smaller folder or turn off Include subdirectories and compare again.</div>
+            <div role="alert" class="sync-notice"><strong>Incomplete comparison.</strong> A scan or path safety limit was reached. Sync is blocked.
+              Open a smaller folder and compare again.</div>
           </Show>
           <Show when={sync()?.status === "cancelled"}>
             <div class="sync-notice">Comparison stopped. Compare again before syncing.</div>
@@ -354,28 +396,34 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
         </div>
       </Show>
 
-      <Show when={isDiff || pageCount() > 1}>
+      <Show when={isDiff}>
         <div class="comparison-controls">
           <button class={BUTTON} type="button" disabled={busy() || offset() === 0}
             onClick={() => move(Math.max(0, offset() - pageSize()))}>Previous page</button>
           <button class={BUTTON} type="button" disabled={busy() || offset() + pageSize() >= extent()}
             onClick={() => move(offset() + pageSize())}>Next page</button>
-          <Show when={!isDiff}>
-            <label>Page <input class="shell-overlay__filter" type="number" min={1} max={pageCount()} value={page()}
-              disabled={busy() || replaced()} onKeyDown={(e) => {
-                if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); }
-              }} onChange={(e) => {
-                const next = e.currentTarget.valueAsNumber;
-                if (Number.isInteger(next) && next >= 1 && next <= pageCount()) move((next - 1) * pageSize());
-                e.currentTarget.value = String(page());
-              }} /> of {quantity(pageCount())}</label>
-          </Show>
           <span>{isDiff && diff()?.mode === "binary" ? "Byte offset " : "Row "}{quantity(offset() + (isDiff && diff()?.mode === "binary" ? 0 : 1))}</span>
         </div>
       </Show>
 
-      <div ref={results} class="comparison-window" tabIndex={0} aria-label="Comparison results" onKeyDown={(event) => {
+      <div ref={results} class="comparison-window" tabIndex={0} aria-label="Comparison results" onScroll={scrollSync} onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
+        if (!isDiff) {
+          const { scale, max } = geometry();
+          const step = SYNC_ROW_HEIGHT / scale;
+          const page = Math.max(1, Math.floor(height() / SYNC_ROW_HEIGHT)) * step;
+          const positions: Record<string, number> = {
+            Home: 0, End: max, PageUp: results.scrollTop - page, PageDown: results.scrollTop + page,
+            ArrowUp: results.scrollTop - step, ArrowDown: results.scrollTop + step,
+          };
+          const next = positions[event.key];
+          if (next != null) {
+            event.preventDefault();
+            results.scrollTop = Math.max(0, Math.min(max, next));
+            scrollSync();
+          }
+          return;
+        }
         if (event.key === "PageUp" || event.key === "PageDown") {
           event.preventDefault();
           if (event.key === "PageUp") move(Math.max(0, offset() - pageSize()));
@@ -403,7 +451,7 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
           </table>
         }</Show>
         <Show when={sync()}>{(view) =>
-          <SyncTable view={view()} rows={view().rows.filter(filters[rowFilter()])} options={syncOptions()}
+          <SyncTable view={view()} before={geometry().before} after={geometry().after} options={syncOptions()}
             locked={readOnly()} selected={selectedPath()} select={(path) => { clearReview(); setSelectedPath(path); }}
             override={(path, action) => {
               if (readOnly()) return;
@@ -415,6 +463,7 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
         }</Show>
       </div>
 
+      <Show when={selected()}>{row => <SyncDetail row={row()} />}</Show>
       <Show when={readError()}><div class="comparison-controls" role="alert">
         <span>{readError()}</span>
         <Show when={!replaced() && (error() || diff()?.status === "ready" && diff()?.error)}>
@@ -431,7 +480,9 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
             : `${view().bytes_read.map(quantity).join(" / ")} bytes read`}{view().window_pending ? " · Loading window" : ""}</span>
         }</Show>
         <Show when={sync()}>{(view) =>
-          <span>{label(view().status)} · {quantity(view().total_rows)} results · {quantity(view().unreadable)} unreadable
+          <span>{label(view().status)} · <Show when={view().total_rows > 0}>
+              {quantity(geometry().first + 1)}–{quantity(geometry().end)} of{" "}
+            </Show>{quantity(view().total_rows)} results · {quantity(view().unreadable)} unreadable
             <Show when={view().plan_status !== "idle"}> · {label(view().plan_status)} · {view().completed_jobs} jobs completed</Show></span>
         }</Show>
         <Show when={sync() && !preview()}>

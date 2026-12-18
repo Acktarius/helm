@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 use crate::VPathRepr;
 
 pub const MAX_SYNC_WINDOW_ROWS: u32 = 256;
-pub const MAX_SYNC_ENTRIES_PER_SIDE: u32 = 125_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -21,7 +20,7 @@ pub struct SyncStartArgs {
     pub timestamp_tolerance_secs: u64,
     /// Whole-basename wildcard. Directories are traversed independently of the filter.
     pub filter: Option<String>,
-    /// Lower the per-side maximum. Filtered observations also count against it.
+    /// Optional positive limit per side, including observations hidden by a wildcard.
     pub entry_limit: Option<u32>,
 }
 
@@ -86,6 +85,23 @@ pub struct SyncRow {
     pub action: SyncAction,
 }
 
+/// Display filter over classified paths. Never changes the synchronization plan.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncRowFilter {
+    #[default]
+    All,
+    Different,
+    Issues,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SyncCounts {
+    pub all: u32,
+    pub different: u32,
+    pub issues: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SyncWindowAnswer {
     pub session: u64,
@@ -95,7 +111,10 @@ pub struct SyncWindowAnswer {
     pub observed_entries: [u32; 2],
     pub bytes_read: [u64; 2],
     pub unreadable: u32,
+    /// Result count after applying the display filter.
     pub total_rows: u32,
+    /// Counts for the entire comparison before display filtering.
+    pub counts: SyncCounts,
     pub offset: u64,
     pub rows: Vec<SyncRow>,
     pub plan_status: SyncPlanStatus,

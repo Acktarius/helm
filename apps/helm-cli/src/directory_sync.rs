@@ -7,8 +7,8 @@ use std::{
 
 use clap::{Args, Subcommand};
 use helm_api::{
-    Command, Query, QueryResult, SyncAction, SyncApplyArgs, SyncPlanStatus, SyncSetActionArgs,
-    SyncStartArgs, SyncStatus, SyncWindowAnswer, MAX_SYNC_WINDOW_ROWS,
+    Command, Query, QueryResult, SyncAction, SyncApplyArgs, SyncPlanStatus, SyncRowFilter,
+    SyncSetActionArgs, SyncStartArgs, SyncStatus, SyncWindowAnswer, MAX_SYNC_WINDOW_ROWS,
 };
 use helm_core::Workspace;
 use helm_vfs::VPath;
@@ -50,8 +50,12 @@ pub struct SyncOptions {
     /// Whole-basename wildcard.
     #[arg(long)]
     filter: Option<String>,
+    /// Optional positive scan limit per side, before wildcard filtering.
     #[arg(long)]
     entry_limit: Option<u32>,
+    /// Filter displayed rows before offset and len. The plan still covers all results.
+    #[arg(long, default_value = "all", value_parser = ["all", "different", "issues"])]
+    show: String,
     #[arg(long)]
     skip: Vec<String>,
     #[arg(long)]
@@ -106,8 +110,13 @@ impl SyncOptions {
                 entry_limit: self.entry_limit,
             },
         )?;
-        let range = (self.offset, self.len);
-        wait(&mut ws, &ctx, (0, 0), |answer| {
+        let show = match self.show.as_str() {
+            "different" => SyncRowFilter::Different,
+            "issues" => SyncRowFilter::Issues,
+            _ => SyncRowFilter::All,
+        };
+        let range = (self.offset, self.len, show);
+        wait(&mut ws, &ctx, (0, 0, show), |answer| {
             answer.status != SyncStatus::Scanning
         })?;
         let mut overrides = BTreeMap::new();
@@ -192,7 +201,7 @@ fn execute(
 fn wait(
     ws: &mut Workspace,
     ctx: &DispatchContext,
-    (offset, len): (u64, u32),
+    (offset, len, show): (u64, u32, SyncRowFilter),
     finished: impl Fn(&SyncWindowAnswer) -> bool,
 ) -> Result<SyncWindowAnswer, CliError> {
     loop {
@@ -200,7 +209,7 @@ fn wait(
             Some(ws),
             &ctx.registry,
             &ctx.keymap,
-            Query::SyncWindow { offset, len },
+            Query::SyncWindow { offset, len, show },
         )
         .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
         let QueryResult::SyncWindow(answer) = result else {

@@ -1375,6 +1375,17 @@ Use `query selection left` and `query selection right` to read the marks.
 as equal, which can help with FAT or NAS timestamps. The default is zero
 seconds. `exec panel.compare_dirs` accepts the same optional argument object.
 
+For recursive comparisons, `helm-cli sync compare LEFT RIGHT --show different
+--offset 100 --len 50 --json` returns up to 50 differences starting at the
+101st match. Choose `all` (default), `different` or `issues`. The output includes
+the filtered `total_rows` and whole-comparison `counts`. Each `SyncWindow`
+returns at most 256 rows. Display filters and offsets leave the full plan
+and its approval digest unchanged. Review that plan before applying.
+
+There is no default 125,000-entry cutoff. Set `--entry-limit N` to stop
+after a positive number of observed entries per side, including entries
+hidden by a wildcard. An incomplete scan cannot authorize changes.
+
 File handoffs use `query export left` (selection, otherwise cursor) and `query destination right`.
 `query destination <pane>` alone captures the pane's current folder (`source_id`/`row` both `null`).
 Add a row's exact name — `query destination right child` — to capture that row's identity too: the

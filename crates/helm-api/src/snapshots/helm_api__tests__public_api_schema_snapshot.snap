@@ -30810,6 +30810,14 @@ expression: rendered
                   "type": "integer",
                   "format": "uint64",
                   "minimum": 0.0
+                },
+                "show": {
+                  "default": "all",
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/SyncRowFilter"
+                    }
+                  ]
                 }
               }
             }
@@ -37209,6 +37217,31 @@ expression: rendered
         "unreadable"
       ]
     },
+    "SyncCounts": {
+      "type": "object",
+      "required": [
+        "all",
+        "different",
+        "issues"
+      ],
+      "properties": {
+        "all": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "different": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "issues": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
     "SyncEntryKind": {
       "type": "string",
       "enum": [
@@ -37369,6 +37402,15 @@ expression: rendered
         }
       }
     },
+    "SyncRowFilter": {
+      "description": "Display filter over classified paths. Never changes the synchronization plan.",
+      "type": "string",
+      "enum": [
+        "all",
+        "different",
+        "issues"
+      ]
+    },
     "SyncSetActionArgs": {
       "type": "object",
       "required": [
@@ -37397,7 +37439,7 @@ expression: rendered
           "type": "boolean"
         },
         "entry_limit": {
-          "description": "Lower the per-side maximum. Filtered observations also count against it.",
+          "description": "Optional positive limit per side, including observations hidden by a wildcard.",
           "default": null,
           "type": [
             "integer",
@@ -37460,6 +37502,7 @@ expression: rendered
       "required": [
         "bytes_read",
         "completed_jobs",
+        "counts",
         "left",
         "observed_entries",
         "offset",
@@ -37486,6 +37529,14 @@ expression: rendered
           "type": "integer",
           "format": "uint32",
           "minimum": 0.0
+        },
+        "counts": {
+          "description": "Counts for the entire comparison before display filtering.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SyncCounts"
+            }
+          ]
         },
         "current_job": {
           "type": [
@@ -37550,6 +37601,7 @@ expression: rendered
           "$ref": "#/definitions/SyncStatus"
         },
         "total_rows": {
+          "description": "Result count after applying the display filter.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0.0

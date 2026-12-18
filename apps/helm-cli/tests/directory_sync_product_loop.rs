@@ -27,6 +27,30 @@ fn success(output: Output) -> Value {
 }
 
 #[test]
+fn filtered_windows_keep_the_full_plan_and_accept_explicit_limits_above_125000() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    fs::create_dir(root.join("left")).unwrap();
+    fs::create_dir(root.join("right")).unwrap();
+    fs::write(root.join("left/a"), b"same").unwrap();
+    fs::write(root.join("right/a"), b"same").unwrap();
+    fs::write(root.join("left/b"), b"new").unwrap();
+    fs::write(root.join("left/c"), b"also new").unwrap();
+    let args = ["--entry-limit", "250000", "--ignore-date"];
+    let all = success(run(root, "compare", &args));
+    let mut filtered = args.to_vec();
+    filtered.extend(["--show", "different", "--offset", "1", "--len", "1"]);
+    let after = success(run(root, "compare", &filtered));
+    assert_eq!(after["total_rows"], 2);
+    assert_eq!(after["rows"][0]["relative_path"], "c");
+    assert_eq!(after["preview"], all["preview"]);
+    assert_eq!(after["preview"]["copy_count"], 2);
+    assert!(!run(root, "compare", &["--entry-limit", "0"])
+        .status
+        .success());
+}
+
+#[test]
 fn reviewed_cross_process_plan_copies_exact_bytes_and_preserves_skipped_files() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();

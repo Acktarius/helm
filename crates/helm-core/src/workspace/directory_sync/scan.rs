@@ -11,9 +11,9 @@ use std::{
 };
 
 use helm_api::{
-    SyncAction, SyncClassification as Class, SyncEntryKind as Kind, SyncPlanPreview,
-    SyncPlanStatus, SyncRow, SyncSetActionArgs, SyncStartArgs, SyncStatus, SyncWindowAnswer,
-    MAX_SYNC_ENTRIES_PER_SIDE, MAX_SYNC_WINDOW_ROWS,
+    SyncAction, SyncClassification as Class, SyncCounts, SyncEntryKind as Kind, SyncPlanPreview,
+    SyncPlanStatus, SyncRow, SyncRowFilter, SyncSetActionArgs, SyncStartArgs, SyncStatus,
+    SyncWindowAnswer, MAX_SYNC_WINDOW_ROWS,
 };
 use helm_vfs::{
     FileType, ListOptions, Metadata, MountedProvider, ProviderKind, VPath, VfsError, VfsName,
@@ -95,6 +95,8 @@ pub(super) struct State {
     pub status: SyncStatus,
     pub rows: Arc<Vec<Row>>,
     indices: Vec<usize>,
+    different: Vec<usize>,
+    issues: Vec<usize>,
     pub overrides: BTreeMap<String, SyncAction>,
     pub plan_status: SyncPlanStatus,
     preview: Option<SyncPlanPreview>,
@@ -340,10 +342,17 @@ impl SyncSession {
         }
     }
 
-    pub(crate) fn window(&self, offset: u64, len: u32) -> SyncWindowAnswer {
+    pub(crate) fn window(&self, offset: u64, len: u32, show: SyncRowFilter) -> SyncWindowAnswer {
         let state = self.state();
-        let start = offset.min(state.indices.len() as u64) as usize;
-        let end = (start + len.min(MAX_SYNC_WINDOW_ROWS) as usize).min(state.indices.len());
+        let indices = match show {
+            SyncRowFilter::All => &state.indices,
+            SyncRowFilter::Different => &state.different,
+            SyncRowFilter::Issues => &state.issues,
+        };
+        let start = offset.min(indices.len() as u64) as usize;
+        let end = start
+            .saturating_add(len.min(MAX_SYNC_WINDOW_ROWS) as usize)
+            .min(indices.len());
         SyncWindowAnswer {
             session: self.shared.session,
             left: self.roots[0].absolute.display().into(),
@@ -352,9 +361,14 @@ impl SyncSession {
             observed_entries: std::array::from_fn(|side| self.shared.observed[side].load(Relaxed)),
             bytes_read: std::array::from_fn(|side| self.shared.bytes[side].load(Relaxed)),
             unreadable: state.unreadable,
-            total_rows: state.indices.len() as u32,
+            total_rows: indices.len() as u32,
+            counts: SyncCounts {
+                all: state.indices.len() as u32,
+                different: state.different.len() as u32,
+                issues: state.issues.len() as u32,
+            },
             offset,
-            rows: state.indices[start..end]
+            rows: indices[start..end]
                 .iter()
                 .map(|&index| {
                     let row = &state.rows[index];
@@ -384,6 +398,8 @@ impl State {
             status: SyncStatus::Scanning,
             rows: Arc::default(),
             indices: Vec::new(),
+            different: Vec::new(),
+            issues: Vec::new(),
             root_metadata: [None, None],
             unreadable: 0,
             overrides: BTreeMap::new(),
@@ -397,11 +413,21 @@ impl State {
 
     fn append(&mut self, rows: &mut Vec<Row>) {
         let start = self.rows.len();
-        self.indices.extend(
-            rows.iter()
-                .enumerate()
-                .filter_map(|(index, row)| row.visible.then_some(start + index)),
-        );
+        for (index, row) in rows.iter().enumerate().filter(|(_, row)| row.visible) {
+            self.indices.push(start + index);
+            if !matches!(
+                row.view.classification,
+                Class::EqualContent | Class::EqualMetadata
+            ) {
+                self.different.push(start + index);
+            }
+            if matches!(
+                row.view.classification,
+                Class::Unreadable | Class::TypeConflict
+            ) {
+                self.issues.push(start + index);
+            }
+        }
         Arc::make_mut(&mut self.rows).append(rows);
     }
 
@@ -474,12 +500,11 @@ fn scan(roots: &[Root; 2], options: &SyncStartArgs, shared: &Shared) {
     } else {
         SyncStatus::Ready
     };
-    let [mut left, mut right] = [left.0, right.0];
+    let [left, right] = [left.0, right.0];
     let root_metadata = [
         left.get("").and_then(|item| item.metadata.clone()),
         right.get("").and_then(|item| item.metadata.clone()),
     ];
-    let keys: BTreeSet<_> = left.keys().chain(right.keys()).cloned().collect();
     let mut blocked = BTreeSet::new();
     let mut batch = Vec::new();
     let mut unreadable = 0;
@@ -490,12 +515,36 @@ fn scan(roots: &[Root; 2], options: &SyncStartArgs, shared: &Shared) {
             pattern.chars().collect()
         }
     });
-    for key in keys {
+    // Both trees are already sorted. Consume them in order instead of
+    // allocating another copy of every key before publishing the first row.
+    let mut left = left.into_iter().peekable();
+    let mut right = right.into_iter().peekable();
+    let pairs = std::iter::from_fn(|| {
+        let take_right = match (left.peek(), right.peek()) {
+            (Some((a, _)), Some((b, _))) => a > b,
+            (None, _) => true,
+            _ => false,
+        };
+        if take_right {
+            let (key, item) = right.next()?;
+            return Some((key, [None, Some(item)]));
+        }
+        let (key, item) = left.next()?;
+        let other = right
+            .next_if(|(name, _)| name == &key)
+            .map(|(_, item)| item);
+        Some((key, [Some(item), other]))
+    });
+    for (index, (key, entries)) in pairs.enumerate() {
         if shared.cancel.load(Relaxed) {
             status = SyncStatus::Cancelled;
             break;
         }
-        let entries = [left.remove(&key), right.remove(&key)];
+        // Never wrap the wire counts, even when the two trees are disjoint.
+        if index == u32::MAX as usize {
+            status = SyncStatus::Truncated;
+            break;
+        }
         let under_blocked = parents(&key).any(|parent| blocked.contains(parent));
         let mut row = classify(entries, options, under_blocked);
         if row.view.classification == Class::Unreadable {
@@ -609,7 +658,8 @@ fn walk(
         },
     );
     let mut pending = vec![(String::new(), String::new(), 0)];
-    let limit = options.entry_limit.unwrap_or(MAX_SYNC_ENTRIES_PER_SIDE);
+    // The only implicit ceiling is the representation of observed_entries.
+    let limit = options.entry_limit.unwrap_or(u32::MAX);
     let mut observed = 0;
     while let Some((key, path, depth)) = pending.pop() {
         if shared.cancel.load(Relaxed) {

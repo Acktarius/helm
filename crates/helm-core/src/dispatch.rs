@@ -2336,9 +2336,9 @@ fn handle_query_core(
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::CursorPath(cursor_path_snapshot(workspace)))
         }
-        Query::SyncWindow { offset, len } => workspace
+        Query::SyncWindow { offset, len, show } => workspace
             .ok_or(CoreError::NoWorkspace)?
-            .sync_window(offset, len)
+            .sync_window(offset, len, show)
             .map(QueryResult::SyncWindow),
         Query::DiffWindow { offset, len } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;

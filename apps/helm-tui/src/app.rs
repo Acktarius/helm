@@ -19371,6 +19371,11 @@ id = "c{id:016x}"
         fs::write(left.join("diff.txt"), "old line\n").unwrap();
         fs::write(right.join("diff.txt"), "new line\n").unwrap();
         fs::write(left.join("copy.txt"), b"fixture").unwrap();
+        for i in 0..15 {
+            let name = format!("more-{i:02}");
+            fs::create_dir(left.join(&name)).unwrap();
+            fs::create_dir(right.join(&name)).unwrap();
+        }
         let mut app = open_app(root.path());
         let events = app.shell.subscribe();
         for folder in ["left", "right"] {
@@ -19420,6 +19425,14 @@ id = "c{id:016x}"
         key(&mut app, KeyCode::Esc);
         assert_eq!(app.mode(), &UiMode::Normal);
         palette(&mut app, "sync.start");
+        await_render(&mut app, "copy.txt");
+        key(&mut app, KeyCode::End);
+        await_render(&mut app, "more-14");
+        key(&mut app, KeyCode::Char('f'));
+        await_render(&mut app, "copy.txt");
+        key(&mut app, KeyCode::Char('f'));
+        await_render(&mut app, "No matching results");
+        key(&mut app, KeyCode::Char('f'));
         await_render(&mut app, "copy.txt");
         key(&mut app, KeyCode::Char('y'));
         assert!(!right.join("copy.txt").exists());

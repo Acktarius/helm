@@ -3,8 +3,8 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use helm_api::{
     CompareFilesArgs, DiffHexRow, DiffMode, DiffRows, DiffStatus, DiffWindowAnswer, Query,
-    QueryResult, SyncAction, SyncClassification, SyncPlanStatus, SyncRow, SyncStartArgs,
-    SyncStatus, SyncWindowAnswer, DIFF_HEX_ROW_BYTES, MAX_DIFF_WINDOW_ROWS,
+    QueryResult, SyncAction, SyncClassification, SyncPlanStatus, SyncRowFilter as RowFilter,
+    SyncStartArgs, SyncStatus, SyncWindowAnswer, DIFF_HEX_ROW_BYTES, MAX_DIFF_WINDOW_ROWS,
 };
 use ratatui::{
     layout::{Constraint, Layout, Rect},
@@ -35,33 +35,6 @@ impl Window {
 enum Options {
     Diff(CompareFilesArgs),
     Sync(SyncStartArgs),
-}
-
-#[derive(Debug, Default, Clone, Copy)]
-enum RowFilter {
-    #[default]
-    All,
-    Different,
-    Issues,
-}
-
-impl RowFilter {
-    fn includes(self, row: &SyncRow) -> bool {
-        use SyncClassification::{EqualContent, EqualMetadata, TypeConflict, Unreadable};
-        match self {
-            Self::All => true,
-            Self::Different => !matches!(row.classification, EqualContent | EqualMetadata),
-            Self::Issues => matches!(row.classification, TypeConflict | Unreadable),
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::All => "All",
-            Self::Different => "Different",
-            Self::Issues => "Issues",
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -157,13 +130,7 @@ impl Comparison {
             return;
         }
         if let Window::Sync(view) = &next {
-            self.selected = self.selected.min(
-                view.rows
-                    .iter()
-                    .filter(|row| self.filter.includes(row))
-                    .count()
-                    .saturating_sub(1),
-            );
+            self.selected = self.selected.min(view.rows.len().saturating_sub(1));
             if let Some(plan) = view
                 .preview
                 .as_ref()
@@ -238,7 +205,11 @@ impl App {
         let query = if screen.is_diff() {
             Query::DiffWindow { offset, len }
         } else {
-            Query::SyncWindow { offset, len }
+            Query::SyncWindow {
+                offset,
+                len,
+                show: screen.filter,
+            }
         };
         let answer = self
             .shell
@@ -448,13 +419,26 @@ impl App {
             }
             KeyCode::Left => screen.horizontal = screen.horizontal.saturating_sub(8),
             KeyCode::Right => screen.horizontal = screen.horizontal.saturating_add(8),
+            KeyCode::Up if screen.selected == 0 && screen.offset > 0 => {
+                screen.set_offset(screen.offset - 1);
+                self.refresh_comparison();
+            }
             KeyCode::Up => screen.select(screen.selected.saturating_sub(1)),
+            KeyCode::Down
+                if screen.selected + 1 == view.rows.len()
+                    && screen.offset + (view.rows.len() as u64) < u64::from(view.total_rows) =>
+            {
+                screen.offset += 1;
+                screen.clear_review();
+                self.refresh_comparison();
+            }
+            KeyCode::End => {
+                screen.set_offset(u64::from(view.total_rows.saturating_sub(screen.len)));
+                screen.selected = screen.len.saturating_sub(1) as usize;
+                self.refresh_comparison();
+            }
             KeyCode::Down => {
-                let count = view
-                    .rows
-                    .iter()
-                    .filter(|row| screen.filter.includes(row))
-                    .count();
+                let count = view.rows.len();
                 screen.select(
                     screen
                         .selected
@@ -468,7 +452,8 @@ impl App {
                     RowFilter::Different => RowFilter::Issues,
                     RowFilter::Issues => RowFilter::All,
                 };
-                screen.select(0);
+                screen.set_offset(0);
+                self.refresh_comparison();
             }
             KeyCode::Char('a' | 'l' | 'r' | 'd' | ' ')
                 if can_edit && view.status == SyncStatus::Ready =>
@@ -480,12 +465,7 @@ impl App {
                     KeyCode::Char('d') => SyncAction::DeleteRight,
                     _ => SyncAction::Skip,
                 };
-                let Some(row) = view
-                    .rows
-                    .iter()
-                    .filter(|row| screen.filter.includes(row))
-                    .nth(screen.selected)
-                else {
+                let Some(row) = view.rows.get(screen.selected) else {
                     return FeedOutcome::Ignored;
                 };
                 let args = json!({ "relative_path": row.relative_path, "action": action });
@@ -652,7 +632,7 @@ impl App {
                     Line::from(format!("c Compare | s Subdirs {} | b Content {} | i Ignore dates {} | m Mirror {} | t Tolerance {}s | w Wildcard {}",
                         on_off(options.subdirs), on_off(options.by_content), on_off(options.ignore_date), on_off(options.asymmetric),
                         options.timestamp_tolerance_secs, options.filter.as_deref().unwrap_or("all"))),
-                    Line::from(format!("↑/↓ Select | ←/→ Scroll | PgUp/PgDn Page | f Show this page [{}] | a Auto | l Copy L→R | r Copy R→L | d Delete right | Space Skip", screen.filter.label())),
+                    Line::from(format!("↑/↓ Select | ←/→ Scroll | PgUp/PgDn Page | f Filter results [{:?}] | a Auto | l Copy L→R | r Copy R→L | d Delete right | Space Skip", screen.filter)),
                     Line::from("p Preview plan | x Stop | Esc Close"),
                 ]).style(theme.muted), controls);
                 draw_sync_rows(frame, body, view, screen, theme);
@@ -837,7 +817,6 @@ fn draw_sync_rows(
     let mut lines: Vec<_> = view
         .rows
         .iter()
-        .filter(|row| screen.filter.includes(row))
         .enumerate()
         .map(|(index, row)| {
             let path = if row.relative_path.is_empty() {
@@ -865,7 +844,7 @@ fn draw_sync_rows(
         })
         .collect();
     if lines.is_empty() {
-        lines.push(Line::from("No results on this page"));
+        lines.push(Line::from("No matching results"));
     }
     frame.render_widget(
         Paragraph::new(lines).scroll((0, screen.horizontal)).block(

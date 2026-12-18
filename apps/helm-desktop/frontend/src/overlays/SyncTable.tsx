@@ -2,6 +2,7 @@ import { For, Show } from "solid-js";
 import type { SyncAction, SyncClassification, SyncRow, SyncStartArgs, SyncWindowAnswer } from "../generated/api";
 import { displayPath } from "../nativePath";
 import { formatBytes, formatModified } from "../panel/format";
+import { SYNC_ROW_HEIGHT } from "./syncScroll";
 import { Glyph } from "./Glyph";
 
 const reasons: Record<SyncClassification, string> = {
@@ -15,8 +16,8 @@ const actions: Record<SyncAction, string> = {
   delete_right: "Delete right", skip: "Skip",
 };
 
-export const hasIssue = (row: SyncRow) => row.classification === "type_conflict" || row.classification === "unreadable";
-export const different = (row: SyncRow) => !row.classification.startsWith("equal_");
+const hasIssue = (row: SyncRow) => row.classification === "type_conflict" || row.classification === "unreadable";
+const different = (row: SyncRow) => !row.classification.startsWith("equal_");
 
 function choices(row: SyncRow, options: SyncStartArgs): SyncAction[] {
   const [left, right] = row.kinds;
@@ -85,7 +86,8 @@ function Observation(props: { row: SyncRow; index: 0 | 1; open: boolean; toggle:
 
 export function SyncTable(props: {
   view: SyncWindowAnswer;
-  rows: SyncRow[];
+  before: number;
+  after: number;
   options: SyncStartArgs;
   locked: boolean;
   selected?: string;
@@ -99,48 +101,53 @@ export function SyncTable(props: {
       <span class="sync-name" title={path()}><Glyph name="dir" class="sync-icon" /><PathName path={path()} /></span>
     </th>;
   };
-  return <table class="comparison-sync">
+  return <table class="comparison-sync" aria-rowcount={props.view.total_rows + 1}
+    style={{ "--sync-row-height": `${SYNC_ROW_HEIGHT}px` }}>
     <thead data-testid="comparison-roots"><tr>{root(0)}<th scope="col">Proposed action</th>{root(1)}</tr></thead>
-    <tbody><For each={props.rows} fallback={<tr><td colSpan={3}>
-      {props.view.status === "scanning" ? "Comparing folders…" : "No results on this page"}
-    </td></tr>}>{(row) => {
-      const open = () => props.selected === row.relative_path;
-      const toggle = () => props.select(open() ? undefined : row.relative_path);
-      const editable = () => !props.locked && !!row.relative_path && !hasIssue(row) && (different(row) || open() || row.action !== "skip");
-      const risk = replacesNewer(row);
-      return <>
-        <tr classList={{ "comparison-selected": open() }}>
-          <Observation row={row} index={0} open={open()} toggle={toggle} />
-          <td class="sync-action" classList={{ "sync-risk": risk || row.action === "delete_right" }}>
-            <span class="sync-choice" data-action={row.action}>
-              <Show when={row.action === "copy_left_to_right" || row.action === "copy_right_to_left"}>
-                <Glyph class="sync-icon" name={row.action === "copy_left_to_right" ? "arrowRight" : "arrowLeft"} />
-              </Show>
-              {actions[row.action]}
-              <Show when={editable()}>
-                <Glyph class="sync-icon" name="caretDown" />
-                <select aria-label={`Action for ${row.relative_path}`} value={row.action} onChange={(e) => {
-                  const value = e.currentTarget.value as SyncAction;
-                  e.currentTarget.value = row.action;
-                  props.override(row.relative_path, value);
-                }}>
-                  <For each={choices(row, props.options)}>{action =>
-                    <option value={action} selected={action === row.action}>{actions[action]}</option>
-                  }</For>
-                </select>
-              </Show>
-            </span>
-            <div classList={{ "sync-warning": hasIssue(row) }}>{reasons[row.classification]}</div>
-            <Show when={risk}><strong>Overwrites newer</strong></Show>
-          </td>
-          <Observation row={row} index={1} open={open()} toggle={toggle} />
-        </tr>
-        <Show when={open() || row.issue}>
-          <tr class="sync-detail"><td colSpan={3}>
-            <bdi>{row.relative_path || "Roots"}</bdi> · {explanation(row)}
-          </td></tr>
-        </Show>
-      </>;
-    }}</For></tbody>
+    <tbody>
+      <Show when={props.before > 0}><tr aria-hidden="true" class="sync-spacer" style={{ height: `${props.before}px` }}><td colSpan={3} /></tr></Show>
+      <For each={props.view.rows} fallback={<tr><td colSpan={3}>
+        {props.view.status === "scanning" ? "Comparing folders…" : props.view.total_rows ? "Loading…" : "No matching results"}
+      </td></tr>}>{(row, index) => {
+        const open = () => props.selected === row.relative_path;
+        const toggle = () => props.select(open() ? undefined : row.relative_path);
+        const editable = () => !props.locked && !!row.relative_path && !hasIssue(row) && (different(row) || open() || row.action !== "skip");
+        const risk = replacesNewer(row);
+        return <tr aria-rowindex={props.view.offset + index() + 2} class="sync-row" classList={{ "comparison-selected": open() }}>
+            <Observation row={row} index={0} open={open()} toggle={toggle} />
+            <td class="sync-action" classList={{ "sync-risk": risk || row.action === "delete_right" }}>
+              <span class="sync-choice" data-action={row.action}>
+                <Show when={row.action === "copy_left_to_right" || row.action === "copy_right_to_left"}>
+                  <Glyph class="sync-icon" name={row.action === "copy_left_to_right" ? "arrowRight" : "arrowLeft"} />
+                </Show>
+                {actions[row.action]}
+                <Show when={editable()}>
+                  <Glyph class="sync-icon" name="caretDown" />
+                  <select aria-label={`Action for ${row.relative_path}`} value={row.action} onChange={(e) => {
+                    const value = e.currentTarget.value as SyncAction;
+                    e.currentTarget.value = row.action;
+                    props.override(row.relative_path, value);
+                  }}>
+                    <For each={choices(row, props.options)}>{action =>
+                      <option value={action} selected={action === row.action}>{actions[action]}</option>
+                    }</For>
+                  </select>
+                </Show>
+              </span>
+              <div classList={{ "sync-warning": hasIssue(row) }}>{reasons[row.classification]}</div>
+              <Show when={row.issue}><div class="sync-issue" title={row.issue ?? undefined}>{row.issue}</div></Show>
+              <Show when={risk}><strong>Overwrites newer</strong></Show>
+            </td>
+            <Observation row={row} index={1} open={open()} toggle={toggle} />
+          </tr>;
+      }}</For>
+      <Show when={props.after > 0}><tr aria-hidden="true" class="sync-spacer" style={{ height: `${props.after}px` }}><td colSpan={3} /></tr></Show>
+    </tbody>
   </table>;
+}
+
+export function SyncDetail(props: { row: SyncRow }) {
+  return <div class="sync-detail">
+    <bdi>{props.row.relative_path || "Roots"}</bdi> · {explanation(props.row)}
+  </div>;
 }
