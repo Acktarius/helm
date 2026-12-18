@@ -17,12 +17,17 @@ impl Tab {
     /// Details or Thumbnails. Find results and Trash always show Details:
     /// their rows are not one directory the thumbnail reader can resolve.
     pub fn view_mode(&self) -> PaneViewMode {
-        let fed = self.file().is_ok_and(|file| file.find_view().is_some());
-        if fed || self.is_trash() {
-            PaneViewMode::Details
-        } else {
+        if self.can_show_thumbnails() {
             self.view.mode
+        } else {
+            PaneViewMode::Details
         }
+    }
+
+    /// Only a plain directory listing has one folder to read thumbnails
+    /// from; Trash, find results, catalogues and unavailable routes do not.
+    pub(super) fn can_show_thumbnails(&self) -> bool {
+        self.file().is_ok_and(|file| file.find_view().is_none())
     }
 
     /// Tiles per grid row last reported by the frontend.
@@ -71,6 +76,11 @@ impl Workspace {
     /// `view.thumbnails_toggle`: flip the active tab between Details and
     /// Thumbnails. Cursor and selection are untouched.
     pub fn toggle_thumbnails(&mut self) -> Result<()> {
+        // A no-op where the grid cannot show, so no hidden mode waits to
+        // appear when the tab later becomes a plain listing again.
+        if !self.active_tab().can_show_thumbnails() {
+            return Ok(());
+        }
         let view = &mut self.active_tab_mut().view;
         view.mode = match view.mode {
             PaneViewMode::Details => PaneViewMode::Thumbnails,

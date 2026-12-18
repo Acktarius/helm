@@ -354,6 +354,16 @@ describe("Thumbnails grid windows (review: whole-tile scroll geometry)", () => {
     }
   });
 
+  it("reaches the last, partly filled grid row (re-review finding 1)", () => {
+    for (const total of [1000, 1001, 1003]) {
+      const bottom = grid(Math.ceil(total / 4) * TILE - 3 * TILE);
+      for (const window of [windowFor(bottom, total), pageWindowFor(bottom, total, 1), pageWindowFor(bottom, total, -1)]) {
+        expect(window.offset % 4).toBe(0);
+        expect(window.offset + window.len).toBeGreaterThanOrEqual(total);
+      }
+    }
+  });
+
   it("maps the scroll position to grid rows, not entries", () => {
     // Scrolled to grid row 50 = entry 200: the window must cover it.
     const held = windowFor(grid(TILE * 50), 1000);

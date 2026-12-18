@@ -47,6 +47,13 @@ function alignToRow(offset: number, viewport: Viewport): number {
   return Math.floor(offset / per) * per;
 }
 
+/** The last useful window start: rounded *up* to a row start, so a window
+ * there still reaches the final, partly filled grid row. */
+function maxWindowOffset(total: number, len: number, viewport: Viewport): number {
+  const per = entriesPerRow(viewport);
+  return Math.ceil(Math.max(0, total - len) / per) * per;
+}
+
 /** First visible entry: the first entry of the topmost (partly) visible row. */
 function firstVisibleEntry(viewport: Viewport): number {
   if (viewport.rowHeightPx <= 0) return 0;
@@ -124,7 +131,7 @@ export function windowFor(viewport: Viewport, total: number): WindowRequest {
   const firstVisible = firstVisibleEntry(viewport);
   const desired = firstVisible - OVERSCAN_ROWS;
   // Never past the point where a full window still fits, and never negative.
-  const maxOffset = Math.max(0, total - len);
+  const maxOffset = maxWindowOffset(total, len, viewport);
   const offset = alignToRow(Math.min(Math.max(0, desired), maxOffset), viewport);
   return { offset, len };
 }
@@ -156,7 +163,7 @@ export function pageWindowFor(
   const desired = direction === 1
     ? firstVisible - context
     : firstVisible + visible + context - len;
-  const maxOffset = Math.max(0, total - len);
+  const maxOffset = maxWindowOffset(total, len, viewport);
   return { offset: alignToRow(Math.min(Math.max(0, desired), maxOffset), viewport), len };
 }
 

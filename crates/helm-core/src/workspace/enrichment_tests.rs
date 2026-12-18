@@ -504,6 +504,7 @@ fn trash_tabs_stay_in_details_mode() {
     tab.view.mode = PaneViewMode::Thumbnails;
     tab.view.grid_columns = 5;
     assert_eq!(tab.view_mode(), PaneViewMode::Details);
+    assert!(!tab.can_show_thumbnails());
 }
 
 /// Review finding: changing `ui.thumbnail_size` or `ui.default_column_set`

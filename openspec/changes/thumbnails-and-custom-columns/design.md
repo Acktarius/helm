@@ -32,7 +32,7 @@ See `proposal.md` and `docs/roadmap.md` R4, R9, R15. ADR-0096 and ADR-0098 keep 
 - The desktop has no per-pane column-set dropdown; the palette's **Choose Column Set** and the Settings default cover selection.
 - Saving column sets in favorite view presets is not included.
 - The terminal UI keeps the Details list: `view.thumbnails_toggle` there shows a notice that Thumbnails view is in the desktop app, rather than switch core into a grid the terminal cannot draw.
-- Find-result (fed) tabs and Trash tabs always report Details, so they never step by grid rows: their rows are not one directory the thumbnail reader can resolve.
+- Only a plain directory listing can show Thumbnails. Find-result, Trash, catalogue and unavailable tabs always report Details and ignore `view.thumbnails_toggle`: their rows are not one directory the thumbnail reader can resolve.
 - The desktop grid scrolls by whole tile rows: the panel's window arithmetic counts entries per visual row (`Viewport.columns`), and every window starts on the first tile of a grid row.
 
 ## Risks / Trade-offs
