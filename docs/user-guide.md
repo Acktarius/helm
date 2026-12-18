@@ -1960,13 +1960,17 @@ with the reason when they refuse. `helm-cli undo --list --queue DIR` shows both
 lists, newest first: each step's operation, its job number, and either
 `ready` or why it cannot run. Add `--json` for the same list as JSON.
 
-On local Windows NTFS volumes, Copy, Move, Rename, Multi-rename, New folder and
-New file can be undone: Helm recognises the exact file by its volume and file ID
-(ADR-0150). Undo stays unavailable on volumes without file IDs (FAT/exFAT,
-network shares) and for moves between volumes. Native Windows recycle actions
-are not undone through Undo, but fixed-volume Recycle Bin
-items can be browsed and restored from Helm's **Trash** view below. The disabled Undo control explains these limits; successful rename or
-trash remains successful, and Helm does not substitute weaker safety checks.
+On local Windows NTFS volumes, Copy, Move (within one volume or across NTFS
+volumes), Rename, Multi-rename, New folder, New file, and normal Delete to the
+Recycle Bin can all be undone with **Ctrl+Z**: Helm recognises each file by its
+volume and file ID (ADR-0150) or exact Recycle Bin receipt, and keeps multi-step
+chains (such as Copy → Delete to Recycle Bin → Undo → Undo) working as long as
+you have not edited the file in between. Undo stays unavailable on volumes
+without file IDs (FAT/exFAT, network shares) or when the OS cannot return an
+exact Recycle Bin receipt; in that fallback, fixed-volume Recycle Bin items can
+still be browsed and restored from Helm's **Trash** view below. The disabled
+Undo control explains these limits; successful rename or trash remains
+successful, and Helm does not substitute weaker safety checks.
 
 ### Redo
 

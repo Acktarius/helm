@@ -95,9 +95,22 @@ fn undo_error(engine: &Engine) -> UndoSubmitError {
 }
 
 fn backup_tag(engine: &Engine, job: JobId) -> UndoBackupTag {
-    match engine.undo_facts(job).expect("job facts").effects() {
-        [UndoEffect::Replaced { backup, .. }] => backup.tag().clone(),
-        effects => panic!("expected one replacement, got {effects:?}"),
+    let facts = engine.undo_facts(job).expect("job facts");
+    let tags: Vec<UndoBackupTag> = facts
+        .effects()
+        .iter()
+        .filter_map(|effect| match effect {
+            UndoEffect::Replaced { backup, .. } => Some(backup.tag().clone()),
+            UndoEffect::MovedCrossVolume {
+                backup: Some(backup),
+                ..
+            } => Some(backup.tag().clone()),
+            _ => None,
+        })
+        .collect();
+    match tags.as_slice() {
+        [tag] => tag.clone(),
+        _ => panic!("expected one replacement backup, got {:?}", facts.effects()),
     }
 }
 
@@ -360,11 +373,13 @@ fn a_barrier_keeps_its_own_backup_until_it_is_evicted() {
     let source = Arc::new(
         FakeVfs::builder()
             .file_with_content("/item.txt", b"moving".to_vec())
+            .dir("/folder")
             .build(),
     );
     let destination = Arc::new(
         FakeVfs::builder()
             .file_with_content("/item.txt", b"prior".to_vec())
+            .file_with_content("/folder", b"blocking file".to_vec())
             .build(),
     );
     let mut mounts = MountTable::new();
@@ -378,12 +393,12 @@ fn a_barrier_keeps_its_own_backup_until_it_is_evicted() {
     )
     .expect("open durable engine")
     .with_undo_limits(limits(2, u64::MAX));
-    // A cross-provider move deletes its source permanently: a barrier that
-    // still replaced (and backed up) the destination file.
+    // Replacing an existing file with a directory is irreversible: a barrier
+    // that still replaced (and backed up) the regular destination file.
     let moved = run(
         &engine,
-        JobRequest::Move {
-            sources: vec![path("/source/item.txt")],
+        JobRequest::Copy {
+            sources: vec![path("/source/item.txt"), path("/source/folder")],
             destination: path("/destination"),
         },
         ConflictPolicy::Overwrite,
@@ -1012,4 +1027,228 @@ fn link_contract_interrupted_rename_never_publishes_a_second_alias() {
         .contains(&alias.display()));
     assert_eq!(read(&fs, "/out/source.txt"), b"old");
     assert_eq!(read(&fs, &alias.display()), b"new");
+}
+
+#[test]
+fn cross_volume_move_of_file_is_undoable_and_survives_restart() {
+    let dir = tempfile::tempdir().expect("journal dir");
+    let journal = dir.path().join("queue.jsonl");
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/vol_a")
+            .file_with_content("/vol_a/report.txt", b"cross volume bytes".to_vec())
+            .dir("/vol_b")
+            .build(),
+    );
+    vfs.schedule(helm_testkit::FaultRule::fail(
+        helm_testkit::OpKind::Rename,
+        helm_vfs::VfsError::CrossDevice {
+            from: "/vol_a/report.txt".into(),
+            to: "/vol_b/report.txt".into(),
+        },
+    ));
+
+    let engine = open(&vfs, &journal);
+    let moved = run(
+        &engine,
+        JobRequest::Move {
+            sources: vec![path("/vol_a/report.txt")],
+            destination: path("/vol_b"),
+        },
+        ConflictPolicy::Fail,
+    );
+    assert!(vfs.metadata(&path("/vol_a/report.txt")).is_err());
+    assert_eq!(read(&vfs, "/vol_b/report.txt"), b"cross volume bytes");
+    assert_eq!(ready_top(&engine), moved);
+    drop(engine);
+
+    // Reopen from journal and undo across restart.
+    let reopened = open(&vfs, &journal);
+    assert_eq!(ready_top(&reopened), moved);
+    undo(&reopened);
+
+    assert_eq!(read(&vfs, "/vol_a/report.txt"), b"cross volume bytes");
+    assert!(vfs.metadata(&path("/vol_b/report.txt")).is_err());
+}
+
+#[test]
+fn cross_mount_move_between_separate_volumes_is_undoable() {
+    let dir = tempfile::tempdir().expect("journal dir");
+    let source = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/item.txt", b"moving across mounts".to_vec())
+            .build(),
+    );
+    let destination = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/item.txt", b"prior on destination".to_vec())
+            .build(),
+    );
+    let mut mounts = MountTable::new();
+    mounts.mount(path("/source"), Arc::clone(&source) as Arc<_>);
+    mounts.mount(path("/destination"), Arc::clone(&destination) as Arc<_>);
+    let engine = Engine::open_with_provider_identity(
+        MountedProvider::new(mounts).as_provider(),
+        ProviderIdentity::new(PROVIDER),
+        Journal::open(dir.path().join("queue.jsonl")).expect("open journal"),
+        |_| {},
+    )
+    .expect("open durable engine");
+
+    let moved = run(
+        &engine,
+        JobRequest::Move {
+            sources: vec![path("/source/item.txt")],
+            destination: path("/destination"),
+        },
+        ConflictPolicy::Overwrite,
+    );
+    assert!(source.metadata(&path("/item.txt")).is_err());
+    assert_eq!(read(&destination, "/item.txt"), b"moving across mounts");
+    assert_eq!(ready_top(&engine), moved);
+
+    undo(&engine);
+
+    assert_eq!(read(&source, "/item.txt"), b"moving across mounts");
+    assert_eq!(read(&destination, "/item.txt"), b"prior on destination");
+}
+
+#[test]
+fn cross_volume_move_of_directory_tree_is_undoable() {
+    let dir = tempfile::tempdir().expect("journal dir");
+    let journal = dir.path().join("queue.jsonl");
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/vol_a")
+            .dir("/vol_a/tree")
+            .dir("/vol_a/tree/sub")
+            .file_with_content("/vol_a/tree/sub/a.txt", b"alpha".to_vec())
+            .file_with_content("/vol_a/tree/root.txt", b"beta".to_vec())
+            .dir("/vol_b")
+            .build(),
+    );
+    vfs.schedule(helm_testkit::FaultRule::fail(
+        helm_testkit::OpKind::Rename,
+        helm_vfs::VfsError::CrossDevice {
+            from: "/vol_a/tree".into(),
+            to: "/vol_b/tree".into(),
+        },
+    ));
+
+    let engine = open(&vfs, &journal);
+    let moved = run(
+        &engine,
+        JobRequest::Move {
+            sources: vec![path("/vol_a/tree")],
+            destination: path("/vol_b"),
+        },
+        ConflictPolicy::Fail,
+    );
+    assert!(vfs.metadata(&path("/vol_a/tree")).is_err());
+    assert_eq!(read(&vfs, "/vol_b/tree/sub/a.txt"), b"alpha");
+    assert_eq!(read(&vfs, "/vol_b/tree/root.txt"), b"beta");
+    assert_eq!(ready_top(&engine), moved);
+
+    undo(&engine);
+
+    assert_eq!(read(&vfs, "/vol_a/tree/sub/a.txt"), b"alpha");
+    assert_eq!(read(&vfs, "/vol_a/tree/root.txt"), b"beta");
+    assert!(vfs.metadata(&path("/vol_b/tree")).is_err());
+}
+
+#[test]
+fn cross_volume_move_overwrite_restores_destination_backup_on_undo() {
+    let dir = tempfile::tempdir().expect("journal dir");
+    let journal = dir.path().join("queue.jsonl");
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/vol_a")
+            .file_with_content("/vol_a/doc.txt", b"moved incoming".to_vec())
+            .dir("/vol_b")
+            .file_with_content("/vol_b/doc.txt", b"prior occupant".to_vec())
+            .build(),
+    );
+    vfs.schedule(helm_testkit::FaultRule::fail(
+        helm_testkit::OpKind::Rename,
+        helm_vfs::VfsError::CrossDevice {
+            from: "/vol_a/doc.txt".into(),
+            to: "/vol_b/doc.txt".into(),
+        },
+    ));
+
+    let engine = open(&vfs, &journal);
+    let moved = run(
+        &engine,
+        JobRequest::Move {
+            sources: vec![path("/vol_a/doc.txt")],
+            destination: path("/vol_b"),
+        },
+        ConflictPolicy::Overwrite,
+    );
+    assert!(vfs.metadata(&path("/vol_a/doc.txt")).is_err());
+    assert_eq!(read(&vfs, "/vol_b/doc.txt"), b"moved incoming");
+    assert_eq!(ready_top(&engine), moved);
+
+    undo(&engine);
+
+    assert_eq!(read(&vfs, "/vol_a/doc.txt"), b"moved incoming");
+    assert_eq!(read(&vfs, "/vol_b/doc.txt"), b"prior occupant");
+}
+
+#[test]
+fn cross_volume_move_undo_refuses_stale_edit_and_occupied_source() {
+    let dir = tempfile::tempdir().expect("journal dir");
+    let journal = dir.path().join("queue.jsonl");
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/vol_a")
+            .file_with_content("/vol_a/doc.txt", b"original".to_vec())
+            .dir("/vol_b")
+            .build(),
+    );
+    vfs.schedule(helm_testkit::FaultRule::fail(
+        helm_testkit::OpKind::Rename,
+        helm_vfs::VfsError::CrossDevice {
+            from: "/vol_a/doc.txt".into(),
+            to: "/vol_b/doc.txt".into(),
+        },
+    ));
+
+    let engine = open(&vfs, &journal);
+    run(
+        &engine,
+        JobRequest::Move {
+            sources: vec![path("/vol_a/doc.txt")],
+            destination: path("/vol_b"),
+        },
+        ConflictPolicy::Fail,
+    );
+
+    // 1. Occupy original source -> must refuse without overwriting.
+    let mut w = vfs
+        .write(&path("/vol_a/doc.txt"), helm_vfs::WriteOptions::default())
+        .expect("write occupant");
+    w.write_all(b"new occupant").expect("write bytes");
+    w.finish().expect("finish occupant");
+    assert!(matches!(
+        undo_error(&engine),
+        UndoSubmitError::Preflight { .. }
+    ));
+    assert_eq!(read(&vfs, "/vol_a/doc.txt"), b"new occupant");
+    assert_eq!(read(&vfs, "/vol_b/doc.txt"), b"original");
+    vfs.delete(&path("/vol_a/doc.txt"), helm_vfs::DeleteMode::Single)
+        .expect("clear occupant");
+
+    // 2. Edit moved destination -> must refuse with stale and keep edits.
+    let mut w = vfs
+        .write(&path("/vol_b/doc.txt"), helm_vfs::WriteOptions::default())
+        .expect("edit destination");
+    w.write_all(b"edited after move").expect("write edit");
+    w.finish().expect("finish edit");
+    assert!(matches!(
+        undo_error(&engine),
+        UndoSubmitError::Preflight { .. }
+    ));
+    assert_eq!(read(&vfs, "/vol_b/doc.txt"), b"edited after move");
+    assert!(vfs.metadata(&path("/vol_a/doc.txt")).is_err());
 }

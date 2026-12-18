@@ -120,6 +120,10 @@ impl StackEntry {
 pub(crate) fn receipt_backups(receipt: &UndoReceipt) -> impl Iterator<Item = &BackupOwnership> {
     receipt.effects().iter().filter_map(|effect| match effect {
         UndoEffect::Replaced { backup, .. } => Some(backup),
+        UndoEffect::MovedCrossVolume {
+            backup: Some(backup),
+            ..
+        } => Some(backup),
         _ => None,
     })
 }

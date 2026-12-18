@@ -317,6 +317,19 @@ pub enum UndoEffect {
         original: EffectPath,
         receipt: TrashReceipt,
     },
+    /// A regular file moved across volumes by copy-then-delete.
+    MovedCrossVolume {
+        from: EffectPath,
+        to: EffectPath,
+        proof: MutationProof,
+        backup: Option<BackupOwnership>,
+    },
+    /// A directory moved across volumes by creating/merging `to` and removing `from`.
+    MovedCrossVolumeDir {
+        from: EffectPath,
+        to: EffectPath,
+        created_proof: Option<MutationProof>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -351,6 +364,19 @@ enum UndoEffectKindWire {
         original: EffectPath,
         receipt: TrashReceipt,
     },
+    MovedCrossVolume {
+        from: EffectPath,
+        to: EffectPath,
+        proof: MutationProof,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backup: Option<BackupOwnership>,
+    },
+    MovedCrossVolumeDir {
+        from: EffectPath,
+        to: EffectPath,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        created_proof: Option<MutationProof>,
+    },
 }
 
 impl From<&UndoEffect> for UndoEffectKindWire {
@@ -382,6 +408,26 @@ impl From<&UndoEffect> for UndoEffectKindWire {
                 original: original.clone(),
                 receipt: receipt.clone(),
             },
+            UndoEffect::MovedCrossVolume {
+                from,
+                to,
+                proof,
+                backup,
+            } => Self::MovedCrossVolume {
+                from: from.clone(),
+                to: to.clone(),
+                proof: *proof,
+                backup: backup.clone(),
+            },
+            UndoEffect::MovedCrossVolumeDir {
+                from,
+                to,
+                created_proof,
+            } => Self::MovedCrossVolumeDir {
+                from: from.clone(),
+                to: to.clone(),
+                created_proof: *created_proof,
+            },
         }
     }
 }
@@ -408,6 +454,26 @@ impl From<UndoEffectKindWire> for UndoEffect {
             UndoEffectKindWire::Trashed { original, receipt } => {
                 Self::Trashed { original, receipt }
             }
+            UndoEffectKindWire::MovedCrossVolume {
+                from,
+                to,
+                proof,
+                backup,
+            } => Self::MovedCrossVolume {
+                from,
+                to,
+                proof,
+                backup,
+            },
+            UndoEffectKindWire::MovedCrossVolumeDir {
+                from,
+                to,
+                created_proof,
+            } => Self::MovedCrossVolumeDir {
+                from,
+                to,
+                created_proof,
+            },
         }
     }
 }
@@ -441,6 +507,24 @@ impl<'de> Deserialize<'de> for UndoEffect {
     }
 }
 
+/// Verified pre-mutation snapshot of a file or symlink already tracked by an
+/// older ready `Created` or `Replaced` effect on the undo stack.
+///
+/// When Undo of a later `Trash` or `Relocate` (`Rename`/`Move`) brings this
+/// untouched entry back to its original path, the OS may have updated its
+/// change time (`ctime`/`ChangeTime`). Re-verifying `content_digest` (and
+/// `relocation_identity` for relocations) proves the entry was never modified
+/// in the meantime so the older receipt's [`MutationProof`] can be refreshed
+/// safely without weakening proof enforcement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreservedTargetGuard {
+    pub target: EffectPath,
+    pub prior_proof: MutationProof,
+    pub content_digest: [u8; 32],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relocation_identity: Option<RelocationIdentity>,
+}
+
 /// Ordered successful effects produced by one source job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UndoReceipt {
@@ -448,6 +532,7 @@ pub struct UndoReceipt {
     origin: UndoOrigin,
     submission_sequence: u64,
     effects: Vec<UndoEffect>,
+    preserved_targets: Vec<PreservedTargetGuard>,
 }
 
 impl UndoReceipt {
@@ -463,7 +548,51 @@ impl UndoReceipt {
             origin,
             submission_sequence,
             effects,
+            preserved_targets: Vec::new(),
         }
+    }
+
+    pub fn with_preserved_targets(mut self, preserved_targets: Vec<PreservedTargetGuard>) -> Self {
+        self.preserved_targets = preserved_targets;
+        self
+    }
+
+    pub fn preserved_targets(&self) -> &[PreservedTargetGuard] {
+        &self.preserved_targets
+    }
+
+    /// Update any `Created` or `Replaced` effect matching `(target, prior_proof)`
+    /// to `fresh_proof`. Returns whether at least one effect changed.
+    pub(crate) fn replace_target_proof(
+        &mut self,
+        target: &EffectPath,
+        prior_proof: &MutationProof,
+        fresh_proof: MutationProof,
+    ) -> bool {
+        let mut changed = false;
+        for effect in &mut self.effects {
+            match effect {
+                UndoEffect::Created {
+                    target: effect_target,
+                    proof,
+                }
+                | UndoEffect::Replaced {
+                    target: effect_target,
+                    proof,
+                    ..
+                }
+                | UndoEffect::MovedCrossVolume {
+                    to: effect_target,
+                    proof,
+                    ..
+                } if effect_target == target && proof == prior_proof => {
+                    *proof = fresh_proof;
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        changed
     }
 
     pub fn source_job_id(&self) -> JobId {
@@ -553,6 +682,8 @@ struct UndoReceiptWire {
     origin: UndoOrigin,
     submission_sequence: u64,
     effects: Vec<UndoEffect>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    preserved_targets: Vec<PreservedTargetGuard>,
 }
 
 impl Serialize for UndoReceipt {
@@ -566,6 +697,7 @@ impl Serialize for UndoReceipt {
             origin: self.origin,
             submission_sequence: self.submission_sequence,
             effects: self.effects.clone(),
+            preserved_targets: self.preserved_targets.clone(),
         }
         .serialize(serializer)
     }
@@ -588,6 +720,7 @@ impl<'de> Deserialize<'de> for UndoReceipt {
             origin: wire.origin,
             submission_sequence: wire.submission_sequence,
             effects: wire.effects,
+            preserved_targets: wire.preserved_targets,
         })
     }
 }

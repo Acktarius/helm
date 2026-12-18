@@ -1275,6 +1275,8 @@ enum Record {
         trash_restore: Option<Box<TrashRestoreItemRecord>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         trash_purge: Option<Box<helm_platform::trash::TrashItemRef>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        move_destination: Option<PathRecord>,
     },
     /// One versioned inverse item in an engine-created reverse job.
     ReverseItem {
@@ -1954,6 +1956,8 @@ struct ExpandedItem {
     is_dir: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expected_source_kind: Option<MoveLeafKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    move_destination: Option<PathRecord>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -3794,6 +3798,7 @@ impl Journal {
                         })
                     }),
                     trash_purge: item.trash_purge_payload().map(|p| Box::new(p.item.clone())),
+                    move_destination: item.move_destination().map(PathRecord::of),
                 },
             )
             .map_err(|err| OpsError::Journal {
@@ -4215,6 +4220,7 @@ impl Journal {
                     guarded: item.is_guarded(),
                     is_dir: item.is_directory_step(),
                     expected_source_kind: item.expected_source_kind(),
+                    move_destination: item.move_destination().map(PathRecord::of),
                 })
                 .collect(),
         })
@@ -5476,6 +5482,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                 combine,
                 trash_restore,
                 trash_purge,
+                move_destination,
             } => {
                 if let Some(entry) = jobs.get_mut(&job) {
                     let combine_inexact = combine
@@ -5506,12 +5513,15 @@ fn fold(records: Vec<Record>) -> Recovered {
                         trash_restore.as_deref(),
                         trash_purge.as_deref(),
                     );
-                    entry.items.push(
-                        item.with_expected_source_kind(
-                            expected_source_kind
-                                .or(require_regular_source.then_some(MoveLeafKind::File)),
-                        ),
+                    let item = item.with_expected_source_kind(
+                        expected_source_kind
+                            .or(require_regular_source.then_some(MoveLeafKind::File)),
                     );
+                    let item = match move_destination {
+                        Some(dest) => item.with_move_destination(dest.to_vpath()),
+                        None => item,
+                    };
+                    entry.items.push(item);
                 }
             }
             Record::ReverseItem { job, item, .. } => {
@@ -5865,7 +5875,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                     let mut rebuilt: Vec<PlanItem> = items
                         .iter()
                         .map(|item| {
-                            rebuild(
+                            let built = rebuild(
                                 item.action,
                                 item.source.as_ref(),
                                 &item.target,
@@ -5879,7 +5889,11 @@ fn fold(records: Vec<Record>) -> Recovered {
                                 None,
                                 None,
                             )
-                            .with_expected_source_kind(item.expected_source_kind)
+                            .with_expected_source_kind(item.expected_source_kind);
+                            match &item.move_destination {
+                                Some(dest) => built.with_move_destination(dest.to_vpath()),
+                                None => built,
+                            }
                         })
                         .collect();
                     if index < entry.items.len() {

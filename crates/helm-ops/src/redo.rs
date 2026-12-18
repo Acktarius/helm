@@ -29,6 +29,8 @@ const CREATED_REASON: &str = "Undo removed the created files; Redo cannot recrea
 const ATTRIBUTES_REASON: &str = "Redo cannot repeat attribute changes";
 const SPLIT_REASON: &str = "Undo removed the split parts; Redo cannot recreate them";
 const COMBINED_REASON: &str = "Undo removed the combined file; Redo cannot recreate it";
+const CROSS_VOLUME_MOVE_REASON: &str =
+    "Undo moved the files back across volumes; Redo cannot repeat a cross-volume move";
 
 /// Why the completely undone `receipt` cannot be redone, or `None` when every
 /// effect has a provable forward action.
@@ -49,6 +51,14 @@ pub(crate) fn redo_unavailable_reason(receipt: &UndoReceipt) -> Option<&'static 
         .any(|e| matches!(e, UndoEffect::Trashed { .. }))
     {
         return Some(TRASHED_REASON);
+    }
+    if effects.iter().any(|e| {
+        matches!(
+            e,
+            UndoEffect::MovedCrossVolume { .. } | UndoEffect::MovedCrossVolumeDir { .. }
+        )
+    }) {
+        return Some(CROSS_VOLUME_MOVE_REASON);
     }
     Some(match receipt.origin() {
         UndoOrigin::Copy => COPIED_REASON,

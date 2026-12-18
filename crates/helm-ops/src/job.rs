@@ -645,6 +645,7 @@ enum ItemPayload {
     Combine(crate::split_combine::CombineItemPayload),
     TrashRestore(TrashRestorePayload),
     TrashPurge(TrashPurgePayload),
+    MoveSourceTarget(VPath),
 }
 
 /// One unit of work, and the unit at which progress and checkpoints happen.
@@ -784,6 +785,18 @@ impl PlanItem {
 
     pub(crate) fn expected_source_kind(&self) -> Option<MoveLeafKind> {
         self.expected_source_kind
+    }
+
+    pub(crate) fn with_move_destination(mut self, destination: VPath) -> Self {
+        self.payload = Some(Box::new(ItemPayload::MoveSourceTarget(destination)));
+        self
+    }
+
+    pub(crate) fn move_destination(&self) -> Option<&VPath> {
+        match self.payload.as_deref() {
+            Some(ItemPayload::MoveSourceTarget(dest)) => Some(dest),
+            _ => None,
+        }
     }
 
     /// Remove `target`.
@@ -1276,14 +1289,28 @@ pub(crate) fn apply_named_target(items: &mut [PlanItem], index: usize, target: V
         item.action = ItemAction::CreateDir;
     }
     for child in &mut items[index + 1..] {
-        if directory
-            && matches!(
-                child.action,
-                ItemAction::Remove | ItemAction::RemoveEmptySourceDir | ItemAction::Trash
-            )
-        {
-            // Expanded move cleanup addresses sources, never destinations.
-            continue;
+        if matches!(
+            child.action,
+            ItemAction::Remove | ItemAction::RemoveEmptySourceDir | ItemAction::Trash
+        ) {
+            // Expanded move cleanup addresses sources, never destinations,
+            // though a guarded move removal records its paired destination for
+            // cross-volume undo; retarget that paired destination if it matched.
+            if let Some(ItemPayload::MoveSourceTarget(dest)) = child.payload.as_deref_mut() {
+                if *dest == previous {
+                    *dest = target.clone();
+                } else if directory
+                    && dest.segments().starts_with(previous.segments())
+                    && dest.segments().len() > previous.segments().len()
+                {
+                    let mut segments = target.segments().to_vec();
+                    segments.extend_from_slice(&dest.segments()[previous.segments().len()..]);
+                    *dest = VPath::from_segments(segments);
+                }
+            }
+            if directory {
+                continue;
+            }
         }
         // A later copy root at this path (or one of its ancestors) starts a
         // different selected tree. Within this tree, siblings can appear

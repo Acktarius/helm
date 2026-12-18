@@ -367,6 +367,7 @@ fn arm_redo(shared: &Arc<Shared>, undo_job: u64, items: &[ReversePlanItem]) {
     let Some(undone) = undone else {
         return;
     };
+    engine_undo::refresh_preserved_targets_after_undo(shared, &undone);
     let (source, origin) = (undone.source_job_id(), undone.origin());
     let reason = if engine_undo::is_managed(shared, &undone) {
         Some(MANAGED_REDO_REASON)
@@ -497,6 +498,9 @@ pub(super) fn reverse_job_touches(record: &JobRecord, touches: impl Fn(&VPath) -
             touches(target.path()) || touches(backup.destination().path())
         }
         ReversePlanItem::RestoreTrashed { original, .. } => touches(original.path()),
+        ReversePlanItem::RestoreCrossVolumeMove { from, to, .. } => {
+            touches(from.path()) || touches(to.path())
+        }
     };
     record
         .reverse_items
