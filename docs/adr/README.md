@@ -214,3 +214,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0208](0208-recover-incomplete-auto-name-searches.md) | Recover incomplete Auto name searches with a folder scan | Accepted | 2026-12-17 |
 | [0209](0209-default-find-to-auto.md) | Default Find to Auto for eligible name searches | Accepted | 2026-12-17 |
 | [0210](0210-filter-sync-results-before-windowing.md) | Filter sync observations before windowing and keep approval independent | Accepted | 2026-12-18 |
+| [0211](0211-lazy-visible-window-enrichment-for-thumbnails-and-column-sets.md) | Lazy visible-window enrichment for thumbnails and column sets | Accepted | 2026-12-18 |

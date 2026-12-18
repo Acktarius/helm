@@ -22,6 +22,8 @@ helm-cli keymap list
 | Ctrl+E | Recall a command | Focus the dock and recall the previous command. In the desktop dock, Ctrl+E / Ctrl+X walk back and forward. |
 | Alt+F8 | Command history | Open **History**. Choosing an entry fills the draft. |
 | F3 | View | Internal viewer |
+| Ctrl+Shift+F1 | Thumbnails view | Thumbnails view for the active pane (local folders; other locations show file-type icons). Arrow keys move through the grid; Shift+arrows mark. Ctrl+Shift+F1 again returns to the list. |
+| Ctrl+P → Choose Column Set | Custom columns | Built-in sets only: Standard, Media (Dimensions), Permissions (Attributes), Git (the status column shows in every set once `vcs.git` is on). No user-defined columns or plugins. |
 | F4 | Edit | External editor for local files; [tracked local copies](user-guide.md#external-editing-with-f4) for writable SFTP files and archive members |
 | Ctrl+Shift+F5 | [Create shortcut](https://www.ghisler.com/efaqfile.htm) | Create a filesystem link in the other pane. Far users (`Alt+F6`) and MC users (`Ctrl+X S` or `Ctrl+X L`) can use this chord or **Create link** in the palette. |
 | Shift+F4 | New file + edit | Create empty file with optional **Open in editor** toggle (`tools.open_created_file_in_editor`, off by default) |

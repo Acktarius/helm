@@ -11,7 +11,7 @@ export const THUMBNAIL_SIZE_HELP =
   "How big pictures are in Thumbnails view (Ctrl+Shift+F1): small 64, medium 128 or large 256 pixels.";
 export const DEFAULT_COLUMN_SET_LABEL = "Default columns";
 export const DEFAULT_COLUMN_SET_HELP =
-  "Extra columns a new pane shows. Media adds picture dimensions, Permissions adds file attributes, Git uses the Git status column when Git status is on. Change one pane with Choose Column Set.";
+  "Extra columns a new pane shows. Media adds picture dimensions and Permissions adds file attributes. The Git status column shows in every set once Git status is on. Change one pane with Choose Column Set.";
 export const THUMBNAIL_CACHE_LABEL = "Thumbnail memory limit";
 export const THUMBNAIL_CACHE_HELP =
   "How much memory finished thumbnails may keep, in MB (8 to 1024). Older ones are dropped and redrawn when needed. Nothing is written to disk.";

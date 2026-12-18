@@ -20,14 +20,15 @@ Media-heavy and developer Total Commander users rely on three pane-presentation 
 
 - `thumbnail-view`: Bounded, cancellable, cached async thumbnail generation and grid-view navigation (`Ctrl+Shift+F1`) over visible pane windows.
 - `custom-columns`: Named built-in column sets with lazy visible-window metadata enrichment off the listing critical path.
-- `git-status-enrichment`: Opt-in, debounced, cancellable repository-level Git branch and status enrichment for local directories.
 
 ### Modified Capabilities
 
 - `file-panel`: render `Thumbnails` grid mode, active custom column set headers/cells, and optional Git branch/status badges while preserving P1 navigation budgets.
 - `keymap`: bind `Ctrl+Shift+F1` to `view.thumbnails_toggle`.
-- `settings-store`: add `ui.thumbnail_size`, `ui.thumbnail_cache_max_mb`, `ui.default_column_set`, and `ui.git_status_enabled` (default `false` until measured/opted in).
-- `frontend-api`: additive `PaneViewMode`, `ColumnSetId`, `Query::VisibleEnrichment` / `Query::Thumbnails`, and Git branch/status snapshots.
+- `settings-store`: add `ui.thumbnail_size`, `ui.thumbnail_cache_max_mb` and `ui.default_column_set`.
+- `frontend-api`: additive `PaneViewMode`, `ColumnSetId`, `WindowResult.columns` / `WindowResult.thumbnails`, `Query::Thumbnail` and `Event::EnrichmentChanged`.
+
+As built, the Git set reuses the existing `vcs.git` scan (`vcs-git-status-badges`) and the thumbnail cache is memory-only; see `design.md` § Deviations.
 
 ## Impact
 

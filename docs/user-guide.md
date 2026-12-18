@@ -1115,6 +1115,40 @@ streaming, `:` means slow, and `#` means stalled (press **Left** to cancel).
 `!` means failed, `x` means unavailable, and `%count` gives the number of
 omitted subfolders.
 
+### Thumbnails view and column sets
+
+Press **Ctrl+Shift+F1** (palette **Toggle Thumbnails View**) to show the
+active pane as a grid of pictures. Press it again to return to the list. Each
+pane keeps its own view; the cursor and marked files stay the same in both.
+
+- **Moving:** Left and Right move one tile, Up and Down move one grid row.
+  Shift with an arrow marks a range, as in the list. Page keys, Home and End
+  work as usual.
+- **Pictures:** PNG, JPEG, GIF, WebP, BMP, ICO and TIFF files in local folders
+  are decoded in the background, only for the tiles you can see. Folders,
+  other files, damaged or very large images, and files on network, archive or
+  remote locations show their file-type icon instead. Leaving a folder stops
+  its unfinished work.
+- **Size and memory:** **Settings → General → Thumbnail size** (small 64,
+  medium 128 or large 256 pixels) and **Thumbnail memory limit** (8 to 1024
+  MB, default 64). Thumbnails are kept in memory only, never written to disk.
+
+**Column sets** add one column to the list. Use the palette's **Choose Column
+Set** to step a pane through them, or set the default for new panes under
+**Settings → General → Default columns**:
+
+| Set | Adds |
+| --- | ---- |
+| Standard | Nothing: Name, Ext, Size and Modified |
+| Media | **Dimensions** of local images (and the capture date as a tooltip, when the file has one). Filled in shortly after the rows appear, for the rows you can see |
+| Permissions | **Attributes**: `r` read-only, `h` hidden, `s` system, `x` executable, `l` link, `-` when not set. Taken from the listing, so it costs nothing |
+| Git | Nothing extra yet. The Git status column and branch appear in every set once Git status is on (`vcs.git`); choosing this set does not turn Git status on |
+
+In the terminal the extra column is the last one in the row; in the CLI,
+`query window <pane>` reports it as `columns` and the thumbnail states as
+`thumbnails`, and `wait-enrichment <pane>` waits until the visible cells are
+filled.
+
 ## Command Dock
 
 The Command Dock shows the active pane’s folder below the desktop activity row.

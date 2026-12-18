@@ -1,36 +1,39 @@
 ## Context
 
-See `proposal.md` — Why and `docs/roadmap.md` R4, R9, R15. ADR-0096 and ADR-0098 establish the core rule for all enrichment in Helm: **keep enrichment completely off the listing critical path**, render the listing immediately from directory entries, and hydrate icons/metadata lazily only for visible rows. This change applies that exact rule to thumbnails, custom columns, and Git status.
+See `proposal.md` and `docs/roadmap.md` R4, R9, R15. ADR-0096 and ADR-0098 keep enrichment off the listing critical path: render the listing from directory entries at once and fill icons and metadata later, for visible rows only. This change applies that rule to thumbnails and column sets. The decision record is [ADR-0211](../../../docs/adr/0211-lazy-visible-window-enrichment-for-thumbnails-and-column-sets.md).
 
 ## Goals / Non-Goals
 
 **Goals:**
-- Guarantee zero regression in first-usable-view time, cursor repeat latency, and 100k-entry directory browsing when thumbnails, custom columns, or Git status are enabled (P1).
-- Cap memory, disk cache size, and concurrent decoder threads tightly so opening a folder with 5,000 raw/high-res photos stays smooth and responsive.
-- Keep grid navigation and selection core-owned (P2) so `helm-cli` and desktop share identical cursor/selection semantics.
+- No regression in first-usable-view time, cursor repeat latency or 100k-entry browsing with thumbnails or column sets on (P1).
+- Tight caps on memory, decoder threads and untrusted image sizes.
+- Core-owned grid navigation and selection (P2), so `helm-cli`, the TUI and the desktop share cursor and selection semantics.
 
 **Non-Goals:**
-- Video frame extraction (FFmpeg) or arbitrary third-party thumbnail shell plugins in this change (standard image formats supported by Helm's image decoder: PNG, JPEG, WebP, GIF, BMP, ICO, TIFF).
-- Running `git` over SFTP/SMB network mounts (Git status enrichment is strictly local-provider-only to avoid stalling remote shares).
-- Full custom column scripting/plugin authoring (built-in column sets first per `docs/roadmap.md` R9).
+- Video frames, shell thumbnail plugins, or thumbnails for remote, archive and virtual locations.
+- User-defined columns or column plugins (built-in sets first, R9).
+- A new Git probe: the Git column set reuses the opt-in `vcs.git` scan (`vcs-git-status-badges`).
 
 ## Decisions
 
-1. **Thumbnails decode strictly for the visible window + small prefetch margin, with a bounded LRU cache.**
-   - *Rationale:* Frontend reports its visible `[start, end)` range (already passed to `query_window`). Core prioritizes visible rows, cancels queued decodes immediately on scroll or navigation, caps decoded pixel dimensions (e.g., max 256×256) and max source file size (e.g., 50 MiB), and evicts disk cache cleanly under `ui.thumbnail_cache_max_mb` (default 256 MiB). Unreadable/non-image entries immediately display the existing bundled file-type icon without retries.
+1. **Decorations ride the window.** `WindowResult.columns` and `WindowResult.thumbnails` are aligned with the window's rows. A cell that is not ready is `pending`; core queues background work for that window only. There is no separate enrichment query, so cells cannot drift from rows and the read stays bounded (ADR-0002).
+2. **Two background workers, local only, cancel by replacement.** Each window query replaces the tab's wanted set and prunes queued jobs. Navigation, tab close and find feeds forget the tab. A finished job emits `Event::EnrichmentChanged` only for tabs that still want it. Changing view mode or column set emits it too, so frontends re-read at once.
+3. **Safe decoding.** The `image` crate with PNG/JPEG/GIF/WebP/BMP/ICO/TIFF decoders, `Limits` (16384 px per side, 128 MiB allocation), a 50 MiB source cap and `catch_unwind`. A failure becomes `unavailable`. Output is a small PNG (64/128/256 px long edge).
+4. **Memory-only cache.** Thumbnails are cached by a blake3 hash of path, size, mtime and pixel size, bounded by `ui.thumbnail_cache_max_mb` (default 64, range 8 to 1024). A disk cache would store image-derived data in the profile and need privacy and cleanup rules. `Query::Thumbnail { key }` returns base64 PNG, usable as a `data:` URL.
+5. **Column sets.** `media` reads image headers (dimensions, EXIF date) through the multi-rename image-metadata reader. `permissions` maps the listing's own attributes to letters with zero I/O. `git` adds no cells. `view.column_set` without an argument steps to the next set, so palettes can switch sets. Sorting stays on base columns.
+6. **Grid navigation.** Each pane reports its grid width with `view.grid_columns { columns, pane? }`. Core moves Up/Down by that width and Left/Right by one; Left/Right are no-ops in Details. The desktop reuses its row virtualizer, giving each entry `tileHeight / columns` pixels of scroll height, and its optimistic preview and held-key paging step by whole grid rows.
+7. **Session-scoped view state.** View mode, column set and grid width live on the tab for the session; they are not persisted.
 
-2. **Custom columns are fixed built-in sets with lazy visible-window cell hydration.**
-   - *Rationale:* Column sets (`default`, `media`, `permissions`, `git`) live in core. Rows always arrive instantly with base listing fields (`Name`, `Ext`, `Size`, `Modified`); lazy cells (`Dimensions`, `Taken`, `Git`, `Attributes/Mode`) arrive asynchronously via incremental enrichment updates keyed by `(enumeration_epoch, EntryId)` (ADR-0011 / ADR-0140) so stale enrichment never lands on a new directory.
-   - *Sorting:* Sorting on base columns stays instant. Sorting on a lazy metadata column is explicitly refused or only enabled after explicit user opt-in in a later change — never silently blocking directory open!
+## Deviations from the proposal
 
-3. **Git status runs at most once per repository root per debounce window, local-only, strictly cancellable.**
-   - *Rationale:* Per-file Git probing destroys performance. Core detects the enclosing `.git` root (walking up with depth limit), runs one bounded, cancellable status scan (skipping untracked-all explosion on huge repos via configurable timeout/entry cap), caches per-repo results briefly, and invalidates on watch rescan or manual refresh (`Ctrl+R`). Disabled by default (`ui.git_status_enabled = false`) unless toggled on or the `Git` column set is selected.
-
-4. **Grid cursor movement (`Left`/`Right`) is parameterized by frontend-reported grid columns.**
-   - *Rationale:* In `Details` mode, `Up`/`Down` move by 1 row. In `Thumbnails` mode, core stores the viewport's current column count (updated on resize, default 4) so `Left`/`Right` step by ±1, `Up`/`Down` step by ±`columns`, and `Shift` range selection stays 100% consistent with core's persistent anchor.
+- No `ui.git_status_enabled` and no new Git status probe: the shipped opt-in `vcs.git` scan already gives the Git column and branch, and selecting the Git set does not turn it on. The `git-status-enrichment` capability was dropped from this change.
+- Memory cache instead of an LRU memory and disk cache; default 64 MiB instead of 256. Eviction is FIFO (marked in code), adequate for visible windows.
+- `WindowResult.columns` / `WindowResult.thumbnails` and `Query::Thumbnail` replace the proposed `Query::VisibleEnrichment` / `Query::Thumbnails`.
+- The desktop has no per-pane column-set dropdown; the palette's **Choose Column Set** and the Settings default cover selection.
+- Saving column sets in favorite view presets is not included.
 
 ## Risks / Trade-offs
 
-- [Decoding corrupt or decompression-bomb images (e.g., 100,000×100,000 PNG) could OOM] → Enforce strict image dimension and decoded-buffer caps before allocation (e.g., reject > 32,768 px dimension or > 64 MiB uncompressed decode buffer) and catch all decode errors as typed fallbacks.
-- [Large monorepo `git status` taking >2 seconds] → Enforce a per-probe deadline (e.g., 1500 ms); if exceeded, abort cleanly and show a quiet "Git status paused (large repo)" badge rather than wedging background threads.
-- [Desktop row-motion gate (ADR-0050)] → Thumbnail tiles must obey the exact same zero-row-motion rule as detail rows so scrolling and cursor movement stay instant.
+- [Decompression bombs] → dimension and allocation limits before allocation, plus `catch_unwind`; covered by a 20000×1 fixture test.
+- [Scrolling back after eviction redecodes] → FIFO eviction; upgrade to LRU if it shows.
+- [Desktop row-motion gate (ADR-0050)] → tiles are the same row elements, laid out by CSS; `check:row-motion` passes.
