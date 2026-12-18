@@ -320,7 +320,7 @@ impl Workspace {
             return;
         };
         let column_set = self.tab_column_set(found);
-        let thumbnails = (found.view.mode == helm_api::PaneViewMode::Thumbnails)
+        let thumbnails = (found.view_mode() == helm_api::PaneViewMode::Thumbnails)
             .then_some(self.enrichment.thumbnail_size);
         // The common case: nothing to decorate. Skip the per-row name and
         // attribute reads below so plain Details windows cost nothing extra.
@@ -348,6 +348,7 @@ impl Workspace {
                 tab,
                 provider,
                 directory,
+                workspace_directory: file.path().clone(),
                 rows: &window.rows,
                 names: &names,
                 attributes: &attributes,

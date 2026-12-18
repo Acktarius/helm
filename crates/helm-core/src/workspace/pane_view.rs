@@ -14,9 +14,15 @@ use super::Workspace;
 const MAX_GRID_COLUMNS: u32 = 64;
 
 impl Tab {
-    /// Details or Thumbnails.
+    /// Details or Thumbnails. Find results and Trash always show Details:
+    /// their rows are not one directory the thumbnail reader can resolve.
     pub fn view_mode(&self) -> PaneViewMode {
-        self.view.mode
+        let fed = self.file().is_ok_and(|file| file.find_view().is_some());
+        if fed || self.is_trash() {
+            PaneViewMode::Details
+        } else {
+            self.view.mode
+        }
     }
 
     /// Tiles per grid row last reported by the frontend.
@@ -26,6 +32,30 @@ impl Tab {
 }
 
 impl Workspace {
+    /// Apply the `[ui]` enrichment settings, and tell frontends to re-query
+    /// every open tab whose decorations they change: Thumbnails tabs for a
+    /// new size, tabs without their own column set for a new default.
+    pub(super) fn configure_enrichment(&mut self, ui: &crate::settings::UiSettings) {
+        let size_changed = self.enrichment.thumbnail_size != ui.thumbnail_size;
+        let default_changed = self.enrichment.default_column_set != ui.default_column_set;
+        self.enrichment.configure(ui);
+        if !size_changed && !default_changed {
+            return;
+        }
+        let affected: Vec<_> = [&self.left, &self.right]
+            .into_iter()
+            .flat_map(|column| column.tabs())
+            .filter(|tab| {
+                (size_changed && tab.view_mode() == PaneViewMode::Thumbnails)
+                    || (default_changed && tab.view.column_set.is_none())
+            })
+            .map(Tab::id)
+            .collect();
+        for tab in affected {
+            self.enrichment.notify(tab);
+        }
+    }
+
     /// The column set a tab shows: its own choice, else `ui.default_column_set`.
     pub(crate) fn tab_column_set(&self, tab: &Tab) -> ColumnSetId {
         tab.view
@@ -82,15 +112,15 @@ impl Workspace {
 
     /// How far `Up`/`Down` move: one row in Details, one grid row in Thumbnails.
     pub(super) fn vertical_step(&self) -> i64 {
-        let view = self.active_tab().view;
-        match view.mode {
+        let tab = self.active_tab();
+        match tab.view_mode() {
             PaneViewMode::Details => 1,
-            PaneViewMode::Thumbnails => i64::from(view.grid_columns),
+            PaneViewMode::Thumbnails => i64::from(tab.view.grid_columns),
         }
     }
 
     fn in_grid(&self) -> bool {
-        self.active_tab().view.mode == PaneViewMode::Thumbnails
+        self.active_tab().view_mode() == PaneViewMode::Thumbnails
     }
 
     /// `cursor.left`: previous tile in Thumbnails mode; nothing in Details.

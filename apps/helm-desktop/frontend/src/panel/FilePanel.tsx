@@ -406,11 +406,6 @@ export function FilePanel(props: FilePanelProps) {
     const geometry = tile();
     return geometry == null ? 1 : gridColumnsFor(scrollerWidth(), geometry);
   });
-  /** Scroll height per entry: a row, or a tile's share of its grid row. */
-  const entryHeight = () => {
-    const geometry = tile();
-    return geometry == null ? rowToken() : geometry.heightPx / gridColumns();
-  };
   const setLabel = () => (tile() == null ? columnSetLabel(columnCells()?.set) : null);
   // A Git invalidation carries decorations only. Its reply can race a cursor
   // move or a directory change, so never publish the listing from this read.
@@ -679,7 +674,8 @@ export function FilePanel(props: FilePanelProps) {
     return {
       heightPx: scroller?.clientHeight ?? 0,
       scrollTopPx: scroller?.scrollTop ?? 0,
-      rowHeightPx: entryHeight(),
+      rowHeightPx: rowHeight(),
+      columns: gridColumns(),
     };
   }
 
@@ -1284,11 +1280,12 @@ export function FilePanel(props: FilePanelProps) {
       const viewport = currentViewport();
       const rowPx = viewport.rowHeightPx > 0 ? viewport.rowHeightPx : rowHeight();
       const heldOffset = held()?.offset ?? 0;
+      const perRow = gridColumns();
       const first = viewport.heightPx > 0
-        ? Math.max(0, Math.floor(viewport.scrollTopPx / rowPx))
+        ? Math.max(0, Math.floor(viewport.scrollTopPx / rowPx)) * perRow
         : heldOffset;
       const visible = viewport.heightPx > 0
-        ? Math.ceil(viewport.heightPx / rowPx) + 1
+        ? (Math.ceil(viewport.heightPx / rowPx) + 1) * perRow
         : Math.max(rendered.rows.length, 20);
       const total = listingTotal();
       const offset = total > 0 ? Math.min(first, Math.max(0, total - 1)) : 0;
@@ -1892,13 +1889,23 @@ export function FilePanel(props: FilePanelProps) {
   // Decoded PNGs for the window's tiles, as data URLs. Holds only keys the
   // current window still shows; `thumbnailUrl` keeps a few more for scrolling back.
   const [thumbnailSrcs, setThumbnailSrcs] = createSignal(new Map<string, string>());
+  const evictedThumbnails = new Set<string>();
   function thumbnailSrc(rowIdx: number): string | undefined {
     const key = thumbnailKey(thumbnailCells()?.cells[rowIdx]);
     if (key == null) return undefined;
     const src = thumbnailSrcs().get(key);
     if (src === undefined) {
       void thumbnailUrl(key).then((url) => {
-        if (url == null) return;
+        if (url == null) {
+          // Core evicted it. One refetch re-queues the decode; the redone
+          // thumbnail comes back under the same key.
+          if (!evictedThumbnails.has(key)) {
+            evictedThumbnails.add(key);
+            void fetchWindow(true);
+          }
+          return;
+        }
+        evictedThumbnails.delete(key);
         setThumbnailSrcs((previous) => {
           const next = new Map<string, string>();
           for (const cell of thumbnailCells()?.cells ?? []) {
@@ -1927,7 +1934,7 @@ export function FilePanel(props: FilePanelProps) {
   });
   // Entering or leaving Thumbnails (or a resize changing the grid width)
   // changes what a scroll pixel means: keep the cursor in view and refetch.
-  createEffect(on(entryHeight, () => {
+  createEffect(on([rowHeight, gridColumns], () => {
     const cursorIndex = window_()?.cursor_index;
     if (cursorIndex != null && scroller != null) {
       scroller.scrollTop = scrollTopToRevealCursor(cursorIndex, currentViewport(), listingTotal());
@@ -2556,6 +2563,11 @@ export function FilePanel(props: FilePanelProps) {
                               onMouseDown={(event) => event.stopPropagation()}
                               onDblClick={(event) => event.preventDefault()}
                             />
+                          </Show>
+                          {/* A tile has no Ext column: keep the extension
+                              visible after the (possibly clipped) stem. */}
+                          <Show when={tile() != null && !renamingThisRow(entry().index, entry().row) && fileNameParts(entry().row).extension}>
+                            {(extension) => <span class="row__tile-extension">.{extension()}</span>}
                           </Show>
                           {/* A fed row names the hit's file; the plain full-path
                               name above gives way to it (`.row--hit`) and the

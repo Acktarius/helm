@@ -444,3 +444,97 @@ fn view_changes_tell_frontends_to_re_query() {
         .collect();
     assert_eq!(generations, [1, 2]);
 }
+
+fn ready_key(window: &WindowResult, name: &str) -> String {
+    match &window.thumbnails.as_ref().expect("thumbs").cells[index_of(window, name)] {
+        Some(ThumbnailCell::Ready { key, .. }) => key.clone(),
+        other => panic!("{name} not decoded: {other:?}"),
+    }
+}
+
+/// Review finding: cache keys used the provider-relative path, so the same
+/// file name on two mounts shared one thumbnail.
+#[test]
+fn same_relative_path_on_two_mounts_gets_its_own_thumbnail() {
+    let image = png(6, 6);
+    let disk = |dirs: &[&str]| {
+        let mut builder = FakeVfs::builder();
+        for dir in dirs {
+            builder = builder.dir(dir);
+        }
+        Arc::new(
+            builder
+                .file_with_content("/photos/a.png", image.clone())
+                .build()
+                .with_kind(helm_vfs::ProviderKind::Local),
+        )
+    };
+    let (vfs, other) = (disk(&["/photos", "/docs", "/b"]), disk(&["/photos"]));
+    let mut mounts = MountTable::new();
+    mounts.mount(VPath::root(), vfs.clone());
+    mounts.mount(VPath::parse("/b").expect("path"), other.clone());
+    let ws = Workspace::new(
+        mounts,
+        VPath::parse("/photos").expect("path"),
+        VPath::parse("/docs").expect("path"),
+    )
+    .expect("workspace");
+    let mut f = Fixture { ws, vfs };
+    f.wait_listed();
+    f.ws.toggle_thumbnails().expect("thumbnails");
+    let first = ready_key(&f.settled(10), "a.png");
+
+    f.ws.navigate(PaneSide::Left, VPath::parse("/b/photos").expect("path"))
+        .expect("navigate");
+    f.wait_listed();
+    let second = ready_key(&f.settled(10), "a.png");
+    assert_ne!(first, second, "each mount's file has its own cache slot");
+    assert_eq!(
+        other.call_count(OpKind::Read),
+        1,
+        "the second file was read"
+    );
+}
+
+/// Review finding: find results and Trash have no single directory to read
+/// thumbnails from, so they always behave as Details (no grid stepping).
+#[test]
+fn trash_tabs_stay_in_details_mode() {
+    let (mut tab, _, _) = Tab::new_trash_placeholder(TabId::new(99));
+    tab.view.mode = PaneViewMode::Thumbnails;
+    tab.view.grid_columns = 5;
+    assert_eq!(tab.view_mode(), PaneViewMode::Details);
+}
+
+/// Review finding: changing `ui.thumbnail_size` or `ui.default_column_set`
+/// must make open tabs re-query; only the tabs the change affects are told.
+#[test]
+fn view_settings_changes_re_query_affected_tabs() {
+    let mut f = fixture(|b| b);
+    let left = f.tab();
+    let right = f.ws.column(PaneSide::Right).active().id();
+    // The bus replays its backlog: the toggle's own re-query comes first.
+    f.ws.toggle_thumbnails().expect("left thumbnails");
+    let events = f.ws.subscribe();
+    let mut ui = crate::settings::UiSettings::default();
+    f.ws.configure_enrichment(&ui);
+    ui.thumbnail_size = ThumbnailSize::Large;
+    f.ws.configure_enrichment(&ui);
+    ui.default_column_set = ColumnSetId::Media;
+    f.ws.configure_enrichment(&ui);
+    assert_eq!(f.ws.enrichment.thumbnail_size, ThumbnailSize::Large);
+    let mut tabs = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while tabs.len() < 4 && Instant::now() < deadline {
+        if let Ok(TaggedEvent::EnrichmentChanged { tab, .. }) =
+            events.recv_timeout(Duration::from_millis(50))
+        {
+            tabs.push(tab);
+        }
+    }
+    assert_eq!(
+        tabs,
+        [left, left, left, right],
+        "size: Thumbnails tab only; default set: every tab without its own set"
+    );
+}

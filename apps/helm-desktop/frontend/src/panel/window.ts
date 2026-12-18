@@ -15,8 +15,42 @@ export interface Viewport {
   heightPx: number;
   /** Current scroll position, in CSS pixels. */
   scrollTopPx: number;
-  /** Height of one row, in CSS pixels — the `--row-height` token. */
+  /** Height of one row, in CSS pixels — the `--row-height` token, or a
+   * whole tile row in Thumbnails view. */
   rowHeightPx: number;
+  /**
+   * Entries per visual row: 1 in Details, the grid width in Thumbnails view.
+   * Every count below stays in entries (what `Query::ListWindow` takes);
+   * pixels are always whole visual rows, so offsets align to a grid row.
+   */
+  columns?: number;
+}
+
+/** Entries per visual row, at least 1. */
+export function entriesPerRow(viewport: Viewport): number {
+  return Math.max(1, Math.floor(viewport.columns ?? 1));
+}
+
+/** The visual row an entry index sits on. */
+export function visualRowOf(index: number, viewport: Viewport): number {
+  return Math.floor(index / entriesPerRow(viewport));
+}
+
+/** Visual rows `total` entries fill. */
+export function visualRowCount(total: number, viewport: Viewport): number {
+  return Math.ceil(Math.max(0, total) / entriesPerRow(viewport));
+}
+
+/** Round an entry offset down to the first entry of its visual row. */
+function alignToRow(offset: number, viewport: Viewport): number {
+  const per = entriesPerRow(viewport);
+  return Math.floor(offset / per) * per;
+}
+
+/** First visible entry: the first entry of the topmost (partly) visible row. */
+function firstVisibleEntry(viewport: Viewport): number {
+  if (viewport.rowHeightPx <= 0) return 0;
+  return Math.floor(viewport.scrollTopPx / viewport.rowHeightPx) * entriesPerRow(viewport);
 }
 
 /** A bounded read, in the shape `Query::ListWindow` takes. */
@@ -52,7 +86,7 @@ export function visibleRowCount(viewport: Viewport): number {
   if (viewport.rowHeightPx <= 0) {
     return 0;
   }
-  return Math.ceil(viewport.heightPx / viewport.rowHeightPx) + 1;
+  return (Math.ceil(viewport.heightPx / viewport.rowHeightPx) + 1) * entriesPerRow(viewport);
 }
 
 /**
@@ -69,7 +103,7 @@ export function pageRowCount(viewport: Viewport): number {
   if (viewport.rowHeightPx <= 0) {
     return 1;
   }
-  return Math.max(1, Math.floor(viewport.heightPx / viewport.rowHeightPx));
+  return Math.max(1, Math.floor(viewport.heightPx / viewport.rowHeightPx)) * entriesPerRow(viewport);
 }
 
 /**
@@ -87,11 +121,11 @@ export function windowFor(viewport: Viewport, total: number): WindowRequest {
     return { offset: 0, len };
   }
 
-  const firstVisible = Math.floor(viewport.scrollTopPx / viewport.rowHeightPx);
+  const firstVisible = firstVisibleEntry(viewport);
   const desired = firstVisible - OVERSCAN_ROWS;
   // Never past the point where a full window still fits, and never negative.
   const maxOffset = Math.max(0, total - len);
-  const offset = Math.min(Math.max(0, desired), maxOffset);
+  const offset = alignToRow(Math.min(Math.max(0, desired), maxOffset), viewport);
   return { offset, len };
 }
 
@@ -117,13 +151,13 @@ export function pageWindowFor(
     return { offset: 0, len };
   }
 
-  const firstVisible = Math.floor(viewport.scrollTopPx / viewport.rowHeightPx);
+  const firstVisible = firstVisibleEntry(viewport);
   const context = Math.min(visible, Math.max(0, len - visible));
   const desired = direction === 1
     ? firstVisible - context
     : firstVisible + visible + context - len;
   const maxOffset = Math.max(0, total - len);
-  return { offset: Math.min(Math.max(0, desired), maxOffset), len };
+  return { offset: alignToRow(Math.min(Math.max(0, desired), maxOffset), viewport), len };
 }
 
 /**
@@ -146,8 +180,7 @@ export function needsRefetch(
   if (wanted.len > held.len) {
     return true;
   }
-  const firstVisible =
-    viewport.rowHeightPx > 0 ? Math.floor(viewport.scrollTopPx / viewport.rowHeightPx) : 0;
+  const firstVisible = firstVisibleEntry(viewport);
   const lastVisible = firstVisible + visibleRowCount(viewport);
   // Everything the user can see must already be inside the held window; the
   // moment either edge escapes it, the held rows cannot cover the screen.
@@ -165,9 +198,7 @@ export function needsPagePrefetch(
   const wanted = pageWindowFor(viewport, total, direction);
   if (wanted.len > held.len) return true;
 
-  const firstVisible = viewport.rowHeightPx > 0
-    ? Math.floor(viewport.scrollTopPx / viewport.rowHeightPx)
-    : 0;
+  const firstVisible = firstVisibleEntry(viewport);
   const visible = visibleRowCount(viewport);
   const lastVisible = firstVisible + visible;
   const heldEnd = held.offset + held.len;
@@ -196,8 +227,8 @@ export function scrollTopWithinRows(
   if (held === null || renderedRows <= 0 || viewport.rowHeightPx <= 0) {
     return targetPx;
   }
-  const top = held.offset * viewport.rowHeightPx;
-  const bottom = (held.offset + renderedRows) * viewport.rowHeightPx;
+  const top = visualRowOf(held.offset, viewport) * viewport.rowHeightPx;
+  const bottom = visualRowCount(held.offset + renderedRows, viewport) * viewport.rowHeightPx;
   return Math.min(Math.max(targetPx, top), Math.max(top, bottom - viewport.heightPx));
 }
 
@@ -302,7 +333,7 @@ export function scrollTopToRevealCursor(
   if (viewport.rowHeightPx <= 0 || cursorIndex < 0 || total <= 0) {
     return viewport.scrollTopPx;
   }
-  const rowTop = cursorIndex * viewport.rowHeightPx;
+  const rowTop = visualRowOf(cursorIndex, viewport) * viewport.rowHeightPx;
   const rowBottom = rowTop + viewport.rowHeightPx;
   const viewTop = viewport.scrollTopPx;
   const viewBottom = viewTop + viewport.heightPx;
@@ -323,6 +354,6 @@ export function scrollTopToRevealCursor(
     next = viewTop;
   }
 
-  const maxScroll = Math.max(0, total * viewport.rowHeightPx - viewport.heightPx);
+  const maxScroll = Math.max(0, visualRowCount(total, viewport) * viewport.rowHeightPx - viewport.heightPx);
   return Math.min(Math.max(0, next), maxScroll);
 }

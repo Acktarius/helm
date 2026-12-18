@@ -334,3 +334,46 @@ describe("keeping a glide on drawn rows", () => {
     expect(scrollTopWithinRows(500, viewport(10 * ROW), held, 0)).toBe(500);
   });
 });
+
+describe("Thumbnails grid windows (review: whole-tile scroll geometry)", () => {
+  const TILE = 160;
+  // 4 tiles per row, 3 rows fully visible.
+  const grid = (scrollTopPx = 0) => ({ heightPx: 3 * TILE, scrollTopPx, rowHeightPx: TILE, columns: 4 });
+
+  it("counts entries for whole grid rows", () => {
+    expect(visibleRowCount(grid())).toBe((3 + 1) * 4);
+    expect(pageRowCount(grid())).toBe(3 * 4);
+  });
+
+  it("starts every window on the first tile of a grid row", () => {
+    for (const scroll of [0, TILE * 5, TILE * 50 + 37, TILE * 200]) {
+      const { offset } = windowFor(grid(scroll), 1001);
+      expect(offset % 4).toBe(0);
+      expect(pageWindowFor(grid(scroll), 1001, 1).offset % 4).toBe(0);
+      expect(pageWindowFor(grid(scroll), 1001, -1).offset % 4).toBe(0);
+    }
+  });
+
+  it("maps the scroll position to grid rows, not entries", () => {
+    // Scrolled to grid row 50 = entry 200: the window must cover it.
+    const held = windowFor(grid(TILE * 50), 1000);
+    expect(held.offset).toBeLessThanOrEqual(200);
+    expect(held.offset + held.len).toBeGreaterThanOrEqual(200 + visibleRowCount(grid()));
+    expect(needsRefetch(grid(TILE * 50), 1000, held)).toBe(false);
+    expect(needsRefetch(grid(TILE * 150), 1000, held)).toBe(true);
+  });
+
+  it("reveals the cursor's grid row with tile-sized steps", () => {
+    // Entry 41 sits on grid row 10.
+    const top = scrollTopToRevealCursor(41, grid(0), 1000);
+    expect(top).toBe((10 + 1 + CURSOR_SCROLL_MARGIN_ROWS) * TILE - 3 * TILE);
+    // Clamped to the last grid row: 1000 entries = 250 rows.
+    expect(scrollTopToRevealCursor(999, grid(0), 1000)).toBe(250 * TILE - 3 * TILE);
+  });
+
+  it("clamps glides to the rendered grid rows", () => {
+    const held = { offset: 40, len: 80 };
+    expect(scrollTopWithinRows(0, grid(), held, 80)).toBe(10 * TILE);
+    expect(scrollTopWithinRows(1e9, grid(), held, 80)).toBe(30 * TILE - 3 * TILE);
+  });
+});

@@ -49,3 +49,19 @@ fn bare_column_set_command_switches_the_terminal_columns() {
     let screen = render(&mut app);
     assert!(!screen.contains("Attr") && !screen.contains("Dimensions"));
 }
+
+/// Review finding: the terminal cannot draw a grid, so the toggle must not
+/// switch core into Thumbnails (Up/Down would then jump by grid rows).
+#[test]
+fn thumbnails_toggle_keeps_the_terminal_in_details() {
+    let disk = tempfile::tempdir().expect("tempdir");
+    std::fs::write(disk.path().join("notes.txt"), b"x").expect("write");
+    let mut app = crate::test_support::open_isolated_app(disk.path());
+    app.execute_command("view.thumbnails_toggle", serde_json::Value::Null)
+        .expect("toggle");
+    let mode = app
+        .shell
+        .with_workspace_mut(|ws, _| ws.column(ws.active_side()).active().view_mode());
+    assert_eq!(mode, helm_api::PaneViewMode::Details);
+    assert!(render(&mut app).contains("Thumbnails view is available in the desktop app"));
+}

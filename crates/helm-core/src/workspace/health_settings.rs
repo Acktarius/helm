@@ -728,7 +728,7 @@ impl Workspace {
                 .set_enabled(published.settings.navigation.project_places);
             self.vcs_ancestry_cache
                 .set_enabled(published.settings.vcs.quick_actions);
-            self.enrichment.configure(&published.settings.ui);
+            self.configure_enrichment(&published.settings.ui);
             self.favorite_health
                 .settings_publications
                 .consumed

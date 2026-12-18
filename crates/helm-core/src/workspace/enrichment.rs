@@ -60,8 +60,12 @@ enum Kind {
 type WorkKey = (FileKey, Kind);
 
 struct Job {
+    /// Keyed on the workspace path, so equal provider paths on different
+    /// mounts (`C:` and `D:`) never share a cache slot.
     key: WorkKey,
     provider: Arc<dyn VfsProvider + Send + Sync>,
+    /// The same file, relative to `provider`.
+    read_path: VPath,
 }
 
 #[derive(Clone)]
@@ -110,8 +114,23 @@ impl State {
                     self.thumb_bytes += thumb.png_base64.len();
                     self.by_key.insert(thumb.key.clone(), thumb.clone());
                 }
-                if self.thumbs.insert(slot.clone(), thumb).is_none() {
-                    self.thumb_order.push_back(slot);
+                match self.thumbs.insert(slot.clone(), thumb) {
+                    None => self.thumb_order.push_back(slot),
+                    // A re-decode replaced an entry: release its bytes.
+                    Some(Some(previous)) => {
+                        self.thumb_bytes =
+                            self.thumb_bytes.saturating_sub(previous.png_base64.len());
+                        if self
+                            .thumbs
+                            .get(&slot)
+                            .and_then(Option::as_ref)
+                            .map(|t| &t.key)
+                            != Some(&previous.key)
+                        {
+                            self.by_key.remove(&previous.key);
+                        }
+                    }
+                    Some(None) => {}
                 }
                 self.evict_thumbnails();
             }
@@ -152,6 +171,8 @@ pub(super) struct WindowRequest<'a> {
     pub provider: Arc<dyn VfsProvider + Send + Sync>,
     /// The listed directory, relative to `provider`.
     pub directory: VPath,
+    /// The same directory as the workspace names it (cache keys).
+    pub workspace_directory: VPath,
     pub rows: &'a [Row],
     pub names: &'a [Option<VfsName>],
     pub attributes: &'a [Option<EntryAttributes>],
@@ -222,7 +243,6 @@ impl Enrichment {
         self.shared.lock().started
     }
 
-    /// Decorate one directory window and queue what is missing.
     /// Tell frontends a tab's decorations changed shape (view mode or column
     /// set), so they re-query its window like after a finished read.
     pub(super) fn notify(&self, tab: TabId) {
@@ -237,6 +257,7 @@ impl Enrichment {
             .send(TaggedEvent::EnrichmentChanged { tab, generation });
     }
 
+    /// Decorate one directory window and queue what is missing.
     pub(super) fn window(
         &mut self,
         request: WindowRequest<'_>,
@@ -259,13 +280,18 @@ impl Enrichment {
                 .then(|| request.names.get(index).cloned().flatten())
                 .flatten()
                 .map(|name| {
-                    let mut path = request.directory.clone();
+                    let mut read_path = request.directory.clone();
+                    read_path.push(name.clone());
+                    let mut path = request.workspace_directory.clone();
                     path.push(name);
-                    FileKey {
-                        path,
-                        size: row.size,
-                        mtime: row.mtime,
-                    }
+                    (
+                        FileKey {
+                            path,
+                            size: row.size,
+                            mtime: row.mtime,
+                        },
+                        read_path,
+                    )
                 });
             let mut cell = ColumnCells::default();
             if want_attributes && !row.is_parent {
@@ -273,13 +299,13 @@ impl Enrichment {
                 cell.attributes = Some(attribute_letters(row, flags));
             }
             if want_media && local && has_extension(&row.name, MEDIA_EXTENSIONS) {
-                if let Some(file) = &file {
+                if let Some((file, read_path)) = &file {
                     let key = (file.clone(), Kind::Media);
                     cell.media = Some(match state.media.get(file) {
                         Some(done) => done.clone(),
                         None => {
                             wanted.insert(key.clone());
-                            jobs.push(key);
+                            jobs.push((key, read_path.clone()));
                             MediaCell::Pending
                         }
                     });
@@ -287,7 +313,7 @@ impl Enrichment {
             }
             cells.push(cell);
             let thumb = match (px, &file) {
-                (Some(px), Some(file))
+                (Some(px), Some((file, read_path)))
                     if local
                         && row.size <= MAX_SOURCE_BYTES
                         && has_extension(&row.name, THUMBNAIL_EXTENSIONS) =>
@@ -302,7 +328,7 @@ impl Enrichment {
                         None => {
                             let key = (file.clone(), Kind::Thumbnail(px));
                             wanted.insert(key.clone());
-                            jobs.push(key);
+                            jobs.push((key, read_path.clone()));
                             ThumbnailCell::Pending
                         }
                     })
@@ -314,12 +340,13 @@ impl Enrichment {
         state.wanted.insert(request.tab, wanted);
         prune_queue(&mut state);
         let mut queued = false;
-        for key in jobs {
+        for (key, read_path) in jobs {
             let already = state.running.contains(&key) || state.queue.iter().any(|j| j.key == key);
             if !already {
                 state.queue.push_back(Job {
                     key,
                     provider: request.provider.clone(),
+                    read_path,
                 });
                 queued = true;
             }
@@ -386,6 +413,10 @@ fn work(shared: &Shared) {
                     return;
                 }
                 if let Some(job) = state.queue.pop_front() {
+                    // Claim it under the same lock, so a window query in
+                    // between cannot queue the same read a second time.
+                    state.running.insert(job.key.clone());
+                    state.started += 1;
                     break job;
                 }
                 state = shared
@@ -394,16 +425,16 @@ fn work(shared: &Shared) {
                     .unwrap_or_else(PoisonError::into_inner);
             }
         };
-        {
-            let mut state = shared.lock();
-            state.running.insert(job.key.clone());
-            state.started += 1;
-        }
         let provider = job.provider.as_ref();
-        let file = &job.key.0;
         let outcome = catch_unwind(AssertUnwindSafe(|| match job.key.1 {
-            Kind::Media => Outcome::Media(read_media(provider, &file.path, &shared.stop)),
-            Kind::Thumbnail(px) => Outcome::Thumbnail(decode_thumbnail(provider, file, px)),
+            Kind::Media => Outcome::Media(read_media(provider, &job.read_path, &shared.stop)),
+            Kind::Thumbnail(px) => Outcome::Thumbnail(decode_thumbnail(
+                provider,
+                &job.key.0,
+                &job.read_path,
+                px,
+                &shared.stop,
+            )),
         }))
         .unwrap_or(match job.key.1 {
             Kind::Media => Outcome::Media(MediaCell::Ready {
@@ -450,12 +481,17 @@ fn read_media(provider: &dyn VfsProvider, path: &VPath, cancelled: &AtomicBool) 
 fn decode_thumbnail(
     provider: &dyn VfsProvider,
     file: &FileKey,
+    read_path: &VPath,
     px: u32,
+    cancelled: &AtomicBool,
 ) -> Option<Arc<ThumbnailImage>> {
     if file.size > MAX_SOURCE_BYTES {
         return None;
     }
-    let bytes = read_bounded(provider, &file.path)?;
+    let bytes = read_bounded(provider, read_path, cancelled)?;
+    if cancelled.load(Ordering::Acquire) {
+        return None;
+    }
     let mut reader = image::ImageReader::new(Cursor::new(&bytes))
         .with_guessed_format()
         .ok()?;
@@ -484,11 +520,18 @@ fn decode_thumbnail(
     }))
 }
 
-fn read_bounded(provider: &dyn VfsProvider, path: &VPath) -> Option<Vec<u8>> {
+fn read_bounded(
+    provider: &dyn VfsProvider,
+    path: &VPath,
+    cancelled: &AtomicBool,
+) -> Option<Vec<u8>> {
     let mut handle = provider.read(path).ok()?;
     let mut bytes = Vec::new();
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
+        if cancelled.load(Ordering::Acquire) {
+            return None;
+        }
         let read = handle.read(&mut buffer).ok()?;
         if read == 0 {
             return Some(bytes);

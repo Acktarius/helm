@@ -249,6 +249,8 @@ use crate::window::{scroll_to_show_cursor, window_for, Travel, Viewport, WindowR
 const SEARCH_RESULT_HINT: &str = "Enter Jump  F3 View  F4 Edit  f Feed  s Sort  S Reverse";
 const SEARCH_SORT_HINT: &str = "s Sort S Reverse";
 const SEARCH_PAGING_HINT: &str = "Alt+Left/Right pages";
+const THUMBNAILS_DESKTOP_ONLY: &str =
+    "Thumbnails view is available in the desktop app; the terminal keeps the Details list.";
 const SEARCH_FOLDER_RETRY_HINT: &str = "w Search folders instead";
 
 struct PaneDetails {
@@ -14173,6 +14175,12 @@ impl App {
     ) -> Result<(), ApiError> {
         helm_core::normalize_binding_chord(binding_chord.as_deref()).map_err(ApiError::from)?;
         if self.perform_place_activation(id, &args)?.is_some() {
+            return Ok(());
+        }
+        if id == "view.thumbnails_toggle" {
+            // A terminal cannot draw pictures; keep the Details list rather
+            // than switch core into a grid this frontend never renders.
+            self.place_notice = Some(THUMBNAILS_DESKTOP_ONLY.into());
             return Ok(());
         }
         let temporary_target = if id == "tree.open" {

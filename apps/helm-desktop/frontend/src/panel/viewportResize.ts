@@ -10,7 +10,7 @@
  * geometry and the frame scheduler, so the whole policy runs under vitest's
  * `node` environment.
  */
-import { pageRowCount, scrollTopToRevealCursor, type Viewport } from "./window";
+import { pageRowCount, scrollTopToRevealCursor, visualRowCount, visualRowOf, type Viewport } from "./window";
 
 /** What the correction reads from and writes to one pane's row scroller. */
 export interface ViewportResizeHost {
@@ -83,11 +83,11 @@ function scrollTopAfterResize(
   total: number,
 ): number {
   if (viewport.rowHeightPx <= 0) return viewport.scrollTopPx;
-  const maxScroll = Math.max(0, total * viewport.rowHeightPx - viewport.heightPx);
+  const maxScroll = Math.max(0, visualRowCount(total, viewport) * viewport.rowHeightPx - viewport.heightPx);
   const clamped = Math.min(viewport.scrollTopPx, maxScroll);
   if (cursorIndex == null || cursorIndex < 0 || cursorIndex >= total) return clamped;
 
-  const rowTop = cursorIndex * viewport.rowHeightPx;
+  const rowTop = visualRowOf(cursorIndex, viewport) * viewport.rowHeightPx;
   const rowBottom = rowTop + viewport.rowHeightPx;
   const wasVisible = rowBottom > viewport.scrollTopPx && rowTop < viewport.scrollTopPx + previousHeightPx;
   const stillVisible = rowTop >= clamped && rowBottom <= clamped + viewport.heightPx;

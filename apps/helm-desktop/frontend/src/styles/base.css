@@ -14960,6 +14960,10 @@ td.catalogue__name-cell {
   min-width: 0;
 }
 
+.row__tile-extension {
+  flex: none;
+}
+
 .row__thumb {
   display: flex;
   align-items: center;
