@@ -1,7 +1,10 @@
 # Helm roadmap: first stable release and beyond
 
-Updated: **2026-09-05**, following the networking share-controls and release
-assessments. Status: **proposed priorities, with R16/R17 now approved for implementation**.
+Updated: **2026-12-18**, following a three-model release-readiness review
+([§9](#9-release-readiness-review-2026-12-18)). The priorities below date from
+**2026-09-05**, after the networking share-controls and release assessments.
+Status: **the release-essential features are delivered; the open work is release
+evidence and the release pipeline**.
 Each substantial feature needs its own OpenSpec proposal and acceptance criteria.
 This replaces the earlier post-V2 assessment without silently amending the
 historical decisions in [V2-PLAN.md](V2-PLAN.md).
@@ -12,7 +15,8 @@ platform checks are tracked in that change; approval is not a claim that release
 acceptance is complete.
 
 “First stable release” means a public release confidently recommended for daily
-work. It does not reset the repository's current `2.2.0` version number.
+work. The manifests are at `2.4.0`; which number the public release carries is
+an open owner decision ([§9](#9-release-readiness-review-2026-12-18)).
 Implementation milestones, version numbers, and release evidence are separate facts.
 
 ## 1. Direction, audience, and strengths
@@ -60,7 +64,7 @@ See the [user guide](user-guide.md) for behavior and limits.
 | Undo | A durable workspace-global undo list through `file.undo` (last 20 steps by default, bounded by `ops.undo_max_steps` and `ops.undo_backup_max_mb`), redo through `file.redo` (Ctrl+Y / Ctrl+Shift+Z) for moves, renames and new folders, permanent delete as an explicit barrier, and supported overwrite restoration | Redo cannot recreate what undo removed (copies, new files, archives, overwrites, trash); provider proofs and exact trash receipts govern availability |
 | Archives | Browse, unpack, test and pack ZIP, 7z and TAR, including TAR compressed with gzip, xz, Zstandard and bzip2. Browse and copy files out of ISO 9660 images. Browse and unpack RAR with the optional `unrar` feature. Read encrypted ZIP and 7z, and create AES-256 ZIP | Encrypted 7z creation, UDF and Rock Ridge support remain open. ISO and RAR integrity tests and creation are unavailable. See the [archive guide](user-guide.md#archives). |
 | Search and preview | Name/content find, regex name matching, results in a pane, F3/Ctrl+Q text, hex, image, Markdown, and CSV/TSV previews, desktop PDF pages, and single-line literal or regex search | Office files use a document summary. PDF text search is deferred |
-| Batch rename | Live preview, literal replacement, counters, case conversion, and supported global undo | Regex replacement, name/extension templates, reusable presets, and editor-driven bulk rename remain candidates |
+| Batch rename | Live preview, literal and regex replacement, counters, case conversion, metadata tokens, saved presets, an external-editor name list, and supported global undo | No R5 item is recorded as open |
 | Networking | Built-in SFTP and credential/host-key handling, saved connections, discovery, local-first restore with retained unavailable remotes, exact SMB identity, persistent server browsing, and per-share controls | SMB credentials/mounts remain OS-owned; discovery cannot guarantee every server is reachable or discoverable; SFTP retry vs explicit SMB remount; no SMB offset-resume promise |
 | Network setup | Address-first Connect to server, preserved protocol drafts, explicit saving, invoking-pane continuity, share browsing/manual entry, selected-share disconnect | Linux disconnect covers supported GVfs mounts; Windows disconnect is mapped-drive-only; macOS share enumeration is unsupported |
 | Frontends | Desktop, CLI, and a TUI with browsing, operations, viewer, search, connection manager, and quick filter over shared core capabilities | Shared core does not establish identical presentation or live platform coverage |
@@ -118,7 +122,7 @@ complexity, not delivery estimates.
 | 2 — release essential | **R17: File information and external tools** — implemented in [desktop-file-tools](../openspec/changes/desktop-file-tools/proposal.md) | Useful Properties, reliable Copy Path/Names, Open With, permissions and link targets where relevant | Metadata is read on request only, never during listing; unavailable fields stay unavailable rather than becoming 0. No permission mutation or elevation was added |
 | 3 — highest daily productivity gain | **R2: One fast Go to search** — delivered as Ctrl+D Favorites & folders; gaps closed by the go-to-search change ([folder-navigation spec](../openspec/specs/folder-navigation/spec.md)) | Jump among recent folders, favorites, tabs, project places and saved servers by typing part of a name; recent local folders survive restarts; loose letters-in-order matches appear below direct ones | No global index. Usage-based ranking stays the opt-in learned-folders feature (gate failed, ADR-0131). Find-result handoff and remote/archive recents remain candidates |
 | 4 — highest-value major feature | **R6: File/folder comparison, then explicit sync** | Answer “What differs between this folder and Atheneum?” with left-only, right-only, changed, identical, and unreadable states | Start read-only. Distinguish content-verified equality from metadata-based similarity; add mutation in separate stages |
-| 5 — bounded workflow improvement | **R5: Better batch rename** | Live preview, reusable presets, substring and metadata tokens, and an external-editor name list | Shared collision checks and one undoable job per batch. [Batch rename guide](user-guide.md#renaming-one-item-and-renaming-many) |
+| 5 — bounded workflow improvement | **R5: Better batch rename** — delivered by [multi-rename-presets-and-metadata](../openspec/changes/archive/2026-12-02-multi-rename-presets-and-metadata/proposal.md) and [multi-rename-workflow](../openspec/changes/archive/2026-12-18-multi-rename-workflow/proposal.md) | Live preview, reusable presets, substring and metadata tokens, and an external-editor name list | Shared collision checks and one undoable job per batch. [Batch rename guide](user-guide.md#renaming-one-item-and-renaming-many) |
 | 6 — audience dependent | **R3: Richer document previews** | Markdown and CSV/TSV previews in desktop and terminal viewers, scrolling desktop PDFs, and single-line regex search in raw text | Text and hex remain available for inspection. PDF text search and Office rendering remain follow-ups |
 
 R16 and R17 are approved additions to the stable-release work. Their new change
@@ -181,7 +185,7 @@ Choose these against observed needs; do not automatically bundle them into a rel
 | ID | Candidate | Value and constraints |
 |---|---|---|
 | R1 | Multi-step undo and redo — delivered by [multi-step-undo-and-redo](../openspec/changes/multi-step-undo-and-redo/proposal.md) | A bounded undo list (step and backup-space limits), redo for moves, renames and new folders, permanent delete as a barrier, and `helm-cli undo --list` / `helm-cli redo`. See [Global undo](user-guide.md#global-undo). Redo of copies, new files, archives, overwrites and trash would need saved copies of removed files and was left out |
-| R4 | Git-aware listings | Optional status/branch information. Background metadata must preserve navigation and listing budgets |
+| R4 | Git-aware listings — delivered ([git-status-badges](../openspec/changes/archive/2026-12-04-git-status-badges/proposal.md), [vcs-pane-status-badges](../openspec/changes/archive/2026-12-10-vcs-pane-status-badges/proposal.md)) | Optional status and branch markers from a shared background scan; listing never waits for it. The wider Git and SVN work is tracked in the [developer tools plan](developer-tools-plan.md) |
 | R7 | User commands and optional configurable toolbar | Implemented (`user-commands-and-command-bar`): user-owned `commands.toml` with shell-free argv substitution, Command Dock capture drawer integration, `user_command.run` keybindings, and optional `ui.pinned_commands` toolbar pins |
 | R8 | Checksums and duplicate finding | Verification and cleanup; may share bounded work with R6. Finding duplicates does not authorize deletion |
 | R9 | Custom columns | Built-in metadata sets first. Lazy retrieval needs performance evidence; windowed rendering does not make metadata cheap |
@@ -200,6 +204,11 @@ marketplace, cloud-provider breadth, and an internal editor should not delay the
 first stable release.
 
 ## 7. Proposed sequence and decision boundaries
+
+The sequence below is the September plan. Steps 1 and 2 are delivered except for
+the release evidence in [§9](#9-release-readiness-review-2026-12-18); the order
+proposed for work after the public release is in
+[§8](#after-the-public-release-december-18-review).
 
 The workspace-refresh delivery has a concrete
 [operations redesign change](../openspec/changes/workspace-operations-redesign/proposal.md)
@@ -283,8 +292,8 @@ done (ADR-0166). The CLI search and the Windows desktop app passed end to end
 with a fixture index. The Everything, Spotlight and locate backends are tested
 against recorded output only; none has been run against a live indexer yet.
 
-[File colour rules](user-guide.md#file-colours) are implemented in core, the CLI
-and the terminal UI. Desktop row rendering and Settings are in progress.
+[File colour rules](user-guide.md#file-colours) are implemented in core, the CLI,
+the terminal UI and the desktop (row colours and the Settings editor).
 
 The candidates below had no equivalent in the reviewed file managers' documentation.
 That is a documentation review, not a claim that no product offers them. Each
@@ -307,3 +316,90 @@ needs user evidence, its own proposal and acceptance criteria; none is scheduled
 
 Recommended first candidate: **R19**, because it extends Helm's stated reason to
 switch: understand what will happen, and recover safely.
+
+### After the public release (December 18 review)
+
+Three models (Fable 5.2, Astra 6.3 and Gemini 4 Neon) each proposed features
+independently, then critiqued the merged list. All three chose **R19** first.
+The review added four candidates. Like the rest of this section, they are
+proposals without a schedule, and "none found" means none found in the
+documentation the reviewers read.
+
+| ID | Candidate | User value and initial scope | Scope considerations |
+|---|---|---|---|
+| R32 | **Agent change review** | After a coding agent or script has worked in a folder, see every file it changed, created or deleted, including ignored build output, and restore selected files | Not a separate engine: an agent proposes an R19 plan file that a person approves, and an R21 checkpoint taken before the run shows what actually changed. Report net differences inside the checkpointed folder only; a diff cannot say which process made a change |
+| R33 | **Worktree retirement review** | For each Git worktree, show whether it is merged, unpushed, dirty or in use, and how much space removing it would really free; remove it recoverably | Builds on `vcs-git-worktrees`, `cleanup-plan`, `folder-quarantine` and R26. Git checks must fail closed: an unreadable or unpushed worktree is never offered for removal |
+| R34 | **Secret check before pack or upload** | Before packing a folder or copying it to a server, list likely credentials (`.env` files, private keys) and offer to leave them out | Best effort and labelled as such; it must not read as a guarantee. Masking secrets in the viewer is a different problem and stays a separate candidate |
+| R35 | **Remote core over SSH** | Run Helm's headless core on the server so listing, search and packing a large remote folder happen there and the panes receive only visible rows | [ADR-0004](adr/0004-remote-core-topology-ssh-stdio.md) accepts the topology; [ADR-0081](adr/0081-static-musl-packaging-and-ssh-acceptance-gate-tui-releases.md) proves static packaging for the terminal UI only. Needs a versioned protocol and a plan for hosts that forbid running a binary; SFTP stays for those |
+
+Comparing build outputs needs no new candidate: it is the proposed
+[archive-content-compare](../openspec/changes/archive-content-compare/proposal.md)
+change together with R25.
+
+**Proposed order, one major feature per release:** R19, then R21, then R32. Two
+reviewers put R32 third because it costs little once plans and checkpoints
+exist; the third preferred R35. R20, R24 and R33 are the strongest smaller
+candidates.
+
+**Considered and declined:**
+
+- **Containers and pods as pane locations.** Minimal container images and
+  restricted pods often cannot run a helper or even `ls`, and a copy-only
+  adapter cannot back a trustworthy pane. WSL distributions are already
+  reachable through their Windows path. This confirms the earlier decision in
+  the [developer tools plan](developer-tools-plan.md#rejected-or-deferred).
+- **An MCP server that exposes Helm's operations to agents.** Agents would keep
+  changing files through the shell, so Helm's journal would cover only part of
+  the work while adding a second authorization surface. R19 plan files are the
+  hand-off point instead.
+- An internal editor, a Git client, a plugin marketplace and a chat sidebar stay
+  out of scope.
+
+## 9. Release readiness review (2026-12-18)
+
+The same review compared this roadmap with the code, specs, archived changes and
+the GitHub workflow history. The features this roadmap called release-essential
+are delivered. What remains is the evidence for gates G1–G5 and a release
+pipeline that has not yet worked. The states below were read on 2026-12-18;
+check them again before relying on them.
+
+### Close before the public release
+
+| Item | State on 2026-12-18 | Smallest acceptable close |
+|---|---|---|
+| Continuous integration | The `CI` workflow is disabled in GitHub and its push and pull-request triggers are commented out in `.github/workflows/ci.yml`. Its last run on `master` was 2026-07-30 | Restore the triggers, enable the workflow and get one green run on `master` |
+| Release workflow | No tag run has succeeded. The runs for `v2.0.0`–`v2.2.0` never started because of an Actions billing block. The `v2.3.0` run failed on all three systems in the build step; the reported cause, a missing frontend lockfile, is fixed but the workflow has not been run since | One successful rehearsal of the tag path for every system the support statement names |
+| Published files | The `v2.3.0` release holds a Windows installer, a Debian package and a Windows terminal UI build, uploaded by hand. There is no macOS build, no AppImage and no static Linux terminal UI build | Build and test each file the release advertises, or leave it out of the support statement |
+| Version number | Manifests say `2.4.0` and the private repository has tags `v2.0.0`–`v2.3.0`. A `1.0` published beside them would sort below them | Owner decision: delete the private 2.x tags and releases before the repository becomes public and cut `1.0.0`, or release under the next 2.x or 3.0 number. Never publish 2.x tags beside a 1.0 |
+| G1 support statement | Not published. Not yet run on real machines: Windows and macOS drag to and from other programs, Linux and macOS Trash, administrator retry on installed Windows and Debian builds, live Everything, Spotlight and locate indexes, Windows and macOS SMB | Publish the supported systems; call a system a preview where its checks have not been run |
+| G2 soak | The last full-profile run is from 2026-08-11, with one scenario skipped under an operator waiver. Nothing covers the work since | A full-profile run that meets the [release rule](soak.md#release-rule) |
+| G3 installation | Installers are unsigned and Helm has no updater | A clean-machine install, upgrade and uninstall by someone other than the author; document the manual update path and the unsigned-installer warning |
+| G4 safety review | Open review findings are not yet sorted by consequence | Fix findings that can lose data, expose credentials or misuse administrator rights; defer the rest in writing |
+| Secrets and licences | Not yet recorded | Scan the full Git history for secrets and check dependency licences against GPL-3.0-only before the repository becomes public. The `unrar` feature stays off in distributed builds ([ADR-0031](adr/0031-rar-behind-default-off-unrar-feature.md)) |
+
+### Should close before the public release
+
+- **Online-only cloud files.** Quick View, Find in file contents and
+  compare-by-content read OneDrive, iCloud and Dropbox placeholder files like
+  ordinary files, which can start downloads without asking. Space usage reads
+  metadata only and is not affected. Skip such files on those three paths and
+  report how many were skipped. The rest of
+  [cloud-storage-access](../openspec/changes/cloud-storage-access/proposal.md)
+  waits until after the release.
+- **Stale documents.** The README still calls Helm an MVP candidate, the user
+  guide says the desktop File colours editor is planned, the
+  [developer tools plan](developer-tools-plan.md) lists delivered Git changes as
+  proposals, and [packaging](packaging.md#cutting-a-release-tag) describes
+  cutting an MVP candidate.
+- **G5 outside use.** No outside trial is recorded.
+- **Speed claims.** Publish a reproducible large-directory measurement before
+  comparing Helm with other file managers.
+
+### Not release blockers
+
+Seven proposed changes have no task started: `archive-content-compare`,
+`branch-view` (R11), `cloud-storage-access` (R12), `duplicates-and-checksums`
+(R8), `jsonl-viewer-and-link-targets`, `thumbnails-and-custom-columns` (R9, R15)
+and `viewer-log-follow`. The Git part of `thumbnails-and-custom-columns`
+duplicates delivered R4 work and should be dropped from that change. R10, R13,
+R14 and R19–R35 are also unscheduled. None of these blocks the release.
