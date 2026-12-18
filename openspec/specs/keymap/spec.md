@@ -454,3 +454,10 @@ User keybindings in `keymap.toml` SHALL support binding chords to `user_command.
 #### Scenario: Keymap binds a chord to a user command by ID
 - **WHEN** `keymap.toml` binds `Ctrl+Alt+G` to `user_command.run` with `args = { id = "open-git-gui" }`
 - **THEN** keymap resolution returns `user_command.run` with that validated `id`
+
+### Requirement: Thumbnail view and grid movement chords
+The default keymap SHALL bind `Ctrl+Shift+F1` to `view.thumbnails_toggle` (Total Commander's Thumbnails view chord), `Left`/`Right` to `cursor.left`/`cursor.right`, and `Shift+Left`/`Shift+Right` to `select.range_left`/`select.range_right`, covered by the default keymap snapshot.
+
+#### Scenario: Ctrl+Shift+F1 resolves to view.thumbnails_toggle
+- **WHEN** `Ctrl+Shift+F1` is resolved against the default keymap
+- **THEN** it yields `view.thumbnails_toggle`

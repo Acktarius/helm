@@ -36,3 +36,7 @@ As built, the Git set reuses the existing `vcs.git` scan (`vcs-git-status-badges
 - `crates/helm-api`: additive pane view mode, column-set, thumbnail, and Git enrichment query/event types; snapshots.
 - `apps/helm-cli`, `apps/helm-desktop`, `apps/helm-tui`: CLI view-mode/column-set/enrichment queries, Desktop thumbnail grid + column-set picker + Git badges (row-motion gated), TUI column-set support & Git column.
 - Docs: update `docs/tc-migration.md`, `docs/user-guide.md`, and `docs/roadmap.md` (R4, R9, R15).
+
+## Decision record
+
+[ADR-0211](../../../../docs/adr/0211-lazy-visible-window-enrichment-for-thumbnails-and-column-sets.md) records lazy visible-window enrichment for thumbnails and column sets.
