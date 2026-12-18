@@ -2568,6 +2568,7 @@ dependencies = [
 name = "helm-cli"
 version = "2.4.0"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "chrono",
  "clap",

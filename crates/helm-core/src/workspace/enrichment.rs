@@ -11,6 +11,8 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
+
+use base64::Engine as _;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -105,7 +107,7 @@ impl State {
             (Kind::Thumbnail(px), Outcome::Thumbnail(thumb)) => {
                 let slot = (key.0, px);
                 if let Some(thumb) = &thumb {
-                    self.thumb_bytes += thumb.png.len();
+                    self.thumb_bytes += thumb.png_base64.len();
                     self.by_key.insert(thumb.key.clone(), thumb.clone());
                 }
                 if self.thumbs.insert(slot.clone(), thumb).is_none() {
@@ -124,7 +126,7 @@ impl State {
                 break;
             };
             if let Some(Some(thumb)) = self.thumbs.remove(&old) {
-                self.thumb_bytes = self.thumb_bytes.saturating_sub(thumb.png.len());
+                self.thumb_bytes = self.thumb_bytes.saturating_sub(thumb.png_base64.len());
                 self.by_key.remove(&thumb.key);
             }
         }
@@ -221,6 +223,20 @@ impl Enrichment {
     }
 
     /// Decorate one directory window and queue what is missing.
+    /// Tell frontends a tab's decorations changed shape (view mode or column
+    /// set), so they re-query its window like after a finished read.
+    pub(super) fn notify(&self, tab: TabId) {
+        let generation = {
+            let mut state = self.shared.lock();
+            state.generation += 1;
+            state.generation
+        };
+        let _ = self
+            .shared
+            .events
+            .send(TaggedEvent::EnrichmentChanged { tab, generation });
+    }
+
     pub(super) fn window(
         &mut self,
         request: WindowRequest<'_>,
@@ -464,7 +480,7 @@ fn decode_thumbnail(
         key,
         width: thumb.width(),
         height: thumb.height(),
-        png,
+        png_base64: base64::prelude::BASE64_STANDARD.encode(png),
     }))
 }
 

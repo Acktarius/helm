@@ -59,6 +59,7 @@ libc = "0.2"
 blake3 = { workspace = true }
 # Encode fixture images for the Thumbnails view product loop.
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+base64 = "0.22"
 chrono = { workspace = true }
 insta = { workspace = true }
 toml = "0.8"

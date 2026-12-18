@@ -5,6 +5,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+use base64::Engine as _;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -160,8 +161,12 @@ fn media_cells_and_thumbnails_load_lazily_through_the_cli() {
     let key = photo["key"].as_str().expect("thumbnail key").to_owned();
     cli.send(&format!("query-api {}", json!({"Thumbnail": {"key": key}})));
     let (_, answer) = cli.record("result");
-    let bytes: Vec<u8> =
-        serde_json::from_value(answer["Thumbnail"]["png"].clone()).expect("png bytes");
+    let encoded = answer["Thumbnail"]["png_base64"]
+        .as_str()
+        .expect("png bytes");
+    let bytes = base64::prelude::BASE64_STANDARD
+        .decode(encoded)
+        .expect("base64");
     let decoded = image::load_from_memory(&bytes).expect("thumbnail decodes");
     assert_eq!((decoded.width(), decoded.height()), (128, 64));
 

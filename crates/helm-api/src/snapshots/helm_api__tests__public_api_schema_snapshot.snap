@@ -38278,7 +38278,7 @@ expression: rendered
       "required": [
         "height",
         "key",
-        "png",
+        "png_base64",
         "width"
       ],
       "properties": {
@@ -38290,14 +38290,9 @@ expression: rendered
         "key": {
           "type": "string"
         },
-        "png": {
-          "description": "PNG bytes.",
-          "type": "array",
-          "items": {
-            "type": "integer",
-            "format": "uint8",
-            "minimum": 0.0
-          }
+        "png_base64": {
+          "description": "PNG bytes, base64 (standard alphabet, padded): drops straight into a `data:image/png;base64,` URL.",
+          "type": "string"
         },
         "width": {
           "type": "integer",

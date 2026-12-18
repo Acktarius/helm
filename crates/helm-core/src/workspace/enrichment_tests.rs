@@ -2,6 +2,7 @@
 //! the listing path, read only visible rows, and cancel on navigation.
 
 use super::*;
+use base64::Engine as _;
 use helm_api::WindowResult;
 use helm_api::{ColumnSetId, MediaCell, PaneViewMode, ThumbnailCell, ThumbnailSize};
 use helm_testkit::{FakeVfs, FakeVfsBuilder, FaultRule, OpKind};
@@ -242,7 +243,12 @@ fn thumbnails_decode_valid_images_and_fall_back_for_corrupt_ones() {
         "longest edge fits 128 px, aspect kept"
     );
     let image = f.ws.thumbnail(&key).expect("cached thumbnail");
-    let decoded = image::load_from_memory(&image.png).expect("thumbnail is a PNG");
+    let decoded = image::load_from_memory(
+        &base64::prelude::BASE64_STANDARD
+            .decode(&image.png_base64)
+            .expect("base64"),
+    )
+    .expect("thumbnail is a PNG");
     assert_eq!((decoded.width(), decoded.height()), (128, 85));
 
     assert!(matches!(
@@ -408,4 +414,27 @@ fn bare_column_set_command_cycles_through_every_set() {
             ColumnSetId::Default
         ]
     );
+}
+
+#[test]
+fn view_changes_tell_frontends_to_re_query() {
+    let (events, received) = std::sync::mpsc::channel();
+    let enrichment = super::enrichment::Enrichment::new(events);
+    let tab = TabId::new(7);
+    enrichment.notify(tab);
+    enrichment.notify(tab);
+    let generations: Vec<u64> = received
+        .try_iter()
+        .map(|event| match event {
+            TaggedEvent::EnrichmentChanged {
+                tab: changed,
+                generation,
+            } => {
+                assert_eq!(changed, tab);
+                generation
+            }
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(generations, [1, 2]);
 }

@@ -46,12 +46,14 @@ impl Workspace {
             PaneViewMode::Details => PaneViewMode::Thumbnails,
             PaneViewMode::Thumbnails => PaneViewMode::Details,
         };
+        self.enrichment.notify(self.active_tab().id());
         Ok(())
     }
 
     /// `view.column_set`: choose the active tab's column set.
     pub fn set_column_set(&mut self, set: ColumnSetId) -> Result<()> {
         self.active_tab_mut().view.column_set = Some(set);
+        self.enrichment.notify(self.active_tab().id());
         Ok(())
     }
 

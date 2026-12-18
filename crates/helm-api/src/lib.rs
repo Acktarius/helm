@@ -6513,8 +6513,9 @@ pub struct ThumbnailImage {
     pub key: String,
     pub width: u32,
     pub height: u32,
-    /// PNG bytes.
-    pub png: Vec<u8>,
+    /// PNG bytes, base64 (standard alphabet, padded): drops straight into a
+    /// `data:image/png;base64,` URL.
+    pub png_base64: String,
 }
 
 /// Git data for an ordinary directory window.
