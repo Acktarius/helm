@@ -1,0 +1,15 @@
+{
+  "change": "windows-unc-file-interchange",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Windows network file imports",
+      "library": "helm-core Workspace::import_files_request and helm-vfs Windows native UNC routing",
+      "runtimeOwner": "Command::ImportFiles dispatch to the Helm operations copy worker, exercised by helm-cli workspace",
+      "writes": "Copied file in the captured local destination",
+      "reads": "File on the exact Windows SMB server and share named in the source path",
+      "uiConsumer": "Desktop clipboard and external drop adapters submit ImportFiles; the pane lists copied files",
+      "evidence": "e2e.json runs verify-windows-unc.ps1 to check source and destination hashes and refusal before enqueue"
+    }
+  ]
+}
