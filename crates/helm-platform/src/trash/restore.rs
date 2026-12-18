@@ -34,6 +34,8 @@ pub(super) enum ReceiptBackend {
     },
     #[cfg(target_os = "linux")]
     Native(NativeTrashReceipt),
+    #[cfg(windows)]
+    Windows(WindowsTrashReceipt),
     Unsupported {
         backend: String,
         identity: String,
@@ -203,6 +205,72 @@ impl NativeTrashReceiptWire {
     }
 }
 
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum WindowsTrashPlatform {
+    WindowsRecycleBin,
+}
+
+#[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct WindowsTrashReceipt {
+    pub(super) parsing_name: std::ffi::OsString,
+    pub(super) native_name: std::ffi::OsString,
+    pub(super) recycle_original_path: PathBuf,
+    pub(super) deleted_at_secs: Option<i64>,
+    pub(super) raw_deleted_at: Option<String>,
+}
+
+#[cfg(windows)]
+#[derive(Serialize, Deserialize)]
+struct WindowsTrashReceiptWire {
+    platform: WindowsTrashPlatform,
+    parsing_name: OsStringWire,
+    native_name: OsStringWire,
+    recycle_original_path: OsStringWire,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deleted_at_secs: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    raw_deleted_at: Option<String>,
+}
+
+#[cfg(windows)]
+impl WindowsTrashReceiptWire {
+    fn from_receipt(receipt: &WindowsTrashReceipt) -> Self {
+        Self {
+            platform: WindowsTrashPlatform::WindowsRecycleBin,
+            parsing_name: OsStringWire::from_current(&receipt.parsing_name),
+            native_name: OsStringWire::from_current(&receipt.native_name),
+            recycle_original_path: OsStringWire::from_current(
+                receipt.recycle_original_path.as_os_str(),
+            ),
+            deleted_at_secs: receipt.deleted_at_secs,
+            raw_deleted_at: receipt.raw_deleted_at.clone(),
+        }
+    }
+
+    fn into_receipt(self) -> Option<WindowsTrashReceipt> {
+        let WindowsTrashPlatform::WindowsRecycleBin = self.platform;
+        let parsing_name = self.parsing_name.to_current()?;
+        let native_name = self.native_name.to_current()?;
+        let recycle_original_path = PathBuf::from(self.recycle_original_path.to_current()?);
+        if parsing_name.is_empty()
+            || native_name.is_empty()
+            || recycle_original_path.as_os_str().is_empty()
+        {
+            return None;
+        }
+        Some(WindowsTrashReceipt {
+            parsing_name,
+            native_name,
+            recycle_original_path,
+            deleted_at_secs: self.deleted_at_secs,
+            raw_deleted_at: self.raw_deleted_at,
+        })
+    }
+}
+
 impl TrashReceipt {
     pub(super) fn fake(
         original_path: PathBuf,
@@ -229,6 +297,16 @@ impl TrashReceipt {
             original_path_wire: OsStringWire::from_current(original_path.as_os_str()),
             original_path,
             backend: ReceiptBackend::Native(receipt),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn windows(original_path: PathBuf, receipt: WindowsTrashReceipt) -> Self {
+        Self {
+            version: TRASH_RECEIPT_VERSION,
+            original_path_wire: OsStringWire::from_current(original_path.as_os_str()),
+            original_path,
+            backend: ReceiptBackend::Windows(receipt),
         }
     }
 
@@ -263,6 +341,12 @@ impl Serialize for TrashReceipt {
             #[cfg(target_os = "linux")]
             ReceiptBackend::Native(receipt) => {
                 let wire = NativeTrashReceiptWire::from_receipt(receipt);
+                let identity = serde_json::to_string(&wire).map_err(serde::ser::Error::custom)?;
+                ("os-trash".to_string(), identity)
+            }
+            #[cfg(windows)]
+            ReceiptBackend::Windows(receipt) => {
+                let wire = WindowsTrashReceiptWire::from_receipt(receipt);
                 let identity = serde_json::to_string(&wire).map_err(serde::ser::Error::custom)?;
                 ("os-trash".to_string(), identity)
             }
@@ -336,7 +420,20 @@ impl<'de> Deserialize<'de> for TrashReceipt {
                     },
                 }
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(windows)]
+            {
+                match serde_json::from_str::<WindowsTrashReceiptWire>(&wire.identity)
+                    .ok()
+                    .and_then(WindowsTrashReceiptWire::into_receipt)
+                {
+                    Some(receipt) => ReceiptBackend::Windows(receipt),
+                    None => ReceiptBackend::Unsupported {
+                        backend: wire.backend.clone(),
+                        identity: wire.identity.clone(),
+                    },
+                }
+            }
+            #[cfg(not(any(target_os = "linux", windows)))]
             {
                 ReceiptBackend::Unsupported {
                     backend: wire.backend.clone(),
@@ -815,6 +912,47 @@ fn validate_native_receipt(receipt: &TrashReceipt) -> Result<(), TrashRestoreErr
         });
     }
     super::linux::native::validate_restore_linux_receipt(native).map(|_| ())
+}
+
+#[cfg(windows)]
+pub(super) fn restore_windows_receipt(receipt: &TrashReceipt) -> Result<(), TrashRestoreError> {
+    let win = extract_windows_receipt(receipt)?;
+    super::windows_recycle::restore_windows_receipt(win, &receipt.original_path).map(|_| ())
+}
+
+#[cfg(windows)]
+pub(super) fn validate_windows_receipt(receipt: &TrashReceipt) -> Result<(), TrashRestoreError> {
+    let win = extract_windows_receipt(receipt)?;
+    super::windows_recycle::validate_restore_windows_receipt(win, &receipt.original_path)
+        .map(|_| ())
+}
+
+#[cfg(windows)]
+fn extract_windows_receipt(
+    receipt: &TrashReceipt,
+) -> Result<&WindowsTrashReceipt, TrashRestoreError> {
+    let win = match &receipt.backend {
+        ReceiptBackend::Windows(win) => win,
+        ReceiptBackend::Fake { .. } => {
+            return Err(TrashRestoreError::UnsupportedReceipt {
+                reason: "receipt belongs to the fake trash backend".to_string(),
+            });
+        }
+        ReceiptBackend::Unsupported { backend, .. } => {
+            return Err(TrashRestoreError::UnsupportedReceipt {
+                reason: format!("receipt belongs to unsupported `{backend}` backend or platform"),
+            });
+        }
+    };
+    if !super::windows_recycle::same_windows_path(
+        &receipt.original_path,
+        &win.recycle_original_path,
+    ) {
+        return Err(TrashRestoreError::UnsupportedReceipt {
+            reason: "Windows trash receipt identity does not match its original path".to_string(),
+        });
+    }
+    Ok(win)
 }
 
 #[cfg(target_os = "linux")]
