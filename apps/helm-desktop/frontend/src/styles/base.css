@@ -13086,8 +13086,7 @@ td.catalogue__name-cell {
   }
 }
 
-/* Locations switcher composition (N01): Browse network is the list's last row,
-   the footer holds two link actions, and a keyboard legend closes the menu. */
+/* Trash and Manage saved locations sit above the two network links. */
 .locations-menu__row--action .locations-menu__row-title {
   font-weight: 500;
 }

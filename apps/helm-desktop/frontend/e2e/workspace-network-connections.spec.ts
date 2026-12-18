@@ -395,7 +395,7 @@ async function closeEditor(driver: Driver): Promise<void> {
   await driver.gone('[data-testid="add-network-location-overlay"]');
 }
 
-/** Alt+F1 then the switcher's pinned "Manage saved…" action. */
+/** Alt+F1 then Manage saved locations below Trash. */
 async function openManager(driver: Driver): Promise<void> {
   if ((await driver.dom(`document.querySelector('[data-testid="connections-overlay"]') === null`)) === false) {
     return;

@@ -85,6 +85,17 @@ describe("the Locations menu and the keyboard", () => {
     expect(menu.calls.network).toHaveBeenCalledWith(expect.objectContaining({ addressInput: "studio-nas" }));
   });
 
+  it("puts management directly below Trash and reserves the footer for Browse and Connect", async () => {
+    const menu = await mount();
+    const trash = menu.host.querySelector('[data-testid="switcher-open-trash"]')!;
+    expect(trash.nextElementSibling?.getAttribute("data-testid")).toBe("switcher-manage-saved");
+    const buttons = menu.host.querySelectorAll(".locations-menu__footer button");
+    expect(Array.from(buttons, button => button.textContent?.trim())).toEqual(["Browse network", "Connect…"]);
+    await menu.press("ArrowDown");
+    await menu.press("Enter");
+    expect(menu.calls.manage).toHaveBeenCalledTimes(1);
+  });
+
   it("moves a highlight with the arrows and keeps focus in the filter", async () => {
     const menu = await mount();
     expect(document.activeElement).toBe(menu.input);
@@ -92,7 +103,8 @@ describe("the Locations menu and the keyboard", () => {
     await menu.press("ArrowDown");
     expect(document.activeElement).toBe(menu.input);
     expect(menu.input.getAttribute("aria-activedescendant")).not.toBe(first);
-    // Trash -> Browse network -> Connect to server; Enter opens the highlighted one.
+    expect(menu.host.querySelector('[data-testid="switcher-manage-saved"]')!.hasAttribute("data-location-active")).toBe(true);
+    await menu.press("ArrowDown");
     expect(menu.host.querySelector('[data-testid="switcher-browse-network"]')!.hasAttribute("data-location-active")).toBe(true);
     await menu.press("ArrowDown");
     await menu.press("Enter");

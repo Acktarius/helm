@@ -7686,11 +7686,6 @@ function App(props: AppProps) {
             setLocationsOpen(false);
             openSavedLocations(locationsPane(), nickname);
           }}
-          onFavorites={() => {
-            const pane = locationsPane();
-            setLocationsOpen(false); setHotlistFeedback(undefined);
-            openShellOverlayFor("hotlist.go", pane);
-          }}
           onChooseMount={(row, candidates) => {
             const pane = locationsPane();
             setLocationsOpen(false);

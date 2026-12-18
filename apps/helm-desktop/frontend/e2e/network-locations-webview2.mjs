@@ -74,6 +74,27 @@ try {
     await keyboard.press("Alt+F2");
     await expect(by("locations-overlay")).toBeVisible();
   };
+  await by("toolbar-hotlist-go").click();
+  await expect(by("favorites-picker")).toBeVisible();
+  await keyboard.press("Escape");
+  await expect(by("favorites-picker")).toBeHidden();
+  await openMenu();
+  const footer = by("locations-overlay").locator(".locations-menu__footer");
+  await expect(footer.locator("button")).toHaveText(["Browse network", "Connect…"]);
+  const bounds = await footer.boundingBox();
+  const browse = await by("switcher-browse-network").boundingBox();
+  const connect = await by("add-network-location-action").boundingBox();
+  expect(browse.x - bounds.x).toBeLessThan(20);
+  expect(bounds.x + bounds.width - connect.x - connect.width).toBeLessThan(20);
+  expect(Math.abs(browse.y - connect.y)).toBeLessThan(2);
+  await expect(by("locations-overlay").locator(
+    '[data-testid="switcher-open-trash"] + [data-testid="switcher-manage-saved"]',
+  )).toHaveText("Manage saved locations");
+  await by("switcher-manage-saved").click();
+  await expect(manager).toBeVisible();
+  await by("connections-close").click();
+  await expect(manager).toBeHidden();
+  console.log("OK Toolbar Favorites, Manage below Trash, and two links at opposite ends");
   await openMenu();
   await by("switcher-browse-network").click();
   await expect(by("catalogue-right")).toBeVisible();

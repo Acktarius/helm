@@ -142,6 +142,8 @@ dialog.locations-menu :is(.locations-menu__row-id,.locations-menu__capacity,.loc
 dialog.locations-menu .locations-menu__item > :is(.net-icon, .locations-menu__provider-icon) { width: 20px; height: 20px; }
 dialog.locations-menu .locations-menu__space-track, dialog.locations-menu .locations-menu__hints { display: none; }
 dialog.locations-menu .locations-menu__footer { gap: 8px; padding: 7px 9px; border-top: 1px solid var(--n-border); flex-wrap: wrap; }
+dialog.locations-menu .locations-menu__footer:empty { display: none; }
+dialog.locations-menu .locations-menu__link--connect { margin-left: auto; }
 dialog.locations-menu .locations-menu__link { font-size: 13px; padding: 3px 4px; color: var(--n-blue); }
 
 /* Native top-layer dialogs preserve focus trapping, Escape and host-key prompts. */

@@ -52,7 +52,7 @@ The shared workspace worker SHALL expose bounded discovery status, generation an
 - **THEN** the other still receives results and the stopping view cannot trigger cancelled navigation
 
 ### Requirement: Locations is a compact known-place switcher
-Desktop SHALL keep Alt+F1/F2 targeting their corresponding panes, group device, saved network and session locations by endpoint, and provide Browse network, Connect and saved management. The field SHALL accept explicit addresses and retain keyboard selection. Search SHALL disclose its retained bounds.
+Desktop SHALL keep Alt+F1/F2 targeting their corresponding panes and group device, saved network and session locations by endpoint. Manage saved locations SHALL appear directly below Trash. The footer SHALL contain only Browse network on the left and Connect on the right. The field SHALL accept explicit addresses and retain keyboard selection. Search SHALL disclose its retained bounds.
 
 #### Scenario: Open a known location
 - **WHEN** Enter selects a mounted row in the right switcher

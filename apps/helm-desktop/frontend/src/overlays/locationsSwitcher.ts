@@ -226,15 +226,14 @@ export function composeSwitcherGroups(input: {
     .filter((group) => group.rows.length > 0);
 }
 
-export type SwitcherActionId = "browse" | "favorites" | "connect" | "manage" | "trash";
+export type SwitcherActionId = "trash" | "manage" | "browse" | "connect";
 
 /** The menu's own actions, in the order the menu draws them. */
 const SWITCHER_ACTIONS: readonly { id: SwitcherActionId; label: string }[] = [
   { id: "trash", label: "Trash" },
+  { id: "manage", label: "Manage saved locations" },
   { id: "browse", label: "Browse network" },
-  { id: "favorites", label: "Favorites…" },
   { id: "connect", label: "Connect to server…" },
-  { id: "manage", label: "Manage saved…" },
 ];
 
 /**

@@ -9,8 +9,8 @@
  *
  * It answers "which place I already know, and in which pane?" — This device,
  * Saved and, only when needed, Other connected, deduplicated by endpoint, with
- * one short state per row and a pinned Browse network / Connect to server /
- * Manage saved footer. Exploration is the pane's Network route
+ * one short state per row and a pinned Browse network / Connect footer.
+ * Exploration is the pane's Network route
  * (`panel/CataloguePanel.tsx`), so opening this menu starts no discovery, no
  * share browse and no capacity read.
  */
@@ -61,7 +61,6 @@ export interface LocationsOverlayProps {
   onNetworkLocation: (draft: NetworkLocationDraft) => void;
   /** Manage saved opens the existing saved-locations editor. */
   onManageSaved: (nickname?: string) => void;
-  onFavorites?: () => void;
   /** More than one mount is an explicit question, never a guess. */
   onChooseMount: (row: SwitcherRow, candidates: CatalogueMount[]) => void;
   onCancel: () => void;
@@ -79,7 +78,6 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
   let dialogRef: HTMLDialogElement | undefined;
   /** Set before `.close()` so the single `onClose` path can tell confirm from cancel. */
   let confirmed: LocationActivation = null;
-  let favoritesRequested = false;
   let alive = true;
   let read = 0;
 
@@ -105,7 +103,7 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
 
   /** The menu's own actions the filter leaves on offer (NW4). */
   function actions(): SwitcherActionId[] {
-    return matchSwitcherActions(needle()).filter((id) => id !== "favorites" || props.onFavorites != null);
+    return matchSwitcherActions(needle());
   }
 
   /** Rows first, then the actions, in the order they are drawn. */
@@ -151,18 +149,11 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
   const actionActive = (id: SwitcherActionId) => actions().includes(id) && actionIndex(id) === highlight();
   const itemId = (index: number) => `locations-item-${props.pane}-${index}`;
 
-  function openFavorites() {
-    if (busy()) return;
-    favoritesRequested = true;
-    requestClose();
-  }
-
   function runAction(id: SwitcherActionId) {
     if (id === "browse") browseNetwork();
     else if (id === "trash") openTrash();
     else if (id === "connect") addNetworkLocation();
     else if (id === "manage") manageSaved();
-    else openFavorites();
   }
 
   /** Enter opens the highlighted item, and nothing when nothing matches. */
@@ -295,7 +286,6 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
   }
 
   function onDialogClose() {
-    if (favoritesRequested) { props.onFavorites?.(); return; }
     const outcome = confirmed;
     confirmed = null;
     routeLocationActivation(outcome, {
@@ -517,6 +507,29 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
               </svg>
             </li>
             </Show>
+            <Show when={actions().includes("manage")}>
+              <li
+                class="locations-menu__row locations-menu__row--action"
+                classList={{ "locations-menu__row--active": actionActive("manage") }}
+                role="button"
+                id={itemId(actionIndex("manage"))}
+                tabIndex={-1}
+                data-location-focus
+                data-location-active={actionActive("manage") ? "" : undefined}
+                data-testid="switcher-manage-saved"
+                onClick={() => manageSaved()}
+              >
+                <svg class="locations-menu__provider-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                  <path d={phosphorPaths.gear} />
+                </svg>
+                <span class="locations-menu__row-main">
+                  <span class="locations-menu__row-title">Manage saved locations</span>
+                </span>
+                <svg class="locations-menu__chevron" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                  <path d={phosphorPaths.caretRight} />
+                </svg>
+              </li>
+            </Show>
           </ul>
           <Show when={itemCount() === 0}>
             <p class="locations-menu__status" role="status">No known location matches.</p>
@@ -532,15 +545,10 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
             id={itemId(actionIndex("browse"))} data-testid="switcher-browse-network" data-location-focus data-location-active={actionActive("browse") ? "" : undefined}
             disabled={busy()} onClick={browseNetwork}><NetworkIcon name="net" /> Browse network</button>
         </Show>
-        <Show when={actions().includes("favorites")}><button type="button" class="locations-menu__link"
-          classList={{ "locations-menu__link--active": actionActive("favorites") }}
-          id={itemId(actionIndex("favorites"))} data-location-active={actionActive("favorites") ? "" : undefined}
-          data-testid="locations-favorites" data-location-focus disabled={busy()}
-          onClick={openFavorites}>Favorites…</button></Show>
         <Show when={actions().includes("connect")}>
         <button
           type="button"
-          class="locations-menu__link"
+          class="locations-menu__link locations-menu__link--connect"
           classList={{ "locations-menu__link--active": actionActive("connect") }}
           id={itemId(actionIndex("connect"))} data-location-active={actionActive("connect") ? "" : undefined}
           disabled={busy()}
@@ -550,21 +558,6 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
           onClick={addNetworkLocation}
         >
           <NetworkIcon name="plus" /> Connect…
-        </button>
-        </Show>
-        <Show when={actions().includes("manage")}>
-        <button
-          type="button"
-          class="locations-menu__link"
-          classList={{ "locations-menu__link--active": actionActive("manage") }}
-          id={itemId(actionIndex("manage"))} data-location-active={actionActive("manage") ? "" : undefined}
-          disabled={busy()}
-          data-testid="switcher-manage-saved"
-          data-location-focus
-          onKeyDown={(event) => handleManualNetworkLocationKey(event, () => manageSaved())}
-          onClick={() => manageSaved()}
-        >
-          Manage
         </button>
         </Show>
       </div>

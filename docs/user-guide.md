@@ -168,8 +168,8 @@ route, so the keyboard shortcut for each one is unchanged.
 
 ### Favorites & folders (desktop)
 
-Open with **Ctrl+D**, the toolbar's **Favorites** body, a pane's star-and-chevron,
-or **Favorites…** in Locations. The pane entrance captures that pane even when
+Open with **Ctrl+D**, the toolbar's **Favorites** button or a pane's star-and-chevron.
+The pane entrance captures that pane even when
 the other one is active. A filled star means the current folder is saved and
 shows its favorite label when space permits. The label truncates at 12rem and
 hides below a 30rem pane width; the accessible name still gives the saved label.
@@ -2677,8 +2677,9 @@ mounts show an error instead of claiming success; Helm never forces an unmount. 
 queued job is using the mount, Disconnect refuses and links to that queue item instead
 of interrupting the transfer.
 
-**Saved shortcuts.** Choose **Manage** beside Saved locations or the menu
-beside a shortcut in Locations. Select a record to see the address, sign-in
+**Saved shortcuts.** In Locations, choose **Manage saved locations** below
+**Trash** or use the menu beside a shortcut. In Network, choose **Manage**
+beside Saved locations. Select a record to see the address, sign-in
 status and startup preference. **Edit location** lets you change its name
 and address together. **Save** updates the same record. **F2** renames the
 selected shortcut. **Forget shortcut** removes it and its startup preference.

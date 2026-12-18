@@ -67,7 +67,7 @@ describe("pinned actions match the approved composition (N01)", () => {
     expect(footer).toContain('<NetworkIcon name="net" /> Browse network');
     expect(footer).toContain('<NetworkIcon name="plus" /> Connect…');
     expect(footer).toContain("handleManualNetworkLocationKey(event, addNetworkLocation)");
-    expect(footer).toContain('data-testid="switcher-manage-saved"');
+    expect(footer).not.toContain('data-testid="switcher-manage-saved"');
     expect(overlay).toContain("manageSaved(row.action.kind");
   });
 

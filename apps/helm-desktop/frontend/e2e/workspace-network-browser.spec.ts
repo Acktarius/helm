@@ -469,7 +469,7 @@ test.describe("network browser — native product loop", () => {
     expect(leftGroups).toContain("Network");
     const footer = await driver.texts('[data-testid="locations-overlay"] .locations-menu__footer button');
     record.pinnedActions = footer;
-    expect(footer.map(text => text.trim())).toEqual(["Browse network", "Favorites…", "Connect…", "Manage"]);
+    expect(footer.map(text => text.trim())).toEqual(["Browse network", "Connect…"]);
     await driver.exists('[data-testid="switcher-browse-network"]');
     await driver.exists('[data-testid="add-network-location-action"]');
     await driver.exists('[data-testid="switcher-manage-saved"]');
