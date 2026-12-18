@@ -57,6 +57,8 @@ libc = "0.2"
 
 [dev-dependencies]
 blake3 = { workspace = true }
+# Encode fixture images for the Thumbnails view product loop.
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 chrono = { workspace = true }
 insta = { workspace = true }
 toml = "0.8"

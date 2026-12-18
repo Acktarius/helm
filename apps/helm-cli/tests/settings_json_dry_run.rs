@@ -393,3 +393,75 @@ fn row_hover_settings_preview_save_and_validate() {
     assert_eq!(shown["ui"]["row_hover"], false);
     assert_eq!(shown["ui"]["row_hover_color"], "purple");
 }
+
+#[test]
+fn settings_json_dry_run_thumbnail_and_column_set_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("settings.toml");
+
+    let shown = success(settings(&store, &["show", "--json"]));
+    assert_eq!(shown["ui"]["thumbnail_size"], "medium");
+    assert_eq!(shown["ui"]["thumbnail_cache_max_mb"], 64);
+    assert_eq!(shown["ui"]["default_column_set"], "default");
+
+    assert_eq!(
+        success(settings(
+            &store,
+            &["set", "ui.thumbnail_size", "large", "--dry-run", "--json"]
+        )),
+        json!({"field": "ui.thumbnail_size", "before": "medium", "value": "large", "dry_run": true})
+    );
+    assert_eq!(
+        success(settings(
+            &store,
+            &[
+                "set",
+                "ui.default_column_set",
+                "media",
+                "--dry-run",
+                "--json"
+            ]
+        )),
+        json!({"field": "ui.default_column_set", "before": "default", "value": "media", "dry_run": true})
+    );
+    assert!(!store.exists());
+
+    let invalid = settings(
+        &store,
+        &["set", "ui.thumbnail_size", "huge", "--dry-run", "--json"],
+    );
+    assert_eq!(invalid.status.code(), Some(1));
+    let invalid: Value = serde_json::from_slice(&invalid.stderr).unwrap();
+    assert_eq!(invalid["kind"], "SettingsInvalidChoice");
+    assert!(invalid["action"]
+        .as_str()
+        .unwrap()
+        .contains("small, medium, or large"));
+    let range = settings(
+        &store,
+        &[
+            "set",
+            "ui.thumbnail_cache_max_mb",
+            "4",
+            "--dry-run",
+            "--json",
+        ],
+    );
+    assert_eq!(range.status.code(), Some(1));
+    let range: Value = serde_json::from_slice(&range.stderr).unwrap();
+    assert_eq!(range["kind"], "SettingsInvalidChoice");
+    assert_eq!(range["target"], "ui.thumbnail_cache_max_mb");
+    assert!(range["action"].as_str().unwrap().contains("8 to 1024"));
+
+    success(settings(
+        &store,
+        &["set", "ui.thumbnail_cache_max_mb", "128", "--json"],
+    ));
+    success(settings(
+        &store,
+        &["set", "ui.default_column_set", "git", "--json"],
+    ));
+    let shown = success(settings(&store, &["show", "--json"]));
+    assert_eq!(shown["ui"]["thumbnail_cache_max_mb"], 128);
+    assert_eq!(shown["ui"]["default_column_set"], "git");
+}

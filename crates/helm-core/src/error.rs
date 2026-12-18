@@ -2349,6 +2349,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some(key.clone()),
             Some("Set ui.thumbnail_size to small, medium, or large."),
         ),
+        CoreError::SettingsInvalidChoice { key, .. } if key == "ui.thumbnail_cache_max_mb" => (
+            Kind::SettingsInvalidChoice,
+            Some(key.clone()),
+            Some("Set ui.thumbnail_cache_max_mb to a whole number of MiB from 8 to 1024."),
+        ),
         CoreError::SettingsInvalidChoice { key, .. } if key == "ui.default_column_set" => (
             Kind::SettingsInvalidChoice,
             Some(key.clone()),

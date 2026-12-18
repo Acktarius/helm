@@ -143,6 +143,7 @@ mod space_usage;
 mod svn_changes;
 mod tc_daily_ergonomics;
 mod terminal;
+mod thumbnails_and_columns;
 mod transfer_options_cli;
 mod transfer_options_product;
 mod trash_bin;

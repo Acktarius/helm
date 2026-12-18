@@ -2578,6 +2578,7 @@ dependencies = [
  "helm-platform",
  "helm-testkit",
  "helm-vfs",
+ "image",
  "insta",
  "libc",
  "mimalloc",

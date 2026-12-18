@@ -1645,6 +1645,7 @@ Stdin grammar:
   wait                         # listings and viewer searches
   wait-tree                    # wait for folder-tree loads to settle
   wait-git-markers <tab> <generation>   # block (30 s max) for a GitMarkersChanged on that tab newer than the generation
+  wait-enrichment <left|right>          # block (30 s max) until that pane's column cells and thumbnails are no longer pending
   git-stage [<JSON GitStageArgs>]       # stage selected pane files or explicit repo-relative paths
   git-stage-confirm <true|false>        # confirm or decline staging files with both staged and unstaged edits
   git-unstage [<JSON GitUnstageArgs>]   # unstage selected pane files or explicit repo-relative paths
@@ -4804,6 +4805,23 @@ fn format_svn_window(window: &WindowResult, svn: &helm_api::SvnWindow) -> String
     out
 }
 
+/// Whether any lazily read cell in `window` is still queued or running.
+fn window_enrichment_pending(window: &WindowResult) -> bool {
+    let media = window.columns.as_ref().is_some_and(|columns| {
+        columns
+            .cells
+            .iter()
+            .any(|cell| cell.media == Some(helm_api::MediaCell::Pending))
+    });
+    let thumbs = window.thumbnails.as_ref().is_some_and(|thumbs| {
+        thumbs
+            .cells
+            .iter()
+            .any(|cell| cell == &Some(helm_api::ThumbnailCell::Pending))
+    });
+    media || thumbs
+}
+
 fn format_git_window(window: &WindowResult, git: &helm_api::GitWindow) -> String {
     use helm_api::{GitMarker, GitScanState};
     use std::fmt::Write as _;
@@ -6261,7 +6279,7 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
                 io::stdout().flush()?;
                 printed += 1;
             }
-            Some(Event::GitMarkersChanged { .. }) => {}
+            Some(Event::GitMarkersChanged { .. } | Event::EnrichmentChanged { .. }) => {}
             Some(Event::DiffChanged { session }) => {
                 println!("DiffChanged session={session}");
                 io::stdout().flush()?;
@@ -6322,6 +6340,10 @@ enum Directive {
     WaitTree,
     /// `wait-trash <left|right>`: block until the pane's active Trash tab finishes enumerating.
     WaitTrash {
+        pane: PaneSide,
+    },
+    /// Re-query a pane's window until no column cell or thumbnail is pending.
+    WaitEnrichment {
         pane: PaneSide,
     },
     /// Wait for a Git marker invalidation newer than the caller's generation.
@@ -7096,6 +7118,9 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             }
             Ok(Directive::WaitUsage)
         }
+        "wait-enrichment" => Ok(Directive::WaitEnrichment {
+            pane: parse_pane(rest.trim())?,
+        }),
         "wait-git-markers" => {
             let invalid = || CliError::Msg("wait-git-markers requires a tab id and generation".into());
             let (tab, after) = rest.split_once(' ').ok_or_else(invalid)?;
@@ -9068,6 +9093,17 @@ pub fn run_workspace_with_queue(
                     ));
                 }
             }
+            Directive::WaitEnrichment { pane } => {
+                let deadline = Instant::now() + SESSION_COMPLETE_TIMEOUT;
+                while window_enrichment_pending(&window_for_pane(&mut ws, &ctx, pane)?) {
+                    if Instant::now() >= deadline {
+                        return Err(CliError::Msg(format!(
+                            "timed out waiting for column cells and thumbnails on the {pane:?} pane"
+                        )));
+                    }
+                    std::thread::sleep(WAIT_SLEEP_TICK);
+                }
+            }
             Directive::WaitGitMarkers { tab, after } => {
                 // Subscriptions replay the recent backlog, including events
                 // received between the last query and this directive.
@@ -9199,6 +9235,15 @@ pub fn run_workspace_with_queue(
                 if let Some(usage) = &window.usage {
                     meta["usage"] = serde_json::to_value(usage).map_err(|error| {
                         CliError::Msg(format!("encode space usage window: {error}"))
+                    })?;
+                }
+                if let Some(columns) = &window.columns {
+                    meta["columns"] = serde_json::to_value(columns)
+                        .map_err(|error| CliError::Msg(format!("encode column cells: {error}")))?;
+                }
+                if let Some(thumbnails) = &window.thumbnails {
+                    meta["thumbnails"] = serde_json::to_value(thumbnails).map_err(|error| {
+                        CliError::Msg(format!("encode thumbnail states: {error}"))
                     })?;
                 }
                 print!("{}", json_record("window", &meta)?);
@@ -10001,6 +10046,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
          ui.fn_bar_hidden={} ui.command_dock={} ui.folder_tree={} ui.context_menu={} ui.density={} ui.icon_size={} ui.cursor_style={} \
          ui.selection_style={} ui.selection_opacity={} ui.row_hover={} ui.row_hover_color={} ui.pinned_commands={:?} ui.column_widths={} \
+         ui.thumbnail_size={} ui.thumbnail_cache_max_mb={} ui.default_column_set={} \
          keymap.preset={} keymap.quick_search={} tools.editor={:?} tools.shell={:?} tools.terminal={:?} \
          tools.open_created_file_in_editor={} tools.editor_line_args={} \
          viewer.default_mode={} viewer.wrap_f3={} viewer.wrap_quick_view={} \
@@ -10033,6 +10079,9 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
             || "auto".to_owned(),
             |w| format!("{},{},{}", w.ext, w.size, w.modified)
         ),
+        snapshot.ui.thumbnail_size.as_str(),
+        snapshot.ui.thumbnail_cache_max_mb,
+        snapshot.ui.default_column_set.as_str(),
         keymap_preset_str(snapshot.keymap.preset),
         match snapshot.keymap.quick_search {
             helm_api::QuickSearchMode::Typing => "typing",
@@ -10131,6 +10180,7 @@ fn vcs_quick_actions_enabled(ws: &mut Workspace, ctx: &DispatchContext) -> Resul
 const SETTINGS_FIELD_NAMES: &str =
     "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.command_dock, ui.folder_tree, ui.context_menu, ui.density, \
      ui.icon_size, ui.cursor_style, ui.selection_style, ui.selection_opacity, ui.row_hover, ui.row_hover_color, ui.pinned_commands, ui.column_widths, \
+     ui.thumbnail_size, ui.thumbnail_cache_max_mb, ui.default_column_set, \
      keymap.preset, keymap.quick_search, tools.editor, tools.shell, tools.terminal, tools.editor_rules, tools.editor_line_args, tools.open_created_file_in_editor, tools.remote_edit_sync_mode, tools.remote_edit_max_bytes, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, safety.confirm_trash, safety.offer_elevated_retry, \
@@ -10379,6 +10429,9 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
     let mut context_menu = None;
     let mut row_hover = None;
     let mut row_hover_color = None;
+    let mut thumbnail_size = None;
+    let mut thumbnail_cache_max_mb = None;
+    let mut default_column_set = None;
     let mut performance = helm_api::PerformanceSettingsUpdate::default();
     let mut record_health = None;
     let mut record_recent_folders = None;
@@ -10435,6 +10488,15 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         "ui.context_menu" => context_menu = Some(value.to_owned()),
         "ui.row_hover" => row_hover = Some(parse_settings_bool(field, value)?),
         "ui.row_hover_color" => row_hover_color = Some(value.to_owned()),
+        "ui.thumbnail_size" => thumbnail_size = Some(value.to_owned()),
+        "ui.thumbnail_cache_max_mb" => {
+            thumbnail_cache_max_mb = Some(value.parse::<i64>().map_err(|_| {
+                CliError::Msg(format!(
+                    "invalid value `{value}` for {field}: expected an integer"
+                ))
+            })?)
+        }
+        "ui.default_column_set" => default_column_set = Some(value.to_owned()),
         "ui.fn_bar_hidden" => fn_bar_hidden = Some(parse_settings_bool(field, value)?),
         "keymap.preset" => preset = Some(value.to_owned()),
         "keymap.quick_search" => {
@@ -10544,6 +10606,9 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
             context_menu,
             row_hover,
             row_hover_color,
+            thumbnail_size,
+            thumbnail_cache_max_mb,
+            default_column_set,
             remember_passwords,
             performance: (performance != helm_api::PerformanceSettingsUpdate::default())
                 .then_some(performance),
@@ -17910,6 +17975,8 @@ mod tests {
                 quick_search: None,
                 usage: None,
                 svn: None,
+                columns: None,
+                thumbnails: None,
                 git: None,
                 initial_read_count: None,
                 file_colors_recheck_at: None,
@@ -18000,6 +18067,8 @@ mod tests {
             selection_context: None,
             usage: None,
             svn: None,
+            columns: None,
+            thumbnails: None,
             git: None,
             initial_read_count: None,
             file_colors_recheck_at: None,
