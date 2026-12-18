@@ -50,6 +50,8 @@ fn pane(state: GitScanState, width: u16) -> PaneRender {
             quick_search: None,
             usage: None,
             svn: None,
+            columns: None,
+            thumbnails: None,
             git: Some(Box::new(GitWindow {
                 state,
                 branch: Some("marker-fixture".into()),

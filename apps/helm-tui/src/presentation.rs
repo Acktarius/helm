@@ -109,6 +109,9 @@ pub(crate) struct Columns {
     pub git_width: usize,
     pub vcs_label: &'static str,
     pub git_position: helm_api::VcsBadgePosition,
+    /// Column-set cell (Dimensions / Attr); 0 when the set adds none.
+    pub extra_width: usize,
+    pub extra_label: &'static str,
 }
 
 impl Columns {
@@ -135,7 +138,19 @@ impl Columns {
             git_width: 0,
             vcs_label: "Git",
             git_position: helm_api::VcsBadgePosition::Right,
+            extra_width: 0,
+            extra_label: "",
         }
+    }
+
+    /// Room for one column-set cell, taken from Name like the VCS badge.
+    pub fn with_extra(mut self, label: &'static str) -> Self {
+        if self.name >= 24 {
+            self.extra_width = 11;
+            self.extra_label = label;
+            self.name -= self.extra_width + 1;
+        }
+        self
     }
 
     pub fn with_git(mut self, position: helm_api::VcsBadgePosition) -> Self {
@@ -165,6 +180,12 @@ impl Columns {
         }
         if self.extended {
             text.push_str(" Modified  ");
+        }
+        if self.extra_width > 0 {
+            text.push_str(&format!(
+                " {}",
+                padded(self.extra_label, self.extra_width, false)
+            ));
         }
         if self.git_width > 0 && self.git_position == helm_api::VcsBadgePosition::Right {
             text.push_str(&format!(

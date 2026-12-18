@@ -390,3 +390,22 @@ fn column_set_follows_the_default_until_a_tab_chooses() {
     assert_eq!(f.ws.tab_column_set(f.ws.active_tab()), ColumnSetId::Media);
     assert!(f.window(5).columns.is_some());
 }
+
+#[test]
+fn bare_column_set_command_cycles_through_every_set() {
+    let mut f = fixture(|b| b);
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        f.ws.cycle_column_set().expect("cycle");
+        seen.push(f.ws.tab_column_set(f.ws.active_tab()));
+    }
+    assert_eq!(
+        seen,
+        [
+            ColumnSetId::Media,
+            ColumnSetId::Permissions,
+            ColumnSetId::Git,
+            ColumnSetId::Default
+        ]
+    );
+}

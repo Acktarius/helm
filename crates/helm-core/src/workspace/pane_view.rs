@@ -55,6 +55,18 @@ impl Workspace {
         Ok(())
     }
 
+    /// `view.column_set` without an argument: Default → Media → Permissions
+    /// → Git → Default.
+    pub fn cycle_column_set(&mut self) -> Result<()> {
+        let next = match self.tab_column_set(self.active_tab()) {
+            ColumnSetId::Default => ColumnSetId::Media,
+            ColumnSetId::Media => ColumnSetId::Permissions,
+            ColumnSetId::Permissions => ColumnSetId::Git,
+            ColumnSetId::Git => ColumnSetId::Default,
+        };
+        self.set_column_set(next)
+    }
+
     /// `view.grid_columns`: the frontend reports how many tiles fit in one
     /// grid row. Clamped to `1..=64`.
     pub fn set_grid_columns(&mut self, columns: u32) -> Result<()> {

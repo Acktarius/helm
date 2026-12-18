@@ -664,9 +664,13 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         .attach_handler::<NoArgs, _>(CommandId::new("view.thumbnails_toggle"), |ws, NoArgs| {
             ws.toggle_thumbnails()
         })?;
-    registry.attach_handler::<crate::command::ColumnSetArgs, _>(
+    // No argument (a palette or bare chord) steps to the next set.
+    registry.attach_handler::<Option<crate::command::ColumnSetArgs>, _>(
         CommandId::new("view.column_set"),
-        |ws, args: crate::command::ColumnSetArgs| ws.set_column_set(args.set),
+        |ws, args: Option<crate::command::ColumnSetArgs>| match args {
+            Some(args) => ws.set_column_set(args.set),
+            None => ws.cycle_column_set(),
+        },
     )?;
     registry.attach_handler::<crate::command::GridColumnsArgs, _>(
         CommandId::new("view.grid_columns"),

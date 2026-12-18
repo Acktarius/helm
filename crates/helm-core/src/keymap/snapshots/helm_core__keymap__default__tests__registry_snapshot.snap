@@ -18811,7 +18811,27 @@ expression: rendered
     "id": "view.column_set",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/ColumnSetArgs"
+        },
+        {
+          "type": "null"
+        }
+      ],
       "definitions": {
+        "ColumnSetArgs": {
+          "description": "`view.column_set`'s argument: which built-in column profile the active tab shows.",
+          "properties": {
+            "set": {
+              "$ref": "#/definitions/ColumnSetId"
+            }
+          },
+          "required": [
+            "set"
+          ],
+          "type": "object"
+        },
         "ColumnSetId": {
           "description": "Built-in column profile for a tab (`view.column_set`).",
           "oneOf": [
@@ -18846,17 +18866,7 @@ expression: rendered
           ]
         }
       },
-      "description": "`view.column_set`'s argument: which built-in column profile the active tab shows.",
-      "properties": {
-        "set": {
-          "$ref": "#/definitions/ColumnSetId"
-        }
-      },
-      "required": [
-        "set"
-      ],
-      "title": "ColumnSetArgs",
-      "type": "object"
+      "title": "Nullable_ColumnSetArgs"
     },
     "binding_args_schema": null,
     "bindings": []

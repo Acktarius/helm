@@ -213,6 +213,9 @@ mod trash_route_tests;
 mod undo_redo_tui_tests;
 
 #[cfg(test)]
+#[path = "column_sets_tui_tests.rs"]
+mod column_sets_tui_tests;
+#[cfg(test)]
 #[path = "git_markers_tui_tests.rs"]
 mod git_markers_tui_tests;
 #[cfg(test)]
@@ -1154,7 +1157,8 @@ impl App {
                 }
                 ApiEvent::ListingInvalidated { .. }
                 | ApiEvent::ListingUpdated { .. }
-                | ApiEvent::FileColorsChanged { .. } => {
+                | ApiEvent::FileColorsChanged { .. }
+                | ApiEvent::EnrichmentChanged { .. } => {
                     saw_listing = true;
                 }
                 ApiEvent::GitMarkersChanged { tab, .. } => {
@@ -15082,9 +15086,33 @@ fn pane_columns(
         columns.vcs_label = "SVN";
     }
     if width >= 32 && (svn || visible_pane_git(pane).is_some()) {
-        columns.with_git(git_position)
-    } else {
-        columns
+        columns = columns.with_git(git_position);
+    }
+    match pane.window.as_ref().and_then(|w| w.columns.as_deref()) {
+        Some(set) if set.set == helm_api::ColumnSetId::Media => columns.with_extra("Dimensions"),
+        Some(set) if set.set == helm_api::ColumnSetId::Permissions => columns.with_extra("Attr"),
+        _ => columns,
+    }
+}
+
+/// The column-set cell for one row: `WxH` (or the capture date), `…` while
+/// the header read is pending, attribute letters for Permissions.
+fn extra_cell(cells: Option<&helm_api::ColumnCells>) -> String {
+    let Some(cells) = cells else {
+        return String::new();
+    };
+    if let Some(attributes) = &cells.attributes {
+        return attributes.clone();
+    }
+    match &cells.media {
+        Some(helm_api::MediaCell::Pending) => "…".into(),
+        Some(helm_api::MediaCell::Ready {
+            width: Some(w),
+            height: Some(h),
+            ..
+        }) => format!("{w}x{h}"),
+        Some(helm_api::MediaCell::Ready { taken, .. }) => taken.clone().unwrap_or_default(),
+        None => String::new(),
     }
 }
 
@@ -15179,6 +15207,7 @@ fn pane_rows_with_details(
                         .as_ref()
                         .and_then(|s| s.markers.get(row_idx).copied().flatten()),
                     dim_ignored,
+                    extra: extra_cell(window.columns.as_deref().and_then(|c| c.cells.get(row_idx))),
                 },
                 is_cursor,
                 pane.active,
@@ -15258,6 +15287,7 @@ struct RowDetails<'a> {
     marker: Option<helm_api::GitMarker>,
     svn_marker: Option<helm_api::SvnMarker>,
     dim_ignored: bool,
+    extra: String,
 }
 
 fn file_row_styles(
@@ -15335,6 +15365,9 @@ fn format_row_with_details(
         }
         if columns.extended {
             spans.push(Span::raw("           "));
+        }
+        if columns.extra_width > 0 {
+            spans.push(Span::raw(" ".repeat(columns.extra_width + 1)));
         }
         if columns.git_width > 0 && columns.git_position == helm_api::VcsBadgePosition::Right {
             spans.push(Span::raw(" ".repeat(columns.git_width + 1)));
@@ -15452,6 +15485,19 @@ fn format_row_with_details(
     if columns.extended {
         spans.push(Span::styled(
             format!(" {}", presentation::modified(row.mtime)),
+            metadata_style,
+        ));
+    }
+    if columns.extra_width > 0 {
+        spans.push(Span::styled(
+            format!(
+                " {}",
+                presentation::padded(
+                    &presentation::clip(&details.extra, columns.extra_width, ""),
+                    columns.extra_width,
+                    false
+                )
+            ),
             metadata_style,
         ));
     }
@@ -15978,6 +16024,8 @@ mod tests {
                                 quick_search: None,
                                 usage: None,
                                 svn: None,
+                                columns: None,
+                                thumbnails: None,
                                 git: None,
                                 initial_read_count: None,
                                 file_colors_recheck_at: None,
@@ -23686,6 +23734,8 @@ theme = \"dark\"
                     quick_search: None,
                     usage: None,
                     svn: None,
+                    columns: None,
+                    thumbnails: None,
                     git: None,
                     initial_read_count: None,
                     file_colors_recheck_at: None,
@@ -24396,6 +24446,8 @@ record_recent_folders = false
                 quick_search: None,
                 usage: None,
                 svn: None,
+                columns: None,
+                thumbnails: None,
                 git: None,
                 initial_read_count: None,
                 file_colors_recheck_at: None,
@@ -30459,6 +30511,8 @@ record_recent_folders = false
             quick_search: None,
             usage: None,
             svn: None,
+            columns: None,
+            thumbnails: None,
             git: None,
             initial_read_count: None,
             file_colors_recheck_at: None,
@@ -30504,6 +30558,8 @@ record_recent_folders = false
             quick_search: None,
             usage: None,
             svn: None,
+            columns: None,
+            thumbnails: None,
             git: None,
             initial_read_count: None,
             file_colors_recheck_at: None,

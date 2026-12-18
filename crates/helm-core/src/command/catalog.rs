@@ -282,7 +282,7 @@ fn build_phase2a_commands() -> Vec<CommandMeta> {
             Category::Panel,
             Some("Ctrl+Shift+F1"),
         ),
-        CommandMeta::new::<ColumnSetArgs>(
+        CommandMeta::new::<Option<ColumnSetArgs>>(
             CommandId::new("view.column_set"),
             "Choose Column Set",
             Category::Panel,
