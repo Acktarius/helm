@@ -359,10 +359,14 @@ pub struct ColumnSetArgs {
 }
 
 /// `view.grid_columns`'s argument: tiles per grid row in Thumbnails view,
-/// as laid out by the frontend. Core clamps it to `1..=64`.
+/// as laid out by the frontend. Core clamps it to `1..=64`. `pane` names
+/// whose active tab it is (both panes lay out a grid); omitted means the
+/// active pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GridColumnsArgs {
     pub columns: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<helm_api::PaneSide>,
 }
 
 /// `tab.lock_toggle`'s optional argument (UX-31): the tab to lock or

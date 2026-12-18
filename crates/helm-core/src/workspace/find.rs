@@ -322,6 +322,17 @@ impl Workspace {
         let column_set = self.tab_column_set(found);
         let thumbnails = (found.view.mode == helm_api::PaneViewMode::Thumbnails)
             .then_some(self.enrichment.thumbnail_size);
+        // The common case: nothing to decorate. Skip the per-row name and
+        // attribute reads below so plain Details windows cost nothing extra.
+        if thumbnails.is_none()
+            && !matches!(
+                column_set,
+                helm_api::ColumnSetId::Media | helm_api::ColumnSetId::Permissions
+            )
+        {
+            self.enrichment.forget_tab(tab);
+            return;
+        }
         let Ok(file) = found.file() else {
             return;
         };

@@ -674,7 +674,7 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     )?;
     registry.attach_handler::<crate::command::GridColumnsArgs, _>(
         CommandId::new("view.grid_columns"),
-        |ws, args: crate::command::GridColumnsArgs| ws.set_grid_columns(args.columns),
+        |ws, args: crate::command::GridColumnsArgs| ws.set_grid_columns(args.columns, args.pane),
     )?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("cursor.left"), |ws, NoArgs| {
         ws.cursor_left()

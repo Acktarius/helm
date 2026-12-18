@@ -328,7 +328,7 @@ fn grid_navigation_steps_by_reported_columns() {
     );
 
     f.ws.toggle_thumbnails().expect("thumbnails");
-    f.ws.set_grid_columns(4).expect("columns");
+    f.ws.set_grid_columns(4, None).expect("columns");
     f.ws.cursor_down().expect("down");
     assert_eq!(f.window(20).cursor_index, Some(5));
     f.ws.cursor_right().expect("right");
@@ -355,7 +355,13 @@ fn grid_navigation_steps_by_reported_columns() {
     f.ws.select_range_right(false).expect("range right");
     assert_eq!(f.window(20).cursor_index, Some(6));
 
-    f.ws.set_grid_columns(0).expect("clamped");
+    f.ws.set_grid_columns(0, None).expect("clamped");
+    assert_eq!(f.ws.active_tab().grid_columns(), 1);
+
+    // Each pane reports its own grid; the inactive one is addressed by side.
+    f.ws.set_grid_columns(9, Some(PaneSide::Right))
+        .expect("right pane");
+    assert_eq!(f.ws.column(PaneSide::Right).active().grid_columns(), 9);
     assert_eq!(f.ws.active_tab().grid_columns(), 1);
 }
 

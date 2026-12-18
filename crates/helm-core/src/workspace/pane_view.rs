@@ -3,7 +3,7 @@
 //! selection stay the same `EntryId` contract in both modes; only the step
 //! size changes.
 
-use helm_api::{ColumnSetId, PaneViewMode};
+use helm_api::{ColumnSetId, PaneSide, PaneViewMode};
 
 use crate::error::Result;
 
@@ -71,8 +71,12 @@ impl Workspace {
 
     /// `view.grid_columns`: the frontend reports how many tiles fit in one
     /// grid row. Clamped to `1..=64`.
-    pub fn set_grid_columns(&mut self, columns: u32) -> Result<()> {
-        self.active_tab_mut().view.grid_columns = columns.clamp(1, MAX_GRID_COLUMNS);
+    pub fn set_grid_columns(&mut self, columns: u32, pane: Option<PaneSide>) -> Result<()> {
+        let tab = match pane {
+            Some(side) => self.column_mut(side).active_mut(),
+            None => self.active_tab_mut(),
+        };
+        tab.view.grid_columns = columns.clamp(1, MAX_GRID_COLUMNS);
         Ok(())
     }
 
