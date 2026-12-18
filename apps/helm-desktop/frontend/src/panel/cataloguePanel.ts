@@ -371,6 +371,33 @@ export function createCatalogueController(deps: CatalogueControllerDeps) {
   let draft: string | null = null;
 
   return {
+    /** Read independent, bounded sections. Neither query starts discovery. */
+    async sections(filter: string) {
+      const [known, nearby] = await Promise.all([
+        readWindow("saved_connected", filter), readWindow("nearby", filter),
+      ]);
+      const seen = new Set(known.rows.map(row => row.id));
+      const machines = new Map<string, CatalogueRow[]>();
+      for (const row of nearby.rows) {
+        if (seen.has(row.id)) continue;
+        seen.add(row.id);
+        // The host is canonical in the API. Never merge by display name or alias.
+        const key = row.host || row.id;
+        const services = machines.get(key) ?? [];
+        if (row.capabilities.browsable_server ||
+          (row.capabilities.connect_supported && !services[0]?.capabilities.browsable_server &&
+           !services[0]?.capabilities.connect_supported)) services.unshift(row);
+        else services.push(row);
+        machines.set(key, services);
+      }
+      return {
+        saved: known.rows.filter(row => row.saved_nicknames.length > 0),
+        connected: known.rows.filter(row => !row.saved_nicknames.length),
+        machines,
+        truncated: [known, nearby].some(page => page.truncated || page.matched_total > page.rows.length),
+      };
+    },
+
     /** Read this route's bounded window and publish it. */
     async refresh(route: PaneRoute, generation?: number): Promise<void> {
       if (route.kind !== "network") return;

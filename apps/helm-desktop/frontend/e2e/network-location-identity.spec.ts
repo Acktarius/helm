@@ -190,7 +190,6 @@ test.describe("network location identity", () => {
 
       const pane = page.getByTestId("catalogue-left");
       await expect(pane).toBeVisible();
-      await page.getByTestId("catalogue-view-nearby").click();
       await page.evaluate(
         'window.__TAURI_INTERNALS__.invoke("release_networking_discovery")',
       );

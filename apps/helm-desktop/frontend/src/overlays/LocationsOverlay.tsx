@@ -16,6 +16,8 @@
  */
 import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 
+import { addressDraft, explicitNetworkAddress, networkAddressFilter } from "./addNetworkLocation";
+import { NetworkIcon } from "../panel/NetworkUi";
 import { query } from "../api";
 import type { CatalogueMount } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
@@ -58,7 +60,7 @@ export interface LocationsOverlayProps {
   /** Manual setup opens the existing typed network-location form. */
   onNetworkLocation: (draft: NetworkLocationDraft) => void;
   /** Manage saved opens the existing saved-locations editor. */
-  onManageSaved: () => void;
+  onManageSaved: (nickname?: string) => void;
   onFavorites?: () => void;
   /** More than one mount is an explicit question, never a guess. */
   onChooseMount: (row: SwitcherRow, candidates: CatalogueMount[]) => void;
@@ -87,7 +89,7 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
     return composeSwitcherGroups({
       locations: current.locations,
       catalogue: current.catalogue,
-      filter: needle(),
+      filter: networkAddressFilter(needle()),
     });
   }
 
@@ -107,8 +109,35 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
   }
 
   /** Rows first, then the actions, in the order they are drawn. */
+  const addressOffer = () => {
+    const value = needle().trim();
+    const canonical = networkAddressFilter(value);
+    if (rows().some(row => row.detail === canonical)) return false;
+    return value !== "" && (explicitNetworkAddress(value)
+      || (!rows().length && !actions().length && /^[\w.-]+$/.test(value)));
+  };
+
+  function addressLabel() {
+    try {
+      const draft = addressDraft(needle());
+      if (!draft.host) return explicitNetworkAddress(needle()) ? "Check address" : "Choose how to connect";
+      return draft.type === "smb" ? draft.share ? "Open Windows share" : "Browse shared folders"
+        : "Connect with " + draft.type.toUpperCase();
+    } catch { return "Check address"; }
+  }
+
+  function useAddress() {
+    try {
+      confirmed = { kind: "network-location", draft: addressDraft(needle()) };
+      requestClose();
+    } catch (reason) {
+      setNeedle("");
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }
+
   function itemCount(): number {
-    return rows().length + actions().length;
+    return Number(addressOffer()) + rows().length + actions().length;
   }
 
   function highlight(): number {
@@ -116,7 +145,7 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
   }
 
   function actionIndex(id: SwitcherActionId): number {
-    return rows().length + actions().indexOf(id);
+    return Number(addressOffer()) + rows().length + actions().indexOf(id);
   }
 
   const actionActive = (id: SwitcherActionId) => actions().includes(id) && actionIndex(id) === highlight();
@@ -138,7 +167,8 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
 
   /** Enter opens the highlighted item, and nothing when nothing matches. */
   function activateHighlighted() {
-    const index = highlight();
+    if (addressOffer() && highlight() === 0) { useAddress(); return; }
+    const index = highlight() - Number(addressOffer());
     const row = rows()[index];
     if (row != null) void pick(row);
     else {
@@ -257,10 +287,10 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
     requestClose();
   }
 
-  function manageSaved() {
+  function manageSaved(nickname?: string) {
     if (busy()) return;
     confirmed = null;
-    props.onManageSaved();
+    props.onManageSaved(nickname);
     requestClose();
   }
 
@@ -344,9 +374,10 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
       onKeyDown={onKeyDown}
     >
       <div class="locations-menu__filter">
+        <NetworkIcon name="search" />
         <input
           type="search"
-          placeholder="Go to a location…"
+          placeholder="Go to a folder or server…"
           aria-label="Filter locations"
           aria-controls={`locations-list-${props.pane}`}
           aria-activedescendant={itemCount() > 0 ? itemId(highlight()) : undefined}
@@ -370,14 +401,25 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
           </Show>
         }>
           <ul class="locations-menu__list" id={`locations-list-${props.pane}`} aria-label="Known locations">
+            <Show when={addressOffer()}>
+              <li class="locations-menu__row" role="button" id={itemId(0)}
+                classList={{ "locations-menu__row--active": highlight() === 0 }}
+                data-location-active={highlight() === 0 ? "" : undefined}
+                tabIndex={-1} data-location-focus onClick={useAddress}>
+                <NetworkIcon name="net" />
+                <span class="locations-menu__row-main"><span class="locations-menu__row-title">{addressLabel()}</span>
+                  <span class="locations-menu__row-id">{addressLabel() === "Check address" ? "Review the address" : needle()}</span>
+                </span>
+              </li>
+            </Show>
             <For each={sections()}>
               {(section) => (
                 <>
-                  <li class="locations-menu__section" role="presentation">{section.title}</li>
+                  <li class="locations-menu__section" role="presentation">{section.title === "Saved" ? "Network" : section.title === "Other connected" ? "Connected this session" : section.title}</li>
                   <For each={section.rows}>
                     {(row) => {
                       // By key: every read composes fresh row objects.
-                      const index = () => rows().findIndex((candidate) => candidate.key === row.key);
+                      const index = () => Number(addressOffer()) + rows().findIndex((candidate) => candidate.key === row.key);
                       return (
                         <li
                           class="locations-menu__row"
@@ -385,19 +427,19 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
                             "locations-menu__row--active": index() === highlight(),
                             "locations-menu__row--inert": row.action.kind === "none",
                           }}
-                          role="button"
                           id={itemId(index())}
-                          tabIndex={-1}
-                          aria-disabled={row.action.kind === "none"}
-                          data-location-focus
                           data-location-active={index() === highlight() ? "" : undefined}
                           data-row-key={row.key}
+                        >
+                          <span class="locations-menu__item" role="button" tabIndex={-1} data-location-focus
+                          aria-disabled={row.action.kind === "none"}
                           aria-label={switcherRowAriaLabel(row)}
                           onClick={() => {
                             setSelected(index());
                             void pick(row);
                           }}
                         >
+                          <Show when={section.title === "Saved" || section.title === "Other connected"} fallback={
                           <svg
                             class="locations-menu__provider-icon"
                             data-testid="location-provider-glyph"
@@ -408,7 +450,9 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
                             <For each={providerGlyph(row.glyph).paths}>
                               {(path) => <path d={path} />}
                             </For>
-                          </svg>
+                          </svg>}>
+                            <NetworkIcon name={row.glyph === "Sftp" ? "terminal" : "share"} />
+                          </Show>
                           <span class="locations-menu__row-main">
                             <span class="locations-menu__row-title">{row.label}</span>
                             <Show when={row.detail}>
@@ -433,9 +477,14 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
                               </span>
                             </Show>
                           </span>
-                          <span class="locations-menu__row-availability">{row.state}</span>
-                          <Show when={row.actionCopy}>
-                            <span class="locations-menu__row-action">{row.actionCopy}</span>
+                          <span class="locations-menu__row-availability" data-connected={row.state === "Connected"}>
+                            <Show when={row.state === "Connected"}><NetworkIcon name="ok" /></Show>
+                            {row.actionCopy || row.state}
+                          </span>
+                          </span>
+                          <Show when={section.title === "Saved"}>
+                            <button type="button" class="net-more" aria-label={`Manage ${row.label}`}
+                              onClick={event => { event.stopPropagation(); manageSaved(row.action.kind === "connect" ? row.action.nickname : row.label); }}>⋯</button>
                           </Show>
                         </li>
                       );
@@ -444,30 +493,6 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
                 </>
               )}
             </For>
-            <Show when={actions().includes("browse")}>
-            <li
-              class="locations-menu__row locations-menu__row--action"
-              classList={{ "locations-menu__row--active": actionActive("browse") }}
-              role="button"
-              id={itemId(actionIndex("browse"))}
-              tabIndex={-1}
-              data-location-focus
-              data-location-active={actionActive("browse") ? "" : undefined}
-              data-testid="switcher-browse-network"
-              aria-label="Browse network"
-              onClick={browseNetwork}
-            >
-              <svg class="locations-menu__provider-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-                <path d={phosphorPaths.provNetwork} />
-              </svg>
-              <span class="locations-menu__row-main">
-                <span class="locations-menu__row-title">Browse network</span>
-              </span>
-              <svg class="locations-menu__chevron" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-                <path d={phosphorPaths.caretRight} />
-              </svg>
-            </li>
-            </Show>
             <Show when={actions().includes("trash")}>
             <li
               class="locations-menu__row locations-menu__row--action"
@@ -502,9 +527,14 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
         </Show>
       </div>
       <div class="locations-menu__footer">
+        <Show when={actions().includes("browse")}>
+          <button type="button" class="locations-menu__link" classList={{ "locations-menu__link--active": actionActive("browse") }}
+            id={itemId(actionIndex("browse"))} data-testid="switcher-browse-network" data-location-focus data-location-active={actionActive("browse") ? "" : undefined}
+            disabled={busy()} onClick={browseNetwork}><NetworkIcon name="net" /> Browse network</button>
+        </Show>
         <Show when={actions().includes("favorites")}><button type="button" class="locations-menu__link"
           classList={{ "locations-menu__link--active": actionActive("favorites") }}
-          id={itemId(actionIndex("favorites"))}
+          id={itemId(actionIndex("favorites"))} data-location-active={actionActive("favorites") ? "" : undefined}
           data-testid="locations-favorites" data-location-focus disabled={busy()}
           onClick={openFavorites}>Favorites…</button></Show>
         <Show when={actions().includes("connect")}>
@@ -512,14 +542,14 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
           type="button"
           class="locations-menu__link"
           classList={{ "locations-menu__link--active": actionActive("connect") }}
-          id={itemId(actionIndex("connect"))}
+          id={itemId(actionIndex("connect"))} data-location-active={actionActive("connect") ? "" : undefined}
           disabled={busy()}
           data-testid="add-network-location-action"
           data-location-focus
           onKeyDown={(event) => handleManualNetworkLocationKey(event, addNetworkLocation)}
           onClick={addNetworkLocation}
         >
-          Connect to server…
+          <NetworkIcon name="plus" /> Connect…
         </button>
         </Show>
         <Show when={actions().includes("manage")}>
@@ -527,14 +557,14 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
           type="button"
           class="locations-menu__link"
           classList={{ "locations-menu__link--active": actionActive("manage") }}
-          id={itemId(actionIndex("manage"))}
+          id={itemId(actionIndex("manage"))} data-location-active={actionActive("manage") ? "" : undefined}
           disabled={busy()}
           data-testid="switcher-manage-saved"
           data-location-focus
-          onKeyDown={(event) => handleManualNetworkLocationKey(event, manageSaved)}
-          onClick={manageSaved}
+          onKeyDown={(event) => handleManualNetworkLocationKey(event, () => manageSaved())}
+          onClick={() => manageSaved()}
         >
-          Manage saved…
+          Manage
         </button>
         </Show>
       </div>

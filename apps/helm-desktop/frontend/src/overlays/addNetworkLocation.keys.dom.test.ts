@@ -69,6 +69,27 @@ const pressEnter = (element: Element) =>
   element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
 
 describe("the connect form and the keyboard", () => {
+  it("offers a protocol choice for a bare host and identifies explicit paths without dispatch", async () => {
+    const run = mount({});
+    await settle();
+    const address = run.host.querySelector<HTMLInputElement>("#network-location-address")!;
+    function type(value: string) {
+      address.value = value;
+      address.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    type("studio.invalid");
+    expect(run.host.querySelectorAll(".net-choice")).toHaveLength(2);
+    pressEnter(address);
+    expect(document.activeElement).toBe(run.host.querySelector(".net-choice"));
+    type("//studio.invalid/Media");
+    expect(run.host.querySelector("#network-location-port")).toBeNull();
+    expect(run.host.textContent).toContain("Open Windows share");
+    type("sftp://studio.invalid:99999");
+    expect(address.getAttribute("aria-invalid")).toBe("true");
+    expect(run.host.querySelector("#network-location-host-error")?.textContent).toBeTruthy();
+    expect(run.ids).toEqual([]);
+  });
+
   it("connects on Enter in a field when the form is complete", async () => {
     const run = mount({ host: "files.example", username: "alice", nickname: "Files" });
     await settle();

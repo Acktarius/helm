@@ -265,6 +265,7 @@ export interface FilePanelProps {
   incoming?: string | null;
   /** Drive-menu button: open this pane's locations dropdown (shell routes it). */
   onDriveMenu: () => void;
+  onSaveLocation?: () => void;
   onFavorites?: () => void;
   favoritesPickerBinding?: string;
   /** Workspace-wide exclusive product-command gateway. */
@@ -2008,6 +2009,9 @@ export function FilePanel(props: FilePanelProps) {
                 }</Show>
               </div>
             }</Show>
+            <Show when={props.onSaveLocation}>
+              <button type="button" class="net-save-location" onClick={() => props.onSaveLocation?.()}>Save in Locations</button>
+            </Show>
             <Show when={props.onFavorites}><button type="button" class="panel__favorites"
               data-testid={"pane-" + props.side + "-favorites"} aria-label={favoritesLabel()} data-saved={savedName() != null}
               aria-haspopup="dialog" title={favoritesTitle()} onClick={() => props.onFavorites?.()}

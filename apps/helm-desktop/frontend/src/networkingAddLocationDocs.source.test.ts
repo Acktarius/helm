@@ -10,11 +10,17 @@ describe("add network location documentation", () => {
     const plan = doc("../../../../docs/networking-plan.md");
 
     for (const required of [
-      "**Connect to server**",
-      "protocol selector for **SFTP**, **SMB**, **FTPS**, **FTP** and **WebDAV**",
-      "**Connect and open**",
-      "only non-secret connection data",
-      "**Saved. Not connected.**",
+      "**Browse network**",
+      "and nearby servers together in the current tab",
+      "**Server or shared folder**",
+      "choose **Windows shares**",
+      "Helm waits for your choice",
+      "**Save in Locations**",
+      "**Save only**",
+      "**Connect at startup** is optional",
+      "secret in the OS keychain requires separate consent",
+      "Passwords are never saved in the connection file",
+      "**Forget shortcut**",
       "A changed host key is refused",
       "opening Public\ncannot reuse Storage",
       "unknown endpoint metadata remains openable",

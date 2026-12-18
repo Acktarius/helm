@@ -202,7 +202,7 @@ describe("switcher groups", () => {
       .toEqual(["Multimedia"]);
   });
 
-  it("gives each row one short state and keeps the host and protocol as its detail", () => {
+  it("gives each row one short state and shows the exact share address", () => {
     const result = groups({
       locations: composeLocationStrip([], [connection()]),
       catalogue: [
@@ -214,7 +214,7 @@ describe("switcher groups", () => {
     const saved = result.find((group) => group.title === "Saved")!.rows;
 
     expect(saved.map((row) => row.state)).toEqual(["Connected", "Not connected", "Not connected"]);
-    expect(saved[0]?.detail).toBe("atheneum.local · SMB");
+    expect(saved[0]?.detail).toBe("smb://atheneum.local/multimedia");
     expect(saved.map((row) => row.state).every((state) => state !== "Online")).toBe(true);
   });
 
@@ -223,7 +223,7 @@ describe("switcher groups", () => {
     const [row] = groups({ locations: [], catalogue: [long], ...noFilter })[0]!.rows;
 
     expect(switcherRowAriaLabel(row!)).toBe(
-      "Multimedia archive on the studio network: atheneum.local · SMB; Not connected",
+      "Multimedia archive on the studio network: smb://atheneum.local/multimedia; Not connected",
     );
   });
 

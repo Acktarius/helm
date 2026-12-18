@@ -71,11 +71,18 @@ describe("the Locations menu and the keyboard", () => {
 
   it("opens nothing on Enter when the filter matches nothing", async () => {
     const menu = await mount();
-    await menu.type("zzz");
+    await menu.type("no such location!");
     expect(menu.host.textContent).toContain("No known location matches.");
     await menu.press("Enter");
     for (const call of Object.values(menu.calls)) expect(call).not.toHaveBeenCalled();
     expect(menu.host.querySelector("dialog")!.open).toBe(true);
+  });
+
+  it("hands an unmatched server name to setup without opening a connection", async () => {
+    const menu = await mount();
+    await menu.type("studio-nas");
+    await menu.press("Enter");
+    expect(menu.calls.network).toHaveBeenCalledWith(expect.objectContaining({ addressInput: "studio-nas" }));
   });
 
   it("moves a highlight with the arrows and keeps focus in the filter", async () => {
@@ -85,8 +92,8 @@ describe("the Locations menu and the keyboard", () => {
     await menu.press("ArrowDown");
     expect(document.activeElement).toBe(menu.input);
     expect(menu.input.getAttribute("aria-activedescendant")).not.toBe(first);
-    // Browse network -> Trash -> Connect to server; Enter opens the highlighted one.
-    expect(menu.host.querySelector('[data-testid="switcher-open-trash"]')!.hasAttribute("data-location-active")).toBe(true);
+    // Trash -> Browse network -> Connect to server; Enter opens the highlighted one.
+    expect(menu.host.querySelector('[data-testid="switcher-browse-network"]')!.hasAttribute("data-location-active")).toBe(true);
     await menu.press("ArrowDown");
     await menu.press("Enter");
     expect(menu.calls.network).toHaveBeenCalledTimes(1);
@@ -104,6 +111,6 @@ describe("the Locations menu and the keyboard", () => {
     expect(menu.input.getAttribute("aria-activedescendant")).toBe(row.id);
     await menu.press("ArrowDown");
     expect(row.hasAttribute("data-location-active")).toBe(false);
-    expect(menu.host.querySelector('[data-testid="switcher-browse-network"]')!.hasAttribute("data-location-active")).toBe(true);
+    expect(menu.host.querySelector('[data-testid="switcher-open-trash"]')!.hasAttribute("data-location-active")).toBe(true);
   });
 });

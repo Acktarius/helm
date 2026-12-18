@@ -62,10 +62,10 @@ test.describe("add network location", () => {
     await page.locator('[data-testid="add-network-location-action"]').click();
     const manualDialog = page.locator('[data-testid="add-network-location-overlay"]');
     await expect(manualDialog).toBeVisible();
-    await expect(page.locator('[data-testid="network-location-type"]')).toHaveValue("sftp");
+    await expect(page.locator('[data-testid="network-location-type"]')).toHaveValue("");
     await expect(manualDialog.locator('input[type="password"]')).toHaveCount(0);
     await page.locator('[data-testid="network-location-address"]').fill(MANUAL_ADDRESS);
-    await page.locator('[data-testid="network-location-save-location"]').click();
+    await page.locator('[data-testid="network-location-save-only"]').click();
     await expect(page.locator('[data-testid="network-location-port"]')).toHaveValue("2202");
     await expect(page.locator('[data-testid="network-location-username"]')).toHaveValue(
       "e2e-user",
@@ -110,10 +110,9 @@ test.describe("add network location", () => {
     // the switcher's Browse network is the way in.
     await page.evaluate(`document.querySelector('[data-testid="switcher-browse-network"]').click()`);
     await expect.poll(() => page.evaluate(`document.querySelector('[data-testid="catalogue-left"]') !== null`), { timeout: 20_000 }).toBe(true);
-    await page.evaluate(`document.querySelector('[data-testid="catalogue-left"] [data-testid="catalogue-view-nearby"]').click()`);
     const assistRow = '[data-testid="catalogue-left"] [data-row-id^="ep:smb:assist-nas.local"]';
     await expect.poll(() => page.evaluate(`document.querySelector('${assistRow}') !== null`), { timeout: 20_000 }).toBe(true);
-    await page.evaluate(`document.querySelector('${assistRow}').dispatchEvent(new MouseEvent('dblclick', {bubbles:true}))`);
+    await page.evaluate(`document.querySelector('${assistRow}').dispatchEvent(new MouseEvent('click', {bubbles:true}))`);
     await expect.poll(() => page.evaluate(`document.querySelector('[data-testid="catalogue-left"][data-route-kind="server"]') !== null`), { timeout: 20_000 }).toBe(true);
     await page.evaluate(`document.querySelector('[data-testid="catalogue-manual-share"]').click()`);
     await expect.poll(() => page.evaluate(`document.querySelector('[data-testid="network-location-address"]')?.value`)).toContain(ASSISTED_HOST);

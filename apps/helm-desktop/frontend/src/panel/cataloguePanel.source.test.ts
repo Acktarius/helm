@@ -8,7 +8,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { catalogueViewTestId } from "./cataloguePanel";
+
 
 const panel = readFileSync(new URL("./CataloguePanel.tsx", import.meta.url), "utf8");
 const model = readFileSync(new URL("./cataloguePanel.ts", import.meta.url), "utf8");
@@ -33,20 +33,18 @@ describe("catalogue pane mounting", () => {
 });
 
 describe("one browsing composition", () => {
-  it("renders one shared two-tab control for Saved & connected and Nearby", () => {
-    expect(catalogueViewTestId("saved_connected")).toBe("catalogue-view-saved_connected");
-    expect(catalogueViewTestId("nearby")).toBe("catalogue-view-nearby");
-    expect(panel).toContain("data-testid={catalogueViewTestId(entry.view)}");
-    expect(panel).toContain('{ view: "saved_connected", label: "Saved & connected" }');
-    expect(panel).toContain('{ view: "nearby", label: "Nearby" }');
-    expect(panel).toContain('role="tablist"');
-    expect(panel).toContain("aria-selected=");
+  it("combines the saved, session and nearby sections without tabs", () => {
+    expect(panel).not.toContain('role="tablist"');
+    expect(panel).toContain("<strong>Saved locations</strong>");
+    expect(panel).toContain("<strong>Connected this session</strong>");
+    expect(panel).toContain("<strong>Nearby servers</strong>");
+    expect(panel).toContain("controller.sections(");
   });
 
-  it("uses compact Name / Type / Status columns with the protocol on the name's second line", () => {
+  it("puts the exact address under a saved location and protocols beside a server", () => {
     expect(panel).toContain('class="catalogue__name"');
     expect(panel).toContain('class="catalogue__secondary"');
-    expect(panel).toContain('class="catalogue__type"');
+    expect(panel).toContain("catalogueRowSecondary(row) : row.address");
     expect(panel).toContain('class="catalogue__state"');
     expect(panel).toContain("catalogueTypeLabel(");
     expect(panel).toContain("catalogueRowState(");
@@ -85,7 +83,7 @@ describe("one browsing composition", () => {
 
 describe("server share view", () => {
   it("drills in with breadcrumb, Back, filter, Refresh and manual share entry", () => {
-    expect(panel).toContain('data-testid="catalogue-breadcrumb"');
+    expect(panel).toContain('<NetworkHeader side={props.side} title="Network"');
     expect(panel).toContain('data-testid="catalogue-back"');
     expect(panel).toContain('"catalogue-share-filter"');
     expect(panel).toContain('data-testid="catalogue-share-refresh"');
@@ -98,12 +96,11 @@ describe("server share view", () => {
     expect(panel).not.toContain("mounts: share.mounts.map(");
   });
 
-  it("keeps Share / Status / menu columns and the full address out of the row", () => {
+  it("keeps Share / Status / menu columns with the address on the second line", () => {
     expect(panel).toContain('class="catalogue__share-name"');
     expect(panel).toContain("share.share");
     expect(panel).toContain("shareRowState(");
-    // The canonical address belongs to details and Copy, never to the row text.
-    expect(panel).not.toMatch(/>\{share\.address\}</);
+    expect(panel).toContain('class="catalogue__secondary">{share.address}</span>');
     expect(panel).toContain("copyAddress(share.address)");
   });
 

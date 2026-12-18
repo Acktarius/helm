@@ -18,7 +18,7 @@ describe("RI-3 the manager's Add/Edit establishes the invoking pane", () => {
       const start = main.indexOf(`${handler}=`);
       expect(start, `${handler} wired on the manager`).toBeGreaterThan(-1);
       const body = main.slice(start, main.indexOf("}}", start));
-      const pane = body.indexOf("setLocationsPane(resolveLocationsPane())");
+      const pane = body.indexOf("setLocationsPane(pane ?? resolveLocationsPane())");
       const draft = body.indexOf("setNetworkLocationDraft(");
       expect(pane, `${handler} sets the pane`).toBeGreaterThan(-1);
       expect(draft, `${handler} sets the draft`).toBeGreaterThan(-1);

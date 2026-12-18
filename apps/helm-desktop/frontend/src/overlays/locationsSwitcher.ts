@@ -102,7 +102,7 @@ function endpointRow(row: CatalogueRow): SwitcherRow {
   return {
     key: row.id,
     label: row.saved_nicknames[0] ?? row.label,
-    detail: `${row.host} · ${protocolLabel(row)}`,
+    detail: row.address || `${row.host} · ${protocolLabel(row)}`,
     // Reuse the catalogue's own state rule so the switcher and the pane can
     // never disagree about whether something is connected.
     state: catalogueRowState(row).text,
@@ -230,8 +230,8 @@ export type SwitcherActionId = "browse" | "favorites" | "connect" | "manage" | "
 
 /** The menu's own actions, in the order the menu draws them. */
 const SWITCHER_ACTIONS: readonly { id: SwitcherActionId; label: string }[] = [
-  { id: "browse", label: "Browse network" },
   { id: "trash", label: "Trash" },
+  { id: "browse", label: "Browse network" },
   { id: "favorites", label: "Favorites…" },
   { id: "connect", label: "Connect to server…" },
   { id: "manage", label: "Manage saved…" },

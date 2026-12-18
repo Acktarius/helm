@@ -6,7 +6,7 @@ import type {
   HostKeyPrompt,
   ConnectionsController,
 } from "./connections";
-import { isCredentialRejection, sftpAuthArgs } from "./connections";
+import { connectionAddress, isCredentialRejection, sftpAuthArgs } from "./connections";
 import type { SftpAuthMethod } from "./connections";
 import type {
   AttemptBeginRequest,
@@ -68,8 +68,36 @@ export interface SmbNetworkLocationDraft {
   auto_reconnect?: boolean;
 }
 
-export type NetworkLocationDraft =
-  SftpNetworkLocationDraft | SmbNetworkLocationDraft;
+export type NetworkLocationDraft = (SftpNetworkLocationDraft | SmbNetworkLocationDraft) & {
+  /** Text handed over by the picker. Never persisted with the connection. */
+  addressInput?: string;
+  connectImmediately?: boolean;
+};
+
+export function normalizeNetworkAddress(value: string): string {
+  const text = value.trim();
+  if (text.startsWith("//")) return text.replaceAll("/", "\\");
+  if (/^[^/@\\\s]+@[^/@\s]+(?:\/.*)?$/.test(text)) return "sftp://" + text;
+  return text;
+}
+
+/** Match the address spelling returned by the catalogue, including UNC input. */
+export function networkAddressFilter(value: string): string {
+  return normalizeNetworkAddress(value).replace(/^\\\\/, "smb://").replaceAll("\\", "/");
+}
+
+export function explicitNetworkAddress(value: string): boolean {
+  value = normalizeNetworkAddress(value);
+  return value.trim().startsWith("\\\\") || /^[a-z][a-z\d+.-]*:\/\//i.test(value.trim());
+}
+
+export function addressDraft(value: string): NetworkLocationDraft {
+  const text = normalizeNetworkAddress(value);
+  if (!text) return defaultSftpNetworkLocationDraft();
+  const result = parseNetworkLocationAddress(text);
+  if (!result.ok && result.carriesCredential) throw new Error(result.error);
+  return { ...(result.ok ? result.draft : defaultSftpNetworkLocationDraft()), addressInput: text };
+}
 
 export type NetworkLocationParseResult =
   | { ok: true; draft: NetworkLocationDraft }
@@ -342,7 +370,9 @@ export function createAddNetworkLocationDialogController(
   let view = 0;
   let shareRead = 0;
   let alive = true;
-  let address = initialDraft.host;
+  let address = initialDraft.intent === "edit" && initialDraft.type !== "smb"
+    ? connectionAddress({ ...initialDraft, kind: initialDraft.type })
+    : initialDraft.host;
   let draft: NetworkLocationDraft = { ...initialDraft };
   const drafts: Partial<Record<NetworkLocationType, NetworkLocationDraft>> = {};
   const customNames: Partial<Record<NetworkLocationType, boolean>> = {
@@ -351,7 +381,7 @@ export function createAddNetworkLocationDialogController(
   let saveLocation =
     initialDraft.intent === "save" || initialDraft.intent === "edit";
   let announcement = "";
-  const savedNickname =
+  let savedNickname =
     initialDraft.intent === "edit" ? initialDraft.savedNickname : undefined;
   /** Saved SFTP record a plain connect draft was opened from, if any. */
   const connectPrefillNickname =
@@ -525,6 +555,7 @@ export function createAddNetworkLocationDialogController(
 
   /** Single pre-dispatch validation: address refusal first, then the named draft. */
   function currentValidation(): NetworkLocationValidationError | null {
+    if (savedId && !savedNickname?.trim()) return { field: "nickname", message: "Enter a location name." };
     if (addressError != null) {
       return { field: addressField ?? "host", message: addressError };
     }
@@ -578,6 +609,7 @@ export function createAddNetworkLocationDialogController(
   }
   async function saveDraft() {
     if (addressError) throw new Error(addressError);
+    if (savedId && !savedNickname?.trim()) throw new Error("Enter a location name.");
     formError = null;
     const nickname = networkLocationNickname(draft, savedNickname);
     const named = { ...draft, nickname };
@@ -783,7 +815,7 @@ export function createAddNetworkLocationDialogController(
       };
     },
     setAddress: (nextAddress) => {
-      address = nextAddress;
+      address = explicitNetworkAddress(nextAddress) ? normalizeNetworkAddress(nextAddress) : nextAddress;
       addressError = null;
       addressField = null;
       formError = null;
@@ -824,6 +856,8 @@ export function createAddNetworkLocationDialogController(
               ...draft,
               ...(record.kind !== "sftp" ? { unencrypted: !!record.unencrypted, bearer: !!record.bearer,
                 ...(record.tls_mode === "implicit" ? {tls_mode: "implicit" as const} : {}) } : {}),
+              auth: record.auth ?? "password",
+              ...(record.key_file ? { key_file: record.key_file } : {}),
               port: record.port,
               username: record.username,
               remote_root: record.remote_root ?? "/",
@@ -1045,7 +1079,10 @@ export function createAddNetworkLocationDialogController(
     },
     setSftp: (partial) => {
       if (draft.type === "smb") return;
-      if (partial.nickname !== undefined) customNames[draft.type] = true;
+      if (partial.nickname !== undefined) {
+        customNames[draft.type] = true;
+        if (savedId) savedNickname = partial.nickname;
+      }
       draft = { ...draft, ...partial };
       if (!customNames[draft.type])
         draft = deriveSftpNickname({ ...draft, nickname: "" });
@@ -1053,7 +1090,10 @@ export function createAddNetworkLocationDialogController(
     },
     setSmb: (partial) => {
       if (draft.type !== "smb") return;
-      if (partial.nickname !== undefined) customNames.smb = true;
+      if (partial.nickname !== undefined) {
+        customNames.smb = true;
+        if (savedId) savedNickname = partial.nickname;
+      }
       const previous = draft;
       const next: SmbNetworkLocationDraft = {
         ...previous,
@@ -1400,7 +1440,7 @@ function parseUrlAddress(address: string): NetworkLocationParseResult {
 export function parseNetworkLocationAddress(
   input: string,
 ): NetworkLocationParseResult {
-  const address = input.trim();
+  const address = normalizeNetworkAddress(input);
   if (address.startsWith("\\\\")) return parseUncAddress(address);
   if (!/^[a-z][a-z\d+.-]*:\/\//i.test(address)) {
     return {

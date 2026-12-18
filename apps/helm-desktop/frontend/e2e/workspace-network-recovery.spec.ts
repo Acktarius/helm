@@ -805,6 +805,7 @@ test.describe("network recovery — native product loop", () => {
         )
         .toBe(true);
       await driver.exists(`[data-testid="connections-row-${SFTP_NICKNAME}"]`);
+      await driver.click(`[data-testid="connections-row-${SFTP_NICKNAME}"]`);
       await expect
         .poll(() => driver.text(`[data-testid="connections-restore-failure-${SFTP_NICKNAME}"]`), {
           timeout: ASSERT_TIMEOUT_MS,

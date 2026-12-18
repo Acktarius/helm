@@ -2585,27 +2585,21 @@ helm-cli multi-rename --names-file names.txt photo.jpg picture.jpg
 
 ## Connections and network locations
 
-Open **Locations** with **Alt+F1** or **Alt+F2** (each key always targets its own
-pane). It is a compact switcher: **This device**, **Saved** and — only when there
-is one — **Other connected**, one row per known place, deduplicated by endpoint,
-plus a pinned footer of **Browse network**, **Connect to server** and
-**Manage saved**. Opening the switcher runs no network probe; it only reads what
-is already known (mounted drives, saved records, the last discovery snapshot).
-Enter on a mounted row opens it in the pane that opened the switcher; Enter on a
-row with several mounts opens the mount chooser instead of guessing one.
+Use **Alt+F1** for the left pane or **Alt+F2** for the right. **Locations**
+shows drives, managed folders, saved network locations and other connected
+folders. Type to filter or paste a server address. Arrow keys move the
+highlight and **Enter** opens the selected place. Opening this menu reads
+cached locations and starts no network search.
 
-**Browse network** shows the **Network** view in that pane's current tab, like
-any other location (history Back returns to the folder you came from) — a
-normal pane-sized view, not a popup — with **Saved & connected** and **Nearby** tabs,
-compact Name/Type/Status rows, a filter and a row overflow menu. Selecting a
-browsable SMB server drills into its **Server** route: Share/Status rows with
-filter, Back, Refresh and manual share entry. Opening a share connects and opens
-it in that same pane; other tabs and the opposite pane are never touched. On a
-Network or Server tab, file actions (copy/move/delete, rename, drag/drop, the
-viewer, F5 refresh-as-listing, etc.) are unavailable — the shortcut bar shows
-them disabled with the reason, because these tabs hold catalogue rows, not files.
-Back, Enter, arrow-key navigation, the row menu and tab close/duplicate still
-work normally.
+Choose **Browse network** to see saved locations, connections from this session
+and nearby servers together in the current tab. **Find nearby servers** starts
+discovery. Use **Refresh** to search again. A machine offering both SMB and
+SFTP appears once. Open it for Windows shares and look under **Other ways to
+connect** for SFTP. If the share list is restricted, use **Sign in** or
+**Enter share name**. The address and actions belong to the selected share.
+
+Use **Esc** or **Back** to return. File operations are available once you
+open a folder. The other pane and the other tabs keep their locations.
 
 If a server exposes an endpoint with more than one mount instance (for example a
 per-session and a system-wide mount of the same share), Enter opens a bounded
@@ -2615,11 +2609,11 @@ Protocols Helm cannot browse or connect directly (NFS, AFP, …) show their
 own capability reason and a **Copy address** action, never a **Connect** button
 that would silently fail.
 
-**Connect to server** and **Manage saved** open the unified connection editor
-below: Add and Edit share one address-first form, per-protocol drafts and
-validation, so there is no separate temporary setup path.
+Choose **Connect…** to set up a location in the invoking pane. Paste a path
+in **Server or shared folder**. A Windows share path selects SMB, and a
+server URL selects its protocol. With a bare name, choose **Windows shares**
+or **SFTP**, or select another connection type. Helm waits for your choice.
 
-The dialog starts at **Server or address**, with a protocol selector for **SFTP**, **SMB**, **FTPS**, **FTP** and **WebDAV**.
 Use `ftps://files.example.org` for explicit TLS on port 21. Choose implicit
 TLS for servers that require it, usually on port 990. Copied implicit TLS
 addresses start with `ftps-implicit://`. For WebDAV, paste
@@ -2643,13 +2637,10 @@ Paste `sftp://user@host:2222/path`, `smb://host/share`, or `\\host\share` to fil
 editable fields automatically, or enter a bare host and choose the protocol.
 Switching protocol keeps each draft. Errors leave your entered fields intact.
 
-**Connect and open** connects into the pane that opened the dialog. **Save this
-location** starts unchecked: a one-time connection creates no saved shortcut.
-Select it to edit the generated **Name** and optionally enable **Connect at startup**.
-Startup connection requires saving. **Save only** stores only non-secret connection data,
-keeps the dialog open with **Saved. Not connected.**, and does not connect or move a pane.
-Editing a saved SMB shortcut restores its exact Name and startup preference; its Name
-is read-only while you edit its connection details.
+Open the folder for this session, then use **Save in Locations** to keep a
+shortcut. To save without opening, choose **Save only**, enter a name and
+press **Save**. **Connect at startup** is optional. Saving a shortcut never
+grants permission to store a password.
 
 **SFTP:** enter the username; **Port** and **Starting folder** sit directly in the
 address-first form (there is no empty Advanced disclosure). Connect asks before
@@ -2686,13 +2677,12 @@ mounts show an error instead of claiming success; Helm never forces an unmount. 
 queued job is using the mount, Disconnect refuses and links to that queue item instead
 of interrupting the transfer.
 
-**Saved shortcuts.** The saved manager lists your records and shows the selected
-one's address, editable name and startup choice. Editing is explicit: **Save
-changes** persists, **Cancel** discards, and switching records or closing with
-unsaved edits asks first. **Forget** removes only that shortcut and its startup
-preference — live connections, files and system sign-in stay. Renaming never
-creates a second shortcut, and a name already in use is a field error rather than
-a silent overwrite.
+**Saved shortcuts.** Choose **Manage** beside Saved locations or the menu
+beside a shortcut in Locations. Select a record to see the address, sign-in
+status and startup preference. **Edit location** lets you change its name
+and address together. **Save** updates the same record. **F2** renames the
+selected shortcut. **Forget shortcut** removes it and its startup preference.
+Live connections, files and system sign-in stay in place.
 
 **While a connection runs.** You see the real stage (verifying the server,
 waiting for system sign-in, locating the mount…), never a fake percentage.
@@ -2716,7 +2706,7 @@ Known mounted and saved shares stay usable when browsing is unsupported or fails
 
 Locations shows mounted and saved entries immediately and reads cached discoveries.
 Opening the switcher starts no network browse. Late arrivals and removals update the
-open switcher and the Network route's Nearby tab; partial discovery errors do not hide
+open switcher and the Network pane’s Nearby servers section; partial discovery errors do not hide
 useful rows — a completed-empty round, a filter with no matches, and an unavailable
 helper each show their own message rather than collapsing into one "nothing found".
 SFTP discoveries prefill setup without saving or connecting; SMB discoveries appear as

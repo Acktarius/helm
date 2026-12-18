@@ -76,7 +76,7 @@ describe("state is readable without colour", () => {
     // A discovery stage is never an alert; only a refused action is.
     const stages = panel.slice(
       panel.indexOf('<Show when={discoveryState().kind === "looking"}>'),
-      panel.indexOf('<Show when={projection()?.truncated}>'),
+      panel.indexOf('<Show when={groups()?.truncated}>'),
     );
     expect(stages.length).toBeGreaterThan(0);
     expect(stages).not.toContain('role="alert"');

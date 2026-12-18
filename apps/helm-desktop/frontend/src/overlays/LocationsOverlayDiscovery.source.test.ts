@@ -61,38 +61,14 @@ describe("the switcher is a switcher", () => {
 });
 
 describe("pinned actions match the approved composition (N01)", () => {
-  it("offers Browse network as a list row with its glyph and chevron", () => {
-    // The reference draws Browse network as the last row of the list — one
-    // glyph, one label, one chevron — not as a footer button.
-    const row = overlay.indexOf('data-testid="switcher-browse-network"');
-    expect(row).toBeGreaterThan(overlay.indexOf('aria-label="Known locations"'));
-    expect(overlay).toContain('class="locations-menu__row locations-menu__row--action"');
-    expect(overlay).toContain("phosphorPaths.provNetwork");
-    expect(overlay).toContain("phosphorPaths.caretRight");
-    expect(overlay).toContain("Browse network");
-  });
-
-  it("keeps exactly the two link actions in the footer, in reference order", () => {
-    const footer = overlay.indexOf('<div class="locations-menu__footer">');
-    expect(footer).toBeGreaterThan(overlay.indexOf('data-testid="switcher-browse-network"'));
-    const tail = overlay.slice(footer);
-    expect(tail).toContain('data-testid="add-network-location-action"');
-    expect(tail).toContain('data-testid="switcher-manage-saved"');
-    expect(tail).toContain("Connect to server…");
-    expect(tail).toContain("Manage saved…");
-    expect(tail).toContain("handleManualNetworkLocationKey(event, addNetworkLocation)");
-    // Browse network left the footer.
-    expect(tail).not.toContain('data-testid="switcher-browse-network"');
-    expect(tail).not.toContain('role="listbox"');
-  });
-
-  it("justifies the two footer links to opposite ends", () => {
-    const styles = readFileSync(new URL("../styles/base.css", import.meta.url), "utf8");
-    // The reference sets them apart — Connect to server… left, Manage saved…
-    // right — rather than running them together.
-    expect(styles).toMatch(/\.locations-menu__footer\s*\{[^}]*justify-content:\s*space-between/s);
+  it("pairs Browse network and Connect with icons and keeps management reachable", () => {
     const footer = overlay.slice(overlay.indexOf('<div class="locations-menu__footer">'));
-    expect(footer.indexOf("Connect to server…")).toBeLessThan(footer.indexOf("Manage saved…"));
+    expect(footer).toContain('data-testid="switcher-browse-network"');
+    expect(footer).toContain('<NetworkIcon name="net" /> Browse network');
+    expect(footer).toContain('<NetworkIcon name="plus" /> Connect…');
+    expect(footer).toContain("handleManualNetworkLocationKey(event, addNetworkLocation)");
+    expect(footer).toContain('data-testid="switcher-manage-saved"');
+    expect(overlay).toContain("manageSaved(row.action.kind");
   });
 
   it("closes with the keyboard hint line the reference draws", () => {

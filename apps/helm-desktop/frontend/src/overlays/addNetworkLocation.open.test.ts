@@ -293,10 +293,10 @@ it("edits the exact saved record by id and hydrates startup without creating a s
   controller.setSmb({ nickname: "other record" });
   const replacementShare = "Other";
   controller.setAddress(`smb://${saved.host}/${replacementShare}`);
-  expect(controller.snapshot().draft.nickname).toBe(saved.nickname);
+  expect(controller.snapshot().draft.nickname).toBe("other record");
   expect(controller.snapshot().draft.auto_reconnect).toBe(saved.auto_reconnect);
   await controller.saveOnly();
-  expect(executeCommand.mock.calls).toEqual([["connections.update", { id: saved.id, kind: "smb", host: saved.host, share: replacementShare, nickname: saved.nickname, auto_reconnect: saved.auto_reconnect }]]);
+  expect(executeCommand.mock.calls).toEqual([["connections.update", { id: saved.id, kind: "smb", host: saved.host, share: replacementShare, nickname: "other record", auto_reconnect: saved.auto_reconnect }]]);
   expect(executeCommand.mock.calls.map(([id]) => id)).not.toContain("connections.save");
 });
 

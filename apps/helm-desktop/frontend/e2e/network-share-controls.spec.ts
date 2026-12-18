@@ -45,17 +45,12 @@ test.describe("network share controls", () => {
       await click('[data-testid="switcher-browse-network"]');
       await expect.poll(() => dom(`document.querySelector('[data-testid="locations-overlay"]') === null`)).toBe(true);
       await exists(`[data-testid="catalogue-${side}"]`);
-      // Nearby lists the fixture server. A catalogue row activates on Enter or
-      // double-click, the same gesture a file row uses — a single click only
-      // places the cursor, so it must not be what drills in here.
-      // The saved share is in Saved & connected before discovery is released,
-      // and its Browse server action must reach the server even while the
-      // share is mounted (NETWORKING).
+      // Browse server must remain available on a mounted share before discovery.
       const savedRow = `[data-testid="catalogue-${side}"] [data-row-id="ep:smb:atheneum.local/storage"]`;
       await exists(savedRow);
       await click(`${savedRow} [data-testid="catalogue-row-menu-ep:smb:atheneum.local/storage"]`);
       await dom(
-        `(() => { const b = [...document.querySelectorAll('${savedRow} [role="menu"] button')]` +
+        `(() => { const b = [...document.querySelectorAll('[data-testid="context-menu"] button')]` +
           `.find(b => b.textContent.trim() === 'Browse server'); if (!b) throw Error('Browse server missing'); b.click(); })()`,
       );
       await exists(`[data-testid="catalogue-${side}"][data-route-kind="server"]`);
@@ -108,7 +103,7 @@ test.describe("network share controls", () => {
     expect(await dom(`document.activeElement?.getAttribute('data-row-id')`)).toBe("smb://atheneum.local/Public");
     // The bridge dispatches untrusted keys, so a browser-default Enter cannot
     // be exercised here. Activate the focused row explicitly.
-    await dom(`document.querySelector('${publicShare}').dispatchEvent(new MouseEvent('dblclick', {bubbles:true}))`);
+    await dom(`document.querySelector('${publicShare}').dispatchEvent(new MouseEvent('click', {bubbles:true}))`);
     const publicPath = await paneMarker("right", "public-marker.txt");
     expect(publicPath).not.toBe(storagePath);
     expect((await query("Connections")).Connections).toEqual(before);
@@ -141,8 +136,8 @@ test.describe("network share controls", () => {
     await fill("network-location-address", "sftp://e2e-user@manual-e2e.local:2202/incoming");
     expect(await dom(`document.querySelector('[data-testid="network-location-username"]').value`)).toBe("e2e-user");
     expect(await dom(`document.querySelector('[data-testid="network-location-port"]').value`)).toBe("2202");
-    expect(await dom(`document.querySelector('[data-testid="network-location-auto-reconnect"]').disabled`)).toBe(true);
-    await click('[data-testid="network-location-save-location"]');
+    expect(await dom(`document.querySelector('[data-testid="network-location-auto-reconnect"]') === null`)).toBe(true);
+    await click('[data-testid="network-location-save-only"]');
     await fill("network-location-nickname", "Acceptance SFTP");
     await click('[data-testid="network-location-auto-reconnect"]');
     await page.screenshot({ path: testInfo.outputPath("connect-dialog.png") });

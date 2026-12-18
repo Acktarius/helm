@@ -212,29 +212,20 @@ async function refreshDiscovery(driver: Driver, side: "left" | "right"): Promise
   return rounds;
 }
 
-/** Wait until the pane's rendered rows agree with core's catalogue window. */
-async function settleCatalogue(
-  driver: Driver,
-  side: "left" | "right",
-  view: "saved_connected" | "nearby",
-): Promise<any> {
-  const read = async () =>
+/** Nearby excludes known endpoints and groups services by exact server name. */
+async function settleCatalogue(driver: Driver, side: "left" | "right"): Promise<any> {
+  const read = async (view: "saved_connected" | "nearby") =>
     (await driver.query({
       NetworkCatalogue: { view, query: { filter: "", offset: 0 } },
     })).NetworkCatalogue;
-  const page = await read();
-  const expected = (page.status === "window" ? page.rows.map((row: any) => row.id) : []).join(" | ");
-  await expect
-    .poll(
-      async () =>
-        ((await driver.dom(
-          `[...document.querySelectorAll('[data-testid="catalogue-${side}"] .catalogue__row')]` +
-            `.map((el) => el.getAttribute('data-row-id'))`,
-        )) as string[]).join(" | "),
-      { timeout: 30_000 },
-    )
-    .toBe(expected);
-  return page;
+  const page = await read("nearby");
+  const known = new Set((await read("saved_connected")).rows.map((row: any) => row.id));
+  const services = page.rows.filter((row: any) => !known.has(row.id));
+  const hosts = new Set(services.map((row: any) => row.host || row.id));
+  await expect.poll(async () =>
+    (await driver.texts(`[data-testid="catalogue-${side}"] .net-protocols`)).length,
+    { timeout: 30_000 }).toBe(hosts.size);
+  return { ...page, rows: services };
 }
 
 async function openSwitcher(driver: Driver, side: "left" | "right"): Promise<void> {
@@ -280,17 +271,6 @@ async function routeOf(driver: Driver, side: "left" | "right"): Promise<any> {
   return activeTab(ws, side)?.route ?? null;
 }
 
-async function selectView(
-  driver: Driver,
-  side: "left" | "right",
-  view: "saved_connected" | "nearby",
-): Promise<void> {
-  await driver.click(`[data-testid="catalogue-${side}"] [data-testid="catalogue-view-${view}"]`);
-  await expect
-    .poll(async () => (await routeOf(driver, side))?.view ?? null, { timeout: ASSERT_TIMEOUT_MS })
-    .toBe(view);
-}
-
 function activeTab(workspace: any, side: "left" | "right"): any {
   const pane = workspace[side];
   return pane.tabs.find((t: any) => t.tab === pane.active_tab);
@@ -304,13 +284,9 @@ async function listingNames(driver: Driver, side: "left" | "right"): Promise<str
   return window.Window.rows.map((row: any) => row.name);
 }
 
-/** Double-click is a catalogue row's activation; a single click only moves the cursor. */
 async function activateRow(driver: Driver, selector: string): Promise<void> {
   await driver.exists(selector);
-  await driver.dom(
-    `document.querySelector(${JSON.stringify(selector)})` +
-      `.dispatchEvent(new MouseEvent('dblclick', {bubbles:true}))`,
-  );
+  await driver.click(selector);
 }
 
 /** Activate a row that navigates the pane's route. */
@@ -490,15 +466,10 @@ test.describe("network browser — native product loop", () => {
     const leftGroups = await driver.texts('[data-testid="locations-overlay"] .locations-menu__section');
     record.leftGroups = leftGroups;
     expect(leftGroups).toContain("This device");
-    expect(leftGroups).toContain("Saved");
-    // Three pinned actions, always present: the reference draws Browse network
-    // as the list's last row and keeps the two setup links in the footer.
+    expect(leftGroups).toContain("Network");
     const footer = await driver.texts('[data-testid="locations-overlay"] .locations-menu__footer button');
-    record.pinnedActions = [
-      await driver.text('[data-testid="switcher-browse-network"] .locations-menu__row-title'),
-      ...footer,
-    ];
-    expect(footer).toEqual(["Connect to server…", "Manage saved…"]);
+    record.pinnedActions = footer;
+    expect(footer.map(text => text.trim())).toEqual(["Browse network", "Favorites…", "Connect…", "Manage"]);
     await driver.exists('[data-testid="switcher-browse-network"]');
     await driver.exists('[data-testid="add-network-location-action"]');
     await driver.exists('[data-testid="switcher-manage-saved"]');
@@ -509,14 +480,12 @@ test.describe("network browser — native product loop", () => {
       `[...document.querySelectorAll('[data-testid="locations-overlay"] .locations-menu__row')]` +
         `.map((el) => ({ key: el.getAttribute('data-row-key'),` +
         ` title: el.querySelector('.locations-menu__row-title')?.textContent.trim() ?? '',` +
-        ` state: el.querySelector('.locations-menu__row-availability')?.textContent.trim() ?? '',` +
-        ` action: el.querySelector('.locations-menu__row-action')?.textContent.trim() ?? '' }))`,
-    )) as { key: string; title: string; state: string; action: string }[];
+        ` state: el.querySelector('.locations-menu__row-availability')?.textContent.trim() ?? '' }))`,
+    )) as { key: string; title: string; state: string }[];
     record.switcherRows = rowActions;
     const offsite = rowActions.find((row) => row.title === "Offsite SFTP");
     expect(offsite, "the saved SFTP record must have a switcher row").toBeTruthy();
-    expect(offsite!.action).toBe("Sign in");
-    expect(offsite!.state).toBe("Not connected");
+    expect(offsite!.state).toBe("Sign in");
     await closeSwitcher(driver);
 
     // Opening the switcher must cost nothing: no discovery round, no share
@@ -594,7 +563,7 @@ test.describe("network browser — native product loop", () => {
     await flushNotes();
   });
 
-  test("N02 Browse network creates one Network tab and refuses file commands", async ({
+  test("N02 Browse network reuses the active tab and refuses file commands", async ({
     tauriPage,
   }) => {
     test.setTimeout(300_000);
@@ -607,9 +576,11 @@ test.describe("network browser — native product loop", () => {
     await browseNetwork(driver, "left");
     const after = (await driver.query("Workspace")).Workspace;
     const networkTab = activeTab(after, "left");
+    expect(networkTab.tab).toBe(activeTab(before, "left").tab);
+    expect(after.left.tabs).toHaveLength(leftTabsBefore.length);
     expect(networkTab.route.kind).toBe("network");
     expect(after.right).toEqual(rightBefore);
-    // Sibling tabs survive; the Network tab is new, not a hijacked file tab.
+    // Navigating the active tab preserves every sibling.
     for (const tab of leftTabsBefore) {
       expect(after.left.tabs.some((t: any) => t.tab === tab)).toBe(true);
     }
@@ -620,7 +591,7 @@ test.describe("network browser — native product loop", () => {
       oppositePaneUnchanged: true,
     };
 
-    // Browse network again reuses the Network-origin tab rather than stacking.
+    // Browsing again keeps the same tab.
     await browseNetwork(driver, "left");
     const reused = activeTab((await driver.query("Workspace")).Workspace, "left");
     expect(reused.tab).toBe(networkTab.tab);
@@ -629,72 +600,42 @@ test.describe("network browser — native product loop", () => {
     );
     record.reusedNetworkTab = true;
 
-    // Exactly one two-tab control, and the three columns the composition names.
-    const tabs = await driver.texts('[data-testid="catalogue-left"] [role="tablist"] [role="tab"]');
-    expect(tabs).toEqual(["Saved & connected", "Nearby"]);
-    expect(
-      await driver.dom(`document.querySelectorAll('[data-testid="catalogue-left"] [role="tablist"]').length`),
-    ).toBe(1);
+    await driver.exists('[data-testid="catalogue-left"] .catalogue__row');
+    const groups = await driver.texts('[data-testid="catalogue-left"] .net-group strong');
+    expect(groups).toEqual(expect.arrayContaining(["Saved locations", "Nearby servers"]));
+    expect(await driver.texts('[data-testid="catalogue-left"] [role="tab"]')).toEqual([]);
     const headers = await driver.texts('[data-testid="catalogue-left"] .catalogue__table thead th');
     record.columns = headers;
-    record.typeCells = await driver.texts('[data-testid="catalogue-left"] td.catalogue__type');
-    expect(headers.slice(0, 3)).toEqual(["Name", "Type", "Status"]);
+    expect(headers.slice(0, 3)).toEqual(["Name", "Status", "Actions"]);
     // Network list visual parity: table-row min-height alone used to leave
     // the names cramped, and pane padding stranded the count below the rows.
     const visual = await driver.dom(`(() => {
       const panel = document.querySelector('[data-testid="catalogue-left"]');
       return {
         bold: [...panel.querySelectorAll('.catalogue__name')].every(el => Number(getComputedStyle(el).fontWeight) >= 600),
-        dots: panel.querySelectorAll('.catalogue__status-dot').length,
+      icons: panel.querySelectorAll("td:first-child > svg.net-icon").length,
         rows: panel.querySelectorAll('tbody tr').length,
         rowHeight: panel.querySelector('tbody tr').getBoundingClientRect().height,
-        footerGap: panel.getBoundingClientRect().bottom - panel.querySelector('.catalogue__footer').getBoundingClientRect().bottom,
+        footerGap: panel.getBoundingClientRect().bottom - panel.querySelector('.net-foot').getBoundingClientRect().bottom,
       };
-    })()`) as { bold: boolean; dots: number; rows: number; rowHeight: number; footerGap: number };
+    })()`) as { bold: boolean; icons: number; rows: number; rowHeight: number; footerGap: number };
     expect(visual.rows).toBeGreaterThan(0);
     expect(visual.bold).toBe(true);
-    expect(visual.dots).toBe(visual.rows);
-    expect(visual.rowHeight).toBeGreaterThanOrEqual(44);
+    expect(visual.icons).toBe(visual.rows);
+    expect(visual.rowHeight).toBeGreaterThanOrEqual(58);
     expect(Math.abs(visual.footerGap)).toBeLessThanOrEqual(1);
 
-
-    // The two-tab control is the pane's own route change, and it must be
-    // visible without any other command: core's route and the rendered rows
-    // move together.
     const savedIds = (await driver.dom(
       `[...document.querySelectorAll('[data-testid="catalogue-left"] .catalogue__row')]` +
         `.map((el) => el.getAttribute('data-row-id'))`,
     )) as string[];
-    await driver.click('[data-testid="catalogue-left"] [data-testid="catalogue-view-nearby"]');
-    await expect
-      .poll(async () => (await routeOf(driver, "left"))?.view ?? null, { timeout: ASSERT_TIMEOUT_MS })
-      .toBe("nearby");
-    await expect
-      .poll(
-        async () =>
-          JSON.stringify(
-            await driver.dom(
-              `[...document.querySelectorAll('[data-testid="catalogue-left"] .catalogue__row')]` +
-                `.map((el) => el.getAttribute('data-row-id'))`,
-            ),
-          ),
-        { timeout: ASSERT_TIMEOUT_MS },
-      )
-      .not.toBe(JSON.stringify(savedIds));
-    record.viewSwitch = {
-      savedConnectedRowIds: savedIds,
-      coreRouteView: (await routeOf(driver, "left"))?.view,
-      renderedAfterSwitch: await driver.dom(
-        `[...document.querySelectorAll('[data-testid="catalogue-left"] .catalogue__row')]` +
-          `.map((el) => el.getAttribute('data-row-id'))`,
-      ),
-    };
+    expect(new Set(savedIds).size).toBe(savedIds.length);
     // Nearby rows carry observation states, never an inferred "Online".
       await releaseDiscovery(driver);
     await refreshDiscovery(driver, "left");
     // Core's own observation facts first; the cells are then checked against
     // them, so a passing run cannot be a cell that merely reads plausibly.
-    const nearby = await settleCatalogue(driver, "left", "nearby");
+    const nearby = await settleCatalogue(driver, "left");
     expect(nearby.status).toBe("window");
     record.coreNearby = nearby.rows.map((row: any) => ({
       id: row.id,
@@ -704,25 +645,19 @@ test.describe("network browser — native product loop", () => {
     }));
     expect(nearby.rows.length).toBeGreaterThan(0);
     expect(nearby.rows.every((row: any) => row.observation !== "not_observed")).toBe(true);
-    const expectedStates = nearby.rows.map((row: any) =>
-      row.mounts.length > 0
-        ? "Connected"
-        : row.observation === "found_nearby"
-          ? "Found nearby"
-          : "Previously seen",
-    );
-    const states = await driver.texts('[data-testid="catalogue-left"] td.catalogue__state');
-    record.observationStates = states;
-    record.expectedStates = expectedStates;
-    expect(states.length).toBe(nearby.rows.length);
-    for (const [index, text] of states.entries()) {
-      expect(text, `row ${index} must say what core observed`).toBe(expectedStates[index]);
-      expect(text.toLowerCase(), "an advertisement is never an 'Online' claim").not.toContain("online");
+    const protocols = await driver.texts('[data-testid="catalogue-left"] .net-protocols');
+    record.protocols = protocols;
+    const rendered = protocols.join(" · ");
+    expect(rendered.toLowerCase()).not.toContain("online");
+    for (const service of nearby.rows) {
+      if (service.protocol === "smb") expect(rendered).toContain("SMB");
+      if (service.protocol === "sftp") expect(rendered).toContain("SFTP");
+      if (service.observation === "previously_seen" &&
+          nearby.rows.filter((row: any) => row.host === service.host).length === 1) {
+        expect(rendered).toContain("Previously seen");
+      }
     }
-    expect(
-      expectedStates.some((text) => text === "Found nearby" || text === "Previously seen"),
-      "a discovered row must carry an observation state, never an inferred availability",
-    ).toBe(true);
+    for (const id of savedIds) await driver.exists(`[data-testid="catalogue-left"] [data-row-id="${id}"]`);
 
     // File commands: the bar says they are unavailable, and core refuses them.
     const barState = (await driver.dom(
@@ -753,7 +688,6 @@ test.describe("network browser — native product loop", () => {
     const record = screen("N05");
 
     await browseNetwork(driver, "left");
-    await selectView(driver, "left", "nearby");
     await releaseDiscovery(driver);
     await refreshDiscovery(driver, "left");
 
@@ -767,10 +701,10 @@ test.describe("network browser — native product loop", () => {
     // Rows survived the failure — a partial round never empties the list.
     await expect
       .poll(async () =>
-        ((await driver.texts('[data-testid="catalogue-left"] .catalogue__row')) as string[]).length,
+        ((await driver.texts('[data-testid="catalogue-left"] .net-protocols')) as string[]).length,
       { timeout: 30_000 })
       .toBeGreaterThan(0);
-    const rowCount = (await driver.texts('[data-testid="catalogue-left"] .catalogue__row')).length;
+    const rowCount = (await driver.texts('[data-testid="catalogue-left"] .net-protocols')).length;
     record.retainedRows = rowCount;
     await driver.gone('[data-testid="catalogue-left"] [data-testid="catalogue-empty"]');
 
@@ -798,7 +732,6 @@ test.describe("network browser — native product loop", () => {
     const info = await driver.fixtureInfo();
 
     await browseNetwork(driver, "left");
-    await selectView(driver, "left", "nearby");
     await releaseDiscovery(driver);
     await refreshDiscovery(driver, "left");
     const serverRow = '[data-testid="catalogue-left"] [data-row-id^="ep:smb:atheneum.local"]';
@@ -908,7 +841,6 @@ test.describe("network browser — native product loop", () => {
     const record = screen("keyboard");
 
     await browseNetwork(driver, "left");
-    await selectView(driver, "left", "nearby");
     await releaseDiscovery(driver);
     await refreshDiscovery(driver, "left");
     await expect
@@ -1005,7 +937,6 @@ test.describe("network browser — native product loop", () => {
     const record = screen("variants");
 
     await browseNetwork(driver, "left");
-    await selectView(driver, "left", "nearby");
     await releaseDiscovery(driver);
     await refreshDiscovery(driver, "left");
     const reached = await resizeTo(driver.page, 1280, 800);
@@ -1044,10 +975,10 @@ test.describe("network browser — native product loop", () => {
         }));
         const firstRow = pane.querySelector('.catalogue__row');
         const name = firstRow?.querySelector('.catalogue__name')?.getBoundingClientRect() ?? null;
-        const protocol = firstRow?.querySelector('.catalogue__secondary--protocol') ?? null;
+        const protocol = firstRow?.querySelector('.catalogue__secondary') ?? null;
         const protocolBox = protocol?.getBoundingClientRect() ?? null;
         const filter = pane.querySelector('.catalogue__filter')?.getBoundingClientRect() ?? null;
-        const overflow = pane.querySelector('[data-testid="catalogue-overflow"]');
+        const overflow = pane.querySelector('[data-testid="catalogue-connect"]');
         const overflowBox = overflow?.getBoundingClientRect() ?? null;
         const panes = document.querySelector('.panes');
         return {
@@ -1077,11 +1008,10 @@ test.describe("network browser — native product loop", () => {
     record.split25 = { percent: narrowPercent, measured: narrow };
     expect(narrowPercent).toBe(25);
     // Name and Status stay; the pane never grows a horizontal scrollbar.
-    const narrowHeaders = (narrow as any).headers as { text: string; visible: boolean }[];
-    expect(narrowHeaders.find((h) => h.text === "Name")?.visible).toBe(true);
-    expect(narrowHeaders.find((h) => h.text === "Status")?.visible).toBe(true);
+    expect((narrow as any).nameBox.width).toBeGreaterThan(0);
+    expect((narrow as any).protocolVisible).toBe(true);
+    expect((narrow as any).overflowVisible).toBe(true);
     expect((narrow as any).panesOverflow).toBeLessThanOrEqual(1);
-    record.narrowTypeColumnVisible = narrowHeaders.find((h) => h.text === "Type")?.visible ?? null;
     record.narrowProtocolOnSecondLine =
       (narrow as any).protocolVisible === true &&
       (narrow as any).protocolBox?.y > (narrow as any).nameBox?.y;
@@ -1172,16 +1102,11 @@ test.describe("network browser — native product loop", () => {
     const record = screen("N04");
 
     await browseNetwork(driver, "left");
-    await selectView(driver, "left", "nearby");
     // Before any round there is nothing to say yet — a fourth, distinct state.
     const beforeRound = (await driver.query({ DiscoveryStatus: {} })).DiscoveryStatus;
     record.beforeAnyRound = beforeRound.status.state;
     if (beforeRound.status.state === "idle") {
-      expect(
-        await driver.dom(
-          `document.querySelector('[data-testid="catalogue-left"] [data-testid="catalogue-empty"]')?.getAttribute('data-empty-kind')`,
-        ),
-      ).toBe("none-yet");
+      await driver.exists('[data-testid="catalogue-left"] [data-testid="catalogue-refresh"]');
     }
 
     await releaseDiscovery(driver);
@@ -1192,31 +1117,16 @@ test.describe("network browser — native product loop", () => {
     expect(status.status.empty).toBe(true);
     expect(status.observations).toHaveLength(0);
 
-    await expect
-      .poll(
-        async () =>
-          driver.dom(
-            `document.querySelector('[data-testid="catalogue-left"] [data-testid="catalogue-empty"]')?.getAttribute('data-empty-kind')`,
-          ),
-        { timeout: 30_000 },
-      )
-      .toBe("empty");
-    const title = await driver.text('[data-testid="catalogue-left"] .catalogue__empty-title');
-    record.emptyTitle = title;
-    expect(title).toBe("No servers found nearby");
-    await driver.exists('[data-testid="catalogue-left"] [data-testid="catalogue-empty-connect"]');
-    await driver.exists('[data-testid="catalogue-left"] [data-testid="catalogue-empty-refresh"]');
-    record.emptyActions = await driver.texts(
-      '[data-testid="catalogue-left"] .catalogue__empty-actions button',
-    );
-
+    const messages = () => driver.texts('[data-testid="catalogue-left"] .catalogue__status');
+    await expect.poll(messages, { timeout: 30_000 }).toContain("No servers found nearby.");
+    await driver.exists('[data-testid="catalogue-left"] [data-testid="catalogue-connect"]');
+    await driver.exists('[data-testid="catalogue-left"] [data-testid="catalogue-refresh"]');
     await captureScreen(driver, "N04", async () => {
-      await driver.exists('[data-testid="catalogue-left"] [data-testid="catalogue-empty"]');
+      await driver.exists('[data-testid="catalogue-left"] .net-group');
     });
 
     // A filter with no matches is a different state, with different actions —
     // proven on the view that does have rows.
-    await selectView(driver, "left", "saved_connected");
     await expect
       .poll(async () =>
         ((await driver.texts('[data-testid="catalogue-left"] .catalogue__row')) as string[]).length,
@@ -1224,27 +1134,16 @@ test.describe("network browser — native product loop", () => {
       .toBeGreaterThan(0);
     await driver.dom(
       `(() => { const el = document.querySelector('[data-testid="catalogue-left"] [data-testid="catalogue-filter"]');` +
-        ` el.value = 'zzz-no-such-endpoint';` +
+        ` el.value = 'zzz no such endpoint';` +
         ` el.dispatchEvent(new InputEvent('input', {bubbles:true}));` +
         ` el.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true})); })()`,
     );
     await expect
       .poll(async () => (await routeOf(driver, "left"))?.filter ?? null, { timeout: ASSERT_TIMEOUT_MS })
-      .toBe("zzz-no-such-endpoint");
-      await expect
-      .poll(
-        async () =>
-          driver.dom(
-            `document.querySelector('[data-testid="catalogue-left"] [data-testid="catalogue-empty"]')?.getAttribute('data-empty-kind')`,
-          ),
-        { timeout: 30_000 },
-      )
-      .toBe("no-matches");
-    record.noMatches = {
-      title: await driver.text('[data-testid="catalogue-left"] .catalogue__empty-title'),
-      actions: await driver.texts('[data-testid="catalogue-left"] .catalogue__empty-actions button'),
-    };
-    expect((record.noMatches as any).actions).toEqual(["Clear filter"]);
+      .toBe("zzz no such endpoint");
+    await expect.poll(messages, { timeout: 30_000 }).toContain("No locations match this filter.");
+    expect(await driver.text('[data-testid="catalogue-left"] [data-testid="catalogue-clear-filter"]'))
+      .toBe("Clear filter");
     record.unavailableState = {
       reached: false,
       why: "this fixture's probes never all fail, so Unavailable is not reachable here; " +
@@ -1263,7 +1162,6 @@ test.describe("network browser — native product loop", () => {
     const record = screen("N17");
 
     await browseNetwork(driver, "left");
-    await selectView(driver, "left", "nearby");
     await releaseDiscovery(driver);
     await refreshDiscovery(driver, "left");
 
@@ -1288,11 +1186,11 @@ test.describe("network browser — native product loop", () => {
     }
 
     await expect
-      .poll(async () => driver.texts('[data-testid="catalogue-left"] .catalogue__type'), {
+      .poll(async () => (await driver.texts('[data-testid="catalogue-left"] .net-protocols')).join(' '), {
         timeout: 30_000,
       })
       .toContain("NFS");
-    const types = await driver.texts('[data-testid="catalogue-left"] .catalogue__type');
+    const types = (await driver.texts('[data-testid="catalogue-left"] .net-protocols')).join(' ');
     record.typeCells = types;
     expect(types).toContain("WebDAV");
 
@@ -1337,7 +1235,6 @@ test.describe("network browser — native product loop", () => {
     const info = await driver.fixtureInfo();
 
     await browseNetwork(driver, "left");
-    await selectView(driver, "left", "saved_connected");
     const saved = (await driver.query({
       NetworkCatalogue: { view: "saved_connected", query: { filter: "", offset: 0 } },
     })).NetworkCatalogue;
@@ -1442,7 +1339,6 @@ test.describe("network browser — native product loop", () => {
 
     // Disconnecting one instance leaves its sibling mounted.
     await browseNetwork(driver, "left");
-    await selectView(driver, "left", "saved_connected");
     await driver.exists(rowSelector);
     await driver.click(`${rowSelector} .catalogue__menu-trigger`);
     const menu = await driver.texts(`[data-testid="context-menu"] button`);
@@ -1479,7 +1375,6 @@ test.describe("network browser — native product loop", () => {
     const record = screen("N22");
 
     await browseNetwork(driver, "left");
-    await selectView(driver, "left", "nearby");
     await releaseDiscovery(driver);
     await refreshDiscovery(driver, "left");
     const serverRow = '[data-testid="catalogue-left"] [data-row-id^="ep:smb:atheneum.local"]';
@@ -1549,7 +1444,7 @@ test.describe("network browser — native product loop", () => {
 
     // Row menus stay available on every known row.
     const menuCount = (await driver.dom(
-      `document.querySelectorAll('[data-testid="catalogue-left"] .catalogue__row .catalogue__menu-trigger').length`,
+      `document.querySelectorAll('[data-testid="catalogue-left"] .catalogue__table--shares .catalogue__row .catalogue__menu-trigger').length`,
     )) as number;
     record.rowMenuTriggers = menuCount;
     expect(menuCount).toBe(knownAfter.length);

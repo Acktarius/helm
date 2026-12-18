@@ -21,7 +21,8 @@ import { query } from "../api";
 import { dispatch } from "../coreCommandGateway";
 import { closeShellDialog } from "./dialog";
 import { trapTabFocus } from "./focusTrap";
-import type { ConnectionInfo } from "../generated/api";
+import { NetworkFooter, NetworkHeader, NetworkIcon, positionNetworkSheet } from "../panel/NetworkUi";
+import type { PaneSide, ConnectionInfo } from "../generated/api";
 import {
   canAcceptHostKey,
   connectionAddress,
@@ -35,6 +36,10 @@ import {
 import { affectedTabsCopy } from "./mountDisconnect";
 
 export interface ConnectionsOverlayProps {
+  pane?: PaneSide;
+  initialNickname?: string;
+  onPlaces?: () => void;
+  onOpenLocation?: (entry: ConnectionInfo) => Promise<void>;
   onClose: () => void;
   onMutation?: (commandId:
     | "connections.create"
@@ -114,6 +119,7 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
   } | null>(null);
   const [filter, setFilter] = createSignal("");
   const [selected, setSelected] = createSignal(0);
+  const [selectedRecord, setSelectedRecord] = createSignal<string | null>(null);
   const [renameDraft, setRenameDraft] = createSignal<string | null>(null);
   const [renameForId, setRenameForId] = createSignal<string | null>(null);
   const [announcement, setAnnouncement] = createSignal("");
@@ -143,6 +149,7 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
     snap().connections.filter((entry) => matchesFilter(entry, filter().trim())),
   );
 
+  positionNetworkSheet(() => dialogRef, () => props.pane);
   onMount(() => {
     dialogRef?.showModal();
     // The controller may be injected by the shell, so the overlay re-renders on
@@ -155,7 +162,15 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
       onCleanup(() => narrowMedia.removeEventListener?.("change", onBreakpoint));
     }
     if (props.resumeOnMount) {
-      void run(() => controller.refresh());
+      void run(async () => {
+        await controller.refresh();
+        if (props.pane) {
+          const index = Math.max(0, list().findIndex(entry => entry.nickname === props.initialNickname));
+          setSelected(index);
+          const entry = list()[index];
+          if (entry) selectSaved(index);
+        }
+      });
     }
     queueMicrotask(() => nicknameInputRef?.focus());
   });
@@ -188,7 +203,7 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
     // A frame later the reconciler has swapped in the row's new node, so the
     // focused record lands on the element that is actually on screen.
     afterRender(() => {
-      const target = moved ? focusId : (ownRowId() ?? focusId);
+      const target = props.pane ? detail()?.id : moved ? focusId : (ownRowId() ?? focusId);
       listRef
         ?.querySelector<HTMLElement>(`[data-record-id="${target}"]`)
         ?.focus();
@@ -436,22 +451,37 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
   function onConfirmForget() {
     const id = snap().pendingForgetId;
     if (id == null) return;
-    void run(() => controller.confirmForget(), "connections.forget");
+    void run(async () => {
+      const current = highlight();
+      await controller.confirmForget();
+      if (props.pane) selectSaved(current);
+    }, "connections.forget");
   }
 
   function list() {
     return visibleList();
   }
 
+  function selectSaved(index: number, focus = true) {
+    const next = Math.max(0, Math.min(index, list().length - 1));
+    const entry = list()[next];
+    setSelected(next);
+    setSelectedRecord(entry?.id ?? null);
+    setAnnouncement("");
+    if (entry && focus) afterRender(() => document.getElementById(rowDomId(entry.id))?.focus());
+  }
+
   function highlight(): number {
     const n = list().length;
     if (n === 0) return 0;
-    const i = selected();
+    const stable = props.pane ? list().findIndex(entry => entry.id === selectedRecord()) : -1;
+    const i = stable === -1 ? selected() : stable;
     return i < 0 ? 0 : i >= n ? n - 1 : i;
   }
 
   /** The record the detail shows: the selection, falling back to the first row. */
   function detailEntry(): ConnectionInfo | null {
+    if (props.pane) return list()[highlight()] ?? null;
     const selectedId = snap().selectedId;
     if (selectedId != null) {
       const found = snap().connections.find((entry) => entry.id === selectedId);
@@ -464,6 +494,19 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
     // One focus model for the modal step: Tab never leaves the manager, and
     // every dismissal path hands focus back through the shell.
     trapTabFocus(dialogRef, event);
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (snap().pendingForgetId) onCancelForget();
+      else if (pendingDisconnect()) onCancelDisconnect();
+      else if (password()) { setPasswordDraft(""); controller.abortPassword(); bumpForm(); }
+      else if (hostKey()) { controller.abortHostKey(); bumpForm(); }
+      else if (snap().discard) onContinueEditing();
+      else if (renameForId()) { setRenameDraft(null); setRenameForId(null); }
+      else if (filter()) setFilter("");
+      else requestClose();
+      return;
+    }
     if (
       snap().hostKeyPrompt ||
       snap().passwordPrompt ||
@@ -473,29 +516,31 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
     ) {
       return;
     }
-    if (renameForId() != null) return;
+    if (renameForId() != null || event.target instanceof HTMLButtonElement) return;
+    if (props.pane && event.key === "F2") {
+      const entry = detail();
+      if (entry) { event.preventDefault(); onBeginRename(entry); }
+      return;
+    }
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setSelected(highlight() + 1);
+      if (props.pane) selectSaved(highlight() + 1);
+      else setSelected(highlight() + 1);
       return;
     }
     if (event.key === "ArrowUp") {
       event.preventDefault();
-      setSelected(highlight() - 1);
+      if (props.pane) selectSaved(highlight() - 1);
+      else setSelected(highlight() - 1);
       return;
     }
     if (event.key === "Enter") {
       const entry = list()[highlight()];
       if (entry == null) return;
       event.preventDefault();
-      onSelect(entry.id, highlight());
+      if (props.pane) openLocation(entry);
+      else onSelect(entry.id, highlight());
       return;
-    }
-    if (event.key === "Escape" && event.target === dialogRef) {
-      // Route Escape through the dirty-edit guard instead of the native
-      // cancel-close, so an unsaved edit is never dropped silently.
-      event.preventDefault();
-      requestClose();
     }
   }
 
@@ -535,6 +580,33 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
    */
   const canEditAddress = () => snap().editingId == null;
 
+  function openLocation(entry: ConnectionInfo) {
+    if (!props.onOpenLocation) return onConnect(entry.nickname);
+    void run(async () => {
+      try {
+        await props.onOpenLocation?.(entry);
+      } catch (reason) {
+        setAnnouncement(reason instanceof Error ? reason.message : String(reason));
+      }
+    });
+  }
+
+  function changeStartup(entry: ConnectionInfo, enabled: boolean) {
+    void run(async () => {
+      await controller.selectConnection(entry.id);
+      if (controller.snapshot().editingId !== entry.id) return;
+      controller.setForm({ auto_reconnect: enabled });
+      try {
+        await controller.save();
+        props.onMutation?.("connections.update");
+      } catch {
+        const message = controller.snapshot().error ?? "Could not update startup settings.";
+        controller.cancelEdit();
+        setAnnouncement(message);
+      }
+    });
+  }
+
   function onEditAddress() {
     const entry = detail();
     if (entry == null) return;
@@ -544,19 +616,25 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
   return (
     <dialog
       ref={dialogRef}
-      class="shell-overlay connections-overlay"
+      class="shell-overlay connections-overlay" classList={{ "net-sheet": !!props.pane }}
       data-testid="connections-overlay"
       aria-label="Connection manager"
       onClose={onDialogClose}
       onKeyDown={onKeyDown}
     >
-      <header class="shell-overlay__header">
+      <Show when={props.pane} fallback={<header class="shell-overlay__header">
         <h2 class="shell-overlay__title">Connections</h2>
         <p class="shell-overlay__hint">
           Saved remotes — secrets stay in the keychain, never in this form.
         </p>
-      </header>
-
+      </header>}>
+        {side => <NetworkHeader title="Saved locations" side={side()} onPlaces={props.onPlaces} />}
+      </Show>
+      <Show when={props.pane}>
+        <button type="button" class="net-link net-back" data-testid="connections-close" onClick={requestClose}>
+          <NetworkIcon name="back" /> Back
+        </button>
+      </Show>
       <div class="shell-overlay__body">
         <Show when={snap().error}>
           <p
@@ -977,13 +1055,14 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
           )}
         </Show>
 
-        <div class="connections-manager">
+        <div class="connections-manager" classList={{ "net-split": !!props.pane }}>
           <div
             class="connections-manager__list-pane"
             classList={{
               "connections-manager__list-pane--hidden": narrow() && detailOpen(),
             }}
           >
+            <Show when={!props.pane || snap().connections.length > 8}>
             <label class="shell-overlay__hint" for="connections-filter">
               Search saved connections
             </label>
@@ -995,11 +1074,13 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
               value={filter()}
               onInput={(e) => {
                 setFilter(e.currentTarget.value);
-                setSelected(0);
+                if (props.pane) selectSaved(0, false);
+                else setSelected(0);
               }}
             />
+            </Show>
             {/* The list step owns Add while the detail step is off screen. */}
-            <Show when={narrow()}>
+            <Show when={narrow() && !props.pane}>
               <div class="connections-manager__list-tools">
                 <button
                   type="button"
@@ -1043,7 +1124,7 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
                     <li
                       id={rowDomId(entry.id)}
                       data-record-id={entry.id}
-                      tabIndex={-1}
+                      tabIndex={props.pane && index() === highlight() ? 0 : -1}
                       class="shell-overlay__row"
                       classList={{
                         "shell-overlay__row--active": index() === highlight(),
@@ -1054,8 +1135,9 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
                       data-nickname={entry.nickname}
                       data-connected={entry.connected ? "true" : "false"}
                       data-credential={entry.credential_present ? "true" : "false"}
-                      onClick={() => onSelect(entry.id, index())}
+                      onClick={() => props.pane ? selectSaved(index()) : onSelect(entry.id, index())}
                     >
+                      <Show when={props.pane}><NetworkIcon name={entry.kind === "smb" ? "share" : "terminal"} /></Show>
                       <span class="shell-overlay__row-main">
                         <Show
                           when={renameDraft() != null && entry.id === renameForId()}
@@ -1098,7 +1180,7 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
                           class="shell-overlay__row-id"
                           title={connectionRowSubtitle(entry)}
                         >
-                          {connectionRowSubtitle(entry)}
+                          {props.pane ? entry.connected ? "Connected" : "Not connected" : connectionRowSubtitle(entry)}
                         </span>
                         {/* The per-record startup reason the dismissed count
                             summary never erases (task 5.2) — core's sanitized
@@ -1114,6 +1196,7 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
                           )}
                         </Show>
                       </span>
+                      <Show when={!props.pane}>
                       <span class="connections-badges">
                         <Show when={entry.connected}>
                           <span
@@ -1132,6 +1215,8 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
                           </span>
                         </Show>
                       </span>
+                      </Show>
+                      <Show when={!props.pane || renameForId() === entry.id}>
                       <span class="connections-row-actions">
                         <Show
                           when={renameDraft() != null && entry.id === renameForId()}
@@ -1239,6 +1324,7 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
                           </button>
                         </Show>
                       </span>
+                      </Show>
                     </li>
                   )}
                 </For>
@@ -1253,7 +1339,8 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
             }}
             data-testid="connections-detail"
           >
-            <header class="shell-overlay__header">
+            <Show when={props.pane} fallback={<>
+              <header class="shell-overlay__header">
               <div class="connections-manager__detail-head">
                 <button
                   type="button"
@@ -1495,6 +1582,54 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
                 </button>
               </div>
             </form>
+              </>}>
+                <Show when={detail()} fallback={<Show when={!snap().loading}>
+                  <h2>No saved locations</h2>
+                  <button type="button" class="net-primary" onClick={onAddLocation}><NetworkIcon name="plus" /> Connect…</button>
+                </Show>}>
+                  {item => <div class="net-detail">
+                    <div class="net-detail-title"><h2>{item().nickname}</h2>
+                      <span class="net-state" data-connected={item().connected} data-testid="connections-detail-connected">
+                        <Show when={item().connected}><NetworkIcon name="ok" /></Show>
+                        {item().connected ? "Connected" : "Not connected"}
+                      </span>
+                    </div>
+                    <button class="net-address" type="button" data-testid="connections-copy-address"
+                      title="Copy address" onClick={() => void copyDetails()}>{connectionAddress(item())}</button>
+                    <div class="net-buttons">
+                      <button type="button" class="net-primary" data-testid={`connections-connect-${item().nickname}`}
+                        disabled={busy()} onClick={() => openLocation(item())}>{item().connected ? "Open" : startupConnectLabel(item(), startupFailureFor(item()))}</button>
+                      <button type="button" class="shell-overlay__btn" data-testid="connections-detail-edit"
+                        disabled={busy()} onClick={onEditAddress}><NetworkIcon name="edit" /> Edit location</button>
+                    </div>
+                    <Show when={startupFailureFor(item())}>{message =>
+                      <p role="alert" class="shell-overlay__error">{message()}</p>}
+                    </Show>
+                    <div role="status">{announcement()}</div>
+                    <div class="net-rule"><strong>Sign-in</strong>
+                      <p data-testid="connections-detail-credential">{item().kind === "smb"
+                        ? navigator.platform.startsWith("Win") ? "Managed by Windows" : "Managed by your operating system"
+                        : showsCredentialBadge(item()) ? "Remembered on this device" : item().connected
+                          ? "Signed in for this session" : "Ask when connecting"}</p>
+                      <label><input type="checkbox" checked={item().auto_reconnect} disabled={busy()}
+                        data-testid="connections-auto-reconnect" onChange={event => changeStartup(item(), event.currentTarget.checked)} />
+                        Connect when Helm starts</label>
+                    </div>
+                    <Show when={item().connected}>
+                      <div class="net-rule">
+                        <button class="net-link" type="button" disabled={busy()} data-testid={`connections-disconnect-${item().nickname}`}
+                          onClick={() => onRequestDisconnect(item())}>Disconnect</button>
+                        <p>Ends this connection and keeps your shortcut.</p>
+                      </div>
+                    </Show>
+                    <div class="net-rule">
+                      <button type="button" class="net-link net-danger" disabled={busy()} data-testid={`connections-delete-${item().nickname}`}
+                        onClick={() => onRequestForget(item().id)}>Forget shortcut…</button>
+                      <p>Removes it from Locations. Files stay on the server.</p>
+                    </div>
+                  </div>}
+                </Show>
+              </Show>
           </div>
         </div>
 
@@ -1505,7 +1640,7 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
         </Show>
       </div>
 
-      <div class="shell-overlay__actions">
+      <Show when={!props.pane}><div class="shell-overlay__actions">
         <button
           type="button"
           class="shell-overlay__btn"
@@ -1514,7 +1649,8 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
         >
           Close
         </button>
-      </div>
+      </div></Show>
+      <Show when={props.pane}>{side => <NetworkFooter side={side()} />}</Show>
     </dialog>
   );
 }

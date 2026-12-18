@@ -8,9 +8,7 @@
  * `capabilities` do, so a control that is disabled is disabled because the
  * running platform said so.
  *
- * There is one browsing composition: the same two-tab control, the same
- * Name/Type/Status columns and the same single overflow trigger serve the
- * populated, empty, partial, unavailable and unsupported states.
+ * Both bounded catalogue windows share one list and cursor.
  */
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
 
@@ -21,7 +19,7 @@ import type {
   CatalogueMount,
   CatalogueRow,
   DiscoveryStatusSnapshot,
-  NetworkRouteView,
+
   NetworkShare,
   NetworkShares,
   PaneRoute,
@@ -29,8 +27,9 @@ import type {
 } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { editLocationDraft } from "../overlays/savedLocationDrafts";
-import { providerGlyph } from "./paneLocations";
+import { NetworkFooter, NetworkHeader, NetworkIcon } from "./NetworkUi";
 import {
+  addressDraft, explicitNetworkAddress, networkAddressFilter,
   defaultSftpNetworkLocationDraft,
   type NetworkLocationDraft,
 } from "../overlays/addNetworkLocation";
@@ -40,17 +39,12 @@ import {
   catalogueRowAriaLabel,
   catalogueRowMenuTestId,
   catalogueRowSecondary,
-  catalogueEmptyState,
-  catalogueRowGlyph,
   catalogueRowState,
-  catalogueTypeHeading,
   catalogueTypeLabel,
   catalogueTypeScheme,
-  catalogueViewTestId,
   createCatalogueController,
   discoveryPresentation,
   type CatalogueControllerDeps,
-  nearbyFooter,
   prefersSignInAction,
   resolveCatalogueCursor,
   shareRowAriaLabel,
@@ -59,7 +53,6 @@ import {
   shouldAutoBrowseShares,
   unsupportedRowDetail,
   type CatalogueActivation,
-  type CatalogueProjection,
 } from "./cataloguePanel";
 import { signInToSmbServer, type SmbSignInOutcome } from "./smbSignIn";
 
@@ -87,12 +80,14 @@ export interface CataloguePanelProps {
   refreshWorkspace: () => Promise<unknown>;
   /** Existing Back command — route history, not a local stack. */
   onBack: () => void;
+  onPlaces?: () => void;
+  onManageSaved?: (nickname?: string) => void;
   /** Explicit handoff to the existing setup dialog. */
   onNetworkLocation: (draft: NetworkLocationDraft) => void;
   /** More than one mount is an explicit question (N19), for this pane. */
   onChooseMount: (pane: PaneSide, target: OpenTarget, candidates: CatalogueMount[]) => void;
   /** A successful open changed the workspace. */
-  onOpened: () => void;
+  onOpened: (draft?: NetworkLocationDraft) => void;
   /** A refused open, with what it addressed — the shell reads its type. */
   onOpenFailure: (pane: PaneSide, target: OpenTarget, error: unknown) => void;
 }
@@ -112,16 +107,11 @@ interface MenuItem {
   run: () => void;
 }
 
-const VIEWS: readonly { view: NetworkRouteView; label: string }[] = [
-  { view: "saved_connected", label: "Saved & connected" },
-  { view: "nearby", label: "Nearby" },
-];
-
 let nextSubscriber = 1;
 
 export function CataloguePanel(props: CataloguePanelProps) {
   const subscriber = nextSubscriber++;
-  const [projection, setProjection] = createSignal<CatalogueProjection | null>(null);
+  let loadId = 0;
   const [discovery, setDiscovery] = createSignal<DiscoveryStatusSnapshot | null>(null);
   const [shares, setShares] = createSignal<NetworkShares | null>(null);
   const [cursor, setCursor] = createSignal<string | null>(null);
@@ -134,7 +124,7 @@ export function CataloguePanel(props: CataloguePanelProps) {
   const [error, setError] = createSignal<string | null>(null);
   const [notice, setNotice] = createSignal<string | null>(null);
   const [draftFilter, setDraftFilter] = createSignal<string | null>(null);
-  const [toolsOpen, setToolsOpen] = createSignal(false);
+
   /** The saved record a row asked to forget; nothing goes until confirmed. */
   const [forgetTarget, setForgetTarget] = createSignal<{ id: string; nickname: string; rowId: string } | null>(null);
   let forgetButton: HTMLButtonElement | undefined;
@@ -181,22 +171,45 @@ export function CataloguePanel(props: CataloguePanelProps) {
     pane: props.side,
     subscriber,
     commandGateway: props.commandGateway,
-    publish: (next) => setProjection(next),
+    publish: () => {},
     ...(props.queryCore == null ? {} : { queryCore: props.queryCore }),
     ...(props.readOutcomes == null ? {} : { readOutcomes: props.readOutcomes }),
     ...(props.wait == null ? {} : { wait: props.wait }),
   });
 
-  const rows = () => projection()?.rows ?? [];
-  // Compile-level only: CataloguePanel is only ever mounted for a
-  // network/server route — the `main.tsx` dispatch routes Unavailable tabs
-  // to `UnavailablePanel` (workspace-network-recovery task 5.1) before this
-  // fallback, so an Unavailable route never reaches here in practice.
+  const [allGroups, setGroups] = createSignal<Awaited<ReturnType<typeof controller.sections>>>();
   const routeFilter = () =>
-    props.route.kind === "file" || props.route.kind === "git_revision" || props.route.kind === "unavailable"
-      ? ""
-      : props.route.filter ?? "";
+    props.route.kind === "network" || props.route.kind === "server" ? props.route.filter ?? "" : "";
   const filterText = () => draftFilter() ?? routeFilter();
+  const groups = createMemo(() => {
+    const source = allGroups();
+    const text = networkAddressFilter(filterText()).toLowerCase();
+    if (!source || !text || props.route.kind !== "network") return source;
+    const matches = (row: CatalogueRow) => [row.label, row.address, row.host, ...row.saved_nicknames]
+      .some(field => field.toLowerCase().includes(text));
+    return {
+      ...source,
+      saved: source.saved.filter(matches),
+      connected: source.connected.filter(matches),
+      machines: new Map([...source.machines].filter(([, services]) => services.some(matches))),
+    };
+  });
+  const nearby = createMemo(() => Array.from(groups()?.machines.values() ?? [], services => services[0]!));
+  const rows = createMemo(() => [...(groups()?.saved ?? []), ...(groups()?.connected ?? []), ...nearby()]);
+  const alternatives = createMemo(() => (groups()?.machines.get(serverHost() ?? "") ?? [])
+    .filter(row => !row.capabilities.browsable_server));
+  const addressOffer = createMemo(() => {
+    const value = filterText().trim();
+    if (!value || props.route.kind !== "network" || value === routeFilter()) return null;
+    if (explicitNetworkAddress(value)) {
+      try {
+        const draft = addressDraft(value);
+        return draft.type === "smb" ? draft.share ? "Open Windows share" : "Browse shared folders"
+          : draft.host ? "Connect with " + draft.type.toUpperCase() : "Check address";
+      } catch { return "Check address"; }
+    }
+    return !rows().length && /^[\w.-]+$/.test(value) ? "Choose how to connect" : null;
+  });
   const serverHost = () => (props.route.kind === "server" ? props.route.host : null);
   const server = createMemo(() => {
     const host = serverHost();
@@ -207,22 +220,12 @@ export function CataloguePanel(props: CataloguePanelProps) {
   const discoveryState = createMemo(() => discoveryPresentation(discovery() ?? {
     status: { state: "idle" }, observations: [], round: 0, truncated: false, completion: null,
   }));
-  /**
-   * The footer line.
-   *
-   * On Nearby, a finished round is what the count is *about*, so the footer
-   * names the round and counts servers; everywhere else it counts the rows
-   * the view is showing.
-   */
   function catalogueFooter(): string {
-    if (props.route.kind === "network" && props.route.view === "nearby") {
-      return nearbyFooter(rows(), discoveryState());
-    }
-    const matched = projection()?.matchedTotal ?? 0;
-    return `${matched} ${matched === 1 ? "location" : "locations"}`;
+    if (!rows().length && !routeFilter() && discovery()?.status.state === "complete") return "Discovery complete · 0 servers";
+    return `${rows().length} ${rows().length === 1 ? "location" : "locations"}`;
   }
 
-  const detailRow = createMemo(() => rows().find((row) => row.id === detailId()) ?? null);
+  const detailRow = createMemo(() => [...rows(), ...Array.from(groups()?.machines.values() ?? []).flat()].find(row => row.id === detailId()) ?? null);
 
   /**
    * Resolve the replacement DOM row by core id, never by a stale node.
@@ -251,7 +254,7 @@ export function CataloguePanel(props: CataloguePanelProps) {
    *
    * `CoreCommandGateway.dispatch` does not refetch the shell's `Workspace`, so
    * without this the pane keeps rendering the route object it was last handed
-   * and the two-tab control, the committed filter and the server drill-in look
+   * and the committed filter and server drill-in look
    * like they did nothing.
    */
   function routeChanged(): Promise<unknown> {
@@ -260,17 +263,24 @@ export function CataloguePanel(props: CataloguePanelProps) {
 
   async function reload(): Promise<void> {
     const route = props.route;
+    const id = ++loadId;
     if (route.kind === "network") {
       const previousId = cursor();
       const previousIndex = Math.max(0, rows().findIndex((row) => row.id === previousId));
-      await controller.refresh(route).catch(fail);
-      await controller.readDiscovery().then((snapshot) => alive && setDiscovery(snapshot)).catch(fail);
-      if (!alive) return;
+      const [next, state] = await Promise.all([
+        controller.sections(route.filter ?? "").catch(fail), controller.readDiscovery().catch(fail),
+      ]);
+      if (!alive || id !== loadId) return;
+      if (next) setGroups(next);
+      if (state) setDiscovery(state);
       const resolved = resolveCatalogueCursor(rows(), previousId ?? route.cursor ?? null, previousIndex);
       setCursor(resolved);
       restoreLostRowFocus();
     } else if (route.kind === "server") {
-      await controller.readShares().then((snapshot) => alive && setShares(snapshot)).catch(fail);
+      const services = controller.sections("").catch(fail);
+      const snapshot = await controller.readShares().catch(fail);
+      if (!alive || id !== loadId) return;
+      if (snapshot) setShares(snapshot);
       // A server nobody has listed yet is listed now, with the current
       // sign-in; the user should not have to find a button for it (NW9).
       if (alive && !autoBrowsed.has(route.host) && shouldAutoBrowseShares(route.host, shares())) {
@@ -281,7 +291,10 @@ export function CataloguePanel(props: CataloguePanelProps) {
         await controller.browseShares(target).catch(fail);
         await controller.readShares().then((snapshot) => alive && setShares(snapshot)).catch(fail);
       }
-      if (alive && cursor() == null) setCursor(serverShares()[0]?.address ?? null);
+      const next = await services;
+      if (!alive || id !== loadId) return;
+      if (next) setGroups(next);
+      if (!cursorIds().includes(cursor() ?? "")) setCursor(cursorIds()[0] ?? null);
       restoreLostRowFocus();
     }
   }
@@ -290,7 +303,7 @@ export function CataloguePanel(props: CataloguePanelProps) {
   // tracking effect would re-run itself forever. Only the revision and the
   // route may re-read.
   createEffect(on([() => props.revision, () => props.route], () => {
-    setDraftFilter(null);
+    if (props.route.kind === "server" || draftFilter() === routeFilter()) setDraftFilter(null);
     void reload();
   }));
   onCleanup(() => {
@@ -302,6 +315,19 @@ export function CataloguePanel(props: CataloguePanelProps) {
   function typeFilter(value: string): void {
     setDraftFilter(value);
     controller.draftFilter(value);
+    if (props.route.kind === "network") {
+      setCursor(rows()[0]?.id ?? null);
+      // A committed filter may have excluded the next search from the core window.
+      if (routeFilter() || allGroups()?.truncated) {
+        const version = ++loadId;
+        const filter = explicitNetworkAddress(value) ? "" : value;
+        void controller.sections(filter).then(next => {
+          if (!alive || version !== loadId) return;
+          setGroups(next);
+          setCursor(rows()[0]?.id ?? null);
+        }).catch(fail);
+      }
+    }
   }
 
   /**
@@ -325,6 +351,26 @@ export function CataloguePanel(props: CataloguePanelProps) {
   }
 
   /** One filter control, placed on whichever header line owns this route. */
+  function connectAddress(text: string, open = false) {
+    try {
+      const draft = addressDraft(text);
+      if (open && draft.type === "smb" && draft.host) {
+        if (draft.share) {
+          const saved = allGroups()?.saved.find(row => row.protocol === "smb" &&
+            row.host.toLowerCase() === draft.host.toLowerCase() && row.share === draft.share);
+          openShare({ host: draft.host, share: draft.share, address: text, mounts: [],
+            saved_nicknames: saved?.saved_nicknames ?? [] });
+        }
+        else void controller.browseServer(draft.host).then(routeChanged).catch(fail);
+        return;
+      }
+      props.onNetworkLocation(draft);
+    } catch (reason) {
+      setDraftFilter("");
+      fail(reason);
+    }
+  }
+
   function filterField() {
     return (
       <div class="catalogue__filter">
@@ -337,15 +383,18 @@ export function CataloguePanel(props: CataloguePanelProps) {
           type="search"
           data-testid={props.route.kind === "server" ? "catalogue-share-filter" : "catalogue-filter"}
           aria-label={props.route.kind === "server" ? "Filter shares" : "Filter network locations"}
-          placeholder={props.route.kind === "server" ? "Filter shares…" : "Filter network…"}
+          placeholder={props.route.kind === "server" ? "Filter shares…" : "Find a location or paste an address…"}
           value={filterText()}
           onInput={(event) => typeFilter(event.currentTarget.value)}
-          onBlur={(event) => commitFilter(event.currentTarget.value)}
+          onBlur={(event) => { if (props.route.kind === "server") commitFilter(event.currentTarget.value); }}
           onKeyDown={(event) => {
             if (event.key !== "Enter") return;
             event.preventDefault();
             event.stopPropagation();
-            commitFilter(event.currentTarget.value);
+            const value = event.currentTarget.value.trim();
+            if (addressOffer() && !explicitNetworkAddress(value) && routeFilter()) commitFilter(value);
+            else if (addressOffer()) connectAddress(value, true);
+            else commitFilter(value);
           }}
         />
       </div>
@@ -369,13 +418,22 @@ export function CataloguePanel(props: CataloguePanelProps) {
   }
 
   async function runActivation(outcome: CatalogueActivation, row: CatalogueRow): Promise<void> {
-    if (outcome.kind === "opened") props.onOpened();
+    if (outcome.kind === "opened") props.onOpened(row.saved_nicknames.length ? undefined : saveDraft(row));
     else if (outcome.kind === "navigated") await routeChanged();
     else if (outcome.kind === "choose-mount") props.onChooseMount(props.side, row, outcome.candidates);
     else if (outcome.kind === "connect-setup") {
       // A row backed by exactly one saved connection opens with that
       // connection's own user, port and folder (review 2026-11-19, NW2).
       const saved = row.saved_nicknames.length === 1 ? row.saved_nicknames[0] : undefined;
+      if (saved) {
+        const record = await savedRecord(row);
+        if (alive) props.onNetworkLocation({ ...editLocationDraft(record), intent: "connect", connectImmediately: true });
+        return;
+      }
+      if (row.protocol === "smb") {
+        props.onNetworkLocation({ type: "smb", host: row.host, share: row.share ?? "" });
+        return;
+      }
       props.onNetworkLocation({
         ...defaultSftpNetworkLocationDraft(),
         ...(row.protocol === "ftp" || row.protocol === "ftps" || row.protocol === "webdav"
@@ -383,7 +441,6 @@ export function CataloguePanel(props: CataloguePanelProps) {
               port: row.protocol === "webdav" ? (row.address.startsWith("dav://") ? 80 : 443) : 21 }
           : {}),
         host: row.host,
-        ...(saved ? { savedNickname: saved } : {}),
       });
     } else if (outcome.kind === "unsupported") {
       setDetailId(row.id);
@@ -418,7 +475,10 @@ export function CataloguePanel(props: CataloguePanelProps) {
     setBusy(true);
     setError(null);
     void controller.openShare(share.host, share.share)
-      .then((outcome) => { if (outcome.kind === "opened") props.onOpened(); })
+      .then((outcome) => {
+        if (outcome.kind === "opened") props.onOpened(share.saved_nicknames.length ? undefined :
+          { type: "smb", host: share.host, share: share.share, intent: "save" });
+      })
       .catch((err: unknown) => {
         props.onOpenFailure(props.side, shareTarget(share), err);
         fail(err);
@@ -442,9 +502,9 @@ export function CataloguePanel(props: CataloguePanelProps) {
 
   /** Save a server that is not saved yet, through the shared connect form. */
   function saveDraft(row: CatalogueRow): NetworkLocationDraft {
-    return row.protocol === "smb"
-      ? { type: "smb", intent: "save", host: row.host, share: row.share ?? "" }
-      : { ...defaultSftpNetworkLocationDraft(), intent: "save", host: row.host };
+    if (row.protocol === "smb") return { type: "smb", intent: "save", host: row.host, share: row.share ?? "" };
+    const parsed = addressDraft(row.address);
+    return { ...parsed, host: row.host, intent: "save", addressInput: undefined };
   }
 
   function confirmForget(): void {
@@ -498,6 +558,18 @@ export function CataloguePanel(props: CataloguePanelProps) {
 
   function rowMenuItems(row: CatalogueRow): MenuItem[] {
     const items: MenuItem[] = [];
+    if (row.saved_nicknames.length && props.onManageSaved) {
+      items.push({ id: "manage", label: "Manage location", run: () => {
+        setMenuId(null);
+        props.onManageSaved?.(row.saved_nicknames[0]);
+      } });
+    }
+    for (const service of groups()?.machines.get(row.host) ?? []) {
+      if (service.id !== row.id && nearby().includes(row)) items.push({
+        id: "service:" + service.id, label: catalogueTypeLabel(service) + " · " + service.address,
+        run: () => { setMenuId(null); activate(service); },
+      });
+    }
     for (const mount of row.mounts) {
       items.push({ id: `open:${mount.location_id}`, label: `Open ${mount.label}`, run: () => {
         closeMenu();
@@ -552,13 +624,25 @@ export function CataloguePanel(props: CataloguePanelProps) {
           .then(() => props.onOpened()).catch(fail);
       },
     }));
+    if (share.saved_nicknames.length && props.onManageSaved) items.push({
+      id: "manage", label: "Manage location", run: () => {
+        setMenuId(null);
+        props.onManageSaved?.(share.saved_nicknames[0]);
+      },
+    });
+    if (!share.saved_nicknames.length) items.push({
+      id: "save", label: "Save in Locations", run: () => {
+        setMenuId(null);
+        props.onNetworkLocation({ type: "smb", host: share.host, share: share.share, intent: "save" });
+      },
+    });
     items.push({ id: "copy", label: "Copy address", run: () => void copyAddress(share.address) });
     return items;
   }
 
   const cursorIds = (): string[] =>
     props.route.kind === "server"
-      ? serverShares().map((share) => share.address)
+      ? [...serverShares().map((share) => share.address), ...alternatives().map(row => row.id)]
       : rows().map((row) => row.id);
 
   /** Focus the cursor row, or the list itself when it has no rows. */
@@ -583,6 +667,8 @@ export function CataloguePanel(props: CataloguePanelProps) {
       if (props.route.kind === "server") {
         const share = serverShares().find((item) => item.address === id);
         if (share) openShare(share);
+        const other = alternatives().find(row => row.id === id);
+        if (other) activate(other);
       } else {
         const row = rows().find((item) => item.id === id);
         if (row) activate(row);
@@ -599,7 +685,7 @@ export function CataloguePanel(props: CataloguePanelProps) {
   onCleanup(registerCatalogueKeys(props.side, { run: runKeyAction, focus: focusList }));
 
   function onKeyDown(event: KeyboardEvent): void {
-    if (event.target instanceof HTMLInputElement) return;
+    if (event.target instanceof HTMLInputElement && (event.key !== "Escape" || event.target.value)) return;
     if (event.target instanceof HTMLButtonElement
       && event.target.classList.contains("catalogue__menu-trigger")
       && (event.key === "Enter" || event.key === " ")) {
@@ -612,7 +698,7 @@ export function CataloguePanel(props: CataloguePanelProps) {
       event.stopPropagation();
       return;
     }
-    if (event.key === "Escape" && menuId() != null) {
+    if (event.key === "Escape" && menuId() !== null) {
       event.preventDefault(); event.stopPropagation(); closeMenu(); return;
     }
     if (event.key === "Escape" && forgetTarget() != null) {
@@ -623,6 +709,9 @@ export function CataloguePanel(props: CataloguePanelProps) {
     }
     if (event.key === "Escape" && errorsOpen()) {
       event.preventDefault(); event.stopPropagation(); setErrorsOpen(false); return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault(); event.stopPropagation(); props.onBack(); return;
     }
     const action = catalogueKeyAction(event);
     if (action != null) {
@@ -635,7 +724,7 @@ export function CataloguePanel(props: CataloguePanelProps) {
     }
   }
 
-  function RowMenu(menuProps: { id: string; label: string; items: MenuItem[] }) {
+  function RowMenu(menuProps: { id: string; service?: boolean; label: string; items: MenuItem[] }) {
     let trigger!: HTMLButtonElement;
     return (
       <>
@@ -649,7 +738,9 @@ export function CataloguePanel(props: CataloguePanelProps) {
           aria-expanded={menuId() === menuProps.id}
           onClick={() => (menuId() === menuProps.id ? closeMenu() : openMenu(menuProps.id))}
         >
-          <span aria-hidden="true">⋯</span>
+          <Show when={menuProps.service} fallback={<span aria-hidden="true">⋯</span>}>
+            <NetworkIcon name="next" />
+          </Show>
         </button>
         <Show when={menuId() === menuProps.id}>
           <ContextMenu
@@ -673,114 +764,107 @@ export function CataloguePanel(props: CataloguePanelProps) {
     );
   }
 
+  function EndpointList(list: { items: CatalogueRow[]; nearby?: boolean; other?: boolean }) {
+    return <table class="catalogue__table net-table">
+      <colgroup><col /><col class="net-status-col" /><col class="net-action-col" /></colgroup>
+      <thead class="visually-hidden"><tr>
+        <th scope="col" class="catalogue__name-cell">Name</th>
+        <th scope="col" class="catalogue__state">{list.nearby ? "Protocol" : "Status"}</th>
+        <th scope="col" class="catalogue__actions">Actions</th>
+      </tr></thead>
+      <tbody><For each={list.items}>{row => {
+        const name = () => list.other ? (row.capabilities.connect_supported ? "Connect with " : "") + catalogueTypeLabel(row)
+          : list.nearby ? row.label.replace(/\s+-\s+(SSH|SMB\/CIFS|SFTP|SMB)$/i, "")
+          : row.saved_nicknames[0] ?? row.label;
+        const protocols = () => [...new Set((groups()?.machines.get(row.host || row.id) ?? [row]).map(catalogueTypeLabel))].join(" · ");
+        const connected = () => row.mounts.length > 0;
+        return <tr class="catalogue__row" classList={{ "catalogue__row--cursor": cursor() === row.id }}
+          data-row-id={row.id} tabIndex={cursor() === row.id ? 0 : -1}
+          aria-label={catalogueRowAriaLabel(row) + (list.nearby ? " · " + protocols() : "")}
+          onFocus={() => {
+            lastFocusedRowId = row.id;
+            setCursor(row.id);
+            setDetailId(unsupportedRowDetail(row) == null ? null : row.id);
+          }}
+          onClick={event => {
+            if (!(event.target as Element).closest("button") && event.detail < 2) activate(row);
+          }}
+          onContextMenu={event => { event.preventDefault(); setCursor(row.id); openMenu(row.id); }}>
+          <td class="catalogue__name-cell">
+            <NetworkIcon name={list.nearby ? "server" : row.protocol === "smb" ? "share" : "terminal"} />
+            <span class="catalogue__name-stack">
+              <span class="catalogue__name" title={name()}>{name()}</span>
+              <span class="catalogue__secondary" title={row.address}>{list.other && !row.capabilities.connect_supported ? unsupportedRowDetail(row)?.reason ?? row.address : list.other && row.protocol === "sftp" ? "Files over SSH" : list.nearby ? catalogueRowSecondary(row) : row.address}</span>
+            </span>
+          </td>
+          <td class="catalogue__state" title={catalogueTypeScheme(row)} data-tone={catalogueRowState(row).tone}>
+            <Show when={list.nearby} fallback={
+              <span class="net-state">
+                <Show when={connected()}><NetworkIcon name="ok" /></Show>
+                {list.other ? "" : catalogueRowState(row).text}
+              </span>
+            }>
+              <span class="net-protocols">{protocols()}<Show when={row.observation === "previously_seen"}> · Previously seen</Show></span>
+            </Show>
+          </td>
+          <td class="catalogue__actions">
+            <RowMenu service={list.nearby || list.other} id={row.id} label={row.label} items={rowMenuItems(row)} />
+          </td>
+        </tr>;
+      }}</For></tbody>
+    </table>;
+  }
+
+  function DiscoveryAction() {
+    return <Show when={discoveryState().kind === "looking"} fallback={
+      <button type="button" class="net-link" data-testid="catalogue-refresh" aria-label="Refresh"
+        onClick={() => void controller.refreshDiscovery().then(reload).catch(fail)}>
+        <NetworkIcon name="refresh" />Refresh
+      </button>
+    }>
+      <button type="button" class="net-link" data-testid="catalogue-stop"
+        onClick={() => void controller.stopDiscovery().then(reload).catch(fail)}>Stop search</button>
+    </Show>;
+  }
+
   return (
     <div
-      class="pane__body catalogue"
+      class="pane__body catalogue net-panel"
       ref={root}
       data-testid={`catalogue-${props.side}`}
       data-route-kind={props.route.kind}
       tabIndex={-1}
       onKeyDown={onKeyDown}
     >
-      <header class="catalogue__header">
-        <nav class="catalogue__breadcrumb" data-testid="catalogue-breadcrumb" aria-label="Catalogue location">
-          <svg class="catalogue__breadcrumb-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-            <path d={phosphorPaths.provNetwork} />
-          </svg>
-          <Show when={props.route.kind === "server" ? props.route : null} fallback={<span>Network</span>}>
-            {(route) => (
-              <>
-                <button
-                  type="button"
-                  class="catalogue__crumb-link"
-                  data-testid="catalogue-back"
-                  onClick={() => props.onBack()}
-                >
-                  Network
-                </button>
-                <span class="catalogue__crumb-sep" aria-hidden="true">›</span>
-                <span>{route().host}</span>
-              </>
-            )}
-          </Show>
-        </nav>
-        <div class="catalogue__tools">
-          {/* Wide panes dissolve this group into the header line (`display:
-              contents`); a narrow pane collapses it behind one trigger. The
-              tools move, they are never removed. */}
-          <div class="catalogue__overflow">
-            <button
-              type="button"
-              class="catalogue__overflow-trigger"
-              data-testid="catalogue-overflow"
-              aria-haspopup="menu"
-              aria-expanded={toolsOpen()}
-              aria-label="More network tools"
-              onClick={() => setToolsOpen((open) => !open)}
-            >
-              <span aria-hidden="true">⋯</span>
-            </button>
-            <div class="catalogue__overflow-items" data-open={String(toolsOpen())}>
-              <Show when={props.route.kind === "network"}>
-                <button
-                  type="button"
-                  class="catalogue__icon-tool"
-                  data-testid="catalogue-refresh"
-                  aria-label="Refresh"
-                  title="Refresh"
-                  disabled={discoveryState().kind === "looking"}
-                  onClick={() => void controller.refreshDiscovery().then(reload).catch(fail)}
-                >
-                  <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-                    <path d={phosphorPaths.arrowClockwise} />
-                  </svg>
-                </button>
-                <Show when={discoveryState().kind === "looking"}>
-                  <button
-                    type="button"
-                    class="catalogue__tool"
-                    data-testid="catalogue-stop"
-                    onClick={() => void controller.stopDiscovery().then(reload).catch(fail)}
-                  >
-                    Stop search
-                  </button>
-                </Show>
-              </Show>
-            </div>
-          </div>
-          <Show when={props.route.kind === "network"}>
-            <button
-              type="button"
-              class="catalogue__tool"
-              data-testid="catalogue-connect"
-              onClick={() => props.onNetworkLocation(defaultSftpNetworkLocationDraft())}
-            >
-              Connect to server…
-            </button>
-            {filterField()}
-          </Show>
+      <NetworkHeader side={props.side} title="Network" onPlaces={props.onPlaces} />
+      <Show when={props.route.kind === "network"} fallback={
+        <button type="button" class="net-link net-back" data-testid="catalogue-back" onClick={props.onBack}>
+          <NetworkIcon name="back" /> Back
+        </button>
+      }>
+        <div class="net-tools">
+          {filterField()}
+          <button type="button" class="net-primary" data-testid="catalogue-connect"
+            onClick={() => connectAddress(filterText())}><NetworkIcon name="plus" /> Connect…</button>
         </div>
-      </header>
-
+      </Show>
+      <div class="net-scroll">
       {/* N03's host header block: who this server is, and the three controls
           that act on its share list, on one line. */}
       <Show when={props.route.kind === "server" ? props.route : null}>
         {(route) => (
           <section class="catalogue__host" data-testid="catalogue-host">
             <span class="catalogue__host-main">
-              <svg class="catalogue__host-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-                <path d={phosphorPaths.provNetwork} />
-              </svg>
-              {/* The reference writes the host and its protocol on one line. */}
+              <NetworkIcon name="server" />
               <span class="catalogue__host-line">
-                <span class="catalogue__host-name">{route().host}</span>
-                <span class="catalogue__host-tag">SMB</span>
+                <span class="catalogue__host-name">{server()?.label ?? route().host}</span>
+                <span class="catalogue__host-tag">{route().host}</span>
               </span>
             </span>
             <span class="catalogue__host-tools">
               <button
                 type="button"
-                class="catalogue__icon-tool"
+                class="net-link"
                 data-testid="catalogue-share-refresh"
                 aria-label="Refresh shares"
                 title={shareView().retryReason ?? "Refresh shares"}
@@ -790,13 +874,11 @@ export function CataloguePanel(props: CataloguePanelProps) {
                   if (current) void controller.browseShares(current).then(reload).catch(fail);
                 }}
               >
-                <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-                  <path d={phosphorPaths.arrowClockwise} />
-                </svg>
+                <NetworkIcon name="refresh" />
               </button>
               <button
                 type="button"
-                class="catalogue__tool"
+                class="net-link"
                 data-testid="catalogue-server-signin"
                 disabled={signingIn()}
                 onClick={() => void signInCurrentServer()}
@@ -805,37 +887,18 @@ export function CataloguePanel(props: CataloguePanelProps) {
               </button>
               <button
                 type="button"
-                class="catalogue__tool"
+                class="net-link"
                 data-testid="catalogue-manual-share"
                 onClick={() => props.onNetworkLocation({
                   type: "smb", host: route().host, share: "", intent: "connect", focusField: "share",
                 })}
               >
-                Enter share…
+                <NetworkIcon name="plus" /> Enter share name
               </button>
               {filterField()}
             </span>
           </section>
         )}
-      </Show>
-
-      <Show when={props.route.kind === "network"}>
-        <div class="catalogue__views" role="tablist" aria-label="Network views">
-          <For each={VIEWS}>
-            {(entry) => (
-              <button
-                type="button"
-                role="tab"
-                class="catalogue__view"
-                data-testid={catalogueViewTestId(entry.view)}
-                aria-selected={props.route.kind === "network" && props.route.view === entry.view}
-                onClick={() => void controller.selectView(entry.view, props.route).then(routeChanged).catch(fail)}
-              >
-                {entry.label}
-              </button>
-            )}
-          </For>
-        </div>
       </Show>
 
       {/* Discovery is a Network-route fact; a Server route shows only its own
@@ -867,7 +930,7 @@ export function CataloguePanel(props: CataloguePanelProps) {
           </p>
         </Show>
       </Show>
-      <Show when={projection()?.truncated}>
+      <Show when={groups()?.truncated}>
         <p class="catalogue__status" role="status">
           Only retained results are searched. Enter an address to reach a server that is not listed.
         </p>
@@ -920,8 +983,10 @@ export function CataloguePanel(props: CataloguePanelProps) {
               <Show when={shareView().incomplete}>
                 <h3 class="catalogue__known-heading">Known shares</h3>
               </Show>
-              <table class="catalogue__table catalogue__table--shares">
-                <thead>
+              <div class="net-group"><strong>Windows shares</strong>{serverShares().length}</div>
+              <table class="catalogue__table catalogue__table--shares net-table">
+                <colgroup><col /><col class="net-status-col" /><col class="net-action-col" /></colgroup>
+                <thead class="visually-hidden">
                   <tr>
                     <th scope="col" class="catalogue__share-name">Share</th>
                     <th scope="col" class="catalogue__state">Status</th>
@@ -939,19 +1004,18 @@ export function CataloguePanel(props: CataloguePanelProps) {
                         tabIndex={cursor() === share.address ? 0 : -1}
                         aria-label={shareRowAriaLabel(share)}
                         onFocus={() => { lastFocusedRowId = share.address; setCursor(share.address); }}
-                        onDblClick={() => openShare(share)}
+                        onClick={event => { if (event.detail < 2 && !(event.target as Element).closest("button")) openShare(share); }}
                         onContextMenu={(event) => { event.preventDefault(); setCursor(share.address); openMenu(share.address); }}
                       >
                         <td class="catalogue__share-name">
-                          <svg class="catalogue__row-glyph" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-                            <path d={phosphorPaths.dir} />
-                          </svg>
-                          {share.share}
+                          <NetworkIcon name="folder" />
+                          <span class="catalogue__name-stack"><span class="catalogue__name">{share.share}</span>
+                            <span class="catalogue__secondary">{share.address}</span></span>
                         </td>
                         <td class="catalogue__state" data-tone={shareRowState(share).tone}>
                           <span class="catalogue__state-inner">
-                            <span class="catalogue__status-dot" aria-hidden="true" />
-                            {shareRowState(share).text}
+                            <Show when={share.mounts.length}><NetworkIcon name="ok" /></Show>
+                            {share.mounts.length ? shareRowState(share).text : "Open folder"}
                           </span>
                         </td>
                         <td class="catalogue__actions">
@@ -978,7 +1042,11 @@ export function CataloguePanel(props: CataloguePanelProps) {
                   These are previously known locations, not a complete server listing.
                 </p>
               </Show>
-              <p class="catalogue__footer">
+              <Show when={alternatives().length}>
+                <div class="net-group"><strong>Other ways to connect</strong></div>
+                <EndpointList items={alternatives()} other />
+              </Show>
+              <p class="catalogue__footer visually-hidden">
                 {shareView().incomplete
                   ? `${serverShares().length} known ${serverShares().length === 1 ? "share" : "shares"} · Browse incomplete`
                   : `${serverShares().length} ${serverShares().length === 1 ? "share" : "shares"}`}
@@ -986,116 +1054,55 @@ export function CataloguePanel(props: CataloguePanelProps) {
           </>
         </Show>
       }>
-        <table class="catalogue__table">
-          <thead>
-            <tr>
-              <th scope="col" class="catalogue__name-cell">Name</th>
-              <th scope="col" class="catalogue__type">
-                {catalogueTypeHeading(props.route.kind === "network" ? props.route.view : "saved_connected")}
-              </th>
-              <th scope="col" class="catalogue__state">Status</th>
-              <th scope="col" class="catalogue__actions"><span class="visually-hidden">Actions</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            <For each={rows()}>
-              {(row) => (
-                <tr
-                  class="catalogue__row"
-                  classList={{ "catalogue__row--cursor": cursor() === row.id }}
-                  data-row-id={row.id}
-                  tabIndex={cursor() === row.id ? 0 : -1}
-                  aria-label={catalogueRowAriaLabel(row)}
-                  onFocus={() => {
-                    lastFocusedRowId = row.id;
-                    setCursor(row.id);
-                    // An endpoint Helm cannot reach explains itself where it
-                    // stands; anything else keeps the panel closed.
-                    setDetailId(unsupportedRowDetail(row) == null ? null : row.id);
-                  }}
-                  onDblClick={() => activate(row)}
-                  onContextMenu={(event) => { event.preventDefault(); setCursor(row.id); openMenu(row.id); }}
-                >
-                  <td class="catalogue__name-cell">
-                    <svg class="catalogue__row-glyph" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-                      <For each={providerGlyph(catalogueRowGlyph(row)).paths}>{(path) => <path d={path} />}</For>
-                    </svg>
-                    <span class="catalogue__name-stack">
-                      <span class="catalogue__name">{row.label}</span>
-                      <span class="catalogue__secondary">{catalogueRowSecondary(row)}</span>
-                      <span class="catalogue__secondary catalogue__secondary--protocol">{catalogueTypeLabel(row)}</span>
-                    </span>
-                  </td>
-                  <td class="catalogue__type" title={catalogueTypeScheme(row)}>{catalogueTypeLabel(row)}</td>
-                  <td class="catalogue__state" data-tone={catalogueRowState(row).tone}>
-                    <span class="catalogue__state-inner">
-                      <span class="catalogue__status-dot" aria-hidden="true" />
-                      {catalogueRowState(row).text}
-                    </span>
-                  </td>
-                  <td class="catalogue__actions">
-                    <RowMenu id={row.id} label={row.label} items={rowMenuItems(row)} />
-                  </td>
-                </tr>
-              )}
-            </For>
-          </tbody>
-        </table>
-
-        <Show when={props.route.kind === "network" && props.route.view === "saved_connected"}>
-          <button
-            type="button"
-            class="catalogue__browse-nearby"
-            data-testid="catalogue-browse-nearby"
-            onClick={() => void controller.selectView("nearby", props.route).then(routeChanged).catch(fail)}
-          >
-            <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-              <circle cx="128" cy="128" r="104" fill="none" stroke="currentColor" stroke-width="16" />
-              <path d={phosphorPaths.plus} transform="translate(51.2 51.2) scale(.6)" />
-            </svg>
-            Browse nearby servers
+        <Show when={addressOffer()}>{label => <div class="net-first net-address-offer">
+          <div class="net-group"><strong>Address</strong></div>
+          <button type="button" onClick={() => connectAddress(filterText(), true)}>
+            <NetworkIcon name="net" /><span>{label()}</span><NetworkIcon name="next" />
           </button>
-        </Show>
-
-        <Show when={catalogueEmptyState({ rows: rows(), filter: routeFilter(), discovery: discoveryState() })}>
-          {(state) => (
-            <div class="catalogue__empty catalogue__empty--centred" data-testid="catalogue-empty" data-empty-kind={state().kind}>
-              {/* Three machines and the links between them — the reference's
-                  own figure, drawn from role tokens rather than an image. */}
-              <svg class="catalogue__empty-art" viewBox="0 0 96 64" aria-hidden="true" fill="none">
-                <path d="M48 20 V32 M20 32 V40 M76 32 V40 M20 32 H76" stroke="currentColor" stroke-width="2" />
-                <rect x="34" y="4" width="28" height="18" rx="3" stroke="currentColor" stroke-width="2" />
-                <rect x="6" y="40" width="28" height="18" rx="3" stroke="currentColor" stroke-width="2" />
-                <rect x="62" y="40" width="28" height="18" rx="3" stroke="currentColor" stroke-width="2" />
-              </svg>
-              <p class="catalogue__empty-title">{state().title}</p>
-              <p class="catalogue__empty-hint">{state().hint}</p>
-              <div class="catalogue__empty-actions">
-                <Show when={state().actions.includes("connect")}>
-                  <button type="button" class="catalogue__tool catalogue__tool--primary" data-testid="catalogue-empty-connect"
-                    onClick={() => props.onNetworkLocation(defaultSftpNetworkLocationDraft())}>
-                    <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-                      <path d={phosphorPaths.monitor} />
-                    </svg>
-                    Connect to server…
-                  </button>
-                </Show>
-                <Show when={state().actions.includes("refresh")}>
-                  <button type="button" class="catalogue__tool" data-testid="catalogue-empty-refresh"
-                    onClick={() => void controller.refreshDiscovery().then(reload).catch(fail)}>Refresh</button>
-                </Show>
-                <Show when={state().actions.includes("clear-filter")}>
-                  <button type="button" class="catalogue__tool" data-testid="catalogue-clear-filter"
-                    onClick={() => { setDraftFilter(""); commitFilter(""); }}>Clear filter</button>
-                </Show>
-              </div>
-              <Show when={state().kind === "empty"}>
-                <p class="catalogue__empty-hint">Some servers do not advertise themselves.</p>
-              </Show>
+        </div>}</Show>
+        <Show when={groups()}>
+          <Show when={groups()?.saved.length}>
+            <div class="net-group"><strong>Saved locations</strong>{groups()?.saved.length}
+              <button type="button" class="net-link" onClick={() => props.onManageSaved?.()}>Manage</button>
             </div>
-          )}
+            <EndpointList items={groups()!.saved} />
+          </Show>
+          <Show when={groups()?.connected.length}>
+            <div class="net-group"><strong>Connected this session</strong>{groups()?.connected.length}</div>
+            <EndpointList items={groups()!.connected} />
+          </Show>
+          <Show when={rows().length === 0 && !filterText().trim()} fallback={
+            <>
+              <div class="net-group"><strong>Nearby servers</strong>{nearby().length}<DiscoveryAction /></div>
+              <EndpointList items={nearby()} nearby />
+              <Show when={!nearby().length && discoveryState().kind !== "looking" && !addressOffer() && (!filterText() || !rows().length)}>
+                <p class="catalogue__status">{filterText() ? "No locations match this filter." : "No servers found nearby."}</p>
+              </Show>
+            </>
+          }>
+            <section class="net-first" data-testid="catalogue-empty">
+              <h2>Open a network folder</h2>
+              <p>{discovery()?.status.state === "complete" ? "No servers found nearby. Try again or paste an address above." : "Choose a server nearby or paste an address above."}</p>
+              <Show when={discoveryState().kind === "looking"} fallback={
+                <button type="button" data-testid="catalogue-refresh"
+                  onClick={() => void controller.refreshDiscovery().then(reload).catch(fail)}>
+                  <NetworkIcon name="net" /><span>Find nearby servers<small>Look for file servers on this network</small></span><NetworkIcon name="next" />
+                </button>}>
+                <DiscoveryAction />
+              </Show>
+              <button type="button" onClick={() => props.onNetworkLocation({ type: "smb", host: "", share: "", intent: "connect" })}>
+                <NetworkIcon name="share" /><span>I have a shared folder address<small>{String.raw`\\server\share`}</small></span><NetworkIcon name="next" />
+              </button>
+              <button type="button" onClick={() => connectAddress("")}>
+                <NetworkIcon name="terminal" /><span>I use a server address<small>SFTP, WebDAV, FTPS or FTP</small></span><NetworkIcon name="next" />
+              </button>
+            </section>
+          </Show>
+          <Show when={filterText()}>
+            <button type="button" class="net-link" data-testid="catalogue-clear-filter" onClick={() => { root?.focus(); commitFilter(""); }}>Clear filter</button>
+          </Show>
         </Show>
-
+      </Show>
         <Show when={detailRow()}>
           {(row) => (
             <section class="catalogue__detail" data-testid="catalogue-detail" aria-label={`${row().label} details`}>
@@ -1136,8 +1143,8 @@ export function CataloguePanel(props: CataloguePanelProps) {
           )}
         </Show>
 
-        <p class="catalogue__footer">{catalogueFooter()}</p>
-      </Show>
+      </div>
+      <NetworkFooter side={props.side} count={props.route.kind === "network" ? catalogueFooter() : undefined} />
       <Show when={busy()}>
         <p class="catalogue__status" role="status">Working…</p>
       </Show>

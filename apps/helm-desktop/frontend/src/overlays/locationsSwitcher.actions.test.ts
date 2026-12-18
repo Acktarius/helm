@@ -5,7 +5,7 @@ import { matchSwitcherActions } from "./locationsSwitcher";
 
 describe("matchSwitcherActions", () => {
   it("offers every action when nothing is typed", () => {
-    expect(matchSwitcherActions("")).toEqual(["browse", "trash", "favorites", "connect", "manage"]);
+    expect(matchSwitcherActions("")).toEqual(["trash", "browse", "favorites", "connect", "manage"]);
   });
 
   it("finds an action by any part of its label, ignoring case", () => {

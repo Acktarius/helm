@@ -463,6 +463,7 @@ import "./styles/editSessions.css";
 import "./styles/folderTree.css";
 import "./styles/history.css";
 import "./styles/forms.css";
+import "./panel/network.css";
 
 /**
  * Warning-triangle icon shared by the two shell-level failure states
@@ -587,10 +588,12 @@ function Pane(props: {
   /** Everything a Network/Server route body needs from the shell. */
   catalogue: {
     revision: number;
-    onBack: () => void;
-    onNetworkLocation: (draft: NetworkLocationDraft) => void;
+    onBack: (pane: PaneSide) => void;
+    onNetworkLocation: (draft: NetworkLocationDraft, pane: ExecutedPane) => void;
+    onManageSaved: (pane: ExecutedPane, nickname?: string) => void;
     onChooseMount: (pane: PaneSide, target: OpenTarget, candidates: CatalogueMount[]) => void;
-    onOpened: () => void;
+    onOpened: (pane: PaneSide, draft?: NetworkLocationDraft) => void;
+    saveAction: (pane: PaneSide, tab: number, path: string) => (() => void) | undefined;
     onOpenFailure: (pane: PaneSide, target: OpenTarget, error: unknown) => void;
   };
   /**
@@ -882,10 +885,12 @@ function Pane(props: {
                       revision={props.catalogue.revision}
                       commandGateway={coreCommands}
                       refreshWorkspace={props.refreshWorkspace}
-                      onBack={props.catalogue.onBack}
-                      onNetworkLocation={props.catalogue.onNetworkLocation}
+                      onBack={() => props.catalogue.onBack(props.pane.side)}
+                      onNetworkLocation={(draft) => props.catalogue.onNetworkLocation(draft, props.pane.side)}
+                      onPlaces={props.onDriveMenu}
+                      onManageSaved={name => props.catalogue.onManageSaved(props.pane.side, name)}
                       onChooseMount={props.catalogue.onChooseMount}
-                      onOpened={props.catalogue.onOpened}
+                      onOpened={draft => props.catalogue.onOpened(props.pane.side, draft)}
                       onOpenFailure={props.catalogue.onOpenFailure}
                     />
                   }
@@ -953,6 +958,7 @@ function Pane(props: {
                 capacityPending={props.capacityPending}
                 side={props.pane.side}
                 onDriveMenu={props.onDriveMenu}
+                onSaveLocation={props.catalogue.saveAction(props.pane.side, fileTab().tab, fileTab().path)}
                 onFavorites={props.onFavorites}
                 favoritesPickerBinding={props.favoritesPickerBinding}
                 commandGateway={coreCommands}
@@ -1617,12 +1623,33 @@ function App(props: AppProps) {
     })();
   }
 
+  type ShortcutOffer = { tab: number; path: string; draft: NetworkLocationDraft };
+  const [shortcutOffers, setShortcutOffers] = createSignal<Partial<Record<PaneSide, ShortcutOffer>>>({});
+  function networkOpened(pane: PaneSide, draft?: NetworkLocationDraft) {
+    setShortcutOffers(previous => ({ ...previous, [pane]: undefined }));
+    handleExecutedCommand("locations.open", pane, { refresh: false });
+    void refreshWorkspaceForChrome().then(ws => {
+      const current = ws[pane].tabs.find(tab => tab.tab === ws[pane].active_tab);
+      if (!current?.path || !draft || !fileTabSnapshot(current)) return;
+      const offer: ShortcutOffer = {
+        tab: current.tab, path: current.path, draft: { ...draft, addressInput: undefined, connectImmediately: false, intent: "save" },
+      };
+      setShortcutOffers(previous => ({ ...previous, [pane]: offer }));
+    }).catch(error => setMessage(String(error)));
+  }
+
   const catalogueShell = {
     get revision() {
       return locationsRevision();
     },
-    onBack: () => void activateShellCommand("nav.history_back"),
-    onNetworkLocation: (draft: NetworkLocationDraft) => setNetworkLocationDraft(draft),
+    onBack: (pane: PaneSide) => void focusTrashPane(pane).then(() => {
+      if (resolveActiveSide() === pane) void activateShellCommand("nav.history_back");
+    }),
+    onNetworkLocation: (draft: NetworkLocationDraft, pane: ExecutedPane) => {
+      setLocationsPane(pane);
+      setNetworkLocationDraft(draft);
+    },
+    onManageSaved: openSavedLocations,
     onChooseMount: (pane: PaneSide, target: OpenTarget, candidates: CatalogueMount[]) =>
       setMountChoice({
         title: target.label,
@@ -1633,8 +1660,14 @@ function App(props: AppProps) {
         pane,
         focusSelector: catalogueRowSelector(pane, target.id),
       }),
-    onOpened: () => {
-      handleExecutedCommand("locations.open");
+    onOpened: networkOpened,
+    saveAction(pane: PaneSide, tab: number, path: string) {
+      const offer = shortcutOffers()[pane];
+      if (!offer || offer.tab !== tab || offer.path !== path) return undefined;
+      return () => {
+        setLocationsPane(pane);
+        setNetworkLocationDraft(offer.draft);
+      };
     },
     /**
      * A refused open. When core refused because the endpoint is mounted more
@@ -1865,6 +1898,11 @@ function App(props: AppProps) {
   // Connection manager (phase-7-iii). Palette-opened via connections.manager_open;
   // no default chord (V2 D12).
   const [connectionsOpen, setConnectionsOpen] = createSignal(false);
+  const [managerTarget, setManagerTarget] = createSignal<{ pane: ExecutedPane; nickname?: string }>();
+  function openSavedLocations(pane: ExecutedPane, nickname?: string) {
+    setManagerTarget({ pane, nickname });
+    setConnectionsOpen(true);
+  }
   // Properties / Open With dialog (desktop-file-tools). Opened after the
   // `file.properties` / `file.open_with` UI entry command executes; the
   // purpose doubles as the open flag so only one file tool is ever up.
@@ -4869,9 +4907,7 @@ function App(props: AppProps) {
       && assistedShare != null
       && modalInputs.includes(assistedShare)
       && assistedShare?.value === ""
-      && assistedAutoReconnect != null
-      && modalInputs.includes(assistedAutoReconnect)
-      && assistedAutoReconnect.type === "checkbox"
+      && assistedAutoReconnect == null
       && document.activeElement === assistedShare;
     if (!observed.assistedDialog || assistedShare == null || networkDialog == null) {
       console.error("networking autorun: unmounted SMB row did not open the focused dialog");
@@ -4989,7 +5025,7 @@ function App(props: AppProps) {
     const sftpType = sftpDialog.querySelector<HTMLSelectElement>(
       '[data-testid="network-location-type"]',
     );
-    sftpDialog.querySelector<HTMLInputElement>('[data-testid="network-location-save-location"]')?.click();
+    sftpDialog.querySelector<HTMLButtonElement>('[data-testid="network-location-save-only"]')?.click();
     const nickname = sftpDialog.querySelector<HTMLInputElement>(
       '[data-testid="network-location-nickname"]',
     );
@@ -5075,7 +5111,7 @@ function App(props: AppProps) {
         || identity.includes("secret");
     });
     observed.manualDialog = manualDialog != null
-      && manualType?.value === "sftp"
+      && manualType?.value === ""
       && manualAddress != null
       && !observed.manualCredentialsPresent
       && !locationsOpen()
@@ -5088,7 +5124,7 @@ function App(props: AppProps) {
 
     manualAddress.value = fixture.manualSftpAddress;
     manualAddress.dispatchEvent(new InputEvent("input", { bubbles: true }));
-    manualDialog.querySelector<HTMLInputElement>('[data-testid="network-location-save-location"]')?.click();
+    manualDialog.querySelector<HTMLButtonElement>('[data-testid="network-location-save-only"]')?.click();
     const manualNickname = manualDialog.querySelector<HTMLInputElement>(
       '[data-testid="network-location-nickname"]',
     );
@@ -5634,9 +5670,11 @@ function App(props: AppProps) {
   }
 
   function closeConnectionsOverlay() {
+    const pane = managerTarget()?.pane ?? resolveLocationsPane();
+    setManagerTarget(undefined);
     void dismissConnections({
       clearOpen: () => setConnectionsOpen(false),
-      focusPane: () => focusPaneRows(resolveActiveSide()),
+      focusPane: () => focusPaneRows(pane),
     });
   }
 
@@ -7628,20 +7666,25 @@ function App(props: AppProps) {
           onConfirm={(commandId) => {
             const pane = locationsPane();
             setLocationsOpen(false);
-            handleExecutedCommand(commandId);
-            if (commandId === "trash.open") {
+            const focusRoute = commandId === "trash.open" || commandId === "locations.browse_network";
+            // Solid coalesces same-tick refetches. Await the one refresh that mounts the new pane.
+            handleExecutedCommand(commandId, pane, { refresh: !focusRoute });
+            if (focusRoute) {
               void refreshWorkspaceForChrome()
-                .then((fresh) => focusTrashPane(pane, fresh[pane].active_tab).then(() => focusPaneRows(pane)))
-                .catch(() => undefined);
+                .then(async fresh => {
+                  await focusTrashPane(pane, fresh[pane].active_tab);
+                  focusPaneRows(pane);
+                })
+                .catch(reason => setMessage(String(reason)));
             }
           }}
           onNetworkLocation={(draft) => {
             setLocationsOpen(false);
             setNetworkLocationDraft(draft);
           }}
-          onManageSaved={() => {
+          onManageSaved={(nickname) => {
             setLocationsOpen(false);
-            setConnectionsOpen(true);
+            openSavedLocations(locationsPane(), nickname);
           }}
           onFavorites={() => {
             const pane = locationsPane();
@@ -7669,15 +7712,25 @@ function App(props: AppProps) {
           <AddNetworkLocationOverlay
             initialDraft={draft()}
             pane={locationsPane()}
+            onPlaces={() => { setNetworkLocationDraft(null); void driveMenuFor(locationsPane()); }}
+            onBrowseServer={async host => {
+              const pane = locationsPane();
+              await coreCommands.dispatch({ NavigateRoute: { pane, route: { kind: "server", host, filter: "", cursor: null } } });
+              await refreshWorkspaceForChrome();
+            }}
             writeClipboard={networkingAutorunActive()
               ? async (text) => {
                 setNetworkingClipboard(text);
               }
               : undefined}
-            onMutation={(id) =>
-              handleExecutedCommand(id, undefined, { refresh: false })
-            }
-            onOpened={() => handleExecutedCommand("locations.connect", locationsPane())}
+            onMutation={(id) => {
+              setLocationsRevision(revision => revision + 1);
+              if (id.startsWith("connections.")) {
+                setShortcutOffers(previous => ({ ...previous, [locationsPane()]: undefined }));
+              }
+              handleExecutedCommand(id, undefined, { refresh: false });
+            }}
+            onOpened={draft => networkOpened(locationsPane(), draft)}
             onClose={() => setNetworkLocationDraft(null)}
           />
         )}
@@ -7916,24 +7969,56 @@ function App(props: AppProps) {
       </Show>
       <Show when={connectionsOpen()}>
         <ConnectionsOverlay
+          pane={managerTarget()?.pane ?? resolveLocationsPane()}
+          initialNickname={managerTarget()?.nickname}
+          onPlaces={() => {
+            const pane = managerTarget()?.pane ?? resolveLocationsPane();
+            closeConnectionsOverlay();
+            void driveMenuFor(pane);
+          }}
+          onOpenLocation={async (entry) => {
+            const pane = managerTarget()?.pane ?? resolveLocationsPane();
+            if (entry.connected) {
+              try {
+                await coreCommands.execute("locations.open", { id: entry.location_id, pane });
+              } catch (reason) {
+                const candidates = ambiguousMountCandidates(reason);
+                if (!candidates) throw reason;
+                closeConnectionsOverlay();
+                setMountChoice({ title: entry.nickname, address: entry.host, candidates, pane,
+                  focusSelector: '[data-testid="' + paneDriveMenuTestId(pane) + '"]' });
+                return;
+              }
+            } else {
+              closeConnectionsOverlay();
+              setLocationsPane(pane);
+              setNetworkLocationDraft({ ...editLocationDraft(entry), intent: "connect", connectImmediately: true });
+              return;
+            }
+            closeConnectionsOverlay();
+            handleExecutedCommand("locations.open", pane);
+          }}
           resumeOnMount
-          onMutation={(id) =>
-            handleExecutedCommand(id, undefined, { refresh: false })
-          }
+          onMutation={(id) => {
+            setLocationsRevision(revision => revision + 1);
+            handleExecutedCommand(id, undefined, { refresh: false });
+          }}
           // Add/Edit route into the one shared editor instead of a second
           // address form (task 5.6); the manager closes so the two modal steps
           // never stack.
           onAddLocation={() => {
+            const pane = managerTarget()?.pane;
             closeConnectionsOverlay();
             // The invoking pane is the active side the manager was opened
             // from; without this the editor reads a stale/default pane and the
             // attempt targets a read-only half (RI-3).
-            setLocationsPane(resolveLocationsPane());
+            setLocationsPane(pane ?? resolveLocationsPane());
             setNetworkLocationDraft(addLocationDraft());
           }}
           onEditLocation={(entry) => {
+            const pane = managerTarget()?.pane;
             closeConnectionsOverlay();
-            setLocationsPane(resolveLocationsPane());
+            setLocationsPane(pane ?? resolveLocationsPane());
             setNetworkLocationDraft(editLocationDraft(entry));
           }}
           // A refused Disconnect points at the existing queue. Nothing is

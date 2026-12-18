@@ -580,7 +580,8 @@ test.describe("network connections — native product loop", () => {
 
     await test.step("N07 SFTP setup shows Port and Starting folder, with no empty Advanced", async () => {
       await openEditor(driver, "left");
-      expect(await driver.inputValue('[data-testid="network-location-type"]')).toBe("sftp");
+      expect(await driver.inputValue('[data-testid="network-location-type"]')).toBe("");
+      await driver.pickOption('[data-testid="network-location-type"]', "sftp");
       await driver.exists('[data-testid="network-location-port"]');
       await driver.exists('[data-testid="network-location-remote-root"]');
       const labels = await driver.texts(`${overlay} label`);
@@ -590,7 +591,7 @@ test.describe("network connections — native product loop", () => {
       expect(await driver.count(`${overlay} details`)).toBe(0);
       expect((await driver.text(overlay)).toLowerCase()).not.toContain("advanced");
       // The captured target pane is visible, not implied.
-      expect(await driver.text('[data-testid="network-location-pane"]')).toBe("left");
+      expect(await driver.text('[data-testid="network-location-pane"]')).toContain("left pane");
       record.sftpFields = { port: "visible", startingFolder: "visible", advancedDisclosure: "omitted" };
     });
 
@@ -636,15 +637,12 @@ test.describe("network connections — native product loop", () => {
     });
 
     await test.step("switching protocol retains each draft", async () => {
+      await driver.setInput('[data-testid="network-location-address"]', "nas");
       await driver.pickOption('[data-testid="network-location-type"]', "smb");
       await driver.exists('[data-testid="network-location-share"]');
       expect(await driver.count('[data-testid="network-location-port"]')).toBe(0);
-      await driver.setInput('[data-testid="network-location-address"]', "\\\\nas\\public");
-      await expect
-        .poll(() => driver.inputValue('[data-testid="network-location-share"]'), {
-          timeout: ASSERT_TIMEOUT_MS,
-        })
-        .toBe("public");
+      await driver.setInput('[data-testid="network-location-share"]', "public");
+      expect(await driver.inputValue('[data-testid="network-location-share"]')).toBe("public");
       // SMB's disclosure carries the real OS plan; it is never an empty shell.
       expect(await driver.text(`${overlay} summary`)).toBe("Connection details");
       await driver.pickOption('[data-testid="network-location-type"]', "sftp");
@@ -680,12 +678,9 @@ test.describe("network connections — native product loop", () => {
 
     await test.step("N07 Save only persists a shortcut, never connects, and stores no secret", async () => {
       await driver.setInput('[data-testid="network-location-address"]', SAVE_ONLY_ADDRESS);
-      await driver.click('[data-testid="network-location-save-location"]');
-      await expect
-        .poll(() => driver.checked('[data-testid="network-location-save-location"]'), {
-          timeout: ASSERT_TIMEOUT_MS,
-        })
-        .toBe(true);
+      await driver.click('[data-testid="network-location-save-only"]');
+      await driver.exists('[data-testid="network-location-nickname"]');
+      expect(await driver.count('[data-testid="network-location-connect"]')).toBe(0);
       await driver.setInput('[data-testid="network-location-nickname"]', SAVE_ONLY_NICKNAME);
       await driver.click('[data-testid="network-location-save-only"]');
       await expect
@@ -748,7 +743,7 @@ test.describe("network connections — native product loop", () => {
         await openEditor(driver, "left");
         await driver.pickOption('[data-testid="network-location-type"]', "smb");
         await driver.setInput('[data-testid="network-location-address"]', "smb://atheneum.local/storage");
-        await driver.click('[data-testid="network-location-save-location"]');
+        await driver.click('[data-testid="network-location-save-only"]');
         await driver.setInput('[data-testid="network-location-nickname"]', "Saved Storage");
       },
       () => closeEditor(driver),
@@ -840,71 +835,37 @@ test.describe("network connections — native product loop", () => {
     await test.step("selecting a record reveals its address, state and start folder", async () => {
       await driver.click('[data-testid="connections-row-Offsite SFTP"]');
       await expect
-        .poll(() => driver.text('[data-testid="connections-detail-summary"]'), {
+        .poll(() => driver.text('[data-testid="connections-copy-address"]'), {
           timeout: ASSERT_TIMEOUT_MS,
         })
         .toContain("e2e-user@offsite-sftp.example:2222");
-      const summary = await driver.text('[data-testid="connections-detail-summary"]');
+      const summary = await driver.text('[data-testid="connections-copy-address"]');
       expect(summary).toContain("sftp");
-      expect(summary).toContain("start folder /incoming");
-      expect(await driver.text('[data-testid="connections-detail-connected"]')).toBe("not connected");
+      expect(summary).toContain("/incoming");
+      expect(await driver.text('[data-testid="connections-detail-connected"]')).toBe("Not connected");
       record.detail = summary;
     });
 
-    await test.step("a dirty edit asks before the record changes", async () => {
-      await driver.setInput('[data-testid="connections-nickname"]', "Offsite SFTP (edited)");
-      await expect
-        .poll(() => driver.count('[data-testid="connections-dirty-indicator"]'), {
-          timeout: ASSERT_TIMEOUT_MS,
-        })
-        .toBe(1);
-      await driver.click('[data-testid="connections-row-Saved Storage"]');
-      await expect
-        .poll(() => driver.count('[data-testid="connections-discard-confirm"]'), {
-          timeout: ASSERT_TIMEOUT_MS,
-        })
-        .toBe(1);
-      expect(await driver.text('[data-testid="connections-discard-confirm"]')).toContain(
-        "selecting another saved connection",
-      );
-      await driver.click('[data-testid="connections-discard-continue"]');
-      await driver.gone('[data-testid="connections-discard-confirm"]');
-      // Continue editing keeps the edit; the record did not change under it.
-      expect(await driver.inputValue('[data-testid="connections-nickname"]')).toBe(
-        "Offsite SFTP (edited)",
-      );
-      await driver.click('[data-testid="connections-row-Saved Storage"]');
-      await driver.click('[data-testid="connections-discard-confirm-btn"]');
-      await expect
-        .poll(() => driver.text('[data-testid="connections-detail-summary"]'), {
-          timeout: ASSERT_TIMEOUT_MS,
-        })
-        .toContain("Saved Storage");
-      record.dirtyEdit = { promptKind: "select", continueKeptEdit: true, discardSwitched: true };
+    await test.step("editing opens only the selected shortcut and Cancel leaves it intact", async () => {
+      await driver.click('[data-testid="connections-detail-edit"]');
+      await driver.exists('[data-testid="network-location-nickname"]');
+      expect(await driver.inputValue('[data-testid="network-location-nickname"]')).toBe("Offsite SFTP");
+      await driver.setInput('[data-testid="network-location-nickname"]', "Offsite SFTP (unsaved)");
+      expect(await driver.count('[data-testid="network-location-connect"]')).toBe(0);
+      await closeEditor(driver);
+      await openManager(driver);
+      await driver.click('[data-testid="connections-row-Offsite SFTP"]');
+      const current = connectionsOf(await driver.query("Connections")).find(entry => entry.id === offsiteId);
+      expect(current?.nickname).toBe("Offsite SFTP");
     });
 
-    await test.step("explicit Cancel reverts the edit and Save changes persists by stable id", async () => {
-      await driver.click('[data-testid="connections-row-Offsite SFTP"]');
-      await driver.setInput('[data-testid="connections-nickname"]', "Offsite SFTP (unsaved)");
-      await expect
-        .poll(() => driver.count('[data-testid="connections-dirty-indicator"]'), {
-          timeout: ASSERT_TIMEOUT_MS,
-        })
-        .toBe(1);
-      await driver.click('[data-testid="connections-form-cancel"]');
-      await expect
-        .poll(() => driver.inputValue('[data-testid="connections-nickname"]'), {
-          timeout: ASSERT_TIMEOUT_MS,
-        })
-        .toBe("Offsite SFTP");
-      expect(await driver.count('[data-testid="connections-dirty-indicator"]')).toBe(0);
+    await test.step("the startup switch persists by stable id", async () => {
       await driver.click('[data-testid="connections-auto-reconnect"]');
       await expect
         .poll(() => driver.checked('[data-testid="connections-auto-reconnect"]'), {
           timeout: ASSERT_TIMEOUT_MS,
         })
         .toBe(true);
-      await driver.click('[data-testid="connections-save"]');
       await expect
         .poll(
           async () =>
@@ -918,7 +879,8 @@ test.describe("network connections — native product loop", () => {
     });
 
     await test.step("rename keeps the stable id and rewrites only the label", async () => {
-      await driver.click('[data-testid="connections-rename-Offsite SFTP"]');
+      await driver.click('[data-testid="connections-row-Offsite SFTP"]');
+      await driver.page.keyboard.press("F2");
       await driver.setInput('[data-testid="connections-rename-input-Offsite SFTP"]', RENAMED_NICKNAME);
       await driver.click('[data-testid="connections-rename-save-Offsite SFTP"]');
       await expect
@@ -956,6 +918,7 @@ test.describe("network connections — native product loop", () => {
       "N16",
       async () => {
         await openManager(driver);
+        await driver.click('[data-testid="connections-row-Saved Storage"]');
         await driver.click('[data-testid="connections-disconnect-Saved Storage"]');
         await driver.exists('[data-testid="connections-disconnect-confirm"]');
       },
@@ -967,6 +930,7 @@ test.describe("network connections — native product loop", () => {
       "N21",
       async () => {
         await openManager(driver);
+        await driver.click(`[data-testid="connections-row-${RENAMED_NICKNAME}"]`);
         await driver.click(`[data-testid="connections-delete-${RENAMED_NICKNAME}"]`);
         await driver.exists('[data-testid="connections-delete-confirm"]');
       },
@@ -993,6 +957,7 @@ test.describe("network connections — native product loop", () => {
     });
 
     await test.step("N21 confirmed Forget removes only the shortcut and keeps mount, files and credentials", async () => {
+      await driver.click(`[data-testid="connections-row-${RENAMED_NICKNAME}"]`);
       await driver.click(`[data-testid="connections-delete-${RENAMED_NICKNAME}"]`);
       await driver.exists('[data-testid="connections-delete-confirm"]');
       const text = await driver.text('[data-testid="connections-delete-confirm"]');
@@ -1054,6 +1019,7 @@ test.describe("network connections — native product loop", () => {
 
     await test.step("a real Disconnect detaches the mount and keeps the shortcut", async () => {
       await openManager(driver);
+      await driver.click('[data-testid="connections-row-Saved Storage"]');
       await driver.click('[data-testid="connections-disconnect-Saved Storage"]');
       await driver.click('[data-testid="connections-disconnect-confirm-btn"]');
       await expect

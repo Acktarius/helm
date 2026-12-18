@@ -298,7 +298,8 @@ describe("Trash pane regression guards (focus, Back, Locations row, FilePanel ro
     const browseIdx = overlaySrc.indexOf('data-testid="switcher-browse-network"');
     const trashIdx = overlaySrc.indexOf('data-testid="switcher-open-trash"');
     const footerIdx = overlaySrc.indexOf('<div class="locations-menu__footer">');
-    expect(trashIdx).toBeGreaterThan(browseIdx);
+    expect(trashIdx).toBeGreaterThan(overlaySrc.indexOf('aria-label="Known locations"'));
+    expect(browseIdx).toBeGreaterThan(footerIdx);
     expect(trashIdx).toBeLessThan(footerIdx);
     expect(overlaySrc.slice(footerIdx)).not.toContain('data-testid="switcher-open-trash"');
   });

@@ -1,5 +1,10 @@
 # Network locations redesign
 
+The [approved desktop prototype](network-prototype.html) supersedes the earlier
+screen layouts below. It shows the current Locations switcher, grouped Network
+pane, address entry and saved location manager. Its example servers and
+scenario buttons are for design review only.
+
 September 8, 2026 · **Design reference; browser implementation started September 12, 2026. Mockups remain proposed.**
 This extends workspace-refresh using its Daylight/Night identity. It preserves
 the approved shell and settings references. The user requested a better network

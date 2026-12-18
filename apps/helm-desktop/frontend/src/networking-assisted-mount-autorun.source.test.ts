@@ -11,7 +11,7 @@ describe("networking assisted-mount acceptance oracle", () => {
 
     expect(autorun).toContain("modalInputs.includes(assistedAddress)");
     expect(autorun).toContain("modalInputs.includes(assistedShare)");
-    expect(autorun).toContain("modalInputs.includes(assistedAutoReconnect)");
+    expect(autorun).toContain("assistedAutoReconnect == null");
     expect(autorun).toContain('assistedType?.value === "smb"');
     expect(autorun).toContain("assistedShare.value === assistedSmbShare");
     expect(autorun).toContain('[data-testid="add-network-location-overlay"]');

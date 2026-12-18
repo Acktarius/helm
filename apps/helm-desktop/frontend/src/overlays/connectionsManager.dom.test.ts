@@ -126,12 +126,12 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-function mount(controller: ConnectionsController) {
+function mount(controller: ConnectionsController, pane?: "left" | "right") {
   const host = document.createElement("div");
   document.body.append(host);
   mounted.push(
     render(
-      () => ConnectionsOverlay({ controller, onClose: () => undefined }),
+      () => ConnectionsOverlay({ controller, pane, resumeOnMount: !!pane, onClose: () => undefined }),
       host,
     ),
   );
@@ -165,6 +165,37 @@ async function click(testid: string): Promise<void> {
   el!.click();
   await settle();
 }
+
+describe("saved locations in the invoking pane", () => {
+  it("keeps arrow focus and selection on the same record across refresh and inner Escape", async () => {
+    const h = harness([COLD, WARM]);
+    const host = mount(h.controller, "right");
+    const focusId = () => document.activeElement?.getAttribute("data-record-id");
+    await waitFor(() => focusId() === COLD.id, "first saved location");
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    await waitFor(() => focusId() === WARM.id, "second saved location");
+    await h.controller.refresh();
+    await settle();
+    expect(host.querySelector(".net-detail h2")?.textContent).toBe(WARM.nickname);
+    await click("connections-delete-warm");
+    host.querySelector("dialog")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(host.querySelector("dialog")!.open).toBe(true);
+    expect(h.controller.snapshot().pendingForgetId).toBeNull();
+    expect(h.commands).toEqual([]);
+  });
+
+  it("changes startup for the selected SMB share without converting it to SFTP", async () => {
+    const share = conn({ id: "archive", kind: "smb", nickname: "Archive", share: "Files" });
+    const h = harness([share]);
+    mount(h.controller, "left");
+    await waitFor(() => document.activeElement?.getAttribute("data-record-id") === share.id, "saved share");
+    await click("connections-auto-reconnect");
+    expect(h.commands).toEqual([{ Execute: {
+      id: "connections.update",
+      args: { id: share.id, nickname: share.nickname, host: share.host, kind: "smb", share: "Files", auto_reconnect: true },
+    } }]);
+  });
+});
 
 describe("connections overlay list/detail", () => {
   it("loads the selected record's detail and keeps DOM focus on its stable id", async () => {

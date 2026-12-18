@@ -60,6 +60,21 @@ function executedCalls(executeCommand: ReturnType<typeof vi.fn>) {
 }
 
 describe("RG-3 an edit draft saves by stable id", () => {
+  it("keeps an edited name on the same saved record when its address also changes", async () => {
+    for (const draft of [sftpEdit, smbEdit]) {
+      const h = harness(draft);
+      if (draft.type === "smb") h.controller.setSmb({ nickname: "Shared archive" });
+      else h.controller.setSftp({ nickname: "Shared archive" });
+      if (draft.type === "smb") h.controller.setAddress("smb://nas.local/Other");
+      else h.controller.setAddress("files.local");
+      await h.controller.saveOnly();
+      expect(h.executeCommand).toHaveBeenCalledWith("connections.update", expect.objectContaining({
+        id: draft.savedId, nickname: "Shared archive",
+      }));
+      expect(h.connectEndpoint).not.toHaveBeenCalled();
+    }
+  });
+
   it("updates the SFTP record by id and never dispatches connections.save", async () => {
     const h = harness(sftpEdit);
     expect(h.controller.snapshot().saveLocation).toBe(true);

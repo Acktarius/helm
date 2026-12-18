@@ -834,6 +834,7 @@ export function createConnectionsController(deps: {
     // appeared, not by the nickname it claimed: a store that normalizes or
     // aliases the answer still hands back an id the detail can follow.
     const knownIds = new Set(state.connections.map((entry) => entry.id));
+    const existing = editingId ? findById(editingId) : undefined;
     const command: Command =
       editingId != null
         ? {
@@ -843,11 +844,16 @@ export function createConnectionsController(deps: {
                 id: editingId,
                 nickname: form.nickname,
                 host: form.host,
-                port: form.port,
-                username: form.username,
-                remote_root: form.remote_root,
                 auto_reconnect: form.auto_reconnect,
-                ...sftpAuthArgs(form),
+                ...(existing?.kind === "smb"
+                  ? { kind: "smb", share: existing.share }
+                  : {
+                      ...(existing?.kind && existing.kind !== "sftp" ? { kind: existing.kind } : {}),
+                      port: form.port,
+                      username: form.username,
+                      remote_root: form.remote_root,
+                      ...sftpAuthArgs(form),
+                    }),
               },
             },
           }

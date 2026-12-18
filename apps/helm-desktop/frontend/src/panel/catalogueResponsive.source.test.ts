@@ -16,61 +16,23 @@ const evidence = readFileSync(
   "utf8",
 );
 
-/** The catalogue's slice of the pane container query, at the narrow breakpoint. */
-function narrowRules(): string {
-  const start = styles.indexOf("@container file-pane (max-width: 30rem) {\n  .catalogue");
-  expect(start).toBeGreaterThan(-1);
-  let depth = 0;
-  for (let index = start; index < styles.length; index += 1) {
-    if (styles[index] === "{") depth += 1;
-    if (styles[index] === "}") {
-      depth -= 1;
-      if (depth === 0) return styles.slice(start, index + 1);
-    }
-  }
-  throw new Error("unterminated container block");
-}
+const network = readFileSync(new URL("./network.css", import.meta.url), "utf8");
 
 describe("narrow pane splits", () => {
-  it("keeps Name and Status and drops the Type column into the name's second line", () => {
-    const rules = narrowRules();
-    expect(rules).toMatch(/\.catalogue__type\s*\{[^}]*display:\s*none/s);
-    // The header cell must carry the column class too, or hiding the column
-    // leaves four header cells over three body cells.
-    // The header cell keeps the column class; only its wording follows the view.
-    expect(panel).toContain('<th scope="col" class="catalogue__type">');
-    expect(panel).toContain("catalogueTypeHeading(");
-    expect(panel).toContain('<td class="catalogue__type" title={catalogueTypeScheme(row)}>');
-    // `display: block` on a table cell would break the grid the column needs,
-    // so the truncation group must not claim this class.
-    expect(styles).not.toMatch(/\.catalogue__share-name,\s*\.catalogue__type\s*\{[^}]*display:\s*block/s);
-    expect(rules).toMatch(/\.catalogue__secondary--protocol\s*\{[^}]*display:\s*block/s);
-    // Name and Status are the two that must survive.
-    expect(rules).not.toMatch(/\.catalogue__name\s*\{[^}]*display:\s*none/s);
-    expect(rules).not.toMatch(/\.catalogue__state\s*\{[^}]*display:\s*none/s);
-    expect(rules).not.toMatch(/\.catalogue__share-name\s*\{[^}]*display:\s*none/s);
+  it("sizes the status and action columns against the available pane width", () => {
+    const narrow = network.slice(network.indexOf("@container network (max-width: 550px)"));
+    expect(narrow).toContain("td.catalogue__state");
+    expect(narrow).toContain("td.catalogue__actions");
+    expect(narrow).toContain(".net-split .shell-overlay__list");
+    expect(panel).not.toContain('class="catalogue__type"');
   });
 
-  it("gives search its own row and folds the secondary tools into one overflow", () => {
-    const rules = narrowRules();
-    // The filter now shares the header line (N02) and the host line (N03);
-    // both must still hand it a full row of its own when the pane is narrow.
-    expect(rules).toMatch(/\.catalogue__host\s*\{[^}]*flex-wrap:\s*wrap/s);
-    expect(rules).toMatch(/\.catalogue__host-tools\s*\{[^}]*flex-wrap:\s*wrap/s);
-    expect(panel).toContain("{filterField()}");
-    expect(rules).toMatch(/\.catalogue__filter\s*\{[^}]*order:\s*1/s);
-    expect(rules).toMatch(/\.catalogue__filter\s*\{[^}]*flex:\s*1\s*0\s*100%/s);
-    // Wide: the group dissolves into the toolbar. Narrow: one trigger owns it,
-    // so the tools are moved rather than deleted.
-    expect(styles).toMatch(/\.catalogue__overflow\s*\{[^}]*display:\s*contents/s);
-    expect(styles).toMatch(/\.catalogue__overflow-trigger\s*\{[^}]*display:\s*none/s);
-    expect(rules).toMatch(/\.catalogue__overflow-trigger\s*\{[^}]*display:\s*inline-flex/s);
-    expect(rules).toMatch(/\.catalogue__overflow-items\s*\{[^}]*display:\s*none/s);
-    expect(rules).toMatch(/\.catalogue__overflow-items\[data-open="true"\]\s*\{[^}]*display:\s*flex/s);
-    expect(panel).toContain('data-testid="catalogue-overflow"');
-    expect(panel).toContain('class="catalogue__overflow-items"');
+  it("keeps the search field and Connect together as the pane shrinks", () => {
+    expect(network).toMatch(/\.net-tools \.catalogue__filter\s*\{[^}]*min-width: 0/);
+    const tools = panel.slice(panel.indexOf('class="net-tools"'), panel.indexOf('class="net-scroll"'));
+    expect(tools).toContain("{filterField()}");
+    expect(tools).toContain('data-testid="catalogue-connect"');
   });
-
   it("never lets a catalogue pane push the workspace sideways", () => {
     const base = styles.match(/\.catalogue\s*\{[^}]*\}/s)?.[0] ?? "";
     expect(base).toContain("min-width: 0");
@@ -86,7 +48,7 @@ describe("long names, addresses and identifiers", () => {
     expect(styles).toMatch(/\.mount-choice__option-detail\s*\{[^}]*overflow-wrap:\s*anywhere/s);
     expect(styles).toMatch(/\.mount-choice__address\s*\{[^}]*overflow-wrap:\s*anywhere/s);
     // The truncated row still carries its full name to assistive tech.
-    expect(panel).toContain("aria-label={catalogueRowAriaLabel(row)}");
+    expect(panel).toContain("aria-label={catalogueRowAriaLabel(row) +");
     expect(panel).toContain("aria-label={shareRowAriaLabel(share)}");
     expect(panel).toContain('data-testid="catalogue-copy-address"');
   });
@@ -139,15 +101,8 @@ describe("the variant matrix handed to the native spec", () => {
 
 describe("server share rows stay compact and fixed height", () => {
   it("keeps Status in its own column on the same line as the share name", () => {
-    // Measured in the native run at a ~507px pane: Status wrapped below the
-    // share name and the row grew to 47px. NETWORKING: share rows remain
-    // compact and fixed height.
-    expect(panel).toContain('class="catalogue__table catalogue__table--shares"');
-    expect(styles).toMatch(/\.catalogue__table--shares\s+\.catalogue__row\s*\{[^}]*height:\s*var\(--row-height\)/s);
-    expect(styles).toMatch(/\.catalogue__table--shares\s+\.catalogue__row\s*\{[^}]*min-height:\s*0/s);
-    // A table row's `height` is a minimum, so the cells' own vertical padding
-    // would push the measured row past `--row-height`.
-    expect(styles).toMatch(/\.catalogue__table--shares\s+\.catalogue__row\s+td\s*\{[^}]*padding-block:\s*0/s);
+    expect(panel).toContain('class="catalogue__table catalogue__table--shares net-table"');
+    expect(network).toMatch(/\.net-table \.catalogue__row td\s*\{[^}]*height: 58px/);
     expect(styles).toMatch(/\.catalogue__state\s*\{[^}]*white-space:\s*nowrap/s);
     // No table cell may carry a block or flex display: that takes it out of
     // the table's column grid, which is how Status came to sit under the name.

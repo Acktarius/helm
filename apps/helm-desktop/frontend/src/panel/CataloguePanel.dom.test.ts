@@ -113,7 +113,9 @@ function mountPanel(options: {
       const byView = options.rowsByView?.[view];
       // Fresh objects every read, like core's own projection: `<For>` keys by
       // reference, so this is what actually rebuilds the row nodes.
-      const answer = (byView ?? options.rows ?? [row()]).map((item) => ({ ...item }));
+      const base = (options.rows ?? [row()]).filter(item =>
+        (view === "saved_connected") === Boolean(item.saved_nicknames.length || item.mounts.length));
+      const answer = (byView ?? base).map((item) => ({ ...item }));
       return { NetworkCatalogue: windowOf(answer, view) };
     }
     if (typeof value !== "string" && "DiscoveryStatus" in value) {
@@ -159,13 +161,13 @@ async function settle(): Promise<void> {
 const networkRoute: PaneRoute = { kind: "network", view: "nearby", filter: "", cursor: null };
 
 describe("a rendered row actually activates", () => {
-  it("drills a server row into its Server route on double-click, for the row's own pane", async () => {
+  it("drills a server row into its Server route on click, for the row's own pane", async () => {
     const panel = mountPanel({ route: networkRoute, side: "left" });
     await settle();
 
     const target = panel.host.querySelector<HTMLElement>('[data-row-id="ep:smb:atheneum.local"]');
     expect(target).not.toBeNull();
-    target!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    target!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await settle();
 
     expect(panel.commands).toContainEqual({
@@ -198,7 +200,7 @@ describe("a refused share open reaches the screen", () => {
 
     const share = panel.host.querySelector<HTMLElement>('[data-row-id="smb://atheneum.local/storage"]');
     expect(share).not.toBeNull();
-    share!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    share!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await settle();
 
     expect(panel.host.querySelector('[role="alert"]')?.textContent).toContain("Sign-in was cancelled.");
@@ -210,14 +212,7 @@ describe("the narrow layout stays a table", () => {
     const panel = mountPanel({ route: networkRoute });
     await settle();
 
-    const hidden = new Set(
-      [...panel.host.querySelectorAll<HTMLElement>(".catalogue__table th, .catalogue__table td")]
-        .filter((cell) => cell.classList.contains("catalogue__type"))
-        .map((cell) => cell.tagName),
-    );
-    // The narrow rule hides `.catalogue__type`; if the header cell does not
-    // carry the class, the columns fall out of step by exactly one.
-    expect([...hidden].sort()).toEqual(["TD", "TH"]);
+    expect(panel.host.querySelector(".catalogue__type")).toBeNull();
 
     const headerCells = panel.host.querySelectorAll(".catalogue__table thead th").length;
     const bodyCells = panel.host.querySelectorAll(".catalogue__table tbody tr")[0]?.children.length ?? 0;
@@ -241,7 +236,7 @@ describe("Escape closes what it opened", () => {
     await settle();
 
     const target = panel.host.querySelector<HTMLElement>(`[data-row-id="${unsupported.id}"]`);
-    target!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    target!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await settle();
     expect(panel.host.querySelector('[data-testid="catalogue-detail"]')).not.toBeNull();
 
@@ -256,26 +251,33 @@ describe("a catalogue-owned route change re-renders the pane by itself", () => {
   const savedRow = row({ id: "ep:smb:saved", label: "Saved endpoint", saved_nicknames: ["Saved endpoint"] });
   const nearbyRow = row({ id: "ep:smb:nearby", label: "Nearby endpoint" });
 
-  it("switches the two-tab control without waiting for an unrelated shell command", async () => {
+  it("shows saved locations alongside nearby machines and keeps alternative services", async () => {
+    const ssh = row({ id: "ssh:nearby", protocol: "sftp", address: "sftp://atheneum.local",
+      capabilities: { ...nearbyRow.capabilities, browsable_server: false, connect_supported: true } });
     const panel = mountPanel({
       route: { kind: "network", view: "saved_connected", filter: "", cursor: null },
-      rowsByView: { saved_connected: [savedRow], nearby: [nearbyRow] },
+      rowsByView: { saved_connected: [savedRow], nearby: [ssh, nearbyRow] },
     });
     await settle();
-    expect([...panel.host.querySelectorAll("[data-row-id]")].map((node) => node.getAttribute("data-row-id")))
-      .toEqual(["ep:smb:saved"]);
-
-    panel.host.querySelector<HTMLElement>('[data-testid="catalogue-view-nearby"]')!.click();
+    expect([...panel.host.querySelectorAll("[data-row-id]")].map(node => node.getAttribute("data-row-id")))
+      .toEqual([savedRow.id, nearbyRow.id]);
+    expect(panel.host.textContent).toContain("SMB · SFTP");
+    expect(panel.commands).toEqual([]);
+    panel.host.querySelector<HTMLElement>('[data-row-id="ep:smb:nearby"]')!.click();
     await settle();
+    expect(panel.host.querySelector('[data-row-id="ssh:nearby"]')).not.toBeNull();
+    expect(panel.host.querySelector("tr[tabindex='0']")?.getAttribute("data-row-id")).toContain("/storage");
+  });
 
-    // The only command issued is the pane's own route change — no panel.switch,
-    // no second navigation, nothing else nudging the shell into re-reading.
-    expect(panel.commands).toEqual([
-      { NavigateRoute: { pane: "right", route: { kind: "network", view: "nearby", filter: "", cursor: null } } },
-    ]);
-    expect(panel.refreshes()).toBeGreaterThan(0);
-    expect([...panel.host.querySelectorAll("[data-row-id]")].map((node) => node.getAttribute("data-row-id")))
-      .toEqual(["ep:smb:nearby"]);
+  it("prefers SFTP over an unsupported advertisement on the same machine", async () => {
+    const unsupported = row({ protocol: "external", id: "nfs", address: "nfs://atheneum.local",
+      capabilities: { ...nearbyRow.capabilities, browsable_server: false, connect_supported: false, reason: "Unsupported" } });
+    const ssh = row({ protocol: "sftp", id: "ssh", capabilities: {
+      ...nearbyRow.capabilities, browsable_server: false, connect_supported: true,
+    } });
+    const panel = mountPanel({ route: networkRoute, rows: [unsupported, ssh] });
+    await settle();
+    expect(panel.host.querySelector("tbody tr")?.getAttribute("data-row-id")).toBe("ssh");
   });
 
   it("does the same for a committed filter", async () => {
@@ -297,12 +299,34 @@ describe("a catalogue-owned route change re-renders the pane by itself", () => {
     expect(panel.refreshes()).toBeGreaterThan(0);
   });
 
+  it("keeps the saved network row visible for a pasted Windows path", async () => {
+    const saved = row({ address: "smb://studio.invalid/Archive", host: "studio.invalid", share: "Archive",
+      saved_nicknames: ["Test archive"] });
+    const panel = mountPanel({ route: networkRoute, rows: [saved] });
+    await settle();
+    const input = panel.host.querySelector<HTMLInputElement>('[data-testid="catalogue-filter"]')!;
+    input.value = "\\\\studio.invalid\\Archive";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(panel.host.querySelector(".catalogue__name")?.textContent).toBe("Test archive");
+  });
+
+  it("keeps keyboard navigation in Network after the Clear filter button disappears", async () => {
+    const panel = mountPanel({ route: { ...networkRoute, filter: "no match" }, rows: [nearbyRow] });
+    await settle();
+    const clear = panel.host.querySelector<HTMLButtonElement>('[data-testid="catalogue-clear-filter"]')!;
+    clear.focus();
+    clear.click();
+    await settle();
+    expect(document.activeElement).toBe(panel.host.querySelector(".net-panel"));
+  });
+
   it("does the same for a server drill-in", async () => {
     const panel = mountPanel({ route: networkRoute, side: "left" });
     await settle();
 
     panel.host.querySelector<HTMLElement>('[data-row-id="ep:smb:atheneum.local"]')!
-      .dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      .dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await settle();
 
     expect(panel.refreshes()).toBeGreaterThan(0);
@@ -365,7 +389,7 @@ describe("a discovered computer reads as a type, not as a wire string", () => {
     const panel = mountPanel({ route: networkRoute, rows: [wsd] });
     await settle();
 
-    const cell = panel.host.querySelector<HTMLElement>('[data-row-id="ep:os_mount:office-pc.local:445"] .catalogue__type')!;
+    const cell = panel.host.querySelector<HTMLElement>('[data-row-id="ep:os_mount:office-pc.local:445"] .catalogue__state')!;
     expect(cell.textContent).toBe("Computer");
     expect(cell.textContent).not.toContain(":");
     expect(cell.getAttribute("title")).toBe("ws-discovery:pub-computer");
@@ -393,15 +417,15 @@ describe("catalogue rows sit in the table's own columns", () => {
     expect(body.querySelector(".catalogue__share-name .catalogue__state")).toBeNull();
   });
 
-  it("gives an endpoint row exactly the four cells its header declares", async () => {
+  it("gives an endpoint row exactly the three cells its header declares", async () => {
     const panel = mountPanel({ route: networkRoute });
     await settle();
 
     const table = panel.host.querySelector(".catalogue__table")!;
     expect(cellClasses(table.querySelector("thead tr")!))
-      .toEqual(["TH.catalogue__name-cell", "TH.catalogue__type", "TH.catalogue__state", "TH.catalogue__actions"]);
+      .toEqual(["TH.catalogue__name-cell", "TH.catalogue__state", "TH.catalogue__actions"]);
     expect(cellClasses(table.querySelector("tbody tr")!))
-      .toEqual(["TD.catalogue__name-cell", "TD.catalogue__type", "TD.catalogue__state", "TD.catalogue__actions"]);
+      .toEqual(["TD.catalogue__name-cell", "TD.catalogue__state", "TD.catalogue__actions"]);
   });
 
   it("keeps the flex and block boxes inside the cells, never on them", async () => {
@@ -411,52 +435,28 @@ describe("catalogue rows sit in the table's own columns", () => {
     // A `display: flex` or `display: block` table cell leaves the table's
     // column grid, which is exactly how Status ended up under the name.
     expect(panel.host.querySelector("td.catalogue__name-cell > .catalogue__name-stack")).not.toBeNull();
-    expect(panel.host.querySelector("td.catalogue__state > .catalogue__state-inner")).not.toBeNull();
+    expect(panel.host.querySelector("td.catalogue__state > .net-protocols")).not.toBeNull();
   });
 });
 
 
 describe("N02 — the Network route's approved composition", () => {
-  it("puts Refresh, Connect to server and the filter on the header line", async () => {
+  it("pairs the address field with Connect and puts Refresh beside nearby servers", async () => {
     const panel = mountPanel({ route: networkRoute });
     await settle();
-
-    const header = panel.host.querySelector(".catalogue__header")!;
-    expect(header.querySelector('[data-testid="catalogue-refresh"]')).not.toBeNull();
-    expect(header.querySelector('[data-testid="catalogue-connect"]')).not.toBeNull();
-    // The filter shares the header line; only a narrow pane gives it a row.
-    expect(header.querySelector('[data-testid="catalogue-filter"]')).not.toBeNull();
-    // Refresh is icon-only, with its name carried accessibly.
-    const refresh = header.querySelector('[data-testid="catalogue-refresh"]')!;
-    expect(refresh.textContent?.trim()).toBe("");
-    expect(refresh.getAttribute("aria-label")).toBe("Refresh");
+    const tools = panel.host.querySelector(".net-tools")!;
+    expect(tools.querySelector('[data-testid="catalogue-connect"]')).not.toBeNull();
+    expect(tools.querySelector('[data-testid="catalogue-filter"]')).not.toBeNull();
+    const refresh = panel.host.querySelector('.net-group [data-testid="catalogue-refresh"]')!;
+    expect(refresh.textContent).toContain("Refresh");
     expect(refresh.querySelector("svg")).not.toBeNull();
   });
 
-  it("offers Browse nearby servers under the list", async () => {
-    const panel = mountPanel({
-      route: { kind: "network", view: "saved_connected", filter: "", cursor: null },
-      rowsByView: { saved_connected: [row({ id: "ep:smb:saved" })], nearby: [row({ id: "ep:smb:nearby" })] },
-    });
+  it("shows each machine once even if two discovery sources return the same endpoint", async () => {
+    const panel = mountPanel({ route: networkRoute, rows: [row(), row()] });
     await settle();
-
-    const browse = panel.host.querySelector<HTMLElement>('[data-testid="catalogue-browse-nearby"]')!;
-    expect(browse).not.toBeNull();
-    expect(browse.textContent).toContain("Browse nearby servers");
-    expect(panel.host.querySelector(".catalogue__table")!.compareDocumentPosition(browse))
-      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-
-    browse.click();
-    await settle();
-    expect(panel.commands).toContainEqual({
-      NavigateRoute: { pane: "right", route: { kind: "network", view: "nearby", filter: "", cursor: null } },
-    });
-  });
-
-  it("hides Browse nearby servers once Nearby is the view", async () => {
-    const panel = mountPanel({ route: networkRoute });
-    await settle();
-    expect(panel.host.querySelector('[data-testid="catalogue-browse-nearby"]')).toBeNull();
+    expect(panel.host.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(panel.host.querySelector('[role="tablist"]')).toBeNull();
   });
 });
 
@@ -469,7 +469,7 @@ describe("N03 — the Server route's approved composition", () => {
 
     const host = panel.host.querySelector('[data-testid="catalogue-host"]')!;
     expect(host.querySelector(".catalogue__host-name")?.textContent).toBe("atheneum.local");
-    expect(host.querySelector(".catalogue__host-tag")?.textContent).toBe("SMB");
+    expect(host.querySelector(".catalogue__host-tag")?.textContent).toBe("atheneum.local");
     // Refresh, Enter share… and the filter share that line.
     expect(host.querySelector('[data-testid="catalogue-share-refresh"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="catalogue-manual-share"]')).not.toBeNull();
@@ -483,7 +483,7 @@ describe("N03 — the Server route's approved composition", () => {
     const panel = mountPanel({ route: serverRoute });
     await settle();
     const cell = panel.host.querySelector('td.catalogue__share-name')!;
-    expect(cell.querySelector("svg.catalogue__row-glyph")).not.toBeNull();
+    expect(cell.querySelector('svg[data-icon="folder"]')).not.toBeNull();
     expect(cell.textContent).toContain("storage");
   });
 
@@ -527,25 +527,22 @@ describe("N04 — the empty state's approved composition", () => {
     });
   }
 
-  it("centres the state in the pane body around the three-node illustration", async () => {
+  it("offers discovery, a share and a server on first use", async () => {
     const panel = emptyPanel();
     await settle();
 
     const empty = panel.host.querySelector('[data-testid="catalogue-empty"]')!;
-    expect(empty.getAttribute("data-empty-kind")).toBe("empty");
-    expect(empty.classList.contains("catalogue__empty--centred")).toBe(true);
-    const art = empty.querySelector("svg.catalogue__empty-art")!;
-    expect(art).not.toBeNull();
-    // Three nodes and the two links between them, drawn with tokens only.
-    expect(art.querySelectorAll("rect").length).toBe(3);
-    expect(art.getAttribute("aria-hidden")).toBe("true");
-    expect(art.outerHTML).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
+    expect(empty.textContent).toContain("Open a network folder");
+    expect(empty.querySelectorAll("button")).toHaveLength(3);
+    expect(empty.querySelector('[data-testid="catalogue-refresh"]')).not.toBeNull();
+    expect(empty.textContent).toContain("shared folder address");
+    expect(empty.textContent).toContain("server address");
   });
 
   it("counts servers in the footer once a round has completed", async () => {
     const panel = emptyPanel();
     await settle();
-    expect(panel.host.querySelector(".catalogue__footer")?.textContent?.trim())
+    expect(panel.host.querySelector(".net-count")?.textContent?.trim())
       .toBe("Discovery complete · 0 servers");
   });
 });
@@ -645,26 +642,23 @@ describe("the approved row and host composition", () => {
     const panel = mountPanel({ route: networkRoute });
     await settle();
     const cell = panel.host.querySelector("td.catalogue__name-cell")!;
-    expect(cell.querySelector("svg.catalogue__row-glyph")).not.toBeNull();
+    expect(cell.querySelector('svg[data-icon="server"]')).not.toBeNull();
     expect(cell.textContent).toContain("atheneum.local");
   });
 
-  it("renames the column header on Nearby without moving the column", async () => {
-    const panel = mountPanel({ route: networkRoute });
+  it("labels nearby protocols and saved status in their own accessible tables", async () => {
+    const panel = mountPanel({ route: networkRoute, rows: [row(), row({ id: "saved", observation: "not_observed", saved_nicknames: ["Work"] })] });
     await settle();
-    expect(panel.host.querySelector("th.catalogue__type")?.textContent).toBe("Protocol");
-
-    const saved = mountPanel({ route: { kind: "network", view: "saved_connected", filter: "", cursor: null } });
-    await settle();
-    expect(saved.host.querySelector("th.catalogue__type")?.textContent).toBe("Type");
+    expect(Array.from(panel.host.querySelectorAll("th.catalogue__state"), cell => cell.textContent))
+      .toEqual(["Status", "Protocol"]);
   });
 
-  it("writes the host and its protocol on one line", async () => {
+  it("shows the server label with its host underneath", async () => {
     const panel = mountPanel({ route: { kind: "server", host: "atheneum.local", filter: "", cursor: null } });
     await settle();
     const host = panel.host.querySelector('[data-testid="catalogue-host"]')!;
     expect(host.querySelector(".catalogue__host-name")?.textContent).toBe("atheneum.local");
-    expect(host.querySelector(".catalogue__host-tag")?.textContent).toBe("SMB");
+    expect(host.querySelector(".catalogue__host-tag")?.textContent).toBe("atheneum.local");
     expect(host.querySelector(".catalogue__host-kind")).toBeNull();
   });
 });
@@ -679,12 +673,10 @@ describe("primary actions are filled and carry their glyph", () => {
     });
     await settle();
 
-    const connect = panel.host.querySelector('[data-testid="catalogue-empty-connect"]')!;
-    expect(connect.className).toContain("catalogue__tool--primary");
-    expect(connect.querySelector("svg")).not.toBeNull();
-    // Refresh stays plain beside it, as the reference draws.
-    const refresh = panel.host.querySelector('[data-testid="catalogue-empty-refresh"]')!;
-    expect(refresh.className).not.toContain("catalogue__tool--primary");
+    const connect = panel.host.querySelector('[data-testid="catalogue-connect"]')!;
+    expect(connect.className).toContain("net-primary");
+    expect(connect.querySelector('svg[data-icon="plus"]')).not.toBeNull();
+    expect(panel.host.querySelectorAll('[data-testid="catalogue-connect"]')).toHaveLength(1);
   });
 
   it("fills Copy address in the capability panel", async () => {
@@ -710,13 +702,11 @@ describe("primary actions are filled and carry their glyph", () => {
 });
 
 describe("network list visual parity", () => {
-  it("pairs each status label with a decorative dot", async () => {
-    const panel = mountPanel({ route: networkRoute });
+  it("keeps status text on saved rows and shows the protocol beside nearby machines", async () => {
+    const panel = mountPanel({ route: networkRoute, rows: [row(), row({ id: "saved", observation: "not_observed", saved_nicknames: ["Work"] })] });
     await settle();
-    const state = panel.host.querySelector("td.catalogue__state");
-    expect(state?.textContent).toContain("Found nearby");
-    expect(state?.querySelector(".catalogue__status-dot")?.getAttribute("aria-hidden")).toBe("true");
-    expect(state?.querySelector("svg")).toBeNull();
+    expect(panel.host.querySelector(".net-state")?.textContent?.trim()).toBe("Not connected");
+    expect(panel.host.querySelector(".net-protocols")?.textContent).toContain("SMB");
   });
 });
 

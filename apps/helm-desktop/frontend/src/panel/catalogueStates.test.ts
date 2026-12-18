@@ -203,11 +203,11 @@ describe("unsupported services", () => {
 describe("the pane renders these states rather than re-deriving them", () => {
   const panel = readFileSync(new URL("./CataloguePanel.tsx", import.meta.url), "utf8");
 
-  it("drives the empty, share and unsupported views from the shared state functions", () => {
-    expect(panel).toContain("catalogueEmptyState({ rows: rows(), filter: routeFilter(), discovery: discoveryState() })");
+  it("uses the combined results for first use and retains share and unsupported recovery", () => {
+    expect(panel).toContain("rows().length === 0 && !filterText().trim()");
     expect(panel).toContain("shareViewState(server(), shares(), routeFilter())");
     expect(panel).toContain("unsupportedRowDetail(row())");
-    expect(panel).toContain('data-empty-kind={state().kind}');
+    expect(panel).toContain('data-testid="catalogue-empty"');
     // Retry and manual entry come from the capability answer, not a guess.
     expect(panel).toContain("disabled={!shareView().retryEnabled}");
     expect(panel).toContain('title={shareView().retryReason ?? "Refresh shares"}');
