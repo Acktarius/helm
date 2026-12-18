@@ -37317,6 +37317,43 @@ expression: rendered
         }
       }
     },
+    "SyncPlanProgress": {
+      "type": "object",
+      "required": [
+        "checked_actions",
+        "copy_count",
+        "create_directories",
+        "delete_count",
+        "overwrite_count"
+      ],
+      "properties": {
+        "checked_actions": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "copy_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "create_directories": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "delete_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "overwrite_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
     "SyncPlanStatus": {
       "type": "string",
       "enum": [
@@ -37568,6 +37605,17 @@ expression: rendered
           "type": [
             "string",
             "null"
+          ]
+        },
+        "plan_progress": {
+          "description": "Proposed totals during verification. Only a finished preview can authorize changes.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SyncPlanProgress"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "plan_status": {

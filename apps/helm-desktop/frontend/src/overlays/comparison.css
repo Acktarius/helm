@@ -280,6 +280,21 @@ th .sync-name .sync-icon, .sync-warning { color: var(--file-color-orange); }
   flex: none;
 }
 .sync-footer, .sync-review-buttons { justify-content: space-between; }
+.sync-preparation {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  width: 100%;
+  color: var(--text-secondary);
+}
+.sync-preparation strong, .sync-checks { color: var(--text-primary); }
+.sync-checks, .sync-counts { margin-left: auto; }
+.sync-preparation progress {
+  width: 100%;
+  height: 0.5rem;
+  accent-color: var(--action);
+}
 .sync-review-buttons { width: 100%; }
 .sync-overlay .comparison-review {
   background: var(--surface-raised);

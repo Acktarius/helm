@@ -117,6 +117,36 @@ const paired = {
   ],
 };
 
+it("shows preview checks and opens the requested review after browsing during preparation", async () => {
+  vi.mocked(query).mockResolvedValue({ SyncWindow: paired } as never);
+  const { host, button } = mount("sync");
+  await vi.waitFor(() => expect(button("Preview plan")?.disabled).toBe(false));
+  const pending = { ...paired, plan_status: "preparing" };
+  vi.mocked(query).mockResolvedValue({ SyncWindow: pending } as never);
+  button("Preview plan")!.click();
+  await vi.waitFor(() => expect(host.textContent).toContain("Preparing sync plan"));
+  expect(host.textContent).not.toContain("jobs completed");
+  expect(host.querySelector("progress")?.hasAttribute("value")).toBe(false);
+  vi.mocked(query).mockResolvedValue({ SyncWindow: { ...pending, plan_progress: {
+    checked_actions: 2, copy_count: 3, overwrite_count: 1, create_directories: 1, delete_count: 1,
+  } } } as never);
+  events.notify({ payload: { SyncChanged: { session: paired.session } } });
+  await vi.waitFor(() => expect(host.querySelector("progress")?.value).toBe(2));
+  expect(host.querySelector("progress")?.max).toBe(6);
+  expect(host.textContent).toContain("Copy 3");
+  expect(button("Approve and apply")).toBeUndefined();
+  host.querySelector<HTMLButtonElement>('[aria-label="Right: docs/a"]')!.click();
+  host.querySelector<HTMLButtonElement>('[aria-label="Different"]')!.click();
+  vi.mocked(query).mockResolvedValue({ SyncWindow: { ...paired, plan_status: "previewed", preview: {
+    plan_digest: "complete", copy_count: 3, overwrite_count: 1, create_directories: 1,
+    delete_count: 1, permanent_delete_count: 1, known_bytes: 4096, skipped_unreadable: 1,
+  } } } as never);
+  events.notify({ payload: { SyncChanged: { session: paired.session } } });
+  await vi.waitFor(() => expect(button("Approve and apply")?.disabled).toBe(false));
+  expect(host.querySelector("progress")).toBeNull();
+  expect(applyReviewedSync).not.toHaveBeenCalled();
+});
+
 it("aligns paired observations around a constrained action and identifies a newer destination", async () => {
   vi.mocked(query).mockResolvedValue({ SyncWindow: paired } as never);
   const { host } = mount("sync");

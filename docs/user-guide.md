@@ -2161,7 +2161,11 @@ Open **Commands** with **Ctrl+P** on desktop or in the terminal.
   number of files and folders scanned. If a scan stops at an explicit limit
   or a path or depth safety boundary, open a smaller folder and compare again.
   A file wildcard filters results after scanning.
-- Select **Preview plan** and review the copy, overwrite, and new-folder
+- Select **Preview plan**. Helm counts the proposed actions, then checks paths
+  and file contents even if you compared by size and date. Large plans can take
+  time. You can browse results while the progress bar advances or choose **Stop**
+  to cancel the preview. Neither action changes your files.
+- Once the review opens, check the copy, overwrite, and new-folder
   counts for the whole comparison before choosing **Approve and apply**. The preview separates items
   that go to Trash from items that will be permanently removed. Changing the
   options or row selection, or replacing the comparison, requires a fresh preview. An

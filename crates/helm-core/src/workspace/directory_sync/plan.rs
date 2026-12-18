@@ -10,7 +10,7 @@ use std::{
 
 use helm_api::{
     ConflictPolicy, SyncAction as Action, SyncClassification as Class, SyncEntryKind as Kind,
-    SyncPlanPreview, SyncStartArgs, SyncStatus,
+    SyncPlanPreview, SyncPlanProgress, SyncStartArgs, SyncStatus,
 };
 use helm_ops::{
     BackupCheckpoint, ControlState, Engine, Executed, ItemContext, ItemMutation, JobRequest,
@@ -220,6 +220,7 @@ pub(super) fn seal(
     options: &SyncStartArgs,
     mounts: &MountedProvider,
     cancel: &AtomicBool,
+    mut report: impl FnMut(SyncPlanProgress),
 ) -> Result<Plan, String> {
     let deletions_blocked =
         options.asymmetric && (state.status != SyncStatus::Ready || state.unreadable > 0);
@@ -277,6 +278,11 @@ pub(super) fn seal(
             Action::CopyLeftToRight | Action::CopyRightToLeft => {
                 let from = usize::from(selected(row, options, state) == Action::CopyRightToLeft);
                 if let Some(step) = copy_steps(row, from, state, &mut dirs)? {
+                    if step.facts[1].is_some() {
+                        preview.overwrite_count += 1;
+                    } else {
+                        preview.copy_count += 1;
+                    }
                     copies.push(step);
                 }
             }
@@ -309,6 +315,16 @@ pub(super) fn seal(
         }
     }
     deletes.reverse(); // Descendants sort after their parent.
+    preview.create_directories = dirs.len() as u32;
+    preview.delete_count = deletes.len() as u32;
+    let mut progress = SyncPlanProgress {
+        checked_actions: 0,
+        copy_count: preview.copy_count,
+        overwrite_count: preview.overwrite_count,
+        create_directories: preview.create_directories,
+        delete_count: preview.delete_count,
+    };
+    report(progress);
     let mut steps: Vec<_> = dirs.into_values().chain(copies).chain(deletes).collect();
     let root_identities = if steps.is_empty() {
         [None, None]
@@ -325,6 +341,9 @@ pub(super) fn seal(
     )?;
     let mut directories = BTreeMap::new();
     for step in &mut steps {
+        if cancel.load(Relaxed) {
+            return Err("Synchronization cancelled".into());
+        }
         for (side, path) in step.change.paths() {
             let key = (side, parent_name(path).0.to_owned());
             if let std::collections::btree_map::Entry::Vacant(slot) = directories.entry(key) {
@@ -346,13 +365,12 @@ pub(super) fn seal(
         match &step.change {
             Change::Mkdir { side, path } => {
                 check_destination(&roots[*side], path, None, true)?;
-                preview.create_directories += 1;
             }
             Change::Copy {
                 from,
                 source,
                 target,
-                overwrite,
+                ..
             } => {
                 let [source_root, target_root] = [&roots[*from], &roots[1 - *from]];
                 if !source_root.provider.capabilities().read {
@@ -387,11 +405,6 @@ pub(super) fn seal(
                     .known_bytes
                     .checked_add(from_meta.size)
                     .ok_or("Known byte total is too large")?;
-                if *overwrite {
-                    preview.overwrite_count += 1;
-                } else {
-                    preview.copy_count += 1;
-                }
             }
             Change::Delete {
                 path, directory, ..
@@ -418,7 +431,6 @@ pub(super) fn seal(
                     digest.update(hash.as_bytes());
                     step.contents[0] = Some(hash);
                 }
-                preview.delete_count += 1;
                 preview.permanent_delete_count += 1;
             }
         }
@@ -429,6 +441,8 @@ pub(super) fn seal(
                 step.target_proof,
             ),
         )?;
+        progress.checked_actions += 1;
+        report(progress);
     }
     for ((side, path), identity) in &directories {
         hash_record(&mut digest, &(side, path, identity.0))?;

@@ -12,8 +12,8 @@ use std::{
 
 use helm_api::{
     SyncAction, SyncClassification as Class, SyncCounts, SyncEntryKind as Kind, SyncPlanPreview,
-    SyncPlanStatus, SyncRow, SyncRowFilter, SyncSetActionArgs, SyncStartArgs, SyncStatus,
-    SyncWindowAnswer, MAX_SYNC_WINDOW_ROWS,
+    SyncPlanProgress, SyncPlanStatus, SyncRow, SyncRowFilter, SyncSetActionArgs, SyncStartArgs,
+    SyncStatus, SyncWindowAnswer, MAX_SYNC_WINDOW_ROWS,
 };
 use helm_vfs::{
     FileType, ListOptions, Metadata, MountedProvider, ProviderKind, VPath, VfsError, VfsName,
@@ -99,6 +99,7 @@ pub(super) struct State {
     issues: Vec<usize>,
     pub overrides: BTreeMap<String, SyncAction>,
     pub plan_status: SyncPlanStatus,
+    plan_progress: Option<SyncPlanProgress>,
     preview: Option<SyncPlanPreview>,
     plan_error: Option<String>,
     current_job: Option<helm_api::JobId>,
@@ -246,9 +247,23 @@ impl SyncSession {
         let options = self.options.clone();
         self.launch("helm-sync-preview", move || {
             let snapshot = shared.lock().observation_snapshot();
-            let result = plan::seal(&snapshot, &roots, &options, &mounts, &shared.cancel);
+            let result = plan::seal(
+                &snapshot,
+                &roots,
+                &options,
+                &mounts,
+                &shared.cancel,
+                |progress| {
+                    // Window polling samples this value without sending an event per file.
+                    shared.lock().plan_progress = Some(progress);
+                },
+            );
             let mut state = shared.lock();
+            state.plan_progress = None;
             match result {
+                _ if snapshot.status != SyncStatus::Cancelled && shared.cancel.load(Relaxed) => {
+                    state.fail("Plan preparation stopped. No files changed.".into());
+                }
                 Ok(plan) => {
                     state.preview = Some(plan.preview);
                     state.plan_status = SyncPlanStatus::Previewed;
@@ -378,6 +393,7 @@ impl SyncSession {
                 })
                 .collect(),
             plan_status: state.plan_status,
+            plan_progress: state.plan_progress,
             preview: state.preview.clone(),
             plan_error: state.plan_error.clone(),
             current_job: state.current_job,
@@ -404,6 +420,7 @@ impl State {
             unreadable: 0,
             overrides: BTreeMap::new(),
             plan_status: SyncPlanStatus::Idle,
+            plan_progress: None,
             preview: None,
             plan_error: None,
             current_job: None,
@@ -470,7 +487,7 @@ fn revalidate(
         return Err("The refreshed scan is incomplete; compare again".into());
     }
     state.overrides = overrides;
-    let current = plan::seal(&state, roots, options, mounts, &shared.cancel)
+    let current = plan::seal(&state, roots, options, mounts, &shared.cancel, |_| {})
         .map_err(|error| format!("Cannot revalidate plan digest: {error}"))?;
     if current.preview.plan_digest != digest || current.preview.deletions_blocked {
         return Err("The plan digest changed after review; compare again".into());

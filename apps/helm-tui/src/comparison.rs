@@ -89,13 +89,17 @@ impl Comparison {
 
     fn clear_review(&mut self) {
         self.requested_preview = false;
+        self.dismiss_review();
+    }
+
+    fn dismiss_review(&mut self) {
         self.reviewed_digest = None;
         self.preview_presented = false;
     }
 
     fn select(&mut self, selected: usize) {
         self.selected = selected;
-        self.clear_review();
+        self.dismiss_review();
     }
 
     fn page(&self) -> (u64, u64) {
@@ -429,7 +433,7 @@ impl App {
                     && screen.offset + (view.rows.len() as u64) < u64::from(view.total_rows) =>
             {
                 screen.offset += 1;
-                screen.clear_review();
+                screen.dismiss_review();
                 self.refresh_comparison();
             }
             KeyCode::End => {
@@ -551,7 +555,7 @@ impl App {
         let needs_refresh = screen.len != len || screen.active();
         if screen.len != len {
             screen.len = len;
-            screen.clear_review();
+            screen.dismiss_review();
         }
         if needs_refresh {
             self.refresh_comparison();
@@ -645,6 +649,16 @@ impl App {
                     view.observed_entries[1],
                     view.plan_status
                 )));
+                if let Some(progress) = view.plan_progress {
+                    let total = u64::from(progress.copy_count)
+                        + u64::from(progress.overwrite_count)
+                        + u64::from(progress.create_directories)
+                        + u64::from(progress.delete_count);
+                    notes.push(Line::from(format!(
+                        "{} of {total} actions checked · No files changed",
+                        progress.checked_actions
+                    )));
+                }
                 if let Some(input) = &screen.wildcard_edit {
                     notes.push(Line::styled(
                         format!("Wildcard: {input}▏  Enter Keep | Esc Cancel"),

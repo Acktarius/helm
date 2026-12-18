@@ -68,6 +68,65 @@ fn preview(ws: &mut Workspace) -> Value {
 }
 
 #[test]
+fn preview_reports_all_planned_actions_while_a_file_check_is_blocked() {
+    let fixture = Arc::new(
+        FakeVfs::builder()
+            .dir("/left")
+            .dir("/right")
+            .file_with_content("/left/a.txt", b"a".to_vec())
+            .file_with_content("/left/b.txt", b"b".to_vec())
+            .build(),
+    );
+    let mut ws = workspace(fixture.clone());
+    compare(&mut ws, json!({}));
+    let (fault, gate) = FaultRule::hang(OpKind::Read);
+    fixture.schedule(fault.on_path(&path("/left/b.txt")));
+    execute(&mut ws, "sync.preview", Value::Null).unwrap();
+    let entered = gate.wait_until_entered(Duration::from_secs(5));
+    let pending = window(&mut ws, |_| true);
+    gate.release();
+    assert!(entered, "preview did not reach the second file");
+    assert_eq!(pending["plan_status"], "preparing");
+    assert!(pending["preview"].is_null());
+    assert_eq!(pending["plan_progress"]["checked_actions"], 1);
+    assert_eq!(pending["plan_progress"]["copy_count"], 2);
+    let ready = window(&mut ws, |answer| answer["plan_status"] != "preparing");
+    assert!(ready["plan_progress"].is_null());
+    assert_eq!(ready["preview"]["copy_count"], 2);
+    assert!(ready["preview"]["plan_digest"].is_string());
+}
+
+#[test]
+fn stopping_a_pending_preview_withholds_approval_and_allows_retry() {
+    let fixture = Arc::new(
+        FakeVfs::builder()
+            .dir("/left")
+            .dir("/right")
+            .file_with_content("/left/a.txt", b"a".to_vec())
+            .build(),
+    );
+    let mut ws = workspace(fixture.clone());
+    compare(&mut ws, json!({}));
+    let (fault, gate) = FaultRule::hang(OpKind::Read);
+    fixture.schedule(fault.on_path(&path("/left/a.txt")));
+    execute(&mut ws, "sync.preview", Value::Null).unwrap();
+    let entered = gate.wait_until_entered(Duration::from_secs(5));
+    let stopped = execute(&mut ws, "sync.cancel", Value::Null);
+    gate.release();
+    assert!(entered);
+    stopped.unwrap();
+    let answer = window(&mut ws, |answer| answer["plan_status"] != "preparing");
+    assert_eq!(answer["plan_status"], "failed");
+    assert!(answer["plan_progress"].is_null());
+    assert!(answer["preview"].is_null());
+    assert_eq!(
+        answer["plan_error"],
+        "Plan preparation stopped. No files changed."
+    );
+    assert_eq!(preview(&mut ws)["copy_count"], 1);
+}
+
+#[test]
 fn plan_receipt_changes_after_a_direction_override_and_rejects_old_approval() {
     let bytes = b"left fixture";
     let mut ws = workspace(Arc::new(

@@ -118,6 +118,9 @@ pub struct SyncWindowAnswer {
     pub offset: u64,
     pub rows: Vec<SyncRow>,
     pub plan_status: SyncPlanStatus,
+    /// Proposed totals during verification. Only a finished preview can authorize changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_progress: Option<SyncPlanProgress>,
     pub preview: Option<SyncPlanPreview>,
     pub plan_error: Option<String>,
     pub current_job: Option<crate::JobId>,
@@ -157,6 +160,15 @@ pub enum SyncPlanStatus {
     Applying,
     Applied,
     Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SyncPlanProgress {
+    pub checked_actions: u64,
+    pub copy_count: u32,
+    pub overwrite_count: u32,
+    pub create_directories: u32,
+    pub delete_count: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

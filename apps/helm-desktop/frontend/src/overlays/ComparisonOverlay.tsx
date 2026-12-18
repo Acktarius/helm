@@ -87,7 +87,7 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
   function filterSync(filter: "all" | "different" | "issues") {
     if (busy() || replaced() || filter === rowFilter()) return;
     revision += 1;
-    clearReview();
+    setReviewedDigest(undefined);
     setSelectedPath(undefined);
     setRowFilter(filter);
     setOffset(0);
@@ -452,7 +452,11 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
         }</Show>
         <Show when={sync()}>{(view) =>
           <SyncTable view={view()} before={geometry().before} after={geometry().after} options={syncOptions()}
-            locked={readOnly()} selected={selectedPath()} select={(path) => { clearReview(); setSelectedPath(path); }}
+            locked={readOnly()} selected={selectedPath()} select={(path) => {
+              // Browsing dismisses an open review, but must not lose a pending preview.
+              setReviewedDigest(undefined);
+              setSelectedPath(path);
+            }}
             override={(path, action) => {
               if (readOnly()) return;
               clearReview();
@@ -480,12 +484,34 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
             : `${view().bytes_read.map(quantity).join(" / ")} bytes read`}{view().window_pending ? " · Loading window" : ""}</span>
         }</Show>
         <Show when={sync()}>{(view) =>
-          <span>{label(view().status)} · <Show when={view().total_rows > 0}>
+          <Show when={view().plan_status === "preparing"} fallback={
+            <span>{label(view().status)} · <Show when={view().total_rows > 0}>
               {quantity(geometry().first + 1)}–{quantity(geometry().end)} of{" "}
             </Show>{quantity(view().total_rows)} results · {quantity(view().unreadable)} unreadable
-            <Show when={view().plan_status !== "idle"}> · {label(view().plan_status)} · {view().completed_jobs} jobs completed</Show></span>
+            <Show when={["applying", "applied"].includes(view().plan_status) || view().completed_jobs > 0}>
+              {" · "}{label(view().plan_status)} · {quantity(view().completed_jobs)} jobs completed
+            </Show></span>
+          }>
+            <section class="sync-preparation" aria-label="Preparing sync plan">
+              <strong>Preparing sync plan</strong>
+              <span>No files changed</span>
+              <Show when={view().plan_progress} fallback={
+                <><span>Counting proposed actions…</span><progress aria-label="Counting proposed actions" /></>
+              }>{progress => {
+                const total = () => progress().copy_count + progress().overwrite_count +
+                  progress().create_directories + progress().delete_count;
+                return <>
+                  <span class="sync-checks">{quantity(progress().checked_actions)} of {quantity(total())} actions checked</span>
+                  <progress aria-label="Actions checked" value={progress().checked_actions} max={Math.max(1, total())} />
+                  <span>Checking paths and file contents for all results</span>
+                  <span class="sync-counts">Copy {quantity(progress().copy_count)} · Overwrite {quantity(progress().overwrite_count)}
+                    {" · "}Create folders {quantity(progress().create_directories)} · Delete {quantity(progress().delete_count)}</span>
+                </>;
+              }}</Show>
+            </section>
+          </Show>
         }</Show>
-        <Show when={sync() && !preview()}>
+        <Show when={sync() && sync()?.plan_status !== "preparing" && !preview()}>
           <button class={`${BUTTON} shell-overlay__btn--primary`} type="button" disabled={readOnly()}
             onClick={() => {
               clearReview();
