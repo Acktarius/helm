@@ -10,3 +10,7 @@ Combine saved places with nearby machines, accept addresses directly, and keep s
 
 ## Impact
 Desktop presentation and input, existing connection and catalogue queries, regression coverage and user documentation. No new transport or credential store.
+
+## Decision record
+
+No ADR — non-architectural change
