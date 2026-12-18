@@ -326,16 +326,29 @@ it("starts the footer issue filter at the first page", async () => {
 });
 
 it("shows when Undo is spent after reopening", async () => {
-  const { host } = await mount(q => q === "MultiRenamePreview" ? {
-    MultiRenamePreview: {
+  const { host } = await mount((q, sent) => {
+    if (q !== "MultiRenamePreview") return undefined;
+    const last = sent.at(-1) as { Execute?: { args?: { explicit_names?: string[] } } };
+    const names = last?.Execute?.args?.explicit_names;
+    return { MultiRenamePreview: {
       apply_job_id: 7, apply_job_completed: true, undo_slot_armed: true,
-      rows: [{ source: "a", destination: "a", status: "unchanged" }],
-    },
-  } : undefined, 7);
+      explicit_names: names ?? null,
+      rows: [{ source: "a", destination: names?.[0] ?? "a", status: names ? "ok" : "unchanged" }],
+    } };
+  }, 7);
   const undo = host.querySelector<HTMLButtonElement>('[data-testid="multi-rename-undo"]')!;
   expect(undo.disabled).toBe(false);
   undo.click();
   await settle();
   expect(undo.disabled).toBe(true);
   expect(host.querySelector(".mr-summary")?.textContent).toContain("already been used");
+  host.querySelector<HTMLButtonElement>('[data-testid="multi-rename-edit-0"]')!.click();
+  const field = host.querySelector<HTMLInputElement>("td input")!;
+  field.value = "changed";
+  field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await settle();
+  expect(host.querySelector(".mr-summary")?.textContent).toContain("1 ready");
+  host.querySelector<HTMLButtonElement>('[data-testid="multi-rename-clear-names"]')!.click();
+  await settle();
+  expect(host.querySelector(".mr-summary")?.textContent).toContain("No names would change");
 });

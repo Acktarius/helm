@@ -77,7 +77,6 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
   }
 
   function resetControls() {
-    setUndoRequested(false);
     setFilter("all");
     setEditing(null);
     setInvalid(new Set<string>());
@@ -138,6 +137,7 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
   });
 
   async function run(op: () => Promise<void>) {
+    setUndoRequested(false);
     setOperations((count) => count + 1);
     try {
       const operation = op();
@@ -166,7 +166,6 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
   }
 
   function onRuleInput() {
-    setUndoRequested(false);
     setSelectedPreset("");
     setSubmittedJob(null);
     void run(() => controller.preview());
@@ -235,6 +234,7 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
   }
 
   async function onApply() {
+    setUndoRequested(false);
     setSubmitting(true);
     try {
       await controller.apply();
