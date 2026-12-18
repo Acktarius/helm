@@ -1,0 +1,587 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Helm · Multi-rename preview</title>
+<style>
+:root {
+  --ink:#eef4fb; --dim:#9fB1c2; --edge:#344555; --rule:#253442;
+  --floor:#0b151f; --form:#101d29; --field:#0b1621; --hover:#1b2c3c;
+  --blue:#91c5ff; --accent-blue:#509eff; --change:#a8d5ff; --tint:#183857;
+  --good:#79d5b3; --bad:#ffad97; --warn-bg:#3e2525; --gold:#e8bc78;
+  --mono:Consolas,"SFMono-Regular","Liberation Mono",monospace;
+  --gap:18px; --radius:10px;
+}
+* { box-sizing:border-box }
+body { margin:0; font:13px/1.45 "Segoe UI",system-ui,sans-serif }
+main { width:100%; max-width:1112px; margin:auto; container-type:inline-size }
+.app { background:var(--floor); color:var(--ink); color-scheme:dark; border:1px solid var(--edge);
+  border-radius:var(--radius); overflow:hidden; position:relative; font:13px/1.45 "Segoe UI",system-ui,sans-serif }
+header,footer,.row,.tools,.tabs,button,.status,.summary,.end,.label,.line,.tokens,.check,.file {display:flex;align-items:center;gap:8px}
+header,footer { padding:14px var(--gap); justify-content:space-between }
+header {border-bottom:1px solid var(--rule)}
+h1,h2,p {margin:0}
+h1 {font-size:19px; font-weight:620;letter-spacing:-.3px}
+h2 {font-size:15px;font-weight:600}
+svg {width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.brand {color:var(--blue);width:21px;height:21px}
+.sub {color:var(--dim);padding-left:12px;border-left:1px solid var(--edge);margin-left:4px}
+.muted,.caption {color:var(--dim)}
+.caption {font-size:12px}
+[hidden] {display:none!important}
+button,input,textarea,select {font:inherit;color:inherit;background:var(--field);border:1px solid var(--edge);border-radius:6px;min-width:0}
+button {background:transparent; min-height:30px; padding:4px 11px; cursor:pointer;white-space:nowrap;justify-content:center;gap:6px}
+button:enabled:hover {background:var(--hover);color:var(--ink)}
+button:disabled {color:var(--dim);opacity:.55;cursor:default}
+button svg {color:inherit}
+input,select,textarea {width:100%;height:32px; padding:4px 9px}
+input,textarea,code,.sample {font-family:var(--mono)}
+input::placeholder {color:#90a2b3}
+input:focus,select:focus,textarea:focus {border-color:var(--blue);background:#102134;caret-color:var(--blue)}
+button:focus-visible,input:focus,select:focus,textarea:focus,[tabindex]:focus-visible {outline:1px solid var(--blue);outline-offset:-1px}
+input[aria-invalid=true]{border-color:var(--bad);outline-offset:-3px}
+select {appearance:none;padding-right:28px;cursor:pointer}
+.pick {position:relative;display:block}
+.pick svg {position:absolute;top:50%;right:9px;transform:translateY(-50%);pointer-events:none;color:var(--dim);width:14px}
+.quiet,.icon {border-color:transparent;color:var(--dim);padding-inline:6px}
+.icon {width:30px;padding:0}
+.primary {background:var(--accent-blue);border:1px solid transparent;color:#031526;font-weight:620;padding-inline:15px}
+.primary:enabled:hover {background:#82bdff;color:#061a2a}
+.primary:disabled {background:var(--hover);border-color:var(--edge)}
+.primary:focus-visible {outline-offset:2px}
+.primary svg {width:15px}
+.body {display:grid;grid-template-columns:324px minmax(0,1fr)}
+.rules {padding:var(--gap);background:var(--form);border-right:1px solid var(--rule)}
+.line,.label,.tools,.end {justify-content:space-between}
+.label {margin-bottom:6px;font-weight:600;min-height:20px}
+.label small {font-weight:400}
+#dateFormat {padding:0 2px 0 5px;color:var(--blue);font-size:12px;border:0;min-height:20px;font-weight:400;gap:4px}
+#dateFormat svg {width:13px;height:13px}
+#dateMenu code {min-width:105px}
+#dateMenu span {font:12px var(--mono);color:var(--dim)}
+#dateMenu button[aria-pressed=true] {background:var(--tint)}
+.group+.group {margin-top:17px;border-top:1px solid var(--edge);padding-top:16px}
+.group label {cursor:default}
+.check {gap:6px;font-size:12px;font-weight:400}
+.check input {margin:0;width:14px;height:14px;accent-color:var(--accent-blue);cursor:pointer}
+.stack {display:grid;gap:12px}
+.tokens {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin-top:9px}
+.tokens button {justify-content:flex-start}
+.tokens #more {justify-content:center}
+#extras {width:100%;justify-content:flex-start;gap:7px;padding:0;min-height:26px;border:0;font-weight:550}
+#extras:hover {background:none;color:var(--blue)}
+#extras[aria-expanded=false] svg {transform:rotate(-90deg)}
+#extras svg {color:var(--blue)}
+#active {font-weight:400;font-size:12px;color:var(--blue)}
+#searchPair {margin-top:10px}
+#letter {display:flex;align-items:center;gap:12px}
+#letter label {margin:0}
+#letter .pick {flex:1}
+#addCount {color:var(--blue);min-height:20px;padding:0;border:0;font-size:12px}
+#patternTip {line-height:1.55}
+b.sequence {color:#b4dbff;background:#1a446b;border-radius:3px;padding:1px 2px;font-weight:600}
+td button {font-variant-numeric:tabular-nums}
+
+.tokens button {font-size:12px;padding:2px 5px;gap:4px;min-height:26px;background:var(--field);border-color:var(--edge)}
+.tokens button:hover {background:var(--hover)}
+.tokens code {color:var(--blue);font-size:12px}
+.tokens svg {width:12px}
+.sample {font-size:12px;color:var(--blue);font-variant-numeric:tabular-nums}
+.counter {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:9px}
+.counter label {font-size:12px;color:var(--dim)}
+.counter input {display:block;margin-top:4px;color:var(--ink);font-size:13px}
+#countBox .line {min-height:20px}
+#pattern {letter-spacing:.1px}
+#patternTip {margin-top:7px}
+.preview {display:flex;flex-direction:column;min-width:0}
+.tools {min-height:53px;padding:8px var(--gap);border-bottom:1px solid var(--rule);gap:10px}
+.tools .quiet {color:var(--blue);margin-right:-6px}
+.tabs {gap:4px}
+.tabs button {padding:4px 9px;border-color:transparent;color:var(--dim)}
+.tabs button[aria-pressed=true] {background:var(--tint);color:var(--change)}
+.tabs button strong {font-variant-numeric:tabular-nums;font-weight:600}
+.tabs button.alert {color:var(--bad)}
+.tabs button.alert[aria-pressed=true] {background:var(--warn-bg)}
+.table {height:422px;overflow:auto;scrollbar-color:#405567 transparent;scrollbar-width:thin;flex:1 0 422px}
+table {border-collapse:separate;border-spacing:0;width:100%;table-layout:fixed;text-align:left}
+th {position:sticky;top:0;z-index:1;font-size:12px;font-weight:500;line-height:30px;color:var(--dim);background:#101d29}
+th,td {padding:0 6px;border-bottom:1px solid var(--rule)}
+th:first-child,td:first-child {padding-left:var(--gap)}
+th:last-child,td:last-child {width:110px;padding-right:var(--gap)}
+th:nth-child(2) {width:34px}
+th:nth-child(3){padding-left:11px}
+td {height:39px}
+td:first-child {color:#c1cedc}
+.file {gap:9px}
+.file svg {width:17px;height:18px}
+.item {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+td.arrow {color:#72879b;text-align:center}
+.arrow svg {vertical-align:middle;width:15px}
+td button {display:block;width:100%;overflow:hidden;text-overflow:ellipsis;text-align:left;padding:4px;min-height:28px;border-color:transparent}
+tr:hover td,tr:focus-within td {background:#122334}
+tr:focus-within button {border-color:var(--edge)}
+td input {padding:3px 4px;height:28px;font:inherit}
+mark {background:var(--tint);color:var(--change);border-radius:3px;padding:1px 0;font-weight:550}
+.status {font-size:12px;gap:5px;color:var(--good)}
+.status svg {width:14px}
+.same td button,.same .status {color:var(--dim)}
+.issue td {background:#211b21}
+.issue .status,.error {color:var(--bad)}
+.issue mark {background:var(--warn-bg);color:var(--bad)}
+#empty {padding:48px 18px;text-align:center;color:var(--dim)}
+.end {gap:10px;padding:9px var(--gap);color:var(--dim);font-size:12px;border-top:1px solid var(--rule)}
+.end button {font-size:12px;padding:0 3px;color:var(--blue);border:none;min-height:18px}
+.end svg {width:15px;color:var(--blue)}
+.end .row {gap:6px}
+footer {gap:12px;border-top:1px solid var(--edge);background:var(--form)}
+.summary {gap:7px;min-width:0;font-size:13px}
+.summary svg {color:var(--good)}
+.summary.error svg {color:var(--bad)}
+.summary.muted svg {color:inherit}
+footer .row {flex:none}
+#resolve {font-size:12px;color:var(--blue);border:0;min-height:26px;padding:2px 4px}
+.pop {position:absolute;z-index:4;inset:auto 0 auto auto;width:274px;max-width:calc(100% - 24px);background:#162634;border:1px solid #405669;padding:6px;border-radius:8px;box-shadow:0 12px 36px #0005}
+.pop button {border:none;width:100%;text-align:left;justify-content:flex-start;padding:6px 9px}
+.pop code {color:var(--blue);min-width:62px}
+.pop .line button:first-child {flex:1;overflow:hidden}
+.pop .line button:last-child {width:30px;flex:none}
+.pop .line button:last-child:hover {color:var(--bad)}
+.pop hr {border:0;border-top:1px solid var(--edge);margin:5px 0}
+#tokenMenu {max-height:250px;overflow:auto;width:302px}
+.pop b {display:block;padding:6px 9px;color:var(--dim);font-weight:500;font-size:12px}
+dialog {width:435px;max-width:94%;background:var(--form);color:var(--ink);border:1px solid var(--edge);border-radius:9px;padding:18px}
+dialog::backdrop {background:#01071099}
+dialog p {margin:8px 0 12px;color:var(--dim)}
+dialog textarea {height:218px;line-height:1.7;resize:vertical;white-space:pre}
+dialog .row {justify-content:flex-end;margin-top:14px}
+#closed {padding:18px;justify-content:center}
+@container (max-width:925px) {
+  .body {display:block}
+  .rules {display:grid;grid-template-columns:1fr 1fr;gap:12px 25px;border:0;border-bottom:1px solid var(--rule);padding-block:14px 16px}
+  .group+.group {margin:0;padding:0;border:0}
+  #countBox {grid-column:2;grid-row:1;align-self:start}
+  #letter {grid-column:2;grid-row:1;align-self:end}
+  #searchGroup {grid-column:1/-1;padding-top:9px;border-top:1px solid var(--rule)}
+  #searchPair {grid-template-columns:1fr 1fr;gap:25px}
+  #patternTip {display:none}
+  .rules {padding-bottom:10px}
+  .tokens button {justify-content:center}
+  .table {height:346px;flex:0 0 auto}
+}
+@container(max-width:620px){
+  .app {--gap:13px;font-size:12px}
+  .sub,.tools h2,.brand,.end>span,#reset span {display:none}
+  header {padding-block:10px}
+  h1 {font-size:17px}
+  .rules {display:flex;flex-direction:column;gap:12px}
+  .group.stack {grid-template-columns:1fr 1fr;gap:10px}
+  .group.stack>div {min-width:0}
+  .label {gap:3px}
+  .tools {flex-wrap:wrap;gap:4px;padding-block:6px}
+  .tabs button,.tools .quiet {padding-inline:4px;font-size:12px}
+  #countBox {display:block}
+  #letter {align-self:stretch}
+  #searchPair {gap:10px}
+  #countBox .counter {margin-top:7px}
+  .table {height:275px}
+  table,tbody,thead {display:block}
+  tr {display:grid;grid-template-columns:1fr auto;border-bottom:1px solid var(--rule)}
+  th,td {border:0}
+  td {height:auto}
+  thead {position:sticky;top:0;z-index:1}
+  th:first-child::after {content:" / New name"}
+  td:first-child {padding-top:7px}
+  th:nth-child(2),th:nth-child(3),td:nth-child(2) {display:none}
+  td:nth-child(3) {grid-column:1;padding:0 4px 5px 33px}
+  td:nth-child(4) {grid-column:2;grid-row:1/3;align-self:center}
+  th:last-child,td:last-child {width:94px;padding-inline:0 6px}
+  footer {flex-wrap:wrap;padding-block:11px;gap:8px}
+  footer .row {margin-left:auto}
+}
+@container(max-width:400px) {
+  .tools .quiet span {display:none}
+  header button {padding-inline:6px}
+  .tabs {gap:0}
+  .tools .quiet {margin:0}
+  .check {gap:3px;font-size:11px}
+  .tokens button {padding:2px 4px}
+  .group.stack {grid-template-columns:1fr}
+  #searchPair {grid-template-columns:1fr}
+  .end {font-size:11px}
+  .row {gap:4px}
+}
+</style></head>
+<body><main>
+<div class="app" id="app">
+<div id="work">
+<header>
+  <div class="row"><span class="brand row"><i data-ico="rename"></i></span><h1>Multi-rename</h1><span class="sub" id="selection">10 files in Reports</span></div>
+  <div class="row">
+    <button id="reset" class="quiet" title="Clear rules and manual edits" aria-label="Reset rules"><i data-ico="reset"></i><span>Reset</span></button>
+    <button id="presets" aria-expanded="false" aria-controls="presetMenu"><i data-ico="bookmark"></i>Presets<i data-ico="down"></i></button>
+    <button id="close" class="icon" aria-label="Close preview"><i data-ico="x"></i></button>
+  </div>
+</header>
+<div class="body">
+  <section class="rules" aria-label="Rename rules">
+    <div class="group">
+      <div class="label"><label for="pattern">Name pattern</label><small id="dateHint" class="error" hidden>Extension omitted</small><button id="dateFormat" aria-expanded="false" aria-controls="dateMenu">Date format<i data-ico="down"></i></button></div>
+      <input id="pattern" autofocus spellcheck="false" autocomplete="off" placeholder="[N].[E]">
+      <div class="tokens" aria-label="Insert at cursor">
+        <button data-token="[P]" title="Parent folder"><code>[P]</code>Folder</button>
+        <button data-token="[YMD]" title="Modified date, YYYYMMDD"><code>[YMD]</code>Date</button>
+        <button data-token="[C]"><code>[C]</code>Counter</button>
+        <button data-token="[N]"><code>[N]</code>Name</button>
+        <button data-token="[E]" title="Extension"><code>[E]</code>Ext</button>
+        <button id="more" aria-controls="tokenMenu" aria-expanded="false">More<i data-ico="down"></i></button>
+      </div>
+      <p class="caption" id="patternTip">Insert a token at the cursor. Keep .[E] to preserve extensions.</p>
+    </div>
+    <div id="countBox" class="group">
+      <div class="line"><strong>Counter</strong><span class="sample" id="sample"></span><button id="addCount" data-token="[C]" hidden>Insert [C]</button></div>
+      <div class="counter">
+        <label>Start<input type="number" id="start" min="0"></label>
+        <label>Step<input type="number" id="step" min="0"></label>
+        <label>Digits<input type="number" id="digits" min="0" max="12"></label>
+      </div>
+    </div>
+    <div class="group" id="letter">
+      <label class="label" for="case">Letter case</label>
+      <span class="pick"><select id="case"><option value="none">Keep original</option><option value="lower">lowercase</option><option value="upper">UPPERCASE</option><option value="title">Capitalize first letter</option></select><i data-ico="down"></i></span>
+    </div>
+    <div class="group" id="searchGroup">
+      <button id="extras" aria-expanded="false" aria-controls="searchPair"><i data-ico="down"></i>Find and replace<span id="active"></span></button>
+    <div class="stack" id="searchPair" hidden>
+      <div>
+        <div class="label"><label for="find">Find</label><label class="check"><input type="checkbox" id="regex">Regex</label></div>
+        <input id="find" autocomplete="off" spellcheck="false" placeholder="Text to find">
+      </div>
+      <div>
+        <label class="label" for="replace">Replace with</label>
+        <input id="replace" autocomplete="off" spellcheck="false" placeholder="Leave empty to remove">
+      </div>
+    </div>
+    </div>
+  </section>
+  <section class="preview" aria-label="Live preview">
+    <div class="tools">
+      <h2>Preview</h2>
+      <div class="tabs" role="group" aria-label="Show rows">
+        <button data-tab="all" aria-pressed="true">All <strong id="total"></strong></button>
+        <button data-tab="ready" aria-pressed="false">Changes <strong id="changes"></strong></button>
+        <button data-tab="issue" aria-pressed="false">Issues <strong id="issues"></strong></button>
+      </div>
+      <button id="edit" class="quiet" title="Edit all names as a list" aria-label="Edit names"><i data-ico="edit"></i><span>Edit names…</span></button>
+    </div>
+    <div class="table" tabindex="0" aria-label="Proposed names">
+      <table>
+        <thead><tr><th>Original name</th><th></th><th>New name</th><th>Status</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div id="empty" hidden></div>
+    </div>
+    <div class="end"><div class="row"><i data-ico="info"></i><span id="hint">Click a new name to edit it.</span><button id="clear" hidden>Clear edits</button></div><span>Sample files only</span></div>
+  </section>
+</div>
+<footer>
+  <div class="summary" role="status" id="summary"></div>
+  <div class="row">
+    <button id="undo" hidden><i data-ico="undo"></i>Undo</button>
+    <button id="cancel">Cancel</button>
+    <button class="primary" id="apply">Rename</button>
+  </div>
+</footer>
+</div>
+<div class="row" id="closed" hidden><button id="reopen">Reopen Multi-rename</button></div>
+<div class="pop" id="presetMenu" hidden></div>
+<div class="pop" id="dateMenu" hidden></div>
+<div class="pop" id="tokenMenu" hidden></div>
+<dialog id="modal" aria-labelledby="modalTitle">
+  <h2 id="modalTitle"></h2><p id="description"></p>
+  <input id="presetName" aria-label="Preset name" placeholder="Preset name" autocomplete="off">
+  <textarea id="names" aria-label="One name per line" spellcheck="false"></textarea>
+  <div class="error" id="message" role="alert"></div>
+  <div class="row"><button id="dismiss">Cancel</button><button id="ok" class="primary"></button></div>
+</dialog>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const icons={
+  rename:'M8 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3M16 3h3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-3M9 6h6M9 18h6M12 6v12',
+  reset:'M4 10a8.5 8.5 0 1 1 1 7M4 4v6h6',
+  undo:'M9 5 3 11l6 6M4 11h10q6 0 6 6v2',
+  bookmark:'M6 4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17l-6-4-6 4z',
+  down:'m6 9 6 6 6-6',x:'M5 5l14 14M19 5 5 19',
+  edit:'M4 16 16.5 3.5a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L8 20l-5 1zM14 6l4 4',
+  info:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 11v5M12 8h.01',
+  check:'m4 12 5 5L20 6',go:'M4 12h16m-6-6 6 6-6 6',
+  safe:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0m-13 0 3 3 5-6',
+  issue:'m10.4 4-8 14a1.7 1.7 0 0 0 1.5 2.5h16.2a1.7 1.7 0 0 0 1.5-2.5l-8-14a1.85 1.85 0 0 0-3.2 0zM12 9v4m0 3h.01',
+  same:'M5 12h14',plus:'M4 12h16M12 4v16',
+  file:'M14 2H5v20h14V7zm0 0v5h5M8 12h8M8 16h6',
+  sheet:'M14 2H5v20h14V7zm0 0v5h5M8 11h8v7H8zm0 3.5h8M12 11v7',
+  pdf:'M14 2H5v20h14V7zm0 0v5h5M8 17q6-9 3-8t5 7q-2-4-8 1',
+  slides:'M3 4h18v13H3zm9 13v4m-4 0h8M8 13v-2m4 2V8m4 5V6'
+};
+function icon(k){
+  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
+  svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
+  path.setAttribute('d',icons[k]);svg.append(path);return svg
+}
+document.querySelectorAll('[data-ico]').forEach(n=>n.replaceWith(icon(n.dataset.ico)));
+const original=['Draft_Budget.xlsx','Draft_Brief.docx','Draft_Overview.pdf','Budget.xlsx','Draft_Proposal.pptx','Draft_Timeline.xlsx','Draft_Contract.pdf','Draft_Notes.docx','Draft_Forecast.xlsx','References.pdf'];
+const defaults={find:'',replace:'',pattern:'[N].[E]',regex:false,start:1,step:1,digits:3,case:'none'};
+const formats=new Map([['[YMD]','20261210'],['[Y]-[M]-[D]','2026-12-10'],['[D].[M].[Y]','10.12.2026'],['[Y]_[M]_[D]','2026_12_10'],['[Y]-[M]','2026-12']]);
+function dateInPattern(){
+  return [...formats.keys()].find(format=>$('pattern').value.includes(format))
+}
+const presets=new Map([
+  ['Folder, date and counter',{...defaults,pattern:'[P]_[YMD]_[C].[E]'}],
+  ['Finalize drafts',{...defaults,find:'Draft_',replace:'Final_'}],
+  ['Number files',{...defaults,pattern:'[C] - [N].[E]'}],
+  ['Add modified date',{...defaults,pattern:'[YMD]_[N].[E]'}],
+  ['Remove draft prefix',{...defaults,find:'Draft_'}],
+  ['Lowercase names',{...defaults,case:'lower'}]
+]);
+let sources=original.slice(),manual=new Map(),tab='all',rows=[],last=null,done=false,maskCursor=null;
+function node(tag,cls='',text=''){const e=document.createElement(tag);e.className=cls;e.textContent=text;return e}
+function button(label,fn,cls=''){const b=node('button',cls,label);b.onclick=fn;return b}
+function getRules(){
+  const rules={};
+  for(const key in defaults){
+    const t=$(key);rules[key]=t.type==='checkbox'?t.checked:t.type==='number'?t.valueAsNumber:t.value
+  }
+  return rules
+}
+function load(rules){
+  for(const key in defaults){
+    const t=$(key);if(t.type==='checkbox')t.checked=rules[key];else t.value=rules[key]
+  }
+  maskCursor=null;toggleSearch(!!rules.find||!!rules.replace||rules.regex);manual.clear();tab='all';done=false;render()
+}
+function toggleSearch(open){
+  $('searchPair').hidden=!open;$('extras').setAttribute('aria-expanded',String(open))
+}
+$('extras').onclick=()=>{toggleSearch($('searchPair').hidden);if(!$('searchPair').hidden)$('find').focus()};
+function counter(r,i){return String(r.start+i*r.step).padStart(Math.min(r.digits,12),'0')}
+function propose(file,i,r,rx){
+  const cut=file.lastIndexOf('.'),count=counter(r,i);
+  const props={N:cut>0?file.slice(0,cut):file,E:cut>0?file.slice(cut+1):'',C:count,P:'Reports',YMD:'202612'+(10+Math.floor(i/4)),hms:'103500',Y:'2026',M:'12',D:String(10+Math.floor(i/4)),h:'10',m:'35',s:'00'};
+  const pattern=props.E?r.pattern:r.pattern.replaceAll('.[E]','');
+  let result=r.pattern?pattern.replace(/\[([^\]]+)\]/g,(raw,k)=>{
+    if(Object.hasOwn(props,k))return props[k];
+    if(k.startsWith('exif.'))return '';
+    const m=/^([NEP])(\d*)-(\d*)$/.exec(k);
+    if(!m)return raw;
+    const value=Array.from(props[m[1]]);
+    return (m[2]?value.slice(Number(m[2])-1,Number(m[3])||undefined):value.slice(-Number(m[3]))).join('')
+  }):file;
+  if(r.find)result=rx?result.replace(rx,r.replace):result.split(r.find).join(r.replace);
+  result=result.replaceAll('[C]',count);
+  if(r.case==='lower')result=result.toLowerCase();
+  if(r.case==='upper')result=result.toUpperCase();
+  if(r.case==='title')result=result.slice(0,1).toUpperCase()+result.slice(1).toLowerCase();
+  return result
+}
+function diff(el,a,b){
+  if(!b){el.textContent='(empty name)';return}
+  let l=0,h=0;
+  while(l<a.length&&l<b.length&&a[l]===b[l])l++;
+  while(h<Math.min(a.length,b.length)-l&&a[a.length-1-h]===b[b.length-1-h])h++;
+  const changed=b.slice(l,b.length-h);
+  if(!changed){el.textContent=b;return}
+  el.append(b.slice(0,l),node('mark','',changed),b.slice(b.length-h))
+}
+function showRow(row,r){
+  const {src,dest,i,kind,reason}=row,tr=node('tr',kind);
+  const a=node('td'),f=node('span','file'),ext=src.split('.').pop().toLowerCase();
+  const [glyph,color]=({xlsx:['sheet','var(--good)'],pdf:['pdf','#f2968f'],pptx:['slides','var(--gold)']})[ext]||['file','var(--blue)'];
+  const ic=icon(glyph);ic.style.color=color;
+  f.append(ic,node('span','item',src));a.append(f);a.title=src;
+  const arrow=node('td','arrow');if(src!==dest)arrow.append(icon('go'));
+  const b=node('td'),btn=button('',()=>editRow(b,row));btn.title=dest+' · Click to edit';
+  btn.setAttribute('aria-label','Edit proposed name for '+src+' currently '+(dest||'empty'));
+  const seq=counter(r,i);
+  if(!manual.has(i)&&kind==='ready'&&r.pattern.endsWith('[C].[E]')&&dest.includes(seq+'.')){
+    const pos=dest.lastIndexOf(seq+'.');
+    btn.append(dest.slice(0,pos),node('b','sequence',seq),dest.slice(pos+seq.length))
+  }else diff(btn,src,dest);
+  b.append(btn);
+  const c=node('td'),status=node('span','status');
+  status.append(icon(kind==='issue'?'issue':kind==='ready'?'check':'same'),reason||(kind==='ready'?(manual.has(i)?'Edited':'Ready'):'Unchanged'));
+  c.append(status);
+  if(reason)c.title=reason==='Duplicate'?'Two or more files would have this name.':'Choose a valid filename.';
+  tr.append(a,arrow,b,c);$('rows').append(tr)
+}
+function editRow(cell,row){
+  const input=node('input'); input.value=row.dest; input.autocomplete='off';input.spellcheck=false;
+  input.setAttribute('aria-label','New name for '+row.src);
+  let editing=true;
+  function finish(ok){
+    if(!editing)return;editing=false;
+    if(ok&&input.value!==row.dest){manual.set(row.i,input.value);done=false}
+    render()
+  }
+  input.onblur=()=>finish(true);
+  input.onkeydown=e=>{
+    if(e.key==='Escape'||e.key==='Enter'){e.stopPropagation();e.preventDefault();finish(e.key==='Enter')}
+  };
+  cell.replaceChildren(input);input.focus();input.setSelectionRange(0,input.value.lastIndexOf('.')>0?input.value.lastIndexOf('.'):input.value.length)
+}
+function message(text,kind='safe'){
+  const box=$('summary');box.className='summary'+(kind==='issue'?' error':kind==='info'?' muted':'');
+  box.replaceChildren(icon(kind),node('span','',text))
+}
+function render(){
+  const r=getRules(),hasCounter=r.pattern.includes('[C]')||r.replace.includes('[C]');
+  $('sample').hidden=!hasCounter;
+  $('addCount').hidden=hasCounter;
+  $('active').textContent=r.find?'On':'';
+  $('dateHint').hidden=!r.pattern||r.pattern.includes('[E]');
+  $('dateFormat').hidden=!dateInPattern()||!$('dateHint').hidden;
+  $('sample').textContent=[r.start,r.step,r.digits].every(Number.isFinite)?[0,1,2].map(i=>counter(r,i)).join(', ')+', …':'';
+  if($('sample').textContent.length>23)$('sample').textContent=counter(r,0)+' …';
+
+  $('undo').hidden=!last;
+  document.querySelectorAll('.rules input').forEach(el=>el.removeAttribute('aria-invalid'));
+  let rx,err,field;
+  if(r.regex&&r.find){try{rx=new RegExp(r.find,'g')}catch{err='Fix the regular expression in Find.';field='find'}}
+  if(hasCounter)for(const k of ['start','step','digits']){
+    if(!Number.isSafeInteger(r[k])||r[k]<0||(k==='digits'&&r[k]>12)){field=k;err=k==='digits'?'Use 0–12 counter digits.':'Use a whole number starting at zero.';break}
+  }
+  if(field)$(field).setAttribute('aria-invalid','true');
+  rows=err?[]:sources.map((src,i)=>({src,i,dest:manual.has(i)?manual.get(i):propose(src,i,r,rx)}));
+  for(const row of rows){
+    const d=row.dest;
+    row.reason=!d.trim()||/^\.{1,2}$|[\\/\0]/.test(d)?'Invalid':rows.some(x=>x!==row&&x.dest===d)?'Duplicate':'';
+    row.kind=row.reason?'issue':d===row.src?'same':'ready';
+  }
+  const changed=rows.filter(x=>x.kind==='ready').length,issues=rows.filter(x=>x.kind==='issue').length,same=rows.length-changed-issues;
+  $('total').textContent=rows.length;$('changes').textContent=changed;$('issues').textContent=issues;
+  $('issues').parentElement.classList.toggle('alert',!!issues);
+  document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.tab===tab)));
+  const visible=rows.filter(x=>tab==='all'||x.kind===tab);
+  $('rows').replaceChildren();visible.forEach(row=>showRow(row,r));
+  $('empty').hidden=visible.length>0;
+  $('empty').textContent=err?'Preview paused until the rule is valid.':tab==='issue'?'No issues found.':'No names would change.';
+  $('apply').disabled=!!err||!!issues||!changed;
+  $('apply').textContent=issues||!changed?'Rename':'Rename '+changed+(changed===1?' file':' files');
+  $('edit').disabled=!!err;
+  $('clear').hidden=!manual.size;
+  $('hint').textContent=manual.size?manual.size+' manually edited · Rules affect the other files.':r.pattern.includes('[exif.')?'No image metadata in these sample files.':r.regex?'Sample uses JavaScript regex. Use $1 for a capture.':'Click a new name to edit it.';
+  if(err)message(err,'issue');
+  else if(done)message('Renamed '+last.count+' sample files. Undo is available.');
+  else if(issues){
+    message(issues+(issues===1?' name needs attention.':' names need attention.'),'issue');
+    if(tab!=='issue'){const fix=button('Show issues',()=>setTab('issue'));fix.id='resolve';$('summary').append(fix)}
+  }else if(!changed)message('No names would change.','info');
+  else message(changed+' ready'+(same?' · '+same+' unchanged':'')+' · No conflicts')
+}
+function setTab(t){tab=t;render();document.querySelector('.table').scrollTop=0}
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
+document.querySelector('.rules').oninput=()=>{done=false;render()};
+$('clear').onclick=()=>{manual.clear();setTab('all')};
+$('reset').onclick=()=>{load(defaults);$('pattern').focus()};
+$('apply').onclick=()=>{
+  if($('apply').disabled)return;
+  last={names:sources.slice(),count:rows.filter(x=>x.kind==='ready').length};
+  sources=rows.map(x=>x.dest);load(defaults);done=true;render()
+};
+$('undo').onclick=()=>{
+  if(!last)return;
+  sources=last.names;last=null;load(defaults);message('Original sample names restored.')
+};
+function hideDemo(){closePop();$('work').hidden=true;$('closed').hidden=false}
+$('cancel').onclick=$('close').onclick=hideDemo;
+$('reopen').onclick=()=>{sources=original.slice();last=null;$('closed').hidden=true;$('work').hidden=false;load(presets.get('Folder, date and counter'));$('pattern').focus()};
+let pop=null,trigger=null;
+function closePop(){
+  if(pop)pop.hidden=true;
+  if(trigger)trigger.setAttribute('aria-expanded','false');
+  pop=null;trigger=null
+}
+function menu(btn,id){
+  const wasOpen=btn===trigger;closePop();if(wasOpen)return;
+  pop=$(id);trigger=btn;btn.setAttribute('aria-expanded','true');pop.hidden=false;
+  const base=$('app').getBoundingClientRect(),at=btn.getBoundingClientRect();
+  pop.style.top=(at.bottom-base.top+4)+'px';
+  pop.style.right=Math.max(10,Math.min(base.width-pop.offsetWidth-12,base.right-at.right))+'px';
+  pop.querySelector('button')?.focus({preventScroll:true})
+}
+document.addEventListener('pointerdown',e=>{if(pop&&!pop.contains(e.target)&&!trigger.contains(e.target))closePop()});
+document.addEventListener('keydown',e=>{
+  if($('modal').open)return;
+  if(pop&&['ArrowDown','ArrowUp'].includes(e.key)){
+    e.preventDefault();
+    const list=Array.from(pop.querySelectorAll('button'));list[(list.indexOf(document.activeElement)+(e.key==='ArrowDown'?1:-1)+list.length)%list.length].focus()
+  }
+  if(e.key==='Escape'){
+    if(pop){trigger.focus();closePop()}else hideDemo()
+  }
+});
+$('pattern').onblur=()=>{maskCursor=[$('pattern').selectionStart,$('pattern').selectionEnd]};
+function insert(token){
+  closePop();
+  const el=$('pattern'),end=el.value.endsWith('.[E]')?el.value.length-4:el.value.length;
+  const [a,b]=maskCursor||[end,end];
+  el.setRangeText(token,a,b,'end');maskCursor=[el.selectionStart,el.selectionEnd];el.focus();done=false;render()
+}
+document.querySelectorAll('[data-token]').forEach(b=>b.onclick=()=>insert(b.dataset.token));
+$('dateFormat').onclick=()=>{
+  const current=dateInPattern(),list=$('dateMenu');
+  list.replaceChildren(node('b','','Modified date · first file'));
+  for(const [code,example] of formats){
+    const option=button('',()=>{
+      const el=$('pattern'),index=el.value.indexOf(current);
+      el.setRangeText(code,index,index+current.length,'end');maskCursor=null;
+      closePop();done=false;render();el.focus()
+    });
+    option.setAttribute('aria-pressed',String(code===current));
+    option.append(node('code','',example),node('span','',code));list.append(option)
+  }
+  menu($('dateFormat'),'dateMenu')
+};
+const moreTokens={'[P]':'Parent folder','[Y]-[M]-[D]':'Date with dashes','[hms]':'Modified time','[N1-5]':'First 5 characters','[N-4]':'Last 4 characters','[N3-]':'From character 3','[exif.ymd]':'Photo date','[exif.camera]':'Camera model','[exif.width]':'Image width','[exif.height]':'Image height'};
+for(const [token,label] of Object.entries(moreTokens)){
+  const b=button(label,()=>insert(token));b.prepend(node('code','',token));$('tokenMenu').append(b)
+}
+$('more').onclick=()=>menu($('more'),'tokenMenu');
+function modal(heading,desc,action,mode,accept){
+  closePop();$('modalTitle').textContent=heading;$('description').textContent=desc;$('ok').textContent=action;
+  $('names').hidden=mode!=='list';$('presetName').hidden=mode!=='save';$('message').textContent='';
+  $('ok').onclick=()=>{const failure=accept();if(failure)$('message').textContent=failure;else $('modal').close()};
+  $('modal').showModal()
+}
+$('dismiss').onclick=()=>$('modal').close();
+$('edit').onclick=()=>{
+  $('names').value=rows.map(x=>x.dest).join('\n');
+  modal('Edit names','One name per line, in the original order. Changes return to the preview.','Update preview','list',()=>{
+    const names=$('names').value.split('\n');
+    if(names.length!==rows.length)return 'Expected '+rows.length+' lines. Found '+names.length+'.';
+    names.forEach((v,i)=>{if(v!==rows[i].dest)manual.set(i,v)});
+    done=false;setTab('all')
+  })
+};
+$('presets').onclick=()=>{
+  const el=$('presetMenu');el.replaceChildren(node('b','','Saved rules'));
+  for(const [name,r] of presets){
+    const line=node('div','line'),use=button(name,()=>{closePop();load(r);$(r.find?'find':'pattern').focus()});
+    const del=button('',()=>modal('Delete preset?','Remove “'+name+'” from this demo?','Delete','confirm',()=>{presets.delete(name)}),'icon');
+    del.append(icon('x'));del.setAttribute('aria-label','Delete '+name);line.append(use,del);el.append(line)
+  }
+  const save=button('Save current rules…',()=>{
+    $('presetName').value='';
+    modal('Save preset','Presets in this mockup last until you reload it.','Save preset','save',()=>{
+      const name=$('presetName').value.trim();
+      if(!name||presets.has(name))return 'Enter a new preset name.';
+      presets.set(name,getRules())
+    })
+  });
+  save.prepend(icon('plus'));el.append(node('hr'),save);menu($('presets'),'presetMenu')
+};
+$('presetName').onkeydown=e=>{if(e.key==='Enter')$('ok').click()};
+load(presets.get('Folder, date and counter'));
+$('pattern').setSelectionRange($('pattern').value.length-4,$('pattern').value.length-4);
+</script></body></html>
