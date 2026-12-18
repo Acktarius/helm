@@ -2528,7 +2528,19 @@ undone with **Ctrl+Z** after it completes.
   `[exif.camera]` read image fields only when the mask uses them. Missing image
   data expands to empty text and appears as a note on that preview row.
 
-On desktop, **More tokens** adds a token at the mask caret. Use **Preset**
+On desktop, insert **Folder**, **Date**, **Counter**, **Name** and **Ext** at
+the cursor in **Name pattern**. **More** offers slices, times and image fields.
+Try `[P]_[YMD]_[C].[E]` with **Digits** set to 3 to get names such as
+`Reports_20261210_001.txt`. **Date format** changes the modified date in the
+pattern. Use **Find and replace** to edit part of each name.
+
+**Changes** shows ready rows. **Issues** shows conflicts and invalid names.
+Click a new name to correct it, then press **Enter** to keep it or **Esc** to
+cancel the edit. The other names still follow your rules. **Clear edited names**
+returns to the rules. **Reset** clears the whole draft. The **Rename** count
+covers the entire selection, even when filtered. Resolve every issue first.
+
+Use **Presets**
 to load saved rules, or enter a name and click **Save preset**. Saving to an
 existing name replaces its rules. To delete one, select it (this loads its
 rules) and click **Delete preset**. In the terminal, open it with **Ctrl+M**

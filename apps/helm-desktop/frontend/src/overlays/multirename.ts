@@ -33,6 +33,7 @@ export interface MultiRenameSnapshot {
   editorReady: boolean;
   editorImportFailed: boolean;
   explicitNames: string[] | null;
+  editedRows: ReadonlyMap<number, string>;
   open: boolean;
 }
 
@@ -52,6 +53,8 @@ export interface MultiRenameController {
   loadPreset: (name: string) => Promise<void>;
   savePreset: (name: string) => Promise<void>;
   deletePreset: (name: string) => Promise<void>;
+  editRow: (index: number, name: string) => Promise<void>;
+  clearEdits: () => Promise<void>;
   editNames: () => Promise<void>;
   reloadNames: () => Promise<void>;
   close: () => Promise<void>;
@@ -79,19 +82,19 @@ export function defaultMultiRenameRules(): MultiRenameRulesState {
 
 /** Rename-mask tokens the dialog offers as insert pills (core expands them). */
 export const MULTI_RENAME_MASK_TOKENS = [
-  { token: "[N]", label: "Name" },
-  { token: "[E]", label: "Extension" },
+  { token: "[P]", label: "Folder" },
+  { token: "[YMD]", label: "Date" },
   { token: "[C]", label: "Counter" },
+  { token: "[N]", label: "Name" },
+  { token: "[E]", label: "Ext" },
 ] as const;
 
 export const MULTI_RENAME_EXTRA_TOKENS = [
-  { token: "[P]", label: "Parent folder" },
   { token: "[N1-5]", label: "First five name characters" },
   { token: "[N3-]", label: "Name from character three" },
   { token: "[N-4]", label: "Last four name characters" },
   { token: "[E1-2]", label: "First two extension characters" },
   { token: "[P1-5]", label: "First five parent characters" },
-  { token: "[YMD]", label: "Modified date (YYYYMMDD)" },
   { token: "[hms]", label: "Modified time (HHMMSS)" },
   { token: "[Y]", label: "Modified year" },
   { token: "[M]", label: "Modified month" },
@@ -231,6 +234,7 @@ function emptySnapshot(
     editorReady: false,
     editorImportFailed: false,
     explicitNames: null,
+    editedRows: new Map(),
     open: false,
   };
 }
@@ -271,6 +275,12 @@ export function createMultiRenameController(deps: {
 }): MultiRenameController {
   let state = emptySnapshot();
   let generation = 0;
+  let editSources: string[] = [];
+
+  function forgetEdits() {
+    editSources = [];
+    state = { ...state, editedRows: new Map() };
+  }
   let pending = Promise.resolve();
 
   // Keep the command and its observation together. A delayed response must
@@ -281,13 +291,57 @@ export function createMultiRenameController(deps: {
     return result;
   }
 
-  async function fetchPreview(version: number): Promise<void> {
+  async function readPreview(version: number) {
     const result = await deps.query("MultiRenamePreview");
     if (version !== generation) return;
     if (!("MultiRenamePreview" in result)) {
       throw new Error("Could not read the multi-rename preview");
     }
-    state = { ...state, ...previewFields(result.MultiRenamePreview, state.rows) };
+    return result.MultiRenamePreview;
+  }
+
+  async function fetchPreview(version: number, mergeEdits = false) {
+    let preview = await readPreview(version);
+    if (!preview || version !== generation) return;
+    if (mergeEdits && state.editedRows.size && !preview.metadata_pending) {
+      // Only core expands rules. Revalidate the full, ordered set after
+      // substituting exceptions, including siblings hidden by a UI filter.
+      const names = editedNames(preview.rows);
+      await execute("file.multi_rename.preview", { ...state.rules, explicit_names: names });
+      if (version !== generation) return;
+      preview = await readPreview(version);
+      if (!preview || version !== generation) return;
+    }
+    if (state.editedRows.size && !preview.metadata_pending && !preview.editor_ready) {
+      verifyEditedPreview(preview);
+    }
+    state = { ...state, ...previewFields(preview, state.rows) };
+  }
+
+  function verifyEditedPreview(preview: MultiRenamePreviewResult) {
+    const explicit = preview.explicit_names;
+    const names = editedNames(preview.rows);
+    if (!explicit || explicit.length !== names.length ||
+        names.some((name, i) => name !== explicit[i] || name !== preview.rows[i]?.destination)) {
+      throw new Error("The edited preview changed. Clear the edits and try again.");
+    }
+  }
+
+  function editedNames(rows: MultiRenamePreviewRow[]) {
+    if (rows.length !== editSources.length || rows.some((row, i) => row.source !== editSources[i])) {
+      throw new Error("The selection changed. Clear the edits and try again.");
+    }
+    return rows.map((row, i) => state.editedRows.get(i) ?? row.destination);
+  }
+
+  function editRow(index: number, name: string) {
+    if (state.loading || state.metadataPending || state.editorReady || !state.rows[index]) return Promise.resolve();
+    if (!state.editedRows.size) editSources = state.rows.map(row => row.source);
+    state = { ...state, editedRows: new Map(state.editedRows).set(index, name) };
+    return updatePreview({
+      id: "file.multi_rename.preview",
+      args: { ...state.rules, explicit_names: editedNames(state.rows) },
+    });
   }
 
   function execute(id: string, args?: Record<string, unknown>) {
@@ -304,7 +358,9 @@ export function createMultiRenameController(deps: {
       if (version !== generation) return;
       try {
         if (command) await execute(command.id, command.args);
-        if (version === generation) await fetchPreview(version);
+        if (version === generation) {
+          await fetchPreview(version, command?.id === "file.multi_rename.preview" && !command.args?.explicit_names);
+        }
       } catch (err) {
         if (version !== generation) return;
         if (retainOnFailure) {
@@ -331,7 +387,9 @@ export function createMultiRenameController(deps: {
     const version = generation;
     if (!state.open || state.loading || !state.metadataPending) return;
     try {
-      await fetchPreview(version);
+      await serialize(async () => {
+        if (version === generation && state.metadataPending) await fetchPreview(version, true);
+      });
     } catch (err) {
       if (version === generation) {
         state = { ...state, rows: [], metadataPending: false, error: errorMessage(err) };
@@ -430,6 +488,7 @@ export function createMultiRenameController(deps: {
         state = { ...state, presetError: `Preset ${name} no longer exists` };
         return;
       }
+      forgetEdits();
       state = { ...state, rules: { ...preset.rules } };
       await updatePreview({ id: "file.multi_rename.preset_load", args: { name } });
     },
@@ -437,8 +496,17 @@ export function createMultiRenameController(deps: {
       name, rules: { ...state.rules },
     }),
     deletePreset: (name) => changePresets("file.multi_rename.preset_delete", { name }),
+    editRow,
+    clearEdits: () => {
+      forgetEdits();
+      return preview();
+    },
     editNames: () => updatePreview({ id: "file.multi_rename.edit_names_begin" }, true),
-    reloadNames: () => updatePreview({ id: "file.multi_rename.edit_names_import" }, true),
+    reloadNames: async () => {
+      await updatePreview({ id: "file.multi_rename.edit_names_import" }, true);
+      // A successful import replaces the entire list, including exceptions.
+      if (state.editorReady && state.explicitNames && !state.editorImportFailed && !state.error) forgetEdits();
+    },
     close: () => {
       generation++;
       state = { ...state, open: false };

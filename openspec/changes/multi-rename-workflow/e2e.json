@@ -1,0 +1,10 @@
+{
+  "change": "multi-rename-workflow",
+  "steps": [
+    {
+      "name": "Rename and undo sample files from Ctrl+M",
+      "cmd": "node apps/helm-desktop/frontend/e2e/multi-rename-webview2.mjs",
+      "expect": "Verified multi-rename and undo"
+    }
+  ]
+}

@@ -119,6 +119,7 @@ test.describe("desktop multi-rename preview / apply / undo", () => {
     });
 
     await test.step("2: editing replace refreshes before→after preview rows", async () => {
+      await page.getByTestId("multi-rename-toggle-search").click();
       const search = page.locator('[data-testid="multi-rename-search"]');
       const replace = page.locator('[data-testid="multi-rename-replace"]');
       // Solid controlled inputs: fill() races re-renders and can leave replace
@@ -268,6 +269,7 @@ test.describe("desktop multi-rename preview / apply / undo", () => {
     });
 
     await test.step("2: apply clean .txt → .bak rename", async () => {
+      await page.getByTestId("multi-rename-toggle-search").click();
       const search = page.locator('[data-testid="multi-rename-search"]');
       const replace = page.locator('[data-testid="multi-rename-replace"]');
       await search.click({ clickCount: 3 });

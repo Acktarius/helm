@@ -529,3 +529,41 @@ describe("UX-11 rename mask and regex", () => {
     expect(canApply(snap.rows)).toBe(false);
   });
 });
+
+it("revalidates exceptions after rule changes, applies the reviewed set and refuses a reordered selection", async () => {
+  let generated = ["A", "B"];
+  let sources = ["a", "b"];
+  let explicit: string[] | null = null;
+  const dispatch = vi.fn(async (command: Command) => {
+    if (typeof command === "object" && "Execute" in command) {
+      const args = command.Execute.args as { explicit_names?: string[] } | undefined;
+      explicit = args?.explicit_names ?? null;
+    }
+    return null;
+  });
+  const ctrl = createMultiRenameController({
+    ...globalUndo(), dispatch,
+    query: async q => q === "Jobs" ? { Jobs: [] } : { MultiRenamePreview: {
+      ...previewResult(), explicit_names: explicit,
+      rows: sources.map((source, i) => row(source, (explicit ?? generated)[i]!, "ok")),
+    } },
+  });
+  await ctrl.preview();
+  await ctrl.editRow(1, "fixed");
+  generated = ["A1", "B2"];
+  ctrl.setRules({ mask: "[N][C]" });
+  await ctrl.preview();
+  expect(ctrl.snapshot().rows.map(r => r.destination)).toEqual(["A1", "fixed"]);
+  await ctrl.apply();
+  expect(dispatch).toHaveBeenLastCalledWith({ Execute: {
+    id: "file.multi_rename.apply", args: { ...ctrl.snapshot().rules, explicit_names: ["A1", "fixed"] },
+  } });
+  sources = ["b", "a"];
+  await ctrl.preview();
+  expect(ctrl.snapshot().error).toContain("selection changed");
+  expect(ctrl.snapshot().rows).toEqual([]);
+  await expect(ctrl.apply()).rejects.toThrow();
+  await ctrl.clearEdits();
+  expect(ctrl.snapshot().editedRows.size).toBe(0);
+  expect(ctrl.snapshot().error).toBeNull();
+});

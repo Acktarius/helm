@@ -78,7 +78,7 @@ it("UX-11 previews every row in an Old name | New name | Status table", async ()
   expect([...table.querySelectorAll("th")].map(th => th.textContent)).toEqual(["Old name", "New name", "Status"]);
   expect(table.querySelectorAll("tbody tr")).toHaveLength(12);
   const first = host.querySelector('[data-testid="multi-rename-row-0"]')!;
-  expect([...first.querySelectorAll("td")].map(td => td.textContent)).toEqual(["file0.txt", "file0_1.txt", "ok"]);
+  expect([...first.querySelectorAll("td")].map(td => td.textContent)).toEqual(["file0.txt", "file0_1.txt", "Ready"]);
 });
 
 it("UX-11 a token pill inserts at the mask caret and re-previews with the mask", async () => {
@@ -198,4 +198,110 @@ it("saves current rules under the typed name and removes a selected preset", asy
     id: "file.multi_rename.preset_delete", args: { name: "numbered" },
   } });
   expect(presets.options).toHaveLength(1);
+});
+
+it("builds a folder/date series and swaps date tokens without replacing the name", async () => {
+  const { host, commands } = await mount();
+  const control = (id: string) => host.querySelector<HTMLButtonElement>('[data-testid="multi-rename-' + id + '"]')!;
+  const mask = host.querySelector<HTMLInputElement>("#multi-rename-mask")!;
+  expect(document.activeElement).toBe(mask);
+  for (const token of ["P", "YMD", "C"]) {
+    const button = control("token-" + token);
+    expect(button.closest("[hidden]")).toBeNull();
+    button.click();
+    await settle();
+  }
+  expect(mask.value).toBe("[P][YMD][C]");
+  control("dates").click();
+  control("date-iso").click();
+  await settle();
+  expect(mask.value).toBe("[P][Y]-[M]-[D][C]");
+  expect(control("sample").textContent).toContain("1, 2, 3");
+  expect(control("apply").textContent).toContain("12");
+  control("reset").click();
+  await settle();
+  expect(mask.value).toBe("");
+  expect(commands.at(-1)).toMatchObject({ Execute: { args: { mask: "" } } });
+});
+
+it("filters issues without changing the apply gate or the original index of an edit", async () => {
+  const { host, commands } = await mount((q, sent) => q === "MultiRenamePreview" ? {
+    MultiRenamePreview: { explicit_names: sent.length > 1 ? ["A", "fixed", "c"] : null, apply_job_id: null, apply_job_completed: false, undo_slot_armed: false, rows: [
+      { source: "a", destination: "A", status: "ok" },
+      sent.length > 1 ? { source: "b", destination: "fixed", status: "ok" } : { source: "b", destination: "B", status: "collision" },
+      { source: "c", destination: "c", status: "unchanged" },
+    ] },
+  } : undefined);
+  const control = (id: string) => host.querySelector<HTMLButtonElement>('[data-testid="multi-rename-' + id + '"]')!;
+  control("filter-changes").click();
+  expect(host.querySelectorAll("tbody tr")).toHaveLength(1);
+  expect(control("apply").disabled).toBe(true);
+  control("filter-issues").click();
+  control("edit-1").click();
+  const input = host.querySelector<HTMLInputElement>("td input")!;
+  input.value = "fixed";
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await settle();
+  expect(commands.at(-1)).toMatchObject({ Execute: {
+    id: "file.multi_rename.preview", args: { explicit_names: ["A", "fixed", "c"] },
+  } });
+  expect(control("apply").disabled).toBe(false);
+  control("filter-all").click();
+  expect(control("after-1").textContent).toBe("fixed");
+});
+
+it("disables Rename for invalid digits, then restores matching controls on Reset", async () => {
+  const { host } = await mount();
+  const digits = host.querySelector<HTMLInputElement>("#multi-rename-counter-width")!;
+  const apply = host.querySelector<HTMLButtonElement>('[data-testid="multi-rename-apply"]')!;
+  for (const invalid of ["", "2.5", "-1", "4097"]) {
+    digits.value = invalid;
+    digits.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(apply.disabled).toBe(true);
+  }
+  host.querySelector<HTMLButtonElement>('[data-testid="multi-rename-reset"]')!.click();
+  await settle();
+  expect(digits.value).toBe("1");
+  expect(apply.disabled).toBe(false);
+});
+
+it("removes old rows on rejected patterns and restores the table after correction", async () => {
+  let rejected = false;
+  const { host } = await mount(q => {
+    if (rejected && q === "MultiRenamePreview") throw new Error("Invalid pattern");
+    return undefined;
+  });
+  const mask = host.querySelector<HTMLInputElement>("#multi-rename-mask")!;
+  for (const value of ["[bad]", "[N]"]) {
+    rejected = value === "[bad]";
+    mask.value = value;
+    mask.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(rejected ? 0 : 12);
+  }
+});
+
+it("keeps off-page issues in the Rename gate and Escape cancels an inline change", async () => {
+  const { host, commands } = await mount(q => q === "MultiRenamePreview" ? {
+    MultiRenamePreview: {
+      apply_job_id: null, apply_job_completed: false, undo_slot_armed: false,
+      rows: Array.from({ length: 101 }, (_, i) => ({
+        source: "file" + i, destination: "FILE" + i, status: i === 100 ? "invalid" : "ok",
+      })),
+    },
+  } : undefined);
+  const control = (id: string) => host.querySelector<HTMLButtonElement>('[data-testid="multi-rename-' + id + '"]')!;
+  expect(host.querySelectorAll("tbody tr")).toHaveLength(100);
+  expect(control("apply").disabled).toBe(true);
+  control("filter-issues").click();
+  expect(control("before-100").textContent).toBe("file100");
+  control("edit-100").click();
+  const input = host.querySelector<HTMLInputElement>("td input")!;
+  input.value = "ignored";
+  const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  input.dispatchEvent(escape);
+  await settle();
+  expect(escape.defaultPrevented).toBe(true);
+  expect(control("after-100").textContent).toBe("FILE100");
+  expect(commands).toHaveLength(1);
 });

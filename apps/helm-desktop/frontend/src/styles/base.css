@@ -11342,164 +11342,168 @@ button.find-overlay__inline:hover,
   box-shadow: inset 0 0 0 3px var(--focus-ring);
 }
 
-/* ---- multi-rename preview rows (phase-7-iii task 5.2) ----
-   Status colouring uses existing role tokens only (ADR-0049). Layout reuses
-   `.shell-overlay__row`; these modifiers only tint by preview status. */
-
-.multi-rename-fields {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
+/* Ctrl+M: keep the complete preview beside the pattern on wide screens. */
+.shell-overlay.multi-rename-overlay {
+  container-type: inline-size;
+  width: min(69.5rem, 96vw);
+  height: min(40rem, 92vh);
+  max-height: 94vh;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-sm);
+  --mr-blue: var(--file-color-blue);
+  --mr-line: 1px solid var(--border-subtle);
 }
-
-.multi-rename-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  margin-block: var(--space-2);
-}
-
-.multi-rename-actions .shell-overlay__filter {
-  flex: 1 1 10rem;
-  min-width: 0;
-}
-
-.multi-rename-counters {
+.multi-rename-overlay [hidden] { display: none; }
+.mr-body {
   display: grid;
-  grid-template-columns: auto 1fr auto 1fr;
-  gap: var(--space-1) var(--space-2);
-  align-items: center;
+  grid-template-columns: 20.25rem minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  border-block: var(--mr-line);
 }
-
-/* UX-11: wide enough for a side-by-side Old | New table. */
-.multi-rename-overlay {
-  width: min(52rem, 94vw);
-}
-
-.multi-rename-tokens {
+.mr-bar, .mr-line, .mr-tools, .mr-hint, .mr-source, .mr-summary, .mr-status,
+.mr-filters, .mr-pages, .mr-case, .multi-rename-regex {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1);
+  gap: .5rem;
+  min-width: 0;
 }
-
-.multi-rename-tokens[hidden] {
-  display: none;
+.mr-bar { padding: .875rem 1.125rem; }
+.mr-bar .shell-overlay__btn:not([hidden]) { display: inline-flex; gap: .5rem; align-items: center; }
+.mr-icon { width: 1rem; height: 1rem; flex: none; }
+.mr-bar > .mr-icon, .mr-link, .mr-line code, .mr-find > button svg, .mr-tokens code, .mr-more code {
+  color: var(--mr-blue);
 }
-
-.multi-rename-token {
-  padding: 1px var(--space-2);
-  border: 1px solid var(--border-subtle);
+.mr-count { color: var(--text-secondary); padding-left: .75rem; border-left: var(--mr-line); }
+.mr-reset { margin-left: auto; }
+.mr-quiet, .mr-tokens button, .mr-name {
+  background: transparent;
+  border: 0;
   border-radius: var(--radius-sm);
-  background: var(--surface-sunken);
-  color: var(--text-primary);
+  color: inherit;
   font: inherit;
-  font-size: var(--text-xs);
+  padding: .375rem .5rem;
   cursor: pointer;
 }
-
-.multi-rename-token:hover {
-  background: var(--surface-hover);
-}
-
-.multi-rename-token:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--focus-ring);
-}
-
-/* Search [x] Regex / Replace on two aligned rows. */
-.multi-rename-search {
-  display: grid;
-  grid-template-columns: auto 1fr auto;
-  gap: var(--space-1) var(--space-2);
-  align-items: center;
-}
-
-.multi-rename-search > input#multi-rename-replace {
-  grid-column: 2 / 4;
-}
-
-.multi-rename-regex {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  color: var(--text-secondary);
-  font-size: var(--text-sm);
-}
-
-/* The preview scrolls on its own so many rows fit under fixed rules. */
-.multi-rename-preview {
-  max-height: 40vh;
-  overflow-y: auto;
-  border: 1px solid var(--border-subtle);
+.mr-quiet, .mr-tokens button { display: inline-flex; align-items: center; gap: .375rem; }
+.mr-quiet.mr-link { color: var(--mr-blue); }
+.mr-quiet:disabled { opacity: .55; cursor: default; }
+.mr-quiet:enabled:hover, .mr-tokens button:hover, .mr-name:enabled:hover { background: var(--selection-bg-inactive); }
+.mr-quiet[aria-pressed="true"], .mr-name mark {
+  background: color-mix(in srgb, var(--mr-blue) 19%, var(--surface-base));
+  color: var(--mr-blue);
   border-radius: var(--radius-sm);
 }
-
-.multi-rename-table {
-  width: 100%;
-  border-collapse: collapse;
-  table-layout: fixed;
-  font-size: var(--text-sm);
+.mr-quiet:focus-visible, .mr-name:focus-visible, .mr-tokens button:focus-visible,
+.mr-scroll:focus-visible { outline: 1px solid var(--mr-blue); outline-offset: -1px; }
+.mr-picker { position: relative; }
+.mr-menu, .mr-more {
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-dialog);
+  padding: .5rem;
+  display: grid;
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 3;
+  max-height: 45vh;
+  overflow: auto;
 }
-
-.multi-rename-table th {
-  position: sticky;
-  top: 0;
-  padding: var(--space-1) var(--space-2);
-  background: var(--surface-sunken);
-  color: var(--text-secondary);
-  font-weight: 600;
-  text-align: left;
+.mr-menu .mr-quiet { white-space: nowrap; }
+.mr-presets { display: grid; width: min(23rem, 70vw); grid-template-columns: 1fr auto; gap: .5rem; }
+.mr-presets label { grid-column: 1 / -1; }
+.multi-rename-form {
+  overflow: auto;
+  border-right: var(--mr-line);
+  background: var(--surface-raised);
 }
-
-.multi-rename-table th:last-child {
-  width: 6.5rem;
+.multi-rename-fields {
+  margin: 0;
+  padding: 0 1.125rem;
+  min-width: 0;
+  border: none;
 }
-
-.multi-rename-table td {
-  padding: 2px var(--space-2);
-  border-top: 1px solid var(--border-subtle);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.multi-rename-fields section { min-width: 0; padding: 1rem 0; }
+.multi-rename-fields section + section { border-top: 1px solid var(--border-strong); }
+.mr-line { justify-content: space-between; min-height: 1.625rem; margin-bottom: .375rem; }
+.mr-line label, .mr-case label, .mr-find > button { font-weight: 600; white-space: nowrap; }
+.mr-line .mr-link, .mr-find > button { padding: .125rem 0; }
+.multi-rename-overlay .shell-overlay__filter { width: 100%; min-width: 0; margin: 0; }
+.multi-rename-overlay select.shell-overlay__filter { font-family: inherit; }
+.mr-pattern input, .mr-numbers input, .mr-line code, .mr-more code, .mr-tokens code {
+  font-family: var(--font-mono);
 }
-
-.multi-rename-row__status {
-  color: var(--text-secondary);
+.mr-pattern { position: relative; }
+.mr-tokens, .mr-numbers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .375rem; margin-top: .5rem; }
+.mr-tokens button {
+  background: var(--surface-base);
+  border: 1px solid var(--border-strong);
+  font-size: .8125rem;
+  padding: .25rem;
+  gap: .25rem;
 }
-
-.multi-rename-row__note {
-  display: block;
-  color: var(--text-secondary);
-  white-space: normal;
+.mr-tokens button:last-child { justify-content: center; }
+.mr-more { top: 9.5rem; left: 0; max-height: 13rem; }
+.mr-pattern p, .mr-hint, .mr-numbers label, .mr-line code, .mr-line button, .mr-status,
+.mr-source, .mr-scroll th, .mr-count { font-size: .8125rem; }
+.mr-pattern p { margin: .5rem 0 0; line-height: 1.45; color: var(--text-secondary); }
+.mr-numbers { gap: .625rem; }
+.mr-numbers label { color: var(--text-secondary); }
+.mr-numbers .shell-overlay__filter { margin-top: .25rem; }
+.mr-numbers [aria-invalid="true"] { border-color: var(--danger); }
+.mr-line code, .mr-source span, .mr-name { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.mr-case { gap: .75rem; }
+.multi-rename-search { display: grid; grid-template-columns: auto 1fr auto; gap: .5rem; align-items: center; margin-top: .5rem; }
+#multi-rename-replace { grid-column: span 2; }
+.mr-preview { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.mr-tools, .mr-hint { padding: .625rem 1.125rem; flex-wrap: wrap; }
+.mr-tools { justify-content: space-between; border-bottom: var(--mr-line); }
+.mr-filters { gap: .25rem; }
+.mr-filters b { font-weight: 600; }
+.mr-scroll { flex: 1; min-height: 0; overflow: auto; }
+.multi-rename-table { width: 100%; border-spacing: 0; table-layout: fixed; text-align: left; }
+.multi-rename-table th, .multi-rename-table td { border-bottom: var(--mr-line); padding: .375rem .5rem; }
+.multi-rename-table th { position: sticky; top: 0; z-index: 1; background: var(--surface-raised); font-weight: 500; }
+.multi-rename-table :is(th,td):first-child { padding-left: 1.125rem; }
+.multi-rename-table :is(th,td):last-child { width: 7rem; }
+.multi-rename-table td { height: 2.45rem; }
+.mr-source svg:last-child, .mr-pages { margin-left: auto; }
+.mr-source svg:last-child { opacity: .6; }
+.mr-source svg:first-child { color: var(--mr-blue); }
+.multi-rename-table td:is([title$=".xlsx" i], [title$=".csv" i]) svg:first-child,
+.mr-summary svg, .multi-rename-row--ok .mr-status { color: var(--file-color-green); }
+.multi-rename-table td[title$=".pdf" i] svg:first-child, .mr-problem,
+.multi-rename-row--invalid .mr-status, .multi-rename-row--collision .mr-status { color: var(--danger); }
+.multi-rename-table small { display: block; overflow-wrap: anywhere; }
+.mr-name { display: block; text-align: left; padding: .25rem 0; width: 100%; font-weight: 600; }
+.mr-name mark { padding: .0625rem; }
+.mr-name:disabled { cursor: default; }
+.multi-rename-row--unchanged :is(.mr-name,.mr-status), .mr-hint, .mr-empty { color: var(--text-secondary); }
+.mr-empty { padding: 1rem; text-align: center; }
+.mr-hint { border-top: var(--mr-line); }
+.mr-summary { flex: 1; min-height: 2rem; max-height: 4rem; overflow: auto; overflow-wrap: anywhere; }
+.mr-summary .shell-overlay__error { margin: 0; }
+@container (max-width: 57rem) {
+  .mr-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: 44% 1fr; }
+  .multi-rename-form { border-right: 0; border-bottom: var(--mr-line); }
+  .multi-rename-fields { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); column-gap: 1rem; }
+  .multi-rename-fields section { padding: .5rem 0; }
+  .multi-rename-fields .mr-pattern { grid-row: span 2; }
+  .multi-rename-fields .mr-counter { border: 0; }
+  .mr-find { grid-column: 1 / -1; }
+  .mr-tools, .mr-hint, .mr-bar { padding: .5rem .75rem; }
+  .mr-more { top: 9rem; }
 }
-
-.multi-rename-row__arrow {
-  color: var(--text-secondary);
-  margin: 0 var(--space-1);
-}
-
-.multi-rename-row--ok .multi-rename-row__after {
-  color: var(--accent);
-}
-
-.multi-rename-row--unchanged .multi-rename-row__after {
-  color: var(--text-secondary);
-}
-
-.multi-rename-row--collision .multi-rename-row__after,
-.multi-rename-row--invalid .multi-rename-row__after {
-  color: var(--danger);
-}
-
-.multi-rename-row--collision,
-.multi-rename-row--invalid {
-  border-left: 2px solid var(--danger);
+@container (max-width: 40rem) {
+  .multi-rename-fields { display: block; }
+  .mr-count, .mr-tools strong, .mr-bar > svg { display: none; }
+  .mr-bar { flex-wrap: wrap; gap: .25rem; }
+  .mr-summary { flex-basis: 100%; }
+  .mr-tools, .mr-hint { padding: .25rem; }
+  .multi-rename-table :is(th,td):last-child { width: 6rem; }
+  .multi-rename-table :is(th,td):first-child { padding-left: .375rem; }
 }
 
 /* ---- connection manager (phase-7-iii task 6.2) ---- */

@@ -1,0 +1,14 @@
+{
+  "change": "multi-rename-workflow",
+  "rows": [
+    {
+      "capability": "desktop-multi-rename",
+      "library": "apps/helm-desktop/frontend/src/overlays/multirename.ts",
+      "runtimeOwner": "MultiRenameOverlay via Ctrl+M",
+      "reads": "MultiRenamePreview and global Undo",
+      "writes": "file.multi_rename.apply and file.undo on selected files",
+      "uiConsumer": "MultiRenameOverlay.tsx",
+      "evidence": "apps/helm-desktop/frontend/e2e/multi-rename-webview2.mjs"
+    }
+  ]
+}
