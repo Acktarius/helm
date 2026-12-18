@@ -186,6 +186,19 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
       } catch (error) { fail(seq, tab, error); }
     },
 
+    async toggleThumbnails(request: WindowRequest): Promise<void> {
+      const seq = ++sequence;
+      const tab = options.tab();
+      try {
+        await options.commandGateway.addressed({
+          pane: options.pane(), tab, refreshWorkspace: options.refreshWorkspace,
+          mutation: { Execute: { id: "view.thumbnails_toggle" } },
+          refetch: () => fetchPanelProjection(options.queryCore, tab, request),
+          publish: projection => publish(seq, tab, request, projection),
+        });
+      } catch (error) { fail(seq, tab, error); }
+    },
+
     async filter(pattern: string, request: WindowRequest): Promise<AddressedOutcome | "failed"> {
       const seq = ++sequence;
       const tab = options.tab();

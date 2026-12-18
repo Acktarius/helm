@@ -1505,6 +1505,8 @@ body {
 .panel__drive-menu-icon,
 .panel__refresh-icon,
 .panel__folder-menu svg,
+.panel__view-picker svg:first-child,
+.panel__view-menu svg,
 .panel__filter-toggle-icon,
 .panel__breadcrumb-home {
   width: var(--chrome-icon);
@@ -1520,6 +1522,7 @@ body {
 .panel__favorites,
 .panel__refresh,
 .panel__folder-menu,
+.panel__view-picker,
 .panel__filter-toggle {
   display: flex;
   align-items: center;
@@ -1546,6 +1549,9 @@ body {
 .panel__refresh:focus-visible,
 .panel__folder-menu:hover,
 .panel__folder-menu:focus-visible,
+.panel__view-picker:hover,
+.panel__view-picker:focus-visible,
+.panel__view-picker[aria-expanded="true"],
 .panel__filter-toggle:hover,
 .panel__filter-toggle:focus-visible,
 .panel__filter-toggle[aria-expanded="true"] {
@@ -1616,6 +1622,26 @@ body {
 .panel__breadcrumb-menu-item:hover,
 .panel__breadcrumb-menu-item:focus-visible {
   background: var(--row-hover);
+}
+
+.panel__view-picker {
+  gap: var(--space-1);
+}
+
+.panel__view-menu {
+  right: 0;
+  min-width: 10rem;
+}
+
+.panel__view-menu button {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.panel__view-menu svg + svg {
+  margin-left: auto;
+  color: var(--accent);
 }
 
 .panel__path-edit {
@@ -14984,3 +15010,8 @@ td.catalogue__name-cell {
   width: calc(var(--tile-image) / 2);
   height: calc(var(--tile-image) / 2);
 }
+
+.row__thumb .row__type-sheet { color: var(--file-color-blue); }
+.row__type-sheet[data-type="PDF"] { color: var(--file-color-red); }
+.row__type-sheet:is([data-type="ZIP"], [data-type="7Z"], [data-type="RAR"]) { color: var(--file-color-orange); }
+.row__type-sheet text { fill: var(--surface-base); }

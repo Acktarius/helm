@@ -1117,9 +1117,11 @@ omitted subfolders.
 
 ### Thumbnails view and column sets
 
-Press **Ctrl+Shift+F1** (palette **Toggle Thumbnails View**) to show the
-active pane as a grid of pictures. Press it again to return to the list. Each
-pane keeps its own view; the cursor and marked files stay the same in both.
+In a folder, open **Change view** beside the filter icon in the pane’s path
+bar and choose **Details** or **Thumbnails**. The button shows the current
+view. **Ctrl+Shift+F1** or **Toggle Thumbnails View** in the command palette
+switches the active pane between the two. Each tab keeps its own view,
+cursor and marked files.
 
 - **Moving:** Left and Right move one tile, Up and Down move one grid row.
   Shift with an arrow marks a range, as in the list. Page keys, Home and End

@@ -1,4 +1,5 @@
 import { ArchiveIndexNotice } from "./ArchiveIndexNotice";
+import { PaneViewPicker } from "./PaneViewPicker";
 import { crumbLabel, displayPath, pathHost } from "../nativePath";
 import { fileSourceOf, registerFileSource, registerVisibleFileWindow } from "./fileSource";
 /**
@@ -196,6 +197,27 @@ function ParentEntryIcon() {
     <svg class="row__icon row__icon--parent" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
       <path d={phosphorPaths.arrowUp} />
     </svg>
+  );
+}
+
+/** List artwork can be a small shell bitmap. Draw the large fallback at
+ * the tile's resolution, keeping the native association beside the name. */
+function TileIcon(props: { row: Row }) {
+  const label = createMemo(() => {
+    const ext = fileNameParts(props.row).extension;
+    return /^[a-z0-9]{1,5}$/i.test(ext) ? ext.toUpperCase() : "";
+  });
+  return (
+    <Show when={!props.row.is_symlink && label()} fallback={<EntryIcon row={props.row} />}>
+      <svg class="row__icon row__type-sheet" viewBox="0 0 64 64" aria-hidden="true" data-type={label()}>
+        <path fill="currentColor" opacity=".14" d="M10 6h28l16 16v36H10z" />
+        <path fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"
+          d="M54 31v-9L38 6H14a4 4 0 0 0-4 4v44a4 4 0 0 0 4 4h36a4 4 0 0 0 4-4M38 6v16h16M18 22h12M18 29h21" />
+        <rect x="14" y="34" width="48" height="19" rx="3" fill="currentColor" />
+        <text x="38" y="48" text-anchor="middle" font-weight="700"
+          font-size={label().length > 4 ? "10" : label().length > 3 ? "12" : "14"}>{label()}</text>
+      </svg>
+    </Show>
   );
 }
 
@@ -2132,6 +2154,15 @@ export function FilePanel(props: FilePanelProps) {
               <Show when={savedName() != null}><span class="panel__favorites-label">{savedName()}</span></Show>
               <svg class="panel__favorites-chevron" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true"><path d={phosphorPaths.caretDown} /></svg>
             </button></Show>
+            <Show when={!fedPane()}>
+              <PaneViewPicker id={`pane-${props.side}-view`} pane={paneLabel()}
+                mode={tile() ? "thumbnails" : "details"}
+                onChoose={mode => {
+                  scroller?.focus();
+                  if (mode === (tile() ? "thumbnails" : "details")) return;
+                  void sortOrchestrator.toggleThumbnails(held() ?? windowFor(currentViewport(), listingTotal()));
+                }} />
+            </Show>
             <button
               type="button"
               class="panel__filter-toggle"
@@ -2448,11 +2479,7 @@ export function FilePanel(props: FilePanelProps) {
                               when={thumbnailSrc(rowIdx)}
                               fallback={
                                 <Show when={!isParentRow(entry().row)} fallback={<ParentEntryIcon />}>
-                                  <EntryIcon
-                                    row={entry().row}
-                                    path={bundledArt(iconPaths().get(fileTypeKey(entry().row)))}
-                                    src={themedArt(iconPaths().get(embeddedIconKey(entry().row))) ?? themedArt(iconPaths().get(fileTypeKey(entry().row)))}
-                                  />
+                                  <TileIcon row={entry().row} />
                                 </Show>
                               }
                             >

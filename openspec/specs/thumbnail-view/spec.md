@@ -20,6 +20,12 @@ Helm SHALL expose `view.thumbnails_toggle` (`Ctrl+Shift+F1`) to switch the activ
 - **WHEN** a tab in `Thumbnails` mode shows an SFTP or archive directory
 - **THEN** no image is read and image rows carry no thumbnail state, so the panel shows their file-type icon
 
+#### Scenario: Choose a view from a desktop folder pane
+- **WHEN** the user opens the view picker beside the pane filter
+- **THEN** the menu marks the current view and offers Details and Thumbnails for that tab
+- **AND** choosing the current view leaves it unchanged
+- **AND** tiles without a preview use scalable artwork at every thumbnail size
+
 ### Requirement: Grid keyboard navigation and selection stay core-owned
 In `Thumbnails` mode, core SHALL keep the grid width each pane reports with `view.grid_columns { columns, pane? }` (clamped to 1..=64, default 4) and translate `cursor.up`/`cursor.down` and `select.range_up`/`select.range_down` by that width, and `cursor.left`/`cursor.right` and `select.range_left`/`select.range_right` by one, over the same `EntryId` selection contract as `Details` mode. In `Details` mode the Left/Right commands SHALL do nothing. Toggling the view mode MUST keep the cursor and selection.
 

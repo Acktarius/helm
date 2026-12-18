@@ -29,6 +29,7 @@ const segments = ["C", "Users", "Irena", "AppData", "Local", "Temp", "helm-ux-ev
 const crumbs = [{ label: "/", target: "/" }, ...segments.map((label, at) => ({ label, target: "/" + segments.slice(0, at + 1).join("/") }))];
 const parent: Row = { name: "..", is_parent: true, is_dir: true, is_hidden: false, is_symlink: false, selected: false, size: 0 };
 let dispose: (() => void) | undefined;
+let current: WindowResult;
 const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
 /** Each visible crumb is 60px wide in a 260px bar. */
 const CRUMB = 60;
@@ -42,7 +43,7 @@ beforeEach(() => {
     if (this.tagName !== "NAV") return 0;
     return [...this.querySelectorAll(":scope > button")].filter((el) => !(el as HTMLElement).hidden).length * CRUMB;
   } });
-  const current: WindowResult = { source_id: 7, generation: 1, complete: true, enumeration_phase: "Complete", total: 0, has_parent_entry: true, cursor_index: 0, rows: [parent] };
+  current = { source_id: 7, generation: 1, complete: true, enumeration_phase: "Complete", total: 0, has_parent_entry: true, cursor_index: 0, rows: [parent] };
   const chrome: PaneChromeSnapshot = { path: crumbs.at(-1)!.target, provider_kind: "Local", provider_label: "Local", breadcrumbs: crumbs, sort_key: "Name", sort_direction: "Asc", filter: null };
   boundary.query.mockImplementation(async (q: Query): Promise<QueryResult> => {
     if (typeof q !== "string" && "PaneChrome" in q) return { PaneChrome: chrome };
@@ -72,11 +73,44 @@ function mount() {
     onContextMenu: vi.fn(), onBackgroundClick: vi.fn(), onBackgroundContextMenu: folderMenu, onPointerDragDown: vi.fn(), onCursorRow: vi.fn(),
   }), host);
   const $ = <T extends HTMLElement>(selector: string) => host.querySelector<T>(selector);
-  return { host, onDriveMenu, folderMenu, $, list: () => $<HTMLElement>(".panel__scroller")! };
+  return { host, onDriveMenu, folderMenu, navigate, $, list: () => $<HTMLElement>(".panel__scroller")! };
 }
 const key = (target: Element, name: string) => target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
 
 describe("breadcrumb bar (UX-09)", () => {
+  it("chooses a view for the clicked pane and leaves the current mode alone", async () => {
+    const { $, navigate, list } = mount(); await settle();
+    const button = $<HTMLButtonElement>('[data-testid="pane-right-view"]')!;
+    expect(button.getAttribute("aria-label")).toContain("Details");
+    button.click();
+    expect($('[role="menuitemradio"][aria-checked="true"]')?.textContent).toBe("Details");
+    $('[role="menuitemradio"][aria-checked="true"]')!.click();
+    expect(navigate).toEqual([]);
+    expect(key(button, "ArrowDown")).toBe(false);
+    await settle();
+    key(document.activeElement!, "ArrowDown");
+    expect(document.activeElement?.textContent).toBe("Thumbnails");
+    key(document.activeElement!, "Escape");
+    expect(document.activeElement).toBe(button);
+    button.click();
+    $('[role="menuitemradio"][aria-checked="false"]')!.click();
+    await settle();
+    expect(navigate.slice(0, 2)).toEqual([
+      { Execute: { id: "tab.activate", args: { tab: 3 } } },
+      { Execute: { id: "view.thumbnails_toggle" } },
+    ]);
+    expect(document.activeElement).toBe(list());
+  });
+
+  it.each(["small", "medium", "large"] as const)("uses scalable type art for %s tiles without previews", async size => {
+    current = { ...current, total: 1, rows: [parent, { ...parent, name: "notes.pdf", is_parent: false, is_dir: false }],
+      thumbnails: { size, cells: [null, null] } };
+    const { $ } = mount(); await settle();
+    expect($(".row__thumb svg text")?.textContent).toBe("PDF");
+    expect($(".row__thumb img")).toBeNull();
+    expect($('[data-testid="pane-right-view"]')?.getAttribute("aria-label")).toContain("Thumbnails");
+  });
+
   it.each(["Enter", " "])("folder menu consumes %s before it reaches the cursor row", async keyName => {
     const { $, folderMenu } = mount(); await settle();
     const button = $<HTMLButtonElement>('[data-testid="pane-right-folder-menu"]')!;
