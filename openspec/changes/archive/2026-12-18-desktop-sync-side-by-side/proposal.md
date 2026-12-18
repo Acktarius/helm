@@ -15,3 +15,5 @@ Align matching paths, sizes and dates around a directional action selector. Expl
 ## Impact
 
 Desktop overlay, user guide and tests. Existing core, CLI, TUI and API contracts remain unchanged.
+
+No ADR — non-architectural change
