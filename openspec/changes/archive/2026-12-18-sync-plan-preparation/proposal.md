@@ -15,3 +15,5 @@ Show proposed action counts and verification progress while the preview is read-
 ## Impact
 
 The core exposes optional progress on sync windows to desktop and terminal clients. Existing commands and final preview receipts stay compatible.
+
+No ADR — non-architectural change
