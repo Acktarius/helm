@@ -15,3 +15,7 @@ Remove the default entry cutoff, keep optional scan bounds, index filtered windo
 ## Impact
 
 Core, API v2, generated desktop bindings, CLI, TUI and desktop. Approval still covers the full comparison.
+
+## Decision record
+
+This change is recorded as [ADR-0210](../../../../docs/adr/0210-filter-sync-results-before-windowing.md).
