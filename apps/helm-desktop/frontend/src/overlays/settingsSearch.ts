@@ -15,6 +15,10 @@ import {
 import { GLOBAL_LIMIT_HELP, GLOBAL_LIMIT_LABEL, VERIFY_HELP, VERIFY_LABEL } from "../transferOptions";
 import { INDEX_SETTING_HELP, INDEX_SETTING_LABEL } from "./findIndex";
 import { FOLDER_TREE_HELP, FOLDER_TREE_LABEL } from "./folderTreeSetting";
+import {
+  DEFAULT_COLUMN_SET_HELP, DEFAULT_COLUMN_SET_LABEL, THUMBNAIL_CACHE_HELP, THUMBNAIL_CACHE_LABEL, THUMBNAIL_SIZE_HELP,
+  THUMBNAIL_SIZE_LABEL,
+} from "./thumbnailSettings";
 
 export const ELEVATED_RETRY_LABEL = "Offer to retry with administrator rights";
 export const ELEVATED_RETRY_HELP = "When Helm is not allowed to change a file, offer to try again with administrator approval. Helm always shows what will change and the system always asks first.";
@@ -310,6 +314,27 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     label: PERFORMANCE_NTFS_MFT_LABEL,
     description: PERFORMANCE_NTFS_MFT_HELP,
     keywords: ["ntfs", "mft", "usn", "wiztree", "space usage", "volume scan", "admin", "speed", "performance.ntfs_mft_scan"],
+  },
+  {
+    id: "ui.thumbnail_size",
+    section: "general",
+    label: THUMBNAIL_SIZE_LABEL,
+    description: THUMBNAIL_SIZE_HELP,
+    keywords: ["thumbnails", "thumbnail view", "preview", "pictures", "images", "grid", "icons", "ui.thumbnail_size"],
+  },
+  {
+    id: "ui.default_column_set",
+    section: "general",
+    label: DEFAULT_COLUMN_SET_LABEL,
+    description: DEFAULT_COLUMN_SET_HELP,
+    keywords: ["columns", "column set", "custom columns", "dimensions", "media", "attributes", "permissions", "git", "ui.default_column_set"],
+  },
+  {
+    id: "ui.thumbnail_cache_max_mb",
+    section: "general",
+    label: THUMBNAIL_CACHE_LABEL,
+    description: THUMBNAIL_CACHE_HELP,
+    keywords: ["thumbnails", "cache", "memory", "ram", "limit", "ui.thumbnail_cache_max_mb"],
   },
   {
     id: "ui.context_menu",

@@ -27,6 +27,8 @@
  * problems card is noise, and the spec requires a healthy start to report
  * nothing.
  */
+import { ThumbnailSettingsGroup } from "./ThumbnailSettingsGroup";
+import { thumbnailSettingsFrom, type ThumbnailSettings } from "./thumbnailSettings";
 import { createSignal, For, onMount, Show } from "solid-js";
 import {
   CONTEXT_MENU_MODE_HELP,
@@ -90,6 +92,7 @@ export function GeneralSection(props: {
   const [indexDefault, setIndexDefault] = createSignal<FindIndexSetting>("auto");
   const [historyLimits, setHistoryLimits] = createSignal<HistoryLimits | null>(null);
   const [undoLimits, setUndoLimits] = createSignal<UndoLimits | null>(null);
+  const [thumbnails, setThumbnails] = createSignal<ThumbnailSettings | null>(null);
 
   const hidden = createShowHiddenController({ onValueChange: setShowHidden, onError: setError });
   const confirm = createConfirmDeleteController({
@@ -145,6 +148,7 @@ export function GeneralSection(props: {
         setIndexDefault(snapshot.find?.use_system_index ?? "auto");
         setHistoryLimits(historyLimitsFrom(snapshot));
         setUndoLimits(undoLimitsFrom(snapshot));
+        setThumbnails(thumbnailSettingsFrom(snapshot));
         setTransfer(snapshot.transfer);
         setLoaded(true);
       })
@@ -384,6 +388,15 @@ export function GeneralSection(props: {
         </Show>
         <Show when={undoLimits()}>
           {(limits) => <UndoSettingsGroup initial={limits()} onSaved={props.onUndoSettingsSaved} />}
+        </Show>
+
+        <hr class="settings-overlay__divider" />
+
+        <div class="appearance-group__head">
+          <p class="appearance-group__label">Thumbnails and columns</p>
+        </div>
+        <Show when={thumbnails()}>
+          {(initial) => <ThumbnailSettingsGroup initial={initial()} />}
         </Show>
 
         <hr class="settings-overlay__divider" />

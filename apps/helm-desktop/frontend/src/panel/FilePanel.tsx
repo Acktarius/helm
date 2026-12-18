@@ -74,7 +74,8 @@ import { createTabBoundPanelProjection } from "./tabBoundPanelProjection";
 import type { PointerModifiers } from "./pointerRoute";
 import { createPaneBackgroundPointer } from "./backgroundPointer";
 import type { FolderContextMenuIntent } from "../context-menu/folderContextMenu";
-import { registerPageRows } from "./viewports";
+import { registerPageRows, registerVerticalStep } from "./viewports";
+import { columnCellText, columnSetLabel, gridColumnsFor, gridPlacement, thumbnailKey, thumbnailUrl, tileGeometry } from "./thumbnailGrid";
 import { SelectionPreview, registerSelectionPreview, selectionIntent, type SelectionIntent } from "./selectionPreview";
 import {
   absolutePreview,
@@ -380,7 +381,10 @@ export function FilePanel(props: FilePanelProps) {
   const projectionState = createTabBoundPanelProjection(() => props.tab);
   const owningTab = () => props.tab;
   const window_ = projectionState.window;
-  const [badgeRefresh, setBadgeRefresh] = createSignal<{ listing: WindowResult; window: Pick<WindowResult, "git" | "svn"> }>();
+  const [badgeRefresh, setBadgeRefresh] = createSignal<{
+    listing: WindowResult;
+    window: Pick<WindowResult, "git" | "svn" | "columns" | "thumbnails">;
+  }>();
   const badgeWindow = () => {
     const listing = window_();
     const refresh = badgeRefresh();
@@ -388,6 +392,26 @@ export function FilePanel(props: FilePanelProps) {
   };
   const git = () => badgeWindow()?.git;
   const svn = () => badgeWindow()?.svn;
+  // Column-set cells and thumbnails ride the same race-safe decoration
+  // refresh as Git markers (core's EnrichmentChanged bumps gitRevision).
+  const columnCells = () => badgeWindow()?.columns;
+  const thumbnailCells = () => badgeWindow()?.thumbnails;
+  /** Thumbnails view: core attaches a thumbnail window only in that mode. */
+  const tile = createMemo(() => {
+    const size = thumbnailCells()?.size;
+    return size == null ? null : tileGeometry(size);
+  }, null, { equals: (a, b) => a?.imagePx === b?.imagePx });
+  const [scrollerWidth, setScrollerWidth] = createSignal(0);
+  const gridColumns = createMemo(() => {
+    const geometry = tile();
+    return geometry == null ? 1 : gridColumnsFor(scrollerWidth(), geometry);
+  });
+  /** Scroll height per entry: a row, or a tile's share of its grid row. */
+  const entryHeight = () => {
+    const geometry = tile();
+    return geometry == null ? rowToken() : geometry.heightPx / gridColumns();
+  };
+  const setLabel = () => (tile() == null ? columnSetLabel(columnCells()?.set) : null);
   // A Git invalidation carries decorations only. Its reply can race a cursor
   // move or a directory change, so never publish the listing from this read.
   let appliedBadges: { tab: number; revision: number } | undefined;
@@ -402,7 +426,10 @@ export function FilePanel(props: FilePanelProps) {
     if (listing !== window_() || window.source_id !== listing.source_id ||
         window.generation !== listing.generation || window.rows.length !== listing.rows.length ||
         !window.rows.every((row, i) => row.name === listing.rows[i]?.name)) return;
-    setBadgeRefresh({ listing, window: { git: window.git, svn: window.svn } });
+    setBadgeRefresh({
+      listing,
+      window: { git: window.git, svn: window.svn, columns: window.columns, thumbnails: window.thumbnails },
+    });
     appliedBadges = { tab, revision };
   });
   createEffect(() => {
@@ -644,13 +671,15 @@ export function FilePanel(props: FilePanelProps) {
   // Row geometry follows the `--row-height` token (re-picked per
   // `data-density`); the signal keeps the spacer/translate arithmetic and
   // the window fetches in step when density changes at runtime.
-  const [rowHeight, setRowHeight] = createSignal(readRowHeightToken());
+  const [rowToken, setRowHeight] = createSignal(readRowHeightToken());
+  /** A row's rendered height: the token, or a whole tile in Thumbnails view. */
+  const rowHeight = () => tile()?.heightPx ?? rowToken();
 
   function currentViewport() {
     return {
       heightPx: scroller?.clientHeight ?? 0,
       scrollTopPx: scroller?.scrollTop ?? 0,
-      rowHeightPx: rowHeight(),
+      rowHeightPx: entryHeight(),
     };
   }
 
@@ -1291,10 +1320,12 @@ export function FilePanel(props: FilePanelProps) {
     });
     const resizeObserver = new ResizeObserver(() => {
       syncScrollbarWidth();
+      setScrollerWidth(scroller?.clientWidth ?? 0);
       viewportResize.observe();
     });
     if (scroller != null) {
       syncScrollbarWidth();
+      setScrollerWidth(scroller.clientWidth);
       resizeObserver.observe(scroller);
     }
     onCleanup(() => {
@@ -1306,9 +1337,15 @@ export function FilePanel(props: FilePanelProps) {
     // signal. It is measured live, so the first page after a resize uses the
     // new capacity even before the coalesced correction has run.
     onCleanup(registerPageRows(props.side, () => viewportResize.pageRows()));
+    onCleanup(registerVerticalStep(props.side, () => gridColumns()));
     onCleanup(registerSelectionPreview(props.side,(id,args,rows,discardQueued) => {
       if (discardQueued) selectionPreview.invalidate();
-      const intent = selectionIntent(id,args,rows);
+      const plain = selectionIntent(id,args,rows);
+      // Thumbnails view: Up/Down (and their Shift ranges) move a grid row.
+      const intent = plain && "delta" in plain && plain.delta != null && gridColumns() > 1 &&
+        /^(cursor\.(up|down)|select\.range_(up|down))$/.test(id)
+        ? { ...plain, delta: plain.delta * gridColumns() }
+        : plain;
       if (!intent) { if (id.startsWith("select.")) selectionPreview.invalidate(); return null; }
       return prepareSelection(intent);
     }));
@@ -1366,7 +1403,7 @@ export function FilePanel(props: FilePanelProps) {
     // window the new row count implies.
     const densityObserver = new MutationObserver(() => {
       const next = readRowHeightToken();
-      if (next === rowHeight()) return;
+      if (next === rowToken()) return;
       setRowHeight(next);
       const cursorIndex = window_()?.cursor_index;
       if (cursorIndex != null && scroller != null) {
@@ -1839,6 +1876,65 @@ export function FilePanel(props: FilePanelProps) {
     publishBackgroundContextMenu(event);
   }
 
+  // --- Thumbnails view geometry (see `thumbnailGrid.ts`) -----------------
+  const placement = () => gridPlacement(held()?.offset ?? 0, gridColumns());
+  const spacerHeight = () => {
+    const geometry = tile();
+    return geometry == null
+      ? listingTotal() * rowHeight()
+      : Math.ceil(listingTotal() / gridColumns()) * geometry.heightPx;
+  };
+  const rowsTop = () => {
+    const geometry = tile();
+    return geometry == null ? (held()?.offset ?? 0) * rowHeight() : placement().topRow * geometry.heightPx;
+  };
+  const leadingCells = () => (tile() == null ? [] : Array.from({ length: placement().leading }, (_, i) => i));
+  // Decoded PNGs for the window's tiles, as data URLs. Holds only keys the
+  // current window still shows; `thumbnailUrl` keeps a few more for scrolling back.
+  const [thumbnailSrcs, setThumbnailSrcs] = createSignal(new Map<string, string>());
+  function thumbnailSrc(rowIdx: number): string | undefined {
+    const key = thumbnailKey(thumbnailCells()?.cells[rowIdx]);
+    if (key == null) return undefined;
+    const src = thumbnailSrcs().get(key);
+    if (src === undefined) {
+      void thumbnailUrl(key).then((url) => {
+        if (url == null) return;
+        setThumbnailSrcs((previous) => {
+          const next = new Map<string, string>();
+          for (const cell of thumbnailCells()?.cells ?? []) {
+            const shown = thumbnailKey(cell);
+            const kept = shown == null ? undefined : previous.get(shown);
+            if (shown != null && kept !== undefined) next.set(shown, kept);
+          }
+          next.set(key, url);
+          return next;
+        });
+      });
+    }
+    return src;
+  }
+  // Core steps Up/Down by the grid width this pane lays out; tell it.
+  let reportedGrid: { tab: number; columns: number } | undefined;
+  createEffect(() => {
+    if (tile() == null) return;
+    const columns = gridColumns();
+    const tab = props.tab;
+    if (reportedGrid?.tab === tab && reportedGrid.columns === columns) return;
+    reportedGrid = { tab, columns };
+    void props.commandGateway.execute("view.grid_columns", { columns, pane: props.side }).catch(() => {
+      reportedGrid = undefined;
+    });
+  });
+  // Entering or leaving Thumbnails (or a resize changing the grid width)
+  // changes what a scroll pixel means: keep the cursor in view and refetch.
+  createEffect(on(entryHeight, () => {
+    const cursorIndex = window_()?.cursor_index;
+    if (cursorIndex != null && scroller != null) {
+      scroller.scrollTop = scrollTopToRevealCursor(cursorIndex, currentViewport(), listingTotal());
+    }
+    void fetchWindow(true);
+  }, { defer: true }));
+
   return (
     <div
       class="panel"
@@ -1846,6 +1942,13 @@ export function FilePanel(props: FilePanelProps) {
         "panel--fed": fedPane(),
         "panel--folder-tree": props.treeMode,
         "panel--git-col": showRightGitColumn(),
+        "panel--set-col": setLabel() != null,
+        "panel--thumbnails": tile() != null,
+      }}
+      style={tile() == null ? undefined : {
+        "--grid-columns": String(gridColumns()),
+        "--tile-width": `${tile()!.widthPx}px`,
+        "--tile-image": `${tile()!.imagePx}px`,
       }}
     >
       {/* Fed find results are not a folder: the pane gets its own search
@@ -2164,6 +2267,11 @@ export function FilePanel(props: FilePanelProps) {
         <Show when={showRightGitColumn()}>
           <span class="panel__sort-label panel__sort-label--vcs" data-testid={`pane-${props.side}-vcs-header`}>{vcsName()}</span>
         </Show>
+        <Show when={setLabel()}>
+          {(label) => (
+            <span class="panel__sort-label panel__sort-label--set" data-testid={`pane-${props.side}-set-header`}>{label()}</span>
+          )}
+        </Show>
       </div>
       <Show when={failureMessage()}>
         {(message) => <p class="panel__error" role="alert" data-testid={`pane-${props.side}-listing-error`}>{message()}</p>}
@@ -2209,11 +2317,14 @@ export function FilePanel(props: FilePanelProps) {
               <>
               {/* Full-height spacer: the scrollbar reflects the whole directory
                  while only a window of rows exists in the DOM. */}
-              <div class="panel__spacer" style={{ height: `${listingTotal() * rowHeight()}px` }}>
+              <div class="panel__spacer" style={{ height: `${spacerHeight()}px` }}>
                 <div
                   class="panel__rows"
-                  style={{ transform: `translateY(${(held()?.offset ?? 0) * rowHeight()}px)` }}
+                  style={{ transform: `translateY(${rowsTop()}px)` }}
                 >
+                  {/* Thumbnails view: pad the first grid row so each entry
+                      keeps its column when the window starts mid-row. */}
+                  <Index each={leadingCells()}>{() => <div class="row-placeholder" aria-hidden="true" />}</Index>
                   {/* `<Index>`, not `<For>`: row identity is positional here,
                       so the DOM nodes survive a re-fetch and only their
                       contents update. With `<For>` every window response
@@ -2324,6 +2435,24 @@ export function FilePanel(props: FilePanelProps) {
                         }}
                         onContextMenu={(event) => openNativeContextMenu(event, entry().index)}
                       >
+                        <Show when={tile()}>
+                          <span class="row__thumb" aria-hidden="true">
+                            <Show
+                              when={thumbnailSrc(rowIdx)}
+                              fallback={
+                                <Show when={!isParentRow(entry().row)} fallback={<ParentEntryIcon />}>
+                                  <EntryIcon
+                                    row={entry().row}
+                                    path={bundledArt(iconPaths().get(fileTypeKey(entry().row)))}
+                                    src={themedArt(iconPaths().get(embeddedIconKey(entry().row))) ?? themedArt(iconPaths().get(fileTypeKey(entry().row)))}
+                                  />
+                                </Show>
+                              }
+                            >
+                              {(src) => <img class="row__thumb-image" src={src()} alt="" draggable={false} />}
+                            </Show>
+                          </span>
+                        </Show>
                         <span class="row__name-cell">
                           {/* The parent row is never selectable: no checkbox,
                               only a same-width slot so its glyph lines up
@@ -2566,6 +2695,12 @@ export function FilePanel(props: FilePanelProps) {
                               )}
                             </Show>
                           </span>
+                        </Show>
+                        <Show when={setLabel()}>
+                          {(() => {
+                            const cell = () => columnCellText(columnCells()?.cells[rowIdx]);
+                            return <span class="row__set-cell" title={cell().title}>{cell().text}</span>;
+                          })()}
                         </Show>
                       </div>
                       );

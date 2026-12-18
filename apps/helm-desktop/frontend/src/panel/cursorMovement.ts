@@ -22,13 +22,15 @@ export function isCursorMovementCommand(id: string): boolean {
 export function cursorMovementDispatch(
   id: string,
   args: Record<string, unknown> | undefined,
+  /** Entries one Up/Down moves: the grid width in Thumbnails view. */
+  step = 1,
 ): CursorMovementDispatch | null {
   if (id === "cursor.up" || id === "cursor.down") {
     return {
       id,
       args,
       direction: id === "cursor.down" ? 1 : -1,
-      rows: 1,
+      rows: step,
     };
   }
   if (id === "cursor.page_up" || id === "cursor.page_down") {

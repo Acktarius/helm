@@ -24,8 +24,9 @@ describe("live movement-key hold wiring", () => {
     expect(main).toContain("const side = pane ?? resolveActiveSide()");
     expect(main).toContain("const tab = executedPaneTab(ws, pane)");
     expect(main).toContain("setStale(tab, (n) => n + 1)");
-    expect(main).toContain('previewCursorStep(side, rows ?? 1, id === "cursor.page_down")');
-    expect(main).toContain('previewCursorStep(side, -(rows ?? 1), id === "cursor.page_up")');
+    // A bare Up/Down previews one grid row in Thumbnails view (1 in Details).
+    expect(main).toContain('previewCursorStep(side, rows ?? verticalStep(side), id === "cursor.page_down")');
+    expect(main).toContain('previewCursorStep(side, -(rows ?? verticalStep(side)), id === "cursor.page_up")');
     expect(main).toContain(
       'previewCursorAbsolute(side, "first", discardQueued ?? false, inFlightPreview)',
     );

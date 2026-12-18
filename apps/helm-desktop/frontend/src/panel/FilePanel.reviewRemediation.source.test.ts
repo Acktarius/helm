@@ -11,7 +11,9 @@ describe("FilePanel reviewed exact-window and virtual-list wiring", () => {
     expect(source).toContain(
       "scrollTopToRevealCursor(cursorIndex, viewport, listingTotal())",
     );
-    expect(source).toContain("height: `${listingTotal() * rowHeight()}px`");
+    expect(source).toContain("height: `${spacerHeight()}px`");
+    expect(source).toContain("? listingTotal() * rowHeight()");
+    expect(source).toContain(": Math.ceil(listingTotal() / gridColumns()) * geometry.heightPx;");
   });
 
   it("applies reveal-only cursor projection immediately and keeps refetch bounded", () => {

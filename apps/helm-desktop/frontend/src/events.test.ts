@@ -217,3 +217,13 @@ it("routes a command dock invalidation to the addressed run", () => {
   expect(unrelated).toEqual([]);
   expect(affectedTab(event)).toBeNull();
 });
+
+describe("enrichment invalidation", () => {
+  it("names the tab so the pane re-reads its column cells and thumbnails", () => {
+    const event: CoreEvent = { EnrichmentChanged: { tab: 4, generation: 2 } };
+    expect(affectedTab(event)).toBe(4);
+    const seen: number[] = [];
+    routeCoreEvent(event, { onListing: (tab) => seen.push(tab), onJob: () => undefined, onLocations: () => undefined });
+    expect(seen).toEqual([4]);
+  });
+});

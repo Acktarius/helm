@@ -62,6 +62,11 @@ export interface ChordResolverOptions {
    */
   pageRows?: (pane?: ExecutedPane) => number | undefined;
   /**
+   * Entries one Up/Down moves in a pane (the grid width in Thumbnails view),
+   * so combined held-key movement pages by whole grid rows. Default 1.
+   */
+  verticalStep?: (pane?: ExecutedPane) => number;
+  /**
    * Invoked when a resolved command contributes to the optimistic preview.
    * Absorbed movement calls it at absorption time; the later combined
    * dispatch does not call it again. `discardQueued` marks Home/End replacing
@@ -153,6 +158,7 @@ export class ChordResolver {
   #folderOperation = 0;
   #sequence: string[] = [];
   #pageRows: ((pane?: ExecutedPane) => number | undefined) | undefined;
+  #verticalStep: ((pane?: ExecutedPane) => number) | undefined;
   #onWillExecute: ChordResolverOptions["onWillExecute"];
   #heldMovement = new Map<string, HeldResolution>();
   #holdGeneration = 0;
@@ -190,6 +196,7 @@ export class ChordResolver {
     this.#onPlaceResult = options.onPlaceResult;
     this.#onUserCommandOutcome = options.onUserCommandOutcome;
     this.#pageRows = options.pageRows;
+    this.#verticalStep = options.verticalStep;
     this.#onWillExecute = options.onWillExecute;
   }
 
@@ -371,7 +378,7 @@ export class ChordResolver {
       return { kind: "executed", id };
     }
     const record = isRecord(args) ? args : undefined;
-    const movement = cursorMovementDispatch(id, record);
+    const movement = cursorMovementDispatch(id, record, this.#verticalStep?.(paneFromArgs(record)));
     if (movement !== null && holdKey !== undefined) {
       await delivery?.before;
       if (

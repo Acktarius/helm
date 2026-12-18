@@ -160,6 +160,7 @@ fn opening_a_workspace_produces_listing_events() {
             | Event::CmdlineRunUpdated { .. }
             | Event::FolderTreeChanged { .. }
             | Event::GitMarkersChanged { .. }
+            | Event::EnrichmentChanged { .. }
             | Event::SpaceUsageChanged { .. }
             | Event::FileColorsChanged { .. } => {}
         }
@@ -196,6 +197,7 @@ fn a_directory_change_produces_an_event_for_that_tab() {
             | Event::CmdlineRunUpdated { .. }
             | Event::FolderTreeChanged { .. }
             | Event::GitMarkersChanged { .. }
+            | Event::EnrichmentChanged { .. }
             | Event::SpaceUsageChanged { .. }
             | Event::FileColorsChanged { .. }
             | Event::TrashUpdated { .. }
@@ -217,6 +219,7 @@ fn a_directory_change_produces_an_event_for_that_tab() {
             | Event::CmdlineRunUpdated { .. }
             | Event::FolderTreeChanged { .. }
             | Event::GitMarkersChanged { .. }
+            | Event::EnrichmentChanged { .. }
             | Event::SpaceUsageChanged { .. }
             | Event::FileColorsChanged { .. }
             | Event::TrashUpdated { .. }

@@ -26,6 +26,24 @@ export function pageRows(side: PaneSide): number | undefined {
   return measurers.get(side)?.();
 }
 
+const verticalSteps = new Map<PaneSide, () => number>();
+
+/**
+ * Register how many entries `Up`/`Down` move in `side`: one in Details, the
+ * grid width in Thumbnails (core steps by the same `view.grid_columns`).
+ */
+export function registerVerticalStep(side: PaneSide, step: () => number): () => void {
+  verticalSteps.set(side, step);
+  return () => {
+    if (verticalSteps.get(side) === step) verticalSteps.delete(side);
+  };
+}
+
+/** Entries one `Up`/`Down` moves in `side`; 1 before its panel mounts. */
+export function verticalStep(side: PaneSide): number {
+  return verticalSteps.get(side)?.() ?? 1;
+}
+
 /**
  * Is `id` a command whose page size is the renderer's to supply?
  *

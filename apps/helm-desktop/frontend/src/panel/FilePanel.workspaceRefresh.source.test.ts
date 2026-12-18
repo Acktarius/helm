@@ -75,7 +75,10 @@ describe("workspace-pane-redesign protected contracts", () => {
   });
 
   it("keeps Name/Ext/Size/Modified tracks shared between headers and rows", () => {
-    expect(styles.match(/grid-template-columns:\s*var\(--panel-columns\)/g) ?? []).toHaveLength(2);
+    // Header and rows share one rule; a column set's extra track (Media,
+    // Permissions) is appended by one more rule that also names both.
+    expect(styles.match(/grid-template-columns:\s*var\(--panel-columns\)/g) ?? []).toHaveLength(3);
+    expect(styles).toMatch(/\.panel--set-col \.panel__sort,\s*\.panel--set-col \.row\s*\{\s*grid-template-columns: var\(--panel-columns\) 6\.5rem;/);
     expect(styles).toContain(`--panel-columns: minmax(0, 1fr) var(--col-ext, 4rem) var(--col-size, 5rem)
     var(--col-modified, 8rem);`);
     expect(panel).toContain('class="row__name-cell"');

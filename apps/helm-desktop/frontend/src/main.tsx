@@ -346,6 +346,7 @@ import {
 import {
   executedPaneTab,
   pageRows,
+  verticalStep,
 } from "./panel/viewports";
 import {
   discardCursorPreview,
@@ -2465,6 +2466,10 @@ function App(props: AppProps) {
   // slow network share would be a real cost, not a theoretical one.
   const [revisions, setRevisions] = createStore<Record<number, number>>({});
   const [gitRevisions, setGitRevisions] = createStore<Record<number, number>>({});
+  // Bumped by Git markers AND enrichment (column-set cells, thumbnails): the
+  // panes re-read their window's decorations on either; Quick View's diff
+  // follows Git alone.
+  const [decorationRevisions, setDecorationRevisions] = createStore<Record<number, number>>({});
   const clipboard = new ClipboardController({
     gateway: coreCommands, native: clipboardNative,
     message: setMessage,
@@ -2538,6 +2543,7 @@ function App(props: AppProps) {
     // The active pane's visible row count is the page PgUp/PgDn move by;
     // the panel owning that pane measures it (`panel/viewports.ts`).
     pageRows: (pane) => pageRows(pane ?? resolveActiveSide()),
+    verticalStep: (pane) => verticalStep(pane ?? resolveActiveSide()),
     // Optimistic cursor preview (ADR-0079): relative steps shift the
     // highlight before the round trip so held keys glide. Resolution just
     // named the command; nothing has been dispatched yet, and a failed
@@ -2555,9 +2561,9 @@ function App(props: AppProps) {
                 ? "last"
                 : undefined;
       if (id === "cursor.up" || id === "cursor.page_up") {
-        void previewCursorStep(side, -(rows ?? 1), id === "cursor.page_up");
+        void previewCursorStep(side, -(rows ?? verticalStep(side)), id === "cursor.page_up");
       } else if (id === "cursor.down" || id === "cursor.page_down") {
-        void previewCursorStep(side, rows ?? 1, id === "cursor.page_down");
+        void previewCursorStep(side, rows ?? verticalStep(side), id === "cursor.page_down");
       } else if (id === "cursor.first") {
         void previewCursorAbsolute(side, "first", discardQueued ?? false, inFlightPreview);
       } else if (id === "cursor.last") {
@@ -7022,6 +7028,10 @@ function App(props: AppProps) {
     }, (tab) => {
       recordEvent();
       setGitRevisions(tab, n => (n ?? 0) + 1);
+      setDecorationRevisions(tab, n => (n ?? 0) + 1);
+    }, (tab) => {
+      recordEvent();
+      setDecorationRevisions(tab, n => (n ?? 0) + 1);
     }).then(() => {
       // Catch a restored listing that finished between QuickView's mount
       // attach and async listener registration.
@@ -7235,7 +7245,7 @@ function App(props: AppProps) {
                   onTreeClosedWithFocus={restoreTreeFocusAfterClose}
                   active={ws().left.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
-                  gitRevisionOf={(tab) => gitRevisions[tab] ?? 0}
+                  gitRevisionOf={(tab) => decorationRevisions[tab] ?? 0}
                   gitDimIgnored={gitSettings()?.enabled === true && gitSettings()?.dim_ignored === true}
                   gitBadgePosition={gitSettings()?.badge_position ?? "right"}
                   onOpenGitChanges={gitSettings()?.enabled ? () => void openGitChanges("left") : undefined}
@@ -7327,7 +7337,7 @@ function App(props: AppProps) {
                   onTreeClosedWithFocus={restoreTreeFocusAfterClose}
                   active={ws().right.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
-                  gitRevisionOf={(tab) => gitRevisions[tab] ?? 0}
+                  gitRevisionOf={(tab) => decorationRevisions[tab] ?? 0}
                   gitDimIgnored={gitSettings()?.enabled === true && gitSettings()?.dim_ignored === true}
                   gitBadgePosition={gitSettings()?.badge_position ?? "right"}
                   onOpenGitChanges={gitSettings()?.enabled ? () => void openGitChanges("right") : undefined}

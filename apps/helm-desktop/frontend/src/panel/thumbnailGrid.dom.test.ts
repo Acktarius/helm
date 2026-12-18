@@ -1,0 +1,101 @@
+/** @vitest-environment jsdom */
+import { createComponent, createSignal } from "solid-js";
+import { render } from "solid-js/web";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { ColumnWindow, Command, Query, Row, ThumbnailWindow, WindowResult } from "../generated/api";
+import { CoreCommandGateway } from "../coreCommandGateway";
+import { FilePanel } from "./FilePanel";
+
+const boundary = vi.hoisted(() => ({ query: vi.fn(), listen: vi.fn() }));
+vi.mock("../api", () => ({ query: boundary.query }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: boundary.listen }));
+
+const names = ["photo.png", "broken.png", "notes.txt"];
+const rows: Row[] = names.map(name => ({
+  name, is_dir: false, is_hidden: false, is_symlink: false, selected: false, size: 1,
+}));
+let columns: ColumnWindow | undefined;
+let thumbnails: ThumbnailWindow | undefined;
+const sent: Command[] = [];
+const cleanups: (() => void)[] = [];
+const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  boundary.listen.mockReset().mockResolvedValue(() => {});
+  boundary.query.mockReset().mockImplementation(async (q: Query) => {
+    if (typeof q !== "string" && "PaneChrome" in q) {
+      return { PaneChrome: { path: "/fixture", provider_kind: "Local", provider_label: "Local", breadcrumbs: [], sort_key: "Name", sort_direction: "Asc", filter: null } };
+    }
+    if (typeof q !== "string" && "Thumbnail" in q) {
+      return { Thumbnail: { key: q.Thumbnail.key, width: 2, height: 1, png_base64: "iVBORw0KGgo=" } };
+    }
+    const window: WindowResult = {
+      source_id: 1, generation: 1, complete: true, enumeration_phase: "Complete",
+      total: rows.length, rows, cursor_index: 0, columns, thumbnails,
+    };
+    return { Window: window };
+  });
+  columns = undefined;
+  thumbnails = undefined;
+  sent.length = 0;
+});
+
+afterEach(() => {
+  cleanups.splice(0).forEach(dispose => dispose());
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+function mount() {
+  const [gitRevision, setGitRevision] = createSignal(0);
+  const host = document.body.appendChild(document.createElement("div"));
+  cleanups.push(render(() => createComponent(FilePanel, {
+    tab: 3, total: rows.length, side: "left", chromeIdentity: "fixture", revision: 0,
+    get gitRevision() { return gitRevision(); },
+    gitDimIgnored: false, gitBadgePosition: "right",
+    commandGateway: new CoreCommandGateway(async command => { sent.push(command); return null; }),
+    refreshWorkspace: vi.fn(), onDriveMenu: vi.fn(), onFavorites: vi.fn(), onRowClick: vi.fn(),
+    onRowToggle: vi.fn(), onRowActivate: vi.fn(), onContextMenu: vi.fn(), onBackgroundClick: vi.fn(),
+    onBackgroundContextMenu: vi.fn(), onPointerDragDown: vi.fn(), onCursorRow: vi.fn(),
+  }), host));
+  return { host, refreshDecorations: () => setGitRevision(n => n + 1) };
+}
+
+const cellTexts = (host: HTMLElement) =>
+  [...host.querySelectorAll('[role="option"]')].map(row => row.querySelector(".row__set-cell")?.textContent);
+
+it("adds the Media column and fills a pending cell when core says it changed", async () => {
+  columns = { set: "media", cells: [{ media: "pending" }, { media: { ready: {} } }, {}] };
+  const panel = mount();
+  await settle();
+  expect(panel.host.querySelector(".panel")?.classList.contains("panel--set-col")).toBe(true);
+  expect(panel.host.querySelector('[data-testid="pane-left-set-header"]')?.textContent).toBe("Dimensions");
+  expect(cellTexts(panel.host)).toEqual(["…", "", ""]);
+
+  columns = { set: "media", cells: [{ media: { ready: { width: 300, height: 150 } } }, { media: { ready: {} } }, {}] };
+  panel.refreshDecorations();
+  await settle();
+  expect(cellTexts(panel.host)).toEqual(["300 × 150", "", ""]);
+});
+
+it("lays rows out as tiles, shows ready thumbnails, falls back to icons, and reports its grid width", async () => {
+  thumbnails = {
+    size: "small",
+    cells: [{ ready: { key: "photo-key", width: 64, height: 32 } }, "unavailable", null],
+  };
+  const panel = mount();
+  await settle();
+  await settle();
+  const root = panel.host.querySelector<HTMLElement>(".panel");
+  expect(root?.classList.contains("panel--thumbnails")).toBe(true);
+  expect(root?.style.getPropertyValue("--tile-image")).toBe("64px");
+  const tiles = [...panel.host.querySelectorAll('[role="option"]')];
+  expect(tiles.map(tile => tile.querySelector(".row__thumb-image")?.getAttribute("src") ?? null))
+    .toEqual(["data:image/png;base64,iVBORw0KGgo=", null, null]);
+  expect(tiles[1]?.querySelector(".row__thumb .row__icon")).toBeTruthy();
+  expect(panel.host.querySelector(".row__set-cell")).toBeNull();
+  expect(sent).toContainEqual({ Execute: { id: "view.grid_columns", args: { columns: 1, pane: "left" } } });
+});

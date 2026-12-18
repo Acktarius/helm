@@ -14912,3 +14912,71 @@ td.catalogue__name-cell {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
 }
+
+/* Column sets (`view.column_set`): Media adds Dimensions, Permissions adds
+   Attributes — one extra track after the others. Cells fill in lazily. */
+.panel--set-col .panel__sort,
+.panel--set-col .row {
+  grid-template-columns: var(--panel-columns) 6.5rem;
+}
+
+.panel__sort-label--set,
+.row__set-cell {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.row__set-cell {
+  color: var(--text-secondary);
+}
+
+/* Thumbnails view (`view.thumbnails_toggle`): the same virtualized rows,
+   laid out as tiles. FilePanel sets the inline tile height and the
+   --grid-columns / --tile-width / --tile-image variables. No motion. */
+.panel--thumbnails .panel__rows {
+  display: grid;
+  grid-template-columns: repeat(var(--grid-columns, 1), var(--tile-width));
+}
+
+.panel--thumbnails .row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 4px;
+  padding: 8px 8px 0;
+}
+
+.panel--thumbnails .row__extension,
+.panel--thumbnails .row__size,
+.panel--thumbnails .row__modified,
+.panel--thumbnails .row__vcs-cell {
+  display: none;
+}
+
+.panel--thumbnails .row__name-cell {
+  min-width: 0;
+}
+
+.row__thumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  width: var(--tile-image);
+  height: var(--tile-image);
+  flex: none;
+}
+
+.row__thumb-image {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.row__thumb .row__icon {
+  width: calc(var(--tile-image) / 2);
+  height: calc(var(--tile-image) / 2);
+}
