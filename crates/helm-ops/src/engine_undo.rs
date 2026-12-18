@@ -17,19 +17,23 @@
 use std::sync::Arc;
 
 use helm_api::JobId;
-use helm_vfs::VPath;
+use helm_vfs::{FileType, VPath, VfsProvider};
 
 use super::{
     attempt_pending_backup_cleanup, journal_write, lock, retire_replacement_backup,
     EngineUndoDescriptor, EngineUndoEntry, Shared, UndoCandidate,
 };
 use crate::error::Result;
+use crate::hashing::Sha256Hasher;
 use crate::journal::{Journal, RecoveredUndo};
 use crate::runner::BackupCheckpoint;
 use crate::undo_stack::{
     receipt_backups, StackEntry, UndoLimits, UndoStack, UNDO_BACKUP_LIMIT_REASON,
 };
-use crate::{BackupOwnership, UndoEffect, UndoOrigin, UndoReceipt, UndoUnavailable};
+use crate::{
+    BackupOwnership, EffectPath, PreservedTargetGuard, RelocationIdentity, UndoEffect, UndoOrigin,
+    UndoReceipt, UndoUnavailable,
+};
 
 const UNDURABLE_REASON: &str = "the undo slot could not be made durable";
 const MANAGED_BURIED_REASON: &str =
@@ -198,7 +202,8 @@ fn candidate_entry(
         candidate.origin,
         candidate.submission_sequence,
         candidate.facts.effects,
-    );
+    )
+    .with_preserved_targets(candidate.facts.preserved_targets);
     let bytes = receipt_bytes(shared, &receipt);
     if let Some(reason) = reason {
         return (barrier(&receipt, reason), Vec::new());
@@ -305,5 +310,221 @@ fn release(shared: &Arc<Shared>, released: Vec<BackupOwnership>) {
             }
         }
         let _ = attempt_pending_backup_cleanup(shared, &ownership);
+    }
+}
+
+fn path_covers(root: &VPath, candidate: &VPath) -> bool {
+    let root_segs = root.segments();
+    let cand_segs = candidate.segments();
+    cand_segs.len() >= root_segs.len() && cand_segs[..root_segs.len()] == *root_segs
+}
+
+fn hash_optional_bool(hasher: &mut Sha256Hasher, value: Option<bool>) {
+    let tag: u8 = match value {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    };
+    hasher.update(&[tag]);
+}
+
+/// Compute a strong digest of a non-directory entry's content and stable
+/// metadata (everything except OS `ctime`/`ChangeTime`).
+fn compute_preserved_digest(provider: &dyn VfsProvider, path: &VPath) -> Option<[u8; 32]> {
+    let before = provider.metadata_no_follow(path).ok()?;
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(b"helm-ops-preserved-target-v1\0");
+    match before.file_type {
+        FileType::Dir => None,
+        FileType::File => {
+            hasher.update(b"file\0");
+            hasher.update(&before.size.to_le_bytes());
+            match before.mtime {
+                Some(secs) => {
+                    hasher.update(&[1]);
+                    hasher.update(&secs.to_le_bytes());
+                }
+                None => hasher.update(&[0]),
+            }
+            hasher.update(&[u8::from(before.is_hidden)]);
+            hash_optional_bool(&mut hasher, before.attributes.readonly);
+            hash_optional_bool(&mut hasher, before.attributes.system);
+            hash_optional_bool(&mut hasher, before.attributes.executable);
+            let posix = before
+                .extras
+                .as_ref()
+                .and_then(|e| e.posix_mode)
+                .unwrap_or(0);
+            hasher.update(&posix.to_le_bytes());
+
+            let mut reader = provider.read(path).ok()?;
+            let mut buf = [0_u8; 64 * 1024];
+            let mut total = 0_u64;
+            loop {
+                let n = reader.read(&mut buf).ok()?;
+                if n == 0 {
+                    break;
+                }
+                total = total.saturating_add(n as u64);
+                hasher.update(&buf[..n]);
+            }
+            drop(reader);
+            let after = provider.metadata_no_follow(path).ok()?;
+            if total != before.size
+                || after.file_type != before.file_type
+                || after.size != before.size
+                || after.mtime != before.mtime
+                || after.is_hidden != before.is_hidden
+                || after.attributes != before.attributes
+            {
+                return None;
+            }
+            Some(hasher.finalize())
+        }
+        FileType::Symlink { .. } => {
+            // Do not read symlinks directly off the host OS; helm-ops stays
+            // VfsProvider-only. Symlinks fail closed to normal proof checks.
+            None
+        }
+    }
+}
+
+/// Before a `Trash` or `Relocate` (`Rename`/`Move`) mutates `touched_paths`,
+/// inspect ready entries on the undo stack for any `Created` or `Replaced`
+/// file/symlink under those paths whose proof still matches right now.
+///
+/// Zero I/O when nothing in the bounded undo stack overlaps `touched_paths`.
+pub(super) fn capture_preserved_guards_for_paths(
+    shared: &Shared,
+    touched_paths: &[VPath],
+) -> Vec<PreservedTargetGuard> {
+    if touched_paths.is_empty() {
+        return Vec::new();
+    }
+    let mut candidates: Vec<(EffectPath, helm_vfs::MutationProof)> = Vec::new();
+    {
+        let stack = lock(&shared.undo_stack);
+        for entry in stack.entries() {
+            let Some(receipt) = entry.receipt() else {
+                continue;
+            };
+            for effect in receipt.effects() {
+                let (target, proof) = match effect {
+                    UndoEffect::Created { target, proof }
+                    | UndoEffect::Replaced { target, proof, .. }
+                    | UndoEffect::MovedCrossVolume {
+                        to: target, proof, ..
+                    } => (target, *proof),
+                    _ => continue,
+                };
+                if touched_paths
+                    .iter()
+                    .any(|root| path_covers(root, target.path()))
+                    && !candidates
+                        .iter()
+                        .any(|(seen, seen_proof)| seen == target && *seen_proof == proof)
+                {
+                    candidates.push((target.clone(), proof));
+                }
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+
+    let mut guards = Vec::new();
+    for (target, prior_proof) in candidates {
+        if shared
+            .provider
+            .mutation_proof_matches(target.path(), &prior_proof)
+            != Ok(true)
+        {
+            continue;
+        }
+        let Some(content_digest) = compute_preserved_digest(&*shared.provider, target.path())
+        else {
+            continue;
+        };
+        let relocation_identity = shared
+            .provider
+            .capture_relocation_identity(target.path())
+            .ok()
+            .and_then(|token| RelocationIdentity::new(token).ok());
+        guards.push(PreservedTargetGuard {
+            target,
+            prior_proof,
+            content_digest,
+            relocation_identity,
+        });
+    }
+    guards
+}
+
+/// After an Undo job cleanly restores or relocates entries back to their
+/// original paths, refresh any older ready `Created`/`Replaced` receipt proofs
+/// whose pre-mutation guard still matches byte-for-byte.
+pub(super) fn refresh_preserved_targets_after_undo(shared: &Arc<Shared>, undone: &UndoReceipt) {
+    if undone.preserved_targets().is_empty() {
+        return;
+    }
+    let mut updates: Vec<(EffectPath, helm_vfs::MutationProof, helm_vfs::MutationProof)> =
+        Vec::new();
+    for guard in undone.preserved_targets() {
+        if compute_preserved_digest(&*shared.provider, guard.target.path())
+            != Some(guard.content_digest)
+        {
+            continue;
+        }
+        if undone.origin() != UndoOrigin::Trash {
+            if let Some(ref expected_id) = guard.relocation_identity {
+                if shared
+                    .provider
+                    .inspect_relocation_identity(guard.target.path(), expected_id.as_str())
+                    .ok()
+                    .as_deref()
+                    != Some(expected_id.as_str())
+                {
+                    continue;
+                }
+            }
+        }
+        let Ok(fresh_proof) = shared.provider.capture_mutation_proof(guard.target.path()) else {
+            continue;
+        };
+        if fresh_proof != guard.prior_proof {
+            updates.push((guard.target.clone(), guard.prior_proof, fresh_proof));
+        }
+    }
+    if updates.is_empty() {
+        return;
+    }
+
+    let mut refreshed_entries: Vec<(UndoReceipt, u64)> = Vec::new();
+    {
+        let stack = lock(&shared.undo_stack);
+        for entry in stack.entries() {
+            let RecoveredUndo::Ready(receipt) = entry.state() else {
+                continue;
+            };
+            let mut updated = receipt.clone();
+            let mut changed = false;
+            for (target, prior_proof, fresh_proof) in &updates {
+                changed |= updated.replace_target_proof(target, prior_proof, *fresh_proof);
+            }
+            if changed {
+                refreshed_entries.push((updated, entry.backup_bytes()));
+            }
+        }
+    }
+
+    for (updated, backup_bytes) in refreshed_entries {
+        if journal_write(shared, |journal| {
+            journal.record_undo_ready_sized(&updated, backup_bytes)
+        })
+        .is_ok()
+        {
+            lock(&shared.undo_stack).insert(StackEntry::ready(updated, backup_bytes));
+        }
     }
 }

@@ -93,16 +93,17 @@ const WINDOWS_TRASH_UNDO_UNAVAILABLE: &str =
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 pub(super) const LINUX_TRASH_UNDO_RECOVERY_HINT: &str = "restore this item from Trash in Helm";
 
+#[cfg_attr(windows, allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NativeTrashUndoPolicy {
     ExactReceipt,
     ManualRecovery(&'static str),
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn native_trash_undo_policy(target_os: &str) -> NativeTrashUndoPolicy {
     match target_os {
-        "linux" => NativeTrashUndoPolicy::ExactReceipt,
-        "windows" => NativeTrashUndoPolicy::ManualRecovery(WINDOWS_TRASH_UNDO_UNAVAILABLE),
+        "linux" | "windows" => NativeTrashUndoPolicy::ExactReceipt,
         "macos" => NativeTrashUndoPolicy::ManualRecovery(
             "Undo is unavailable here; restore this item from Finder Trash",
         ),
@@ -278,7 +279,11 @@ impl Trash for OsTrash {
                 native_trash_undo_policy(std::env::consts::OS),
             )
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            restore::restore_windows_receipt(receipt)
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = receipt;
             let reason = match native_trash_undo_policy(std::env::consts::OS) {
@@ -301,7 +306,11 @@ impl Trash for OsTrash {
                 native_trash_undo_policy(std::env::consts::OS),
             )
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            restore::validate_windows_receipt(receipt)
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = receipt;
             let reason = match native_trash_undo_policy(std::env::consts::OS) {
@@ -652,44 +661,45 @@ mod tests {
     }
 
     #[test]
-    fn windows_trash_undo_policy_requires_manual_recovery() {
-        let NativeTrashUndoPolicy::ManualRecovery(reason) = native_trash_undo_policy("windows")
-        else {
-            panic!("Windows trash must never arm programmatic undo");
-        };
-
-        assert!(
-            reason.contains("Undo is unavailable"),
-            "reason must explain why Helm cannot undo: {reason}"
+    fn windows_trash_undo_policy_supports_exact_receipts() {
+        assert_eq!(
+            native_trash_undo_policy("windows"),
+            NativeTrashUndoPolicy::ExactReceipt,
+            "Windows trash should arm exact receipts when PostDeleteItem identifies the item"
         );
         assert!(
-            reason.contains("Recycle Bin"),
-            "reason must point to manual recovery: {reason}"
+            WINDOWS_TRASH_UNDO_UNAVAILABLE.contains("Undo is unavailable"),
+            "fallback reason must explain why Helm cannot undo: {WINDOWS_TRASH_UNDO_UNAVAILABLE}"
         );
         assert!(
-            reason.len() <= 90 && reason.len() <= MAX_UNAVAILABLE_REASON_BYTES,
-            "reason must remain bounded: {reason}"
+            WINDOWS_TRASH_UNDO_UNAVAILABLE.contains("Recycle Bin"),
+            "fallback reason must point to manual recovery: {WINDOWS_TRASH_UNDO_UNAVAILABLE}"
+        );
+        assert!(
+            WINDOWS_TRASH_UNDO_UNAVAILABLE.len() <= 90
+                && WINDOWS_TRASH_UNDO_UNAVAILABLE.len() <= MAX_UNAVAILABLE_REASON_BYTES,
+            "fallback reason must remain bounded: {WINDOWS_TRASH_UNDO_UNAVAILABLE}"
         );
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn windows_trash_restore_policy_rejects_persisted_native_receipt() {
+    fn macos_trash_restore_policy_rejects_persisted_native_receipt() {
         let parent = PathBuf::from("/home/helm/Documents");
         let item = native_item("older-build-id", "report.txt", &parent, 42);
         let receipt = TrashReceipt::native(
             parent.join("report.txt"),
             NativeTrashReceipt::from_item(NativeTrashPlatform::current(), &item),
         );
-        let policy = native_trash_undo_policy("windows");
+        let policy = native_trash_undo_policy("macos");
 
         let error = restore_native_receipt_with_policy(&receipt, policy)
-            .expect_err("Windows must reject even a valid persisted native receipt");
+            .expect_err("macOS policy must reject persisted native receipts");
 
         assert!(matches!(
             error,
             TrashRestoreError::UnsupportedReceipt { reason }
-                if reason == WINDOWS_TRASH_UNDO_UNAVAILABLE
+                if reason.contains("Finder Trash")
         ));
     }
 
@@ -1536,33 +1546,27 @@ mod tests {
 
         let error = OsTrash::new()
             .restore(&receipt)
-            .expect_err("deserialization must not re-enable Windows restore");
+            .expect_err("deserialization must fail closed on legacy Windows receipts");
         assert!(matches!(
             error,
-            TrashRestoreError::UnsupportedReceipt { reason }
-                if reason == WINDOWS_TRASH_UNDO_UNAVAILABLE
+            TrashRestoreError::UnsupportedReceipt { .. }
         ));
     }
 
     #[test]
     fn non_receipt_trash_undo_reasons_name_trash_view_and_finder() {
-        match native_trash_undo_policy("windows") {
-            NativeTrashUndoPolicy::ManualRecovery(reason) => {
-                assert!(
-                    reason.contains("Trash in Helm"),
-                    "Windows reason must name Helm's Trash view: {reason}"
-                );
-                assert!(
-                    reason.contains("Recycle Bin"),
-                    "Windows reason must name the Recycle Bin: {reason}"
-                );
-                assert!(
-                    reason.len() <= 90,
-                    "Windows reason must stay concise: {reason}"
-                );
-            }
-            other => panic!("expected Windows manual recovery, got {other:?}"),
-        }
+        assert!(
+            WINDOWS_TRASH_UNDO_UNAVAILABLE.contains("Trash in Helm"),
+            "Windows fallback reason must name Helm's Trash view: {WINDOWS_TRASH_UNDO_UNAVAILABLE}"
+        );
+        assert!(
+            WINDOWS_TRASH_UNDO_UNAVAILABLE.contains("Recycle Bin"),
+            "Windows fallback reason must name the Recycle Bin: {WINDOWS_TRASH_UNDO_UNAVAILABLE}"
+        );
+        assert!(
+            WINDOWS_TRASH_UNDO_UNAVAILABLE.len() <= 90,
+            "Windows fallback reason must stay concise: {WINDOWS_TRASH_UNDO_UNAVAILABLE}"
+        );
         match native_trash_undo_policy("macos") {
             NativeTrashUndoPolicy::ManualRecovery(reason) => {
                 assert!(
@@ -1584,26 +1588,99 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_os_trash_success_never_returns_a_receipt() {
+    fn windows_os_trash_returns_exact_restorable_receipt_and_round_trips() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir
-            .path()
-            .canonicalize()
-            .unwrap()
-            .join("windows-non-restorable.txt");
-        fs::write(&path, b"manual recovery fixture").expect("write fixture");
+        let path = dunce::simplified(&dir.path().canonicalize().expect("canonicalize"))
+            .join("windows-restorable.txt");
+        let payload = b"windows exact recycle bin undo fixture";
+        fs::write(&path, payload).expect("write fixture");
 
-        let outcome = OsTrash::new()
+        let trash = OsTrash::new();
+        let outcome = trash
             .move_to_trash(&path)
             .expect("Windows Recycle Bin move should succeed");
 
-        assert_eq!(
-            outcome,
-            TrashMoveOutcome::MovedWithoutReceipt {
-                reason: WINDOWS_TRASH_UNDO_UNAVAILABLE.to_string(),
+        let receipt = match outcome {
+            TrashMoveOutcome::Restorable(receipt) => receipt,
+            TrashMoveOutcome::MovedWithoutReceipt { reason } => {
+                panic!("expected exact Windows trash receipt, got fallback: {reason}")
             }
-        );
+        };
         assert!(!path.exists(), "successful trash must remove the source");
+        assert_eq!(receipt.original_path(), path);
+
+        // Receipt must survive JSON serialization across restarts.
+        let serialized = serde_json::to_vec(&receipt).expect("serialize Windows receipt");
+        let decoded: TrashReceipt =
+            serde_json::from_slice(&serialized).expect("deserialize Windows receipt");
+        assert_eq!(decoded, receipt);
+
+        // Preflight validation must succeed without restoring.
+        trash
+            .validate_restore(&decoded)
+            .expect("validate exact Windows receipt");
+        assert!(!path.exists(), "validate_restore must not restore");
+
+        // Occupied destination must refuse with Collision and keep the Recycle Bin item intact.
+        fs::write(&path, b"occupant").expect("write occupant");
+        let collision = trash
+            .restore(&decoded)
+            .expect_err("occupied destination must refuse");
+        assert!(matches!(collision, TrashRestoreError::Collision { .. }));
+        assert_eq!(fs::read(&path).expect("read occupant"), b"occupant");
+        fs::remove_file(&path).expect("clear occupant");
+
+        // Retrying restore puts the exact file back and spends the receipt.
+        trash
+            .restore(&decoded)
+            .expect("restore exact Windows trash receipt");
+        assert_eq!(fs::read(&path).expect("read restored file"), payload);
+
+        let spent = trash
+            .restore(&decoded)
+            .expect_err("restored receipt must be spent");
+        assert!(matches!(spent, TrashRestoreError::MissingOrSpent { .. }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_os_trash_move_many_returns_exact_receipts_for_each_item() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let canon = dir.path().canonicalize().expect("canonicalize");
+        let root = dunce::simplified(&canon);
+        let first = root.join("batch-a.txt");
+        let second = root.join("batch-b.txt");
+        fs::write(&first, b"first batch payload").expect("write first");
+        fs::write(&second, b"second batch payload").expect("write second");
+
+        let trash = OsTrash::new();
+        let outcomes = trash.move_many_to_trash(&[first.clone(), second.clone()]);
+        assert_eq!(outcomes.len(), 2);
+        let receipts: Vec<TrashReceipt> = outcomes
+            .into_iter()
+            .map(|res| match res.expect("batch recycle item") {
+                TrashMoveOutcome::Restorable(receipt) => receipt,
+                TrashMoveOutcome::MovedWithoutReceipt { reason } => {
+                    panic!("expected exact Windows batch receipt: {reason}")
+                }
+            })
+            .collect();
+        assert!(!first.exists() && !second.exists());
+
+        trash
+            .restore(&receipts[0])
+            .expect("restore first batch item");
+        trash
+            .restore(&receipts[1])
+            .expect("restore second batch item");
+        assert_eq!(
+            fs::read(&first).expect("first restored"),
+            b"first batch payload"
+        );
+        assert_eq!(
+            fs::read(&second).expect("second restored"),
+            b"second batch payload"
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -1764,20 +1841,83 @@ mod tests {
             .collect();
         paths.insert(1, dir.path().join("never-existed.txt"));
 
-        let results = OsTrash::new().move_many_to_trash(&paths);
+        let trash = OsTrash::new();
+        let results = trash.move_many_to_trash(&paths);
 
         assert_eq!(results.len(), paths.len());
         for (path, result) in paths.iter().zip(&results) {
             if path.ends_with("never-existed.txt") {
                 assert!(result.is_err(), "a missing path is not a move: {result:?}");
             } else {
-                assert!(
-                    matches!(result, Ok(TrashMoveOutcome::MovedWithoutReceipt { .. })),
-                    "{result:?}"
-                );
+                let Ok(TrashMoveOutcome::Restorable(receipt)) = result else {
+                    panic!("expected exact Windows receipt, got: {result:?}");
+                };
                 assert!(!path.exists(), "moved paths leave their original location");
+                trash
+                    .restore(receipt)
+                    .expect("restoring grouped Windows receipt cleans up Recycle Bin");
+                assert!(
+                    path.exists(),
+                    "restored grouped item returns to original path"
+                );
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_os_trash_restores_exact_directory_tree_and_twins() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let canon = dir.path().canonicalize().expect("canonicalize");
+        let root = dunce::simplified(&canon);
+        let trash = OsTrash::new();
+
+        // 1. Directory tree with nested file.
+        let folder = root.join("folder-tree");
+        fs::create_dir_all(folder.join("sub")).expect("create folder tree");
+        fs::write(folder.join("sub/nested.txt"), b"nested folder payload").expect("write nested");
+        let TrashMoveOutcome::Restorable(folder_receipt) = trash
+            .move_to_trash(&folder)
+            .expect("recycle directory tree")
+        else {
+            panic!("expected exact Windows directory receipt");
+        };
+        assert!(!folder.exists());
+        trash
+            .restore(&folder_receipt)
+            .expect("restore directory tree");
+        assert_eq!(
+            fs::read(folder.join("sub/nested.txt")).expect("read restored nested file"),
+            b"nested folder payload"
+        );
+
+        // 2. Same-path twins: two distinct deletions from the exact same path must
+        // each restore their own exact payload without ambiguity.
+        let twin = root.join("twin.txt");
+        fs::write(&twin, b"first twin bytes").expect("write first twin");
+        let TrashMoveOutcome::Restorable(first) =
+            trash.move_to_trash(&twin).expect("recycle first twin")
+        else {
+            panic!("expected exact receipt for first twin");
+        };
+        fs::write(&twin, b"second twin bytes").expect("write second twin");
+        let TrashMoveOutcome::Restorable(second) =
+            trash.move_to_trash(&twin).expect("recycle second twin")
+        else {
+            panic!("expected exact receipt for second twin");
+        };
+
+        trash.restore(&first).expect("restore first twin");
+        assert_eq!(
+            fs::read(&twin).expect("read first twin"),
+            b"first twin bytes"
+        );
+        fs::remove_file(&twin).expect("free path for second twin");
+        trash.restore(&second).expect("restore second twin");
+        assert_eq!(
+            fs::read(&twin).expect("read second twin"),
+            b"second twin bytes"
+        );
     }
 
     /// Timing probe, not a gate: per-path vs grouped trash of the same number

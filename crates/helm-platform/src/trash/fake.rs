@@ -860,6 +860,12 @@ impl FakeTrash {
                     reason: "receipt belongs to the native OS trash backend".to_string(),
                 });
             }
+            #[cfg(windows)]
+            ReceiptBackend::Windows(_) => {
+                return Err(TrashRestoreError::UnsupportedReceipt {
+                    reason: "receipt belongs to the native OS trash backend".to_string(),
+                });
+            }
             ReceiptBackend::Unsupported { ref backend, .. } => {
                 return Err(TrashRestoreError::UnsupportedReceipt {
                     reason: format!("receipt belongs to `{backend}` backend"),

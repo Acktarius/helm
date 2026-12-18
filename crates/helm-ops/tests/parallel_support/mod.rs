@@ -286,6 +286,14 @@ pub fn effect_shape(effect: &UndoEffect) -> (String, String) {
         ),
         UndoEffect::LinkCreated { target, .. } => ("link".to_owned(), target.path().display()),
         UndoEffect::Trashed { original, .. } => ("trashed".to_owned(), original.path().display()),
+        UndoEffect::MovedCrossVolume { from, to, .. } => (
+            format!("moved-xvol from {}", from.path().display()),
+            to.path().display(),
+        ),
+        UndoEffect::MovedCrossVolumeDir { from, to, .. } => (
+            format!("moved-xvol-dir from {}", from.path().display()),
+            to.path().display(),
+        ),
     }
 }
 

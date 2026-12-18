@@ -293,6 +293,14 @@ pub enum ItemMutation {
     },
     /// Missing parent directories recreated while restoring a trash item.
     RecreatedParents { parents: Vec<String> },
+    /// Guarded source removal at the end of a cross-volume move. Paired in the
+    /// engine with its proven destination copy/directory to form a reversible
+    /// cross-volume move effect (or fails closed to an undo barrier if unpaired).
+    CrossVolumeSourceRemoved {
+        source: VPath,
+        destination: VPath,
+        is_dir: bool,
+    },
     /// Mutation completed, but no complete safe inverse was captured.
     Irreversible { reason: String },
 }
@@ -726,12 +734,29 @@ fn execute_item_inner(
         ) {
             Ok(()) => Executed::Done {
                 bytes: item.bytes(),
-                mutations: vec![ItemMutation::Irreversible {
-                    reason: format!(
-                        "{} was permanently deleted and has no inverse",
-                        item.target().display()
-                    ),
-                }],
+                mutations: if item.is_guarded() {
+                    if let Some(destination) = item.move_destination() {
+                        vec![ItemMutation::CrossVolumeSourceRemoved {
+                            source: item.target().clone(),
+                            destination: destination.clone(),
+                            is_dir: item.is_directory_step(),
+                        }]
+                    } else {
+                        vec![ItemMutation::Irreversible {
+                            reason: format!(
+                                "{} was permanently deleted and has no inverse",
+                                item.target().display()
+                            ),
+                        }]
+                    }
+                } else {
+                    vec![ItemMutation::Irreversible {
+                        reason: format!(
+                            "{} was permanently deleted and has no inverse",
+                            item.target().display()
+                        ),
+                    }]
+                },
             },
             Err(VfsError::DirectoryNotEmpty { .. })
                 if item.action() == ItemAction::RemoveEmptySourceDir =>

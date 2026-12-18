@@ -4,9 +4,9 @@ use std::fs;
 
 use helm_api::JobId;
 use helm_ops::{
-    BackupOwnership, EffectPath, ProviderIdentity, RelocationIdentity, UndoEffect, UndoOrigin,
-    UndoReceipt, UndoUnavailable, MAX_RELOCATION_IDENTITY_BYTES, RELOCATION_IDENTITY_VERSION,
-    UNDO_EFFECT_VERSION,
+    BackupOwnership, EffectPath, PreservedTargetGuard, ProviderIdentity, RelocationIdentity,
+    UndoEffect, UndoOrigin, UndoReceipt, UndoUnavailable, MAX_RELOCATION_IDENTITY_BYTES,
+    RELOCATION_IDENTITY_VERSION, UNDO_EFFECT_VERSION,
 };
 use helm_platform::trash::{FakeTrash, Trash, TrashMoveOutcome, TrashReceipt};
 use helm_vfs::{MutationProof, UndoBackupTag, VPath};
@@ -104,6 +104,47 @@ fn trashed_effect_round_trips_portable_platform_receipt() {
         original: location("local:workspace", "/documents/trashed.txt"),
         receipt: trash_receipt(),
     });
+}
+
+#[test]
+fn cross_volume_move_effects_and_preserved_guards_round_trip() {
+    let to = location("local:workspace", "/vol_b/report.txt");
+    let backup = BackupOwnership::new(
+        JobId::new(55),
+        1,
+        to.clone(),
+        UndoBackupTag::new("job-55-item-1").expect("valid backup tag"),
+    );
+    round_trip(UndoEffect::MovedCrossVolume {
+        from: location("local:workspace", "/vol_a/report.txt"),
+        to: to.clone(),
+        proof: proof(7),
+        backup: Some(backup),
+    });
+    round_trip(UndoEffect::MovedCrossVolumeDir {
+        from: location("local:workspace", "/vol_a/folder"),
+        to: location("local:workspace", "/vol_b/folder"),
+        created_proof: Some(proof(8)),
+    });
+    let receipt = UndoReceipt::new(
+        JobId::new(56),
+        UndoOrigin::Trash,
+        56,
+        vec![UndoEffect::Trashed {
+            original: to.clone(),
+            receipt: trash_receipt(),
+        }],
+    )
+    .with_preserved_targets(vec![PreservedTargetGuard {
+        target: to,
+        prior_proof: proof(9),
+        content_digest: [0xAB; 32],
+        relocation_identity: Some(relocation_identity("ntfs:vol:1234")),
+    }]);
+    let encoded = serde_json::to_value(&receipt).expect("serialize receipt with guard");
+    let decoded: UndoReceipt =
+        serde_json::from_value(encoded).expect("deserialize receipt with guard");
+    assert_eq!(decoded, receipt);
 }
 
 #[test]

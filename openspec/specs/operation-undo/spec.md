@@ -96,16 +96,28 @@ A completed rename or trash action without safe inverse support SHALL replace Un
 - **WHEN** a rename completes on a provider without guarded relocation support
 - **THEN** the new name exists, Undo is unavailable with a concise explanation, and no older action is offered instead
 
-#### Scenario: Windows trash points to the Trash view
-- **WHEN** a Windows trash job completes without an exact receipt
+#### Scenario: Windows trash returns an exact receipt when PostDeleteItem identifies the item
+- **WHEN** a Windows trash job recycles one or more items via `IFileOperation` and the Recycle Bin shell item metadata is verified
+- **THEN** Helm returns exact restore receipts, arms global Undo, restores those exact items without overwriting any occupied destination, and detects missing or spent items if restored or purged elsewhere
+
+#### Scenario: Windows trash without a verifiable receipt points to the Trash view
+- **WHEN** a Windows trash job completes without a verifiable exact receipt
 - **THEN** Undo is unavailable, and its reason says to restore the item from Trash in Helm or from the Recycle Bin
 
 ### Requirement: Local undo identity is native and strong on Linux and Windows NTFS
-The local provider SHALL claim strong mutation proofs, undo backups and guarded relocation only where the platform proves object identity from the file system itself: device and inode on Linux, and volume serial number plus file ID read from an open handle on Windows (ADR-0150). Proofs SHALL also cover content (or a directory's direct child names) and the platform change time, so a same-size edit or a replacement under the same name is detected. A Windows relocation token SHALL be the volume serial, file ID and creation time, which survive a same-volume rename and content edits but not a replacement. A Windows volume whose file system is not NTFS, a volume that reports no file ID, a file ID wider than 64 bits, a reparse-point ancestor or a path on another volume SHALL report the capabilities unavailable. Size and modification time alone SHALL NOT arm Undo. Any other result the provider cannot prove SHALL leave a short plain reason with no internal path or error text.
+The local provider SHALL claim strong mutation proofs, undo backups and guarded relocation only where the platform proves object identity from the file system itself: device and inode on Linux, and volume serial number plus file ID read from an open handle on Windows (ADR-0150). Proofs SHALL also cover content (or a directory's direct child names) and the platform change time, so a same-size edit or a replacement under the same name is detected. A Windows relocation token SHALL be the volume serial, file ID and creation time, which survive a same-volume rename and content edits but not a replacement. A Windows volume whose file system is not NTFS, a volume that reports no file ID, a file ID wider than 64 bits or a reparse-point ancestor SHALL report the capabilities unavailable. Size and modification time alone SHALL NOT arm Undo. Any other result the provider cannot prove SHALL leave a short plain reason with no internal path or error text.
 
-#### Scenario: Windows copy, new folder and rename are undoable
-- **WHEN** Copy, Mkdir, New file, Rename, Move within one NTFS volume or Multi-rename completes on Windows and the user invokes global undo
-- **THEN** the reverse job removes the created item or moves the entry back, guarded by its recorded proof or relocation token
+#### Scenario: Windows copy, new folder, rename, move and trash are undoable
+- **WHEN** Copy, Mkdir, New file, Rename, Move (within one NTFS volume or across NTFS volumes), Multi-rename or Recycle Bin Trash completes on Windows and the user invokes global undo
+- **THEN** the reverse job removes the created item, moves the entry back (restoring any overwrite backup), or restores the exact Recycle Bin item, guarded by its recorded proof, relocation token, or Recycle Bin receipt
+
+#### Scenario: Multi-step undo chains survive OS change-time bumps on untouched files
+- **WHEN** a user copies files, then trashes or renames one of those untouched files, then invokes global undo twice
+- **THEN** the first undo restores or relocates the file back and refreshes the older copy receipt's proof only after verifying the entry's content and stable metadata remained identical, and the second undo reverses the copy cleanly; if the user edited the file before or after trashing/renaming it, the second undo MUST still refuse with stale state and preserve the user's edits
+
+#### Scenario: Cross-volume move undo moves files back without overwriting
+- **WHEN** a move crosses volumes (expanding to copy-then-delete with strong destination proofs) and completes cleanly, and the user invokes global undo
+- **THEN** Helm recreates removed source directories, copies each unchanged file back to its vacant original path without overwriting, removes the destination entry guarded by its proof (restoring any overwrite backup), and removes empty destination directories leaf-first; if the destination was edited or the original path is occupied, undo refuses and leaves both sides intact
 
 #### Scenario: Unprovable result explains itself without internals
 - **WHEN** a local result is published where no strong proof can be captured

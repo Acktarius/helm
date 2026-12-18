@@ -310,3 +310,193 @@ fn undo_list_shows_both_stacks_newest_first_with_the_barrier_reason() {
         "listing changes nothing on disk"
     );
 }
+
+#[test]
+fn copy_three_files_then_trash_one_undoes_trash_then_undoes_copy() {
+    let fx = Fixture::new();
+    let left = fx.path("left");
+    let right = fx.path("right");
+    fs::create_dir(&left).expect("left");
+    fs::create_dir(&right).expect("right");
+    let f1 = fx.put("left/one.txt", b"first file");
+    let f2 = fx.put("left/two.txt", b"second file");
+    let f3 = fx.put("left/three.txt", b"third file");
+
+    run_copy(
+        &[f1.clone(), f2.clone(), f3.clone()],
+        &right,
+        ConflictPolicy::Fail,
+        fx.options(),
+    )
+    .expect("copy 3 files");
+    assert_eq!(
+        fs::read(right.join("one.txt")).expect("copied 1"),
+        b"first file"
+    );
+    assert_eq!(
+        fs::read(right.join("two.txt")).expect("copied 2"),
+        b"second file"
+    );
+    assert_eq!(
+        fs::read(right.join("three.txt")).expect("copied 3"),
+        b"third file"
+    );
+
+    let mut session = fx.session();
+    session
+        .submit_trash(&right.join("one.txt"), true)
+        .expect("trash one copied file");
+    wait_until_not_busy(&mut session);
+    drop(session);
+    assert!(
+        !right.join("one.txt").exists(),
+        "trashed file left right pane"
+    );
+
+    // Undo #1: restores the trashed file from OS Trash / Recycle Bin.
+    fx.succeed(&["undo"]);
+    assert_eq!(
+        fs::read(right.join("one.txt")).expect("restored from trash"),
+        b"first file"
+    );
+
+    // Undo #2: undoes the Copy cleanly even though one.txt went through Trash and back.
+    fx.succeed(&["undo"]);
+    assert!(!right.join("one.txt").exists(), "copy undo removes one.txt");
+    assert!(!right.join("two.txt").exists(), "copy undo removes two.txt");
+    assert!(
+        !right.join("three.txt").exists(),
+        "copy undo removes three.txt"
+    );
+    assert!(
+        f1.exists() && f2.exists() && f3.exists(),
+        "originals untouched"
+    );
+}
+
+#[test]
+fn copy_then_rename_same_file_undoes_rename_then_undoes_copy() {
+    let fx = Fixture::new();
+    let left = fx.path("left");
+    let right = fx.path("right");
+    fs::create_dir(&left).expect("left");
+    fs::create_dir(&right).expect("right");
+    let src = fx.put("left/doc.txt", b"original doc");
+
+    run_copy(
+        std::slice::from_ref(&src),
+        &right,
+        ConflictPolicy::Fail,
+        fx.options(),
+    )
+    .expect("copy doc");
+
+    let copied = right.join("doc.txt");
+    let renamed = right.join("doc-renamed.txt");
+    let mut session = fx.session();
+    session
+        .submit_rename(&copied, &renamed, false, true)
+        .expect("rename copied doc");
+    wait_until_not_busy(&mut session);
+    drop(session);
+
+    // Undo #1: rename back.
+    fx.succeed(&["undo"]);
+    assert_eq!(fs::read(&copied).expect("renamed back"), b"original doc");
+    assert!(!renamed.exists());
+
+    // Undo #2: undo copy cleanly.
+    fx.succeed(&["undo"]);
+    assert!(
+        !copied.exists(),
+        "copy undo removes doc.txt after rename round-trip"
+    );
+    assert!(src.exists());
+}
+
+#[test]
+fn copy_then_edit_then_trash_still_refuses_copy_undo_to_preserve_edits() {
+    let fx = Fixture::new();
+    let left = fx.path("left");
+    let right = fx.path("right");
+    fs::create_dir(&left).expect("left");
+    fs::create_dir(&right).expect("right");
+    let src = fx.put("left/note.txt", b"original note");
+
+    run_copy(
+        std::slice::from_ref(&src),
+        &right,
+        ConflictPolicy::Fail,
+        fx.options(),
+    )
+    .expect("copy note");
+
+    let copied = right.join("note.txt");
+    fs::write(&copied, b"user edited note").expect("user edit before trash");
+
+    let mut session = fx.session();
+    session
+        .submit_trash(&copied, true)
+        .expect("trash edited note");
+    wait_until_not_busy(&mut session);
+    drop(session);
+
+    // Undo #1 restores the user's edited file from Trash.
+    fx.succeed(&["undo"]);
+    assert_eq!(
+        fs::read(&copied).expect("restored edited"),
+        b"user edited note"
+    );
+
+    // Undo #2 MUST refuse so the user's edits are never deleted.
+    let refusal = fx.refuse(&["undo"]);
+    assert!(refusal.starts_with("UndoStaleState"), "{refusal}");
+    assert_eq!(
+        fs::read(&copied).expect("edited file preserved"),
+        b"user edited note"
+    );
+}
+
+#[test]
+fn copy_then_rename_then_edit_still_refuses_copy_undo_to_preserve_edits() {
+    let fx = Fixture::new();
+    let left = fx.path("left");
+    let right = fx.path("right");
+    fs::create_dir(&left).expect("left");
+    fs::create_dir(&right).expect("right");
+    let src = fx.put("left/draft.txt", b"original draft");
+
+    run_copy(
+        std::slice::from_ref(&src),
+        &right,
+        ConflictPolicy::Fail,
+        fx.options(),
+    )
+    .expect("copy draft");
+
+    let copied = right.join("draft.txt");
+    let renamed = right.join("draft-v2.txt");
+    let mut session = fx.session();
+    session
+        .submit_rename(&copied, &renamed, false, true)
+        .expect("rename draft");
+    wait_until_not_busy(&mut session);
+    drop(session);
+
+    fs::write(&renamed, b"edited while renamed").expect("edit renamed file");
+
+    // Undo #1 relocates the edited file back to draft.txt.
+    fx.succeed(&["undo"]);
+    assert_eq!(
+        fs::read(&copied).expect("relocated edited"),
+        b"edited while renamed"
+    );
+
+    // Undo #2 MUST refuse so the edits made while renamed are preserved.
+    let refusal = fx.refuse(&["undo"]);
+    assert!(refusal.starts_with("UndoStaleState"), "{refusal}");
+    assert_eq!(
+        fs::read(&copied).expect("edited file preserved"),
+        b"edited while renamed"
+    );
+}

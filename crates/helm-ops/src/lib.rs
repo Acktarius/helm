@@ -96,9 +96,10 @@ pub use runner::{
 };
 pub use split_combine::{CombineSource, SplitManifestKind, MAX_SPLIT_PARTS, MIN_SPLIT_PART_SIZE};
 pub use undo::{
-    BackupOwnership, EffectPath, ProviderIdentity, RelocationIdentity, RelocationIdentityError,
-    UndoEffect, UndoOrigin, UndoReceipt, UndoUnavailable, MAX_RELOCATION_IDENTITY_BYTES,
-    RELOCATION_IDENTITY_VERSION, UNDO_EFFECT_VERSION, UNDO_RECEIPT_VERSION,
+    BackupOwnership, EffectPath, PreservedTargetGuard, ProviderIdentity, RelocationIdentity,
+    RelocationIdentityError, UndoEffect, UndoOrigin, UndoReceipt, UndoUnavailable,
+    MAX_RELOCATION_IDENTITY_BYTES, RELOCATION_IDENTITY_VERSION, UNDO_EFFECT_VERSION,
+    UNDO_RECEIPT_VERSION,
 };
 pub use undo_stack::{UndoLimits, UNDO_BACKUP_LIMIT_REASON};
 

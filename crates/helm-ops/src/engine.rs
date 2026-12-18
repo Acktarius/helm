@@ -1180,6 +1180,7 @@ pub struct JobUndoFacts {
     effects: Vec<crate::UndoEffect>,
     unavailable_reasons: Vec<String>,
     managed_relocation: Option<crate::ManagedRelocation>,
+    preserved_targets: Vec<crate::PreservedTargetGuard>,
 }
 
 /// Bounded, user-facing identity of the operation in the global undo slot.
@@ -1668,6 +1669,10 @@ fn record_undo_facts(record: &mut JobRecord, index: usize, facts: &JobUndoFacts)
         .undo_facts
         .unavailable_reasons
         .extend(facts.unavailable_reasons.iter().cloned());
+    record
+        .undo_facts
+        .preserved_targets
+        .extend(facts.preserved_targets.iter().cloned());
 }
 
 /// Name the latest in-flight item without discarding the job's measurements.
@@ -2912,6 +2917,7 @@ impl JobRecord {
                 effects: job.undo_effects,
                 unavailable_reasons: job.undo_unavailable_reasons,
                 managed_relocation: None,
+                preserved_targets: Vec::new(),
             },
             reverse_items: (!job.reverse_items.is_empty()).then_some(job.reverse_items),
             order_group: active_group(state, !state.is_terminal()),
@@ -3737,6 +3743,7 @@ fn bind_item_mutations<'identity>(
                     ItemMutation::Relocated { to, .. }
                     | ItemMutation::ManagedRelocated { to, .. } => to,
                     ItemMutation::Trashed { original, .. } => original,
+                    ItemMutation::CrossVolumeSourceRemoved { source, .. } => source,
                     ItemMutation::ObservedEntry { .. } | ItemMutation::RecreatedParents { .. } => {
                         continue
                     }
@@ -3818,6 +3825,13 @@ fn bind_item_mutations<'identity>(
                 original: EffectPath::new(identity, original),
                 receipt,
             },
+            ItemMutation::CrossVolumeSourceRemoved { source, .. } => {
+                facts.unavailable_reasons.push(format!(
+                    "{} was permanently deleted and has no inverse",
+                    source.display()
+                ));
+                continue;
+            }
             ItemMutation::Irreversible { reason } => {
                 facts.unavailable_reasons.push(reason);
                 continue;
@@ -3892,14 +3906,143 @@ fn terminal_candidate(shared: &Arc<Shared>, id: u64) -> Option<UndoCandidate> {
     {
         return None;
     }
+    let mut facts = record.undo_facts.clone();
+    absorb_superseded_cross_volume_effects(&mut facts.effects);
     Some(UndoCandidate {
         source_job_id: JobId::new(id),
         origin: undo_origin(&record.spec.request)?,
         // Job ids are allocated monotonically at durable submission and are
         // therefore the queue's stable submission sequence.
         submission_sequence: id,
-        facts: record.undo_facts.clone(),
+        facts,
     })
+}
+
+/// Remove earlier `Created`/`Replaced` effects for destination paths that were
+/// later folded into a `MovedCrossVolume` or `MovedCrossVolumeDir` effect in
+/// the same job (both live and after journal replay).
+fn absorb_superseded_cross_volume_effects(effects: &mut Vec<crate::UndoEffect>) {
+    let covered: Vec<EffectPath> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            crate::UndoEffect::MovedCrossVolume { to, .. }
+            | crate::UndoEffect::MovedCrossVolumeDir { to, .. } => Some(to.clone()),
+            _ => None,
+        })
+        .collect();
+    if covered.is_empty() {
+        return;
+    }
+    effects.retain(|effect| match effect {
+        crate::UndoEffect::Created { target, .. } | crate::UndoEffect::Replaced { target, .. } => {
+            !covered.contains(target)
+        }
+        _ => true,
+    });
+}
+
+/// Pair guarded cross-volume source removals with the job's already-recorded
+/// destination copy/directory effects. Unpaired removals stay fail-closed.
+fn resolve_cross_volume_removals(
+    record: &JobRecord,
+    index: usize,
+    mutations: &mut Vec<ItemMutation>,
+    provider_identity: &std::result::Result<ProviderIdentity, ProviderIdentityIssue>,
+) -> JobUndoFacts {
+    let mut resolved = JobUndoFacts::default();
+    let mut kept = Vec::with_capacity(mutations.len());
+    for mutation in std::mem::take(mutations) {
+        let ItemMutation::CrossVolumeSourceRemoved {
+            source,
+            destination,
+            is_dir,
+        } = mutation
+        else {
+            kept.push(mutation);
+            continue;
+        };
+        let Ok(identity) = provider_identity else {
+            kept.push(ItemMutation::Irreversible {
+                reason: format!(
+                    "{} was permanently deleted and has no inverse",
+                    source.display()
+                ),
+            });
+            continue;
+        };
+        if !is_dir {
+            let matched = record
+                .undo_facts
+                .effects
+                .iter()
+                .rev()
+                .find_map(|effect| match effect {
+                    crate::UndoEffect::Created { target, proof }
+                        if target.path() == &destination =>
+                    {
+                        Some((target.clone(), *proof, None))
+                    }
+                    crate::UndoEffect::Replaced {
+                        target,
+                        backup,
+                        proof,
+                    } if target.path() == &destination => {
+                        Some((target.clone(), *proof, Some(backup.clone())))
+                    }
+                    _ => None,
+                });
+            if let Some((to, proof, backup)) = matched {
+                resolved.effects.push(crate::UndoEffect::MovedCrossVolume {
+                    from: EffectPath::new(identity.clone(), source),
+                    to,
+                    proof,
+                    backup,
+                });
+            } else {
+                resolved.unavailable_reasons.push(format!(
+                    "{} was permanently deleted and has no inverse",
+                    source.display()
+                ));
+            }
+        } else {
+            let created_proof =
+                record
+                    .undo_facts
+                    .effects
+                    .iter()
+                    .rev()
+                    .find_map(|effect| match effect {
+                        crate::UndoEffect::Created { target, proof }
+                            if target.path() == &destination =>
+                        {
+                            Some(*proof)
+                        }
+                        _ => None,
+                    });
+            let dir_step_present = created_proof.is_some()
+                || record.items[..index.min(record.items.len())]
+                    .iter()
+                    .any(|earlier| {
+                        earlier.action().makes_directory() && earlier.target() == &destination
+                    });
+            if dir_step_present {
+                resolved
+                    .effects
+                    .push(crate::UndoEffect::MovedCrossVolumeDir {
+                        from: EffectPath::new(identity.clone(), source),
+                        to: EffectPath::new(identity.clone(), destination),
+                        created_proof,
+                    });
+            } else {
+                resolved.unavailable_reasons.push(format!(
+                    "{} was permanently deleted and has no inverse",
+                    source.display()
+                ));
+            }
+        }
+    }
+    *mutations = kept;
+    resolved
 }
 
 /// Set or clear [`JobRecord::finalizing`]. A no-op if the job has vanished
@@ -4069,6 +4212,13 @@ fn reverse_preflight_target(
             }
         }
         ReversePlanItem::RestoreTrashed { original, .. } => original.path(),
+        ReversePlanItem::RestoreCrossVolumeMove { from, to, .. } => {
+            if matches!(refusal, Some(ReverseRefusal::DestinationOccupied)) {
+                from.path()
+            } else {
+                to.path()
+            }
+        }
     };
     Some(path.clone())
 }
@@ -4087,6 +4237,15 @@ fn reverse_plan_matches_provider(plan: &ReversePlan, identity: &ProviderIdentity
             target.provider() == identity && backup.destination().provider() == identity
         }
         ReversePlanItem::RestoreTrashed { original, .. } => original.provider() == identity,
+        ReversePlanItem::RestoreCrossVolumeMove {
+            from, to, backup, ..
+        } => {
+            from.provider() == identity
+                && to.provider() == identity
+                && backup
+                    .as_ref()
+                    .is_none_or(|b| b.destination().provider() == identity)
+        }
     })
 }
 
@@ -4764,6 +4923,10 @@ impl Engine {
             .flat_map(|(items, cursor)| items.iter().take(cursor))
             .filter_map(|item| match item {
                 ReversePlanItem::RestoreReplaced { backup, .. } => Some(backup.clone()),
+                ReversePlanItem::RestoreCrossVolumeMove {
+                    backup: Some(backup),
+                    ..
+                } => Some(backup.clone()),
                 _ => None,
             })
             .collect();
@@ -4862,9 +5025,11 @@ impl Engine {
 
     /// Actual semantic effects captured from completed items of `job`.
     pub fn undo_facts(&self, job: JobId) -> Option<JobUndoFacts> {
-        lock(&self.shared.jobs)
-            .get(&job.get())
-            .map(|record| record.undo_facts.clone())
+        lock(&self.shared.jobs).get(&job.get()).map(|record| {
+            let mut facts = record.undo_facts.clone();
+            absorb_superseded_cross_volume_effects(&mut facts.effects);
+            facts
+        })
     }
 
     /// The attached journal must prove that a restore's Undo is obsolete.
@@ -8776,6 +8941,17 @@ fn run_item(
             message: error.to_string(),
         })
     };
+    let preserved_before = match item.action() {
+        crate::ItemAction::MoveEntry => item.source().map(|src| {
+            engine_undo::capture_preserved_guards_for_paths(shared, std::slice::from_ref(src))
+        }),
+        crate::ItemAction::Trash => Some(engine_undo::capture_preserved_guards_for_paths(
+            shared,
+            std::slice::from_ref(item.target()),
+        )),
+        _ => None,
+    }
+    .unwrap_or_default();
     let mut outcome = if let Some(run) = reviewed {
         if ctx.control.state() == ControlState::Run {
             let incarnation = lock(&shared.journal)
@@ -8854,6 +9030,34 @@ fn run_item(
             ),
         )?
     };
+    if let Executed::Done { mutations, .. } = &mut outcome {
+        for mutation in mutations.iter_mut() {
+            if let ItemMutation::CrossVolumeSourceRemoved {
+                source,
+                destination,
+                is_dir: false,
+            } = mutation
+            {
+                let regular_file = shared
+                    .provider
+                    .metadata_no_follow(destination)
+                    .is_ok_and(|meta| meta.file_type == helm_vfs::FileType::File);
+                if !regular_file {
+                    *mutation = ItemMutation::Irreversible {
+                        reason: format!(
+                            "{} was moved across volumes as a non-regular entry and has no undo inverse",
+                            source.display()
+                        ),
+                    };
+                }
+            }
+        }
+    }
+    if !preserved_before.is_empty() && matches!(outcome, Executed::Done { .. }) {
+        if let Some(record) = lock(&shared.jobs).get_mut(&id) {
+            record.undo_facts.preserved_targets.extend(preserved_before);
+        }
+    }
     if move_source && matches!(outcome, Executed::Done { .. }) {
         remember_move_source(shared, id, item, *lock(&verified_move_proof));
     }
@@ -9029,12 +9233,20 @@ fn remove_recovered_move_source(
             }
             Executed::Done {
                 bytes: item.bytes(),
-                mutations: vec![ItemMutation::Irreversible {
-                    reason: format!(
-                        "{} was permanently deleted and has no inverse",
-                        source.display()
-                    ),
-                }],
+                mutations: if let Some(destination) = item.move_destination() {
+                    vec![ItemMutation::CrossVolumeSourceRemoved {
+                        source: source.clone(),
+                        destination: destination.clone(),
+                        is_dir: false,
+                    }]
+                } else {
+                    vec![ItemMutation::Irreversible {
+                        reason: format!(
+                            "{} was permanently deleted and has no inverse",
+                            source.display()
+                        ),
+                    }]
+                },
             }
         }
         Ok(helm_vfs::GuardedDeleteOutcome::Stale) => conflict(),
@@ -9256,12 +9468,17 @@ fn checkpoint_item(
                 settled.transfer = Some(crate::journal::TransferOutcome::SourceFolderKept);
             }
             settled.recreated_parents = take_entry_observations(record, &mut mutations);
-            let facts = bind_item_mutations(
+            let mut cross_volume_facts =
+                resolve_cross_volume_removals(record, index, &mut mutations, provider_identity);
+            let mut facts = bind_item_mutations(
                 || provider_identity.as_ref().map_err(|&issue| issue),
                 mutations,
             );
+            facts.effects.append(&mut cross_volume_facts.effects);
+            facts
+                .unavailable_reasons
+                .append(&mut cross_volume_facts.unavailable_reasons);
             record_undo_facts(record, index, &facts);
-            let mut facts = facts;
             let file_count = (batch_len as u64).saturating_sub(encrypted_skips.len() as u64);
             for (offset, member) in members.iter().enumerate() {
                 let outcome = if encrypted_skips.binary_search(&offset).is_ok() {
@@ -9500,10 +9717,16 @@ fn checkpoint_item(
             mut mutations,
         } => {
             settled.recreated_parents = take_entry_observations(record, &mut mutations);
-            let facts = bind_item_mutations(
+            let mut cross_volume_facts =
+                resolve_cross_volume_removals(record, index, &mut mutations, provider_identity);
+            let mut facts = bind_item_mutations(
                 || provider_identity.as_ref().map_err(|&issue| issue),
                 mutations,
             );
+            facts.effects.append(&mut cross_volume_facts.effects);
+            facts
+                .unavailable_reasons
+                .append(&mut cross_volume_facts.unavailable_reasons);
             record_undo_facts(record, index, &facts);
             settle_failure(
                 shared,
@@ -9625,6 +9848,7 @@ fn checkpoint_item(
                     effects: Vec::new(),
                     unavailable_reasons: vec![reason],
                     managed_relocation: None,
+                    preserved_targets: Vec::new(),
                 },
             );
         }
@@ -10091,11 +10315,17 @@ fn trash_group_step(
         trash: &*shared.trash,
         overwrite_backup: None,
     };
+    let trash_paths: Vec<helm_vfs::VPath> = items.iter().map(|i| i.target().clone()).collect();
+    let preserved_before = engine_undo::capture_preserved_guards_for_paths(shared, &trash_paths);
     let outcomes = execute_trash_group(items, &ctx);
 
     let mut failed_stop = false;
     let mut parked = None;
+    let mut succeeded_roots: Vec<helm_vfs::VPath> = Vec::new();
     for ((&index, item), outcome) in indices.iter().zip(items).zip(outcomes) {
+        if matches!(outcome, Executed::Done { .. }) {
+            succeeded_roots.push(item.target().clone());
+        }
         let Some((settled, event)) = checkpoint_locked(
             shared,
             id,
@@ -10117,6 +10347,24 @@ fn trash_group_step(
         }
         if let Some(event) = event {
             (shared.sink)(event);
+        }
+    }
+    if !preserved_before.is_empty() && !succeeded_roots.is_empty() {
+        let kept: Vec<_> = preserved_before
+            .into_iter()
+            .filter(|guard| {
+                let target_segs = guard.target.path().segments();
+                succeeded_roots.iter().any(|root| {
+                    let root_segs = root.segments();
+                    target_segs.len() >= root_segs.len()
+                        && target_segs[..root_segs.len()] == *root_segs
+                })
+            })
+            .collect();
+        if !kept.is_empty() {
+            if let Some(record) = lock(&shared.jobs).get_mut(&id) {
+                record.undo_facts.preserved_targets.extend(kept);
+            }
         }
     }
     shared.changed.notify_all();
@@ -10365,6 +10613,9 @@ fn reverse_item_paths(item: &ReversePlanItem) -> (Option<VPath>, VPath) {
             ..
         } => (Some(source.path().clone()), destination.path().clone()),
         ReversePlanItem::RestoreTrashed { original, .. } => (None, original.path().clone()),
+        ReversePlanItem::RestoreCrossVolumeMove { from, to, .. } => {
+            (Some(to.path().clone()), from.path().clone())
+        }
     }
 }
 
@@ -10412,6 +10663,20 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
             return;
         };
 
+        let redo_preserved = {
+            let is_redo = lock(&shared.jobs)
+                .get(&id)
+                .is_some_and(|record| matches!(record.spec.request, JobRequest::Redo { .. }));
+            match (is_redo, &item) {
+                (true, ReversePlanItem::Relocate { source, .. }) => {
+                    engine_undo::capture_preserved_guards_for_paths(
+                        &shared,
+                        std::slice::from_ref(source.path()),
+                    )
+                }
+                _ => Vec::new(),
+            }
+        };
         let outcome = match validated_provider_identity(&shared) {
             Ok(provider_identity) => execute_reverse_item_with_trash(
                 &item,
@@ -10422,12 +10687,21 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
             ),
             Err(_) => ReverseItemOutcome::Refused(crate::ReverseRefusal::ProviderIdentityMismatch),
         };
+        if !redo_preserved.is_empty() && matches!(outcome, ReverseItemOutcome::Relocated) {
+            if let Some(record) = lock(&shared.jobs).get_mut(&id) {
+                record.undo_facts.preserved_targets.extend(redo_preserved);
+            }
+        }
         let restored_backup = if matches!(
             outcome,
             ReverseItemOutcome::ReplacementRestored | ReverseItemOutcome::AlreadyRestored
         ) {
             match &item {
                 ReversePlanItem::RestoreReplaced { backup, .. } => Some(backup.clone()),
+                ReversePlanItem::RestoreCrossVolumeMove {
+                    backup: Some(backup),
+                    ..
+                } => Some(backup.clone()),
                 _ => None,
             }
         } else {

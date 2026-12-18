@@ -1981,13 +1981,21 @@ pub(crate) fn expand_move(
             PlanItem::copy_file(source.clone(), target.clone(), meta.size),
             occupant,
         ));
-        items.push(PlanItem::remove(source.clone(), meta.size).guarded());
+        items.push(
+            PlanItem::remove(source.clone(), meta.size)
+                .guarded()
+                .with_move_destination(target.clone()),
+        );
         return Ok(items);
     }
 
     let target_absent = occupant.is_none();
     items.push(collided(PlanItem::ensure_dir(target.clone()), occupant));
-    removals_pre_order.push(PlanItem::remove(source.clone(), meta.size).as_directory());
+    removals_pre_order.push(
+        PlanItem::remove(source.clone(), meta.size)
+            .as_directory()
+            .with_move_destination(target.clone()),
+    );
 
     let mut pending = vec![(source.clone(), target.clone(), target_absent)];
     while let Some((dir_source, dir_target, absent)) = pending.pop() {
@@ -2013,7 +2021,9 @@ pub(crate) fn expand_move(
                         child_occupant,
                     ));
                     removals_pre_order.push(
-                        PlanItem::remove(child_source.clone(), entry.metadata.size).as_directory(),
+                        PlanItem::remove(child_source.clone(), entry.metadata.size)
+                            .as_directory()
+                            .with_move_destination(child_target.clone()),
                     );
                     pending.push((child_source, child_target, child_absent));
                 }
@@ -2022,12 +2032,15 @@ pub(crate) fn expand_move(
                     items.push(collided(
                         PlanItem::copy_file(
                             child_source.clone(),
-                            child_target,
+                            child_target.clone(),
                             entry.metadata.size,
                         ),
                         child_occupant,
                     ));
-                    removals_pre_order.push(PlanItem::remove(child_source, entry.metadata.size));
+                    removals_pre_order.push(
+                        PlanItem::remove(child_source, entry.metadata.size)
+                            .with_move_destination(child_target),
+                    );
                 }
             }
         }
@@ -2057,7 +2070,8 @@ pub(crate) fn expand_move_leaf(
     );
     let remove = PlanItem::remove(source.clone(), bytes)
         .with_expected_source_kind(Some(kind))
-        .guarded();
+        .guarded()
+        .with_move_destination(target.clone());
     vec![copy, remove]
 }
 

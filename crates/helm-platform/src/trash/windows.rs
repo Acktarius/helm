@@ -4,11 +4,13 @@
 //! Windows owns the consent dialog and elevates only the requested shell operation
 //! (ADR-0160). All COM/shell calls execute on a scoped STA worker thread.
 
+use std::collections::HashMap;
 use std::ffi::{c_void, OsStr, OsString};
 use std::fs;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::Mutex;
 
 use windows::core::{
     implement, ComObject, Error, Interface, Ref, Result, GUID, HRESULT, HSTRING, PCWSTR, PWSTR,
@@ -41,7 +43,8 @@ use super::inventory::{
 };
 use super::linux::{hex_decode, hex_encode};
 use super::restore::{
-    create_missing_parents_under_existing_ancestor, TrashPurgeError, TrashRestoreError,
+    create_missing_parents_under_existing_ancestor, TrashPurgeError, TrashReceipt,
+    TrashRestoreError, WindowsTrashReceipt,
 };
 use super::{TrashError, TrashMoveOutcome, WINDOWS_TRASH_UNDO_UNAVAILABLE};
 
@@ -166,6 +169,57 @@ fn compose_original_path_os(deleted_from: Option<&OsStr>, native_name: &OsStr) -
         return None;
     }
     Some(PathBuf::from(parent).join(native_name))
+}
+
+fn normalized_windows_key(path: &Path) -> String {
+    let simplified = dunce::simplified(path);
+    simplified
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
+pub(super) fn same_windows_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    let abs_a = std::path::absolute(a).unwrap_or_else(|_| a.to_path_buf());
+    let abs_b = std::path::absolute(b).unwrap_or_else(|_| b.to_path_buf());
+    dunce::simplified(&abs_a) == dunce::simplified(&abs_b)
+        || normalized_windows_key(&abs_a) == normalized_windows_key(&abs_b)
+}
+
+fn parsing_names_equal(a: &OsStr, b: &OsStr) -> bool {
+    a == b || same_windows_path(Path::new(a), Path::new(b))
+}
+
+fn receipt_to_item_ref(receipt: &WindowsTrashReceipt) -> TrashItemRef {
+    TrashItemRef {
+        key: encode_windows_key(&receipt.parsing_name),
+        proof: TrashIdentityProof::from_native(
+            &receipt.native_name,
+            Some(&receipt.recycle_original_path),
+            receipt.deleted_at_secs,
+            receipt.raw_deleted_at.clone(),
+        ),
+    }
+}
+
+pub(super) fn validate_restore_windows_receipt(
+    receipt: &WindowsTrashReceipt,
+    _original_path: &Path,
+) -> std::result::Result<PathBuf, TrashRestoreError> {
+    let item_ref = receipt_to_item_ref(receipt);
+    validate_restore_windows(&item_ref, &TrashRestoreTarget::OriginalPath)
+}
+
+pub(super) fn restore_windows_receipt(
+    receipt: &WindowsTrashReceipt,
+    _original_path: &Path,
+) -> std::result::Result<TrashRestoreOutcome, TrashRestoreError> {
+    let item_ref = receipt_to_item_ref(receipt);
+    restore_windows(&item_ref, &TrashRestoreTarget::OriginalPath)
 }
 
 struct RecycleRequest {
@@ -541,13 +595,50 @@ fn find_recycle_shell_item_by_parsing_name(
         }
         for shell_item in raw_items.into_iter().take(fetched as usize).flatten() {
             if let Some((parsing_name, row)) = read_recycle_shell_item(&shell_item) {
-                if parsing_name == target_parsing_name {
+                if parsing_names_equal(&parsing_name, target_parsing_name) {
                     return Ok(Some((shell_item, row)));
                 }
             }
         }
     }
     Ok(None)
+}
+
+fn find_recycle_shell_items_by_parsing_names(
+    wanted_keys: &[String],
+) -> Result<HashMap<String, (OsString, TrashInventoryItem)>> {
+    let mut found = HashMap::new();
+    if wanted_keys.is_empty() {
+        return Ok(found);
+    }
+    let remaining = wanted_keys.len();
+    let enum_items = open_recycle_bin_enum()?;
+
+    loop {
+        let mut raw_items: [Option<IShellItem>; ENUM_BATCH_SIZE] = std::array::from_fn(|_| None);
+        let mut fetched: u32 = 0;
+        let next_res = unsafe { enum_items.Next(&mut raw_items, Some(&mut fetched)) };
+        if let Err(err) = next_res {
+            if fetched == 0 {
+                return Err(err);
+            }
+        }
+        if fetched == 0 {
+            break;
+        }
+        for shell_item in raw_items.into_iter().take(fetched as usize).flatten() {
+            if let Some((parsing_name, row)) = read_recycle_shell_item(&shell_item) {
+                let norm = normalized_windows_key(Path::new(&parsing_name));
+                if wanted_keys.iter().any(|k| k == &norm) {
+                    found.entry(norm).or_insert((parsing_name, row));
+                    if found.len() >= remaining {
+                        return Ok(found);
+                    }
+                }
+            }
+        }
+    }
+    Ok(found)
 }
 
 fn resolve_windows_target_path(
@@ -838,6 +929,30 @@ fn purge_in_apartment(
     })
 }
 
+fn build_windows_receipt(
+    requested_path: &Path,
+    parsing_name: OsString,
+    row: TrashInventoryItem,
+) -> Option<TrashReceipt> {
+    let recycle_original_path = row.original_path?;
+    if parsing_name.is_empty()
+        || row.native_name.is_empty()
+        || !same_windows_path(requested_path, &recycle_original_path)
+    {
+        return None;
+    }
+    Some(TrashReceipt::windows(
+        requested_path.to_path_buf(),
+        WindowsTrashReceipt {
+            parsing_name,
+            native_name: row.native_name,
+            recycle_original_path,
+            deleted_at_secs: row.deleted_at_secs,
+            raw_deleted_at: row.raw_deleted_at,
+        },
+    ))
+}
+
 fn recycle_on_sta(paths: &[PathBuf]) -> Result<Vec<Outcome>> {
     let operation: IFileOperation = unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL)? };
     unsafe { operation.SetOperationFlags(FLAGS)? };
@@ -846,17 +961,70 @@ fn recycle_on_sta(paths: &[PathBuf]) -> Result<Vec<Outcome>> {
     if items.iter().any(Result::is_ok) {
         batch_error = unsafe { operation.PerformOperations() }.err();
     }
+
+    // Collect any succeeded items whose PostDeleteItem shell item lacked full
+    // Recycle Bin properties (deleted-from / date-deleted), so we can resolve
+    // them in one single pass over FOLDERID_RecycleBinFolder.
+    let mut captured: Vec<Option<(OsString, TrashInventoryItem)>> = Vec::with_capacity(paths.len());
+    let mut lookup_keys: Vec<String> = Vec::new();
+    for item in &items {
+        let entry = item.as_ref().ok().and_then(|sink| {
+            let status = HRESULT(sink.get().status.load(Ordering::Relaxed));
+            if status == S_OK || status == COPYENGINE_S_DONT_PROCESS_CHILDREN {
+                sink.get()
+                    .newly_created
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+            } else {
+                None
+            }
+        });
+        if let Some((ref parsing_name, ref row)) = entry {
+            if row.original_path.is_none() || row.raw_deleted_at.is_none() {
+                let norm = normalized_windows_key(Path::new(parsing_name));
+                if !lookup_keys.contains(&norm) {
+                    lookup_keys.push(norm);
+                }
+            }
+        }
+        captured.push(entry);
+    }
+
+    let resolved = if lookup_keys.is_empty() {
+        HashMap::new()
+    } else {
+        find_recycle_shell_items_by_parsing_names(&lookup_keys).unwrap_or_default()
+    };
+
     Ok(paths
         .iter()
         .zip(items)
-        .map(|(path, item)| {
+        .zip(captured)
+        .map(|((path, item), cap)| {
             let sink = item.map_err(|e| refused(path, e.to_string()))?;
-            let status = HRESULT(sink.get().0.load(Ordering::Relaxed));
+            let status = HRESULT(sink.get().status.load(Ordering::Relaxed));
             // Windows also reports a completed recycle as a move of the whole subtree.
             if status == S_OK || status == COPYENGINE_S_DONT_PROCESS_CHILDREN {
-                Ok(TrashMoveOutcome::MovedWithoutReceipt {
-                    reason: WINDOWS_TRASH_UNDO_UNAVAILABLE.into(),
-                })
+                let receipt = cap.and_then(|(parsing_name, row)| {
+                    if row.original_path.is_some() && row.raw_deleted_at.is_some() {
+                        build_windows_receipt(path, parsing_name, row)
+                    } else {
+                        let norm = normalized_windows_key(Path::new(&parsing_name));
+                        resolved
+                            .get(&norm)
+                            .cloned()
+                            .and_then(|(bin_name, bin_row)| {
+                                build_windows_receipt(path, bin_name, bin_row)
+                            })
+                    }
+                });
+                match receipt {
+                    Some(receipt) => Ok(TrashMoveOutcome::Restorable(receipt)),
+                    None => Ok(TrashMoveOutcome::MovedWithoutReceipt {
+                        reason: WINDOWS_TRASH_UNDO_UNAVAILABLE.into(),
+                    }),
+                }
             } else {
                 // An unprocessed item never gets a PostDeleteItem callback. Retrying
                 // it could repeat a UAC prompt the user already declined.
@@ -894,7 +1062,7 @@ fn queue(operation: &IFileOperation, path: &Path) -> Result<ComObject<RecycleSin
         return Err(Error::from_hresult(E_INVALIDARG));
     }
     let item: IShellItem = unsafe { SHCreateItemFromParsingName(&name, None)? };
-    let sink = ComObject::new(RecycleSink(AtomicI32::new(E_ABORT.0)));
+    let sink = ComObject::new(RecycleSink::new());
     unsafe { operation.DeleteItem(&item, sink.as_interface::<IFileOperationProgressSink>())? };
     Ok(sink)
 }
@@ -914,7 +1082,19 @@ fn shell_name(path: &Path) -> HSTRING {
 }
 
 #[implement(IFileOperationProgressSink)]
-struct RecycleSink(AtomicI32);
+struct RecycleSink {
+    status: AtomicI32,
+    newly_created: Mutex<Option<(OsString, TrashInventoryItem)>>,
+}
+
+impl RecycleSink {
+    fn new() -> Self {
+        Self {
+            status: AtomicI32::new(E_ABORT.0),
+            newly_created: Mutex::new(None),
+        }
+    }
+}
 
 // Only the two delete callbacks carry state. Each queued item has its own sink.
 impl IFileOperationProgressSink_Impl for RecycleSink_Impl {
@@ -929,9 +1109,22 @@ impl IFileOperationProgressSink_Impl for RecycleSink_Impl {
         _: u32,
         _: Ref<'_, IShellItem>,
         status: HRESULT,
-        _: Ref<'_, IShellItem>,
+        psi_newly_created: Ref<'_, IShellItem>,
     ) -> Result<()> {
-        self.0.store(status.0, Ordering::Relaxed);
+        self.status.store(status.0, Ordering::Relaxed);
+        if status == S_OK || status == COPYENGINE_S_DONT_PROCESS_CHILDREN {
+            if let Some(created) = psi_newly_created.as_ref() {
+                if let Some(captured) = read_recycle_shell_item(created) {
+                    let mut guard = self
+                        .newly_created
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if guard.is_none() {
+                        *guard = Some(captured);
+                    }
+                }
+            }
+        }
         Ok(())
     }
     fn StartOperations(&self) -> Result<()> {
@@ -1286,7 +1479,7 @@ mod tests {
         assert_ne!(RESTORE_FLAGS.0 & FOFX_SHOWELEVATIONPROMPT.0, 0);
         assert_eq!(PURGE_FLAGS.0 & FOFX_RECYCLEONDELETE.0, 0);
         assert_eq!(PURGE_FLAGS.0 & FOF_ALLOWUNDO.0, 0);
-        let sink = ComObject::new(RecycleSink(AtomicI32::new(E_ABORT.0)));
+        let sink = ComObject::new(RecycleSink::new());
         let interface = sink.as_interface::<IFileOperationProgressSink>();
         // The pre-delete callback inspects only the proposed transfer flags.
         unsafe {

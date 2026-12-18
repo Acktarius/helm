@@ -4,8 +4,9 @@ use std::collections::HashMap;
 
 use helm_platform::trash::{Trash, TrashReceipt, TrashRestoreError};
 use helm_vfs::{
-    DeleteMode, GuardedBackupRestoreOutcome, GuardedDeleteOutcome, GuardedRelocationOutcome,
-    MutationProof, UndoBackupTag, VPath, VfsError, VfsProvider,
+    DeleteMode, FileType, GuardedBackupRestoreOutcome, GuardedDeleteOutcome,
+    GuardedRelocationOutcome, MutationProof, SetAttributesRequest, UndoBackupTag, VPath, VfsError,
+    VfsProvider, WriteOptions,
 };
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +52,18 @@ pub enum ReversePlanItem {
     /// Redo of a mkdir: create the directory an undo removed. Refuses an
     /// occupied path rather than adopting whatever is there.
     CreateDirectory { target: EffectPath },
+    /// Reverse a cross-volume file move: copy `to` back to vacant `from`, then
+    /// guarded-remove `to` (or restore its overwrite backup).
+    RestoreCrossVolumeMove {
+        from: EffectPath,
+        to: EffectPath,
+        proof: MutationProof,
+        tag: UndoBackupTag,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backup: Option<BackupOwnership>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rollback_tag: Option<UndoBackupTag>,
+    },
 }
 
 /// Items to execute in their listed order.
@@ -186,6 +199,16 @@ pub(crate) fn reverse_tag(
 /// Plan every currently supported effect in receipt reverse order.
 pub fn plan_reversal(receipt: &UndoReceipt) -> Result<ReversePlan, ReversePlanError> {
     let mut items = Vec::with_capacity(receipt.effects().len());
+    // Cross-volume moved directories appear leaf-first in completion order, so
+    // iterating in reverse creates source parents before children, before any
+    // moved files are copied back into them.
+    for effect in receipt.effects().iter().rev() {
+        if let UndoEffect::MovedCrossVolumeDir { from, .. } = effect {
+            items.push(ReversePlanItem::CreateDirectory {
+                target: from.clone(),
+            });
+        }
+    }
     for (effect_index, effect) in receipt.effects().iter().enumerate().rev() {
         match effect {
             UndoEffect::LinkCreated { target, guard } => items.push(ReversePlanItem::RemoveLink {
@@ -230,6 +253,44 @@ pub fn plan_reversal(receipt: &UndoReceipt) -> Result<ReversePlan, ReversePlanEr
                     receipt: receipt.clone(),
                 });
             }
+            UndoEffect::MovedCrossVolume {
+                from,
+                to,
+                proof,
+                backup,
+            } => {
+                let tag = reverse_tag("ux", receipt, effect_index)?;
+                let rollback_tag = backup
+                    .as_ref()
+                    .map(|_| reverse_tag("uxr", receipt, effect_index))
+                    .transpose()?;
+                items.push(ReversePlanItem::RestoreCrossVolumeMove {
+                    from: from.clone(),
+                    to: to.clone(),
+                    proof: *proof,
+                    tag,
+                    backup: backup.clone(),
+                    rollback_tag,
+                });
+            }
+            UndoEffect::MovedCrossVolumeDir { .. } => {}
+        }
+    }
+    // Remove newly created cross-volume destination directories leaf-first
+    // (forward completion order) after their files have moved back.
+    for (effect_index, effect) in receipt.effects().iter().enumerate() {
+        if let UndoEffect::MovedCrossVolumeDir {
+            to,
+            created_proof: Some(proof),
+            ..
+        } = effect
+        {
+            let tag = reverse_tag("uxd", receipt, effect_index)?;
+            items.push(ReversePlanItem::RemoveCreated {
+                target: to.clone(),
+                proof: *proof,
+                tag,
+            });
         }
     }
     Ok(ReversePlan { items })
@@ -287,14 +348,19 @@ fn preflight_reverse_plan_impl(
                 match provider.mutation_proof_matches(target.path(), proof) {
                     Ok(true) => {}
                     Ok(false)
-                        if plan.items()[..item_index].iter().any(|earlier| {
-                            matches!(
-                                earlier,
+                        if plan.items()[..item_index]
+                            .iter()
+                            .any(|earlier| match earlier {
                                 ReversePlanItem::RemoveCreated { target: child, .. }
-                                    if child.path().segments().len() > target.path().segments().len()
-                                        && child.path().segments().starts_with(target.path().segments())
-                            )
-                        }) =>
+                                | ReversePlanItem::RestoreCrossVolumeMove { to: child, .. } => {
+                                    child.path().segments().len() > target.path().segments().len()
+                                        && child
+                                            .path()
+                                            .segments()
+                                            .starts_with(target.path().segments())
+                                }
+                                _ => false,
+                            }) =>
                     {
                         // A created directory's proof was captured before its
                         // known children were added. Its authoritative proof
@@ -486,6 +552,68 @@ fn preflight_reverse_plan_impl(
                     }
                     return Err(ReversePreflightError::TrashFailed { item_index, error });
                 }
+            }
+            ReversePlanItem::RestoreCrossVolumeMove {
+                from,
+                to,
+                proof,
+                backup,
+                ..
+            } => {
+                if from.provider() != provider_identity
+                    || to.provider() != provider_identity
+                    || backup.as_ref().is_some_and(|b| b.destination() != to)
+                {
+                    return Err(ReversePreflightError::Refused {
+                        item_index,
+                        reason: ReverseRefusal::ProviderIdentityMismatch,
+                    });
+                }
+                match provider.mutation_proof_matches(to.path(), proof) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        return Err(ReversePreflightError::Refused {
+                            item_index,
+                            reason: ReverseRefusal::Stale,
+                        });
+                    }
+                    Err(VfsError::NotFound { .. }) => {
+                        return Err(ReversePreflightError::Refused {
+                            item_index,
+                            reason: ReverseRefusal::Missing,
+                        });
+                    }
+                    Err(error) => {
+                        return Err(ReversePreflightError::Failed { item_index, error });
+                    }
+                }
+                match provider.metadata_no_follow(from.path()) {
+                    Ok(_) => {
+                        return Err(ReversePreflightError::Refused {
+                            item_index,
+                            reason: ReverseRefusal::DestinationOccupied,
+                        });
+                    }
+                    Err(VfsError::NotFound { .. }) => {}
+                    Err(error) => {
+                        return Err(ReversePreflightError::Failed { item_index, error });
+                    }
+                }
+                if let Some(backup) = backup {
+                    match provider.undo_backup_exists(to.path(), backup.tag()) {
+                        Ok(true) => {}
+                        Ok(false) | Err(VfsError::NotFound { .. }) => {
+                            return Err(ReversePreflightError::Refused {
+                                item_index,
+                                reason: ReverseRefusal::BackupMissing,
+                            });
+                        }
+                        Err(error) => {
+                            return Err(ReversePreflightError::Failed { item_index, error });
+                        }
+                    }
+                }
+                virtual_paths.insert(to.path().clone(), None);
             }
         }
     }
@@ -680,6 +808,144 @@ fn execute_reverse_item_impl(
                     None => ReverseItemOutcome::TrashFailed(error),
                 },
             }
+        }
+        ReversePlanItem::RestoreCrossVolumeMove {
+            from,
+            to,
+            proof,
+            tag,
+            backup,
+            rollback_tag,
+        } => execute_restore_cross_volume_move(
+            from,
+            to,
+            proof,
+            tag,
+            backup.as_ref(),
+            rollback_tag.as_ref(),
+            provider_identity,
+            provider,
+            mode,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_restore_cross_volume_move(
+    from: &EffectPath,
+    to: &EffectPath,
+    proof: &MutationProof,
+    tag: &UndoBackupTag,
+    backup: Option<&BackupOwnership>,
+    rollback_tag: Option<&UndoBackupTag>,
+    provider_identity: &ProviderIdentity,
+    provider: &dyn VfsProvider,
+    mode: ReverseExecutionMode,
+) -> ReverseItemOutcome {
+    if from.provider() != provider_identity
+        || to.provider() != provider_identity
+        || backup.is_some_and(|b| b.destination() != to)
+    {
+        return ReverseItemOutcome::Refused(ReverseRefusal::ProviderIdentityMismatch);
+    }
+    match provider.mutation_proof_matches(to.path(), proof) {
+        Ok(true) => {}
+        Ok(false) => return ReverseItemOutcome::Refused(ReverseRefusal::Stale),
+        Err(VfsError::NotFound { .. }) => {
+            if mode == ReverseExecutionMode::RecoveredCheckpointed
+                && provider.metadata_no_follow(from.path()).is_ok()
+            {
+                return ReverseItemOutcome::AlreadyRelocated;
+            }
+            return ReverseItemOutcome::Refused(ReverseRefusal::Missing);
+        }
+        Err(error) => return ReverseItemOutcome::Failed(error),
+    }
+    let meta = match provider.metadata_no_follow(to.path()) {
+        Ok(meta) => meta,
+        Err(VfsError::NotFound { .. }) => {
+            return ReverseItemOutcome::Refused(ReverseRefusal::Missing)
+        }
+        Err(error) => return ReverseItemOutcome::Failed(error),
+    };
+    if meta.file_type != FileType::File {
+        return ReverseItemOutcome::Refused(ReverseRefusal::Unsupported);
+    }
+
+    let mut reader = match provider.read(to.path()) {
+        Ok(reader) => reader,
+        Err(VfsError::NotFound { .. }) => {
+            return ReverseItemOutcome::Refused(ReverseRefusal::Missing)
+        }
+        Err(error) => return ReverseItemOutcome::Failed(error),
+    };
+    let mut writer = match provider.write(
+        from.path(),
+        WriteOptions {
+            staging_tag: None,
+            require_proof: false,
+            no_replace: true,
+            direct_new_file: false,
+        },
+    ) {
+        Ok(writer) => writer,
+        Err(VfsError::AlreadyExists { .. }) => {
+            return ReverseItemOutcome::Refused(ReverseRefusal::DestinationOccupied);
+        }
+        Err(error) => return ReverseItemOutcome::Failed(error),
+    };
+    let mut buf = [0_u8; 64 * 1024];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if let Err(error) = writer.write(&buf[..n]) {
+                    return ReverseItemOutcome::Failed(error);
+                }
+            }
+            Err(error) => return ReverseItemOutcome::Failed(error),
+        }
+    }
+    drop(reader);
+    if let Err(error) = writer.finish() {
+        return match error {
+            VfsError::AlreadyExists { .. } => {
+                ReverseItemOutcome::Refused(ReverseRefusal::DestinationOccupied)
+            }
+            other => ReverseItemOutcome::Failed(other),
+        };
+    }
+    if let Some(mtime) = meta.mtime {
+        let _ = provider.set_attributes(
+            from.path(),
+            &SetAttributesRequest {
+                mtime: Some(mtime),
+                ..SetAttributesRequest::default()
+            },
+        );
+    }
+
+    if let Some(backup) = backup {
+        let Some(rollback_tag) = rollback_tag else {
+            return ReverseItemOutcome::Refused(ReverseRefusal::Unsupported);
+        };
+        match provider.restore_backup_if_proof_matches(to.path(), backup.tag(), proof, rollback_tag)
+        {
+            Ok(GuardedBackupRestoreOutcome::Restored) => ReverseItemOutcome::ReplacementRestored,
+            Ok(GuardedBackupRestoreOutcome::Stale) => {
+                ReverseItemOutcome::Refused(ReverseRefusal::Stale)
+            }
+            Ok(GuardedBackupRestoreOutcome::BackupMissing) => {
+                ReverseItemOutcome::Refused(ReverseRefusal::BackupMissing)
+            }
+            Err(error) => ReverseItemOutcome::Failed(error),
+        }
+    } else {
+        match provider.delete_if_proof_matches(to.path(), DeleteMode::Single, proof, tag) {
+            Ok(GuardedDeleteOutcome::Deleted) => ReverseItemOutcome::Relocated,
+            Ok(GuardedDeleteOutcome::Stale) => ReverseItemOutcome::Refused(ReverseRefusal::Stale),
+            Err(VfsError::NotFound { .. }) => ReverseItemOutcome::Refused(ReverseRefusal::Missing),
+            Err(error) => ReverseItemOutcome::Failed(error),
         }
     }
 }
