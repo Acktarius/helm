@@ -2,21 +2,15 @@ import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { query } from "../api";
 import { applyReviewedSync, execute, executeComparisonControl } from "../coreCommandGateway";
 import { onComparisonChanged } from "../events";
-import type { CompareFilesArgs, DiffWindowAnswer, SyncWindowAnswer, SyncAction, SyncPlanPreview, SyncStartArgs } from "../generated/api";
+import type { CompareFilesArgs, DiffWindowAnswer, SyncWindowAnswer, SyncPlanPreview, SyncStartArgs } from "../generated/api";
 import { displayPath } from "../nativePath";
 import { closeShellDialog, restoreDialogFocus } from "./dialog";
+import { different, hasIssue, SyncTable } from "./SyncTable";
 import "./comparison.css";
 
 const WINDOW_ROWS = 32;
 const HEX_BYTES = 16;
 const BUTTON = "shell-overlay__btn";
-const actionLabels: Record<SyncAction, string> = {
-  automatic: "Automatic",
-  copy_left_to_right: "Copy left to right",
-  copy_right_to_left: "Copy right to left",
-  delete_right: "Delete from right",
-  skip: "Skip",
-};
 const binaryReasons = {
   binary_content: "Binary content",
   text_size_limit: "File exceeds the text size limit",
@@ -39,6 +33,7 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
   const title = isDiff ? "Compare Files by Content" : "Synchronize Directories";
   let dialog!: HTMLDialogElement;
   let heading!: HTMLHeadingElement;
+  let results!: HTMLDivElement;
   let alive = true;
   let reading = false;
   let refreshAgain = false;
@@ -56,6 +51,7 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
   const [ignoreCase, setIgnoreCase] = createSignal(initialDiff?.ignore_case ?? false);
   const [textLimit, setTextLimit] = createSignal(initialDiff?.text_limit_bytes);
   const [syncOptions, setSyncOptions] = createSignal<SyncStartArgs>({ subdirs: true, ...initialSync });
+  const [moreOptions, setMoreOptions] = createSignal(!!initialSync?.filter || !!initialSync?.ignore_date || !!initialSync?.timestamp_tolerance_secs);
   const [optionsDirty, setOptionsDirty] = createSignal(false);
   const [rowFilter, setRowFilter] = createSignal<"all" | "different" | "issues">("all");
   const [selectedPath, setSelectedPath] = createSignal<string>();
@@ -79,6 +75,7 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
     session = undefined;
     setReplaced(false);
     setOffset(0);
+    results.scrollTop = 0;
     setDiff(undefined);
     setSync(undefined);
     setSelectedPath(undefined);
@@ -132,7 +129,7 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
     }
   }
 
-  async function command(send: () => Promise<unknown>, onSuccess?: () => void) {
+  async function command(send: () => Promise<unknown>, onSuccess?: () => void, focus?: () => HTMLElement | null) {
     if (busy() || replaced()) return;
     revision += 1;
     setBusy(true);
@@ -149,7 +146,7 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
       if (alive) {
         if (failure) setError(failure);
         else await refresh();
-        restoreDialogFocus(dialog, () => heading);
+        restoreDialogFocus(dialog, () => focus?.() ?? heading);
       }
     }
   }
@@ -209,6 +206,7 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
     setSelectedPath(undefined);
     revision += 1;
     setOffset(next);
+    results.scrollTop = 0;
     if (isDiff) setDiff((previous) => previous && { ...previous, window: null, error: null });
     else setSync((previous) => previous && { ...previous, rows: [] });
     void refresh();
@@ -235,11 +233,11 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
 
   const syncLocked = () => busy() || replaced() || sync()?.status === "scanning" ||
     sync()?.plan_status === "preparing" || sync()?.plan_status === "applying";
-  const selectedRow = () => sync()?.rows.find((row) => row.relative_path === selectedPath());
-  const shownSyncRows = () => (sync()?.rows ?? []).filter((row) => {
-    if (rowFilter() === "issues") return row.classification === "type_conflict" || row.classification === "unreadable";
-    return rowFilter() === "all" || !row.classification.startsWith("equal_");
-  });
+  const readOnly = () => syncLocked() || optionsDirty() || sync()?.status !== "ready" ||
+    sync()?.plan_status === "applied" || (sync()?.completed_jobs ?? 0) > 0;
+  const filters = { all: () => true, different, issues: hasIssue };
+  const pageCount = () => Math.max(1, Math.ceil(extent() / pageSize()));
+  const page = () => Math.floor(offset() / pageSize()) + 1;
   const preview = () => {
     const plan = sync()?.preview;
     return plan && reviewedDigest() === plan.plan_digest ? plan : undefined;
@@ -255,13 +253,19 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
   }
 
   return (
-    <dialog ref={dialog} class="shell-overlay comparison-overlay" aria-label={title}
+    <dialog ref={dialog} class="shell-overlay comparison-overlay" classList={{ "sync-overlay": !isDiff }} aria-label={title}
       onCancel={(event) => { event.preventDefault(); close(); }} onClose={() => props.onClose()}>
       <header class="shell-overlay__header">
         <h2 ref={heading} tabIndex={-1} class="shell-overlay__title">{title}</h2>
+        <Show when={!isDiff}>
+          <select aria-label="Sync mode" disabled={syncLocked()} value={syncOptions().asymmetric ? "mirror" : "both"}
+            onChange={(e) => editOptions({ asymmetric: e.currentTarget.value === "mirror" })}>
+            <option value="both">Two-way sync</option><option value="mirror">Mirror left to right</option>
+          </select>
+        </Show>
         <button class={BUTTON} type="button" data-testid="comparison-close" onClick={close} aria-disabled={busy()}>Close</button>
       </header>
-      <Show when={current()}>{(view) => {
+      <Show when={isDiff && current()}>{(view) => {
         // Git comparisons name their sides ("Staged: …", "On disk: …").
         const labels = () => diff()?.labels;
         const side = (index: 0 | 1, path: string) => labels()?.[index] ?? `${index === 0 ? "Left" : "Right"} · ${displayPath(path)}`;
@@ -272,18 +276,27 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
       }}</Show>
 
       <Show when={isDiff} fallback={
-        <div class="comparison-controls">
-          <label><input type="checkbox" checked={syncOptions().subdirs} onChange={(e) => editOptions({ subdirs: e.currentTarget.checked })} /> Include subdirectories</label>
-          <label><input type="checkbox" checked={syncOptions().by_content ?? false} onChange={(e) => editOptions({ by_content: e.currentTarget.checked })} /> Compare content</label>
-          <label><input type="checkbox" checked={syncOptions().ignore_date ?? false} onChange={(e) => editOptions({ ignore_date: e.currentTarget.checked })} /> Ignore dates</label>
-          <label><input type="checkbox" checked={syncOptions().asymmetric ?? false} onChange={(e) => editOptions({ asymmetric: e.currentTarget.checked })} /> Mirror left to right</label>
-          <label>File wildcard <input class="shell-overlay__filter" maxLength={256} value={syncOptions().filter ?? ""}
-            onInput={(e) => editOptions({ filter: e.currentTarget.value || null })} /></label>
-          <label>Timestamp tolerance <select value={syncOptions().timestamp_tolerance_secs ?? 0}
-            onChange={(e) => editOptions({ timestamp_tolerance_secs: Number(e.currentTarget.value) })}>
-            <option value={0}>Exact</option><option value={2}>2 seconds</option>
+        <div class="comparison-controls sync-tools">
+          <div class="sync-tabs">
+            <For each={["all", "different", "issues"] as const}>{(filter) => {
+              const name = filter.charAt(0).toUpperCase() + filter.slice(1);
+              return <button type="button" aria-label={name} aria-pressed={rowFilter() === filter} onClick={() => {
+                clearReview();
+                setSelectedPath(undefined);
+                setRowFilter(filter);
+                results.scrollTop = 0;
+              }}>{name} <span>{sync()?.rows.filter(filters[filter]).length ?? 0}</span></button>;
+            }}</For>
+            <Show when={pageCount() > 1}><span>This page</span></Show>
+          </div>
+          <label>Compare by <select aria-label="Compare by" disabled={syncLocked()} value={syncOptions().by_content ? "content" : "metadata"}
+            onChange={(e) => editOptions({ by_content: e.currentTarget.value === "content" })}>
+            <option value="metadata">{syncOptions().ignore_date ? "Size only" : "Size and date"}</option><option value="content">Content</option>
           </select></label>
-          <button class={BUTTON} type="button" disabled={syncLocked() || !sync()} onClick={() => {
+          <label><input type="checkbox" disabled={syncLocked()} checked={syncOptions().subdirs}
+            onChange={(e) => editOptions({ subdirs: e.currentTarget.checked })} /> Include subdirectories</label>
+          <button class={BUTTON} type="button" aria-expanded={moreOptions()} onClick={() => setMoreOptions(!moreOptions())}>Options{!moreOptions() && syncOptions().filter ? " (filtered)" : ""}</button>
+          <button class={BUTTON} classList={{ "shell-overlay__btn--primary": optionsDirty() }} type="button" disabled={syncLocked() || !sync()} onClick={() => {
             const view = sync();
             if (!view) return;
             clearReview();
@@ -298,7 +311,30 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
               void command(() => control("sync.cancel"));
             }}>Stop</button>
           </Show>
+          <Show when={moreOptions()}>
+            <fieldset disabled={syncLocked()} class="sync-options">
+              <label>File wildcard <input class="shell-overlay__filter" maxLength={256} value={syncOptions().filter ?? ""}
+                onInput={(e) => editOptions({ filter: e.currentTarget.value || null })} /></label>
+              <label><input type="checkbox" checked={syncOptions().ignore_date ?? false} disabled={syncOptions().by_content}
+                onChange={(e) => editOptions({ ignore_date: e.currentTarget.checked })} /> Ignore dates</label>
+              <label>Timestamp tolerance <select value={syncOptions().timestamp_tolerance_secs ?? 0}
+                disabled={syncOptions().by_content || syncOptions().ignore_date}
+                onChange={(e) => editOptions({ timestamp_tolerance_secs: Number(e.currentTarget.value) })}>
+                <option value={0}>Exact</option><option value={2}>2 seconds</option>
+              </select></label>
+            </fieldset>
+          </Show>
           <Show when={optionsDirty()}><span>Compare again to use these options.</span></Show>
+          <Show when={syncOptions().asymmetric}>
+            <div class="sync-notice">Mirroring can overwrite newer files on the right and delete right-only entries.</div>
+          </Show>
+          <Show when={sync()?.status === "truncated"}>
+            <div role="alert" class="sync-notice"><strong>Incomplete comparison.</strong> Scan limit reached. Sync is blocked.
+              Open a smaller folder or turn off Include subdirectories and compare again.</div>
+          </Show>
+          <Show when={sync()?.status === "cancelled"}>
+            <div class="sync-notice">Comparison stopped. Compare again before syncing.</div>
+          </Show>
         </div>
       }>
         <div class="comparison-controls">
@@ -318,24 +354,27 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
         </div>
       </Show>
 
-      <div class="comparison-controls">
-        <button class={BUTTON} type="button" disabled={busy() || offset() === 0}
-          onClick={() => move(Math.max(0, offset() - pageSize()))}>Previous page</button>
-        <button class={BUTTON} type="button" disabled={busy() || offset() + pageSize() >= extent()}
-          onClick={() => move(offset() + pageSize())}>Next page</button>
-        <span>{isDiff && diff()?.mode === "binary" ? "Byte offset " : "Row "}{quantity(offset() + (isDiff && diff()?.mode === "binary" ? 0 : 1))}</span>
-        <Show when={!isDiff}><span>Show this page</span>
-          <For each={["all", "different", "issues"] as const}>{(filter) =>
-            <button class={BUTTON} type="button" aria-pressed={rowFilter() === filter} onClick={() => {
-              clearReview();
-              setSelectedPath(undefined);
-              setRowFilter(filter);
-            }}>{filter.charAt(0).toUpperCase() + filter.slice(1)}</button>
-          }</For>
-        </Show>
-      </div>
+      <Show when={isDiff || pageCount() > 1}>
+        <div class="comparison-controls">
+          <button class={BUTTON} type="button" disabled={busy() || offset() === 0}
+            onClick={() => move(Math.max(0, offset() - pageSize()))}>Previous page</button>
+          <button class={BUTTON} type="button" disabled={busy() || offset() + pageSize() >= extent()}
+            onClick={() => move(offset() + pageSize())}>Next page</button>
+          <Show when={!isDiff}>
+            <label>Page <input class="shell-overlay__filter" type="number" min={1} max={pageCount()} value={page()}
+              disabled={busy() || replaced()} onKeyDown={(e) => {
+                if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); }
+              }} onChange={(e) => {
+                const next = e.currentTarget.valueAsNumber;
+                if (Number.isInteger(next) && next >= 1 && next <= pageCount()) move((next - 1) * pageSize());
+                e.currentTarget.value = String(page());
+              }} /> of {quantity(pageCount())}</label>
+          </Show>
+          <span>{isDiff && diff()?.mode === "binary" ? "Byte offset " : "Row "}{quantity(offset() + (isDiff && diff()?.mode === "binary" ? 0 : 1))}</span>
+        </div>
+      </Show>
 
-      <div class="comparison-window" tabIndex={0} aria-label="Comparison results" onKeyDown={(event) => {
+      <div ref={results} class="comparison-window" tabIndex={0} aria-label="Comparison results" onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
         if (event.key === "PageUp" || event.key === "PageDown") {
           event.preventDefault();
@@ -363,19 +402,17 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
             </tbody>
           </table>
         }</Show>
-        <Show when={!isDiff && sync()}>
-          <table class="comparison-sync">
-            <thead><tr><th scope="col">Relative path</th><th scope="col">Result</th><th scope="col">Proposed action</th></tr></thead>
-            <tbody><For each={shownSyncRows()} fallback={<tr><td colSpan={3}>No results on this page</td></tr>}>{(row) =>
-              <tr classList={{ "comparison-selected": row.relative_path === selectedPath() }}>
-                <td><button type="button" class={BUTTON} aria-pressed={row.relative_path === selectedPath()}
-                  onClick={() => { clearReview(); setSelectedPath(row.relative_path); }}>{row.relative_path || "Roots"}</button></td>
-                <td>{label(row.classification)}<Show when={row.issue}> · {row.issue}</Show></td>
-                <td>{actionLabels[row.action]}</td>
-              </tr>
-            }</For></tbody>
-          </table>
-        </Show>
+        <Show when={sync()}>{(view) =>
+          <SyncTable view={view()} rows={view().rows.filter(filters[rowFilter()])} options={syncOptions()}
+            locked={readOnly()} selected={selectedPath()} select={(path) => { clearReview(); setSelectedPath(path); }}
+            override={(path, action) => {
+              if (readOnly()) return;
+              clearReview();
+              setSelectedPath(path);
+              void command(() => control("sync.set_action", { relative_path: path, action }), undefined,
+                () => results.querySelector(".comparison-selected select"));
+            }} />
+        }</Show>
       </div>
 
       <Show when={readError()}><div class="comparison-controls" role="alert">
@@ -386,7 +423,7 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
           </button>
         </Show>
       </div></Show>
-      <div class="comparison-controls" role="status">
+      <div class="comparison-controls" classList={{ "sync-footer": !isDiff }} role="status">
         <Show when={diff()}>{(view) =>
           <span>{label(view().status)} · {view().mode === "binary"
             ? `Hex · ${view().binary_reason ? binaryReasons[view().binary_reason!] + " · " : ""}${quantity(view().different_bytes ?? 0)} differing bytes`
@@ -395,51 +432,36 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
         }</Show>
         <Show when={sync()}>{(view) =>
           <span>{label(view().status)} · {quantity(view().total_rows)} results · {quantity(view().unreadable)} unreadable
-            · {view().observed_entries.map(quantity).join(" / ")} entries scanned
             <Show when={view().plan_status !== "idle"}> · {label(view().plan_status)} · {view().completed_jobs} jobs completed</Show></span>
         }</Show>
+        <Show when={sync() && !preview()}>
+          <button class={`${BUTTON} shell-overlay__btn--primary`} type="button" disabled={readOnly()}
+            onClick={() => {
+              clearReview();
+              const request = reviewRevision;
+              void command(() => control("sync.preview"), () => {
+                wantedPreview = request === reviewRevision;
+              });
+            }} data-testid="sync-preview">Preview plan</button>
+        </Show>
       </div>
       <Show when={sync()}>{(view) =>
-        <>
-          <div class="comparison-controls">
-            <Show when={selectedRow()}>{(row) =>
-              <label>Override {row().relative_path || "roots"} <select value={row().action}
-                disabled={syncLocked() || optionsDirty() || view().status !== "ready" || view().plan_status === "applied"}
-                onChange={(e) => {
-                  const action = e.currentTarget.value as SyncAction;
-                  e.currentTarget.value = row().action;
-                  clearReview();
-                  void command(() => control("sync.set_action", { relative_path: row().relative_path, action }));
-                }}>
-                <For each={Object.keys(actionLabels) as SyncAction[]}>{(action) =>
-                  <option value={action} selected={row().action === action}>{actionLabels[action]}</option>
-                }</For>
-              </select></label>
-            }</Show>
-            <button class={BUTTON} type="button"
-              disabled={syncLocked() || optionsDirty() || view().plan_status === "applied" || view().completed_jobs > 0}
-              onClick={() => {
-                clearReview();
-                const request = reviewRevision;
-                void command(() => control("sync.preview"), () => {
-                  wantedPreview = request === reviewRevision;
-                });
-              }} data-testid="sync-preview">Preview plan</button>
-          </div>
-          <Show when={preview()}>{(plan) =>
-            <section class="comparison-review" aria-label="Review synchronization plan">
-              <strong>Review synchronization plan</strong>
-              <span>Copy {quantity(plan().copy_count)} · Overwrite {quantity(plan().overwrite_count)}
-                {" · "}Create folders {quantity(plan().create_directories)} · {quantity(plan().known_bytes)} known bytes
-                {" · "}{quantity(plan().skipped_unreadable)} unreadable skipped</span>
-              <Show when={plan().delete_count > permanentDeletes(plan())}>
-                <span>Move to Trash {quantity(plan().delete_count - permanentDeletes(plan()))}</span>
-              </Show>
-              <Show when={permanentDeletes(plan()) > 0}>
-                <strong>Permanently delete {quantity(permanentDeletes(plan()))}</strong>
-              </Show>
-              <Show when={plan().deletions_blocked}><span>Deletion is blocked for this scan.</span></Show>
-              <Show when={plan().blocked_reason}><span>{plan().blocked_reason}</span></Show>
+        <Show when={preview()}>{(plan) =>
+          <section class="comparison-review" aria-label="Review synchronization plan">
+            <strong>Review synchronization plan · All results</strong>
+            <span>Copy {quantity(plan().copy_count)} · Overwrite {quantity(plan().overwrite_count)}
+              {" · "}Create folders {quantity(plan().create_directories)} · {quantity(plan().known_bytes)} known bytes
+              {" · "}{quantity(plan().skipped_unreadable)} unreadable skipped</span>
+            <Show when={plan().delete_count > permanentDeletes(plan())}>
+              <span>Move to Trash {quantity(plan().delete_count - permanentDeletes(plan()))}</span>
+            </Show>
+            <Show when={permanentDeletes(plan()) > 0}>
+              <strong class="sync-permanent">Permanently delete {quantity(permanentDeletes(plan()))}</strong>
+            </Show>
+            <Show when={plan().deletions_blocked}><span>Deletion is blocked for this scan.</span></Show>
+            <Show when={plan().blocked_reason}><span>{plan().blocked_reason}</span></Show>
+            <div class="sync-review-buttons">
+              <button class={BUTTON} type="button" onClick={clearReview}>Back to comparison</button>
               <button class={`${BUTTON} shell-overlay__btn--primary`} type="button"
                 disabled={busy() || optionsDirty() || view().status !== "ready" || !!plan().blocked_reason}
                 onClick={() => {
@@ -448,9 +470,9 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
                   clearReview();
                   void command(() => applyReviewedSync(view().session, digest));
                 }} data-testid="sync-approve">Approve and apply</button>
-            </section>
-          }</Show>
-        </>
+            </div>
+          </section>
+        }</Show>
       }</Show>
     </dialog>
   );

@@ -70,7 +70,8 @@ it("invalidates a reviewed sync preview on selection changes and applies only th
   const scan = {
     session: 21, left: "/left", right: "/right", status: "ready", observed_entries: [2, 0],
     bytes_read: [0, 0], unreadable: 0, offset: 0, total_rows: 2, plan_status: "idle", completed_jobs: 0,
-    rows: ["a.txt", "b.txt"].map(relative_path => ({ relative_path, classification: "left_only", action: "copy_left_to_right" })),
+    rows: ["a.txt", "b.txt"].map(relative_path => ({ relative_path, classification: "left_only", action: "copy_left_to_right",
+      kinds: ["file", null], mtimes: [42, null], size_bytes: [6, null] })),
   };
   const preview = (plan_digest: string) => ({ ...scan, plan_status: "previewed", preview: {
     plan_digest, copy_count: 2, overwrite_count: 0, delete_count: 2, permanent_delete_count: 1,
@@ -78,28 +79,105 @@ it("invalidates a reviewed sync preview on selection changes and applies only th
   } });
   vi.mocked(query).mockResolvedValue({ SyncWindow: scan } as never);
   const { host, button } = mount("sync");
-  await vi.waitFor(() => expect(button("a.txt")).toBeDefined());
+  await vi.waitFor(() => expect(host.querySelector('[aria-label="Left: a.txt"]')).toBeTruthy());
   expect(button("Approve and apply")).toBeUndefined();
   vi.mocked(query).mockResolvedValue({ SyncWindow: preview("first") } as never);
   button("Preview plan")!.click();
   await vi.waitFor(() => expect(button("Approve and apply")?.disabled).toBe(false));
   expect(host.textContent).toContain("Permanently delete 1");
   expect(host.textContent).toContain("Move to Trash 1");
-  button("b.txt")!.click();
+  host.querySelector<HTMLButtonElement>('[aria-label="Left: b.txt"]')!.click();
   expect(button("Approve and apply")).toBeUndefined();
   const edited = { ...scan, rows: [scan.rows[0], { ...scan.rows[1], action: "skip" }] };
   vi.mocked(query).mockResolvedValue({ SyncWindow: edited } as never);
-  const action = [...host.querySelectorAll("select")].find((select) => select.closest("label")?.textContent?.includes("Override b.txt"))!;
+  const action = host.querySelector<HTMLSelectElement>('[aria-label="Action for b.txt"]')!;
   action.value = "skip";
   action.dispatchEvent(new Event("change", { bubbles: true }));
   await vi.waitFor(() => expect(executeComparisonControl).toHaveBeenLastCalledWith(21, "sync.set_action", { relative_path: "b.txt", action: "skip" }));
-  await vi.waitFor(() => expect(action.value).toBe("skip"));
+  await vi.waitFor(() => expect(host.querySelector<HTMLSelectElement>('[aria-label="Action for b.txt"]')?.value).toBe("skip"));
   const reviewed = preview("reviewed");
   vi.mocked(query).mockResolvedValue({ SyncWindow: { ...reviewed, rows: edited.rows, preview: { ...reviewed.preview, copy_count: 1 } } } as never);
   button("Preview plan")!.click();
   await vi.waitFor(() => expect(button("Approve and apply")?.disabled).toBe(false));
   button("Approve and apply")!.click();
   await vi.waitFor(() => expect(applyReviewedSync).toHaveBeenLastCalledWith(21, "reviewed"));
+});
+
+const paired = {
+  session: 8, left: "/work", right: "/backup", status: "ready", observed_entries: [32, 12],
+  bytes_read: [0, 0], unreadable: 1, offset: 0, total_rows: 70, plan_status: "idle", completed_jobs: 0,
+  rows: [
+    { relative_path: "docs/a", classification: "right_newer", action: "copy_left_to_right",
+      kinds: ["file", "file"], mtimes: [500, 600], size_bytes: [1024, 17] },
+    { relative_path: "b", classification: "right_only", action: "copy_right_to_left",
+      kinds: [null, "file"], mtimes: [null, 100], size_bytes: [null, 0] },
+    { relative_path: "c", classification: "unreadable", issue: "Permission denied", action: "skip",
+      kinds: [null, null], mtimes: [null, null], size_bytes: [null, null] },
+  ],
+};
+
+it("aligns paired observations around a constrained action and identifies a newer destination", async () => {
+  vi.mocked(query).mockResolvedValue({ SyncWindow: paired } as never);
+  const { host } = mount("sync");
+  await vi.waitFor(() => expect(host.textContent).toContain("Right newer"));
+  const cells = host.querySelectorAll(".comparison-sync tbody tr:first-child td");
+  expect(cells[0]!.textContent).toContain("1.0 KB");
+  expect(cells[1]!.textContent).toContain("Overwrites newer");
+  expect(cells[2]!.textContent).toContain("17 B");
+  expect(host.textContent).toContain("Not on left");
+  expect(host.textContent).toContain("0 B");
+  expect(host.textContent).toContain("Permission denied");
+  const choices = host.querySelector<HTMLSelectElement>('[aria-label="Action for b"]')!;
+  expect([...choices.options].map(option => option.value)).toEqual(["automatic", "copy_right_to_left", "skip"]);
+  expect(host.querySelector('[aria-label="Action for c"]')).toBeNull();
+  host.querySelector<HTMLButtonElement>('[aria-label="Right: docs/a"]')!.click();
+  expect(host.textContent).toContain("Overwrite the newer file on the right");
+  host.querySelector<HTMLButtonElement>('[aria-label="Issues"]')!.click();
+  expect(host.textContent).not.toContain("docs/a");
+  expect(host.textContent).toContain("Permission denied");
+});
+
+it("explains a truncated scan and blocks changes while retaining navigation", async () => {
+  vi.mocked(query).mockResolvedValue({ SyncWindow: { ...paired, status: "truncated" } } as never);
+  const { host, button } = mount("sync");
+  await vi.waitFor(() => expect(host.textContent).toContain("Incomplete comparison"));
+  expect(button("Preview plan")?.disabled).toBe(true);
+  expect(host.querySelector(".comparison-sync select")).toBeNull();
+  button("Next page")!.click();
+  await vi.waitFor(() => expect(query).toHaveBeenLastCalledWith({ SyncWindow: { offset: 32, len: 32 } }));
+});
+
+it("keeps the distinguishing end of a long path and restores keyboard focus after an override", async () => {
+  const path = "reports/long-project-folder/archive-2026-monthly-export-count.final";
+  const row = { ...paired.rows[0], relative_path: path };
+  vi.mocked(query).mockResolvedValue({ SyncWindow: { ...paired, rows: [row] } } as never);
+  const { host } = mount("sync");
+  await vi.waitFor(() => expect(host.querySelector(".sync-name-end")?.textContent).toMatch(/count\.final$/));
+  const action = host.querySelector<HTMLSelectElement>(".sync-choice select")!;
+  action.focus();
+  vi.mocked(query).mockResolvedValue({ SyncWindow: { ...paired, rows: [{ ...row, action: "skip" }] } } as never);
+  action.value = "skip";
+  action.dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(host.querySelector<HTMLSelectElement>(".sync-choice select")?.value).toBe("skip"));
+  expect(document.activeElement).toBe(host.querySelector(".sync-choice select"));
+  expect(host.querySelector(".sync-detail")?.textContent).toContain(path);
+});
+
+it("requires a fresh comparison after changing direction or content settings", async () => {
+  vi.mocked(query).mockResolvedValue({ SyncWindow: paired } as never);
+  const { host, button } = mount("sync");
+  await vi.waitFor(() => expect(host.textContent).toContain("docs/a"));
+  for (const label of ["Sync mode", "Compare by"]) {
+    const select = host.querySelector<HTMLSelectElement>(`[aria-label="${label}"]`)!;
+    select.selectedIndex = 1;
+    select.dispatchEvent(new Event("change"));
+  }
+  expect(host.textContent).toContain("delete right-only");
+  expect(button("Preview plan")?.disabled).toBe(true);
+  button("Compare")!.click();
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledWith("sync.start", {
+    asymmetric: true, by_content: true, left: "/work", right: "/backup", subdirs: true,
+  }));
 });
 
 it("restarts diff options on the displayed session", async () => {

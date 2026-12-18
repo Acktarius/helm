@@ -55,7 +55,16 @@ test("opens comparisons from Commands and copies only after the displayed plan i
 
     await run("Compare Directory Trees");
     const sync = page.locator('dialog[aria-label="Synchronize Directories"]');
-    await expect(sync).toContainText("one-way.txt");
+    const pair = sync.locator(".comparison-sync tbody tr").filter({ hasText: "one-way.txt" });
+    await expect(pair.locator("td").nth(0)).toContainText("one-way.txt");
+    await expect(pair.locator("td").nth(1)).toContainText("Left only");
+    await expect(pair.locator("td").nth(2)).toContainText("Not on right");
+    const action = pair.locator("select");
+    await expect(action).toHaveValue("copy_left_to_right");
+    await action.selectOption("skip");
+    await expect(action).toHaveValue("skip");
+    await action.selectOption("automatic");
+    await expect(action).toHaveValue("copy_left_to_right");
     await expect(sync.getByTestId("sync-approve")).toHaveCount(0);
     await sync.getByTestId("sync-preview").click();
     const approval = sync.getByTestId("sync-approve");

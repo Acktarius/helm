@@ -2141,15 +2141,24 @@ Open **Commands** with **Ctrl+P** on desktop or in the terminal.
   changes, **w/i** toggle text options, and **h** selects hex. Use **Page Up /
   Page Down** to fetch another window and **r** to retry a failed window.
 - **Compare Directory Trees** (`sync.start`) opens **Synchronize Directories**
-  for the two pane folders. Choose whether to include subdirectories or verify
-  file contents, set a file wildcard or timestamp tolerance, and select
-  **Compare** to run with those settings. The result distinguishes **equal
-  metadata** from **equal content** and shows unreadable paths and type
-  conflicts. The result buttons filter the current page. Select a row to
-  override its direction or skip it. **Mirror left to right** can propose
-  deleting items found only on the right.
+  for the two pane folders. The left and right columns show each file's size
+  and modified time. Each folder header reports its own scan count. Select
+  either side of a row to see the full relative path and what would change.
+  Use the middle column to choose **Copy right**, **Copy left**, **Skip** or
+  **Automatic** to restore Helm's proposal. Check the warning before replacing
+  a newer file.
+- Choose **Two-way sync** or **Mirror left to right**. Mirroring can overwrite
+  newer files on the right and delete right-only entries. Set **Compare by**
+  to **Content** to verify bytes even when size and date match. **Options**
+  contains the file wildcard, **Ignore dates** and timestamp tolerance.
+  Select **Compare** after changing settings. This starts a new comparison
+  and clears row overrides.
+- **All**, **Different** and **Issues** filter the current page. Enter a page
+  number to jump directly to it. If a folder reaches the scan limit, open
+  a smaller folder or clear **Include subdirectories** and compare again.
+  A wildcard filters results after scanning and cannot avoid the limit.
 - Select **Preview plan** and review the copy, overwrite, and new-folder
-  counts before choosing **Approve and apply**. The preview separates items
+  counts across all pages before choosing **Approve and apply**. The preview separates items
   that go to Trash from items that will be permanently removed. Changing the
   options or row selection, or replacing the comparison, requires a fresh preview. An
   incomplete or unreadable scan cannot authorize mirror deletions. Approved
