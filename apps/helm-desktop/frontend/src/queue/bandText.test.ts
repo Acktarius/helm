@@ -18,6 +18,17 @@ import {
   waitingCopy,
 } from "./bandText";
 
+it("shows archive finalization instead of a stuck 100% and a transfer ETA", () => {
+  const pack = job("Running", {
+    verb: "pack",
+    progress: { items_done: 0, items_total: 1, bytes_done: 100, bytes_total: 100 },
+  });
+  const row = rowPresentation(pack, observation({ phase: "Finalizing", total: { Known: 100 } }));
+  expect(row.headline).toBe("Finalizing archive…");
+  expect(row.track).toEqual({ kind: "indeterminate" });
+  expect(row.speedEta).toBeUndefined();
+});
+
 describe("phase 3 skipped outcomes", () => {
   it("uses a neutral tone for chosen skips and retains real failures", () => {
     expect(hasJobErrors(job("CompletedWithErrors", { skipped: 100, failure_count: 0 }))).toBe(false);

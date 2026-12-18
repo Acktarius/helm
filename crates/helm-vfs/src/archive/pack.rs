@@ -91,7 +91,7 @@ pub fn member_names_for_sources(sources: &[&VPath]) -> Vec<String> {
 /// returns `true`, this returns [`VfsError::Other`] with an empty message so
 /// callers can map it to an interruption without publishing.
 ///
-/// `progress` receives cumulative member bytes as sources are read.
+/// `progress` receives cumulative member bytes consumed by the packer.
 ///
 /// `write_opts` is forwarded to [`VfsProvider::write`] when opening the staged
 /// destination. Callers that may be killed mid-pack must supply a
@@ -184,7 +184,10 @@ pub fn pack_and_publish_with_options(
             )?;
             check_interrupt(interrupt)?;
             let mut writer = provider.write(destination, options.write)?;
-            writer.write_all(&blob)?;
+            for chunk in blob.chunks(64 * 1024) {
+                check_interrupt(interrupt)?;
+                writer.write_all(chunk)?;
+            }
             (writer, total)
         }
         ArchiveKind::Rar | ArchiveKind::Iso => return Err(unsupported_pack(kind)),
@@ -252,6 +255,9 @@ fn encode_seekable(
     progress: Option<&(dyn Fn(u64) + Sync)>,
     encryption: Option<PackEncryption<'_>>,
 ) -> Result<(Vec<u8>, u64)> {
+    if kind == ArchiveKind::SevenZ {
+        return encode_sevenz(provider, inputs, interrupt, progress);
+    }
     let mut members: Vec<(String, Vec<u8>)> = Vec::with_capacity(inputs.len());
     let mut total: u64 = 0;
     for input in inputs {
@@ -265,11 +271,7 @@ fn encode_seekable(
     }
 
     check_interrupt(interrupt)?;
-    let blob = match kind {
-        ArchiveKind::Zip => encode_zip(&members, encryption),
-        ArchiveKind::SevenZ => encode_sevenz(&members),
-        _ => Err(unsupported_pack(kind)),
-    }?;
+    let blob = encode_zip(&members, encryption)?;
     Ok((blob, total))
 }
 

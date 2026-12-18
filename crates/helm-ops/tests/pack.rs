@@ -367,6 +367,36 @@ impl VfsProvider for CancelOnPackStage {
 }
 
 #[test]
+fn pack_seven_z_cancel_while_compressing_is_not_a_failure() {
+    const SIZE: usize = 256 * 1024;
+    let vfs = FakeVfs::builder()
+        .file_with_content("/source", vec![42; SIZE])
+        .dir("/dst")
+        .build();
+    let spec = JobSpec::new(
+        JobRequest::Pack {
+            sources: vec![vp("/source")],
+            destination: vp("/dst/out.7z"),
+        },
+        ConflictPolicy::Fail,
+    );
+    let plan = helm_ops::scan(&vfs, &spec).expect("scan 7z pack");
+    let trash = FakeTrash::new();
+    let control = Control::default();
+    let cancel = |bytes| {
+        if bytes > 0 && bytes < SIZE as u64 {
+            control.cancel();
+        }
+    };
+    let mut ctx = item_ctx(&vfs, &trash, control.clone(), ConflictPolicy::Fail);
+    ctx.progress = Some(&cancel);
+    let report = run_plan(plan.items(), &ctx);
+    assert_eq!(report.done, 0);
+    assert!(report.failures.is_empty(), "{report:?}");
+    assert_eq!(vfs.call_count(helm_testkit::OpKind::Write), 0);
+}
+
+#[test]
 fn pack_seven_z_cancel_at_staging_keeps_previous_destination() {
     let previous = b"previous archive bytes";
     let destination = vp("/dst/backup.7z");

@@ -28,6 +28,12 @@ The operation engine SHALL accept a pack job that takes one or more source paths
 - **WHEN** a pack job is cancelled after scan but before the destination is published
 - **THEN** the destination path either does not exist or still has its pre-job bytes
 
+#### Scenario: Cancel during 7z compression
+- **WHEN** a user cancels while a large member or a batch of small members is being compressed
+- **THEN** the packer checks for interruption between chunks and stops without publishing or reporting an encoding failure
+- **AND** progress counts member bytes consumed by the encoder, excluding read-ahead
+- **AND** the desktop shows archive finalization without a transfer ETA once all member bytes have been consumed
+
 ### Requirement: Pack conflicts use ConflictPolicy
 When the destination archive path already exists, the pack job SHALL honour the job’s `ConflictPolicy` the same way copy does for an existing dest file (ask / overwrite / skip / fail as configured). Overwrite MUST replace the entire archive atomically only after a successful pack of the new content.
 

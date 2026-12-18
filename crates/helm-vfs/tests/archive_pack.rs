@@ -314,6 +314,112 @@ fn source_and_publish_failures_are_typed_and_preserve_existing_data() {
 }
 
 #[test]
+fn sevenz_cancel_during_one_member_stops_before_full_progress() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = vec![42; 256 * 1024];
+    std::fs::write(dir.path().join("source"), &data).expect("source");
+    let dest = dir.path().join("out.7z");
+    std::fs::write(&dest, b"original").expect("existing archive");
+    let seen = AtomicU64::new(0);
+    let result = pack_and_publish(
+        &LocalProvider::new(dir.path().to_path_buf()),
+        &[PackInput {
+            member_name: "source",
+            source: &vp("/source"),
+        }],
+        &vp("/out.7z"),
+        ArchiveKind::SevenZ,
+        &|| seen.load(Ordering::Relaxed) > 0,
+        Some(&|n| seen.store(n, Ordering::Relaxed)),
+        WriteOptions::default(),
+    );
+    assert!(matches!(result, Err(VfsError::Other { message }) if message.is_empty()));
+    assert!((1..data.len() as u64).contains(&seen.load(Ordering::Relaxed)));
+    assert_eq!(std::fs::read(dest).expect("original archive"), b"original");
+}
+
+#[test]
+fn sevenz_small_members_share_a_compression_block() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("source"), b"small file").expect("source");
+    let source = vp("/source");
+    let names: Vec<_> = (0..8).map(|i| format!("file-{i}")).collect();
+    let inputs: Vec<_> = names
+        .iter()
+        .map(|name| PackInput {
+            member_name: name,
+            source: &source,
+        })
+        .collect();
+    pack_and_publish(
+        &LocalProvider::new(dir.path().to_path_buf()),
+        &inputs,
+        &vp("/out.7z"),
+        ArchiveKind::SevenZ,
+        &|| false,
+        None,
+        WriteOptions::default(),
+    )
+    .expect("pack");
+    let archive = sevenz_rust::Archive::open(dir.path().join("out.7z")).expect("read archive");
+    assert_eq!(archive.files.len(), inputs.len());
+    assert_eq!(archive.folders.len(), 1);
+}
+
+#[test]
+fn sevenz_round_trips_block_boundaries_empty_files_and_streamed_tails() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let large = vec![37; 128 * 1024 + 17];
+    std::fs::write(dir.path().join("small"), b"small").expect("small source");
+    std::fs::write(dir.path().join("empty"), b"").expect("empty source");
+    std::fs::write(dir.path().join("large"), &large).expect("large source");
+    let provider = Arc::new(LocalProvider::new(dir.path().to_path_buf()));
+    let small = vp("/small");
+    let empty = vp("/empty");
+    let big = vp("/large");
+    let names: Vec<_> = (0..513).map(|i| format!("small-{i}")).collect();
+    let mut inputs: Vec<_> = names
+        .iter()
+        .map(|name| PackInput {
+            member_name: name,
+            source: &small,
+        })
+        .collect();
+    inputs.extend([
+        PackInput {
+            member_name: "empty",
+            source: &empty,
+        },
+        PackInput {
+            member_name: "large",
+            source: &big,
+        },
+        PackInput {
+            member_name: "last",
+            source: &small,
+        },
+    ]);
+    let dest = vp("/out.7z");
+    let total = pack_and_publish(
+        provider.as_ref(),
+        &inputs,
+        &dest,
+        ArchiveKind::SevenZ,
+        &|| false,
+        None,
+        WriteOptions::default(),
+    )
+    .expect("pack mixed members");
+    assert_eq!(total, (514 * 5 + large.len()) as u64);
+    let archive = SevenZArchiveProvider::new(provider, dest);
+    for path in ["/small-511", "/small-512", "/last"] {
+        assert_eq!(read_all(&archive, &vp(path)), b"small");
+    }
+    assert!(read_all(&archive, &vp("/empty")).is_empty());
+    assert_eq!(read_all(&archive, &vp("/large")), large);
+}
+
+#[test]
 fn sevenz_cancellation_at_publish_leaves_destination_untouched() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("source.txt"), b"source").expect("source");
@@ -330,20 +436,21 @@ fn sevenz_cancellation_at_publish_leaves_destination_untouched() {
         if let Some(bytes) = existing {
             std::fs::write(&disk_path, bytes).expect("destination");
         }
-        let polls = std::cell::Cell::new(0);
+        // Wait until the local provider actually creates the staged archive.
+        // The number of interruption checks during compression is variable.
+        let file_count = || std::fs::read_dir(dir.path()).expect("read tempdir").count();
+        let before = file_count();
         let result = pack_and_publish(
             &provider,
             &input,
             &destination,
             ArchiveKind::SevenZ,
-            &|| {
-                polls.set(polls.get() + 1);
-                polls.get() == input.len() + 2
-            },
+            &|| file_count() > before,
             None,
             WriteOptions::default(),
         );
         assert!(matches!(result, Err(VfsError::Other { message }) if message.is_empty()));
+        assert_eq!(file_count(), before, "staged archive should be discarded");
         assert_eq!(
             std::fs::read(&disk_path).ok().as_deref(),
             existing.map(|b| b.as_slice())

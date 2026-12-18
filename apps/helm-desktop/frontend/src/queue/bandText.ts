@@ -139,6 +139,7 @@ export function headline(
       // still Running, "Waiting for connection" is what it is doing.
       if (waitingRef(observation)) return "Waiting for connection";
       if (observation?.phase === "Preparing") return "Preparing files…";
+      if (job.verb === "pack" && observation?.phase === "Finalizing") return "Finalizing archive…";
       return "Running";
     case "Paused":
       return "Paused";
@@ -173,6 +174,7 @@ export function track(job: JobInfo, observation?: Observation): RowTrack {
   if (job.state === "Queued" && !job.awaiting_resume) return { kind: "not-started" };
 
   if (observation) {
+    if (job.verb === "pack" && observation.phase === "Finalizing") return { kind: "indeterminate" };
     if (observation.total === "Unknown") return { kind: "indeterminate" };
     const total = observation.total.Known;
     if (total <= 0) return { kind: "indeterminate" };
@@ -228,6 +230,7 @@ function formatEta(ms: number): string {
 
 /** Undefined while paused, blocked (AwaitingDecision) or waiting on a reconnect, or genuinely not yet known — never invented. */
 export function speedEtaText(job: JobInfo, observation?: Observation): string | undefined {
+  if (job.verb === "pack" && observation?.phase === "Finalizing") return undefined;
   if (job.state === "Paused" || job.state === "AwaitingDecision") return undefined;
   // Bytes stay frozen at their last authoritative counters while the engine
   // waits on a provider retry; a rate/ETA measured before the interruption
