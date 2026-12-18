@@ -44,6 +44,8 @@ base64 = "0.22"
 quick-xml = { workspace = true }
 # Parse metadata from a bounded header without decoding pixels.
 kamadak-exif = "=0.6.2"
+# Thumbnails view: decode visible images with dimension/allocation limits.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
 tempfile = "3"
 # Task 4.1: the keymap loader parses TOML keymap data
 # (`crates/helm-core/src/keymap/loader.rs`) — same crate already used by

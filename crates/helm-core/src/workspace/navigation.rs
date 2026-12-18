@@ -474,6 +474,9 @@ impl Workspace {
         // open-in-other-pane) funnels through this one function, so this is
         // the single place that needs to know about size jobs at all.
         self.size_jobs.remove(&tab_id);
+        // Same choke point: queued header reads and thumbnail decodes for the
+        // old folder stop here, before the new folder's first window query.
+        self.enrichment.forget_tab(tab_id);
         // Same reasoning, same choke point, for the one previous-copy
         // selection this tab remembers (`workspace::reconcile`): its
         // `EntryId`s and captured rows belong to the enumeration this

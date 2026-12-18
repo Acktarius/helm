@@ -53,6 +53,11 @@ command = "panel.swap"
 chord = "Shift+F2"
 command = "panel.compare_dirs"
 
+# Total Commander's Thumbnails view chord.
+[[binding]]
+chord = "Ctrl+Shift+F1"
+command = "view.thumbnails_toggle"
+
 [[binding]]
 chord = "Alt+F1"
 command = "panel.drive_menu"
@@ -170,6 +175,15 @@ command = "cursor.up"
 chord = "Down"
 command = "cursor.down"
 
+# Left/Right step one tile in Thumbnails view and do nothing in Details.
+[[binding]]
+chord = "Left"
+command = "cursor.left"
+
+[[binding]]
+chord = "Right"
+command = "cursor.right"
+
 [[binding]]
 chord = "Home"
 command = "cursor.first"
@@ -199,6 +213,16 @@ args = { additive = true }
 [[binding]]
 chord = "Shift+Down"
 command = "select.range_down"
+args = { additive = true }
+
+[[binding]]
+chord = "Shift+Left"
+command = "select.range_left"
+args = { additive = true }
+
+[[binding]]
+chord = "Shift+Right"
+command = "select.range_right"
 args = { additive = true }
 
 [[binding]]

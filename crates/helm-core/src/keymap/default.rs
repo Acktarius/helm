@@ -87,6 +87,25 @@ mod tests {
 
     /// keymap spec, "TC navigation bindings resolve" scenario.
     #[test]
+    fn thumbnails_and_grid_bindings_resolve() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "Ctrl+Shift+F1")),
+            "view.thumbnails_toggle"
+        );
+        assert_eq!(command_id(&resolve_one(&keymap, "Left")), "cursor.left");
+        assert_eq!(command_id(&resolve_one(&keymap, "Right")), "cursor.right");
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "Shift+Left")),
+            "select.range_left"
+        );
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "Shift+Right")),
+            "select.range_right"
+        );
+    }
+
+    #[test]
     fn tc_navigation_bindings_resolve() {
         let keymap = default_keymap().expect("load");
         assert_eq!(command_id(&resolve_one(&keymap, "Tab")), "panel.switch");

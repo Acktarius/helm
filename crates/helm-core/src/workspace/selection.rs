@@ -563,12 +563,17 @@ impl Workspace {
 
     /// `select.range_up`: inclusive keyboard range one row toward the start.
     pub fn select_range_up(&mut self, additive: bool) -> Result<()> {
-        self.apply_keyboard_range(KeyboardRangeTarget::Relative(-1), additive)
+        self.select_range_by(-self.vertical_step(), additive)
+    }
+
+    /// Inclusive keyboard range `delta` view rows away.
+    pub(super) fn select_range_by(&mut self, delta: i64, additive: bool) -> Result<()> {
+        self.apply_keyboard_range(KeyboardRangeTarget::Relative(delta), additive)
     }
 
     /// `select.range_down`: inclusive keyboard range one row toward the end.
     pub fn select_range_down(&mut self, additive: bool) -> Result<()> {
-        self.apply_keyboard_range(KeyboardRangeTarget::Relative(1), additive)
+        self.select_range_by(self.vertical_step(), additive)
     }
 
     /// `select.range_page_up`: inclusive keyboard range `rows` toward the start.
@@ -2318,6 +2323,7 @@ mod tests {
             | TaggedEvent::ProjectPlacesChanged { .. }
             | TaggedEvent::CmdlineRunUpdated { .. }
             | TaggedEvent::GitMarkersChanged { .. }
+            | TaggedEvent::EnrichmentChanged { .. }
             | TaggedEvent::SpaceUsageChanged { .. }
             | TaggedEvent::EditSessionsChanged { .. }
             | TaggedEvent::FileColorsChanged { .. }
@@ -2338,6 +2344,7 @@ mod tests {
             | TaggedEvent::ProjectPlacesChanged { .. }
             | TaggedEvent::CmdlineRunUpdated { .. }
             | TaggedEvent::GitMarkersChanged { .. }
+            | TaggedEvent::EnrichmentChanged { .. }
             | TaggedEvent::SpaceUsageChanged { .. }
             | TaggedEvent::EditSessionsChanged { .. }
             | TaggedEvent::FileColorsChanged { .. }

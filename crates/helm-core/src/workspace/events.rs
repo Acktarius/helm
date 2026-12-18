@@ -157,6 +157,11 @@ pub enum TaggedEvent {
         tab: TabId,
         generation: u64,
     },
+    /// Lazily read column cells or thumbnails landed; re-query this tab's window.
+    EnrichmentChanged {
+        tab: TabId,
+        generation: u64,
+    },
     /// A Trash tab's inventory enumeration completed or updated.
     /// Invalidation-only: consumers recover state via `Query::TrashWindow`.
     TrashUpdated {
@@ -179,6 +184,7 @@ impl TaggedEvent {
             | Self::DiffChanged { .. }
             | Self::SyncChanged { .. }
             | Self::GitMarkersChanged { .. }
+            | Self::EnrichmentChanged { .. }
             | Self::SpaceUsageChanged { .. }
             | Self::FileColorsChanged { .. }
             | Self::EditSessionsChanged { .. }
@@ -192,6 +198,7 @@ impl TaggedEvent {
         match self {
             Self::Listing { tab, .. }
             | Self::GitMarkersChanged { tab, .. }
+            | Self::EnrichmentChanged { tab, .. }
             | Self::TrashUpdated { tab, .. } => Some(*tab),
             Self::Job { .. }
             | Self::CmdlineRunUpdated { .. }
@@ -538,6 +545,7 @@ mod tests {
             }
             | TaggedEvent::CmdlineRunUpdated { generation, .. }
             | TaggedEvent::GitMarkersChanged { generation, .. }
+            | TaggedEvent::EnrichmentChanged { generation, .. }
             | TaggedEvent::SpaceUsageChanged { generation }
             | TaggedEvent::EditSessionsChanged { generation }
             | TaggedEvent::FolderTreeChanged { generation, .. }

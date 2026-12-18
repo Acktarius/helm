@@ -1754,6 +1754,10 @@ fn handle_query_core(
                 workspace.folder_shell_menu_route(&folder, probe_support)?,
             ))
         }
+        Query::Thumbnail { key } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::Thumbnail(workspace.thumbnail(&key)))
+        }
         Query::ListWindow { tab, offset, len } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             // `query_list_window` reconciles a watch `Rescan` and applies a
@@ -2994,6 +2998,9 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
             row_hover_color: settings.ui.row_hover_color,
             pinned_commands: settings.ui.pinned_commands.clone(),
             column_widths: settings.ui.column_widths,
+            thumbnail_size: settings.ui.thumbnail_size,
+            thumbnail_cache_max_mb: settings.ui.thumbnail_cache_max_mb,
+            default_column_set: settings.ui.default_column_set,
         },
         keymap: helm_api::KeymapSettingsSnapshot {
             preset: to_api_keymap_preset(settings.keymap.preset),
@@ -3266,6 +3273,9 @@ fn tab_snapshot(workspace: &Workspace, tab: &Tab, find_total: Option<u64>) -> Ta
         locked: tab.is_locked(),
         git_quick_actions_available,
         svn_quick_actions_available,
+        view_mode: tab.view_mode(),
+        column_set: workspace.tab_column_set(tab),
+        grid_columns: tab.grid_columns(),
     }
 }
 
@@ -5261,6 +5271,9 @@ pub fn to_api_event(tagged: TaggedEvent) -> Option<Event> {
         }
         TaggedEvent::GitMarkersChanged { tab, generation } => {
             Some(Event::GitMarkersChanged { tab, generation })
+        }
+        TaggedEvent::EnrichmentChanged { tab, generation } => {
+            Some(Event::EnrichmentChanged { tab, generation })
         }
         TaggedEvent::TrashUpdated {
             side,
@@ -9378,6 +9391,9 @@ mod dispatch_tests {
                 row_hover: true,
                 row_hover_color: helm_api::RowHoverColorChoice::Subtle,
                 pinned_commands: Vec::new(),
+                thumbnail_size: helm_api::ThumbnailSize::Medium,
+                thumbnail_cache_max_mb: crate::settings::THUMBNAIL_CACHE_DEFAULT_MB,
+                default_column_set: helm_api::ColumnSetId::Default,
             },
             keymap: helm_api::KeymapSettingsSnapshot {
                 quick_search: Default::default(),

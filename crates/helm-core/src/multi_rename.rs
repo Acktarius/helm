@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use regex::Regex;
 
-mod image;
+pub(crate) mod image;
 mod mask;
 
 pub use helm_api::{

@@ -178,6 +178,29 @@ pub struct Tab {
     locked: bool,
     /// The sort chosen for this tab, independent of a favorite's arrival view.
     pub(super) preferred_sort: Option<(SortKey, SortDirection)>,
+    /// Details/Thumbnails, column set and grid width. Session-scoped, like
+    /// `locked`: not persisted.
+    pub(super) view: TabView,
+}
+
+/// A tab's presentation choices (`view.thumbnails_toggle`, `view.column_set`,
+/// `view.grid_columns`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TabView {
+    pub mode: helm_api::PaneViewMode,
+    /// `None` follows `ui.default_column_set`.
+    pub column_set: Option<helm_api::ColumnSetId>,
+    pub grid_columns: u32,
+}
+
+impl Default for TabView {
+    fn default() -> Self {
+        Self {
+            mode: helm_api::PaneViewMode::Details,
+            column_set: None,
+            grid_columns: 4,
+        }
+    }
 }
 
 /// Pinned Git revision metadata owned by a `TabState::File` browsing a commit tree.
@@ -281,6 +304,7 @@ impl Tab {
             route_liveness: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             locked: false,
             preferred_sort: None,
+            view: TabView::default(),
         }
     }
 
@@ -314,6 +338,7 @@ impl Tab {
             route_liveness: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             locked: false,
             preferred_sort: None,
+            view: TabView::default(),
         })
     }
 
@@ -345,6 +370,7 @@ impl Tab {
             route_liveness: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             locked: false,
             preferred_sort: None,
+            view: TabView::default(),
         }
     }
 
@@ -376,6 +402,7 @@ impl Tab {
             route_liveness: liveness,
             locked: false,
             preferred_sort: None,
+            view: TabView::default(),
         };
         (tab, weak, 0)
     }

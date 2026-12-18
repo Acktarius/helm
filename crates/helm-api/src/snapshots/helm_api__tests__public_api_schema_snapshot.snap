@@ -4712,6 +4712,63 @@ expression: rendered
         }
       }
     },
+    "ColumnCells": {
+      "description": "Extra column cells for one row, aligned with [`WindowResult::rows`].",
+      "type": "object",
+      "properties": {
+        "attributes": {
+          "description": "Attribute letters from the listing's own metadata (`r` read-only, `h` hidden, `s` system, `x` executable, `l` link), `-` per unknown or unset flag. Never a disk read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "media": {
+          "description": "Dimensions/Taken. `None` for directories, the parent row, and files that are not images by extension.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/MediaCell"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "ColumnSetId": {
+      "description": "Built-in column profile for a tab (`view.column_set`).",
+      "oneOf": [
+        {
+          "description": "Name, Ext, Size, Modified.",
+          "type": "string",
+          "enum": [
+            "default"
+          ]
+        },
+        {
+          "description": "Name, Ext, Dimensions, Taken, Size.",
+          "type": "string",
+          "enum": [
+            "media"
+          ]
+        },
+        {
+          "description": "Name, Ext, Size, Modified, Attributes.",
+          "type": "string",
+          "enum": [
+            "permissions"
+          ]
+        },
+        {
+          "description": "Name, Ext, Git, Size, Modified. The Git cells come from [`WindowResult::git`], present only while Git integration is on.",
+          "type": "string",
+          "enum": [
+            "git"
+          ]
+        }
+      ]
+    },
     "ColumnWidths": {
       "description": "The listing's resizable column widths, in CSS pixels (UX-23).\n\nName takes whatever the row has left, so it has no stored width. One set of widths serves both panes, as one `pane_split_percent` serves the pair. Absent from [`UiSettingsSnapshot`] until the user first resizes a column: until then the frontend keeps its own width-adaptive defaults.",
       "type": "object",
@@ -4738,6 +4795,26 @@ expression: rendered
           "type": "integer",
           "format": "uint16",
           "minimum": 0.0
+        }
+      }
+    },
+    "ColumnWindow": {
+      "description": "Column-set decoration for a directory window. Present when the tab's column set is not [`ColumnSetId::Default`].",
+      "type": "object",
+      "required": [
+        "cells",
+        "set"
+      ],
+      "properties": {
+        "cells": {
+          "description": "Aligned with [`WindowResult::rows`].",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ColumnCells"
+          }
+        },
+        "set": {
+          "$ref": "#/definitions/ColumnSetId"
         }
       }
     },
@@ -6554,6 +6631,13 @@ expression: rendered
                     "null"
                   ]
                 },
+                "default_column_set": {
+                  "description": "`[ui] default_column_set` — `default | media | permissions | git`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "default_mode": {
                   "description": "`[viewer] default_mode` — `auto | text | hex`. `String`, not [`ViewerDefaultMode`] — see `preset`'s doc comment.",
                   "default": null,
@@ -6886,6 +6970,21 @@ expression: rendered
                 },
                 "theme": {
                   "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "thumbnail_cache_max_mb": {
+                  "description": "`[ui] thumbnail_cache_max_mb` — `8..=1024`. Signed so out-of-range values earn a typed range error.",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64"
+                },
+                "thumbnail_size": {
+                  "description": "`[ui] thumbnail_size` — `small | medium | large`. Core validates the choice.",
                   "type": [
                     "string",
                     "null"
@@ -11498,6 +11597,35 @@ expression: rendered
           ],
           "properties": {
             "GitMarkersChanged": {
+              "type": "object",
+              "required": [
+                "generation",
+                "tab"
+              ],
+              "properties": {
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "tab": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Lazily read column cells or thumbnails landed for this tab. Re-query its listing window.",
+          "type": "object",
+          "required": [
+            "EnrichmentChanged"
+          ],
+          "properties": {
+            "EnrichmentChanged": {
               "type": "object",
               "required": [
                 "generation",
@@ -26212,6 +26340,56 @@ expression: rendered
         }
       }
     },
+    "MediaCell": {
+      "description": "Lazily read cell state for one visible row.",
+      "oneOf": [
+        {
+          "description": "A background read is queued or running. Re-query after [`Event::EnrichmentChanged`].",
+          "type": "string",
+          "enum": [
+            "pending"
+          ]
+        },
+        {
+          "description": "Header read finished. Absent fields were not in the file.",
+          "type": "object",
+          "required": [
+            "ready"
+          ],
+          "properties": {
+            "ready": {
+              "type": "object",
+              "properties": {
+                "height": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "taken": {
+                  "description": "EXIF capture date, `YYYY-MM-DD`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "width": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint32",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
     "MissingFolderBlockedBy": {
       "type": "string",
       "enum": [
@@ -27573,6 +27751,25 @@ expression: rendered
           }
         }
       }
+    },
+    "PaneViewMode": {
+      "description": "How a tab presents its listing. Core owns it so `helm-cli` and every frontend share one cursor and selection model in both modes.",
+      "oneOf": [
+        {
+          "description": "One row per entry.",
+          "type": "string",
+          "enum": [
+            "details"
+          ]
+        },
+        {
+          "description": "A grid of tiles; `Up`/`Down` step by the reported grid column count.",
+          "type": "string",
+          "enum": [
+            "thumbnails"
+          ]
+        }
+      ]
     },
     "PanelSettingsSnapshot": {
       "description": "The `[panel]` settings section, on the wire — part of [`SettingsSnapshot`].\n\n`sort_key`/`sort_direction` reuse [`SortKey`]/[`SortDirection`] (the same types [`Command::SetSort`] and [`WorkspaceSnapshot`]'s `TabSnapshot` use) rather than introducing a third wire-level sort pair.",
@@ -30195,6 +30392,27 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "PNG bytes of one decoded thumbnail named by a [`ThumbnailCell::Ready`] key. `None` once the cache evicted it: re-query the listing window to queue it again.",
+          "type": "object",
+          "required": [
+            "Thumbnail"
+          ],
+          "properties": {
+            "Thumbnail": {
+              "type": "object",
+              "required": [
+                "key"
+              ],
+              "properties": {
+                "key": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Bounded core-owned chrome for any open opaque tab. Contains typed path, breadcrumbs, provider identity, sort, and committed filter, but never listing rows or totals. Requires a live workspace.",
           "type": "object",
           "required": [
@@ -31844,6 +32062,26 @@ expression: rendered
                   "type": "boolean"
                 }
               }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::Thumbnail`].",
+          "type": "object",
+          "required": [
+            "Thumbnail"
+          ],
+          "properties": {
+            "Thumbnail": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ThumbnailImage"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "additionalProperties": false
@@ -37691,6 +37929,15 @@ expression: rendered
         "tab"
       ],
       "properties": {
+        "column_set": {
+          "description": "Active column set (`view.column_set`). Defaulted (additive).",
+          "default": "default",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ColumnSetId"
+            }
+          ]
+        },
         "filter": {
           "description": "The active filter pattern, if any.",
           "type": [
@@ -37702,6 +37949,13 @@ expression: rendered
           "description": "Bounded cached flag: external Git quick actions are available for this tab's directory.",
           "default": false,
           "type": "boolean"
+        },
+        "grid_columns": {
+          "description": "Grid columns last reported with `view.grid_columns`; `Up`/`Down` step by this many entries in Thumbnails mode.",
+          "default": 4,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
         },
         "listing_kind": {
           "description": "Whether the pane shows its directory listing or fed find results.",
@@ -37773,6 +38027,15 @@ expression: rendered
           ],
           "format": "uint64",
           "minimum": 0.0
+        },
+        "view_mode": {
+          "description": "Details or Thumbnails (`view.thumbnails_toggle`). Defaulted (additive).",
+          "default": "details",
+          "allOf": [
+            {
+              "$ref": "#/definitions/PaneViewMode"
+            }
+          ]
         }
       }
     },
@@ -37956,6 +38219,145 @@ expression: rendered
           ]
         }
       ]
+    },
+    "ThumbnailCell": {
+      "description": "Thumbnail state for one visible row.",
+      "oneOf": [
+        {
+          "description": "Decode queued or running. Re-query after [`Event::EnrichmentChanged`].",
+          "type": "string",
+          "enum": [
+            "pending"
+          ]
+        },
+        {
+          "description": "Decoded; fetch the PNG with [`Query::Thumbnail`].",
+          "type": "object",
+          "required": [
+            "ready"
+          ],
+          "properties": {
+            "ready": {
+              "type": "object",
+              "required": [
+                "height",
+                "key",
+                "width"
+              ],
+              "properties": {
+                "height": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "key": {
+                  "type": "string"
+                },
+                "width": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Not decodable (corrupt, too large, unsupported). Show the file-type icon; core does not retry until the file changes.",
+          "type": "string",
+          "enum": [
+            "unavailable"
+          ]
+        }
+      ]
+    },
+    "ThumbnailImage": {
+      "description": "One cached thumbnail, answering [`Query::Thumbnail`].",
+      "type": "object",
+      "required": [
+        "height",
+        "key",
+        "png",
+        "width"
+      ],
+      "properties": {
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "key": {
+          "type": "string"
+        },
+        "png": {
+          "description": "PNG bytes.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "minimum": 0.0
+          }
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "ThumbnailSize": {
+      "description": "Thumbnail edge size preset (`ui.thumbnail_size`).",
+      "oneOf": [
+        {
+          "description": "64 px.",
+          "type": "string",
+          "enum": [
+            "small"
+          ]
+        },
+        {
+          "description": "128 px.",
+          "type": "string",
+          "enum": [
+            "medium"
+          ]
+        },
+        {
+          "description": "256 px.",
+          "type": "string",
+          "enum": [
+            "large"
+          ]
+        }
+      ]
+    },
+    "ThumbnailWindow": {
+      "description": "Thumbnail decoration for a directory window in [`PaneViewMode::Thumbnails`].",
+      "type": "object",
+      "required": [
+        "cells",
+        "size"
+      ],
+      "properties": {
+        "cells": {
+          "description": "Aligned with [`WindowResult::rows`]. `None` for directories, the parent row, and non-image files: show the file-type icon.",
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ThumbnailCell"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "size": {
+          "$ref": "#/definitions/ThumbnailSize"
+        }
+      }
     },
     "Timing": {
       "description": "Elapsed/rate/ETA facts computed at read time — wire mirror of `helm_ops::Timing`. `eta_ms` is milliseconds for the same reason [`ElapsedTime`] avoids `Duration` on the wire.",
@@ -39185,6 +39587,15 @@ expression: rendered
             }
           ]
         },
+        "default_column_set": {
+          "description": "Column set a new tab starts with; default `default`.",
+          "default": "default",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ColumnSetId"
+            }
+          ]
+        },
         "density": {
           "description": "Row-density selection; default `default` (the shipped 33px grid).\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",
           "default": "default",
@@ -39268,6 +39679,22 @@ expression: rendered
         },
         "theme": {
           "$ref": "#/definitions/ThemeChoice"
+        },
+        "thumbnail_cache_max_mb": {
+          "description": "In-memory thumbnail cache cap in MiB (`8..=1024`); default `64`.",
+          "default": 64,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "thumbnail_size": {
+          "description": "Thumbnail edge preset for Thumbnails view; default `medium`.",
+          "default": "medium",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ThumbnailSize"
+            }
+          ]
         }
       }
     },
@@ -41263,6 +41690,17 @@ expression: rendered
         "total"
       ],
       "properties": {
+        "columns": {
+          "description": "Extra column cells when the tab's column set is not `default`.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ColumnWindow"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "complete": {
           "description": "Whether the owning tab's enumeration has finished landing every entry — `false` means this window may still grow or reorder as more batches arrive. `true` when produced with no session context (e.g. `ListingTable::query_window` called directly, outside a `ListingSession` — there is nothing left to stream in that case).\n\nThis is the wire-level answer to \"is this listing still streaming?\" — without it, that state existed only in-process (`helm_core::ListingSession::is_complete`), unreachable to any remote frontend (ADR-0004), which is exactly the transport- neutrality violation the ADR exists to prevent. A caller that wants a deterministic, fully-landed window polls `Query::ListWindow` until this is `true` — the same repaint it already issues, no extra round trip.\n\nNote: a listing timeout also sets `complete = true`. Use [`Self::enumeration_phase`] / [`Self::listing_error`] to tell success from failure.",
           "type": "boolean"
@@ -41374,6 +41812,17 @@ expression: rendered
           "anyOf": [
             {
               "$ref": "#/definitions/SvnWindow"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "thumbnails": {
+          "description": "Thumbnail states when the tab is in [`PaneViewMode::Thumbnails`].",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ThumbnailWindow"
             },
             {
               "type": "null"

@@ -101,6 +101,9 @@ pub use favorites_import::{
     FavoritesImportSelection, FavoritesImportWorkers, FavoritesImportWrite,
     FavoritesImportWriteOutcome,
 };
+mod enrichment;
+#[cfg(test)]
+mod enrichment_tests;
 mod fed_view;
 mod find;
 mod find_index;
@@ -115,6 +118,7 @@ mod git_markers;
 mod git_revision;
 mod git_staging;
 mod git_worktrees;
+mod pane_view;
 mod svn_changes;
 #[cfg(test)]
 mod svn_workspace_tests;
@@ -413,6 +417,8 @@ fn side_label(side: PaneSide) -> &'static str {
 /// filter commands run against (see [`commands::build_registry`]).
 pub struct Workspace {
     git_changes: git_changes::GitChanges,
+    /// Column-set cells and thumbnails for visible rows.
+    enrichment: enrichment::Enrichment,
     svn_changes: svn_changes::SvnChanges,
     /// Lazy resolution inputs. Configuration and cached queries never read them;
     /// explicit resolution workers clone the handles before releasing the lock.
@@ -1031,6 +1037,7 @@ impl Workspace {
             crate::file_colors::FileColorStore::load,
         );
         let mut workspace = Self {
+            enrichment: enrichment::Enrichment::new(bus.global_sender()),
             git_changes: git_changes::GitChanges::new(
                 bus.global_sender(),
                 configured_settings

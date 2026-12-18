@@ -140,6 +140,15 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     if let Some(row_hover_color) = dock.row_hover_color {
         settings.ui.row_hover_color = crate::settings::parse_row_hover_color(&row_hover_color)?;
     }
+    if let Some(size) = dock.thumbnail_size {
+        settings.ui.thumbnail_size = crate::settings::parse_thumbnail_size(&size)?;
+    }
+    if let Some(mb) = dock.thumbnail_cache_max_mb {
+        settings.ui.thumbnail_cache_max_mb = crate::settings::validate_thumbnail_cache_mb(mb)?;
+    }
+    if let Some(set) = dock.default_column_set {
+        settings.ui.default_column_set = crate::settings::parse_column_set(&set)?;
+    }
     if let Some(pinned_commands) = pinned_commands {
         settings.ui.pinned_commands = crate::settings::validate_pinned_commands(&pinned_commands)?;
     }
@@ -719,6 +728,7 @@ impl Workspace {
                 .set_enabled(published.settings.navigation.project_places);
             self.vcs_ancestry_cache
                 .set_enabled(published.settings.vcs.quick_actions);
+            self.enrichment.configure(&published.settings.ui);
             self.favorite_health
                 .settings_publications
                 .consumed

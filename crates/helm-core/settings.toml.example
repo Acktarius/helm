@@ -53,6 +53,12 @@ selection_opacity = 100       # integer 15..=100
 # stays distinct from both the active row (brass) and selected rows (blue).
 row_hover = true
 row_hover_color = "subtle"    # subtle | teal | green | purple | rose
+# Thumbnails view (Ctrl+Shift+F1): tile size and the in-memory cache cap for
+# decoded thumbnails. Nothing is written to disk.
+thumbnail_size = "medium"      # small | medium | large (64 / 128 / 256 px)
+thumbnail_cache_max_mb = 64    # integer 8..=1024
+# Column set a new tab starts with (switch per tab with view.column_set).
+default_column_set = "default" # default | media | permissions | git
 # Ordered command or user-command IDs pinned on the global toolbar (max 32).
 # Prefix user commands from commands.toml with "user:", e.g. ["user:git-status"].
 pinned_commands = []

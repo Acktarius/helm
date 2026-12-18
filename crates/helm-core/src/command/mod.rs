@@ -42,22 +42,22 @@ pub(crate) mod tree;
 pub(crate) use args::CompareDirsArgs;
 
 pub use args::{
-    CaseArg, ChangeAttributesArgs, ClipboardCaptureArgs, ClipboardOfferLostArgs, CombineFilesArgs,
-    ConnectionsConnectArgs, ConnectionsCreateArgs, ConnectionsDeleteArgs, ConnectionsForgetArgs,
-    ConnectionsRenameArgs, ConnectionsSaveArgs, ConnectionsUpdateArgs, CursorToArgs,
-    DeletePermanentArgs, DiscoverySubscriberArgs, EditSessionCloseArgs, EditSessionDiscardArgs,
-    EditSessionSyncArgs, FileActivateArgs, FileCreateArgs, FileEditArgs, FileOpenSystemArgs,
-    FindCloseResultsArgs, FindJumpArgs, FindRefineArgs, FindSavedDeleteArgs, FindSavedRenameArgs,
-    FindSavedSaveArgs, FindSetCursorArgs, FindStartArgs, FindTargetArg, HotlistTargetArgs,
-    JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs, LocationsDisconnectArgs,
-    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
-    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PaneSide, PatternArgs, QuickSearchArgs,
-    RenameArgs, RevealJobArgs, SelectContextPrepareArgs, SelectContextValidateArgs,
-    SelectRangeMoveArgs, SelectRangePageArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs,
-    SplitFileArgs, SplitManifestKind, TabActivateArgs, TabCloseArgs, TabLockArgs, TransferArgs,
-    TrashArgs, UserCommandBindingArgs, UserCommandRunArgs, VcsQuickActionArgs, ViewGotoArgs,
-    ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs,
-    ViewSetModeArgs, ViewTarget, ViewTargetArgs,
+    CaseArg, ChangeAttributesArgs, ClipboardCaptureArgs, ClipboardOfferLostArgs, ColumnSetArgs,
+    CombineFilesArgs, ConnectionsConnectArgs, ConnectionsCreateArgs, ConnectionsDeleteArgs,
+    ConnectionsForgetArgs, ConnectionsRenameArgs, ConnectionsSaveArgs, ConnectionsUpdateArgs,
+    CursorToArgs, DeletePermanentArgs, DiscoverySubscriberArgs, EditSessionCloseArgs,
+    EditSessionDiscardArgs, EditSessionSyncArgs, FileActivateArgs, FileCreateArgs, FileEditArgs,
+    FileOpenSystemArgs, FindCloseResultsArgs, FindJumpArgs, FindRefineArgs, FindSavedDeleteArgs,
+    FindSavedRenameArgs, FindSavedSaveArgs, FindSetCursorArgs, FindStartArgs, FindTargetArg,
+    GridColumnsArgs, HotlistTargetArgs, JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs,
+    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
+    LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PaneSide,
+    PatternArgs, QuickSearchArgs, RenameArgs, RevealJobArgs, SelectContextPrepareArgs,
+    SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs, SelectRangeToArgs,
+    SelectToggleAtArgs, SortArgs, SplitFileArgs, SplitManifestKind, TabActivateArgs, TabCloseArgs,
+    TabLockArgs, TransferArgs, TrashArgs, UserCommandBindingArgs, UserCommandRunArgs,
+    VcsQuickActionArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs,
+    ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
 };
 pub use catalog::{phase2a_catalog, phase2a_commands};
 pub use find_criteria::FindCriteria;

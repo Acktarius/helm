@@ -1,0 +1,110 @@
+//! Per-tab presentation: Details/Thumbnails view mode, column set, and the
+//! grid width that `Up`/`Down` step by in Thumbnails mode. Cursor and
+//! selection stay the same `EntryId` contract in both modes; only the step
+//! size changes.
+
+use helm_api::{ColumnSetId, PaneViewMode};
+
+use crate::error::Result;
+
+use super::tab::Tab;
+use super::Workspace;
+
+/// Grid widths outside this range are clamped.
+const MAX_GRID_COLUMNS: u32 = 64;
+
+impl Tab {
+    /// Details or Thumbnails.
+    pub fn view_mode(&self) -> PaneViewMode {
+        self.view.mode
+    }
+
+    /// Tiles per grid row last reported by the frontend.
+    pub fn grid_columns(&self) -> u32 {
+        self.view.grid_columns
+    }
+}
+
+impl Workspace {
+    /// The column set a tab shows: its own choice, else `ui.default_column_set`.
+    pub(crate) fn tab_column_set(&self, tab: &Tab) -> ColumnSetId {
+        tab.view
+            .column_set
+            .unwrap_or(self.enrichment.default_column_set)
+    }
+
+    /// `Query::Thumbnail`: a cached PNG by key, `None` once evicted.
+    pub fn thumbnail(&self, key: &str) -> Option<Box<helm_api::ThumbnailImage>> {
+        self.enrichment.thumbnail(key)
+    }
+
+    /// `view.thumbnails_toggle`: flip the active tab between Details and
+    /// Thumbnails. Cursor and selection are untouched.
+    pub fn toggle_thumbnails(&mut self) -> Result<()> {
+        let view = &mut self.active_tab_mut().view;
+        view.mode = match view.mode {
+            PaneViewMode::Details => PaneViewMode::Thumbnails,
+            PaneViewMode::Thumbnails => PaneViewMode::Details,
+        };
+        Ok(())
+    }
+
+    /// `view.column_set`: choose the active tab's column set.
+    pub fn set_column_set(&mut self, set: ColumnSetId) -> Result<()> {
+        self.active_tab_mut().view.column_set = Some(set);
+        Ok(())
+    }
+
+    /// `view.grid_columns`: the frontend reports how many tiles fit in one
+    /// grid row. Clamped to `1..=64`.
+    pub fn set_grid_columns(&mut self, columns: u32) -> Result<()> {
+        self.active_tab_mut().view.grid_columns = columns.clamp(1, MAX_GRID_COLUMNS);
+        Ok(())
+    }
+
+    /// How far `Up`/`Down` move: one row in Details, one grid row in Thumbnails.
+    pub(super) fn vertical_step(&self) -> i64 {
+        let view = self.active_tab().view;
+        match view.mode {
+            PaneViewMode::Details => 1,
+            PaneViewMode::Thumbnails => i64::from(view.grid_columns),
+        }
+    }
+
+    fn in_grid(&self) -> bool {
+        self.active_tab().view.mode == PaneViewMode::Thumbnails
+    }
+
+    /// `cursor.left`: previous tile in Thumbnails mode; nothing in Details.
+    pub fn cursor_left(&mut self) -> Result<()> {
+        if self.in_grid() {
+            self.move_cursor_relative(-1)?;
+        }
+        Ok(())
+    }
+
+    /// `cursor.right`: next tile in Thumbnails mode; nothing in Details.
+    pub fn cursor_right(&mut self) -> Result<()> {
+        if self.in_grid() {
+            self.move_cursor_relative(1)?;
+        }
+        Ok(())
+    }
+
+    /// `select.range_left`: extend the keyboard range one tile back in
+    /// Thumbnails mode; nothing in Details.
+    pub fn select_range_left(&mut self, additive: bool) -> Result<()> {
+        if self.in_grid() {
+            self.select_range_by(-1, additive)?;
+        }
+        Ok(())
+    }
+
+    /// `select.range_right`: extend the keyboard range one tile on.
+    pub fn select_range_right(&mut self, additive: bool) -> Result<()> {
+        if self.in_grid() {
+            self.select_range_by(1, additive)?;
+        }
+        Ok(())
+    }
+}

@@ -10,8 +10,10 @@ cmdline.recall_previous -> Ctrl+E
 cursor.down -> Down
 cursor.first -> Home
 cursor.last -> End
+cursor.left -> Left
 cursor.page_down -> PgDn
 cursor.page_up -> PgUp
+cursor.right -> Right
 cursor.up -> Up
 file.activate -> Enter
 file.archive_test -> Alt+Shift+F9
@@ -70,10 +72,12 @@ select.range_first -> Ctrl+Shift+Home {"additive":true}
 select.range_first -> Shift+Home {"additive":true}
 select.range_last -> Ctrl+Shift+End {"additive":true}
 select.range_last -> Shift+End {"additive":true}
+select.range_left -> Shift+Left {"additive":true}
 select.range_page_down -> Ctrl+Shift+PgDn {"additive":true}
 select.range_page_down -> Shift+PgDn {"additive":true}
 select.range_page_up -> Ctrl+Shift+PgUp {"additive":true}
 select.range_page_up -> Shift+PgUp {"additive":true}
+select.range_right -> Shift+Right {"additive":true}
 select.range_up -> Ctrl+Shift+Up {"additive":true}
 select.range_up -> Shift+Up {"additive":true}
 select.restore_previous -> Num /
@@ -102,3 +106,4 @@ view.sort -> Ctrl+F3 {"key":"Name"}
 view.sort -> Ctrl+F4 {"key":"Ext"}
 view.sort -> Ctrl+F5 {"key":"Mtime"}
 view.sort -> Ctrl+F6 {"key":"Size"}
+view.thumbnails_toggle -> Ctrl+Shift+F1

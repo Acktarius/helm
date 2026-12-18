@@ -47,20 +47,20 @@
 //! inside that popup rather than via its own top-level chord.
 
 use super::args::{
-    ChangeAttributesArgs, ClipboardCaptureArgs, ClipboardOfferLostArgs, CombineFilesArgs,
-    ConnectionsConnectArgs, ConnectionsCreateArgs, ConnectionsDeleteArgs, ConnectionsForgetArgs,
-    ConnectionsRenameArgs, ConnectionsSaveArgs, ConnectionsUpdateArgs, CursorToArgs,
-    DeletePermanentArgs, DiscoverySubscriberArgs, FileActivateArgs, FileCreateArgs, FileEditArgs,
-    FileOpenSystemArgs, FindCloseResultsArgs, FindJumpArgs, FindRefineArgs, FindSavedDeleteArgs,
-    FindSavedRenameArgs, FindSavedSaveArgs, FindSetCursorArgs, FindStartArgs, JobIdArgs,
-    LocationsBrowseSharesArgs, LocationsConnectArgs, LocationsDisconnectArgs,
-    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
-    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, RenameArgs, RevealJobArgs,
-    SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs,
-    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, SplitFileArgs, TabActivateArgs, TabCloseArgs,
-    TabLockArgs, TrashArgs, UserCommandBindingArgs, UserCommandRunArgs, VcsQuickActionArgs,
-    ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs,
-    ViewSetModeArgs, ViewTargetArgs,
+    ChangeAttributesArgs, ClipboardCaptureArgs, ClipboardOfferLostArgs, ColumnSetArgs,
+    CombineFilesArgs, ConnectionsConnectArgs, ConnectionsCreateArgs, ConnectionsDeleteArgs,
+    ConnectionsForgetArgs, ConnectionsRenameArgs, ConnectionsSaveArgs, ConnectionsUpdateArgs,
+    CursorToArgs, DeletePermanentArgs, DiscoverySubscriberArgs, FileActivateArgs, FileCreateArgs,
+    FileEditArgs, FileOpenSystemArgs, FindCloseResultsArgs, FindJumpArgs, FindRefineArgs,
+    FindSavedDeleteArgs, FindSavedRenameArgs, FindSavedSaveArgs, FindSetCursorArgs, FindStartArgs,
+    GridColumnsArgs, JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs,
+    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
+    LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
+    RenameArgs, RevealJobArgs, SelectContextPrepareArgs, SelectContextValidateArgs,
+    SelectRangeMoveArgs, SelectRangePageArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs,
+    SplitFileArgs, TabActivateArgs, TabCloseArgs, TabLockArgs, TrashArgs, UserCommandBindingArgs,
+    UserCommandRunArgs, VcsQuickActionArgs, ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs,
+    ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTargetArgs,
 };
 use super::args::{EditSessionCloseArgs, EditSessionDiscardArgs, EditSessionSyncArgs};
 use super::meta::{Category, CommandId, CommandMeta};
@@ -275,6 +275,26 @@ fn build_phase2a_commands() -> Vec<CommandMeta> {
             Category::Navigation,
             Some("Ctrl+F3"),
         ),
+        // Total Commander's Thumbnails view chord.
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("view.thumbnails_toggle"),
+            "Toggle Thumbnails View",
+            Category::Panel,
+            Some("Ctrl+Shift+F1"),
+        ),
+        CommandMeta::new::<ColumnSetArgs>(
+            CommandId::new("view.column_set"),
+            "Choose Column Set",
+            Category::Panel,
+            None,
+        ),
+        // Sent by a frontend when its thumbnail grid is laid out or resized.
+        CommandMeta::new::<GridColumnsArgs>(
+            CommandId::new("view.grid_columns"),
+            "Set Thumbnail Grid Columns",
+            Category::Panel,
+            None,
+        ),
         // --- Cursor (group 5 follow-up) -----------------------------------
         // Without these the cursor exists as state but nothing can move
         // it — `nav.enter` (enters the directory UNDER the cursor) and
@@ -293,6 +313,20 @@ fn build_phase2a_commands() -> Vec<CommandMeta> {
             "Cursor Down",
             Category::Cursor,
             Some("Down"),
+        ),
+        // Thumbnails view only; Details ignores them, as Total Commander's
+        // full view does.
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("cursor.left"),
+            "Cursor Left (Thumbnails)",
+            Category::Cursor,
+            Some("Left"),
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("cursor.right"),
+            "Cursor Right (Thumbnails)",
+            Category::Cursor,
+            Some("Right"),
         ),
         CommandMeta::new::<NoArgs>(
             CommandId::new("cursor.first"),
@@ -531,6 +565,18 @@ fn build_phase2a_commands() -> Vec<CommandMeta> {
             "Select Range Down",
             Category::Selection,
             Some("Shift+Down"),
+        ),
+        CommandMeta::new::<SelectRangeMoveArgs>(
+            CommandId::new("select.range_left"),
+            "Select Range Left (Thumbnails)",
+            Category::Selection,
+            Some("Shift+Left"),
+        ),
+        CommandMeta::new::<SelectRangeMoveArgs>(
+            CommandId::new("select.range_right"),
+            "Select Range Right (Thumbnails)",
+            Category::Selection,
+            Some("Shift+Right"),
         ),
         CommandMeta::new::<SelectRangeMoveArgs>(
             CommandId::new("select.range_first"),

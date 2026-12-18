@@ -351,6 +351,20 @@ impl<'de> Deserialize<'de> for TabCloseArgs {
     }
 }
 
+/// `view.column_set`'s argument: which built-in column profile the active
+/// tab shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ColumnSetArgs {
+    pub set: helm_api::ColumnSetId,
+}
+
+/// `view.grid_columns`'s argument: tiles per grid row in Thumbnails view,
+/// as laid out by the frontend. Core clamps it to `1..=64`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GridColumnsArgs {
+    pub columns: u32,
+}
+
 /// `tab.lock_toggle`'s optional argument (UX-31): the tab to lock or
 /// unlock, named by its opaque [`helm_api::TabId`]; omitted means the active
 /// pane's active tab, so the palette (which sends `null`) toggles that one.

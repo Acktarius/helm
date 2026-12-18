@@ -1488,6 +1488,20 @@ impl ListingSession {
 
     /// Resolve a window's native names together, rejecting any intervening
     /// listing mutation that could have recycled the supplied slot IDs.
+    /// Listing-time attribute flags for window ids; all `None` once the
+    /// generation moved, like [`Self::window_native_names`].
+    pub(crate) fn window_attributes(
+        &self,
+        generation: u64,
+        ids: &[Option<EntryId>],
+    ) -> Vec<Option<helm_vfs::EntryAttributes>> {
+        let table = lock_or_recover(&self.shared.table);
+        if self.generation() != generation {
+            return vec![None; ids.len()];
+        }
+        ids.iter().map(|&id| table.entry_attributes(id?)).collect()
+    }
+
     pub(crate) fn window_native_names(
         &self,
         generation: u64,

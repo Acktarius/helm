@@ -1,0 +1,392 @@
+//! thumbnails-and-custom-columns: lazy column cells and thumbnails stay off
+//! the listing path, read only visible rows, and cancel on navigation.
+
+use super::*;
+use helm_api::WindowResult;
+use helm_api::{ColumnSetId, MediaCell, PaneViewMode, ThumbnailCell, ThumbnailSize};
+use helm_testkit::{FakeVfs, FakeVfsBuilder, FaultRule, OpKind};
+use std::io::Cursor;
+use std::time::{Duration, Instant};
+
+fn encoded(width: u32, height: u32, format: image::ImageFormat) -> Vec<u8> {
+    let picture = image::RgbImage::from_pixel(width, height, image::Rgb([200, 40, 90]));
+    let mut bytes = Vec::new();
+    picture
+        .write_to(&mut Cursor::new(&mut bytes), format)
+        .expect("encode fixture image");
+    bytes
+}
+
+fn png(width: u32, height: u32) -> Vec<u8> {
+    encoded(width, height, image::ImageFormat::Png)
+}
+
+struct Fixture {
+    ws: Workspace,
+    vfs: Arc<FakeVfs>,
+}
+
+fn fixture(build: impl FnOnce(FakeVfsBuilder) -> FakeVfsBuilder) -> Fixture {
+    fixture_of_kind(helm_vfs::ProviderKind::Local, build)
+}
+
+fn fixture_of_kind(
+    kind: helm_vfs::ProviderKind,
+    build: impl FnOnce(FakeVfsBuilder) -> FakeVfsBuilder,
+) -> Fixture {
+    let vfs = Arc::new(
+        build(FakeVfs::builder().dir("/photos").dir("/docs"))
+            .build()
+            .with_kind(kind),
+    );
+    let mut mounts = MountTable::new();
+    mounts.mount(VPath::root(), vfs.clone());
+    let ws = Workspace::new(
+        mounts,
+        VPath::parse("/photos").expect("path"),
+        VPath::parse("/docs").expect("path"),
+    )
+    .expect("workspace");
+    let fixture = Fixture { ws, vfs };
+    fixture.wait_listed();
+    fixture
+}
+
+impl Fixture {
+    fn tab(&self) -> TabId {
+        self.ws.column(PaneSide::Left).active().id()
+    }
+
+    fn wait_listed(&self) {
+        until(
+            || {
+                self.ws
+                    .column(PaneSide::Left)
+                    .active()
+                    .file()
+                    .is_ok_and(|file| file.session().is_complete())
+            },
+            "listing never completed",
+        );
+    }
+
+    fn reads(&self) -> u64 {
+        self.vfs.call_count(OpKind::Read)
+    }
+
+    fn window(&mut self, len: u32) -> WindowResult {
+        let tab = self.tab();
+        self.ws.query_list_window(tab, 0, len).expect("window")
+    }
+
+    /// Re-query until nothing in the window is pending.
+    fn settled(&mut self, len: u32) -> WindowResult {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let window = self.window(len);
+            let media_pending = window.columns.as_ref().is_some_and(|columns| {
+                columns
+                    .cells
+                    .iter()
+                    .any(|cell| cell.media == Some(MediaCell::Pending))
+            });
+            let thumbs_pending = window.thumbnails.as_ref().is_some_and(|thumbs| {
+                thumbs
+                    .cells
+                    .iter()
+                    .any(|cell| cell == &Some(ThumbnailCell::Pending))
+            });
+            if !media_pending && !thumbs_pending {
+                return window;
+            }
+            assert!(Instant::now() < deadline, "enrichment never settled");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+fn until(mut ready: impl FnMut() -> bool, message: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ready() {
+        assert!(Instant::now() < deadline, "{message}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn index_of(window: &WindowResult, name: &str) -> usize {
+    window
+        .rows
+        .iter()
+        .position(|row| row.name == name)
+        .unwrap_or_else(|| panic!("{name} missing from window"))
+}
+
+#[test]
+fn media_column_set_reads_headers_for_visible_rows_only() {
+    let image = png(2, 3);
+    let mut f = fixture(|mut b| {
+        for i in 0..500 {
+            b = b.file_with_content(&format!("/photos/img{i:03}.png"), image.clone());
+        }
+        b
+    });
+    assert_eq!(f.reads(), 0, "listing must not read image contents");
+    let plain = f.window(30);
+    assert!(plain.columns.is_none() && plain.thumbnails.is_none());
+    assert_eq!(f.reads(), 0, "the default column set reads nothing");
+
+    f.ws.set_column_set(ColumnSetId::Media).expect("media");
+    let window = f.settled(30);
+    let columns = window.columns.expect("media cells");
+    assert_eq!(columns.set, ColumnSetId::Media);
+    let images = window.rows.iter().filter(|row| !row.is_parent).count();
+    assert_eq!(images, 29, "the parent row takes one of the 30");
+    for (row, cell) in window.rows.iter().zip(&columns.cells) {
+        if row.is_parent {
+            assert_eq!(cell.media, None);
+        } else {
+            assert_eq!(
+                cell.media,
+                Some(MediaCell::Ready {
+                    width: Some(2),
+                    height: Some(3),
+                    taken: None
+                })
+            );
+        }
+    }
+    assert_eq!(f.reads(), 29, "exactly one header read per visible image");
+    f.settled(30);
+    assert_eq!(f.reads(), 29, "cached cells are not read again");
+}
+
+#[test]
+fn permissions_column_uses_listing_flags_without_reads() {
+    let mut f = fixture(|b| {
+        b.file("/photos/locked.txt", 4)
+            .entry_attributes(
+                &VPath::parse("/photos/locked.txt").expect("path"),
+                helm_vfs::EntryAttributes {
+                    readonly: Some(true),
+                    system: None,
+                    executable: Some(false),
+                },
+            )
+            .expect("attributes")
+            .file("/photos/open.txt", 4)
+    });
+    f.ws.set_column_set(ColumnSetId::Permissions)
+        .expect("permissions");
+    let window = f.window(10);
+    let columns = window.columns.as_ref().expect("cells");
+    let locked = index_of(&window, "locked.txt");
+    let open = index_of(&window, "open.txt");
+    assert_eq!(columns.cells[locked].attributes.as_deref(), Some("r----"));
+    assert_eq!(columns.cells[open].attributes.as_deref(), Some("-----"));
+    assert_eq!(f.reads(), 0);
+}
+
+#[test]
+fn remote_providers_get_no_media_reads() {
+    let image = png(2, 2);
+    let mut f = fixture_of_kind(helm_vfs::ProviderKind::Sftp, |b| {
+        b.file_with_content("/photos/a.png", image)
+    });
+    f.ws.set_column_set(ColumnSetId::Media).expect("media");
+    f.ws.toggle_thumbnails().expect("thumbnails");
+    let window = f.window(10);
+    let a = index_of(&window, "a.png");
+    assert_eq!(window.columns.expect("cells").cells[a].media, None);
+    assert_eq!(window.thumbnails.expect("thumbs").cells[a], None);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(f.reads(), 0);
+}
+
+#[test]
+fn thumbnails_decode_valid_images_and_fall_back_for_corrupt_ones() {
+    let mut f = fixture(|b| {
+        b.file_with_content("/photos/wide.png", png(300, 200))
+            .file_with_content(
+                "/photos/photo.jpg",
+                encoded(40, 80, image::ImageFormat::Jpeg),
+            )
+            .file_with_content(
+                "/photos/broken.png",
+                b"\x89PNG\r\n\x1a\nnot really".to_vec(),
+            )
+            .file_with_content("/photos/huge.png", {
+                // Valid file, but wider than the decoder's dimension cap.
+                let strip = image::GrayImage::new(20_000, 1);
+                let mut bytes = Vec::new();
+                strip
+                    .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+                    .expect("encode strip");
+                bytes
+            })
+            .file_with_content("/photos/notes.txt", b"hello".to_vec())
+    });
+    let listed = f.window(10);
+    assert!(listed.thumbnails.is_none(), "Details mode decodes nothing");
+    f.ws.toggle_thumbnails().expect("thumbnails");
+    let window = f.settled(10);
+    let thumbs = window.thumbnails.clone().expect("thumbnail window");
+    assert_eq!(thumbs.size, ThumbnailSize::Medium);
+    let cell = |name: &str| thumbs.cells[index_of(&window, name)].clone();
+
+    let Some(ThumbnailCell::Ready { key, width, height }) = cell("wide.png") else {
+        panic!("wide.png must decode: {:?}", cell("wide.png"));
+    };
+    assert_eq!(
+        (width, height),
+        (128, 85),
+        "longest edge fits 128 px, aspect kept"
+    );
+    let image = f.ws.thumbnail(&key).expect("cached thumbnail");
+    let decoded = image::load_from_memory(&image.png).expect("thumbnail is a PNG");
+    assert_eq!((decoded.width(), decoded.height()), (128, 85));
+
+    assert!(matches!(
+        cell("photo.jpg"),
+        Some(ThumbnailCell::Ready {
+            width: 64,
+            height: 128,
+            ..
+        })
+    ));
+    assert_eq!(cell("broken.png"), Some(ThumbnailCell::Unavailable));
+    assert_eq!(cell("huge.png"), Some(ThumbnailCell::Unavailable));
+    assert_eq!(
+        cell("notes.txt"),
+        None,
+        "non-images keep their file-type icon"
+    );
+    assert!(f.ws.thumbnail("0000").is_none());
+}
+
+#[test]
+fn navigation_cancels_pending_thumbnail_work() {
+    let image = png(8, 8);
+    let mut f = fixture(|mut b| {
+        for i in 0..40 {
+            b = b.file_with_content(&format!("/photos/img{i:02}.png"), image.clone());
+        }
+        b.file_with_content("/docs/readme.txt", b"hi".to_vec())
+    });
+    let (rule, gate) = FaultRule::hang(OpKind::Read);
+    f.vfs.schedule(rule);
+    f.ws.toggle_thumbnails().expect("thumbnails");
+    let queued = f.window(41);
+    let pending = queued
+        .thumbnails
+        .expect("thumbs")
+        .cells
+        .iter()
+        .filter(|cell| cell == &&Some(ThumbnailCell::Pending))
+        .count();
+    assert_eq!(pending, 40);
+    assert!(
+        gate.wait_until_waiting(2, Duration::from_secs(5)),
+        "both workers should be parked on a read"
+    );
+
+    f.ws.navigate(PaneSide::Left, VPath::parse("/docs").expect("path"))
+        .expect("navigate");
+    gate.release();
+    f.wait_listed();
+    let docs = f.settled(10);
+    assert!(docs.rows.iter().any(|row| row.name == "readme.txt"));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        f.ws.enrichment.started_reads(),
+        2,
+        "only the two decodes already running may finish; the queue was dropped"
+    );
+    assert_eq!(f.reads(), 2);
+}
+
+#[test]
+fn grid_navigation_steps_by_reported_columns() {
+    let mut f = fixture(|mut b| {
+        for i in 0..12 {
+            b = b.file(&format!("/photos/f{i:02}.txt"), 1);
+        }
+        b
+    });
+    f.ws.cursor_to(1).expect("cursor");
+    f.ws.cursor_left().expect("left");
+    f.ws.cursor_right().expect("right");
+    assert_eq!(
+        f.window(20).cursor_index,
+        Some(1),
+        "Details ignores Left/Right"
+    );
+
+    f.ws.toggle_thumbnails().expect("thumbnails");
+    f.ws.set_grid_columns(4).expect("columns");
+    f.ws.cursor_down().expect("down");
+    assert_eq!(f.window(20).cursor_index, Some(5));
+    f.ws.cursor_right().expect("right");
+    assert_eq!(f.window(20).cursor_index, Some(6));
+    f.ws.cursor_up().expect("up");
+    assert_eq!(f.window(20).cursor_index, Some(2));
+    f.ws.cursor_left().expect("left");
+    assert_eq!(f.window(20).cursor_index, Some(1));
+
+    f.ws.select_range_down(false).expect("range down");
+    let selected: Vec<_> = f
+        .window(20)
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.selected)
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(
+        selected,
+        vec![1, 2, 3, 4, 5],
+        "Shift+Down covers one grid row"
+    );
+    f.ws.select_range_right(false).expect("range right");
+    assert_eq!(f.window(20).cursor_index, Some(6));
+
+    f.ws.set_grid_columns(0).expect("clamped");
+    assert_eq!(f.ws.active_tab().grid_columns(), 1);
+}
+
+#[test]
+fn toggling_view_mode_keeps_cursor_and_selection() {
+    let mut f = fixture(|b| {
+        b.file("/photos/a.jpg", 1)
+            .file("/photos/b.jpg", 1)
+            .file("/photos/photo.jpg", 1)
+    });
+    f.ws.cursor_to(1).expect("cursor a");
+    f.ws.toggle_selection().expect("select a");
+    f.ws.toggle_selection().expect("select b");
+    let before = f.window(10);
+    let cursor = before.cursor_index;
+    assert_eq!(
+        before.rows[cursor.expect("cursor") as usize].name,
+        "photo.jpg"
+    );
+    let marks = |w: &WindowResult| w.rows.iter().filter(|r| r.selected).count();
+    assert_eq!(marks(&before), 2);
+    for expected in [PaneViewMode::Thumbnails, PaneViewMode::Details] {
+        f.ws.toggle_thumbnails().expect("toggle");
+        assert_eq!(f.ws.active_tab().view_mode(), expected);
+        let after = f.window(10);
+        assert_eq!(after.cursor_index, cursor);
+        assert_eq!(marks(&after), 2);
+    }
+}
+
+#[test]
+fn column_set_follows_the_default_until_a_tab_chooses() {
+    let mut f = fixture(|b| b);
+    assert_eq!(f.ws.tab_column_set(f.ws.active_tab()), ColumnSetId::Default);
+    f.ws.enrichment.default_column_set = ColumnSetId::Git;
+    assert_eq!(f.ws.tab_column_set(f.ws.active_tab()), ColumnSetId::Git);
+    f.ws.set_column_set(ColumnSetId::Media).expect("media");
+    assert_eq!(f.ws.tab_column_set(f.ws.active_tab()), ColumnSetId::Media);
+    assert!(f.window(5).columns.is_some());
+}

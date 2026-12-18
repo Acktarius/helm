@@ -1,6 +1,5 @@
 ---
 source: crates/helm-core/src/keymap/default.rs
-assertion_line: 399
 expression: rendered
 ---
 [
@@ -1404,6 +1403,19 @@ expression: rendered
     ]
   },
   {
+    "id": "cursor.left",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "binding_args_schema": null,
+    "bindings": [
+      "Left"
+    ]
+  },
+  {
     "id": "cursor.page_down",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -1533,6 +1545,19 @@ expression: rendered
     },
     "binding_args_schema": null,
     "bindings": []
+  },
+  {
+    "id": "cursor.right",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "binding_args_schema": null,
+    "bindings": [
+      "Right"
+    ]
   },
   {
     "id": "cursor.to",
@@ -15047,6 +15072,25 @@ expression: rendered
     ]
   },
   {
+    "id": "select.range_left",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Keyboard range step (`select.range_up`/`down`/`first`/`last`). `additive` defaults to false (plain Shift). Ctrl+Shift sends `true`. A keymap chord dispatches `null`, which must mean the same as `{}`.",
+      "properties": {
+        "additive": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "title": "SelectRangeMoveArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": [
+      "Shift+Left"
+    ]
+  },
+  {
     "id": "select.range_page_down",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -15096,6 +15140,25 @@ expression: rendered
     "bindings": [
       "Ctrl+Shift+PgUp",
       "Shift+PgUp"
+    ]
+  },
+  {
+    "id": "select.range_right",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Keyboard range step (`select.range_up`/`down`/`first`/`last`). `additive` defaults to false (plain Shift). Ctrl+Shift sends `true`. A keymap chord dispatches `null`, which must mean the same as `{}`.",
+      "properties": {
+        "additive": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "title": "SelectRangeMoveArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": [
+      "Shift+Right"
     ]
   },
   {
@@ -15331,7 +15394,7 @@ expression: rendered
             },
             "entry_limit": {
               "default": null,
-              "description": "Lower the per-side maximum. Filtered observations also count against it.",
+              "description": "Optional positive limit per side, including observations hidden by a wildcard.",
               "format": "uint32",
               "minimum": 0.0,
               "type": [
@@ -18745,6 +18808,60 @@ expression: rendered
     "bindings": []
   },
   {
+    "id": "view.column_set",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ColumnSetId": {
+          "description": "Built-in column profile for a tab (`view.column_set`).",
+          "oneOf": [
+            {
+              "description": "Name, Ext, Size, Modified.",
+              "enum": [
+                "default"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Name, Ext, Dimensions, Taken, Size.",
+              "enum": [
+                "media"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Name, Ext, Size, Modified, Attributes.",
+              "enum": [
+                "permissions"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Name, Ext, Git, Size, Modified. The Git cells come from [`WindowResult::git`], present only while Git integration is on.",
+              "enum": [
+                "git"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "`view.column_set`'s argument: which built-in column profile the active tab shows.",
+      "properties": {
+        "set": {
+          "$ref": "#/definitions/ColumnSetId"
+        }
+      },
+      "required": [
+        "set"
+      ],
+      "title": "ColumnSetArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
     "id": "view.goto",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -18811,6 +18928,27 @@ expression: rendered
         "line"
       ],
       "title": "ViewGotoLineArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "view.grid_columns",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "`view.grid_columns`'s argument: tiles per grid row in Thumbnails view, as laid out by the frontend. Core clamps it to `1..=64`.",
+      "properties": {
+        "columns": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "columns"
+      ],
+      "title": "GridColumnsArgs",
       "type": "object"
     },
     "binding_args_schema": null,
@@ -19340,6 +19478,19 @@ expression: rendered
       "Ctrl+F4",
       "Ctrl+F5",
       "Ctrl+F6"
+    ]
+  },
+  {
+    "id": "view.thumbnails_toggle",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "binding_args_schema": null,
+    "bindings": [
+      "Ctrl+Shift+F1"
     ]
   }
 ]

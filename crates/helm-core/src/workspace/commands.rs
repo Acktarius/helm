@@ -660,6 +660,24 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<SortArgs, _>(CommandId::new("view.sort"), |ws, args: SortArgs| {
         ws.apply_sort(args.key, args.direction)
     })?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("view.thumbnails_toggle"), |ws, NoArgs| {
+            ws.toggle_thumbnails()
+        })?;
+    registry.attach_handler::<crate::command::ColumnSetArgs, _>(
+        CommandId::new("view.column_set"),
+        |ws, args: crate::command::ColumnSetArgs| ws.set_column_set(args.set),
+    )?;
+    registry.attach_handler::<crate::command::GridColumnsArgs, _>(
+        CommandId::new("view.grid_columns"),
+        |ws, args: crate::command::GridColumnsArgs| ws.set_grid_columns(args.columns),
+    )?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("cursor.left"), |ws, NoArgs| {
+        ws.cursor_left()
+    })?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("cursor.right"), |ws, NoArgs| {
+        ws.cursor_right()
+    })?;
 
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("cursor.up"), |ws, NoArgs| ws.cursor_up())?;
@@ -876,6 +894,14 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<SelectRangeToArgs, _>(
         CommandId::new("select.range_to"),
         |ws, args: SelectRangeToArgs| ws.select_range_to(args.index, args.additive),
+    )?;
+    registry.attach_handler::<SelectRangeMoveArgs, _>(
+        CommandId::new("select.range_left"),
+        |ws, args: SelectRangeMoveArgs| ws.select_range_left(args.additive),
+    )?;
+    registry.attach_handler::<SelectRangeMoveArgs, _>(
+        CommandId::new("select.range_right"),
+        |ws, args: SelectRangeMoveArgs| ws.select_range_right(args.additive),
     )?;
     registry.attach_handler::<SelectRangeMoveArgs, _>(
         CommandId::new("select.range_up"),

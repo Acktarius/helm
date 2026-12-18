@@ -381,6 +381,7 @@ impl Workspace {
         );
         let store_path = store.path().to_owned();
         let mut ws = Self {
+            enrichment: super::enrichment::Enrichment::new(bus.global_sender()),
             git_changes: super::git_changes::GitChanges::new(bus.global_sender(), false, false),
             svn_changes: super::svn_changes::SvnChanges::default(),
             environment: Arc::new(crate::SystemEnvLookup),

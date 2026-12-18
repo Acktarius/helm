@@ -34,6 +34,8 @@
 use std::sync::Arc;
 
 use helm_api::WindowResult;
+
+use crate::EntryId;
 use helm_vfs::VPath;
 
 use helm_api::FindScope;
@@ -262,6 +264,7 @@ impl Workspace {
             if let Some(view) = self.fed_view_of(tab) {
                 let window = view.window(offset, len, self.window_colors());
                 self.git_changes.markers.forget_tab(tab);
+                self.enrichment.forget_tab(tab);
                 return Ok(window);
             }
             if let Some(found) = self.find_tab_mut(tab) {
@@ -306,7 +309,40 @@ impl Workspace {
                 self.git_changes.markers.forget_tab(tab);
             }
         }
+        self.enrich_window(tab, &mut window, &ids);
         Ok(window)
+    }
+
+    /// Column-set cells and thumbnails for a directory window (ADR-0096:
+    /// the rows above are already complete; this only queues background reads).
+    fn enrich_window(&mut self, tab: TabId, window: &mut WindowResult, ids: &[Option<EntryId>]) {
+        let Some(found) = self.find_tab(tab) else {
+            return;
+        };
+        let column_set = self.tab_column_set(found);
+        let thumbnails = (found.view.mode == helm_api::PaneViewMode::Thumbnails)
+            .then_some(self.enrichment.thumbnail_size);
+        let Ok(file) = found.file() else {
+            return;
+        };
+        let Ok((provider, directory)) = self.mounts.resolve(file.path()) else {
+            self.enrichment.forget_tab(tab);
+            return;
+        };
+        let session = file.session();
+        let names = session.window_native_names(window.generation, ids);
+        let attributes = session.window_attributes(window.generation, ids);
+        (window.columns, window.thumbnails) =
+            self.enrichment.window(super::enrichment::WindowRequest {
+                tab,
+                provider,
+                directory,
+                rows: &window.rows,
+                names: &names,
+                attributes: &attributes,
+                column_set,
+                thumbnails,
+            });
     }
 
     /// The session's result cursor as a legacy index (the hit id; `0`

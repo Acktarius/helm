@@ -21,6 +21,9 @@
 //! folder_tree = "off"           # off | shared | per_pane
 //! context_menu = "helm"         # helm | system (Windows Explorer menu)
 //! icon_size = "medium"          # small | medium | large
+//! thumbnail_size = "medium"     # small | medium | large (64/128/256 px)
+//! thumbnail_cache_max_mb = 64   # in-memory thumbnail cache, integer 8..=1024
+//! default_column_set = "default" # default | media | permissions | git
 //! [ui.column_widths]            # optional; absent until a column is resized
 //! ext = 64                      # CSS px, each 24..=640
 //! size = 80
@@ -500,6 +503,12 @@ pub struct UiSettings {
     /// Listing Ext/Size/Modified widths the user dragged (UX-23); `None`
     /// until the first resize, which leaves the frontend's own defaults.
     pub column_widths: Option<helm_api::ColumnWidths>,
+    /// Thumbnail edge preset for Thumbnails view; default `medium`.
+    pub thumbnail_size: helm_api::ThumbnailSize,
+    /// In-memory thumbnail cache cap in MiB; default `64`.
+    pub thumbnail_cache_max_mb: u32,
+    /// Column set a new tab starts with; default `default`.
+    pub default_column_set: helm_api::ColumnSetId,
 }
 
 impl Default for UiSettings {
@@ -521,8 +530,64 @@ impl Default for UiSettings {
             row_hover_color: helm_api::RowHoverColorChoice::Subtle,
             pinned_commands: Vec::new(),
             column_widths: None,
+            thumbnail_size: helm_api::ThumbnailSize::Medium,
+            thumbnail_cache_max_mb: THUMBNAIL_CACHE_DEFAULT_MB,
+            default_column_set: helm_api::ColumnSetId::Default,
         }
     }
+}
+
+/// Default and bounds for `ui.thumbnail_cache_max_mb`.
+pub const THUMBNAIL_CACHE_DEFAULT_MB: u32 = 64;
+const THUMBNAIL_CACHE_MIN_MB: u32 = 8;
+const THUMBNAIL_CACHE_MAX_MB: u32 = 1024;
+
+/// Parse `ui.thumbnail_size`, naming the choices on error.
+pub fn parse_thumbnail_size(raw: &str) -> Result<helm_api::ThumbnailSize, SettingsError> {
+    use helm_api::ThumbnailSize;
+    match raw {
+        "small" => Ok(ThumbnailSize::Small),
+        "medium" => Ok(ThumbnailSize::Medium),
+        "large" => Ok(ThumbnailSize::Large),
+        other => Err(SettingsError::InvalidChoice {
+            key: "ui.thumbnail_size".to_owned(),
+            value: other.to_owned(),
+            expected: "small | medium | large".to_owned(),
+        }),
+    }
+}
+
+/// Parse a column set id (`ui.default_column_set`, `view.column_set`).
+pub fn parse_column_set(raw: &str) -> Result<helm_api::ColumnSetId, SettingsError> {
+    use helm_api::ColumnSetId;
+    match raw {
+        "default" => Ok(ColumnSetId::Default),
+        "media" => Ok(ColumnSetId::Media),
+        "permissions" => Ok(ColumnSetId::Permissions),
+        "git" => Ok(ColumnSetId::Git),
+        other => Err(SettingsError::InvalidChoice {
+            key: "ui.default_column_set".to_owned(),
+            value: other.to_owned(),
+            expected: "default | media | permissions | git".to_owned(),
+        }),
+    }
+}
+
+/// Validate `ui.thumbnail_cache_max_mb` (`8..=1024`).
+pub fn validate_thumbnail_cache_mb(value: i64) -> Result<u32, SettingsError> {
+    let (min, max) = (
+        i64::from(THUMBNAIL_CACHE_MIN_MB),
+        i64::from(THUMBNAIL_CACHE_MAX_MB),
+    );
+    if !(min..=max).contains(&value) {
+        return Err(SettingsError::InvalidRange {
+            key: "ui.thumbnail_cache_max_mb".to_owned(),
+            value,
+            min,
+            max,
+        });
+    }
+    Ok(value as u32)
 }
 
 /// Keymap preset selection for `[keymap] preset`.
@@ -1288,6 +1353,9 @@ impl SettingsStore {
                 row_hover: settings.ui.row_hover,
                 row_hover_color: settings.ui.row_hover_color.as_str(),
                 pinned_commands: &settings.ui.pinned_commands,
+                thumbnail_size: settings.ui.thumbnail_size.as_str(),
+                thumbnail_cache_max_mb: settings.ui.thumbnail_cache_max_mb,
+                default_column_set: settings.ui.default_column_set.as_str(),
                 column_widths: settings.ui.column_widths,
             },
             keymap: RawKeymapSettingsOut {
@@ -1486,6 +1554,12 @@ struct RawUiSettings {
     pinned_commands: Option<Vec<String>>,
     #[serde(default)]
     column_widths: Option<RawColumnWidths>,
+    #[serde(default)]
+    thumbnail_size: Option<String>,
+    #[serde(default)]
+    thumbnail_cache_max_mb: Option<i64>,
+    #[serde(default)]
+    default_column_set: Option<String>,
 }
 
 /// `[ui.column_widths]` as read: signed so an out-of-range hand edit earns
@@ -1652,6 +1726,9 @@ struct RawUiSettingsOut<'a> {
     row_hover_color: &'a str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pinned_commands: &'a Vec<String>,
+    thumbnail_size: &'a str,
+    thumbnail_cache_max_mb: u32,
+    default_column_set: &'a str,
     /// Last: a nested `[ui.column_widths]` table must follow the scalars.
     #[serde(skip_serializing_if = "Option::is_none")]
     column_widths: Option<helm_api::ColumnWidths>,
@@ -1954,6 +2031,26 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         Some(raw) => validate_pinned_commands(&raw)?,
         None => Vec::new(),
     };
+    let thumbnail_size = doc
+        .ui
+        .thumbnail_size
+        .as_deref()
+        .map(parse_thumbnail_size)
+        .transpose()?
+        .unwrap_or_default();
+    let thumbnail_cache_max_mb = doc
+        .ui
+        .thumbnail_cache_max_mb
+        .map(validate_thumbnail_cache_mb)
+        .transpose()?
+        .unwrap_or(THUMBNAIL_CACHE_DEFAULT_MB);
+    let default_column_set = doc
+        .ui
+        .default_column_set
+        .as_deref()
+        .map(parse_column_set)
+        .transpose()?
+        .unwrap_or_default();
 
     let speed_limit = doc
         .transfer
@@ -2003,6 +2100,9 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
             row_hover_color,
             pinned_commands,
             column_widths,
+            thumbnail_size,
+            thumbnail_cache_max_mb,
+            default_column_set,
         },
         keymap: KeymapSettings {
             preset,
@@ -2772,6 +2872,58 @@ mod tests {
             ));
             let err = bad_op.load().expect_err("out-of-range opacity must fail");
             assert!(err.to_string().contains("ui.selection_opacity"));
+        }
+    }
+
+    #[test]
+    fn enrichment_settings_default_safely_validate_and_persist() {
+        let (_dir, store) = store_with("version = 1\n");
+        let loaded = store.load().expect("load defaults");
+        assert_eq!(loaded.ui.thumbnail_size, helm_api::ThumbnailSize::Medium);
+        assert_eq!(loaded.ui.thumbnail_cache_max_mb, THUMBNAIL_CACHE_DEFAULT_MB);
+        assert_eq!(loaded.ui.default_column_set, helm_api::ColumnSetId::Default);
+        assert!(!loaded.vcs.git, "Git status stays opt-in");
+
+        let expected = Settings {
+            ui: UiSettings {
+                thumbnail_size: helm_api::ThumbnailSize::Large,
+                thumbnail_cache_max_mb: 200,
+                default_column_set: helm_api::ColumnSetId::Media,
+                ..UiSettings::default()
+            },
+            ..Settings::default()
+        };
+        store.save(&expected).expect("save");
+        let on_disk = std::fs::read_to_string(store.path()).expect("read");
+        assert!(on_disk.contains("thumbnail_size = \"large\""));
+        assert!(on_disk.contains("default_column_set = \"media\""));
+        let reloaded = store.load().expect("reload");
+        assert_eq!(reloaded.ui, expected.ui);
+
+        for (body, key) in [
+            (
+                "version = 1\n[ui]\nthumbnail_size = \"huge\"\n",
+                "ui.thumbnail_size",
+            ),
+            (
+                "version = 1\n[ui]\ndefault_column_set = \"exif\"\n",
+                "ui.default_column_set",
+            ),
+        ] {
+            let (_dir, store) = store_with(body);
+            match store.load() {
+                Err(SettingsError::InvalidChoice { key: found, .. }) => assert_eq!(found, key),
+                other => panic!("{key}: expected InvalidChoice, got {other:?}"),
+            }
+        }
+        for value in [7, 1025] {
+            let (_dir, store) = store_with(&format!(
+                "version = 1\n[ui]\nthumbnail_cache_max_mb = {value}\n"
+            ));
+            assert!(matches!(
+                store.load(),
+                Err(SettingsError::InvalidRange { key, .. }) if key == "ui.thumbnail_cache_max_mb"
+            ));
         }
     }
 
@@ -3555,6 +3707,7 @@ mod tests {
                 row_hover_color: helm_api::RowHoverColorChoice::Subtle,
                 pinned_commands: Vec::new(),
                 column_widths: None,
+                ..UiSettings::default()
             },
             ..Settings::default()
         };

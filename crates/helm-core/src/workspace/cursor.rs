@@ -179,7 +179,7 @@ impl Workspace {
     /// In find-results mode the tab's find cursor moves instead: index-
     /// based, clamped to the hit count, and never absent — the
     /// absent-cursor rule does not apply there.
-    fn move_cursor_relative(&mut self, delta: i64) -> Result<()> {
+    pub(super) fn move_cursor_relative(&mut self, delta: i64) -> Result<()> {
         if let Some(session) = self.active_tab().trash_session() {
             session.move_cursor_delta(isize::try_from(delta).unwrap_or(if delta < 0 {
                 isize::MIN
@@ -222,12 +222,12 @@ impl Workspace {
 
     /// `cursor.up`: move the cursor one row toward the start of the view.
     pub fn cursor_up(&mut self) -> Result<()> {
-        self.move_cursor_relative(-1)
+        self.move_cursor_relative(-self.vertical_step())
     }
 
     /// `cursor.down`: move the cursor one row toward the end of the view.
     pub fn cursor_down(&mut self) -> Result<()> {
-        self.move_cursor_relative(1)
+        self.move_cursor_relative(self.vertical_step())
     }
 
     /// `cursor.page_up`: move the cursor `rows` rows toward the start.

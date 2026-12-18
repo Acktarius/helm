@@ -2478,6 +2478,12 @@ pub enum Query {
         offset: u64,
         len: u32,
     },
+    /// PNG bytes of one decoded thumbnail named by a
+    /// [`ThumbnailCell::Ready`] key. `None` once the cache evicted it:
+    /// re-query the listing window to queue it again.
+    Thumbnail {
+        key: String,
+    },
     /// Bounded core-owned chrome for any open opaque tab. Contains typed path,
     /// breadcrumbs, provider identity, sort, and committed filter, but never
     /// listing rows or totals. Requires a live workspace.
@@ -3178,6 +3184,8 @@ pub enum QueryResult {
         #[serde(default)]
         badge_position: VcsBadgePosition,
     },
+    /// Answers [`Query::Thumbnail`].
+    Thumbnail(Option<Box<ThumbnailImage>>),
     GitChanges(GitChangesPage),
     QuickViewGitDiff(QuickViewGitDiff),
     GitFileHistory(GitFileHistoryPage),
@@ -6063,6 +6071,9 @@ pub enum Event {
     SpaceUsageChanged { generation: u64 },
     /// Git decoration changed. Re-query this tab's listing window.
     GitMarkersChanged { tab: TabId, generation: u64 },
+    /// Lazily read column cells or thumbnails landed for this tab.
+    /// Re-query its listing window.
+    EnrichmentChanged { tab: TabId, generation: u64 },
     /// Trash inventory or selection changed for a Trash tab. Re-query
     /// [`Query::TrashWindow`] for fresh rows.
     TrashUpdated {
@@ -6355,6 +6366,157 @@ impl SvnMarker {
     }
 }
 
+/// How a tab presents its listing. Core owns it so `helm-cli` and every
+/// frontend share one cursor and selection model in both modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PaneViewMode {
+    /// One row per entry.
+    #[default]
+    Details,
+    /// A grid of tiles; `Up`/`Down` step by the reported grid column count.
+    Thumbnails,
+}
+
+/// Built-in column profile for a tab (`view.column_set`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ColumnSetId {
+    /// Name, Ext, Size, Modified.
+    #[default]
+    Default,
+    /// Name, Ext, Dimensions, Taken, Size.
+    Media,
+    /// Name, Ext, Size, Modified, Attributes.
+    Permissions,
+    /// Name, Ext, Git, Size, Modified. The Git cells come from
+    /// [`WindowResult::git`], present only while Git integration is on.
+    Git,
+}
+
+impl ColumnSetId {
+    /// Settings-file and CLI spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Media => "media",
+            Self::Permissions => "permissions",
+            Self::Git => "git",
+        }
+    }
+}
+
+/// Thumbnail edge size preset (`ui.thumbnail_size`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ThumbnailSize {
+    /// 64 px.
+    Small,
+    /// 128 px.
+    #[default]
+    Medium,
+    /// 256 px.
+    Large,
+}
+
+impl ThumbnailSize {
+    /// Settings-file and CLI spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Small => "small",
+            Self::Medium => "medium",
+            Self::Large => "large",
+        }
+    }
+
+    /// Longest edge of a decoded thumbnail, in pixels.
+    pub fn pixels(self) -> u32 {
+        match self {
+            Self::Small => 64,
+            Self::Medium => 128,
+            Self::Large => 256,
+        }
+    }
+}
+
+/// Lazily read cell state for one visible row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaCell {
+    /// A background read is queued or running. Re-query after
+    /// [`Event::EnrichmentChanged`].
+    Pending,
+    /// Header read finished. Absent fields were not in the file.
+    Ready {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u32>,
+        /// EXIF capture date, `YYYY-MM-DD`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        taken: Option<String>,
+    },
+}
+
+/// Extra column cells for one row, aligned with [`WindowResult::rows`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ColumnCells {
+    /// Dimensions/Taken. `None` for directories, the parent row, and files
+    /// that are not images by extension.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<MediaCell>,
+    /// Attribute letters from the listing's own metadata (`r` read-only,
+    /// `h` hidden, `s` system, `x` executable, `l` link), `-` per unknown or
+    /// unset flag. Never a disk read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attributes: Option<String>,
+}
+
+/// Column-set decoration for a directory window. Present when the tab's
+/// column set is not [`ColumnSetId::Default`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ColumnWindow {
+    pub set: ColumnSetId,
+    /// Aligned with [`WindowResult::rows`].
+    pub cells: Vec<ColumnCells>,
+}
+
+/// Thumbnail state for one visible row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ThumbnailCell {
+    /// Decode queued or running. Re-query after [`Event::EnrichmentChanged`].
+    Pending,
+    /// Decoded; fetch the PNG with [`Query::Thumbnail`].
+    Ready {
+        key: String,
+        width: u32,
+        height: u32,
+    },
+    /// Not decodable (corrupt, too large, unsupported). Show the file-type
+    /// icon; core does not retry until the file changes.
+    Unavailable,
+}
+
+/// Thumbnail decoration for a directory window in [`PaneViewMode::Thumbnails`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ThumbnailWindow {
+    pub size: ThumbnailSize,
+    /// Aligned with [`WindowResult::rows`]. `None` for directories, the
+    /// parent row, and non-image files: show the file-type icon.
+    pub cells: Vec<Option<ThumbnailCell>>,
+}
+
+/// One cached thumbnail, answering [`Query::Thumbnail`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ThumbnailImage {
+    pub key: String,
+    pub width: u32,
+    pub height: u32,
+    /// PNG bytes.
+    pub png: Vec<u8>,
+}
+
 /// Git data for an ordinary directory window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GitWindow {
@@ -6440,6 +6602,12 @@ pub struct WindowResult {
     /// Local SVN working-copy status when the SVN integration is enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub svn: Option<Box<SvnWindow>>,
+    /// Extra column cells when the tab's column set is not `default`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<Box<ColumnWindow>>,
+    /// Thumbnail states when the tab is in [`PaneViewMode::Thumbnails`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnails: Option<Box<ThumbnailWindow>>,
     /// Identity of the listing or find session, unique within this core process.
     /// Pair with generation when acting on rendered rows. Zero means a legacy
     /// or bare-table window and cannot authorize a file export.
@@ -6593,6 +6761,20 @@ pub struct TabSnapshot {
     /// Bounded cached flag: external SVN quick actions are available for this tab's directory.
     #[serde(default)]
     pub svn_quick_actions_available: bool,
+    /// Details or Thumbnails (`view.thumbnails_toggle`). Defaulted (additive).
+    #[serde(default)]
+    pub view_mode: PaneViewMode,
+    /// Active column set (`view.column_set`). Defaulted (additive).
+    #[serde(default)]
+    pub column_set: ColumnSetId,
+    /// Grid columns last reported with `view.grid_columns`; `Up`/`Down` step
+    /// by this many entries in Thumbnails mode.
+    #[serde(default = "default_grid_columns")]
+    pub grid_columns: u32,
+}
+
+fn default_grid_columns() -> u32 {
+    4
 }
 
 /// One pane column's tab strip — answers part of [`Query::Workspace`].
@@ -8656,6 +8838,19 @@ pub struct UiSettingsSnapshot {
     /// Ordered list of pinned command / user-command IDs on the toolbar (`[ui] pinned_commands`).
     #[serde(default)]
     pub pinned_commands: Vec<String>,
+    /// Thumbnail edge preset for Thumbnails view; default `medium`.
+    #[serde(default)]
+    pub thumbnail_size: ThumbnailSize,
+    /// In-memory thumbnail cache cap in MiB (`8..=1024`); default `64`.
+    #[serde(default = "default_thumbnail_cache_max_mb")]
+    pub thumbnail_cache_max_mb: u32,
+    /// Column set a new tab starts with; default `default`.
+    #[serde(default)]
+    pub default_column_set: ColumnSetId,
+}
+
+fn default_thumbnail_cache_max_mb() -> u32 {
+    64
 }
 
 /// Tint colour for hovered file rows in the desktop panes (`[ui] row_hover_color`).
@@ -8960,6 +9155,16 @@ pub struct SettingsUpdateExtras {
     /// Tint colour for hovered file rows (`subtle | teal | green | purple | rose`). Core validates the choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row_hover_color: Option<String>,
+    /// `[ui] thumbnail_size` — `small | medium | large`. Core validates the choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_size: Option<String>,
+    /// `[ui] thumbnail_cache_max_mb` — `8..=1024`. Signed so out-of-range
+    /// values earn a typed range error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_cache_max_mb: Option<i64>,
+    /// `[ui] default_column_set` — `default | media | permissions | git`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_column_set: Option<String>,
     /// Archive password retention. Core validates the input and names the allowed choices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remember_passwords: Option<String>,
@@ -10670,6 +10875,8 @@ mod tests {
             quick_search: None,
             usage: None,
             svn: None,
+            columns: None,
+            thumbnails: None,
             git: None,
             initial_read_count: None,
             file_colors_recheck_at: None,
@@ -10723,6 +10930,8 @@ mod tests {
             quick_search: None,
             usage: None,
             svn: None,
+            columns: None,
+            thumbnails: None,
             git: None,
             initial_read_count: None,
             file_colors_recheck_at: None,
@@ -10754,6 +10963,8 @@ mod tests {
                 quick_search: None,
                 usage: None,
                 svn: None,
+                columns: None,
+                thumbnails: None,
                 git: None,
                 initial_read_count: None,
                 file_colors_recheck_at: None,
@@ -10788,6 +10999,8 @@ mod tests {
             quick_search: None,
             usage: None,
             svn: None,
+            columns: None,
+            thumbnails: None,
             git: None,
             initial_read_count: None,
             file_colors_recheck_at: None,
@@ -10813,6 +11026,8 @@ mod tests {
             quick_search: None,
             usage: None,
             svn: None,
+            columns: None,
+            thumbnails: None,
             git: None,
             initial_read_count: None,
             file_colors_recheck_at: None,
@@ -11230,6 +11445,9 @@ mod tests {
                     locked: false,
                     git_quick_actions_available: false,
                     svn_quick_actions_available: false,
+                    view_mode: crate::PaneViewMode::Details,
+                    column_set: crate::ColumnSetId::Default,
+                    grid_columns: 4,
                 }],
                 active_tab: TabId::new(1),
             },
@@ -11248,6 +11466,9 @@ mod tests {
                     locked: false,
                     git_quick_actions_available: false,
                     svn_quick_actions_available: false,
+                    view_mode: crate::PaneViewMode::Details,
+                    column_set: crate::ColumnSetId::Default,
+                    grid_columns: 4,
                 }],
                 active_tab: TabId::new(2),
             },
@@ -12440,6 +12661,8 @@ selection_context: None,
 quick_search: None,
                 usage: None,
                 svn: None,
+                columns: None,
+                thumbnails: None,
                 git: None,
                 initial_read_count: None,
                 file_colors_recheck_at: None,
@@ -12487,6 +12710,9 @@ quick_search: None,
                         locked: false,
                         git_quick_actions_available: false,
                         svn_quick_actions_available: false,
+                        view_mode: crate::PaneViewMode::Details,
+                        column_set: crate::ColumnSetId::Default,
+                        grid_columns: 4,
                     }],
                     active_tab: TabId::new(1),
                 },
@@ -12505,6 +12731,9 @@ quick_search: None,
                         locked: false,
                         git_quick_actions_available: false,
                         svn_quick_actions_available: false,
+                        view_mode: crate::PaneViewMode::Details,
+                        column_set: crate::ColumnSetId::Default,
+                        grid_columns: 4,
                     }],
                     active_tab: TabId::new(2),
                 },
@@ -12828,6 +13057,9 @@ transport: Default::default(),
                     row_hover_color: RowHoverColorChoice::Subtle,
                     column_widths: None,
                     pinned_commands: Vec::new(),
+                    thumbnail_size: crate::ThumbnailSize::Medium,
+                    thumbnail_cache_max_mb: 64,
+                    default_column_set: crate::ColumnSetId::Default,
                 },
                 keymap: KeymapSettingsSnapshot {
 quick_search: Default::default(),
@@ -12947,6 +13179,8 @@ selection_context: None,
 quick_search: None,
                     usage: None,
                     svn: None,
+                    columns: None,
+                    thumbnails: None,
                     git: None,
                     initial_read_count: None,
                     file_colors_recheck_at: None,
@@ -13331,6 +13565,8 @@ selection_context: None,
 quick_search: None,
                 usage: None,
                 svn: None,
+                columns: None,
+                thumbnails: None,
                 git: None,
                 initial_read_count: None,
                 file_colors_recheck_at: None,
@@ -14157,6 +14393,9 @@ quick_search: None,
             row_hover_color: RowHoverColorChoice::Subtle,
             column_widths: None,
             pinned_commands: Vec::new(),
+            thumbnail_size: crate::ThumbnailSize::Medium,
+            thumbnail_cache_max_mb: 64,
+            default_column_set: crate::ColumnSetId::Default,
         };
         let value = serde_json::to_value(&ui).expect("serialize snapshot");
         assert_eq!(
@@ -14207,6 +14446,9 @@ quick_search: None,
                 row_hover_color: RowHoverColorChoice::Subtle,
                 column_widths: None,
                 pinned_commands: Vec::new(),
+                thumbnail_size: crate::ThumbnailSize::Medium,
+                thumbnail_cache_max_mb: 64,
+                default_column_set: crate::ColumnSetId::Default,
             },
             keymap: KeymapSettingsSnapshot {
                 quick_search: Default::default(),
@@ -14344,6 +14586,9 @@ quick_search: None,
                 row_hover_color: RowHoverColorChoice::Subtle,
                 column_widths: None,
                 pinned_commands: Vec::new(),
+                thumbnail_size: crate::ThumbnailSize::Medium,
+                thumbnail_cache_max_mb: 64,
+                default_column_set: crate::ColumnSetId::Default,
             },
             keymap: KeymapSettingsSnapshot {
                 quick_search: Default::default(),
@@ -14551,6 +14796,8 @@ quick_search: None,
             quick_search: None,
             usage: None,
             svn: None,
+            columns: None,
+            thumbnails: None,
             git: None,
             initial_read_count: None,
             file_colors_recheck_at: None,
@@ -14578,6 +14825,8 @@ quick_search: None,
             quick_search: None,
             usage: None,
             svn: None,
+            columns: None,
+            thumbnails: None,
             git: None,
             initial_read_count: None,
             file_colors_recheck_at: None,
@@ -15104,6 +15353,8 @@ quick_search: None,
             quick_search: None,
             usage: Some(Box::new(usage)),
             svn: None,
+            columns: None,
+            thumbnails: None,
             git: None,
             initial_read_count: None,
             file_colors_recheck_at: None,
