@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js";
 import type { MultiRenamePreviewRow } from "../generated/api";
 import { Glyph } from "./Glyph";
 import { rowStatusClass, type MultiRenameSnapshot, type MultiRenameRulesState } from "./multirename";
@@ -100,6 +100,8 @@ export function RenamePreview(props: {
     setOffset(to);
     if (scroll) scroll.scrollTop = 0;
   }
+  // The footer can also change the filter. Always start with the first match.
+  createEffect(on(() => props.filter, () => go(0), { defer: true }));
   function finish(index: number, value?: string) {
     if (props.editing !== index) return;
     props.setEditing(null);
@@ -121,10 +123,7 @@ export function RenamePreview(props: {
                 data-testid={`multi-rename-filter-${filter}`}
                 classList={{ "mr-problem": filter === "issues" && props.counts.issues > 0 }}
                 aria-pressed={props.filter === filter}
-                onClick={() => {
-                  props.select(filter);
-                  go(0);
-                }}
+                onClick={() => props.select(filter)}
               >
                 {{ all: "All", changes: "Changes", issues: "Issues" }[filter]} <b>{props.counts[filter]}</b>
               </button>

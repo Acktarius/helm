@@ -30,7 +30,7 @@ function executed(commands: Command[], id: string) {
   }
 }
 
-async function mount(answer?: (query: Query, commands: Command[]) => QueryResult | undefined) {
+async function mount(answer?: (query: Query, commands: Command[]) => QueryResult | undefined, previousJob?: number) {
   const commands: Command[] = [];
   const controller = createMultiRenameController({
     query: async (q): Promise<QueryResult> =>
@@ -52,7 +52,9 @@ async function mount(answer?: (query: Query, commands: Command[]) => QueryResult
       commands.push(c);
       return null;
     },
-    undo: () => undefined,
+    undo: () => previousJob && !executed(commands, "file.undo") ?
+      { state: "Ready", source_job_id: previousJob, operation_label: "multi-rename", disabled_reason: null } :
+      { state: "Empty", source_job_id: null, operation_label: null, disabled_reason: null },
     refreshUndo: async () => ({ state: "Empty", source_job_id: null, operation_label: null, disabled_reason: null }),
   });
   await controller.preview();
@@ -187,11 +189,13 @@ it("saves current rules under the typed name and removes a selected preset", asy
     args: { name: "numbered", rules: { mask: "[N]_[C].[E]", search: "", replace: "",
       regex: false, counter_start: 1, counter_step: 1, counter_width: 1, case: "none" } },
   } });
+  host.querySelector<HTMLButtonElement>(".mr-bar .mr-picker > button")!.click();
   const presets = host.querySelector<HTMLSelectElement>('[data-testid="multi-rename-presets"]')!;
   expect(presets.options[1]?.text).toBe("numbered");
   presets.value = "numbered";
   presets.dispatchEvent(new Event("change", { bubbles: true }));
   await settle();
+  expect(presets.closest("[hidden]")).toBeNull();
   host.querySelector<HTMLButtonElement>('[data-testid="multi-rename-preset-delete"]')!.click();
   await settle();
   expect(commands).toContainEqual({ Execute: {
@@ -304,4 +308,34 @@ it("keeps off-page issues in the Rename gate and Escape cancels an inline change
   expect(escape.defaultPrevented).toBe(true);
   expect(control("after-100").textContent).toBe("FILE100");
   expect(commands).toHaveLength(1);
+});
+
+it("starts the footer issue filter at the first page", async () => {
+  const { host } = await mount(q => q === "MultiRenamePreview" ? {
+    MultiRenamePreview: {
+      apply_job_id: null, apply_job_completed: false, undo_slot_armed: false,
+      rows: Array.from({ length: 101 }, (_, i) => ({
+        source: "file" + i, destination: "same", status: "collision",
+      })),
+    },
+  } : undefined);
+  host.querySelector<HTMLButtonElement>(".mr-pages button:last-child")!.click();
+  expect(host.querySelector("tbody tr")?.getAttribute("data-testid")).toBe("multi-rename-row-100");
+  host.querySelector<HTMLButtonElement>(".mr-summary button")!.click();
+  expect(host.querySelector("tbody tr")?.getAttribute("data-testid")).toBe("multi-rename-row-0");
+});
+
+it("shows when Undo is spent after reopening", async () => {
+  const { host } = await mount(q => q === "MultiRenamePreview" ? {
+    MultiRenamePreview: {
+      apply_job_id: 7, apply_job_completed: true, undo_slot_armed: true,
+      rows: [{ source: "a", destination: "a", status: "unchanged" }],
+    },
+  } : undefined, 7);
+  const undo = host.querySelector<HTMLButtonElement>('[data-testid="multi-rename-undo"]')!;
+  expect(undo.disabled).toBe(false);
+  undo.click();
+  await settle();
+  expect(undo.disabled).toBe(true);
+  expect(host.querySelector(".mr-summary")?.textContent).toContain("already been used");
 });

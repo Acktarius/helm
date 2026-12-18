@@ -63,6 +63,7 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
   const [editing, setEditing] = createSignal<number | null>(null);
   const [filter, setFilter] = createSignal<"all" | "issues" | "changes">("all");
   const [invalid, setInvalid] = createSignal(new Set<string>());
+  const [undoRequested, setUndoRequested] = createSignal(false);
   const [submittedJob, setSubmittedJob] = createSignal<number | null>(null);
   let formRef: HTMLFormElement | undefined;
   let presetRef: HTMLButtonElement | undefined;
@@ -76,7 +77,7 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
   }
 
   function resetControls() {
-    setPopup(null);
+    setUndoRequested(false);
     setFilter("all");
     setEditing(null);
     setInvalid(new Set<string>());
@@ -89,7 +90,7 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
     }
     setTick((n) => n + 1);
     setSearchOpen(!!rules().search || !!rules().replace || rules().regex);
-    maskInputRef?.focus();
+    if (popup() !== "presets") maskInputRef?.focus();
   }
 
   function dismiss(event: Event) {
@@ -165,6 +166,7 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
   }
 
   function onRuleInput() {
+    setUndoRequested(false);
     setSelectedPreset("");
     setSubmittedJob(null);
     void run(() => controller.preview());
@@ -266,6 +268,7 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
     setSubmitting(true);
     try {
       await controller.undo();
+      setUndoRequested(true);
       const deadline = performance.now() + 60_000;
       while (!closed && performance.now() < deadline) {
         await controller.refresh();
@@ -665,7 +668,7 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
             when={snap().error}
             fallback={
               <Show
-                when={submittedJob() !== null}
+                when={submittedJob() !== null || undoRequested()}
                 fallback={
                   <Show
                     when={applyReason()}
@@ -685,7 +688,7 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
                   </Show>
                 }
               >
-                {jobLabel() ?? "Rename submitted"}
+                <Show when={!undoRequested()}>{jobLabel() ?? "Rename submitted"}</Show>
                 <Show when={undoReason()}>
                   <span data-testid="multi-rename-undo-reason">{undoReason()}</span>
                 </Show>
