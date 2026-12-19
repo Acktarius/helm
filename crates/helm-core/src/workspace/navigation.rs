@@ -459,8 +459,12 @@ impl Workspace {
         // here could have removed the tab (no other borrow of `self` was
         // live), so this lookup cannot fail.
         let has_parent = parent_target_of(&self.mounts, &target).is_some();
+        let auto = self.enrichment.auto_view;
         if let Some(tab) = self.column_mut(side).tab_mut(index) {
             tab.apply_navigation(target, new_session, mode);
+            if tab.view.mode == helm_api::PaneViewMode::Timeline {
+                tab.sync_timeline(auto);
+            }
             tab.set_remote_identity(remote);
             tab.set_git_revision(preserved_rev);
             tab.set_has_parent(has_parent);
@@ -1069,6 +1073,7 @@ impl Workspace {
             self.sort_fed_view(key, direction);
             return Ok(());
         }
+        let timeline = self.pane_layout(self.active_tab()) == helm_api::PaneViewMode::Timeline;
         self.clear_keyboard_range_session();
         let tab = self.active_tab_mut();
         let file = tab.file_mut()?;
@@ -1077,6 +1082,11 @@ impl Workspace {
         // `Tab::context_revision`.
         file.touch_context();
         tab.preferred_sort = Some((key, direction));
+        if timeline {
+            // set_sort already replaced the Timeline order in one rebuild.
+            tab.view.mode = helm_api::PaneViewMode::Details;
+            self.enrichment.notify(self.active_tab().id());
+        }
         Ok(())
     }
 
@@ -1132,7 +1142,7 @@ impl Workspace {
                             .active()
                             .file()?
                             .session()
-                            .sort(),
+                            .display_order(),
                     )
                 };
                 if let Some((_, current_direction)) =

@@ -321,6 +321,13 @@ impl Workspace {
         };
         let column_set = self.tab_column_set(found);
         window.view_mode = self.pane_layout(found);
+        if window.view_mode == helm_api::PaneViewMode::Timeline {
+            window.timeline = Some(super::timeline::groups(
+                &window.rows,
+                self.find_time.wall.now_unix_seconds(),
+                self.find_time.zone(),
+            ));
+        }
         let thumbnails = (window.view_mode == helm_api::PaneViewMode::Thumbnails)
             .then_some(self.enrichment.thumbnail_size);
         // The common case: nothing to decorate. Skip the per-row name and

@@ -515,6 +515,7 @@ pub struct ListingTable {
     pending_view: Vec<EntryId>,
     /// Active sort key/direction; default `(Name, Asc)`.
     sort: (SortKey, SortDirection),
+    timeline: bool,
     /// Active filter pattern/mode, if any (Task 4.3). See struct invariants.
     filter_state: Option<FilterState>,
     /// Active filtered view — a subset of `view` in the same order, or
@@ -604,6 +605,7 @@ impl ListingTable {
             view: Vec::new(),
             pending_view: Vec::new(),
             sort: (SortKey::Name, SortDirection::Asc),
+            timeline: false,
             filter_state: None,
             filtered: None,
             show_hidden: false,
@@ -768,7 +770,7 @@ impl ListingTable {
         }
         let pending = std::mem::take(&mut self.pending_view);
         if self.view.is_empty() {
-            let (key, direction) = self.sort;
+            let (key, direction) = self.display_order();
             let columns = &self.columns;
             // Fast path for already-ordered streams (e.g. NTFS B-tree returns):
             // verify order in one scan and move `pending` straight into `view`
@@ -822,7 +824,7 @@ impl ListingTable {
     /// *same* comparator ([`Self::merge_into_filtered`]) rather than by
     /// re-deriving it from the whole merged view.
     fn merge_into_view(&mut self, mut landed: Vec<EntryId>) {
-        let (key, direction) = self.sort;
+        let (key, direction) = self.display_order();
 
         // Task 5.1 (Trap B): a landed id that fails the hidden-entry
         // visibility predicate is dropped here, before it ever reaches
@@ -889,7 +891,7 @@ impl ListingTable {
     /// ordered by the same total order as `view` and can take the identical
     /// splice.
     fn merge_into_filtered(&mut self, landed: &[EntryId]) {
-        let (key, direction) = self.sort;
+        let (key, direction) = self.display_order();
         let Some(state) = self.filter_state.as_ref() else {
             return;
         };
@@ -1111,6 +1113,7 @@ impl ListingTable {
                 svn: None,
                 columns: None,
                 view_mode: Default::default(),
+                timeline: None,
                 thumbnails: None,
                 git: None,
                 initial_read_count: None,
@@ -1149,6 +1152,7 @@ impl ListingTable {
             svn: None,
             columns: None,
             view_mode: Default::default(),
+            timeline: None,
             thumbnails: None,
             git: None,
             initial_read_count: None,
@@ -1438,11 +1442,31 @@ impl ListingTable {
     /// ties on `Ext`/`Size`/`Mtime` always break by natural
     /// case-insensitive name ascending, regardless of `direction`.
     pub fn set_sort(&mut self, key: SortKey, direction: SortDirection) {
+        self.timeline = false;
         self.sort = (key, direction);
         self.rebuild_view();
     }
 
-    /// Current active sort key/direction (default `(Name, Asc)`).
+    /// Keep the user's sort for navigation and persistence. All incremental
+    /// updates and rebuilds must use the same temporary Timeline order.
+    pub(crate) fn display_order(&self) -> (SortKey, SortDirection) {
+        if self.timeline {
+            (SortKey::Mtime, SortDirection::Desc)
+        } else {
+            self.sort
+        }
+    }
+
+    pub(crate) fn set_timeline(&mut self, enabled: bool) -> bool {
+        if self.timeline == enabled {
+            return false;
+        }
+        self.timeline = enabled;
+        self.rebuild_view();
+        true
+    }
+
+    /// Preferred sort retained when Timeline is active (default `(Name, Asc)`).
     pub fn sort(&self) -> (SortKey, SortDirection) {
         self.sort
     }
@@ -1498,7 +1522,7 @@ impl ListingTable {
     /// into `view` at the returned index rather than re-sorting from
     /// scratch.
     pub fn view_insert_position(&self, id: EntryId) -> usize {
-        let (key, direction) = self.sort;
+        let (key, direction) = self.display_order();
         self.view.partition_point(|existing| {
             view_order_total(&self.columns, key, direction, *existing, id) != Ordering::Greater
         })
@@ -2235,7 +2259,7 @@ impl ListingTable {
         {
             self.rebuild_count.0 += 1;
         }
-        let (key, direction) = self.sort;
+        let (key, direction) = self.display_order();
         let show_hidden = self.show_hidden;
         let columns = &self.columns;
 
@@ -4184,6 +4208,33 @@ mod tests {
         // Size order reverses, but the size-10 tie still breaks name-asc
         // (alpha before bravo) rather than also reversing.
         assert_eq!(desc, vec!["alpha", "bravo", "zulu"]);
+    }
+
+    #[test]
+    fn timeline_keeps_batches_and_watch_inserts_sorted_through_a_filter() {
+        let mut table = ListingTable::empty();
+        table.set_timeline(true);
+        table.insert_batch([
+            file_entry_with_mtime("a.txt", 1, Some(10)),
+            file_entry_with_mtime("b.txt", 1, Some(20)),
+        ]);
+        table.set_filter("*.txt");
+        table.insert_batch([
+            file_entry_with_mtime("c.txt", 1, Some(30)),
+            file_entry_with_mtime("hidden.md", 1, Some(50)),
+        ]);
+        table.insert_sorted(file_entry_with_mtime("d.txt", 1, Some(25)));
+        let names = |table: &ListingTable| {
+            table
+                .query_window(0, 10)
+                .rows
+                .into_iter()
+                .map(|row| row.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&table), ["c.txt", "d.txt", "b.txt", "a.txt"]);
+        table.set_timeline(false);
+        assert_eq!(names(&table), ["a.txt", "b.txt", "c.txt", "d.txt"]);
     }
 
     #[test]

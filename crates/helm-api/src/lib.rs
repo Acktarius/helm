@@ -6382,6 +6382,25 @@ pub enum PaneViewMode {
     Tiles,
     /// One row per entry with proportional disk usage.
     SpaceUsage,
+    /// Files grouped by local modification date, newest first.
+    Timeline,
+}
+
+/// Calendar group for one entry in a Timeline window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TimelineGroup {
+    Parent,
+    Folders,
+    Future,
+    Today,
+    Yesterday,
+    ThisWeek,
+    LastWeek,
+    ThisMonth,
+    LastMonth,
+    Older,
+    Unknown,
 }
 
 impl PaneViewMode {
@@ -6625,6 +6644,9 @@ pub struct WindowResult {
     /// Effective folder layout for this window. Older windows imply Details.
     #[serde(default, skip_serializing_if = "PaneViewMode::is_details")]
     pub view_mode: PaneViewMode,
+    /// One group per returned row, only in Timeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<Vec<TimelineGroup>>,
     /// Thumbnail states when the tab is in [`PaneViewMode::Thumbnails`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnails: Option<Box<ThumbnailWindow>>,
@@ -10903,6 +10925,7 @@ mod tests {
             svn: None,
             columns: None,
             view_mode: Default::default(),
+            timeline: None,
             thumbnails: None,
             git: None,
             initial_read_count: None,
@@ -10959,6 +10982,7 @@ mod tests {
             svn: None,
             columns: None,
             view_mode: Default::default(),
+            timeline: None,
             thumbnails: None,
             git: None,
             initial_read_count: None,
@@ -10993,6 +11017,7 @@ mod tests {
                 svn: None,
                 columns: None,
                 view_mode: Default::default(),
+                timeline: None,
                 thumbnails: None,
                 git: None,
                 initial_read_count: None,
@@ -11030,6 +11055,7 @@ mod tests {
             svn: None,
             columns: None,
             view_mode: Default::default(),
+            timeline: None,
             thumbnails: None,
             git: None,
             initial_read_count: None,
@@ -11058,6 +11084,7 @@ mod tests {
             svn: None,
             columns: None,
             view_mode: Default::default(),
+            timeline: None,
             thumbnails: None,
             git: None,
             initial_read_count: None,
@@ -12694,6 +12721,7 @@ quick_search: None,
                 svn: None,
                 columns: None,
                 view_mode: Default::default(),
+                timeline: None,
                 thumbnails: None,
                 git: None,
                 initial_read_count: None,
@@ -13214,6 +13242,7 @@ quick_search: None,
                     svn: None,
                     columns: None,
                     view_mode: Default::default(),
+                    timeline: None,
                     thumbnails: None,
                     git: None,
                     initial_read_count: None,
@@ -13601,6 +13630,7 @@ quick_search: None,
                 svn: None,
                 columns: None,
                 view_mode: Default::default(),
+                timeline: None,
                 thumbnails: None,
                 git: None,
                 initial_read_count: None,
@@ -14836,6 +14866,7 @@ quick_search: None,
             svn: None,
             columns: None,
             view_mode: Default::default(),
+            timeline: None,
             thumbnails: None,
             git: None,
             initial_read_count: None,
@@ -14866,6 +14897,7 @@ quick_search: None,
             svn: None,
             columns: None,
             view_mode: Default::default(),
+            timeline: None,
             thumbnails: None,
             git: None,
             initial_read_count: None,
@@ -15395,6 +15427,7 @@ quick_search: None,
             svn: None,
             columns: None,
             view_mode: Default::default(),
+            timeline: None,
             thumbnails: None,
             git: None,
             initial_read_count: None,

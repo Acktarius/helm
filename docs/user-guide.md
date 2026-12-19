@@ -1118,8 +1118,8 @@ omitted subfolders.
 ### Folder views and column sets
 
 Open **Change view** beside the filter icon on either pane’s path bar. The
-checkmark shows that tab’s current layout. Switching keeps the cursor,
-marked files and sort order.
+checkmark shows that tab’s current layout. Switching keeps the cursor
+and marked files. Timeline temporarily changes the sort order.
 
 | View | What you see |
 | --- | --- |
@@ -1127,7 +1127,15 @@ marked files and sort order.
 | **Compact** | Multiple columns of filenames. Entries flow across each row. |
 | **Tiles** | A larger file-type icon alongside the filename, size and last modified date. |
 | **Thumbnails** | Picture previews with names underneath. **Ctrl+Shift+F1** opens this view or returns to Details. |
+| **Timeline** | Folders first, then files grouped by when they were last modified, newest first. |
 | **Space usage** | A horizontal bar, percentage and size for each measured item. Choosing it on a local disk uses a covering scan or starts a [folder space scan](#folder-space-usage). |
+
+**Timeline** uses local dates. Today and Yesterday take precedence over This
+week and Last week. Weeks start on Monday. Remaining files fall under This
+month, Last month or Older. Future dates and missing timestamps appear as
+Future and Unknown date. The labels share the file rows, so the arrow keys
+still move from one entry to the next. Switching views restores your previous
+sort. Choosing a sort in Timeline opens Details with that sort.
 
 **Settings → General → Choose folder views automatically** is off by default.
 When on, folder names are matched without regard to case. Pictures, Photos,
@@ -1168,8 +1176,9 @@ In the terminal the extra column is the last one in the row; in the CLI,
 filled.
 
 In a CLI workspace, use `exec view.details`, `exec view.compact`,
-`exec view.tiles`, `exec view.thumbnails` or `exec view.space_usage`.
+`exec view.tiles`, `exec view.thumbnails`, `exec view.timeline` or `exec view.space_usage`.
 `query window left` reports `view_mode` for layouts other than Details.
+In Timeline, the `timeline` array gives the group for each returned entry.
 Use `wait-usage` before reading the completed scan.
 
 ## Command Dock

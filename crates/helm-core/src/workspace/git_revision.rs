@@ -543,6 +543,7 @@ impl Workspace {
         self.bus.spawn_pump(side, id, session.events());
         self.before_favorite_health_route_change(id);
         self.unregister_tab_usage(id);
+        let auto = self.enrichment.auto_view;
         let tab = match self.column_mut(side).tab_mut(index) {
             Some(tab) => tab,
             None => {
@@ -555,6 +556,9 @@ impl Workspace {
             }
         };
         tab.apply_navigation(target, session, mode);
+        if tab.view.mode == helm_api::PaneViewMode::Timeline {
+            tab.sync_timeline(auto);
+        }
         tab.set_git_revision(Some(tab_rev));
         tab.set_has_parent(has_parent);
         self.size_jobs.remove(&id);

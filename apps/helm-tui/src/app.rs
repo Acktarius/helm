@@ -14178,7 +14178,10 @@ impl App {
         if self.perform_place_activation(id, &args)?.is_some() {
             return Ok(());
         }
-        if matches!(id, "view.compact" | "view.tiles" | "view.space_usage") {
+        if matches!(
+            id,
+            "view.compact" | "view.tiles" | "view.timeline" | "view.space_usage"
+        ) {
             self.place_notice = Some("This layout is available in the desktop app.".into());
             return Ok(());
         }
@@ -16039,6 +16042,7 @@ mod tests {
                                 svn: None,
                                 columns: None,
                                 view_mode: Default::default(),
+                                timeline: None,
                                 thumbnails: None,
                                 git: None,
                                 initial_read_count: None,
@@ -23750,6 +23754,7 @@ theme = \"dark\"
                     svn: None,
                     columns: None,
                     view_mode: Default::default(),
+                    timeline: None,
                     thumbnails: None,
                     git: None,
                     initial_read_count: None,
@@ -24463,6 +24468,7 @@ record_recent_folders = false
                 svn: None,
                 columns: None,
                 view_mode: Default::default(),
+                timeline: None,
                 thumbnails: None,
                 git: None,
                 initial_read_count: None,
@@ -30529,6 +30535,7 @@ record_recent_folders = false
             svn: None,
             columns: None,
             view_mode: Default::default(),
+            timeline: None,
             thumbnails: None,
             git: None,
             initial_read_count: None,
@@ -30577,6 +30584,7 @@ record_recent_folders = false
             svn: None,
             columns: None,
             view_mode: Default::default(),
+            timeline: None,
             thumbnails: None,
             git: None,
             initial_read_count: None,

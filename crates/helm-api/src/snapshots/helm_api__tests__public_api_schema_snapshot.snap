@@ -27796,6 +27796,13 @@ expression: rendered
           "enum": [
             "space_usage"
           ]
+        },
+        {
+          "description": "Files grouped by local modification date, newest first.",
+          "type": "string",
+          "enum": [
+            "timeline"
+          ]
         }
       ]
     },
@@ -38382,6 +38389,23 @@ expression: rendered
         }
       }
     },
+    "TimelineGroup": {
+      "description": "Calendar group for one entry in a Timeline window.",
+      "type": "string",
+      "enum": [
+        "parent",
+        "folders",
+        "future",
+        "today",
+        "yesterday",
+        "this_week",
+        "last_week",
+        "this_month",
+        "last_month",
+        "older",
+        "unknown"
+      ]
+    },
     "Timing": {
       "description": "Elapsed/rate/ETA facts computed at read time — wire mirror of `helm_ops::Timing`. `eta_ms` is milliseconds for the same reason [`ElapsedTime`] avoids `Duration` on the wire.",
       "type": "object",
@@ -41856,6 +41880,16 @@ expression: rendered
               "type": "null"
             }
           ]
+        },
+        "timeline": {
+          "description": "One group per returned row, only in Timeline.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/definitions/TimelineGroup"
+          }
         },
         "total": {
           "type": "integer",

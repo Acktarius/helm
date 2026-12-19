@@ -1324,6 +1324,7 @@ impl FindSession {
             svn: None,
             columns: None,
             view_mode: Default::default(),
+            timeline: None,
             thumbnails: None,
             git: None,
             initial_read_count: None,

@@ -1546,7 +1546,21 @@ impl ListingSession {
         self.shared.bump_and_emit_locked(&table);
     }
 
-    /// Current active sort key/direction.
+    pub(crate) fn set_timeline(&self, enabled: bool) -> bool {
+        let mut table = lock_or_recover(&self.shared.table);
+        let changed = table.set_timeline(enabled);
+        if changed {
+            self.shared.bump_and_emit_locked(&table);
+        }
+        changed
+    }
+
+    /// Ordering shown in the pane, including the temporary Timeline order.
+    pub(crate) fn display_order(&self) -> (SortKey, SortDirection) {
+        lock_or_recover(&self.shared.table).display_order()
+    }
+
+    /// User sort retained for navigation and session persistence.
     pub fn sort(&self) -> (SortKey, SortDirection) {
         lock_or_recover(&self.shared.table).sort()
     }

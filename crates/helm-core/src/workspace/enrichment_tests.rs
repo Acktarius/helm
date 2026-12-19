@@ -422,6 +422,71 @@ fn toggling_view_mode_keeps_cursor_and_selection() {
 }
 
 #[test]
+fn timeline_keeps_identity_and_restores_sort_after_navigation() {
+    let mut f = fixture(|b| {
+        b.file("/photos/a", 1)
+            .file("/photos/b", 2)
+            .file("/docs/a", 1)
+            .file("/docs/b", 2)
+    });
+    f.ws.set_sort(crate::SortKey::Size, crate::SortDirection::Desc)
+        .expect("sort");
+    f.ws.toggle_selection_at(1).expect("mark b");
+    f.ws.set_pane_layout(PaneViewMode::Timeline)
+        .expect("timeline");
+    let win = f.window(3);
+    assert_eq!(win.view_mode, PaneViewMode::Timeline);
+    let chrome = f.ws.pane_chrome(f.tab()).expect("chrome");
+    assert_eq!(chrome.sort_key, helm_api::SortKey::Mtime);
+    assert_eq!(chrome.sort_direction, helm_api::SortDirection::Desc);
+    let row = &win.rows[win.cursor_index.expect("cursor") as usize];
+    assert_eq!(row.name, "b");
+    assert!(row.selected);
+    let slice = f.ws.query_list_window(f.tab(), 1, 1).expect("slice");
+    assert_eq!(
+        slice.timeline.as_deref(),
+        Some(&win.timeline.expect("groups")[1..2])
+    );
+    assert!(slice.thumbnails.is_none());
+    assert_eq!(f.reads(), 0);
+    f.ws.navigate(PaneSide::Left, VPath::parse("/docs").expect("path"))
+        .expect("navigate");
+    f.wait_listed();
+    assert_eq!(f.window(3).view_mode, PaneViewMode::Timeline);
+    f.ws.set_pane_layout(PaneViewMode::Details)
+        .expect("restore");
+    assert_eq!(f.window(3).rows[1].name, "b");
+    f.ws.set_pane_layout(PaneViewMode::Timeline)
+        .expect("timeline");
+    f.ws.set_sort(crate::SortKey::Name, crate::SortDirection::Asc)
+        .expect("sort");
+    let sorted = f.window(3);
+    assert_eq!(sorted.rows[1].name, "a");
+    assert!(sorted.timeline.is_none());
+    assert_eq!(sorted.view_mode, PaneViewMode::Details);
+}
+
+#[test]
+fn timeline_manual_override_expires_on_automatic_navigation() {
+    let mut f = fixture(|b| b.file("/docs/a", 1));
+    f.ws.configure_enrichment(&crate::settings::UiSettings {
+        auto_view: true,
+        ..Default::default()
+    });
+    f.ws.set_pane_layout(PaneViewMode::Timeline)
+        .expect("timeline");
+    assert_eq!(f.window(3).view_mode, PaneViewMode::Timeline);
+    f.ws.navigate(PaneSide::Left, VPath::parse("/docs").expect("path"))
+        .expect("navigate");
+    f.wait_listed();
+    assert_eq!(f.window(3).view_mode, PaneViewMode::Details);
+    assert_eq!(
+        f.ws.pane_chrome(f.tab()).expect("chrome").sort_key,
+        helm_api::SortKey::Name
+    );
+}
+
+#[test]
 fn automatic_layouts_follow_navigation_but_respect_a_manual_pick() {
     let mut f = fixture(|b| b.dir("/Downloads").dir("/node_modules"));
     assert_eq!(f.window(8).view_mode, PaneViewMode::Details);

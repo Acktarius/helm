@@ -52,7 +52,7 @@ impl Workspace {
         let tab_id = tab.id();
         // A fed tab that has sorted its results reports that sort (UX-10).
         let fed_sort = self.fed_view_of(tab_id).and_then(|view| view.state.sort);
-        let (sort_key, sort_direction) = fed_sort.unwrap_or(tab.file()?.session().sort());
+        let (sort_key, sort_direction) = fed_sort.unwrap_or(tab.file()?.session().display_order());
         let filter = tab.file()?.session().filter();
 
         // Find-results overlay: report the mode plus the query summary a

@@ -30,7 +30,7 @@ import {
 } from "../context-menu/contextMenuOrchestration";
 import type { AddressedOutcome, CoreCommandGateway } from "../coreCommandGateway";
 import { recordRoundtrip, registerPanel } from "../instrument";
-import type { ColumnWidths, FileSource, ProviderKind, PaneViewMode, PaneSide, Row, SelectionSummary, VcsBadgePosition, WindowResult, WorkspaceSnapshot } from "../generated/api";
+import type { ColumnWidths, FileSource, ProviderKind, PaneViewMode, PaneSide, Row, SelectionSummary, TimelineGroup, VcsBadgePosition, WindowResult, WorkspaceSnapshot } from "../generated/api";
 import { createFilePanelSortOrchestrator } from "./filePanelSortOrchestrator";
 import { closeFindResults, fetchPanelWindow } from "./paneChromeController";
 import { FindResultsStrip, findResultsHeading, matchCount } from "./FindResultsStrip";
@@ -399,13 +399,19 @@ function PaneBadge(props: { id: string; provider: string; description: { text: s
   );
 }
 
+const timelineLabels: Record<TimelineGroup, string> = {
+  parent: "", folders: "Folders", future: "Future", today: "Today", yesterday: "Yesterday",
+  this_week: "This week", last_week: "Last week", this_month: "This month",
+  last_month: "Last month", older: "Older", unknown: "Unknown date",
+};
+
 export function FilePanel(props: FilePanelProps) {
   const projectionState = createTabBoundPanelProjection(() => props.tab);
   const owningTab = () => props.tab;
   const window_ = projectionState.window;
   const [badgeRefresh, setBadgeRefresh] = createSignal<{
     listing: WindowResult;
-    window: Pick<WindowResult, "view_mode" | "git" | "svn" | "columns" | "thumbnails">;
+    window: Pick<WindowResult, "view_mode" | "timeline" | "git" | "svn" | "columns" | "thumbnails">;
   }>();
   const badgeWindow = () => {
     const listing = window_();
@@ -418,6 +424,8 @@ export function FilePanel(props: FilePanelProps) {
   // refresh as Git markers (core's EnrichmentChanged bumps gitRevision).
   const columnCells = () => badgeWindow()?.columns;
   const thumbnailCells = () => badgeWindow()?.thumbnails;
+  const [timelineTop, setTimelineTop] = createSignal(0);
+  const timeline = () => badgeWindow()?.timeline;
   // Row geometry follows the `--row-height` token (re-picked per
   // `data-density`); the signal keeps the spacer/translate arithmetic and
   // the window fetches in step when density changes at runtime.
@@ -453,7 +461,7 @@ export function FilePanel(props: FilePanelProps) {
         !window.rows.every((row, i) => row.name === listing.rows[i]?.name)) return;
     setBadgeRefresh({
       listing,
-      window: { view_mode: window.view_mode, git: window.git, svn: window.svn, columns: window.columns, thumbnails: window.thumbnails },
+      window: { view_mode: window.view_mode, timeline: window.timeline, git: window.git, svn: window.svn, columns: window.columns, thumbnails: window.thumbnails },
     });
     appliedBadges = { tab, revision };
   });
@@ -695,6 +703,10 @@ export function FilePanel(props: FilePanelProps) {
 
   /** A row's rendered height: the token, or a whole tile in Thumbnails view. */
   const rowHeight = () => tile()?.heightPx ?? rowToken();
+  function updateTimelineTop() {
+    if (layout() === "timeline") setTimelineTop(Math.round((scroller?.scrollTop ?? 0) / rowHeight()));
+  }
+  createEffect(updateTimelineTop);
 
   function currentViewport() {
     return {
@@ -1980,6 +1992,7 @@ export function FilePanel(props: FilePanelProps) {
         "panel--thumbnails": layout() === "thumbnails",
         "panel--compact": layout() === "compact",
         "panel--tiles": layout() === "tiles",
+        "panel--timeline": layout() === "timeline",
         "panel--usage": layout() === "space_usage",
       }}
       style={tile() == null ? undefined : {
@@ -2275,6 +2288,9 @@ export function FilePanel(props: FilePanelProps) {
         role="group"
         aria-label={`${paneLabel()} sort controls`}
       >
+        <Show when={layout() === "timeline"}>
+          <span class="panel__sort-label timeline-heading">Period</span>
+        </Show>
         <For each={headers()}>
           {(header) => (<>
             {/* A fed pane's Location column (UX-10) sits right of Name. It
@@ -2293,7 +2309,7 @@ export function FilePanel(props: FilePanelProps) {
             >
               <span>{header.visibleLabel}</span>
               <span class="panel__sort-direction" aria-hidden="true">{header.visibleIndicator}</span>
-              <Show when={RESIZABLE[header.key]}>
+              <Show when={layout() !== "timeline" && RESIZABLE[header.key]}>
                 {(column) => (
                   <span
                     class="panel__col-resize"
@@ -2350,7 +2366,7 @@ export function FilePanel(props: FilePanelProps) {
           aria-multiselectable="true"
           aria-activedescendant={renderedCursorOptionId()}
           ref={scroller}
-          onScroll={() => void fetchWindow()}
+          onScroll={() => { updateTimelineTop(); void fetchWindow(); }}
           onKeyDown={handleListKey}
           onMouseDown={handleBackgroundMouseDown}
           onMouseUp={(event) => backgroundPointer.mouseUp(event)}
@@ -2380,6 +2396,9 @@ export function FilePanel(props: FilePanelProps) {
                   <Index each={positioned()}>
                     {(entry, rowIdx) => {
                       const option = () => virtualOptionMetadata(props.side, entry(), listingTotal());
+                      const group = () => timeline()?.[rowIdx];
+                      const groupLabel = () => timelineLabels[group() ?? "parent"];
+                      const startsGroup = () => group() !== timeline()?.[rowIdx - 1];
                       const marker = () => gitMarkerAt(git(), rowIdx);
                       const markerDescription = createMemo(
                         () => {
@@ -2413,7 +2432,7 @@ export function FilePanel(props: FilePanelProps) {
                         title={entry().row.name}
                         data-file-color={isParentRow(entry().row) ? undefined : entry().row.file_color?.slot}
                         /* The parent row's name is `..`; say what it is. */
-                        aria-description={isParentRow(entry().row) ? "Parent folder" : undefined}
+                        aria-description={isParentRow(entry().row) ? "Parent folder" : groupLabel() || undefined}
                         data-rename-row={
                           renamingThisRow(entry().index, entry().row)
                             ? String(entry().index)
@@ -2482,6 +2501,14 @@ export function FilePanel(props: FilePanelProps) {
                         }}
                         onContextMenu={(event) => openNativeContextMenu(event, entry().index)}
                       >
+                        <Show when={layout() === "timeline"}>
+                          <span class="timeline-period" aria-hidden="true"
+                            classList={{ "timeline-period--start": startsGroup() && group() !== "parent" }}>
+                            <Show when={startsGroup() || entry().index === timelineTop()}>
+                              <span class="timeline-label">{groupLabel()}</span>
+                            </Show>
+                          </span>
+                        </Show>
                         <Show when={layout() === "thumbnails" || layout() === "tiles"}>
                           <span class="row__thumb" aria-hidden="true">
                             <Show

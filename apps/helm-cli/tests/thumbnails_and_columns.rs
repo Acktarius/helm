@@ -211,6 +211,39 @@ fn layouts_keep_the_cursor_and_use_the_existing_space_scan() {
 }
 
 #[test]
+fn timeline_groups_visible_entries_and_restores_name_order() {
+    use std::time::{Duration, SystemTime};
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(dir.path().join("folder")).expect("folder");
+    let now = SystemTime::now();
+    for (name, days) in [("a.txt", 100), ("z.txt", 0)] {
+        std::fs::File::create(dir.path().join(name))
+            .expect("file")
+            .set_modified(now - Duration::from_secs(days * 86400))
+            .expect("mtime");
+    }
+    let mut cli = Driver::start(dir.path());
+    cli.send("wait");
+    cli.send(r#"exec cursor.to {"index":2}"#);
+    assert_eq!(cli.cursor(), "a.txt");
+    cli.send("exec view.timeline");
+    let win = cli.window();
+    assert_eq!(win.meta["view_mode"], "timeline");
+    assert_eq!(win.names, ["..", "folder", "z.txt", "a.txt"]);
+    assert_eq!(
+        win.meta["timeline"],
+        json!(["parent", "folders", "today", "older"])
+    );
+    assert_eq!(cli.cursor(), "a.txt");
+    cli.send("exec view.details");
+    let win = cli.window();
+    assert_eq!(win.names, ["..", "folder", "a.txt", "z.txt"]);
+    assert!(win.meta.get("timeline").is_none());
+    assert_eq!(cli.cursor(), "a.txt");
+    cli.finish();
+}
+
+#[test]
 fn compact_arrows_wrap_columns_including_held_keys() {
     let dir = tempfile::tempdir().expect("tempdir");
     for i in 0..10 {

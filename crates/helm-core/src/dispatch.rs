@@ -3249,7 +3249,7 @@ fn to_api_chord_resolution(resolution: Resolution) -> ApiChordResolution {
 /// 0`, which short-circuits before materializing any rows).
 fn tab_snapshot(workspace: &Workspace, tab: &Tab, find_total: Option<u64>) -> TabSnapshot {
     let file = tab.file().ok();
-    let sort = file.map(|file| file.session().sort());
+    let sort = file.map(|file| file.session().display_order());
     let find_total = tab.find_view().and(find_total);
     let (git_quick_actions_available, svn_quick_actions_available) =
         workspace.tab_quick_actions_availability(tab);

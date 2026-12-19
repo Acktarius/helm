@@ -286,6 +286,7 @@ fn build_phase2a_commands() -> Vec<CommandMeta> {
         CommandMeta::new::<NoArgs>(CommandId::new("view.compact"), "Compact View", Category::Panel, None),
         CommandMeta::new::<NoArgs>(CommandId::new("view.tiles"), "Tiles View", Category::Panel, None),
         CommandMeta::new::<NoArgs>(CommandId::new("view.thumbnails"), "Thumbnails View", Category::Panel, None),
+        CommandMeta::new::<NoArgs>(CommandId::new("view.timeline"), "Timeline View", Category::Panel, None),
         CommandMeta::new::<NoArgs>(CommandId::new("view.space_usage"), "Space Usage View", Category::Panel, None),
         CommandMeta::new::<Option<ColumnSetArgs>>(
             CommandId::new("view.column_set"),

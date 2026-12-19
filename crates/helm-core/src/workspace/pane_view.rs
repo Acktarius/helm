@@ -1,7 +1,5 @@
-//! Per-tab presentation: Details/Thumbnails view mode, column set, and the
-//! grid width that `Up`/`Down` step by in Thumbnails mode. Cursor and
-//! selection stay the same `EntryId` contract in both modes; only the step
-//! size changes.
+//! Per-tab layout, column set and grid width. Timeline temporarily changes
+//! the display order. Cursor and selection stay anchored to entry identity.
 
 use helm_api::{ColumnSetId, PaneSide, PaneViewMode};
 
@@ -14,7 +12,7 @@ use super::Workspace;
 const MAX_GRID_COLUMNS: u32 = 64;
 
 impl Tab {
-    /// Details or Thumbnails. Find results and Trash always show Details:
+    /// Manual layout. Find results and Trash always show Details:
     /// their rows are not one directory the thumbnail reader can resolve.
     pub fn view_mode(&self) -> PaneViewMode {
         if self.can_show_thumbnails() {
@@ -28,6 +26,18 @@ impl Tab {
     /// from; Trash, find results, catalogues and unavailable routes do not.
     pub(super) fn can_show_thumbnails(&self) -> bool {
         self.file().is_ok_and(|file| file.find_view().is_none())
+    }
+
+    /// The order belongs to the underlying folder even when Find covers it.
+    pub(super) fn sync_timeline(&mut self, auto: bool) {
+        let enabled = self.view.mode == PaneViewMode::Timeline
+            && (!auto || self.view.manual_route == Some(self.route_generation()));
+        if let Ok(file) = self.file_mut() {
+            if file.session().set_timeline(enabled) {
+                file.clear_keyboard_range();
+                file.touch_context();
+            }
+        }
     }
 
     /// Tiles per grid row last reported by the frontend.
@@ -59,6 +69,11 @@ impl Workspace {
             .map(Tab::id)
             .collect();
         for tab in affected {
+            if auto_changed {
+                if let Some(tab) = self.find_tab_mut(tab) {
+                    tab.sync_timeline(ui.auto_view);
+                }
+            }
             self.enrichment.notify(tab);
         }
     }
@@ -115,9 +130,14 @@ impl Workspace {
         {
             self.calculate_all_dir_sizes()?;
         }
+        let auto = self.enrichment.auto_view;
         let tab = self.active_tab_mut();
+        let reorder = mode == PaneViewMode::Timeline || tab.view.mode == PaneViewMode::Timeline;
         tab.view.mode = mode;
         tab.view.manual_route = Some(tab.route_generation());
+        if reorder {
+            tab.sync_timeline(auto);
+        }
         self.enrichment.notify(self.active_tab().id());
         Ok(())
     }

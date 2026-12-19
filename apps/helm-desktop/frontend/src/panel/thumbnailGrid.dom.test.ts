@@ -18,6 +18,7 @@ let columns: ColumnWindow | undefined;
 let thumbnails: ThumbnailWindow | undefined;
 let mode: WindowResult["view_mode"];
 let usage: WindowResult["usage"];
+let timeline: WindowResult["timeline"];
 const sent: Command[] = [];
 const cleanups: (() => void)[] = [];
 const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
@@ -35,7 +36,7 @@ beforeEach(() => {
     }
     const window: WindowResult = {
       source_id: 1, generation: 1, complete: true, enumeration_phase: "Complete",
-      total: rows.length, rows, cursor_index: 0, columns, thumbnails, view_mode: mode, usage,
+      total: rows.length, rows, cursor_index: 0, columns, thumbnails, view_mode: mode, usage, timeline,
     };
     return { Window: window };
   });
@@ -43,6 +44,7 @@ beforeEach(() => {
   thumbnails = undefined;
   mode = undefined;
   usage = undefined;
+  timeline = undefined;
   sent.length = 0;
 });
 
@@ -84,6 +86,24 @@ it.each(["compact", "tiles"] as const)("renders %s with grid navigation and no p
   expect(boundary.query).toHaveBeenCalledTimes(reads);
   expect(sent).toContainEqual({ Execute: { id: "view.grid_columns", args: { columns: 1, pane: "left" } } });
   expect(boundary.query).not.toHaveBeenCalledWith(expect.objectContaining({ Thumbnail: expect.anything() }));
+});
+
+it("groups Timeline entries without inserting extra cursor positions", async () => {
+  mode = "timeline";
+  timeline = ["today", "today", "last_week"];
+  const { host, refreshDecorations } = mount();
+  await settle();
+  const labels = () => [...host.querySelectorAll(".timeline-label")].map(el => el.textContent);
+  expect(labels()).toEqual(["Today", "Last week"]);
+  const entries = host.querySelectorAll('[role="option"]');
+  expect(entries).toHaveLength(3);
+  expect(entries[1]?.getAttribute("aria-description")).toBe("Today");
+  expect(host.querySelector(".panel__view-picker")?.getAttribute("aria-label")).toContain("Timeline");
+  expect(host.querySelector(".row__thumb")).toBeNull();
+  timeline = ["yesterday", "this_month", "unknown"];
+  refreshDecorations();
+  await settle();
+  expect(labels()).toEqual(["Yesterday", "This month", "Unknown date"]);
 });
 
 it("shows space shares from the scan and updates the picker when the layout changes", async () => {

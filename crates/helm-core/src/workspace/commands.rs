@@ -669,6 +669,7 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         ("view.compact", helm_api::PaneViewMode::Compact),
         ("view.tiles", helm_api::PaneViewMode::Tiles),
         ("view.thumbnails", helm_api::PaneViewMode::Thumbnails),
+        ("view.timeline", helm_api::PaneViewMode::Timeline),
         ("view.space_usage", helm_api::PaneViewMode::SpaceUsage),
     ] {
         registry.attach_handler::<NoArgs, _>(CommandId::new(id), move |ws, NoArgs| {

@@ -11,6 +11,7 @@ const views = {
   compact: { label: "Compact", path: "M24 40h92v20H24zM140 40h92v20h-92zM24 92h92v20H24zM140 92h92v20h-92zM24 144h92v20H24zM140 144h92v20h-92zM24 196h92v20H24zM140 196h92v20h-92z" },
   tiles: { label: "Tiles", path: "M24 36h76v76H24zM124 44h108v18H124zM124 84h72v18h-72zM24 144h76v76H24zM124 152h108v18H124zM124 192h72v18h-72z" },
   thumbnails: { label: "Thumbnails", path: phosphorPaths.squaresFour },
+  timeline: { label: "Timeline", path: "M40 24h40v40H68v44h12v40H68v44h12v40H40v-40h12v-44H40v-40h12V64H40zM104 36h128v16H104zm0 84h88v16h-88zm0 84h112v16H104z" },
   space_usage: { label: "Space usage", path: "M24 40h208v36H24zM24 110h140v36H24zM24 180h84v36H24z" },
 } satisfies Record<PaneViewMode, { label: string; path: string }>;
 const modes = Object.keys(views) as PaneViewMode[];
