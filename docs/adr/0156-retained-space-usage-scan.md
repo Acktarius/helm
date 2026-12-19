@@ -1,6 +1,6 @@
 # 0156. Retained workspace space-usage scan behind an optional core handle
 
-- **Status**: Accepted
+- **Status**: Accepted, scan ownership and replacement amended by [ADR-0212](0212-retain-one-space-usage-scan-per-pane.md)
 - **Date**: 2026-12-02
 - **Area**: `helm-core` (`usage`, `listing`, `workspace`, `keymap`), `helm-api`, `helm-cli`, `helm-desktop`, `helm-tui`
 - **Related**: `openspec/changes/archive/2026-12-02-space-usage/`, ADR-0002, ADR-0004, ADR-0010, ADR-0140, ADR-0149

@@ -17,3 +17,7 @@ The desktop hides Space usage on system disks. Starting a scan on another disk a
 ## Impact
 
 The workspace manages scans and listing registrations. The desktop picker, headless tests and user documentation change. No new dependencies or wire fields.
+
+## Decision record
+
+This change is recorded as [ADR-0212](../../../../docs/adr/0212-retain-one-space-usage-scan-per-pane.md).

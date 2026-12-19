@@ -159,7 +159,7 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0153 | Directory synchronization requires a reviewed execution plan | Accepted | 2026-11-30 |
 | 0154 | Shift+F4 optionally launches the external editor after clean local create | Accepted | 2026-12-01 |
 | 0155 | Ephemeral archive inspection in Find with on-demand mount | Accepted | 2026-12-01 |
-| 0156 | Retained workspace space-usage scan behind an optional core handle | Accepted | 2026-12-02 |
+| 0156 | Retained workspace space-usage scan behind an optional core handle | Amended by ADR-0212 | 2026-12-02 |
 | 0157 | Capability-gated attribute mutation and atomic streaming split/combine | Accepted | 2026-12-02 |
 | [0158](0158-match-pane-chrome-to-the-listing-source.md) | Match pane chrome to the listing source before publishing | Accepted | 2026-12-02 |
 | [0159](0159-multi-rename-reads-image-metadata-lazily-from-a-bounded-header.md) | Multi-rename reads image metadata lazily from a bounded header | Accepted | 2026-12-02 |
@@ -215,3 +215,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0209](0209-default-find-to-auto.md) | Default Find to Auto for eligible name searches | Accepted | 2026-12-17 |
 | [0210](0210-filter-sync-results-before-windowing.md) | Filter sync observations before windowing and keep approval independent | Accepted | 2026-12-18 |
 | [0211](0211-lazy-visible-window-enrichment-for-thumbnails-and-column-sets.md) | Lazy visible-window enrichment for thumbnails and column sets | Accepted | 2026-12-18 |
+| [0212](0212-retain-one-space-usage-scan-per-pane.md) | Retain one space usage scan per pane | Accepted | 2026-12-19 |

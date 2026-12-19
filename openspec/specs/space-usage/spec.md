@@ -20,25 +20,6 @@ Helm SHALL expose `select.calculate_all_dir_sizes`. When it runs in a file listi
 - **WHEN** the command runs in an SFTP, SMB, archive or find-results view
 - **THEN** it fails with a typed "space usage is available on local disks only" error and no scan starts
 
-### Requirement: One retained scan per workspace
-Helm SHALL retain at most one space-usage scan per workspace. Both panes and all tabs SHALL read it. When the command runs in a folder inside the retained scan's tree, it SHALL rescan only that subtree and update the totals of the subtree's ancestors. When it runs in a folder outside that tree, it SHALL cancel and replace the retained scan. Navigation, tab switches and pane switches MUST NOT cancel a scan. `select.clear_dir_sizes` SHALL cancel a running scan and discard the retained results. Without a default chord, it is reachable from the command palette and `helm-cli`. Retained results SHALL NOT be persisted across restarts.
-
-#### Scenario: Navigating away keeps the scan running
-- **WHEN** a scan is running and the tab navigates to an unrelated folder and back
-- **THEN** the scan has kept making progress, and the folder shows its current progress again
-
-#### Scenario: Rescanning inside the tree updates the ancestors
-- **WHEN** a completed scan is rooted at `/r`, a file under `/r/a/b` grows by 100 bytes, and the command runs in `/r/a`
-- **THEN** only `/r/a` is walked again, and the totals of `/r/a` and `/r` both grow by exactly 100 bytes
-
-#### Scenario: Scanning elsewhere replaces the scan
-- **WHEN** a scan is retained for `/r` and the command runs in `/other`
-- **THEN** the `/r` results are dropped and a scan rooted at `/other` starts
-
-#### Scenario: Clearing forgets the results
-- **WHEN** `select.clear_dir_sizes` runs while a scan is in progress
-- **THEN** the scan stops, later window queries carry no usage decoration, and a later rescan starts from nothing
-
 ### Requirement: Per-folder progress is visible while the scan runs
 While a scan covers the folder a tab shows, each directory row of that folder SHALL report one of these states:
 - `queued`: not started.
@@ -164,7 +145,7 @@ The retained scan SHALL keep per-directory records only, and MUST NOT keep a rec
 - **THEN** its subfolder rows carry no usage state, and the window reports that detail was not retained for this folder
 
 ### Requirement: Space usage costs nothing until a scan starts
-Until the first `select.calculate_all_dir_sizes` of a workspace, and after `select.clear_dir_sizes`, Helm SHALL hold no space-usage state. Under those conditions, Helm MUST NOT perform space-usage work in listing enumeration, watch handling or window queries, and no window SHALL carry a usage decoration. A running scan MUST NOT block command dispatch or window queries on its I/O. It SHALL use a fixed, small number of worker threads, independent of folder width.
+Until the first `select.calculate_all_dir_sizes` of a workspace, and after the last scan is cleared, Helm SHALL hold no space-usage state. Under those conditions, Helm MUST NOT perform space-usage work in listing enumeration, watch handling or window queries, and no window SHALL carry a usage decoration. A running scan MUST NOT block command dispatch or window queries on its I/O. It SHALL use a fixed, small number of worker threads, independent of folder width.
 
 #### Scenario: Idle workspaces do no usage work
 - **WHEN** a workspace lists folders, applies watch events and answers window queries without ever starting a scan
@@ -184,3 +165,30 @@ Every space-usage behavior SHALL be reachable through `helm-cli workspace`: star
 #### Scenario: CLI drill-down product loop
 - **WHEN** a `helm-cli workspace` script starts a scan of a local fixture tree, waits for it to finish, enters a subfolder and queries the window
 - **THEN** the window reports `done` totals for that subfolder's children that equal the fixture's file sizes, and no second walk ran
+
+### Requirement: Independent space usage scans in both panes
+Helm SHALL retain at most one scan per pane and share covered results across tabs and panes until exit. A calculation inside a retained tree SHALL refresh just that subtree and propagate ancestor totals. Starting an unrelated scan SHALL preserve the tree displayed in the opposite Space usage view, transferring ownership when needed. Otherwise it SHALL replace the initiating pane's root. Navigation and focus changes MUST NOT cancel scans. The palette and CLI command `select.clear_dir_sizes` SHALL clear the visible tree, or the active pane's retained tree if outside coverage. The CLI `wait-usage` SHALL wait for both scans within one timeout.
+
+#### Scenario: Navigating away keeps the scan running
+- **WHEN** a scan is running and the tab navigates to an unrelated folder and back
+- **THEN** the scan has kept making progress, and the folder shows its current progress again
+
+#### Scenario: Rescanning inside the tree updates the ancestors
+- **WHEN** a completed scan is rooted at `/r`, a file under `/r/a/b` grows by 100 bytes, and the command runs in `/r/a`
+- **THEN** only `/r/a` is walked again, and the totals of `/r/a` and `/r` both grow by exactly 100 bytes
+
+#### Scenario: Two independent trees
+- **WHEN** the left pane scans /a and the right scans /b
+- **THEN** both windows report their own totals and clearing or replacing the right scan leaves /a intact
+
+#### Scenario: Leaving a shared tree
+- **WHEN** both views share one scan and its original pane scans an unrelated folder
+- **THEN** the opposite pane retains the shared scan and its totals
+
+#### Scenario: Replacing a scan in the same pane
+- **WHEN** the same pane starts scans of two unrelated roots in succession
+- **THEN** the first scan stops and its results are discarded
+
+#### Scenario: Clearing the last scan
+- **WHEN** the last running scan is cleared
+- **THEN** late completions cannot restore totals and subsequent queries have no usage decoration
