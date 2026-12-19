@@ -4,7 +4,7 @@ import { URL as NodeURL } from "node:url";
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { applyIcons, fileRole, iconDefaults, icons, parsePack, type IconOptions } from "../icons/iconSets";
+import { applyIcons, fileRole, iconDefaults, icons, parsePack, roleColors, type IconOptions } from "../icons/iconSets";
 import { IconSettings } from "./IconSettings";
 
 const io = vi.hoisted(() => ({ query: vi.fn(), dispatch: vi.fn() }));
@@ -86,9 +86,9 @@ it("imports path data, previews fallback roles and removes the pack", async () =
   expect(icons()).toEqual(iconDefaults);
 });
 
-it("previews all roles in the documented sample pack", () => {
-  const sample = readFileSync(new NodeURL("../../../../../docs/examples/line-icons.json", import.meta.url), "utf8");
-  expect(Object.keys(parsePack(sample))).toHaveLength(15);
+it.each(["line", "linea", "offset"])("previews all roles in the %s icon pack", (name) => {
+  const sample = readFileSync(new NodeURL(`../../../../../docs/examples/${name}-icons.json`, import.meta.url), "utf8");
+  expect(Object.keys(parsePack(sample)).sort()).toEqual(Object.keys(roleColors).sort());
 });
 
 it("rejects unknown roles, malformed, oversized or non-geometry SVG before preview", () => {

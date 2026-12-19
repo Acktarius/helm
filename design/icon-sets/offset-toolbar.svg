@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 312 24" width="624" height="48" color="#405268" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="offset toolbar artwork">
+  <g transform="translate(0 0)"><path id="offset-arrowLeft" d="M11 5l-8 7 8 7M3 12h16M15 5h6"/></g>
+  <g transform="translate(32 0)"><path id="offset-arrowRight" d="M13 5l8 7-8 7M21 12H5M3 19h6"/></g>
+  <g transform="translate(64 0)"><path id="offset-arrowUp" d="M4 10l8-7 8 7M12 3v14M5 22l14-3"/></g>
+  <g transform="translate(96 0)"><path id="offset-file" d="M3 5l11-3 4 4v11L3 20ZM14 2v5l4-1M21 9v11L9 23"/></g>
+  <g transform="translate(128 0)"><path id="offset-dir" d="M2 18V5l6-2 4 3 7-2v5M2 18l4-7 16-3-3 11-14 2Z"/></g>
+  <g transform="translate(160 0)"><path id="offset-star" d="M12 2l2.8 5.6L21 8.5 16.5 13l1.1 6.1L12 16l-5.6 3.1L7.5 13 3 8.5l6.2-.9ZM7 22l5-2.8 5 2.8"/></g>
+  <g transform="translate(192 0)"><path id="offset-eye" d="M1.5 11Q12-2 22.5 11 12 23 1.5 11ZM15 11a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM6 18q6 5 12 0"/></g>
+  <g transform="translate(224 0)"><path id="offset-magnifyingGlass" d="M16 9a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM14 14l7 7m-4-9 5 5"/></g>
+  <g transform="translate(256 0)"><path id="offset-wrench" d="M10 10l-7 7 4 4 7-7h4l4-4V5l-5 5-3-3 5-5h-6l-3 4ZM7 17l2-2"/></g>
+  <g transform="translate(288 0)"><path id="offset-gear" d="M12 2l9 5v10l-9 5-9-5V7ZM16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM12 2v3m9 12-3-1.5M3 17l3-1.5"/></g>
+</svg>
