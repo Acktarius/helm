@@ -17,3 +17,7 @@ Add Timeline to the folder view picker and command registry. Order files by modi
 ## Impact
 
 The listing engine owns ordering. The API and CLI expose the visible groups. Desktop renders them and the terminal keeps its ordinary list. No new dependencies or automatic folder rules.
+
+## Decision record
+
+No ADR — non-architectural change
