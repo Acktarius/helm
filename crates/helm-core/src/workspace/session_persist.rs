@@ -419,7 +419,7 @@ impl Workspace {
             managed: super::managed::ManagedWorkspace::default(),
             next_tab_id,
             size_jobs: std::collections::HashMap::new(),
-            usage: None,
+            usage: std::collections::HashMap::new(),
             usage_listings: std::collections::HashMap::new(),
             #[cfg(test)]
             usage_lookup_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),

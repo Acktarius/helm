@@ -21,7 +21,7 @@ impl Workspace {
     /// `select.calculate_all_dir_sizes` (`Alt+Shift+Enter`): start a workspace
     /// space-usage scan rooted at the active tab's local folder, rescan in
     /// place if the active folder is already inside the retained tree, or
-    /// cancel and replace the retained scan if outside it.
+    /// replace this pane's scan if outside both trees.
     ///
     /// Returns immediately without waiting on any provider listing, and leaves
     /// selection marks, cursor, and sort order untouched.
@@ -72,15 +72,32 @@ impl Workspace {
         // If a retained scan already covers this folder, rescan just this
         // subtree in place (unless the folder lost retained detail under the
         // record cap, in which case fall through to replace rooted here).
-        if let Some(existing) = self.usage.as_ref() {
-            if existing.covers_logical(&folder) && existing.rescan_subtree(&folder) {
+        if let Some((_, existing)) = self.scan_for(&folder) {
+            if existing.rescan_subtree(&folder) {
                 return Ok(());
             }
         }
 
-        // Replace any previous scan before starting the new one.
-        if let Some(old) = self.usage.take() {
-            self.detach_usage_scan(&old);
+        let side = self.active_side();
+        let other = side.other();
+        let visible = self.column(other).active();
+        // Both views can initially share one root. When its owner moves on,
+        // keep the scan under the pane still displaying it (also after swap).
+        if self
+            .usage_listings
+            .get(&visible.id())
+            .is_some_and(|r| r.0 == side)
+            && self.pane_layout(visible) == helm_api::PaneViewMode::SpaceUsage
+        {
+            self.detach_usage_scan(other);
+            if let Some(shared) = self.usage.remove(&side) {
+                self.usage.insert(other, shared);
+                for (owner, _, _) in self.usage_listings.values_mut() {
+                    *owner = other;
+                }
+            }
+        } else {
+            self.detach_usage_scan(side);
         }
 
         // Enable Unix cross-volume (`dev`) exclusion only for real OS-backed
@@ -96,10 +113,14 @@ impl Workspace {
             Arc::clone(&self.clock),
             Some(self.bus.global_sender()),
         );
-        self.usage = Some(Arc::clone(&scan));
+        self.usage.insert(side, scan);
+        self.refresh_usage_listings();
+        Ok(())
+    }
 
-        // Wire every already-open local file tab in both panes (lookup +
-        // registered open listing) and re-arm folder watches with the hook.
+    // Only rewire tabs whose coverage changed. In particular, never clear or
+    // reapply sizes on an unrelated tree while its workers are still running.
+    fn refresh_usage_listings(&mut self) {
         let mut to_register: Vec<(TabId, VPath, crate::session::DirectorySizeHandle)> = Vec::new();
         for side in [PaneSide::Left, PaneSide::Right] {
             for tab in self.column(side).tabs() {
@@ -115,11 +136,19 @@ impl Workspace {
                 let Ok(file) = tab.file() else {
                     continue;
                 };
-                let tab_path = file.path().clone();
-                if scan.covers_logical(&tab_path) && self.is_local_folder_for_usage(&tab_path) {
-                    file.session()
-                        .set_known_dir_size(self.known_dir_size_for(&tab_path));
-                    to_register.push((tab.id(), tab_path, file.session().directory_size_handle()));
+                let path = file.path();
+                let owner = self.scan_for(path).map(|(owner, _)| owner);
+                if self.usage_listings.get(&tab.id()).map(|r| r.0) == owner {
+                    continue;
+                }
+                file.session()
+                    .set_known_dir_size(self.known_dir_size_for(path));
+                if owner.is_some() {
+                    to_register.push((
+                        tab.id(),
+                        path.clone(),
+                        file.session().directory_size_handle(),
+                    ));
                 }
             }
         }
@@ -127,71 +156,83 @@ impl Workspace {
             self.register_tab_usage_handle(tab_id, &tab_path, handle);
         }
         self.arm_project_watches();
-        Ok(())
     }
 
-    /// `select.clear_dir_sizes`: cancel any running space-usage scan and
-    /// discard all retained results, returning the workspace to zero-cost idle.
+    /// Clear the tree being viewed, or this pane's retained tree if away.
     pub fn clear_dir_sizes(&mut self) -> Result<()> {
-        if let Some(scan) = self.usage.take() {
-            self.detach_usage_scan(&scan);
-            self.arm_project_watches();
+        let side = self
+            .active_tab()
+            .file()
+            .ok()
+            .and_then(|file| self.scan_for(file.path()))
+            .map_or(self.active_side(), |(owner, _)| owner);
+        if self.usage.contains_key(&side) {
+            self.detach_usage_scan(side);
+            self.refresh_usage_listings();
         }
         Ok(())
     }
 
-    /// True if this workspace currently retains a space-usage scan.
     pub fn has_usage_scan(&self) -> bool {
-        self.usage.is_some()
+        !self.usage.is_empty()
     }
 
-    /// Current retained directory record count and configured record limit for
-    /// the active space-usage scan, or `None` when idle.
+    /// Record count and limit for the visible scan.
     pub fn usage_record_stats(&self) -> Option<(usize, usize)> {
-        self.usage
-            .as_ref()
-            .map(|scan| (scan.record_count(), crate::usage::MAX_DIR_RECORDS))
+        let (_, scan) = self.scan_for(self.active_tab().file().ok()?.path())?;
+        Some((scan.record_count(), MAX_DIR_RECORDS))
     }
 
-    /// Block until the active space-usage scan finishes (or `timeout` elapses).
-    /// Returns `true` immediately when no scan is active.
+    /// Wait for both roots within one timeout, regardless of pane focus.
     pub fn wait_usage_settled(&self, timeout: Duration) -> bool {
-        match self.usage.as_ref() {
-            Some(scan) => scan.wait_until_settled(timeout),
-            None => true,
-        }
+        let start = std::time::Instant::now();
+        self.usage
+            .values()
+            .all(|scan| scan.wait_until_settled(timeout.saturating_sub(start.elapsed())))
     }
 
-    /// Cancel any active background space-usage scan when the workspace drops.
     pub(super) fn cancel_usage_on_drop(&mut self) {
-        if let Some(scan) = self.usage.take() {
-            self.usage_listings.clear();
+        self.usage_listings.clear();
+        for (_, scan) in self.usage.drain() {
             scan.cancel();
         }
     }
 
-    fn detach_usage_scan(&mut self, scan: &Arc<UsageScan>) {
-        // Clear `known_dir_size` on every open file tab first so subsequent
-        // watch patches or rescans cannot read from the cancelled scan.
-        for side in [PaneSide::Left, PaneSide::Right] {
-            for tab in self.column(side).tabs() {
-                if let Ok(file) = tab.file() {
-                    file.session().set_known_dir_size(None);
+    fn detach_usage_scan(&mut self, side: PaneSide) {
+        let Some(scan) = self.usage.remove(&side) else {
+            return;
+        };
+        for pane in [PaneSide::Left, PaneSide::Right] {
+            for tab in self.column(pane).tabs() {
+                if self
+                    .usage_listings
+                    .get(&tab.id())
+                    .is_some_and(|r| r.0 == side)
+                {
+                    if let Ok(file) = tab.file() {
+                        file.session().set_known_dir_size(None);
+                    }
                 }
             }
         }
-        // Cancel first and atomically drop pending sizes, clear `dir_size_computed`
-        // on all registered open listings, unregister them, and emit the final
-        // `SpaceUsageChanged` under one `apply_guard` hold.
-        self.usage_listings.clear();
+        self.usage_listings.retain(|_, r| r.0 != side);
         scan.cancel_and_clear_all_listings();
     }
 
+    // A parent may be scanned after a child, or a capped subtree rescanned
+    // separately. Prefer the narrower root consistently for reads and writes.
+    fn scan_for(&self, folder: &VPath) -> Option<(PaneSide, &Arc<UsageScan>)> {
+        let (&side, scan) = self
+            .usage
+            .iter()
+            .filter(|(_, scan)| scan.covers_logical(folder))
+            .max_by_key(|(_, scan)| scan.root_depth())?;
+        self.is_local_folder_for_usage(folder)
+            .then_some((side, scan))
+    }
+
     pub(super) fn usage_covers(&self, folder: &VPath) -> bool {
-        self.usage
-            .as_ref()
-            .is_some_and(|scan| scan.covers_logical(folder))
-            && self.is_local_folder_for_usage(folder)
+        self.scan_for(folder).is_some()
     }
 
     fn is_local_folder_for_usage(&self, folder: &VPath) -> bool {
@@ -209,11 +250,8 @@ impl Workspace {
     /// an active space-usage scan covers that local folder. Returns `None`
     /// immediately with zero work when idle.
     pub(super) fn known_dir_size_for(&self, folder: &VPath) -> Option<KnownDirSizeLookup> {
-        let scan = self.usage.as_ref()?;
+        let (_, scan) = self.scan_for(folder)?;
         self.bump_usage_lookup();
-        if !scan.covers_logical(folder) || !self.is_local_folder_for_usage(folder) {
-            return None;
-        }
         let scan = Arc::clone(scan);
         let folder = folder.clone();
         #[cfg(test)]
@@ -228,8 +266,10 @@ impl Workspace {
     /// Optional pre-patch watch hook for `arm_project_watches`. Returns `None`
     /// immediately with zero allocation when idle.
     pub(super) fn usage_watch_hook(&self) -> Option<UsageWatchHook> {
-        let scan = self.usage.as_ref()?;
-        let scan = Arc::clone(scan);
+        if !self.has_usage_scan() {
+            return None;
+        }
+        let scans: Vec<_> = self.usage.values().cloned().collect();
         let mounts = self.mounts.clone();
         #[cfg(test)]
         let counter = Arc::clone(&self.usage_lookup_count);
@@ -237,12 +277,15 @@ impl Workspace {
             move |folder: &VPath, events: &[helm_vfs::WatchEvent]| {
                 #[cfg(test)]
                 counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if scan.covers_logical(folder)
-                    && mounts
-                        .resolve(folder)
-                        .is_ok_and(|(provider, _)| provider.kind() == ProviderKind::Local)
+                if mounts
+                    .resolve(folder)
+                    .is_ok_and(|(provider, _)| provider.kind() == ProviderKind::Local)
                 {
-                    scan.on_watch_batch(folder, events);
+                    for scan in &scans {
+                        if scan.covers_logical(folder) {
+                            scan.on_watch_batch(folder, events);
+                        }
+                    }
                 }
             },
         ))
@@ -265,36 +308,32 @@ impl Workspace {
         folder: &VPath,
         handle: crate::session::DirectorySizeHandle,
     ) {
-        let Some(scan) = self.usage.as_ref().map(Arc::clone) else {
+        let Some((owner, scan)) = self.scan_for(folder) else {
             return;
         };
-        if !scan.covers_logical(folder) || !self.is_local_folder_for_usage(folder) {
-            return;
-        }
+        let scan = Arc::clone(scan);
         self.unregister_tab_usage(tab);
         let token = scan.register_listing(folder.clone(), handle);
-        self.usage_listings.insert(tab, (folder.clone(), token));
+        self.usage_listings
+            .insert(tab, (owner, folder.clone(), token));
     }
 
     /// Unregister `tab` from the active scan if it was registered. No-op when
     /// idle.
     pub(super) fn unregister_tab_usage(&mut self, tab: TabId) {
-        let Some((folder, token)) = self.usage_listings.remove(&tab) else {
+        let Some((owner, folder, token)) = self.usage_listings.remove(&tab) else {
             return;
         };
-        if let Some(scan) = self.usage.as_ref() {
+        if let Some(scan) = self.usage.get(&owner) {
             scan.unregister_listing(&folder, token);
         }
     }
 
     /// Build the [`UsageWindow`] decoration for `folder` and `rows` if covered.
-    /// Caller checks `self.usage.is_some()` first so idle queries do zero work.
+    /// Caller checks `self.has_usage_scan()` first so idle queries do zero work.
     pub(super) fn usage_window_for(&self, folder: &VPath, rows: &[Row]) -> Option<UsageWindow> {
-        let scan = self.usage.as_ref()?;
+        let (_, scan) = self.scan_for(folder)?;
         self.bump_usage_lookup();
-        if !scan.covers_logical(folder) || !self.is_local_folder_for_usage(folder) {
-            return None;
-        }
         scan.build_usage_window(folder, rows)
     }
 
@@ -313,7 +352,7 @@ impl Workspace {
 
     #[cfg(test)]
     pub(crate) fn mark_usage_stale_for_test(&self, logical_path: &VPath) {
-        if let Some(scan) = self.usage.as_ref() {
+        if let Some((_, scan)) = self.scan_for(logical_path) {
             scan.mark_stale_for_test(logical_path);
         }
     }
@@ -385,7 +424,7 @@ mod tests_3_1 {
     }
 
     #[test]
-    fn start_rescan_inside_tree_replace_outside_tree_and_clear() {
+    fn dual_pane_usage_rescan_and_clear_are_independent() {
         let vfs = Arc::new(
             FakeVfs::builder()
                 .dir("/r")
@@ -431,11 +470,11 @@ mod tests_3_1 {
         let usage_after_rescan = win_after_rescan.usage.expect("usage at /r");
         assert_eq!(usage_after_rescan.folder.bytes, 3_100);
 
-        // Running in /other (outside /r) replaces the scan.
+        // Scanning /other in the other pane must preserve /r.
         ws.set_active_side(PaneSide::Right);
         registry
             .dispatch(&mut ws, "select.calculate_all_dir_sizes", json!(null))
-            .expect("replace with /other");
+            .expect("start /other");
         assert!(ws.wait_usage_settled(Duration::from_secs(5)));
 
         let right_tab = ws.column(PaneSide::Right).active().id();
@@ -445,10 +484,14 @@ mod tests_3_1 {
             500
         );
         let win_old = ws.query_list_window(left_tab, 0, 50).expect("window");
-        assert!(
-            win_old.usage.is_none(),
-            "/r must no longer carry usage after replacement by /other"
+        assert_eq!(
+            win_old.usage.expect("left scan retained").folder.bytes,
+            3_100
         );
+        assert!(win_old
+            .rows
+            .iter()
+            .any(|r| r.name == "a" && r.dir_size_computed && r.size == 1_100));
 
         // Clearing forgets the scan and removes decoration.
         registry
@@ -462,6 +505,89 @@ mod tests_3_1 {
             .find(|r| r.name == "x")
             .expect("row x");
         assert!(!row_x.dir_size_computed);
+        let left = ws.query_list_window(left_tab, 0, 50).unwrap();
+        assert_eq!(left.usage.unwrap().folder.bytes, 3_100);
+        assert!(left
+            .rows
+            .iter()
+            .any(|r| r.name == "a" && r.dir_size_computed));
+
+        ws.set_active_side(PaneSide::Left);
+        ws.navigate(PaneSide::Left, vp("/other")).unwrap();
+        ws.calculate_all_dir_sizes().unwrap();
+        assert!(ws.wait_usage_settled(Duration::from_secs(5)));
+        ws.navigate(PaneSide::Left, vp("/r")).unwrap();
+        assert!(ws
+            .query_list_window(left_tab, 0, 50)
+            .unwrap()
+            .usage
+            .is_none());
+    }
+
+    #[test]
+    fn dual_pane_usage_shares_covered_folders_and_reattaches_after_clear() {
+        let vfs = FakeVfs::builder()
+            .dir("/r")
+            .dir("/r/a")
+            .dir("/r/a/b")
+            .file("/r/a/b/data", 27)
+            .build()
+            .with_kind(ProviderKind::Local);
+        let mut mounts = MountTable::new();
+        mounts.mount(VPath::root(), Arc::new(vfs));
+        let mut ws = Workspace::new(mounts, vp("/r/a"), vp("/r")).unwrap();
+        let left = ws.column(PaneSide::Left).active().id();
+        for side in [PaneSide::Left, PaneSide::Right] {
+            wait_listing_complete(&mut ws, side);
+            ws.set_active_side(side);
+            ws.set_pane_layout(helm_api::PaneViewMode::SpaceUsage)
+                .unwrap();
+            assert!(ws.wait_usage_settled(Duration::from_secs(5)));
+        }
+        // A later scan of the parent must not also write the child's listing.
+        assert_eq!(ws.usage_listings[&left].0, PaneSide::Left);
+        ws.set_active_side(PaneSide::Left);
+        ws.clear_dir_sizes().unwrap();
+        assert_eq!(ws.usage_listings[&left].0, PaneSide::Right);
+        let window = ws.query_list_window(left, 0, 20).unwrap();
+        assert_eq!(window.usage.unwrap().folder.bytes, 27);
+        assert!(window
+            .rows
+            .iter()
+            .any(|r| r.name == "b" && r.dir_size_computed));
+        ws.set_pane_layout(helm_api::PaneViewMode::SpaceUsage)
+            .unwrap();
+        assert_eq!(ws.usage.len(), 1);
+    }
+
+    #[test]
+    fn dual_pane_usage_keeps_the_shared_tree_when_its_owner_moves_away() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/first", 11)
+            .dir("/b")
+            .file("/b/second", 22)
+            .build()
+            .with_kind(ProviderKind::Local);
+        let mut mounts = MountTable::new();
+        mounts.mount(VPath::root(), Arc::new(vfs));
+        let mut ws = Workspace::new(mounts, vp("/a"), vp("/a")).unwrap();
+        let usage = helm_api::PaneViewMode::SpaceUsage;
+        for side in [PaneSide::Left, PaneSide::Right] {
+            ws.set_active_side(side);
+            ws.set_pane_layout(usage).unwrap();
+        }
+        assert_eq!(ws.usage.len(), 1);
+        ws.set_active_side(PaneSide::Left);
+        ws.navigate(PaneSide::Left, vp("/b")).unwrap();
+        ws.set_pane_layout(usage).unwrap();
+        assert!(ws.wait_usage_settled(Duration::from_secs(5)));
+        for (side, bytes) in [(PaneSide::Left, 22), (PaneSide::Right, 11)] {
+            let tab = ws.column(side).active().id();
+            let window = ws.query_list_window(tab, 0, 20).unwrap();
+            assert_eq!(window.view_mode, usage);
+            assert_eq!(window.usage.unwrap().folder.bytes, bytes);
+        }
     }
 
     #[test]
@@ -560,6 +686,8 @@ mod tests_3_1 {
     fn command_returns_immediately_while_provider_blocks() {
         let inner = Arc::new(
             FakeVfs::builder()
+                .dir("/fast")
+                .file("/fast/other.bin", 321)
                 .dir("/r")
                 .dir("/r/slow")
                 .file("/r/slow/f.bin", 123)
@@ -577,7 +705,7 @@ mod tests_3_1 {
 
         let mut mounts = MountTable::new();
         mounts.mount(VPath::root(), provider);
-        let mut ws = Workspace::new(mounts, vp("/r"), vp("/r")).expect("ws");
+        let mut ws = Workspace::new(mounts, vp("/r"), vp("/fast")).expect("ws");
         wait_listing_complete(&mut ws, PaneSide::Left);
 
         // Command must return immediately while /r/slow blocks on list().
@@ -592,8 +720,30 @@ mod tests_3_1 {
         assert!(win.rows.iter().any(|r| r.name == "slow"));
         assert!(win.usage.is_some());
 
+        // The second scan can finish and be cleared while the first is blocked.
+        ws.set_active_side(PaneSide::Right);
+        ws.calculate_all_dir_sizes().unwrap();
+        assert!(ws.usage[&PaneSide::Right].wait_until_settled(Duration::from_secs(5)));
+        let right = ws.column(PaneSide::Right).active().id();
+        assert_eq!(
+            ws.query_list_window(right, 0, 20)
+                .unwrap()
+                .usage
+                .unwrap()
+                .folder
+                .bytes,
+            321
+        );
+        assert!(!ws.wait_usage_settled(Duration::ZERO));
+        ws.clear_dir_sizes().unwrap();
         let _ = release_tx.send(());
         assert!(ws.wait_usage_settled(Duration::from_secs(5)));
+        let left = ws.query_list_window(tab, 0, 20).unwrap();
+        assert_eq!(left.usage.unwrap().folder.bytes, 123);
+        assert!(left
+            .rows
+            .iter()
+            .any(|r| r.name == "slow" && r.dir_size_computed));
     }
 
     #[test]

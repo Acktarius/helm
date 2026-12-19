@@ -6334,7 +6334,7 @@ enum Directive {
     WaitFileTool {
         request_id: u64,
     },
-    /// `wait-usage`: block until the active space-usage scan settles.
+    /// `wait-usage`: block until both panes' space-usage scans settle.
     WaitUsage,
     /// `wait-tree`: block until the folder tree has no pending loads.
     WaitTree,

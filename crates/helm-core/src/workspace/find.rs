@@ -284,7 +284,7 @@ impl Workspace {
         let file = found.file()?;
         let (mut window, ids) =
             file.query_window_with_colors(offset, len, pending, self.window_colors());
-        if self.usage.is_some() {
+        if self.has_usage_scan() {
             if let Some(usage) = self.usage_window_for(file.path(), &window.rows) {
                 window.usage = Some(Box::new(usage));
             }

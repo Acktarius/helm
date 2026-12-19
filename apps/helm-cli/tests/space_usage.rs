@@ -123,6 +123,32 @@ fn parse_window_blocks(stdout: &str) -> Vec<(Vec<WindowRow>, Value)> {
 }
 
 #[test]
+fn dual_pane_usage_keeps_both_layouts_and_totals_until_cleared() {
+    let fix = usage_fixture();
+    let output = run_workspace_script(
+        fix.dir.path(),
+        "exec cursor.to {\"index\":1}\nexec nav.enter\nexec view.space_usage\n\
+         exec panel.switch\nexec cursor.to {\"index\":2}\nexec nav.enter\nexec view.space_usage\n\
+         wait-usage\nquery window left\nquery window right\n\
+         exec select.clear_dir_sizes\nquery window left\nquery window right\n",
+    );
+    assert!(output.status.success());
+    let blocks = parse_window_blocks(&String::from_utf8_lossy(&output.stdout));
+    assert_eq!(blocks.len(), 4);
+    for (index, bytes) in [
+        (0, fix.alpha_total()),
+        (1, fix.beta_len),
+        (2, fix.alpha_total()),
+    ] {
+        let meta = &blocks[index].1;
+        assert_eq!(meta["view_mode"], "space_usage");
+        assert_eq!(meta["usage"]["folder"]["bytes"], bytes);
+        assert_eq!(meta["usage"]["scan"], "finished");
+    }
+    assert!(blocks[3].1.get("usage").is_none());
+}
+
+#[test]
 fn space_usage_cli_drill_down_rescan_and_clear() {
     let fix = usage_fixture();
     let output = run_workspace_script(

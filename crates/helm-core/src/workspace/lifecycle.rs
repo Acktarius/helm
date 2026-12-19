@@ -225,7 +225,7 @@ impl Workspace {
             super::apply_configured_panel_defaults(&session, settings);
         }
         let id = self.alloc_tab_id();
-        if self.usage.is_some() {
+        if self.has_usage_scan() {
             self.register_tab_usage(id, &path, &session);
         }
         self.bus.spawn_pump(side, id, session.events());

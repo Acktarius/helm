@@ -2177,7 +2177,7 @@ export function FilePanel(props: FilePanelProps) {
             </button></Show>
             <Show when={!fedPane()}>
               <PaneViewPicker id={`pane-${props.side}-view`} pane={paneLabel()}
-                mode={layout()} local={snapshot().provider_kind === "Local"}
+                mode={layout()} local={snapshot().provider_kind === "Local" || snapshot().provider_kind === "System"}
                 onChoose={mode => {
                   scroller?.focus();
                   if (mode === layout()) return;

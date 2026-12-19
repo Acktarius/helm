@@ -627,6 +627,10 @@ impl UsageScan {
         self.flusher.unregister_listing(logical_folder, token);
     }
 
+    pub(crate) fn root_depth(&self) -> usize {
+        self.root_logical.segments().len()
+    }
+
     /// True if `logical_path` equals or lies beneath this scan's logical root.
     pub(crate) fn covers_logical(&self, logical_path: &VPath) -> bool {
         logical_path

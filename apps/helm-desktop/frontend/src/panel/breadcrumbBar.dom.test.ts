@@ -30,6 +30,7 @@ const crumbs = [{ label: "/", target: "/" }, ...segments.map((label, at) => ({ l
 const parent: Row = { name: "..", is_parent: true, is_dir: true, is_hidden: false, is_symlink: false, selected: false, size: 0 };
 let dispose: (() => void) | undefined;
 let current: WindowResult;
+let chromeSnapshot: PaneChromeSnapshot;
 const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
 /** Each visible crumb is 60px wide in a 260px bar. */
 const CRUMB = 60;
@@ -44,9 +45,9 @@ beforeEach(() => {
     return [...this.querySelectorAll(":scope > button")].filter((el) => !(el as HTMLElement).hidden).length * CRUMB;
   } });
   current = { source_id: 7, generation: 1, complete: true, enumeration_phase: "Complete", total: 0, has_parent_entry: true, cursor_index: 0, rows: [parent] };
-  const chrome: PaneChromeSnapshot = { path: crumbs.at(-1)!.target, provider_kind: "Local", provider_label: "Local", breadcrumbs: crumbs, sort_key: "Name", sort_direction: "Asc", filter: null };
+  chromeSnapshot = { path: crumbs.at(-1)!.target, provider_kind: "Local", provider_label: "Local", breadcrumbs: crumbs, sort_key: "Name", sort_direction: "Asc", filter: null };
   boundary.query.mockImplementation(async (q: Query): Promise<QueryResult> => {
-    if (typeof q !== "string" && "PaneChrome" in q) return { PaneChrome: chrome };
+    if (typeof q !== "string" && "PaneChrome" in q) return { PaneChrome: chromeSnapshot };
     return { Window: current };
   });
   folders.open.mockClear();
@@ -78,6 +79,24 @@ function mount() {
 const key = (target: Element, name: string) => target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
 
 describe("breadcrumb bar (UX-09)", () => {
+  it.each(["System", "Network", "Archive"] as const)("checks Space usage availability on the right %s pane", async kind => {
+    chromeSnapshot.provider_kind = kind;
+    const { $, navigate } = mount(); await settle();
+    $<HTMLButtonElement>('[data-testid="pane-right-view"]')!.click();
+    const usage = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
+      .find(item => item.textContent === "Space usage");
+    if (kind !== "System") {
+      expect(usage).toBeUndefined();
+      return;
+    }
+    expect(usage).toBeDefined();
+    usage!.click(); await settle();
+    expect(navigate.slice(0, 2)).toEqual([
+      { Execute: { id: "tab.activate", args: { tab: 3 } } },
+      { Execute: { id: "view.space_usage" } },
+    ]);
+  });
+
   it("chooses a view for the clicked pane and leaves the current mode alone", async () => {
     const { $, navigate, list } = mount(); await settle();
     const button = $<HTMLButtonElement>('[data-testid="pane-right-view"]')!;

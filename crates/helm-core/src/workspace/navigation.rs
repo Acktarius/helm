@@ -424,7 +424,7 @@ impl Workspace {
             // UX-31: a locked tab keeps its folder; the destination opens in
             // a new tab beside it, already at the target.
             let id = self.next_tab_id();
-            if self.usage.is_some() {
+            if self.has_usage_scan() {
                 new_session.set_known_dir_size(self.known_dir_size_for(&target));
                 self.register_tab_usage(id, &target, &new_session);
             }
@@ -449,7 +449,7 @@ impl Workspace {
         }
         self.before_favorite_health_route_change(tab_id);
         self.unregister_tab_usage(tab_id);
-        if self.usage.is_some() {
+        if self.has_usage_scan() {
             new_session.set_known_dir_size(self.known_dir_size_for(&target));
             self.register_tab_usage(tab_id, &target, &new_session);
         }

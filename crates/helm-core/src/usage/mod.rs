@@ -1,6 +1,6 @@
 //! Remembered workspace space-usage scan (`Alt+Shift+Enter`).
 //!
-//! Self-contained module owned by `Workspace` behind `Option<Arc<UsageScan>>`.
+//! A workspace retains at most one scan per pane.
 //! When no scan is active, nothing in this module is allocated or called.
 
 pub(crate) mod scanner;

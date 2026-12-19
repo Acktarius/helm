@@ -494,13 +494,10 @@ pub struct Workspace {
     /// reconciled `Rescan`, dropping the handle and cancelling its jobs —
     /// see [`selection::SizeJobHandle`]'s doc comment.
     size_jobs: HashMap<TabId, selection::SizeJobHandle>,
-    /// Retained workspace-wide space-usage scan (`select.calculate_all_dir_sizes`).
-    /// `None` until the user starts a scan and after `select.clear_dir_sizes`;
-    /// every seam short-circuits on `None` so idle workspaces pay zero cost.
-    usage: Option<Arc<crate::usage::UsageScan>>,
-    /// Open tab listing registrations held by the active [`Self::usage`] scan.
-    /// Empty (zero heap allocation) while idle.
-    usage_listings: HashMap<TabId, (VPath, u64)>,
+    /// Each pane can retain one scan. Covered folders share its results.
+    usage: HashMap<PaneSide, Arc<crate::usage::UsageScan>>,
+    /// Each listing has a single writer, even where scan roots overlap.
+    usage_listings: HashMap<TabId, (PaneSide, VPath, u64)>,
     #[cfg(test)]
     usage_lookup_count: Arc<std::sync::atomic::AtomicUsize>,
     /// Source of `now()` for every session this workspace opens
@@ -1088,7 +1085,7 @@ impl Workspace {
             managed: managed::ManagedWorkspace::default(),
             next_tab_id,
             size_jobs: HashMap::new(),
-            usage: None,
+            usage: HashMap::new(),
             usage_listings: HashMap::new(),
             #[cfg(test)]
             usage_lookup_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
