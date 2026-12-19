@@ -14,3 +14,7 @@ The Timeline period rail consumes filename space in both panes. Full-width headi
 
 ## Impact
 Listing projection, API windows, commands, desktop, CLI and the TUI layout guard. No new dependencies.
+
+## Decision record
+
+No ADR — non-architectural change
