@@ -16,3 +16,7 @@ Add Compact, Tiles and Space usage to the desktop picker. Expose automatic folde
 ## Impact
 
 Core and API own mode, navigation and settings. The CLI drives choices. Desktop draws the views and the TUI retains its list. Reuse the existing local space scan.
+
+## Decision record
+
+No ADR — non-architectural change
