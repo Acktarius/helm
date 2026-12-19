@@ -39,7 +39,7 @@ mod meta;
 mod registry;
 pub(crate) mod tree;
 
-pub(crate) use args::CompareDirsArgs;
+pub(crate) use args::{CompareDirsArgs, CursorRowsArgs};
 
 pub use args::{
     CaseArg, ChangeAttributesArgs, ClipboardCaptureArgs, ClipboardOfferLostArgs, ColumnSetArgs,

@@ -594,6 +594,20 @@ describe("executed outcome pane carry", () => {
 });
 
 describe("resolving one command per physical movement-key hold", () => {
+  it("combines held grid arrows as vertical steps so Compact can cross columns", async () => {
+    const resolver = new ChordResolver({ verticalStep: () => 3 });
+    const down = heldPress("ArrowDown", "ArrowDown");
+    resolves({ Command: { id: "cursor.down", args: undefined } });
+    await resolver.feed(down);
+    const repeats = [resolver.feed({ ...down, repeat: true }), resolver.feed({ ...down, repeat: true })];
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalledTimes(1));
+    resolver.release(down);
+    await Promise.all(repeats);
+    expect(executeMock.mock.calls.map(([id, args]) => [id, args])).toEqual([
+      ["cursor.down", undefined], ["cursor.down", { rows: 2 }],
+    ]);
+  });
+
   function deferredQuery() {
     let resolve!: (value: unknown) => void;
     let reject!: (reason: unknown) => void;

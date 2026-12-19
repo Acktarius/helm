@@ -4,6 +4,8 @@ export interface CursorMovementDispatch {
   args: Record<string, unknown> | undefined;
   direction?: 1 | -1;
   rows?: number;
+  /** Keep grid arrow repeats distinct from linear page movement. */
+  gridWidth?: number;
 }
 
 /** True when core resolved a command the held-key scheduler can combine. */
@@ -31,6 +33,7 @@ export function cursorMovementDispatch(
       args,
       direction: id === "cursor.down" ? 1 : -1,
       rows: step,
+      ...(step > 1 ? { gridWidth: step } : {}),
     };
   }
   if (id === "cursor.page_up" || id === "cursor.page_down") {

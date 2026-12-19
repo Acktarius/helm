@@ -694,11 +694,15 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         ws.cursor_right()
     })?;
 
-    registry
-        .attach_handler::<NoArgs, _>(CommandId::new("cursor.up"), |ws, NoArgs| ws.cursor_up())?;
-    registry.attach_handler::<NoArgs, _>(CommandId::new("cursor.down"), |ws, NoArgs| {
-        ws.cursor_down()
-    })?;
+    for (id, direction) in [("cursor.up", -1), ("cursor.down", 1)] {
+        registry.attach_handler::<Option<crate::command::CursorRowsArgs>, _>(
+            CommandId::new(id),
+            move |ws, args| {
+                let rows = args.map_or(1, |args| i64::from(args.rows.get()));
+                ws.move_vertical(direction * rows)
+            },
+        )?;
+    }
     registry.attach_handler::<NoArgs, _>(CommandId::new("cursor.first"), |ws, NoArgs| {
         ws.cursor_first()
     })?;

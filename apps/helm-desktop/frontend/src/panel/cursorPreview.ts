@@ -46,12 +46,24 @@ export function previewDisplayIndex(preview: CursorPreview | null): number | nul
   return preview.expected[preview.expected.length - 1] ?? null;
 }
 
+/** Predict one Compact arrow over the same row-major slots as core. */
+export function compactArrowTarget(base: number, total: number, delta: number): number {
+  const width = Math.abs(delta);
+  const column = base % width;
+  if (base + delta >= total) return column + 1 < Math.min(width, total) ? column + 1 : base;
+  if (base + delta < 0 && column > 0) {
+    return column - 1 + Math.floor((total - column) / width) * width;
+  }
+  return Math.max(0, base + delta);
+}
+
 /** Pure transition: apply one relative step to the optimistic chain. */
 export function stepPreview(
   preview: CursorPreview | null,
   authoritative: number | null | undefined,
   total: number,
   delta: number,
+  compactArrow = false,
 ): CursorPreview | null {
   if (total <= 0 || !Number.isFinite(delta) || !Number.isInteger(delta)) {
     return preview;
@@ -60,7 +72,8 @@ export function stepPreview(
   if (base == null) {
     return preview;
   }
-  const clamped = Math.min(Math.max(0, base + delta), total - 1);
+  const clamped = compactArrow ? compactArrowTarget(base, total, delta)
+    : Math.min(Math.max(0, base + delta), total - 1);
   // Parked at a listing edge: the dispatched command lands where we already
   // are, which the existing chain (or the authoritative index) covers.
   if (clamped === base) {

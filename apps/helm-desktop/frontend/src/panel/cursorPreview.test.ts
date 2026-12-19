@@ -15,6 +15,19 @@ import {
 const display = (preview: CursorPreview | null) => previewDisplayIndex(preview);
 
 describe("the optimistic cursor preview", () => {
+  it("crosses Compact column boundaries and stops after the last occupied column", () => {
+    let preview: CursorPreview | null = null;
+    for (const index of [1, 4, 7, 10, 2, 5, 8, 8]) {
+      preview = stepPreview(preview, 9, 11, 3, true);
+      expect(display(preview)).toBe(index);
+    }
+    for (const index of [5, 2, 10, 7, 4, 1, 9]) {
+      preview = stepPreview(preview, 9, 11, -3, true);
+      expect(display(preview)).toBe(index);
+    }
+    expect(display(stepPreview(null, 9, 11, 3))).toBe(10);
+  });
+
   it("steps by any finite integer row delta and clamps against the fixture total", () => {
     const total = 73;
     expect(display(stepPreview(null, 19, total, 12))).toBe(31);

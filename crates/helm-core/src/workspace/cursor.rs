@@ -17,9 +17,8 @@
 //!   [`crate::EntryId`] increment/decrement. A filtered-out entry is
 //!   therefore never reachable by stepping, and a re-sort is transparent
 //!   to "the next row" (it just means a different entry).
-//! - **Stops at the ends; does not wrap.** `cursor.down` at the last row
-//!   stays there (same for `cursor.up` at the first) — Total Commander's
-//!   own behavior.
+//! - **Stops at the ends.** Compact arrows visit entries down each column
+//!   in turn. Other relative movement follows listing order.
 //! - **Absent cursor (unset, or its entry filtered out) + ANY relative
 //!   movement -> lands on the first row of the view**, regardless of
 //!   direction. Deliberately uniform rather than direction-specific
@@ -61,6 +60,24 @@ fn view_len(tab: &Tab) -> Result<u64> {
     let file = tab.file()?;
     let content = file.session().query_window(0, 0).total;
     Ok(view_shape(tab)?.view_len(content))
+}
+
+/// Convert a row-major slot to its position in a walk down successive
+/// columns, move there, then convert back. Only the first `extra` columns
+/// contain the partial last row. The walk is bounded by the grid width.
+fn compact_target(current: u64, total: u64, width: u64, rows: i64) -> u64 {
+    let (full, extra) = (total / width, total % width);
+    let column = current % width;
+    let position = column * full + column.min(extra) + current / width;
+    let mut target = position.saturating_add_signed(rows).min(total - 1);
+    for col in 0..width {
+        let height = full + u64::from(col < extra);
+        if target < height {
+            return target * width + col;
+        }
+        target -= height;
+    }
+    current
 }
 
 impl Workspace {
@@ -171,8 +188,7 @@ impl Workspace {
         self.mark_session_dirty();
     }
 
-    /// Shared engine for the four relative movements
-    /// (`up`/`down`/`page_up`/`page_down`): `delta` is signed, positive
+    /// Shared engine for linear relative movement. `delta` is signed, positive
     /// toward higher indices ("down"). See module docs for the absent-
     /// cursor-lands-at-zero and stop-at-the-ends rules.
     ///
@@ -220,14 +236,32 @@ impl Workspace {
         Ok(())
     }
 
+    /// A held arrow can cross several columns in one dispatch. Page keys
+    /// and Shift ranges still address contiguous slots in listing order.
+    pub(super) fn move_vertical(&mut self, rows: i64) -> Result<()> {
+        if self.pane_layout(self.active_tab()) != helm_api::PaneViewMode::Compact {
+            return self.move_cursor_relative(rows * self.vertical_step());
+        }
+        self.clear_keyboard_range_session();
+        let tab = self.active_tab();
+        let total = view_len(tab)?;
+        if total > 0 {
+            let width = u64::from(tab.grid_columns());
+            let target =
+                view_index(tab).map_or(0, |index| compact_target(index, total, width, rows));
+            self.land_cursor_at(target);
+        }
+        Ok(())
+    }
+
     /// `cursor.up`: move the cursor one row toward the start of the view.
     pub fn cursor_up(&mut self) -> Result<()> {
-        self.move_cursor_relative(-self.vertical_step())
+        self.move_vertical(-1)
     }
 
     /// `cursor.down`: move the cursor one row toward the end of the view.
     pub fn cursor_down(&mut self) -> Result<()> {
-        self.move_cursor_relative(self.vertical_step())
+        self.move_vertical(1)
     }
 
     /// `cursor.page_up`: move the cursor `rows` rows toward the start.

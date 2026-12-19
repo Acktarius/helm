@@ -1364,10 +1364,10 @@ export function FilePanel(props: FilePanelProps) {
     onCleanup(registerSelectionPreview(props.side,(id,args,rows,discardQueued) => {
       if (discardQueued) selectionPreview.invalidate();
       const plain = selectionIntent(id,args,rows);
-      // Thumbnails view: Up/Down (and their Shift ranges) move a grid row.
+      // Only plain Compact arrows cross from one column to another.
       const intent = plain && "delta" in plain && plain.delta != null && gridColumns() > 1 &&
         /^(cursor\.(up|down)|select\.range_(up|down))$/.test(id)
-        ? { ...plain, delta: plain.delta * gridColumns() }
+        ? { ...plain, delta: plain.delta * gridColumns(), compactArrow: plain.kind === "step" && layout() === "compact" }
         : plain;
       if (!intent) { if (id.startsWith("select.")) selectionPreview.invalidate(); return null; }
       return prepareSelection(intent);
@@ -1376,7 +1376,8 @@ export function FilePanel(props: FilePanelProps) {
       registerPreviewStepper(props.side, {
         step: (delta, paging) => {
           if (scroller == null) return;
-          const next = stepPreview(preview(), window_()?.cursor_index, listingTotal(), delta);
+          const next = stepPreview(preview(), window_()?.cursor_index, listingTotal(), delta,
+            layout() === "compact" && !paging);
           if (next === preview()) return;
           setPreview(next);
           const shown = previewDisplayIndex(next);

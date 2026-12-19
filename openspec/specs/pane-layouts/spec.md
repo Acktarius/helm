@@ -6,7 +6,12 @@ Choose a folder layout per tab while preserving the same cursor and selection.
 ## Requirements
 
 ### Requirement: Select a folder layout
-Core SHALL expose Details, Compact, Tiles, Thumbnails and Space usage through the CLI and the desktop picker, retaining cursor and marks. Compact and Tiles SHALL move vertically by the reported column count and horizontally by one.
+Core SHALL expose Details, Compact, Tiles, Thumbnails and Space usage through the CLI and the desktop picker, retaining cursor and marks. Compact and Tiles SHALL move horizontally by one entry. Tiles SHALL move vertically by the reported column count. In Compact, plain Down SHALL visit occupied slots down each column from left to right, and Up SHALL follow the reverse path. Movement SHALL stop at the outer ends. A held arrow SHALL follow the same path as repeated presses.
+
+#### Scenario: Cross a Compact column boundary
+- **WHEN** eleven entries including the parent fill three columns in listing order
+- **THEN** Down from slot 9 moves to slot 1 and Down from slot 10 moves to slot 2, counting from zero
+- **AND** Up reverses each transition and Down from slot 8 stays there
 
 #### Scenario: Browse many documents
 - **WHEN** a desktop user selects Compact and then Tiles

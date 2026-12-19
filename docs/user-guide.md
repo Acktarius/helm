@@ -1139,7 +1139,7 @@ With the switch off, ordinary views follow the tab between folders. Space
 usage needs a covering scan. Moving outside it returns to Details. The
 terminal keeps its list layout.
 
-- **Moving:** In Compact, Tiles and Thumbnails, Left and Right move one entry, Up and Down move one grid row.
+- **Moving:** In Compact, Down moves down the column, then to the top of the next one. Up retraces that path. Both stop at the outer ends. In Tiles and Thumbnails, Up and Down move one grid row. Left and Right move one entry in all three views.
   Shift with an arrow marks a range, as in the list. Page keys, Home and End
   work as usual.
 - **Pictures:** PNG, JPEG, GIF, WebP, BMP, ICO and TIFF files in local folders

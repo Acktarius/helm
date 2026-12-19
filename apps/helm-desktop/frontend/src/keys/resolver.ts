@@ -453,8 +453,8 @@ export class ChordResolver {
         ? next
         : {
             ...next,
-            id: combinedCursorMovementCommand(next.direction),
-            args: { ...next.args, rows: next.rows ?? 0 },
+            id: next.gridWidth ? next.id : combinedCursorMovementCommand(next.direction),
+            args: { ...next.args, rows: (next.rows ?? 0) / (next.gridWidth ?? 1) },
           };
     void this.#executeMovement(dispatch, false, next.id).then(outcome => {
       for (const settled of next.previews) settled(outcome.kind === "executed");
@@ -511,6 +511,7 @@ export class ChordResolver {
       const last = this.#movementQueue[this.#movementQueue.length - 1];
       if (
         last?.direction === movement.direction &&
+        last.gridWidth === movement.gridWidth &&
         sameMovementTarget(last.args, movement.args)
       ) {
         last.rows = (last.rows ?? 0) + (movement.rows ?? 0);

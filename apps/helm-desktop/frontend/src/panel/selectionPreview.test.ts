@@ -5,6 +5,15 @@ const initial: SelectionFrame = { source: 7, generation: 2, offset: 0, total: 4,
 const frame = (extra: Partial<SelectionFrame> = {}) => ({ ...initial, ...extra });
 const marks = (selected: string[]) => initial.rows.map(row => ({...row,selected:selected.includes(row.key)}));
 
+it("follows a Compact column transition while a selection is pending", () => {
+  const preview = new SelectionPreview();
+  preview.observe(frame({cursor: 2}));
+  preview.prepare({kind:"toggle",advance:false});
+  preview.prepare({kind:"step",delta:2,compactArrow:true});
+  expect(preview.cursor).toBe(1);
+  expect(preview.selected("b",false)).toBe(true);
+});
+
 it("previews Insert immediately while leaving its frame unchanged", () => {
   const preview = new SelectionPreview(); preview.observe(frame());
   const done = preview.prepare({kind:"toggle",advance:true})!;

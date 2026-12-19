@@ -307,13 +307,13 @@ fn build_phase2a_commands() -> Vec<CommandMeta> {
         // positioned. Movement operates on the active view (post sort and
         // filter); see `workspace::cursor`'s module docs for the exact
         // boundary/absent-cursor rules.
-        CommandMeta::new::<NoArgs>(
+        CommandMeta::new::<Option<super::CursorRowsArgs>>(
             CommandId::new("cursor.up"),
             "Cursor Up",
             Category::Cursor,
             Some("Up"),
         ),
-        CommandMeta::new::<NoArgs>(
+        CommandMeta::new::<Option<super::CursorRowsArgs>>(
             CommandId::new("cursor.down"),
             "Cursor Down",
             Category::Cursor,

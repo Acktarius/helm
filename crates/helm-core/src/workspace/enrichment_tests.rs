@@ -311,6 +311,35 @@ fn navigation_cancels_pending_thumbnail_work() {
 }
 
 #[test]
+fn compact_arrows_cross_columns_in_both_directions_and_stop_at_outer_edges() {
+    let mut f = fixture(|mut b| {
+        for i in 0..10 {
+            b = b.file(&format!("/photos/f{i:02}.txt"), 1);
+        }
+        b
+    });
+    f.ws.set_pane_layout(PaneViewMode::Compact)
+        .expect("compact");
+    // The parent occupies slot 0. The final row has only two entries.
+    f.ws.set_grid_columns(3, None).expect("columns");
+    f.ws.cursor_first().expect("first");
+    for index in [3, 6, 9, 1, 4, 7, 10, 2, 5, 8, 8] {
+        f.ws.cursor_down().expect("down");
+        assert_eq!(f.window(20).cursor_index, Some(index));
+    }
+    for index in [5, 2, 10, 7, 4, 1, 9, 6, 3, 0, 0] {
+        f.ws.cursor_up().expect("up");
+        assert_eq!(f.window(20).cursor_index, Some(index));
+    }
+    f.ws.set_grid_columns(12, None).expect("one row");
+    f.ws.cursor_down().expect("next column");
+    assert_eq!(f.window(20).cursor_index, Some(1));
+    f.ws.set_grid_columns(1, None).expect("one column");
+    f.ws.cursor_down().expect("next row");
+    assert_eq!(f.window(20).cursor_index, Some(2));
+}
+
+#[test]
 fn grid_navigation_steps_by_reported_columns() {
     let mut f = fixture(|mut b| {
         for i in 0..12 {

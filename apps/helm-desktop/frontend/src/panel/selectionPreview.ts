@@ -1,4 +1,5 @@
 import type { PaneSide } from "../generated/api";
+import { compactArrowTarget } from "./cursorPreview";
 
 /** Bounded display feedback. File operations never read this state. */
 export interface PreviewRow { key: string; index: number; parent: boolean; selected: boolean }
@@ -9,7 +10,7 @@ export interface SelectionFrame {
 }
 export type SelectionIntent =
   | { kind: "cursor"; index: number }
-  | { kind: "step"; delta: number }
+  | { kind: "step"; delta: number; compactArrow?: boolean }
   | { kind: "edge"; edge: "first" | "last" }
   | { kind: "toggle"; index?: number; advance?: boolean }
   | { kind: "range"; index?: number; delta?: number; edge?: "first" | "last"; additive: boolean; keyboard: boolean };
@@ -82,7 +83,8 @@ export class SelectionPreview {
       if (intent.kind !== "cursor" && !continuing) return null; // existing cursor glide owns pure arrow holds
       target = intent.kind === "cursor" ? clamp(intent.index)
         : intent.kind === "edge" ? (intent.edge === "first" ? 0 : frame.total - 1)
-        : base == null ? 0 : clamp(base + intent.delta);
+        : base == null ? 0 : intent.compactArrow ? compactArrowTarget(base, frame.total, intent.delta)
+        : clamp(base + intent.delta);
     } else if (intent.kind === "toggle") {
       this.#gesture = null;
       target = intent.index ?? base;

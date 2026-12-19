@@ -211,6 +211,30 @@ fn layouts_keep_the_cursor_and_use_the_existing_space_scan() {
 }
 
 #[test]
+fn compact_arrows_wrap_columns_including_held_keys() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for i in 0..10 {
+        std::fs::write(dir.path().join(format!("f{i:02}.txt")), b"x").expect("file");
+    }
+    let mut cli = Driver::start(dir.path());
+    cli.send("wait");
+    cli.send("exec view.compact");
+    cli.send(r#"exec view.grid_columns {"columns":3}"#);
+    cli.send(r#"exec cursor.to {"index":9}"#);
+    cli.send("exec cursor.down");
+    assert_eq!(cli.cursor(), "f00.txt");
+    cli.send("exec cursor.up");
+    assert_eq!(cli.cursor(), "f08.txt");
+    cli.send(r#"exec cursor.down {"rows":5}"#);
+    assert_eq!(cli.cursor(), "f01.txt");
+    cli.send(r#"exec cursor.up {"rows":5}"#);
+    assert_eq!(cli.cursor(), "f08.txt");
+    cli.send("exec cursor.page_down {\"rows\":3}");
+    assert_eq!(cli.cursor(), "f09.txt", "paging stays in listing order");
+    cli.finish();
+}
+
+#[test]
 fn grid_cursor_steps_by_reported_columns_through_the_cli() {
     let dir = tempfile::tempdir().expect("tempdir");
     for i in 0..10 {
