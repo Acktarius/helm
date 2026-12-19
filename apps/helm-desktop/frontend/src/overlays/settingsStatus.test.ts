@@ -182,7 +182,7 @@ describe("FOOTER_IDLE_COPY", () => {
     expect(new Set(Object.keys(FOOTER_IDLE_COPY))).toEqual(new Set(sectionIds));
     expect(Object.keys(FOOTER_IDLE_COPY)).toHaveLength(sectionIds.length);
     expect(FOOTER_IDLE_COPY.appearance).toBe(
-      "Changes apply immediately; use this sample to compare readability.",
+      "Use Apply icons for icon sets. Other changes apply immediately.",
     );
   });
 });

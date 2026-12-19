@@ -427,6 +427,117 @@ pub fn parse_row_hover_color(raw: &str) -> Result<helm_api::RowHoverColorChoice,
     }
 }
 
+pub(crate) fn parse_icon_set(key: &str, value: &str) -> Result<helm_api::IconSet, SettingsError> {
+    use helm_api::IconSet;
+    match value {
+        "outline" => Ok(IconSet::Outline),
+        "prism" => Ok(IconSet::Prism),
+        "solid" => Ok(IconSet::Solid),
+        "system" => Ok(IconSet::System),
+        "imported" if key == "ui.file_icon_set" => Ok(IconSet::Imported),
+        _ => Err(SettingsError::InvalidChoice {
+            key: key.into(),
+            value: value.into(),
+            expected: "outline | prism | solid | system (or imported for files with a pack)".into(),
+        }),
+    }
+}
+
+// Imported geometry uses absolute, space-separated commands in a 64-unit box.
+// No XML, CSS, references, transforms or unbounded coordinate expressions.
+fn valid_icon_path(path: &str) -> bool {
+    if path.len() > 1024 || !path.starts_with("M ") {
+        return false;
+    }
+    let mut tokens = path.split_ascii_whitespace();
+    let mut drawn = false;
+    while let Some(command) = tokens.next() {
+        let count = match command {
+            "M" | "L" => 2,
+            "H" | "V" => 1,
+            "Q" => 4,
+            "C" => 6,
+            "Z" => 0,
+            _ => return false,
+        };
+        drawn |= !matches!(command, "M" | "Z");
+        for _ in 0..count {
+            let Some(number) = tokens.next() else {
+                return false;
+            };
+            if !number.bytes().all(|b| b.is_ascii_digit())
+                || !number.parse::<u8>().is_ok_and(|v| v <= 64)
+            {
+                return false;
+            }
+        }
+    }
+    drawn
+}
+
+pub(crate) fn validate_icon_options(
+    files: helm_api::IconSet,
+    toolbar: helm_api::IconSet,
+    color: &str,
+    pack: &std::collections::BTreeMap<String, String>,
+) -> Result<(), SettingsError> {
+    if toolbar == helm_api::IconSet::Imported {
+        return Err(SettingsError::InvalidChoice {
+            key: "ui.toolbar_icon_set".into(),
+            value: "imported".into(),
+            expected: "outline | prism | solid | system".into(),
+        });
+    }
+    if !(color.is_empty()
+        || (color.len() == 7
+            && color.starts_with('#')
+            && color[1..].bytes().all(|b| b.is_ascii_hexdigit())))
+    {
+        return Err(SettingsError::InvalidChoice {
+            key: "ui.folder_color".into(),
+            value: color.into(),
+            expected: "a color like #E9A735 or an empty string".into(),
+        });
+    }
+    if files == helm_api::IconSet::Imported && pack.is_empty() {
+        return Err(SettingsError::InvalidChoice {
+            key: "ui.file_icon_set".into(),
+            value: "imported".into(),
+            expected: "import a pack first, or choose outline".into(),
+        });
+    }
+    for (role, path) in pack {
+        if !matches!(
+            role.as_str(),
+            "folder"
+                | "file"
+                | "image"
+                | "pdf"
+                | "archive"
+                | "code"
+                | "audio"
+                | "video"
+                | "text"
+                | "document"
+                | "sheet"
+                | "database"
+                | "application"
+                | "font"
+                | "slides"
+        ) || !valid_icon_path(path)
+        {
+            return Err(SettingsError::InvalidChoice {
+                key: "ui.icon_pack".into(),
+                value: "invalid role or path".into(),
+                expected:
+                    "file roles with space-separated SVG commands and coordinates from 0 to 64"
+                        .into(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Validate and deduplicate `[ui] pinned_commands`.
 pub fn validate_pinned_commands(raw: &[String]) -> Result<Vec<String>, SettingsError> {
     if raw.len() > crate::user_commands::MAX_PINNED_COMMANDS {
@@ -499,6 +610,11 @@ pub struct UiSettings {
     pub row_hover: bool,
     /// Tint colour for hovered file rows when `row_hover` is `true`; default `subtle`.
     pub row_hover_color: helm_api::RowHoverColorChoice,
+    pub file_icon_set: helm_api::IconSet,
+    pub toolbar_icon_set: helm_api::IconSet,
+    pub folder_color: String,
+    pub native_app_icons: bool,
+    pub icon_pack: std::collections::BTreeMap<String, String>,
     /// Ordered list of pinned command / user-command IDs on the desktop toolbar (`user:<id>` or catalog ID).
     pub pinned_commands: Vec<String>,
     /// Listing Ext/Size/Modified widths the user dragged (UX-23); `None`
@@ -531,6 +647,11 @@ impl Default for UiSettings {
             selection_opacity: SELECTION_OPACITY_DEFAULT,
             row_hover: true,
             row_hover_color: helm_api::RowHoverColorChoice::Subtle,
+            file_icon_set: Default::default(),
+            toolbar_icon_set: Default::default(),
+            folder_color: String::new(),
+            native_app_icons: true,
+            icon_pack: Default::default(),
             pinned_commands: Vec::new(),
             column_widths: None,
             auto_view: false,
@@ -1308,6 +1429,12 @@ impl SettingsStore {
     /// then rename it over. A crash mid-save leaves the old complete file
     /// or the new one, never a partial.
     pub fn save(&self, settings: &Settings) -> Result<(), SettingsError> {
+        validate_icon_options(
+            settings.ui.file_icon_set,
+            settings.ui.toolbar_icon_set,
+            &settings.ui.folder_color,
+            &settings.ui.icon_pack,
+        )?;
         settings.history.retention_policy()?;
         settings.ops.undo_limits()?;
         validate_transfer_speed_limit(settings.transfer.speed_limit)?;
@@ -1356,6 +1483,11 @@ impl SettingsStore {
                 selection_opacity: settings.ui.selection_opacity,
                 row_hover: settings.ui.row_hover,
                 row_hover_color: settings.ui.row_hover_color.as_str(),
+                file_icon_set: settings.ui.file_icon_set.as_str(),
+                toolbar_icon_set: settings.ui.toolbar_icon_set.as_str(),
+                folder_color: &settings.ui.folder_color,
+                native_app_icons: settings.ui.native_app_icons,
+                icon_pack: &settings.ui.icon_pack,
                 pinned_commands: &settings.ui.pinned_commands,
                 auto_view: settings.ui.auto_view,
                 thumbnail_size: settings.ui.thumbnail_size.as_str(),
@@ -1556,6 +1688,16 @@ struct RawUiSettings {
     #[serde(default)]
     row_hover_color: Option<toml::Value>,
     #[serde(default)]
+    file_icon_set: Option<String>,
+    #[serde(default)]
+    toolbar_icon_set: Option<String>,
+    #[serde(default)]
+    folder_color: String,
+    #[serde(default)]
+    native_app_icons: Option<bool>,
+    #[serde(default)]
+    icon_pack: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
     pinned_commands: Option<Vec<String>>,
     #[serde(default)]
     column_widths: Option<RawColumnWidths>,
@@ -1731,6 +1873,12 @@ struct RawUiSettingsOut<'a> {
     selection_opacity: u8,
     row_hover: bool,
     row_hover_color: &'a str,
+    file_icon_set: &'a str,
+    toolbar_icon_set: &'a str,
+    folder_color: &'a str,
+    native_app_icons: bool,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    icon_pack: &'a std::collections::BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pinned_commands: &'a Vec<String>,
     auto_view: bool,
@@ -2031,6 +2179,21 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         .transpose()?
         .unwrap_or_default();
 
+    let file_icon_set = parse_icon_set(
+        "ui.file_icon_set",
+        doc.ui.file_icon_set.as_deref().unwrap_or("outline"),
+    )?;
+    let toolbar_icon_set = parse_icon_set(
+        "ui.toolbar_icon_set",
+        doc.ui.toolbar_icon_set.as_deref().unwrap_or("outline"),
+    )?;
+    validate_icon_options(
+        file_icon_set,
+        toolbar_icon_set,
+        &doc.ui.folder_color,
+        &doc.ui.icon_pack,
+    )?;
+
     let column_widths = match doc.ui.column_widths {
         Some(raw) => Some(validate_column_widths(raw.ext, raw.size, raw.modified)?),
         None => None,
@@ -2106,6 +2269,11 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
             selection_opacity,
             row_hover,
             row_hover_color,
+            file_icon_set,
+            toolbar_icon_set,
+            folder_color: doc.ui.folder_color,
+            native_app_icons: doc.ui.native_app_icons.unwrap_or(true),
+            icon_pack: doc.ui.icon_pack,
             pinned_commands,
             column_widths,
             auto_view: doc.ui.auto_view.unwrap_or(false),
@@ -2882,6 +3050,30 @@ mod tests {
             let err = bad_op.load().expect_err("out-of-range opacity must fail");
             assert!(err.to_string().contains("ui.selection_opacity"));
         }
+    }
+
+    #[test]
+    fn icon_preferences_validate_disk_and_store_invariants() {
+        for entry in [
+            "file_icon_set = 'unknown'",
+            "file_icon_set = 'imported'",
+            "toolbar_icon_set = 'imported'",
+            "folder_color = 'blue'",
+            "icon_pack = { image = 'M 1 1 L 2' }",
+            "icon_pack = { file = 'M 1 1 Z' }",
+        ] {
+            let (_dir, store) = store_with(&format!("version = 1\n[ui]\n{entry}\n"));
+            assert!(store.load().is_err(), "{entry}");
+        }
+        let (_dir, store) = store_with("version = 1\n[ui]\n");
+        let mut settings = store.load().unwrap();
+        assert_eq!(settings.ui.file_icon_set, helm_api::IconSet::Outline);
+        assert_eq!(settings.ui.toolbar_icon_set, helm_api::IconSet::Outline);
+        settings
+            .ui
+            .icon_pack
+            .insert("code".into(), "M 6 8 H 58 V 56 Z ".repeat(100));
+        assert!(store.save(&settings).is_err());
     }
 
     #[test]
@@ -3716,6 +3908,11 @@ mod tests {
                 selection_opacity: SELECTION_OPACITY_DEFAULT,
                 row_hover: true,
                 row_hover_color: helm_api::RowHoverColorChoice::Subtle,
+                file_icon_set: Default::default(),
+                toolbar_icon_set: Default::default(),
+                folder_color: String::new(),
+                native_app_icons: true,
+                icon_pack: Default::default(),
                 pinned_commands: Vec::new(),
                 column_widths: None,
                 ..UiSettings::default()

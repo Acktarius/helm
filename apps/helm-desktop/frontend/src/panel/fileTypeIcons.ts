@@ -326,7 +326,7 @@ export function createFileTypeIcons(options: {
   }
 
   return {
-    setWindow(nextScope: string, rows: readonly IconRow[], nextEmbedded?: EmbeddedWindowContext): void {
+    setWindow(nextScope: string, rows: readonly IconRow[], nextEmbedded?: EmbeddedWindowContext, systemTypes = true): void {
       if (disposed) return;
       const visible = rows.slice(0, ICON_WINDOW_LIMIT);
       const nextRequests: FileTypeRequest[] = [];
@@ -334,7 +334,7 @@ export function createFileTypeIcons(options: {
       const nextEmbeddedRequests: EmbeddedIconRequest[] = [];
       const seenEmbedded = new Set<string>();
       for (const row of visible) {
-        const key = fileTypeKey(row);
+        const key = systemTypes ? fileTypeKey(row) : "";
         // The first row of a type supplies the name the platform reads; every
         // later row of the same type asks nothing.
         if (key && !seen.has(key)) {

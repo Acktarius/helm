@@ -30,6 +30,56 @@ fn success(output: Output) -> Value {
 }
 
 #[test]
+fn desktop_icon_sets_round_trip_and_reject_invalid_packs() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("settings.toml");
+    let shown = success(settings(&store, &["show", "--json"]));
+    assert_eq!(shown["ui"]["file_icon_set"], "outline");
+    assert_eq!(shown["ui"]["toolbar_icon_set"], "outline");
+    assert_eq!(shown["ui"]["native_app_icons"], true);
+    for (field, input, value) in [
+        ("ui.file_icon_set", "prism", json!("prism")),
+        ("ui.toolbar_icon_set", "solid", json!("solid")),
+        ("ui.folder_color", "#0088CC", json!("#0088CC")),
+        ("ui.native_app_icons", "false", json!(false)),
+        (
+            "ui.icon_pack",
+            r#"{"folder":"M 4 8 H 60 V 56 H 4 Z"}"#,
+            json!({"folder":"M 4 8 H 60 V 56 H 4 Z"}),
+        ),
+        ("ui.file_icon_set", "imported", json!("imported")),
+    ] {
+        let before = fs::read(&store).ok();
+        let preview = success(settings(
+            &store,
+            &["set", field, input, "--dry-run", "--json"],
+        ));
+        assert_eq!(preview["value"], value);
+        assert_eq!(fs::read(&store).ok(), before);
+        success(settings(&store, &["set", field, input, "--json"]));
+        assert_eq!(
+            success(settings(&store, &["get", field, "--json"]))["value"],
+            value
+        );
+    }
+    let saved = fs::read(&store).unwrap();
+    for (field, value) in [
+        ("ui.file_icon_set", "rainbow"),
+        ("ui.toolbar_icon_set", "imported"),
+        ("ui.folder_color", "url(example)"),
+        ("ui.icon_pack", r#"{"pdf":"<svg/>"}"#),
+        ("ui.icon_pack", r#"{"folder":"M 0 0 L 12 99"}"#),
+        ("ui.icon_pack", r#"{"unknown":"M 0 0 L 12 9"}"#),
+        ("ui.icon_pack", "{}"),
+    ] {
+        assert!(!settings(&store, &["set", field, value, "--json"])
+            .status
+            .success());
+        assert_eq!(fs::read(&store).unwrap(), saved);
+    }
+}
+
+#[test]
 fn archive_password_settings_round_trip() {
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("settings.toml");

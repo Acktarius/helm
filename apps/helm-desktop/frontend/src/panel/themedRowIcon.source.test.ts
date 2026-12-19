@@ -49,7 +49,8 @@ describe("themed row icon rendering", () => {
   });
 
   it("gates embedded icon context on local non-find-results directories in FilePanel", () => {
-    expect(panel).toContain('ch?.provider_kind === "Local" && ch.listing_kind !== "find_results"');
+    expect(panel).toContain('(ch?.provider_kind === "Local" || ch?.provider_kind === "System") && ch.listing_kind !== "find_results"');
+    expect(panel).toContain("win && localDirectory && icons().native_app_icons");
     expect(panel).toContain("themedArt(iconPaths().get(embeddedIconKey(entry().row)))");
   });
 });

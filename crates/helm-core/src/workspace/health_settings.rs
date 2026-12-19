@@ -51,6 +51,18 @@ impl crate::SettingsStore {
 }
 
 pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
+    merge_fields(settings, command)?;
+    // The chosen file set may reference a pack already in the store.
+    crate::settings::validate_icon_options(
+        settings.ui.file_icon_set,
+        settings.ui.toolbar_icon_set,
+        &settings.ui.folder_color,
+        &settings.ui.icon_pack,
+    )?;
+    Ok(())
+}
+
+fn merge_fields(settings: &mut Settings, command: Command) -> Result<()> {
     let Command::UpdateSettings {
         record_health,
         theme,
@@ -133,6 +145,22 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     apply_ops(&mut settings.ops, dock.ops);
     if let Some(mode) = dock.context_menu {
         settings.ui.context_menu = crate::settings::parse_context_menu_mode(&mode)?;
+    }
+    if let Some(files) = dock.file_icon_set {
+        settings.ui.file_icon_set = crate::settings::parse_icon_set("ui.file_icon_set", &files)?;
+    }
+    if let Some(toolbar) = dock.toolbar_icon_set {
+        settings.ui.toolbar_icon_set =
+            crate::settings::parse_icon_set("ui.toolbar_icon_set", &toolbar)?;
+    }
+    if let Some(color) = dock.folder_color {
+        settings.ui.folder_color = color;
+    }
+    if let Some(native) = dock.native_app_icons {
+        settings.ui.native_app_icons = native;
+    }
+    if let Some(pack) = dock.icon_pack {
+        settings.ui.icon_pack = pack;
     }
     if let Some(row_hover) = dock.row_hover {
         settings.ui.row_hover = row_hover;
@@ -677,7 +705,7 @@ impl Workspace {
         };
         let record_health = record_health.filter(|_| *dry_run != Some(true));
         // Validate supplied values before changing even the local permission.
-        merge(&mut Settings::default(), command.clone())?;
+        merge_fields(&mut Settings::default(), command.clone())?;
         let store = crate::dispatch::settings_store(self)?.clone();
         let permission = if *dry_run == Some(true) {
             Arc::new(AtomicBool::new(true))

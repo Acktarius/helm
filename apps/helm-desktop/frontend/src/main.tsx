@@ -1,3 +1,4 @@
+import { applyIcons, iconOptions } from "./icons/iconSets";
 import { displayPath, displayPathText, pathHost } from "./nativePath";
 import { createReconciledPaneRefresh, observeClipboardOwnership } from "./clipboard/ownership";
 import { ClipboardController, isClipboardCommand } from "./clipboard/controller";
@@ -534,6 +535,7 @@ async function loadAndApplyTheme(): Promise<SettingsSnapshot | null> {
       applyTheme(result.Settings.ui.theme);
       applyDensity(result.Settings.ui.density ?? "default");
       applyIconSize(result.Settings.ui.icon_size ?? "medium");
+      applyIcons(iconOptions(result.Settings.ui));
       applyCursorStyle(result.Settings.ui.cursor_style ?? "outline");
       applySelectionStyle(result.Settings.ui.selection_style ?? "fill");
       applySelectionOpacity(result.Settings.ui.selection_opacity ?? 100);

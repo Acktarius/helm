@@ -18,7 +18,9 @@ import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import type { CommandInfo } from "../generated/api";
 import { pickerBindings } from "../overlays/pickerHint";
 import type { PinnedToolbarAction } from "../overlays/userCommands";
-import { PHOSPHOR_VIEWBOX, phosphorPaths, type PhosphorIconName } from "../icons/phosphor";
+import type { PhosphorIconName } from "../icons/phosphor";
+import { ToolbarArtwork } from "../icons/ToolbarArtwork";
+import { icons } from "../icons/iconSets";
 import { SettingsPopover } from "./SettingsPopover";
 import { ToolsPopover } from "./ToolsPopover";
 import { clampSettingsPopoverBounds, type SettingsPopoverBounds } from "./settingsMenuGeometry";
@@ -92,16 +94,8 @@ export interface ToolbarProps {
 }
 
 function Glyph(props: { name: PhosphorIconName; class?: string }) {
-  return (
-    <svg
-      class={props.class ? `toolbar__icon ${props.class}` : "toolbar__icon"}
-      viewBox={PHOSPHOR_VIEWBOX}
-      fill="currentColor"
-      aria-hidden="true"
-    >
-      <path d={phosphorPaths[props.name]} />
-    </svg>
-  );
+  return <ToolbarArtwork name={props.name} set={icons().toolbar_icon_set}
+    class={props.class ? `toolbar__icon ${props.class}` : "toolbar__icon"} />;
 }
 
 /**

@@ -1,0 +1,85 @@
+.icon-settings {
+  margin: var(--space-3) 0;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
+.icon-settings fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.icon-settings legend { padding: 0 var(--space-1); }
+.icon-settings__sets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: var(--space-3);
+  margin: var(--space-3) 0;
+}
+
+.icon-settings__sets label { display: grid; gap: var(--space-1); }
+.icon-settings select {
+  min-height: 31px;
+  padding: 0 var(--space-2);
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  font: inherit;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.icon-settings__preview {
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-base);
+}
+.icon-settings__files, .icon-settings__tools {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  align-items: center;
+  justify-items: center;
+  padding: var(--space-3) var(--space-2);
+}
+.icon-settings__tools {
+  background: var(--surface-chrome);
+  border-bottom: 1px solid var(--border-subtle);
+  padding-block: var(--space-2);
+}
+.icon-settings__tools svg { width: 18px; height: 18px; }
+.icon-settings__files span { width: min(80%, 46px); }
+.icon-settings__files :is(svg,img), .icon-settings__imported svg {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: contain;
+}
+.icon-settings__line, .icon-settings__imported {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  margin-top: var(--space-3);
+}
+.icon-settings__line [role="status"] { flex: 1; color: var(--text-secondary); font-size: var(--text-xs); }
+.icon-settings [type="color"] {
+  cursor: pointer;
+  height: 26px;
+  width: 40px;
+  padding: 0 2px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-raised);
+  border-radius: var(--radius-md);
+}
+.icon-settings details { margin-top: var(--space-3); font-size: var(--text-xs); }
+.icon-settings summary { cursor: pointer; color: var(--text-primary); }
+.icon-settings code { display: block; margin: var(--space-2) 0; overflow-wrap: anywhere; }
+.icon-settings__imported span { width: 32px; }
+.icon-settings :is(button,input,summary,select):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.icon-settings button:disabled { opacity: .5; cursor: default; }

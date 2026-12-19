@@ -10051,7 +10051,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
     Ok(format!(
         "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
          ui.fn_bar_hidden={} ui.command_dock={} ui.folder_tree={} ui.context_menu={} ui.density={} ui.icon_size={} ui.cursor_style={} \
-         ui.selection_style={} ui.selection_opacity={} ui.row_hover={} ui.row_hover_color={} ui.pinned_commands={:?} ui.column_widths={} \
+         ui.selection_style={} ui.selection_opacity={} ui.row_hover={} ui.row_hover_color={} ui.file_icon_set={} ui.toolbar_icon_set={} ui.folder_color={:?} ui.native_app_icons={} ui.icon_pack={:?} ui.pinned_commands={:?} ui.column_widths={} \
          ui.auto_view={} ui.thumbnail_size={} ui.thumbnail_cache_max_mb={} ui.default_column_set={} \
          keymap.preset={} keymap.quick_search={} tools.editor={:?} tools.shell={:?} tools.terminal={:?} \
          tools.open_created_file_in_editor={} tools.editor_line_args={} \
@@ -10080,6 +10080,11 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.ui.selection_opacity,
         snapshot.ui.row_hover,
         snapshot.ui.row_hover_color.as_str(),
+        snapshot.ui.file_icon_set.as_str(),
+        snapshot.ui.toolbar_icon_set.as_str(),
+        snapshot.ui.folder_color,
+        snapshot.ui.native_app_icons,
+        snapshot.ui.icon_pack,
         snapshot.ui.pinned_commands,
         snapshot.ui.column_widths.map_or_else(
             || "auto".to_owned(),
@@ -10186,7 +10191,7 @@ fn vcs_quick_actions_enabled(ws: &mut Workspace, ctx: &DispatchContext) -> Resul
 /// them — shared by the unknown-field refusal so the two never drift apart.
 const SETTINGS_FIELD_NAMES: &str =
     "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.command_dock, ui.folder_tree, ui.context_menu, ui.density, \
-     ui.icon_size, ui.cursor_style, ui.selection_style, ui.selection_opacity, ui.row_hover, ui.row_hover_color, ui.pinned_commands, ui.column_widths, \
+     ui.icon_size, ui.cursor_style, ui.selection_style, ui.selection_opacity, ui.row_hover, ui.row_hover_color, ui.file_icon_set, ui.toolbar_icon_set, ui.folder_color, ui.native_app_icons, ui.icon_pack, ui.pinned_commands, ui.column_widths, \
      ui.auto_view, ui.thumbnail_size, ui.thumbnail_cache_max_mb, ui.default_column_set, \
      keymap.preset, keymap.quick_search, tools.editor, tools.shell, tools.terminal, tools.editor_rules, tools.editor_line_args, tools.open_created_file_in_editor, tools.remote_edit_sync_mode, tools.remote_edit_max_bytes, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
@@ -10436,6 +10441,11 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
     let mut context_menu = None;
     let mut row_hover = None;
     let mut row_hover_color = None;
+    let mut file_icon_set = None;
+    let mut toolbar_icon_set = None;
+    let mut folder_color = None;
+    let mut native_app_icons = None;
+    let mut icon_pack = None;
     let mut auto_view = None;
     let mut thumbnail_size = None;
     let mut thumbnail_cache_max_mb = None;
@@ -10494,6 +10504,17 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         }
         "ui.command_dock" => command_dock = Some(parse_settings_bool(field, value)?),
         "ui.context_menu" => context_menu = Some(value.to_owned()),
+        "ui.file_icon_set" => file_icon_set = Some(value.to_owned()),
+        "ui.toolbar_icon_set" => toolbar_icon_set = Some(value.to_owned()),
+        "ui.folder_color" => folder_color = Some(value.to_owned()),
+        "ui.native_app_icons" => native_app_icons = Some(parse_settings_bool(field, value)?),
+        "ui.icon_pack" => {
+            icon_pack = Some(serde_json::from_str(value).map_err(|_| {
+                CliError::Msg(
+                    "ui.icon_pack expects a JSON object of file roles and SVG paths".into(),
+                )
+            })?)
+        }
         "ui.row_hover" => row_hover = Some(parse_settings_bool(field, value)?),
         "ui.row_hover_color" => row_hover_color = Some(value.to_owned()),
         "ui.auto_view" => auto_view = Some(parse_settings_bool(field, value)?),
@@ -10615,6 +10636,11 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
             context_menu,
             row_hover,
             row_hover_color,
+            file_icon_set,
+            toolbar_icon_set,
+            folder_color,
+            native_app_icons,
+            icon_pack,
             auto_view,
             thumbnail_size,
             thumbnail_cache_max_mb,

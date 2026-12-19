@@ -57,6 +57,8 @@ import { crumbMenuStep, fitHiddenCrumbs, isCrumbHidden } from "./breadcrumbFit";
 import { captureFolderContext, openFolder } from "../overlays/hotlist";
 import { panelEmptyCopy, panelState, panelStatus, panelWorkingIndicator } from "./panelState";
 import { paneBackTestId, paneBreadcrumbTestId, paneCancelTestId, paneDriveMenuTestId, paneFooterTestId, paneListingStateTestId, paneProgressTestId, paneRefreshTestId, paneRetryTestId, paneRowsTestId, paneSortTestId } from "./paneTestIds";
+import { FileArtwork } from "../icons/FileArtwork";
+import { fileRole, icons } from "../icons/iconSets";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { paneCapacityPresentation } from "./paneCapacity";
 import { paneSelectionSummary } from "./paneFooter";
@@ -130,25 +132,12 @@ function roleClass(row: Row): string {
   return "row--file";
 }
 
-/**
- * The row's leading glyph: folder, link arrow, or file, matching the order
- * `roleClass` decides (a symlinked directory gets the arrow, not the
- * folder). Colour comes from the same role tokens as the name, via
- * `currentColor`, so a selected row recolours its icon with its text.
- * Glyphs are the vendored Phosphor set (ADR-0072).
- *
- * `src` is the one exception, and it is deliberate. A themed icon from the
- * system icon theme is a whole image carrying the theme's own colours, so it
- * cannot recolour with the row the way the `currentColor` glyph does — the
- * same behaviour every other file manager has. Selection never depended on
- * the icon: it is the filled `--selection-bg` row plus `--selection-text`,
- * with the cursor as a separate outline, and all three still read exactly as
- * before behind an image that keeps its own colours.
- *
- * Whichever arm renders, something always renders: a row with no themed image
- * falls to its bundled path data, and a row with neither falls to the generic
- * file outline. There is no branch that produces an empty icon cell.
- */
+// A folder tint opts out of the system folder bitmap. Links always keep
+// their dedicated symbol, including links whose target is a directory.
+function usePack(row: Row): boolean {
+  return !row.is_symlink && (icons().file_icon_set !== "system" || (row.is_dir && !!icons().folder_color));
+}
+
 function EntryIcon(props: { row: Row; path?: string; src?: string }) {
   // The themed image this cell already failed to decode, if any — see
   // `usableThemedSrc` for why this holds the URL rather than a flag.
@@ -161,17 +150,21 @@ function EntryIcon(props: { row: Row; path?: string; src?: string }) {
           : undefined
       }
       fallback={
-        <svg class="row__icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-          <path
-            d={
-              props.row.is_symlink
-                ? phosphorPaths.symlink
-                : props.row.is_dir
-                  ? phosphorPaths.dir
-                  : props.path ?? phosphorPaths.file
-            }
-          />
-        </svg>
+        <Show when={usePack(props.row)} fallback={
+          <svg class="row__icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+            <path
+              d={
+                props.row.is_symlink
+                  ? phosphorPaths.symlink
+                  : props.row.is_dir
+                    ? phosphorPaths.dir
+                    : props.path ?? phosphorPaths.file
+              }
+            />
+          </svg>
+        }>
+          <FileArtwork role={fileRole(fileTypeKey(props.row))} options={icons()} />
+        </Show>
       }
     >
       {(src) => (
@@ -208,15 +201,19 @@ function TileIcon(props: { row: Row }) {
     return /^[a-z0-9]{1,5}$/i.test(ext) ? ext.toUpperCase() : "";
   });
   return (
-    <Show when={!props.row.is_symlink && label()} fallback={<EntryIcon row={props.row} />}>
-      <svg class="row__icon row__type-sheet" viewBox="0 0 64 64" aria-hidden="true" data-type={label()}>
-        <path fill="currentColor" opacity=".14" d="M10 6h28l16 16v36H10z" />
-        <path fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"
-          d="M54 31v-9L38 6H14a4 4 0 0 0-4 4v44a4 4 0 0 0 4 4h36a4 4 0 0 0 4-4M38 6v16h16M18 22h12M18 29h21" />
-        <rect x="14" y="34" width="48" height="19" rx="3" fill="currentColor" />
-        <text x="38" y="48" text-anchor="middle" font-weight="700"
-          font-size={label().length > 4 ? "10" : label().length > 3 ? "12" : "14"}>{label()}</text>
-      </svg>
+    <Show when={!usePack(props.row)} fallback={
+      <FileArtwork role={fileRole(fileTypeKey(props.row))} options={icons()} large />
+    }>
+      <Show when={!props.row.is_symlink && label()} fallback={<EntryIcon row={props.row} />}>
+        <svg class="row__icon row__type-sheet" viewBox="0 0 64 64" aria-hidden="true" data-type={label()}>
+          <path fill="currentColor" opacity=".14" d="M10 6h28l16 16v36H10z" />
+          <path fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"
+            d="M54 31v-9L38 6H14a4 4 0 0 0-4 4v44a4 4 0 0 0 4 4h36a4 4 0 0 0 4-4M38 6v16h16M18 22h12M18 29h21" />
+          <rect x="14" y="34" width="48" height="19" rx="3" fill="currentColor" />
+          <text x="38" y="48" text-anchor="middle" font-weight="700"
+            font-size={label().length > 4 ? "10" : label().length > 3 ? "12" : "14"}>{label()}</text>
+        </svg>
+      </Show>
     </Show>
   );
 }
@@ -1197,13 +1194,14 @@ export function FilePanel(props: FilePanelProps) {
   createEffect(() => {
     const win = window_();
     const ch = chrome();
-    const localDirectory = ch?.provider_kind === "Local" && ch.listing_kind !== "find_results";
+    const localDirectory = (ch?.provider_kind === "Local" || ch?.provider_kind === "System") && ch.listing_kind !== "find_results";
     fileIcons.setWindow(
       `${props.tab}:${props.chromeIdentity}:${win?.generation ?? ""}`,
       rows(),
-      win && localDirectory
+      win && localDirectory && icons().native_app_icons
         ? { tab: props.tab, generation: win.generation, scopeKey: props.chromeIdentity }
         : undefined,
+      icons().file_icon_set === "system",
     );
   });
   onCleanup(() => fileIcons.dispose());
@@ -2567,7 +2565,8 @@ export function FilePanel(props: FilePanelProps) {
                           <EntryIcon
                             row={entry().row}
                             path={bundledArt(iconPaths().get(fileTypeKey(entry().row)))}
-                            src={themedArt(iconPaths().get(embeddedIconKey(entry().row))) ?? themedArt(iconPaths().get(fileTypeKey(entry().row)))}
+                            src={(icons().native_app_icons ? themedArt(iconPaths().get(embeddedIconKey(entry().row))) : undefined)
+                              ?? (usePack(entry().row) ? undefined : themedArt(iconPaths().get(fileTypeKey(entry().row))))}
                           />
                           </Show>
                           {/* The inline editor replaces the name TEXT of the

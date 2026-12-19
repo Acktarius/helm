@@ -8868,11 +8868,26 @@ pub struct UiSettingsSnapshot {
     #[serde(default = "default_selection_opacity")]
     pub selection_opacity: u8,
     /// Highlight the file row under the mouse pointer; default `true`.
-    #[serde(default = "default_row_hover")]
+    #[serde(default = "default_enabled")]
     pub row_hover: bool,
     /// Tint colour for hovered file rows when `row_hover` is `true`; default `subtle`.
     #[serde(default)]
     pub row_hover_color: RowHoverColorChoice,
+    /// File and folder artwork in desktop panes.
+    #[serde(default)]
+    pub file_icon_set: IconSet,
+    /// Desktop toolbar artwork.
+    #[serde(default)]
+    pub toolbar_icon_set: IconSet,
+    /// Empty for the set default, otherwise a six-digit RGB color.
+    #[serde(default)]
+    pub folder_color: String,
+    /// Keep eligible local application icons.
+    #[serde(default = "default_enabled")]
+    pub native_app_icons: bool,
+    /// Imported file role to bounded SVG path data.
+    #[serde(default)]
+    pub icon_pack: std::collections::BTreeMap<String, String>,
     /// Listing column widths the user dragged; absent until the first resize
     /// (frontend defaults apply). Additive and defaulted like the fields above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -8896,6 +8911,30 @@ pub struct UiSettingsSnapshot {
 
 fn default_thumbnail_cache_max_mb() -> u32 {
     64
+}
+
+/// Desktop artwork family. Imported packs cover file roles only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum IconSet {
+    #[default]
+    Outline,
+    Prism,
+    Solid,
+    System,
+    Imported,
+}
+
+impl IconSet {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Outline => "outline",
+            Self::Prism => "prism",
+            Self::Solid => "solid",
+            Self::System => "system",
+            Self::Imported => "imported",
+        }
+    }
 }
 
 /// Tint colour for hovered file rows in the desktop panes (`[ui] row_hover_color`).
@@ -8983,7 +9022,7 @@ fn default_selection_opacity() -> u8 {
     100
 }
 
-fn default_row_hover() -> bool {
+fn default_enabled() -> bool {
     true
 }
 
@@ -9200,6 +9239,16 @@ pub struct SettingsUpdateExtras {
     /// Tint colour for hovered file rows (`subtle | teal | green | purple | rose`). Core validates the choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row_hover_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_icon_set: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toolbar_icon_set: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_app_icons: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_pack: Option<std::collections::BTreeMap<String, String>>,
     /// Use automatic folder layouts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_view: Option<bool>,
@@ -13115,6 +13164,11 @@ transport: Default::default(),
                     selection_opacity: 100,
                     row_hover: true,
                     row_hover_color: RowHoverColorChoice::Subtle,
+                    file_icon_set: Default::default(),
+                    toolbar_icon_set: Default::default(),
+                    folder_color: String::new(),
+                    native_app_icons: true,
+                    icon_pack: Default::default(),
                     column_widths: None,
                     pinned_commands: Vec::new(),
                     auto_view: false,
@@ -14456,6 +14510,11 @@ quick_search: None,
             selection_opacity: 100,
             row_hover: true,
             row_hover_color: RowHoverColorChoice::Subtle,
+            file_icon_set: Default::default(),
+            toolbar_icon_set: Default::default(),
+            folder_color: String::new(),
+            native_app_icons: true,
+            icon_pack: Default::default(),
             column_widths: None,
             pinned_commands: Vec::new(),
             auto_view: false,
@@ -14510,6 +14569,11 @@ quick_search: None,
                 selection_opacity: 100,
                 row_hover: true,
                 row_hover_color: RowHoverColorChoice::Subtle,
+                file_icon_set: Default::default(),
+                toolbar_icon_set: Default::default(),
+                folder_color: String::new(),
+                native_app_icons: true,
+                icon_pack: Default::default(),
                 column_widths: None,
                 pinned_commands: Vec::new(),
                 auto_view: false,
@@ -14651,6 +14715,11 @@ quick_search: None,
                 selection_opacity: 100,
                 row_hover: true,
                 row_hover_color: RowHoverColorChoice::Subtle,
+                file_icon_set: Default::default(),
+                toolbar_icon_set: Default::default(),
+                folder_color: String::new(),
+                native_app_icons: true,
+                icon_pack: Default::default(),
                 column_widths: None,
                 pinned_commands: Vec::new(),
                 auto_view: false,

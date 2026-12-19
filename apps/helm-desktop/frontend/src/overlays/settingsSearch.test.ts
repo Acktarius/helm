@@ -61,6 +61,7 @@ const CONTRACT_CONTROLS: readonly {
   { id: "appearance.theme", section: "appearance", label: "Theme" },
   { id: "appearance.density", section: "appearance", label: "Density" },
   { id: "appearance.icon-size", section: "appearance", label: "Icon size" },
+  { id: "appearance.icon-sets", section: "appearance", label: "Icon sets" },
   { id: "appearance.cursor-style", section: "appearance", label: "Active row" },
   { id: "appearance.selection-style", section: "appearance", label: "Selected rows" },
   { id: "appearance.selection-opacity", section: "appearance", label: "Selection opacity" },

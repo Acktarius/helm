@@ -21,6 +21,20 @@ function harness() {
 }
 
 describe("deferred file type icons", () => {
+  it("skips system type work in SVG sets and resumes it on a live switch", async () => {
+    const h = harness();
+    const rows = [file("one.pdf"), file("two.zip")];
+    h.icons.setWindow("same", rows, undefined, false);
+    expect(h.jobs.size).toBe(0);
+    h.icons.setWindow("same", rows, undefined, true);
+    h.tick();
+    await h.loaded();
+    h.tick();
+    expect(h.lookup.mock.calls.flat()).toEqual(["pdf", "zip"]);
+    h.icons.setWindow("same", rows, undefined, false);
+    expect(h.publish).toHaveBeenLastCalledWith(new Map());
+  });
+
   it("starts with generic icons, defers loading, and coalesces duplicate suffixes", async () => {
     const h = harness();
     h.icons.setWindow("one", [file("a.rs"), file("b.RS"), file("c.png"), file("README"), { ...file("dir.rs"), is_dir: true }, { ...file("link.rs"), is_symlink: true }]);

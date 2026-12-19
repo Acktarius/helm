@@ -67,6 +67,7 @@ import {
   visibleTileIds,
 } from "./themeTiles";
 import { SampleListing } from "./SampleListing.tsx";
+import { IconSettings } from "./IconSettings";
 import { FolderTreeSettingRow } from "./FolderTreeSettingRow";
 import { dispatch } from "../coreCommandGateway";
 
@@ -516,6 +517,7 @@ export function AppearanceSection(props: AppearanceSectionProps) {
         </Show>
       </div>
       <Show when={iconSizeError()}>{(text) => <p class="shell-overlay__error">{text()}</p>}</Show>
+      <IconSettings trackWrite={track} />
       <div class="appearance-choice">
         <div class="appearance-choice__copy">
           <p class="appearance-choice__label">Active row</p>

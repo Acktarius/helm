@@ -1016,18 +1016,36 @@ window, including a filtered empty result.
 The **Ext** column shows the final filename extension; folders and dotfiles such
 as `.bashrc` keep their full names in **Name**. Sorting by Ext uses the same order
 as **Ctrl+F4**. Tooltips and accessible row labels retain the complete filename.
-File-type icons use your system icon theme, with bundled artwork when no themed
-icon is available (including unregistered Windows extensions that only return
-the system's generic blank sheet) and a generic icon shown immediately. The
-colours and shapes therefore differ between Linux themes, Windows and macOS.
-Ordinary file types resolve from visible filenames and already loaded entry
-kinds only without reading file contents. For a narrow allowlist of local
-self-iconized entries (`.exe`, `.lnk`, `.ico`, `.cur`, `.ani`, `.scr` on
-Windows; `.app` and `.icns` on macOS; `.desktop` on Linux), visible rows
-upgrade asynchronously to their embedded icon off the listing path while
-skipping remote locations, archives, network drives, and cloud-only offline
-placeholders. Ordinary folders use the standard system folder icon; symbolic
-links keep Helm's link symbol.
+
+**Settings → Appearance → Icon sets** lets you choose separate styles for
+files and the main toolbar. Both start with **Outline**, including when
+upgrading a profile with no saved icon preferences. **Prism** adds shaded
+color, **Solid** uses monochrome silhouettes, and **System** uses your
+computer's file associations and Helm's original toolbar symbols. The System
+set shows a bundled fallback while a native icon loads or if none is available.
+Use the sample to compare your choices. Select **Apply icons** to update both
+panes and the toolbar, or **Cancel** to discard the preview. **Reset to
+Outline** restores the defaults when applied and keeps your imported pack.
+
+- **Folder color** overrides all ordinary folders. Select **Use set color**
+  to restore the chosen style.
+- **Keep native application icons** is on by default. Supported local apps
+  and shortcuts can show their own icons in the file list. Helm skips this
+  lookup on remote, network, archive and offline cloud entries. Turn it off
+  to use the chosen set consistently. Ordinary file types come from names
+  and entry kinds without reading file contents.
+- File layouts share the same selection. Image thumbnails and link symbols
+  take precedence. Tiles use scalable artwork instead of stretching small
+  system bitmaps.
+- **Import a file icon pack** accepts a local JSON file up to 32 KB.
+  Try the [example pack](examples/line-icons.json). Each role maps to a
+  single unfilled SVG path on a 64 by 64 canvas. Start with `M`, separate
+  commands and coordinates with spaces, and use whole numbers from 0 to 64.
+  Supported commands are `M L H V Q C Z`. Repeat the command for each
+  segment. Each path is limited to 1,024 characters. SVG markup and
+  external references are unsupported. Missing roles use Outline. Applying
+  an import saves its geometry in your profile and replaces the previous
+  pack. **Remove pack** followed by **Apply icons** deletes that copy.
 
 In **Settings → Appearance**, the principal theme tiles show **Daylight** for
 the `light` theme and **Night Helm** for `night-helm`, with **System**

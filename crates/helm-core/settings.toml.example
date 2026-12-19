@@ -52,6 +52,11 @@ selection_opacity = 100       # integer 15..=100
 # Highlight the file row under the mouse pointer, and pick a hover tint that
 # stays distinct from both the active row (brass) and selected rows (blue).
 row_hover = true
+file_icon_set = "outline"    # outline | prism | solid | system | imported
+toolbar_icon_set = "outline" # outline | prism | solid | system
+folder_color = ""            # use the set color, or choose e.g. "#38BDF8"
+native_app_icons = true
+# icon_pack = { folder = "M 6 14 H 26 L 34 22 H 58 V 52 H 6 Z" }
 row_hover_color = "subtle"    # subtle | teal | green | purple | rose
 # Thumbnails view (Ctrl+Shift+F1): tile size and the in-memory cache cap for
 # decoded thumbnails. Nothing is written to disk.

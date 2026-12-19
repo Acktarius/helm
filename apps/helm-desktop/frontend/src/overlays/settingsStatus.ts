@@ -10,7 +10,7 @@ export type SettingsSaveState =
   | { kind: "error"; reason: string };
 
 export const FOOTER_IDLE_COPY: Record<SettingsSectionId, string> = {
-  appearance: "Changes apply immediately; use this sample to compare readability.",
+  appearance: "Use Apply icons for icon sets. Other changes apply immediately.",
   "file-colors": "The workspace uses your saved rules.",
   keymap: "Changes apply immediately.",
   tools: "Save text fields with Enter or their Save button.",

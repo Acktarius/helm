@@ -5,6 +5,7 @@ import { render } from "solid-js/web";
 import type { Command, PaneChromeSnapshot, Query, QueryResult, Row, WindowResult, WorkspaceSnapshot } from "../generated/api";
 import { CoreCommandGateway } from "../coreCommandGateway";
 import { CoreError } from "../coreError";
+import { applyIcons, iconDefaults } from "../icons/iconSets";
 import { openPathEdit } from "./pathEditFocus";
 import { crumbMenuStep, fitHiddenCrumbs } from "./breadcrumbFit";
 
@@ -54,7 +55,7 @@ beforeEach(() => {
   folders.open.mockImplementation(async () => ({ status: "opened" }));
 });
 afterEach(() => {
-  dispose?.(); dispose = undefined; document.body.replaceChildren(); vi.unstubAllGlobals();
+  dispose?.(); applyIcons(iconDefaults); dispose = undefined; document.body.replaceChildren(); vi.unstubAllGlobals();
   delete (navigator as { userAgent?: string }).userAgent;
   delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
   delete (HTMLElement.prototype as { scrollWidth?: number }).scrollWidth;
@@ -121,6 +122,22 @@ describe("breadcrumb bar (UX-09)", () => {
       { Execute: { id: "view.compact" } },
     ]);
     expect(document.activeElement).toBe(list());
+  });
+
+  it("repaints visible rows and tiles when icon preferences change, keeping links distinct", async () => {
+    current = { ...current, total: 2, rows: [parent, { ...parent, name: "notes.pdf", is_parent: false, is_dir: false },
+      { ...parent, name: "link", is_parent: false, is_symlink: true }],
+      thumbnails: { size: "medium", cells: [null, null, null] } };
+    const { host } = mount(); await settle();
+    expect(host.querySelectorAll('[data-icon-role=pdf][data-icon-set=outline]')).toHaveLength(2);
+    applyIcons({ ...iconDefaults, file_icon_set: "prism" });
+    await settle();
+    expect(host.querySelectorAll('[data-icon-role=pdf][data-icon-set=prism]')).toHaveLength(2);
+    expect(host.querySelector('[data-icon-role=folder]')).toBeNull();
+    applyIcons({ ...iconDefaults, file_icon_set: "system" });
+    await settle();
+    expect(host.querySelector('[data-icon-role]')).toBeNull();
+    expect(host.querySelector(".row__thumb svg text")?.textContent).toBe("PDF");
   });
 
   it.each(["small", "medium", "large"] as const)("uses scalable type art for %s tiles without previews", async size => {

@@ -6696,6 +6696,12 @@ expression: rendered
                     "$ref": "#/definitions/EditorRuleSnapshot"
                   }
                 },
+                "file_icon_set": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "first_run_seen": {
                   "default": null,
                   "type": [
@@ -6708,6 +6714,12 @@ expression: rendered
                   "default": null,
                   "type": [
                     "boolean",
+                    "null"
+                  ]
+                },
+                "folder_color": {
+                  "type": [
+                    "string",
                     "null"
                   ]
                 },
@@ -6737,6 +6749,15 @@ expression: rendered
                   "format": "uint32",
                   "minimum": 0.0
                 },
+                "icon_pack": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
                 "icon_size": {
                   "description": "`[ui] icon_size` — `small | medium | large`. `String`, not [`IconSizeChoice`] — see `preset`'s doc comment. Independent of `density`: naming one never changes the other.",
                   "default": null,
@@ -6748,6 +6769,12 @@ expression: rendered
                 "maximized_f3": {
                   "description": "`[viewer] maximized_f3` — open the modal F3 viewer maximized.",
                   "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "native_app_icons": {
                   "type": [
                     "boolean",
                     "null"
@@ -6992,6 +7019,12 @@ expression: rendered
                 },
                 "thumbnail_size": {
                   "description": "`[ui] thumbnail_size` — `small | medium | large`. Core validates the choice.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "toolbar_icon_set": {
                   "type": [
                     "string",
                     "null"
@@ -22283,6 +22316,17 @@ expression: rendered
           "minimum": 0.0
         }
       }
+    },
+    "IconSet": {
+      "description": "Desktop artwork family. Imported packs cover file roles only.",
+      "type": "string",
+      "enum": [
+        "outline",
+        "prism",
+        "solid",
+        "system",
+        "imported"
+      ]
     },
     "IconSizeChoice": {
       "description": "Row-icon size carried by [`UiSettingsSnapshot`].\n\nWire-level mirror of `helm_core::IconSizeChoice` — see [`SortKey`]'s doc comment for why this is a distinct type rather than a shared one. Serialized with the settings file's own spelling (`small`, `medium`, `large`).\n\n[`Command::UpdateSettings`] deliberately carries the icon size as a plain `String` instead — see that variant's doc comment.",
@@ -39657,6 +39701,15 @@ expression: rendered
             }
           ]
         },
+        "file_icon_set": {
+          "description": "File and folder artwork in desktop panes.",
+          "default": "outline",
+          "allOf": [
+            {
+              "$ref": "#/definitions/IconSet"
+            }
+          ]
+        },
         "first_run_seen": {
           "description": "Set once the first-run keymap intro has been dismissed.",
           "type": "boolean"
@@ -39665,6 +39718,11 @@ expression: rendered
           "description": "Hide the bottom function-key bar; default `false` (bar visible).\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",
           "default": false,
           "type": "boolean"
+        },
+        "folder_color": {
+          "description": "Empty for the set default, otherwise a six-digit RGB color.",
+          "default": "",
+          "type": "string"
         },
         "folder_tree": {
           "description": "Which folder tree panels are shown beside the panes.",
@@ -39675,6 +39733,14 @@ expression: rendered
             }
           ]
         },
+        "icon_pack": {
+          "description": "Imported file role to bounded SVG path data.",
+          "default": {},
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
         "icon_size": {
           "description": "Row-icon size; default `medium`. Independent of [`Self::density`].\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",
           "default": "medium",
@@ -39683,6 +39749,11 @@ expression: rendered
               "$ref": "#/definitions/IconSizeChoice"
             }
           ]
+        },
+        "native_app_icons": {
+          "description": "Keep eligible local application icons.",
+          "default": true,
+          "type": "boolean"
         },
         "pane_split_percent": {
           "description": "Left pane's share of the dual-pane layout (25..=75).\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",
@@ -39745,6 +39816,15 @@ expression: rendered
           "allOf": [
             {
               "$ref": "#/definitions/ThumbnailSize"
+            }
+          ]
+        },
+        "toolbar_icon_set": {
+          "description": "Desktop toolbar artwork.",
+          "default": "outline",
+          "allOf": [
+            {
+              "$ref": "#/definitions/IconSet"
             }
           ]
         }

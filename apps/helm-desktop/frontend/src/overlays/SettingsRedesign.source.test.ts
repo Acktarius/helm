@@ -16,6 +16,7 @@ const general = readFileSync(new URL("./GeneralSection.tsx", import.meta.url), "
 
 const SECTION_SOURCES: readonly { file: string; source: string }[] = [
   { file: "AppearanceSection.tsx", source: appearance },
+  { file: "IconSettings.tsx", source: readFileSync(new URL("./IconSettings.tsx", import.meta.url), "utf8") },
   { file: "KeymapSection.tsx", source: keymap },
   { file: "ToolsSection.tsx", source: tools },
   { file: "GeneralSection.tsx", source: general },
@@ -26,6 +27,7 @@ const SETTING_IDS = [
   "appearance.theme",
   "appearance.density",
   "appearance.icon-size",
+  "appearance.icon-sets",
   "appearance.cursor-style",
   "appearance.selection-style",
   "appearance.selection-opacity",
