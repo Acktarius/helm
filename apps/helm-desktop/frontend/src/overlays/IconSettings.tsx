@@ -13,7 +13,7 @@ import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { bundledArt, createFileTypeIcons, fileTypeKey, themedArt, type FileTypeArt } from "../panel/fileTypeIcons";
 import "../styles/iconSettings.css";
 
-const builtins: IconSet[] = ["outline", "prism", "solid", "system"];
+const builtins: IconSet[] = ["outline", "linea", "offset", "prism", "solid", "system"];
 const samples = ([
   ["folder", "Projects"], ["image", "Coast.png"], ["pdf", "Report.pdf"], ["archive", "Backup.zip"],
   ["code", "index.ts"], ["audio", "Signal.wav"], ["video", "Clip.mp4"],

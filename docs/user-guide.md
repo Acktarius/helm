@@ -1019,7 +1019,10 @@ as **Ctrl+F4**. Tooltips and accessible row labels retain the complete filename.
 
 **Settings → Appearance → Icon sets** lets you choose separate styles for
 files and the main toolbar. Both start with **Outline**, including when
-upgrading a profile with no saved icon preferences. **Prism** adds shaded
+upgrading a profile with no saved icon preferences. **Linea** uses minimal
+line drawings and **Offset** adds depth with angled, layered edges. Both
+include matching toolbar icons and show the letters PDF even in small file
+rows. Choose either directly without importing a pack. **Prism** adds shaded
 color, **Solid** uses monochrome silhouettes, and **System** uses your
 computer's file associations and Helm's original toolbar symbols. The System
 set shows a bundled fallback while a native icon loads or if none is available.
@@ -1038,11 +1041,10 @@ Outline** restores the defaults when applied and keeps your imported pack.
   take precedence. Tiles use scalable artwork instead of stretching small
   system bitmaps.
 - **Import a file icon pack** accepts a local JSON file up to 32 KB.
-  Choose [Linea](examples/linea-icons.json) for clean, minimal shapes or
-  [Offset](examples/offset-icons.json) for layered icons. Both show the
-  letters PDF in the file list. Use the [example pack](examples/line-icons.json)
-  to create your own. Each role maps to a single unfilled SVG path on a
-  64 by 64 canvas. Start with `M`, separate
+  To create your own pack, edit a copy of [Linea](examples/linea-icons.json),
+  [Offset](examples/offset-icons.json) or the [example pack](examples/line-icons.json).
+  Each role maps to a single unfilled SVG path on a 64 by 64 canvas.
+  Start with `M`, separate
   commands and coordinates with spaces, and use whole numbers from 0 to 64.
   Supported commands are `M L H V Q C Z`. Repeat the command for each
   segment. Each path is limited to 1,024 characters. SVG markup and

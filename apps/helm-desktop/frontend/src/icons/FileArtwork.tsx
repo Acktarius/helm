@@ -1,5 +1,7 @@
 import { createUniqueId, Match, Show, Switch } from "solid-js";
 import { roleColors, type FileRole, type IconOptions } from "./iconSets";
+import linea from "../../../../../docs/examples/linea-icons.json";
+import offset from "../../../../../docs/examples/offset-icons.json";
 
 const page = "M12 10Q12 5 17 5H37L52 20V54Q52 59 47 59H17Q12 59 12 54Z";
 const frame = "M6 17Q6 10 13 10H51Q58 10 58 17V47Q58 54 51 54H13Q6 54 6 47Z";
@@ -35,7 +37,13 @@ export function FileArtwork(props: {
   class?: string;
 }) {
   const gradient = "icon-" + createUniqueId();
-  const custom = () => props.options.file_icon_set === "imported" && props.options.icon_pack[props.role];
+  const linePath = () => {
+    switch (props.options.file_icon_set) {
+      case "linea": return linea[props.role];
+      case "offset": return offset[props.role];
+      case "imported": return props.options.icon_pack[props.role];
+    }
+  };
   const prism = () => props.options.file_icon_set === "prism";
   const solid = () => props.options.file_icon_set === "solid";
   const tint = () => props.role === "folder" && props.options.folder_color;
@@ -48,7 +56,7 @@ export function FileArtwork(props: {
     <svg class={props.class ?? "row__icon"} viewBox="0 0 64 64" aria-hidden="true"
       data-icon-role={props.role} data-icon-set={props.options.file_icon_set}
       fill="none" stroke-linejoin="round" stroke-linecap="round">
-      <Show when={custom()} fallback={<>
+      <Show when={linePath()} fallback={<>
         <Show when={prism()}>
           <defs>
             <linearGradient id={gradient} x1="0" x2="0.28" y1="0" y2="1">

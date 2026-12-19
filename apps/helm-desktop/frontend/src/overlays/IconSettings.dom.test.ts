@@ -63,6 +63,17 @@ it("previews file and toolbar sets independently, then applies or resets them", 
   expect(icons()).toEqual(iconDefaults);
 });
 
+it.each([["linea", "offset"], ["offset", "linea"]])("uses built-in %s files with the %s toolbar without importing", async (files, toolbar) => {
+  const pack = parsePack(readFileSync(new NodeURL(`../../../../../docs/examples/${files}-icons.json`, import.meta.url), "utf8"));
+  choose(0, files);
+  choose(1, toolbar);
+  expect(find("[data-icon-role=pdf] path").getAttribute("d")).toBe(pack.pdf);
+  expect(find("[data-toolbar-set]").dataset.toolbarSet).toBe(toolbar);
+  expect(icons()).toEqual(iconDefaults);
+  click("Apply icons"); await settle();
+  expect(icons()).toEqual({ ...iconDefaults, file_icon_set: files, toolbar_icon_set: toolbar });
+});
+
 it("keeps an unsaved draft and the previous live set on write failure", async () => {
   io.dispatch.mockRejectedValueOnce(new Error("Cannot save"));
   choose(0, "solid");

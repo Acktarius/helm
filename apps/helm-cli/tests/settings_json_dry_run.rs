@@ -40,6 +40,10 @@ fn desktop_icon_sets_round_trip_and_reject_invalid_packs() {
     for (field, input, value) in [
         ("ui.file_icon_set", "prism", json!("prism")),
         ("ui.toolbar_icon_set", "solid", json!("solid")),
+        ("ui.file_icon_set", "linea", json!("linea")),
+        ("ui.toolbar_icon_set", "offset", json!("offset")),
+        ("ui.file_icon_set", "offset", json!("offset")),
+        ("ui.toolbar_icon_set", "linea", json!("linea")),
         ("ui.folder_color", "#0088CC", json!("#0088CC")),
         ("ui.native_app_icons", "false", json!(false)),
         (

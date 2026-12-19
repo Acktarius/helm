@@ -20,7 +20,8 @@ export function iconOptions(ui: UiSettingsSnapshot): IconOptions {
 
 export const [icons, applyIcons] = createSignal<IconOptions>(iconDefaults);
 export const setNames: Record<IconSet, string> = {
-  outline: "Outline", prism: "Prism", solid: "Solid", system: "System", imported: "Imported",
+  outline: "Outline", linea: "Linea", offset: "Offset", prism: "Prism",
+  solid: "Solid", system: "System", imported: "Imported",
 };
 
 export const roleColors = {

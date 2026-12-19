@@ -6,6 +6,8 @@ import type { Command, PaneChromeSnapshot, Query, QueryResult, Row, WindowResult
 import { CoreCommandGateway } from "../coreCommandGateway";
 import { CoreError } from "../coreError";
 import { applyIcons, iconDefaults } from "../icons/iconSets";
+import linea from "../../../../../docs/examples/linea-icons.json";
+import offset from "../../../../../docs/examples/offset-icons.json";
 import { openPathEdit } from "./pathEditFocus";
 import { crumbMenuStep, fitHiddenCrumbs } from "./breadcrumbFit";
 
@@ -133,6 +135,13 @@ describe("breadcrumb bar (UX-09)", () => {
     applyIcons({ ...iconDefaults, file_icon_set: "prism" });
     await settle();
     expect(host.querySelectorAll('[data-icon-role=pdf][data-icon-set=prism]')).toHaveLength(2);
+    for (const set of ["linea", "offset"] as const) {
+      applyIcons({ ...iconDefaults, file_icon_set: set });
+      await settle();
+      const pdf = { linea, offset }[set].pdf;
+      const paths = host.querySelectorAll('[data-icon-role=pdf] path');
+      expect([...paths].map(path => path.getAttribute("d"))).toEqual([pdf, pdf]);
+    }
     expect(host.querySelector('[data-icon-role=folder]')).toBeNull();
     applyIcons({ ...iconDefaults, file_icon_set: "system" });
     await settle();

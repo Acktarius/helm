@@ -8919,6 +8919,8 @@ fn default_thumbnail_cache_max_mb() -> u32 {
 pub enum IconSet {
     #[default]
     Outline,
+    Linea,
+    Offset,
     Prism,
     Solid,
     System,
@@ -8929,6 +8931,8 @@ impl IconSet {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Outline => "outline",
+            Self::Linea => "linea",
+            Self::Offset => "offset",
             Self::Prism => "prism",
             Self::Solid => "solid",
             Self::System => "system",

@@ -22322,6 +22322,8 @@ expression: rendered
       "type": "string",
       "enum": [
         "outline",
+        "linea",
+        "offset",
         "prism",
         "solid",
         "system",

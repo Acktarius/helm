@@ -1,11 +1,14 @@
 /** @vitest-environment jsdom */
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
+import { applyIcons, iconDefaults } from "../icons/iconSets";
 import { afterEach, expect, it, vi } from "vitest";
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import { Toolbar } from "./Toolbar";
 
 let dispose: () => void;
-afterEach(() => { dispose(); document.body.replaceChildren(); });
+afterEach(() => { dispose(); document.body.replaceChildren(); applyIcons(iconDefaults); });
 
 function mount(onNewJunction?: () => void) {
   const activate = vi.fn();
@@ -23,6 +26,20 @@ function mount(onNewJunction?: () => void) {
   files.click();
   return { host, activate, button, files };
 }
+
+it("repaints all ten main toolbar icons when switching sets", () => {
+  const { host } = mount();
+  for (const set of ["linea", "offset"] as const) {
+    applyIcons({ ...iconDefaults, toolbar_icon_set: set });
+    const strip = readFileSync(new NodeURL(`../../../../../design/icon-sets/${set}-toolbar.svg`, import.meta.url), "utf8");
+    const artwork = new DOMParser().parseFromString(strip, "image/svg+xml");
+    const paths = [...host.querySelectorAll(`[data-toolbar-set=${set}] g path:first-child`)];
+    expect(paths).toHaveLength(10);
+    expect(paths.map(p => p.getAttribute("d"))).toEqual(
+      [...artwork.querySelectorAll("path")].map(p => p.getAttribute("d")),
+    );
+  }
+});
 
 it("Files uses live bindings, omits absent commands and closes before activating Pack", async () => {
   const { button, files, activate } = mount();

@@ -75,7 +75,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     section: "appearance",
     label: "Icon sets",
     description: "File and toolbar icons, folder color, native application icons and imported packs.",
-    keywords: ["outline", "solid", "prism", "system", "folder colour", "SVG", "ui.file_icon_set", "ui.toolbar_icon_set", "ui.native_app_icons", "ui.folder_color", "ui.icon_pack"],
+    keywords: ["outline", "linea", "offset", "solid", "prism", "system", "folder colour", "SVG", "ui.file_icon_set", "ui.toolbar_icon_set", "ui.native_app_icons", "ui.folder_color", "ui.icon_pack"],
   },
   {
     id: "appearance.cursor-style",

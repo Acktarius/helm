@@ -431,6 +431,8 @@ pub(crate) fn parse_icon_set(key: &str, value: &str) -> Result<helm_api::IconSet
     use helm_api::IconSet;
     match value {
         "outline" => Ok(IconSet::Outline),
+        "linea" => Ok(IconSet::Linea),
+        "offset" => Ok(IconSet::Offset),
         "prism" => Ok(IconSet::Prism),
         "solid" => Ok(IconSet::Solid),
         "system" => Ok(IconSet::System),
@@ -438,7 +440,7 @@ pub(crate) fn parse_icon_set(key: &str, value: &str) -> Result<helm_api::IconSet
         _ => Err(SettingsError::InvalidChoice {
             key: key.into(),
             value: value.into(),
-            expected: "outline | prism | solid | system (or imported for files with a pack)".into(),
+            expected: "outline | linea | offset | prism | solid | system (or imported for files with a pack)".into(),
         }),
     }
 }
@@ -485,7 +487,7 @@ pub(crate) fn validate_icon_options(
         return Err(SettingsError::InvalidChoice {
             key: "ui.toolbar_icon_set".into(),
             value: "imported".into(),
-            expected: "outline | prism | solid | system".into(),
+            expected: "outline | linea | offset | prism | solid | system".into(),
         });
     }
     if !(color.is_empty()
