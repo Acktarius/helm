@@ -320,7 +320,8 @@ impl Workspace {
             return;
         };
         let column_set = self.tab_column_set(found);
-        let thumbnails = (found.view_mode() == helm_api::PaneViewMode::Thumbnails)
+        window.view_mode = self.pane_layout(found);
+        let thumbnails = (window.view_mode == helm_api::PaneViewMode::Thumbnails)
             .then_some(self.enrichment.thumbnail_size);
         // The common case: nothing to decorate. Skip the per-row name and
         // attribute reads below so plain Details windows cost nothing extra.

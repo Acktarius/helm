@@ -21,6 +21,7 @@
 //! folder_tree = "off"           # off | shared | per_pane
 //! context_menu = "helm"         # helm | system (Windows Explorer menu)
 //! icon_size = "medium"          # small | medium | large
+//! auto_view = false            # match familiar folder names
 //! thumbnail_size = "medium"     # small | medium | large (64/128/256 px)
 //! thumbnail_cache_max_mb = 64   # in-memory thumbnail cache, integer 8..=1024
 //! default_column_set = "default" # default | media | permissions | git
@@ -503,6 +504,8 @@ pub struct UiSettings {
     /// Listing Ext/Size/Modified widths the user dragged (UX-23); `None`
     /// until the first resize, which leaves the frontend's own defaults.
     pub column_widths: Option<helm_api::ColumnWidths>,
+    /// Match familiar folder names to layouts.
+    pub auto_view: bool,
     /// Thumbnail edge preset for Thumbnails view; default `medium`.
     pub thumbnail_size: helm_api::ThumbnailSize,
     /// In-memory thumbnail cache cap in MiB; default `64`.
@@ -530,6 +533,7 @@ impl Default for UiSettings {
             row_hover_color: helm_api::RowHoverColorChoice::Subtle,
             pinned_commands: Vec::new(),
             column_widths: None,
+            auto_view: false,
             thumbnail_size: helm_api::ThumbnailSize::Medium,
             thumbnail_cache_max_mb: THUMBNAIL_CACHE_DEFAULT_MB,
             default_column_set: helm_api::ColumnSetId::Default,
@@ -1353,6 +1357,7 @@ impl SettingsStore {
                 row_hover: settings.ui.row_hover,
                 row_hover_color: settings.ui.row_hover_color.as_str(),
                 pinned_commands: &settings.ui.pinned_commands,
+                auto_view: settings.ui.auto_view,
                 thumbnail_size: settings.ui.thumbnail_size.as_str(),
                 thumbnail_cache_max_mb: settings.ui.thumbnail_cache_max_mb,
                 default_column_set: settings.ui.default_column_set.as_str(),
@@ -1555,6 +1560,8 @@ struct RawUiSettings {
     #[serde(default)]
     column_widths: Option<RawColumnWidths>,
     #[serde(default)]
+    auto_view: Option<bool>,
+    #[serde(default)]
     thumbnail_size: Option<String>,
     #[serde(default)]
     thumbnail_cache_max_mb: Option<i64>,
@@ -1726,6 +1733,7 @@ struct RawUiSettingsOut<'a> {
     row_hover_color: &'a str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pinned_commands: &'a Vec<String>,
+    auto_view: bool,
     thumbnail_size: &'a str,
     thumbnail_cache_max_mb: u32,
     default_column_set: &'a str,
@@ -2100,6 +2108,7 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
             row_hover_color,
             pinned_commands,
             column_widths,
+            auto_view: doc.ui.auto_view.unwrap_or(false),
             thumbnail_size,
             thumbnail_cache_max_mb,
             default_column_set,
@@ -2879,6 +2888,7 @@ mod tests {
     fn enrichment_settings_default_safely_validate_and_persist() {
         let (_dir, store) = store_with("version = 1\n");
         let loaded = store.load().expect("load defaults");
+        assert!(!loaded.ui.auto_view);
         assert_eq!(loaded.ui.thumbnail_size, helm_api::ThumbnailSize::Medium);
         assert_eq!(loaded.ui.thumbnail_cache_max_mb, THUMBNAIL_CACHE_DEFAULT_MB);
         assert_eq!(loaded.ui.default_column_set, helm_api::ColumnSetId::Default);
@@ -2886,6 +2896,7 @@ mod tests {
 
         let expected = Settings {
             ui: UiSettings {
+                auto_view: true,
                 thumbnail_size: helm_api::ThumbnailSize::Large,
                 thumbnail_cache_max_mb: 200,
                 default_column_set: helm_api::ColumnSetId::Media,

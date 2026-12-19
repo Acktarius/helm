@@ -14966,6 +14966,100 @@ td.catalogue__name-cell {
   grid-template-columns: repeat(var(--grid-columns, 1), var(--tile-width));
 }
 
+.panel--compact .panel__rows,
+.panel--tiles .panel__rows {
+  display: grid;
+  grid-template-columns: repeat(var(--grid-columns, 1), minmax(0, 1fr));
+}
+
+.panel--compact .row {
+  grid-template-columns: minmax(0, 1fr);
+  border-inline-end: 1px solid var(--row-divider);
+}
+
+.panel--tiles .row {
+  grid-template-columns: 48px minmax(0, 1fr);
+  grid-template-rows: repeat(3, minmax(0, 1fr));
+  gap: 0 var(--space-2);
+  padding-block: var(--space-1);
+}
+
+.panel--tiles .row__thumb,
+.panel--tiles .row--parent .row__name-cell {
+  grid-row: 1 / 4;
+}
+
+.panel--tiles .row__thumb .row__icon {
+  width: 100%;
+  height: 100%;
+}
+
+.panel--tiles .row__name-cell > .row__icon,
+.panel--compact .row__size,
+.panel--compact .row__modified,
+.panel--usage .row__modified,
+:is(.panel--compact, .panel--tiles, .panel--usage) :is(.row__extension, .row__vcs-cell, .panel__sort-label--vcs, .panel__col-resize) {
+  display: none;
+}
+
+.panel--tiles .row__size,
+.panel--tiles .row__modified {
+  text-align: start;
+  padding-inline-start: calc(0.875rem + var(--space-1));
+}
+
+:is(.panel--compact, .panel--tiles, .panel--usage) .row__name-cell {
+  gap: var(--space-1);
+}
+
+/* Keep the extension flush with the stem while each can truncate separately. */
+:is(.panel--compact, .panel--tiles, .panel--usage) .row__tile-extension {
+  margin-inline-start: calc(-1 * var(--space-1));
+}
+
+:is(.panel--compact, .panel--tiles) .panel__sort {
+  display: flex;
+  justify-content: space-between;
+}
+
+.panel--usage .row,
+.panel--usage .panel__sort {
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+}
+
+.panel--usage .panel__sort-button:not([data-sort-key="Name"], [data-sort-key="Size"]) {
+  display: none;
+}
+
+.panel--usage .usage-size {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4.5em minmax(5em, 7em);
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.panel--usage .usage-share-track {
+  grid-area: 1 / 1;
+  height: 0.6em;
+}
+
+.panel--usage .usage-percent {
+  grid-area: 1 / 2;
+}
+
+.panel--usage .usage-size__label {
+  grid-area: 1 / 3;
+  justify-self: end;
+}
+
+@container (max-width: 440px) {
+  .panel--usage .usage-size {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .panel--usage .usage-percent { display: none; }
+  .panel--usage .usage-size__label { grid-column: 2; }
+}
+
 .panel--thumbnails .row {
   display: flex;
   flex-direction: column;
@@ -14988,6 +15082,9 @@ td.catalogue__name-cell {
 
 .row__tile-extension {
   flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .row__thumb {

@@ -41,17 +41,19 @@ impl Workspace {
     /// every open tab whose decorations they change: Thumbnails tabs for a
     /// new size, tabs without their own column set for a new default.
     pub(super) fn configure_enrichment(&mut self, ui: &crate::settings::UiSettings) {
+        let auto_changed = self.enrichment.auto_view != ui.auto_view;
         let size_changed = self.enrichment.thumbnail_size != ui.thumbnail_size;
         let default_changed = self.enrichment.default_column_set != ui.default_column_set;
         self.enrichment.configure(ui);
-        if !size_changed && !default_changed {
+        if !auto_changed && !size_changed && !default_changed {
             return;
         }
         let affected: Vec<_> = [&self.left, &self.right]
             .into_iter()
             .flat_map(|column| column.tabs())
             .filter(|tab| {
-                (size_changed && tab.view_mode() == PaneViewMode::Thumbnails)
+                auto_changed
+                    || (size_changed && self.pane_layout(tab) == PaneViewMode::Thumbnails)
                     || (default_changed && tab.view.column_set.is_none())
             })
             .map(Tab::id)
@@ -73,21 +75,61 @@ impl Workspace {
         self.enrichment.thumbnail(key)
     }
 
-    /// `view.thumbnails_toggle`: flip the active tab between Details and
-    /// Thumbnails. Cursor and selection are untouched.
-    pub fn toggle_thumbnails(&mut self) -> Result<()> {
-        // A no-op where the grid cannot show, so no hidden mode waits to
-        // appear when the tab later becomes a plain listing again.
-        if !self.active_tab().can_show_thumbnails() {
+    /// Terminal frontends use list navigation even if the desktop enables automatic layouts.
+    pub fn use_list_layout_only(&mut self) {
+        self.enrichment.list_only = true;
+    }
+
+    /// The same decision drives the bounded window, workspace and keyboard.
+    pub fn pane_layout(&self, tab: &Tab) -> PaneViewMode {
+        if self.enrichment.list_only || !tab.can_show_thumbnails() {
+            return PaneViewMode::Details;
+        }
+        let Ok(file) = tab.file() else {
+            return PaneViewMode::Details;
+        };
+        if self.enrichment.auto_view && tab.view.manual_route != Some(tab.route_generation()) {
+            let Some(name) = file.path().segments().last() else {
+                return PaneViewMode::Details;
+            };
+            return match name.display().to_ascii_lowercase().as_str() {
+                "pictures" | "photos" | "images" | "screenshots" => PaneViewMode::Thumbnails,
+                "downloads" => PaneViewMode::Tiles,
+                "node_modules" => PaneViewMode::Compact,
+                _ => PaneViewMode::Details,
+            };
+        }
+        if tab.view.mode == PaneViewMode::SpaceUsage && !self.usage_covers(file.path()) {
+            return PaneViewMode::Details;
+        }
+        tab.view.mode
+    }
+
+    /// Explicit choices keep the listing, cursor and marks. A refused scan
+    /// leaves the previous layout untouched.
+    pub fn set_pane_layout(&mut self, mode: PaneViewMode) -> Result<()> {
+        if self.enrichment.list_only || !self.active_tab().can_show_thumbnails() {
             return Ok(());
         }
-        let view = &mut self.active_tab_mut().view;
-        view.mode = match view.mode {
-            PaneViewMode::Details => PaneViewMode::Thumbnails,
-            PaneViewMode::Thumbnails => PaneViewMode::Details,
-        };
+        if mode == PaneViewMode::SpaceUsage && !self.usage_covers(self.active_tab().file()?.path())
+        {
+            self.calculate_all_dir_sizes()?;
+        }
+        let tab = self.active_tab_mut();
+        tab.view.mode = mode;
+        tab.view.manual_route = Some(tab.route_generation());
         self.enrichment.notify(self.active_tab().id());
         Ok(())
+    }
+
+    pub fn toggle_thumbnails(&mut self) -> Result<()> {
+        self.set_pane_layout(
+            if self.pane_layout(self.active_tab()) == PaneViewMode::Thumbnails {
+                PaneViewMode::Details
+            } else {
+                PaneViewMode::Thumbnails
+            },
+        )
     }
 
     /// `view.column_set`: choose the active tab's column set.
@@ -123,14 +165,15 @@ impl Workspace {
     /// How far `Up`/`Down` move: one row in Details, one grid row in Thumbnails.
     pub(super) fn vertical_step(&self) -> i64 {
         let tab = self.active_tab();
-        match tab.view_mode() {
-            PaneViewMode::Details => 1,
-            PaneViewMode::Thumbnails => i64::from(tab.view.grid_columns),
+        if self.pane_layout(tab).is_grid() {
+            i64::from(tab.view.grid_columns)
+        } else {
+            1
         }
     }
 
     fn in_grid(&self) -> bool {
-        self.active_tab().view_mode() == PaneViewMode::Thumbnails
+        self.pane_layout(self.active_tab()).is_grid()
     }
 
     /// `cursor.left`: previous tile in Thumbnails mode; nothing in Details.

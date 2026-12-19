@@ -140,6 +140,9 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     if let Some(row_hover_color) = dock.row_hover_color {
         settings.ui.row_hover_color = crate::settings::parse_row_hover_color(&row_hover_color)?;
     }
+    if let Some(enabled) = dock.auto_view {
+        settings.ui.auto_view = enabled;
+    }
     if let Some(size) = dock.thumbnail_size {
         settings.ui.thumbnail_size = crate::settings::parse_thumbnail_size(&size)?;
     }

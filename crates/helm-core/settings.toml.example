@@ -55,6 +55,7 @@ row_hover = true
 row_hover_color = "subtle"    # subtle | teal | green | purple | rose
 # Thumbnails view (Ctrl+Shift+F1): tile size and the in-memory cache cap for
 # decoded thumbnails. Nothing is written to disk.
+auto_view = false             # Match folder names to views. Never starts a space scan.
 thumbnail_size = "medium"      # small | medium | large (64 / 128 / 256 px)
 thumbnail_cache_max_mb = 64    # integer 8..=1024
 # Column set a new tab starts with (switch per tab with view.column_set).

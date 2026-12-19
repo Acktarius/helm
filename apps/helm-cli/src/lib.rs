@@ -9232,6 +9232,9 @@ pub fn run_workspace_with_queue(
                     "row_count": window.rows.len(),
                     "complete": window.complete,
                 });
+                if window.view_mode != helm_api::PaneViewMode::Details {
+                    meta["view_mode"] = serde_json::json!(window.view_mode);
+                }
                 if let Some(usage) = &window.usage {
                     meta["usage"] = serde_json::to_value(usage).map_err(|error| {
                         CliError::Msg(format!("encode space usage window: {error}"))
@@ -10046,7 +10049,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
          ui.fn_bar_hidden={} ui.command_dock={} ui.folder_tree={} ui.context_menu={} ui.density={} ui.icon_size={} ui.cursor_style={} \
          ui.selection_style={} ui.selection_opacity={} ui.row_hover={} ui.row_hover_color={} ui.pinned_commands={:?} ui.column_widths={} \
-         ui.thumbnail_size={} ui.thumbnail_cache_max_mb={} ui.default_column_set={} \
+         ui.auto_view={} ui.thumbnail_size={} ui.thumbnail_cache_max_mb={} ui.default_column_set={} \
          keymap.preset={} keymap.quick_search={} tools.editor={:?} tools.shell={:?} tools.terminal={:?} \
          tools.open_created_file_in_editor={} tools.editor_line_args={} \
          viewer.default_mode={} viewer.wrap_f3={} viewer.wrap_quick_view={} \
@@ -10079,6 +10082,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
             || "auto".to_owned(),
             |w| format!("{},{},{}", w.ext, w.size, w.modified)
         ),
+        snapshot.ui.auto_view,
         snapshot.ui.thumbnail_size.as_str(),
         snapshot.ui.thumbnail_cache_max_mb,
         snapshot.ui.default_column_set.as_str(),
@@ -10180,7 +10184,7 @@ fn vcs_quick_actions_enabled(ws: &mut Workspace, ctx: &DispatchContext) -> Resul
 const SETTINGS_FIELD_NAMES: &str =
     "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.command_dock, ui.folder_tree, ui.context_menu, ui.density, \
      ui.icon_size, ui.cursor_style, ui.selection_style, ui.selection_opacity, ui.row_hover, ui.row_hover_color, ui.pinned_commands, ui.column_widths, \
-     ui.thumbnail_size, ui.thumbnail_cache_max_mb, ui.default_column_set, \
+     ui.auto_view, ui.thumbnail_size, ui.thumbnail_cache_max_mb, ui.default_column_set, \
      keymap.preset, keymap.quick_search, tools.editor, tools.shell, tools.terminal, tools.editor_rules, tools.editor_line_args, tools.open_created_file_in_editor, tools.remote_edit_sync_mode, tools.remote_edit_max_bytes, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, safety.confirm_trash, safety.offer_elevated_retry, \
@@ -10429,6 +10433,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
     let mut context_menu = None;
     let mut row_hover = None;
     let mut row_hover_color = None;
+    let mut auto_view = None;
     let mut thumbnail_size = None;
     let mut thumbnail_cache_max_mb = None;
     let mut default_column_set = None;
@@ -10488,6 +10493,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         "ui.context_menu" => context_menu = Some(value.to_owned()),
         "ui.row_hover" => row_hover = Some(parse_settings_bool(field, value)?),
         "ui.row_hover_color" => row_hover_color = Some(value.to_owned()),
+        "ui.auto_view" => auto_view = Some(parse_settings_bool(field, value)?),
         "ui.thumbnail_size" => thumbnail_size = Some(value.to_owned()),
         "ui.thumbnail_cache_max_mb" => {
             thumbnail_cache_max_mb = Some(value.parse::<i64>().map_err(|_| {
@@ -10606,6 +10612,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
             context_menu,
             row_hover,
             row_hover_color,
+            auto_view,
             thumbnail_size,
             thumbnail_cache_max_mb,
             default_column_set,
@@ -17976,6 +17983,7 @@ mod tests {
                 usage: None,
                 svn: None,
                 columns: None,
+                view_mode: Default::default(),
                 thumbnails: None,
                 git: None,
                 initial_read_count: None,
@@ -18068,6 +18076,7 @@ mod tests {
             usage: None,
             svn: None,
             columns: None,
+            view_mode: Default::default(),
             thumbnails: None,
             git: None,
             initial_read_count: None,

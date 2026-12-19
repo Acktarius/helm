@@ -174,6 +174,43 @@ fn media_cells_and_thumbnails_load_lazily_through_the_cli() {
 }
 
 #[test]
+fn layouts_keep_the_cursor_and_use_the_existing_space_scan() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for i in 0..10 {
+        std::fs::write(dir.path().join(format!("f{i:02}.txt")), b"x").expect("file");
+    }
+    let mut cli = Driver::start(dir.path());
+    cli.send("wait");
+    cli.send(r#"exec cursor.to {"index":1}"#);
+    for mode in ["compact", "tiles"] {
+        cli.send(&format!("exec view.{mode}"));
+        assert_eq!(cli.cursor(), "f00.txt");
+        cli.send(r#"exec view.grid_columns {"columns":3}"#);
+        cli.send("exec cursor.down");
+        assert_eq!(cli.cursor(), "f03.txt");
+        cli.send("exec cursor.up");
+        let window = cli.window();
+        assert_eq!(window.meta["view_mode"], mode);
+        assert!(window.meta.get("thumbnails").is_none());
+    }
+    cli.send("exec view.space_usage");
+    cli.send("wait-usage");
+    let window = cli.window();
+    assert_eq!(window.meta["view_mode"], "space_usage");
+    assert!(
+        window.meta["usage"]["rows"]
+            .as_array()
+            .expect("usage rows")
+            .len()
+            >= 10
+    );
+    assert_eq!(cli.cursor(), "f00.txt");
+    cli.send("exec view.details");
+    assert!(cli.window().meta.get("view_mode").is_none());
+    cli.finish();
+}
+
+#[test]
 fn grid_cursor_steps_by_reported_columns_through_the_cli() {
     let dir = tempfile::tempdir().expect("tempdir");
     for i in 0..10 {

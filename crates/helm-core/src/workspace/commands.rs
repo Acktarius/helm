@@ -664,6 +664,17 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         .attach_handler::<NoArgs, _>(CommandId::new("view.thumbnails_toggle"), |ws, NoArgs| {
             ws.toggle_thumbnails()
         })?;
+    for (id, mode) in [
+        ("view.details", helm_api::PaneViewMode::Details),
+        ("view.compact", helm_api::PaneViewMode::Compact),
+        ("view.tiles", helm_api::PaneViewMode::Tiles),
+        ("view.thumbnails", helm_api::PaneViewMode::Thumbnails),
+        ("view.space_usage", helm_api::PaneViewMode::SpaceUsage),
+    ] {
+        registry.attach_handler::<NoArgs, _>(CommandId::new(id), move |ws, NoArgs| {
+            ws.set_pane_layout(mode)
+        })?;
+    }
     // No argument (a palette or bare chord) steps to the next set.
     registry.attach_handler::<Option<crate::command::ColumnSetArgs>, _>(
         CommandId::new("view.column_set"),

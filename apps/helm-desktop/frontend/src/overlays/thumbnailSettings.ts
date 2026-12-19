@@ -6,6 +6,9 @@
 import type { ColumnSetId, SettingsSnapshot, ThumbnailSize } from "../generated/api";
 import { updateSettings, type SettingChoiceOption } from "./setting-controls";
 
+export const AUTO_VIEW_LABEL = "Choose folder views automatically";
+export const AUTO_VIEW_HELP =
+  "Use Thumbnails for Pictures, Photos, Images and Screenshots, Tiles for Downloads, Compact for node_modules and Details elsewhere. A manual choice lasts until you leave the folder.";
 export const THUMBNAIL_SIZE_LABEL = "Thumbnail size";
 export const THUMBNAIL_SIZE_HELP =
   "How big pictures are in Thumbnails view (Ctrl+Shift+F1): small 64, medium 128 or large 256 pixels.";
@@ -31,6 +34,7 @@ export const COLUMN_SET_OPTIONS: readonly SettingChoiceOption<ColumnSetId>[] = [
 ];
 
 export interface ThumbnailSettings {
+  autoView: "on" | "off";
   size: ThumbnailSize;
   columnSet: ColumnSetId;
   cacheMb: number;
@@ -38,10 +42,15 @@ export interface ThumbnailSettings {
 
 export function thumbnailSettingsFrom(snapshot: SettingsSnapshot): ThumbnailSettings {
   return {
+    autoView: snapshot.ui.auto_view ? "on" : "off",
     size: snapshot.ui.thumbnail_size ?? "medium",
     columnSet: snapshot.ui.default_column_set ?? "default",
     cacheMb: snapshot.ui.thumbnail_cache_max_mb ?? THUMBNAIL_CACHE_DEFAULT_MB,
   };
+}
+
+export async function writeAutoView(value: "on" | "off"): Promise<"on" | "off"> {
+  return thumbnailSettingsFrom(await updateSettings({ auto_view: value === "on" })).autoView;
 }
 
 export async function writeThumbnailSize(size: ThumbnailSize): Promise<ThumbnailSize> {

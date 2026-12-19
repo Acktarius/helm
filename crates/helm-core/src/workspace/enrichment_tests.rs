@@ -393,6 +393,50 @@ fn toggling_view_mode_keeps_cursor_and_selection() {
 }
 
 #[test]
+fn automatic_layouts_follow_navigation_but_respect_a_manual_pick() {
+    let mut f = fixture(|b| b.dir("/Downloads").dir("/node_modules"));
+    assert_eq!(f.window(8).view_mode, PaneViewMode::Details);
+    f.ws.configure_enrichment(&crate::settings::UiSettings {
+        auto_view: true,
+        ..Default::default()
+    });
+    assert_eq!(f.window(8).view_mode, PaneViewMode::Thumbnails);
+    f.ws.set_pane_layout(PaneViewMode::Compact).expect("pick");
+    f.ws.set_grid_columns(3, None).expect("width");
+    assert_eq!(f.ws.vertical_step(), 3);
+    assert_eq!(f.window(8).view_mode, PaneViewMode::Compact);
+    for (folder, expected) in [
+        ("/Downloads", PaneViewMode::Tiles),
+        ("/node_modules", PaneViewMode::Compact),
+        ("/docs", PaneViewMode::Details),
+        ("/photos", PaneViewMode::Thumbnails),
+    ] {
+        f.ws.navigate(PaneSide::Left, VPath::parse(folder).expect("path"))
+            .expect("navigate");
+        f.wait_listed();
+        let win = f.window(8);
+        assert_eq!(win.view_mode, expected);
+        assert_eq!(
+            win.thumbnails.is_some(),
+            expected == PaneViewMode::Thumbnails
+        );
+        assert!(!f.ws.has_usage_scan());
+    }
+    f.ws.use_list_layout_only();
+    assert_eq!(f.window(8).view_mode, PaneViewMode::Details);
+    assert_eq!(f.ws.vertical_step(), 1);
+}
+
+#[test]
+fn unsupported_space_usage_keeps_the_previous_layout() {
+    let mut f = fixture_of_kind(helm_vfs::ProviderKind::Sftp, |b| b);
+    f.ws.set_pane_layout(PaneViewMode::Tiles).expect("tiles");
+    assert!(f.ws.set_pane_layout(PaneViewMode::SpaceUsage).is_err());
+    assert!(!f.ws.has_usage_scan());
+    assert_eq!(f.window(8).view_mode, PaneViewMode::Tiles);
+}
+
+#[test]
 fn column_set_follows_the_default_until_a_tab_chooses() {
     let mut f = fixture(|b| b);
     assert_eq!(f.ws.tab_column_set(f.ws.active_tab()), ColumnSetId::Default);

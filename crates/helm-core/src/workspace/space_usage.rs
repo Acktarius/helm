@@ -187,6 +187,13 @@ impl Workspace {
         scan.cancel_and_clear_all_listings();
     }
 
+    pub(super) fn usage_covers(&self, folder: &VPath) -> bool {
+        self.usage
+            .as_ref()
+            .is_some_and(|scan| scan.covers_logical(folder))
+            && self.is_local_folder_for_usage(folder)
+    }
+
     fn is_local_folder_for_usage(&self, folder: &VPath) -> bool {
         let Ok((provider, _)) = self.mounts.resolve(folder) else {
             return false;

@@ -184,6 +184,8 @@ pub(super) struct WindowRequest<'a> {
 pub(super) struct Enrichment {
     shared: Arc<Shared>,
     workers: Vec<JoinHandle<()>>,
+    pub auto_view: bool,
+    pub list_only: bool,
     /// `ui.thumbnail_size`.
     pub thumbnail_size: ThumbnailSize,
     /// `ui.default_column_set`.
@@ -204,6 +206,8 @@ impl Enrichment {
                 events,
             }),
             workers: Vec::new(),
+            auto_view: false,
+            list_only: false,
             thumbnail_size: ThumbnailSize::default(),
             default_column_set: ColumnSetId::default(),
         }
@@ -211,6 +215,7 @@ impl Enrichment {
 
     /// Apply the `[ui]` enrichment settings.
     pub(super) fn configure(&mut self, ui: &crate::settings::UiSettings) {
+        self.auto_view = ui.auto_view;
         self.thumbnail_size = ui.thumbnail_size;
         self.default_column_set = ui.default_column_set;
         self.set_cache_cap(ui.thumbnail_cache_max_mb);

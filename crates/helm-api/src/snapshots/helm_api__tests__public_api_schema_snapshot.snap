@@ -6582,6 +6582,13 @@ expression: rendered
               "description": "Boxed fields of `UpdateSettings`, flattened into the command on the wire.",
               "type": "object",
               "properties": {
+                "auto_view": {
+                  "description": "Use automatic folder layouts.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
                 "column_widths": {
                   "description": "`[ui.column_widths]` — the listing's Ext/Size/Modified widths in CSS pixels, written when the user finishes dragging a column edge. Each width outside core's bounds earns a typed range refusal naming `ui.column_widths.<column>`.",
                   "anyOf": [
@@ -27768,6 +27775,27 @@ expression: rendered
           "enum": [
             "thumbnails"
           ]
+        },
+        {
+          "description": "Dense, multi-column names.",
+          "type": "string",
+          "enum": [
+            "compact"
+          ]
+        },
+        {
+          "description": "Horizontal cards with a type icon and metadata.",
+          "type": "string",
+          "enum": [
+            "tiles"
+          ]
+        },
+        {
+          "description": "One row per entry with proportional disk usage.",
+          "type": "string",
+          "enum": [
+            "space_usage"
+          ]
         }
       ]
     },
@@ -39548,6 +39576,11 @@ expression: rendered
         "theme"
       ],
       "properties": {
+        "auto_view": {
+          "description": "Choose folder layouts by name on navigation. Off by default.",
+          "default": false,
+          "type": "boolean"
+        },
         "column_widths": {
           "description": "Listing column widths the user dragged; absent until the first resize (frontend defaults apply). Additive and defaulted like the fields above.",
           "anyOf": [
@@ -41837,6 +41870,14 @@ expression: rendered
             },
             {
               "type": "null"
+            }
+          ]
+        },
+        "view_mode": {
+          "description": "Effective folder layout for this window. Older windows imply Details.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/PaneViewMode"
             }
           ]
         }

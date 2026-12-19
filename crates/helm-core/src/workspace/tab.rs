@@ -188,6 +188,7 @@ pub struct Tab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct TabView {
     pub mode: helm_api::PaneViewMode,
+    pub manual_route: Option<u64>,
     /// `None` follows `ui.default_column_set`.
     pub column_set: Option<helm_api::ColumnSetId>,
     pub grid_columns: u32,
@@ -197,6 +198,7 @@ impl Default for TabView {
     fn default() -> Self {
         Self {
             mode: helm_api::PaneViewMode::Details,
+            manual_route: None,
             column_set: None,
             grid_columns: 4,
         }

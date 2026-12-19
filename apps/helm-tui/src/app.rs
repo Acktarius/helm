@@ -881,6 +881,7 @@ impl PaneRender {
 
 impl App {
     pub fn new(shell: ShellState) -> Self {
+        shell.with_workspace_mut(|ws, _| ws.use_list_layout_only());
         let file_colors_notice =
             shell.with_workspace(|ws, _, _| match ws.file_color_rules().status() {
                 helm_core::file_colors::FileColorLoadStatus::LoadFailed { path, .. } => {
@@ -14177,7 +14178,11 @@ impl App {
         if self.perform_place_activation(id, &args)?.is_some() {
             return Ok(());
         }
-        if id == "view.thumbnails_toggle" {
+        if matches!(id, "view.compact" | "view.tiles" | "view.space_usage") {
+            self.place_notice = Some("This layout is available in the desktop app.".into());
+            return Ok(());
+        }
+        if matches!(id, "view.thumbnails_toggle" | "view.thumbnails") {
             // A terminal cannot draw pictures; keep the Details list rather
             // than switch core into a grid this frontend never renders.
             self.place_notice = Some(THUMBNAILS_DESKTOP_ONLY.into());
@@ -16033,6 +16038,7 @@ mod tests {
                                 usage: None,
                                 svn: None,
                                 columns: None,
+                                view_mode: Default::default(),
                                 thumbnails: None,
                                 git: None,
                                 initial_read_count: None,
@@ -23743,6 +23749,7 @@ theme = \"dark\"
                     usage: None,
                     svn: None,
                     columns: None,
+                    view_mode: Default::default(),
                     thumbnails: None,
                     git: None,
                     initial_read_count: None,
@@ -24455,6 +24462,7 @@ record_recent_folders = false
                 usage: None,
                 svn: None,
                 columns: None,
+                view_mode: Default::default(),
                 thumbnails: None,
                 git: None,
                 initial_read_count: None,
@@ -30520,6 +30528,7 @@ record_recent_folders = false
             usage: None,
             svn: None,
             columns: None,
+            view_mode: Default::default(),
             thumbnails: None,
             git: None,
             initial_read_count: None,
@@ -30567,6 +30576,7 @@ record_recent_folders = false
             usage: None,
             svn: None,
             columns: None,
+            view_mode: Default::default(),
             thumbnails: None,
             git: None,
             initial_read_count: None,

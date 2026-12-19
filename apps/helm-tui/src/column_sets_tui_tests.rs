@@ -64,4 +64,20 @@ fn thumbnails_toggle_keeps_the_terminal_in_details() {
         .with_workspace_mut(|ws, _| ws.column(ws.active_side()).active().view_mode());
     assert_eq!(mode, helm_api::PaneViewMode::Details);
     assert!(render(&mut app).contains("Thumbnails view is available in the desktop app"));
+    for id in [
+        "view.thumbnails",
+        "view.compact",
+        "view.tiles",
+        "view.space_usage",
+    ] {
+        app.execute_command(id, serde_json::Value::Null)
+            .expect("layout");
+        app.shell.with_workspace_mut(|ws, _| {
+            assert_eq!(
+                ws.pane_layout(ws.column(ws.active_side()).active()),
+                helm_api::PaneViewMode::Details
+            );
+            assert!(!ws.has_usage_scan());
+        });
+    }
 }

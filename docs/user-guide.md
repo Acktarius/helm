@@ -1115,15 +1115,31 @@ streaming, `:` means slow, and `#` means stalled (press **Left** to cancel).
 `!` means failed, `x` means unavailable, and `%count` gives the number of
 omitted subfolders.
 
-### Thumbnails view and column sets
+### Folder views and column sets
 
-In a folder, open **Change view** beside the filter icon in the pane’s path
-bar and choose **Details** or **Thumbnails**. The button shows the current
-view. **Ctrl+Shift+F1** or **Toggle Thumbnails View** in the command palette
-switches the active pane between the two. Each tab keeps its own view,
-cursor and marked files.
+Open **Change view** beside the filter icon on either pane’s path bar. The
+checkmark shows that tab’s current layout. Switching keeps the cursor,
+marked files and sort order.
 
-- **Moving:** Left and Right move one tile, Up and Down move one grid row.
+| View | What you see |
+| --- | --- |
+| **Details** | One entry per row with separate columns for extension, size and date. |
+| **Compact** | Multiple columns of filenames. Entries flow across each row. |
+| **Tiles** | A larger file-type icon alongside the filename, size and last modified date. |
+| **Thumbnails** | Picture previews with names underneath. **Ctrl+Shift+F1** opens this view or returns to Details. |
+| **Space usage** | A horizontal bar, percentage and size for each measured item. Choosing it on a local disk uses a covering scan or starts a [folder space scan](#folder-space-usage). |
+
+**Settings → General → Choose folder views automatically** is off by default.
+When on, folder names are matched without regard to case. Pictures, Photos,
+Images and Screenshots use Thumbnails. Downloads uses Tiles and node_modules
+uses Compact. Other names use Details. A manual choice takes priority until
+you leave the folder. Automatic selection never starts a space scan.
+
+With the switch off, ordinary views follow the tab between folders. Space
+usage needs a covering scan. Moving outside it returns to Details. The
+terminal keeps its list layout.
+
+- **Moving:** In Compact, Tiles and Thumbnails, Left and Right move one entry, Up and Down move one grid row.
   Shift with an arrow marks a range, as in the list. Page keys, Home and End
   work as usual.
 - **Pictures:** PNG, JPEG, GIF, WebP, BMP, ICO and TIFF files in local folders
@@ -1150,6 +1166,11 @@ In the terminal the extra column is the last one in the row; in the CLI,
 `query window <pane>` reports it as `columns` and the thumbnail states as
 `thumbnails`, and `wait-enrichment <pane>` waits until the visible cells are
 filled.
+
+In a CLI workspace, use `exec view.details`, `exec view.compact`,
+`exec view.tiles`, `exec view.thumbnails` or `exec view.space_usage`.
+`query window left` reports `view_mode` for layouts other than Details.
+Use `wait-usage` before reading the completed scan.
 
 ## Command Dock
 

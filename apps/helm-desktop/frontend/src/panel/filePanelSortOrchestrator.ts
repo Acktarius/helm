@@ -1,5 +1,5 @@
 import type { AddressedOutcome, CoreCommandGateway } from "../coreCommandGateway";
-import type { PaneChromeSnapshot, PaneSide, SortKey, WindowResult, WorkspaceSnapshot } from "../generated/api";
+import type { PaneViewMode, PaneChromeSnapshot, PaneSide, SortKey, WindowResult, WorkspaceSnapshot } from "../generated/api";
 import { cancelPaneListing, fetchPaneChrome, fetchPanelProjection, fetchPanelWindow, historyBackPane, matchingPanelSource, navigatePaneBreadcrumb, refreshPane, sortPaneByHeader, type CoreQuery, type PaneChromeActionIntent } from "./paneChromeController";
 import { viewLength } from "./parentEntry";
 import type { WindowRequest } from "./window";
@@ -186,13 +186,13 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
       } catch (error) { fail(seq, tab, error); }
     },
 
-    async toggleThumbnails(request: WindowRequest): Promise<void> {
+    async chooseLayout(mode: PaneViewMode, request: WindowRequest): Promise<void> {
       const seq = ++sequence;
       const tab = options.tab();
       try {
         await options.commandGateway.addressed({
           pane: options.pane(), tab, refreshWorkspace: options.refreshWorkspace,
-          mutation: { Execute: { id: "view.thumbnails_toggle" } },
+          mutation: { Execute: { id: `view.${mode}` } },
           refetch: () => fetchPanelProjection(options.queryCore, tab, request),
           publish: projection => publish(seq, tab, request, projection),
         });

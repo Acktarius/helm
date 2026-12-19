@@ -2,7 +2,7 @@
 /**
  * Text-fit gate — does text fit the box that clips it?
  *
- * Two measurements, one browser:
+ * Layout measurements in one browser:
  *
  * 1. Row descenders (UX-18), below.
  * 2. Function-key bar cells (UX-20): at every window width from the window's
@@ -138,6 +138,17 @@ try {
     }, track);
     if (fit.shown !== 1) failures.push(`Modified at ${track}: ${fit.shown} date forms shown, expected 1`);
     if (fit.clipped) failures.push(`Modified at ${track}: "${fit.text}" is clipped`);
+  }
+
+  // A separately truncated extension must still read as part of the filename.
+  for (const mode of ["compact", "tiles", "usage"]) {
+    const gap = await page.evaluate((mode) => {
+      document.querySelector(".panel").className = `pane panel panel--${mode}`;
+      const cell = document.querySelector(".row__name-cell");
+      cell.innerHTML = '<span class="row__name">Report</span><span class="row__tile-extension">.pdf</span>';
+      return cell.lastElementChild.getBoundingClientRect().left - cell.firstElementChild.getBoundingClientRect().right;
+    }, mode);
+    if (Math.abs(gap) > 0.01) failures.push(`${mode} has a ${gap}px gap before the extension`);
   }
 
   const bar = await browser.newPage();

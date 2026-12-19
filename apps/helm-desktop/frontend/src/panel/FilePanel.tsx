@@ -30,7 +30,7 @@ import {
 } from "../context-menu/contextMenuOrchestration";
 import type { AddressedOutcome, CoreCommandGateway } from "../coreCommandGateway";
 import { recordRoundtrip, registerPanel } from "../instrument";
-import type { ColumnWidths, FileSource, ProviderKind, PaneSide, Row, SelectionSummary, VcsBadgePosition, WindowResult, WorkspaceSnapshot } from "../generated/api";
+import type { ColumnWidths, FileSource, ProviderKind, PaneViewMode, PaneSide, Row, SelectionSummary, VcsBadgePosition, WindowResult, WorkspaceSnapshot } from "../generated/api";
 import { createFilePanelSortOrchestrator } from "./filePanelSortOrchestrator";
 import { closeFindResults, fetchPanelWindow } from "./paneChromeController";
 import { FindResultsStrip, findResultsHeading, matchCount } from "./FindResultsStrip";
@@ -405,7 +405,7 @@ export function FilePanel(props: FilePanelProps) {
   const window_ = projectionState.window;
   const [badgeRefresh, setBadgeRefresh] = createSignal<{
     listing: WindowResult;
-    window: Pick<WindowResult, "git" | "svn" | "columns" | "thumbnails">;
+    window: Pick<WindowResult, "view_mode" | "git" | "svn" | "columns" | "thumbnails">;
   }>();
   const badgeWindow = () => {
     const listing = window_();
@@ -418,17 +418,25 @@ export function FilePanel(props: FilePanelProps) {
   // refresh as Git markers (core's EnrichmentChanged bumps gitRevision).
   const columnCells = () => badgeWindow()?.columns;
   const thumbnailCells = () => badgeWindow()?.thumbnails;
-  /** Thumbnails view: core attaches a thumbnail window only in that mode. */
+  // Row geometry follows the `--row-height` token (re-picked per
+  // `data-density`); the signal keeps the spacer/translate arithmetic and
+  // the window fetches in step when density changes at runtime.
+  const [rowToken, setRowHeight] = createSignal(readRowHeightToken());
+  const layout = createMemo<PaneViewMode>(() => badgeWindow()?.view_mode ?? (thumbnailCells() ? "thumbnails" : "details"));
   const tile = createMemo(() => {
-    const size = thumbnailCells()?.size;
-    return size == null ? null : tileGeometry(size);
-  }, null, { equals: (a, b) => a?.imagePx === b?.imagePx });
+    switch (layout()) {
+      case "compact": return { imagePx: 0, widthPx: 200, heightPx: rowToken() };
+      case "tiles": return { imagePx: 48, widthPx: 260, heightPx: Math.max(76, rowToken() * 3) };
+      case "thumbnails": return tileGeometry(thumbnailCells()?.size ?? "medium");
+      default: return null;
+    }
+  }, null, { equals: (a, b) => a?.imagePx === b?.imagePx && a?.heightPx === b?.heightPx });
   const [scrollerWidth, setScrollerWidth] = createSignal(0);
   const gridColumns = createMemo(() => {
     const geometry = tile();
     return geometry == null ? 1 : gridColumnsFor(scrollerWidth(), geometry);
   });
-  const setLabel = () => (tile() == null ? columnSetLabel(columnCells()?.set) : null);
+  const setLabel = () => (layout() === "details" ? columnSetLabel(columnCells()?.set) : null);
   // A Git invalidation carries decorations only. Its reply can race a cursor
   // move or a directory change, so never publish the listing from this read.
   let appliedBadges: { tab: number; revision: number } | undefined;
@@ -445,7 +453,7 @@ export function FilePanel(props: FilePanelProps) {
         !window.rows.every((row, i) => row.name === listing.rows[i]?.name)) return;
     setBadgeRefresh({
       listing,
-      window: { git: window.git, svn: window.svn, columns: window.columns, thumbnails: window.thumbnails },
+      window: { view_mode: window.view_mode, git: window.git, svn: window.svn, columns: window.columns, thumbnails: window.thumbnails },
     });
     appliedBadges = { tab, revision };
   });
@@ -685,10 +693,6 @@ export function FilePanel(props: FilePanelProps) {
   // Registration is a no-op unless the run turned instrumentation on.
   const publish = () => registerPanel(() => scroller, () => rows().length);
 
-  // Row geometry follows the `--row-height` token (re-picked per
-  // `data-density`); the signal keeps the spacer/translate arithmetic and
-  // the window fetches in step when density changes at runtime.
-  const [rowToken, setRowHeight] = createSignal(readRowHeightToken());
   /** A row's rendered height: the token, or a whole tile in Thumbnails view. */
   const rowHeight = () => tile()?.heightPx ?? rowToken();
 
@@ -1972,7 +1976,10 @@ export function FilePanel(props: FilePanelProps) {
         "panel--folder-tree": props.treeMode,
         "panel--git-col": showRightGitColumn(),
         "panel--set-col": setLabel() != null,
-        "panel--thumbnails": tile() != null,
+        "panel--thumbnails": layout() === "thumbnails",
+        "panel--compact": layout() === "compact",
+        "panel--tiles": layout() === "tiles",
+        "panel--usage": layout() === "space_usage",
       }}
       style={tile() == null ? undefined : {
         "--grid-columns": String(gridColumns()),
@@ -2156,11 +2163,11 @@ export function FilePanel(props: FilePanelProps) {
             </button></Show>
             <Show when={!fedPane()}>
               <PaneViewPicker id={`pane-${props.side}-view`} pane={paneLabel()}
-                mode={tile() ? "thumbnails" : "details"}
+                mode={layout()} local={snapshot().provider_kind === "Local"}
                 onChoose={mode => {
                   scroller?.focus();
-                  if (mode === (tile() ? "thumbnails" : "details")) return;
-                  void sortOrchestrator.toggleThumbnails(held() ?? windowFor(currentViewport(), listingTotal()));
+                  if (mode === layout()) return;
+                  void sortOrchestrator.chooseLayout(mode, held() ?? windowFor(currentViewport(), listingTotal()));
                 }} />
             </Show>
             <button
@@ -2277,6 +2284,7 @@ export function FilePanel(props: FilePanelProps) {
             <button
               type="button"
               class="panel__sort-button"
+              data-sort-key={header.key}
               data-testid={paneSortTestId(props.side, header.key)}
               aria-label={header.accessibleName}
               aria-pressed={header.pressed}
@@ -2473,10 +2481,10 @@ export function FilePanel(props: FilePanelProps) {
                         }}
                         onContextMenu={(event) => openNativeContextMenu(event, entry().index)}
                       >
-                        <Show when={tile()}>
+                        <Show when={layout() === "thumbnails" || layout() === "tiles"}>
                           <span class="row__thumb" aria-hidden="true">
                             <Show
-                              when={thumbnailSrc(rowIdx)}
+                              when={layout() === "thumbnails" && thumbnailSrc(rowIdx)}
                               fallback={
                                 <Show when={!isParentRow(entry().row)} fallback={<ParentEntryIcon />}>
                                   <TileIcon row={entry().row} />
@@ -2593,7 +2601,7 @@ export function FilePanel(props: FilePanelProps) {
                           </Show>
                           {/* A tile has no Ext column: keep the extension
                               visible after the (possibly clipped) stem. */}
-                          <Show when={tile() != null && !renamingThisRow(entry().index, entry().row) && fileNameParts(entry().row).extension}>
+                          <Show when={layout() !== "details" && !renamingThisRow(entry().index, entry().row) && fileNameParts(entry().row).extension}>
                             {(extension) => <span class="row__tile-extension">.{extension()}</span>}
                           </Show>
                           {/* A fed row names the hit's file; the plain full-path
@@ -2681,7 +2689,7 @@ export function FilePanel(props: FilePanelProps) {
                         </span>
                         <span class="row__size">
                           <Show
-                            when={!isParentRow(entry().row) && window_()?.usage != null}
+                            when={tile() == null && !isParentRow(entry().row) && window_()?.usage != null}
                             fallback={
                               isParentRow(entry().row)
                                 ? parentEntryCells(entry().row).size
@@ -2703,6 +2711,9 @@ export function FilePanel(props: FilePanelProps) {
                                     <span>{cell().text}</span>
                                   </span>
                                   <Show when={cell().sharePercent != null}>
+                                    <Show when={layout() === "space_usage"}>
+                                      <span class="usage-percent">{cell().approximateBar ? "~" : ""}{cell().sharePercent?.toFixed(1)}%</span>
+                                    </Show>
                                     <span class="usage-share-track" aria-hidden="true">
                                       <span
                                         class="usage-share-fill"

@@ -334,6 +334,24 @@ fn performance_settings_preview_save_and_reject_invalid_write_mode() {
 }
 
 #[test]
+fn automatic_folder_views_are_opt_in_and_preview_does_not_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("settings.toml");
+    let preview = success(settings(
+        &store,
+        &["set", "ui.auto_view", "true", "--dry-run", "--json"],
+    ));
+    assert_eq!(preview["before"], false);
+    assert_eq!(preview["value"], true);
+    assert!(!store.exists());
+    for (value, enabled) in [("true", true), ("false", false)] {
+        success(settings(&store, &["set", "ui.auto_view", value, "--json"]));
+        let shown = success(settings(&store, &["show", "--json"]));
+        assert_eq!(shown["ui"]["auto_view"], enabled);
+    }
+}
+
+#[test]
 fn row_hover_settings_preview_save_and_validate() {
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("settings.toml");

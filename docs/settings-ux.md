@@ -76,6 +76,7 @@ does, change it safely and undo it. An LLM agent can do the same for them throug
 | `ui.row_hover_color` | Row hover color (`Subtle` / `Teal` / `Green` / `Purple` / `Rose`) |
 | `vcs.quick_actions` | Quick VCS actions |
 | `ui.pinned_commands` | User commands (`Pin to toolbar` in Tools; max 32 command or `user:<id>` entries) |
+| `ui.auto_view` | Choose folder views automatically (Off by default, On matches folder names without starting a disk scan) |
 | `ui.thumbnail_size` | Thumbnail size (`Small` / `Medium` / `Large`) |
 | `ui.default_column_set` | Default columns (`Standard` / `Media` / `Permissions` / `Git`) |
 | `ui.thumbnail_cache_max_mb` | Thumbnail memory limit (MB, 8 to 1024) |

@@ -1,0 +1,29 @@
+## Purpose
+
+Choose a folder layout per tab while preserving the same cursor and selection.
+
+## ADDED Requirements
+
+### Requirement: Select a folder layout
+Core SHALL expose Details, Compact, Tiles, Thumbnails and Space usage through the CLI and the desktop picker, retaining cursor and marks. Compact and Tiles SHALL move vertically by the reported column count and horizontally by one.
+
+#### Scenario: Browse many documents
+- **WHEN** a desktop user selects Compact and then Tiles
+- **THEN** Compact shows multiple columns of names and Tiles adds a larger icon, size and modification time
+
+#### Scenario: Inspect space
+- **WHEN** a user chooses Space usage on a local disk
+- **THEN** Helm reuses a covering scan or starts the existing scan and displays proportional bars, totals and progress
+- **AND** unsupported locations do not start a scan
+
+### Requirement: Automatic folder layouts
+The boolean setting `ui.auto_view` SHALL default to false and be available in Settings and CLI dry runs. Automatic selection SHALL never start recursive scans.
+
+#### Scenario: Automatic selection is enabled
+- **WHEN** a user enters Pictures, Photos, Images or Screenshots, Downloads, or node_modules
+- **THEN** the layout is respectively Thumbnails, Tiles or Compact, with Details elsewhere
+- **AND** a manual pick takes precedence for that visit
+
+#### Scenario: Automatic selection is disabled
+- **WHEN** a user navigates between folders
+- **THEN** the manually chosen ordinary layout follows the tab

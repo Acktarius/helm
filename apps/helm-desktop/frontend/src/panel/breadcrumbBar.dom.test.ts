@@ -83,13 +83,15 @@ describe("breadcrumb bar (UX-09)", () => {
     const button = $<HTMLButtonElement>('[data-testid="pane-right-view"]')!;
     expect(button.getAttribute("aria-label")).toContain("Details");
     button.click();
+    expect([...document.querySelectorAll('[role="menuitemradio"]')].map(item => item.textContent))
+      .toEqual(["Details", "Compact", "Tiles", "Thumbnails", "Space usage"]);
     expect($('[role="menuitemradio"][aria-checked="true"]')?.textContent).toBe("Details");
     $('[role="menuitemradio"][aria-checked="true"]')!.click();
     expect(navigate).toEqual([]);
     expect(key(button, "ArrowDown")).toBe(false);
     await settle();
     key(document.activeElement!, "ArrowDown");
-    expect(document.activeElement?.textContent).toBe("Thumbnails");
+    expect(document.activeElement?.textContent).toBe("Compact");
     key(document.activeElement!, "Escape");
     expect(document.activeElement).toBe(button);
     button.click();
@@ -97,7 +99,7 @@ describe("breadcrumb bar (UX-09)", () => {
     await settle();
     expect(navigate.slice(0, 2)).toEqual([
       { Execute: { id: "tab.activate", args: { tab: 3 } } },
-      { Execute: { id: "view.thumbnails_toggle" } },
+      { Execute: { id: "view.compact" } },
     ]);
     expect(document.activeElement).toBe(list());
   });

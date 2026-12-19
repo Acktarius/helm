@@ -16,6 +16,8 @@ const rows: Row[] = names.map(name => ({
 }));
 let columns: ColumnWindow | undefined;
 let thumbnails: ThumbnailWindow | undefined;
+let mode: WindowResult["view_mode"];
+let usage: WindowResult["usage"];
 const sent: Command[] = [];
 const cleanups: (() => void)[] = [];
 const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
@@ -33,12 +35,14 @@ beforeEach(() => {
     }
     const window: WindowResult = {
       source_id: 1, generation: 1, complete: true, enumeration_phase: "Complete",
-      total: rows.length, rows, cursor_index: 0, columns, thumbnails,
+      total: rows.length, rows, cursor_index: 0, columns, thumbnails, view_mode: mode, usage,
     };
     return { Window: window };
   });
   columns = undefined;
   thumbnails = undefined;
+  mode = undefined;
+  usage = undefined;
   sent.length = 0;
 });
 
@@ -66,6 +70,38 @@ function mount() {
 
 const cellTexts = (host: HTMLElement) =>
   [...host.querySelectorAll('[role="option"]')].map(row => row.querySelector(".row__set-cell")?.textContent);
+
+it.each(["compact", "tiles"] as const)("renders %s with grid navigation and no picture reads", async layout => {
+  mode = layout;
+  const { host } = mount();
+  await settle();
+  expect(host.querySelector(`.panel--${layout}`)).toBeTruthy();
+  expect(host.querySelectorAll(".row__thumb")).toHaveLength(layout === "tiles" ? 3 : 0);
+  expect(host.querySelector(".row__tile-extension")?.textContent).toBe(".png");
+  expect(host.querySelector(".row__size")?.textContent).toContain("1");
+  const reads = boundary.query.mock.calls.length;
+  await settle();
+  expect(boundary.query).toHaveBeenCalledTimes(reads);
+  expect(sent).toContainEqual({ Execute: { id: "view.grid_columns", args: { columns: 1, pane: "left" } } });
+  expect(boundary.query).not.toHaveBeenCalledWith(expect.objectContaining({ Thumbnail: expect.anything() }));
+});
+
+it("shows space shares from the scan and updates the picker when the layout changes", async () => {
+  mode = "space_usage";
+  usage = {
+    scan: "finished", detail_retained: true, subfolders_done: 0, subfolders_total: 0,
+    folder: { state: "done", bytes: 4, approximate: false },
+    rows: rows.map(() => ({ state: "done", bytes: 1, share_bps: 2500, approximate: false })),
+  };
+  const panel = mount();
+  await settle();
+  expect(panel.host.querySelector(".panel--usage .usage-percent")?.textContent).toBe("25.0%");
+  expect(panel.host.querySelector<HTMLElement>(".usage-share-fill")?.style.width).toBe("25%");
+  mode = "tiles";
+  panel.refreshDecorations();
+  await settle();
+  expect(panel.host.querySelector(".panel--tiles .panel__view-picker")?.getAttribute("aria-label")).toContain("Tiles");
+});
 
 it("adds the Media column and fills a pending cell when core says it changed", async () => {
   columns = { set: "media", cells: [{ media: "pending" }, { media: { ready: {} } }, {}] };

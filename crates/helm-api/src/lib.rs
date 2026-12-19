@@ -6376,6 +6376,22 @@ pub enum PaneViewMode {
     Details,
     /// A grid of tiles; `Up`/`Down` step by the reported grid column count.
     Thumbnails,
+    /// Dense, multi-column names.
+    Compact,
+    /// Horizontal cards with a type icon and metadata.
+    Tiles,
+    /// One row per entry with proportional disk usage.
+    SpaceUsage,
+}
+
+impl PaneViewMode {
+    pub fn is_grid(self) -> bool {
+        matches!(self, Self::Compact | Self::Tiles | Self::Thumbnails)
+    }
+
+    fn is_details(&self) -> bool {
+        *self == Self::Details
+    }
 }
 
 /// Built-in column profile for a tab (`view.column_set`).
@@ -6606,6 +6622,9 @@ pub struct WindowResult {
     /// Extra column cells when the tab's column set is not `default`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub columns: Option<Box<ColumnWindow>>,
+    /// Effective folder layout for this window. Older windows imply Details.
+    #[serde(default, skip_serializing_if = "PaneViewMode::is_details")]
+    pub view_mode: PaneViewMode,
     /// Thumbnail states when the tab is in [`PaneViewMode::Thumbnails`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnails: Option<Box<ThumbnailWindow>>,
@@ -8839,6 +8858,9 @@ pub struct UiSettingsSnapshot {
     /// Ordered list of pinned command / user-command IDs on the toolbar (`[ui] pinned_commands`).
     #[serde(default)]
     pub pinned_commands: Vec<String>,
+    /// Choose folder layouts by name on navigation. Off by default.
+    #[serde(default)]
+    pub auto_view: bool,
     /// Thumbnail edge preset for Thumbnails view; default `medium`.
     #[serde(default)]
     pub thumbnail_size: ThumbnailSize,
@@ -9156,6 +9178,9 @@ pub struct SettingsUpdateExtras {
     /// Tint colour for hovered file rows (`subtle | teal | green | purple | rose`). Core validates the choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row_hover_color: Option<String>,
+    /// Use automatic folder layouts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_view: Option<bool>,
     /// `[ui] thumbnail_size` — `small | medium | large`. Core validates the choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail_size: Option<String>,
@@ -10877,6 +10902,7 @@ mod tests {
             usage: None,
             svn: None,
             columns: None,
+            view_mode: Default::default(),
             thumbnails: None,
             git: None,
             initial_read_count: None,
@@ -10932,6 +10958,7 @@ mod tests {
             usage: None,
             svn: None,
             columns: None,
+            view_mode: Default::default(),
             thumbnails: None,
             git: None,
             initial_read_count: None,
@@ -10965,6 +10992,7 @@ mod tests {
                 usage: None,
                 svn: None,
                 columns: None,
+                view_mode: Default::default(),
                 thumbnails: None,
                 git: None,
                 initial_read_count: None,
@@ -11001,6 +11029,7 @@ mod tests {
             usage: None,
             svn: None,
             columns: None,
+            view_mode: Default::default(),
             thumbnails: None,
             git: None,
             initial_read_count: None,
@@ -11028,6 +11057,7 @@ mod tests {
             usage: None,
             svn: None,
             columns: None,
+            view_mode: Default::default(),
             thumbnails: None,
             git: None,
             initial_read_count: None,
@@ -12663,6 +12693,7 @@ quick_search: None,
                 usage: None,
                 svn: None,
                 columns: None,
+                view_mode: Default::default(),
                 thumbnails: None,
                 git: None,
                 initial_read_count: None,
@@ -13058,6 +13089,7 @@ transport: Default::default(),
                     row_hover_color: RowHoverColorChoice::Subtle,
                     column_widths: None,
                     pinned_commands: Vec::new(),
+                    auto_view: false,
                     thumbnail_size: crate::ThumbnailSize::Medium,
                     thumbnail_cache_max_mb: 64,
                     default_column_set: crate::ColumnSetId::Default,
@@ -13181,6 +13213,7 @@ quick_search: None,
                     usage: None,
                     svn: None,
                     columns: None,
+                    view_mode: Default::default(),
                     thumbnails: None,
                     git: None,
                     initial_read_count: None,
@@ -13567,6 +13600,7 @@ quick_search: None,
                 usage: None,
                 svn: None,
                 columns: None,
+                view_mode: Default::default(),
                 thumbnails: None,
                 git: None,
                 initial_read_count: None,
@@ -14394,6 +14428,7 @@ quick_search: None,
             row_hover_color: RowHoverColorChoice::Subtle,
             column_widths: None,
             pinned_commands: Vec::new(),
+            auto_view: false,
             thumbnail_size: crate::ThumbnailSize::Medium,
             thumbnail_cache_max_mb: 64,
             default_column_set: crate::ColumnSetId::Default,
@@ -14447,6 +14482,7 @@ quick_search: None,
                 row_hover_color: RowHoverColorChoice::Subtle,
                 column_widths: None,
                 pinned_commands: Vec::new(),
+                auto_view: false,
                 thumbnail_size: crate::ThumbnailSize::Medium,
                 thumbnail_cache_max_mb: 64,
                 default_column_set: crate::ColumnSetId::Default,
@@ -14587,6 +14623,7 @@ quick_search: None,
                 row_hover_color: RowHoverColorChoice::Subtle,
                 column_widths: None,
                 pinned_commands: Vec::new(),
+                auto_view: false,
                 thumbnail_size: crate::ThumbnailSize::Medium,
                 thumbnail_cache_max_mb: 64,
                 default_column_set: crate::ColumnSetId::Default,
@@ -14798,6 +14835,7 @@ quick_search: None,
             usage: None,
             svn: None,
             columns: None,
+            view_mode: Default::default(),
             thumbnails: None,
             git: None,
             initial_read_count: None,
@@ -14827,6 +14865,7 @@ quick_search: None,
             usage: None,
             svn: None,
             columns: None,
+            view_mode: Default::default(),
             thumbnails: None,
             git: None,
             initial_read_count: None,
@@ -15355,6 +15394,7 @@ quick_search: None,
             usage: Some(Box::new(usage)),
             svn: None,
             columns: None,
+            view_mode: Default::default(),
             thumbnails: None,
             git: None,
             initial_read_count: None,

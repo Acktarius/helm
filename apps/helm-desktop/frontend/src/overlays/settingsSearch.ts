@@ -17,7 +17,7 @@ import { INDEX_SETTING_HELP, INDEX_SETTING_LABEL } from "./findIndex";
 import { FOLDER_TREE_HELP, FOLDER_TREE_LABEL } from "./folderTreeSetting";
 import {
   DEFAULT_COLUMN_SET_HELP, DEFAULT_COLUMN_SET_LABEL, THUMBNAIL_CACHE_HELP, THUMBNAIL_CACHE_LABEL, THUMBNAIL_SIZE_HELP,
-  THUMBNAIL_SIZE_LABEL,
+  AUTO_VIEW_HELP, AUTO_VIEW_LABEL, THUMBNAIL_SIZE_LABEL,
 } from "./thumbnailSettings";
 
 export const ELEVATED_RETRY_LABEL = "Offer to retry with administrator rights";
@@ -314,6 +314,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     label: PERFORMANCE_NTFS_MFT_LABEL,
     description: PERFORMANCE_NTFS_MFT_HELP,
     keywords: ["ntfs", "mft", "usn", "wiztree", "space usage", "volume scan", "admin", "speed", "performance.ntfs_mft_scan"],
+  },
+  {
+    id: "ui.auto_view",
+    section: "general",
+    label: AUTO_VIEW_LABEL,
+    description: AUTO_VIEW_HELP,
+    keywords: ["automatic", "auto view", "folder layout", "compact", "tiles", "thumbnails", "ui.auto_view"],
   },
   {
     id: "ui.thumbnail_size",

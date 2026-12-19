@@ -108,6 +108,7 @@ const CONTRACT_CONTROLS: readonly {
     section: "performance",
     label: "Fast Windows NTFS volume scan (administrator)",
   },
+  { id: "ui.auto_view", section: "general", label: "Choose folder views automatically" },
   { id: "ui.thumbnail_size", section: "general", label: "Thumbnail size" },
   { id: "ui.default_column_set", section: "general", label: "Default columns" },
   { id: "ui.thumbnail_cache_max_mb", section: "general", label: "Thumbnail memory limit" },

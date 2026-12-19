@@ -2,6 +2,7 @@ import { createSignal, For, Show } from "solid-js";
 import type { ColumnSetId, ThumbnailSize } from "../generated/api";
 import { SettingChoiceController, segmentedKeyDownFor, type SettingChoiceOption } from "./setting-controls";
 import {
+  AUTO_VIEW_HELP, AUTO_VIEW_LABEL, writeAutoView,
   COLUMN_SET_OPTIONS, DEFAULT_COLUMN_SET_HELP, DEFAULT_COLUMN_SET_LABEL, parseCacheMb, THUMBNAIL_CACHE_DEFAULT_MB,
   THUMBNAIL_CACHE_HELP, THUMBNAIL_CACHE_LABEL, THUMBNAIL_SIZE_HELP, THUMBNAIL_SIZE_LABEL, THUMBNAIL_SIZE_OPTIONS,
   writeDefaultColumnSet, writeThumbnailCacheMb, writeThumbnailSize, type ThumbnailSettings,
@@ -80,6 +81,9 @@ export function ThumbnailSettingsGroup(props: { initial: ThumbnailSettings }) {
 
   return (
     <>
+      <ChoiceRow<"off" | "on"> id="general-auto-view" settingId="ui.auto_view"
+        label={AUTO_VIEW_LABEL} help={AUTO_VIEW_HELP} options={[{ id: "off", label: "Off" }, { id: "on", label: "On" }]}
+        defaultValue="off" initial={props.initial.autoView} write={writeAutoView} onError={setError} />
       <ChoiceRow<ThumbnailSize> id="general-thumbnail-size" settingId="ui.thumbnail_size"
         label={THUMBNAIL_SIZE_LABEL} help={THUMBNAIL_SIZE_HELP} options={THUMBNAIL_SIZE_OPTIONS}
         defaultValue="medium" initial={props.initial.size} write={writeThumbnailSize} onError={setError} />
