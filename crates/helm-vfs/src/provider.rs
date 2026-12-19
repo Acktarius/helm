@@ -2469,6 +2469,39 @@ pub trait VfsProvider {
         unsupported("delete")
     }
 
+    /// Delete a homogeneous slice of paths under `mode`, checking `interrupted`
+    /// before each entry. When `stop_on_error` is true, stop after the first
+    /// error so remaining items stay `None` (unattempted).
+    ///
+    /// Returns one entry per input path: `Some(result)` for every attempted
+    /// item, or `None` once stopped and remaining items were not attempted.
+    /// Providers may amortize lock acquisition and parent path resolution
+    /// across contiguous siblings while keeping identical per-item semantics
+    /// and error variants to [`Self::delete`].
+    fn delete_batch(
+        &self,
+        paths: &[&VPath],
+        mode: DeleteMode,
+        stop_on_error: bool,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Vec<Option<Result<()>>> {
+        let mut outcomes = Vec::with_capacity(paths.len());
+        for path in paths {
+            if interrupted() {
+                outcomes.resize_with(paths.len(), || None);
+                break;
+            }
+            let res = self.delete(path, mode);
+            let failed = res.is_err();
+            outcomes.push(Some(res));
+            if stop_on_error && failed {
+                outcomes.resize_with(paths.len(), || None);
+                break;
+            }
+        }
+        outcomes
+    }
+
     /// Move `from` to `to` within this provider, atomically.
     ///
     /// A directory moves with everything beneath it. On success `from` no

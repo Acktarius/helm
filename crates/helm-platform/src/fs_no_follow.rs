@@ -240,66 +240,119 @@ pub enum OpenError {
     Io(#[from] io::Error),
 }
 
+/// Remove one regular file or non-directory symlink using a NUL-terminated
+/// UTF-16 path buffer, avoiding per-file `PathBuf`/UTF-16 allocations in batch
+/// deletes.
+///
+/// Opens the final node with `DELETE` access and `FILE_FLAG_OPEN_REPARSE_POINT`
+/// (without `FILE_FLAG_BACKUP_SEMANTICS`, so directories are refused rather
+/// than unlinked) and sets `FileDispositionInfoEx` with
+/// `FILE_DISPOSITION_FLAG_POSIX_SEMANTICS` so NTFS removes the directory entry
+/// immediately on handle close. Falls back to `DeleteFileW` when the volume
+/// refuses `FileDispositionInfoEx` (for example FAT32/exFAT or older SMB).
+#[cfg(windows)]
+pub fn remove_file_fast_wide(wide_nul: &[u16]) -> io::Result<()> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{
+        CloseHandle, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+        INVALID_HANDLE_VALUE, WIN32_ERROR,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, DeleteFileW, FileDispositionInfoEx, SetFileInformationByHandle, DELETE,
+        FILE_DISPOSITION_INFO_EX, FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+
+    const FILE_DISPOSITION_DELETE: u32 = 0x0000_0001;
+    const FILE_DISPOSITION_POSIX_SEMANTICS: u32 = 0x0000_0002;
+
+    if wide_nul.last() != Some(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "wide path buffer must be NUL-terminated",
+        ));
+    }
+    // SAFETY: `wide_nul` is NUL-terminated UTF-16 valid for the call.
+    let handle = unsafe {
+        CreateFileW(
+            PCWSTR(wide_nul.as_ptr()),
+            DELETE.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+    }
+    .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))?;
+
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+
+    let info = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_INFO_EX_FLAGS(
+            FILE_DISPOSITION_DELETE | FILE_DISPOSITION_POSIX_SEMANTICS,
+        ),
+    };
+    // SAFETY: `handle` is valid and owned here; `info` matches `FileDispositionInfoEx`.
+    let set_result = unsafe {
+        SetFileInformationByHandle(
+            handle,
+            FileDispositionInfoEx,
+            std::ptr::from_ref(&info).cast(),
+            std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+        )
+    };
+    // SAFETY: closes handle returned by `CreateFileW`.
+    let _ = unsafe { CloseHandle(handle) };
+
+    match set_result {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let code = WIN32_ERROR::from_error(&error);
+            if matches!(
+                code,
+                Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED)
+            ) {
+                // SAFETY: `wide_nul` is NUL-terminated UTF-16 valid for the call.
+                unsafe { DeleteFileW(PCWSTR(wide_nul.as_ptr())) }
+                    .map_err(|err| io::Error::from_raw_os_error(err.code().0 & 0xffff))
+            } else {
+                Err(io::Error::from_raw_os_error(error.code().0 & 0xffff))
+            }
+        }
+    }
+}
+
+/// Remove one empty directory using a NUL-terminated UTF-16 path buffer without
+/// a preceding stat.
+#[cfg(windows)]
+pub fn remove_empty_dir_fast_wide(wide_nul: &[u16]) -> io::Result<()> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::RemoveDirectoryW;
+
+    if wide_nul.last() != Some(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "wide path buffer must be NUL-terminated",
+        ));
+    }
+    // SAFETY: `wide_nul` is NUL-terminated UTF-16 valid for the call.
+    unsafe { RemoveDirectoryW(PCWSTR(wide_nul.as_ptr())) }
+        .map_err(|err| io::Error::from_raw_os_error(err.code().0 & 0xffff))
+}
+
 /// Remove one regular file or non-directory symlink without a preceding stat.
 ///
-/// On Windows this opens the final node with `DELETE` access and
-/// `FILE_FLAG_OPEN_REPARSE_POINT` (without `FILE_FLAG_BACKUP_SEMANTICS`, so
-/// directories are refused rather than unlinked) and sets
-/// `FileDispositionInfoEx` with `FILE_DISPOSITION_FLAG_POSIX_SEMANTICS` so
-/// NTFS removes the directory entry immediately on handle close. If the
-/// volume refuses `FileDispositionInfoEx` (for example FAT32/exFAT or older
-/// SMB), it falls back to [`std::fs::remove_file`].
+/// On Windows this delegates to [`remove_file_fast_wide`].
 pub fn remove_file_fast(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
-        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-        use windows::Win32::Foundation::{
-            ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, HANDLE,
-            WIN32_ERROR,
-        };
-        use windows::Win32::Storage::FileSystem::{
-            FileDispositionInfoEx, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_INFO_EX,
-            FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
-            FILE_SHARE_READ, FILE_SHARE_WRITE,
-        };
-
-        const FILE_DISPOSITION_DELETE: u32 = 0x0000_0001;
-        const FILE_DISPOSITION_POSIX_SEMANTICS: u32 = 0x0000_0002;
-
-        let file = fs::OpenOptions::new()
-            .access_mode(DELETE.0)
-            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-            .open(path)?;
-        let info = FILE_DISPOSITION_INFO_EX {
-            Flags: FILE_DISPOSITION_INFO_EX_FLAGS(
-                FILE_DISPOSITION_DELETE | FILE_DISPOSITION_POSIX_SEMANTICS,
-            ),
-        };
-        // SAFETY: `file` owns a live handle; `info` matches `FileDispositionInfoEx`.
-        let set_result = unsafe {
-            SetFileInformationByHandle(
-                HANDLE(file.as_raw_handle()),
-                FileDispositionInfoEx,
-                std::ptr::from_ref(&info).cast(),
-                std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
-            )
-        };
-        match set_result {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                let code = WIN32_ERROR::from_error(&error);
-                drop(file);
-                if matches!(
-                    code,
-                    Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED)
-                ) {
-                    fs::remove_file(path)
-                } else {
-                    Err(io::Error::from_raw_os_error(error.code().0 & 0xffff))
-                }
-            }
-        }
+        use std::os::windows::ffi::OsStrExt;
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        wide.push(0);
+        remove_file_fast_wide(&wide)
     }
     #[cfg(not(windows))]
     {

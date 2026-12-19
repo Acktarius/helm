@@ -1615,16 +1615,8 @@ fn execute_trash_restore(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
     }
 }
 
-fn execute_trash_purge(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
-    if ctx.control.interrupted() {
-        return Executed::Interrupted;
-    }
-    let Some(payload) = item.trash_purge_payload() else {
-        return Executed::Failed(VfsError::InvalidInput {
-            message: "trash-purge item is missing its trash reference payload".to_owned(),
-        });
-    };
-    match ctx.trash.purge_item(&payload.item) {
+fn trash_purge_executed(result: Result<(), TrashPurgeError>) -> Executed {
+    match result {
         Ok(()) => Executed::Done {
             bytes: 0,
             mutations: vec![ItemMutation::Irreversible {
@@ -1652,6 +1644,60 @@ fn execute_trash_purge(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
             }
         }
     }
+}
+
+fn execute_trash_purge(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
+    if ctx.control.interrupted() {
+        return Executed::Interrupted;
+    }
+    let Some(payload) = item.trash_purge_payload() else {
+        return Executed::Failed(VfsError::InvalidInput {
+            message: "trash-purge item is missing its trash reference payload".to_owned(),
+        });
+    };
+    trash_purge_executed(ctx.trash.purge_item(&payload.item))
+}
+
+/// Permanently remove several [`ItemAction::TrashPurge`] items through ONE
+/// [`Trash::purge_many_items`] call, returning one outcome per item in order.
+pub(crate) fn execute_trash_purge_group(
+    items: &[PlanItem],
+    ctx: &ItemContext<'_>,
+) -> Vec<Executed> {
+    if ctx.control.interrupted() {
+        return items.iter().map(|_| Executed::Interrupted).collect();
+    }
+    let mut outcomes: Vec<Option<Executed>> = Vec::with_capacity(items.len());
+    let mut grouped = Vec::with_capacity(items.len());
+    for (position, item) in items.iter().enumerate() {
+        match item.trash_purge_payload() {
+            Some(payload) => {
+                grouped.push((position, &payload.item));
+                outcomes.push(None);
+            }
+            None => outcomes.push(Some(Executed::Failed(VfsError::InvalidInput {
+                message: "trash-purge item is missing its trash reference payload".to_owned(),
+            }))),
+        }
+    }
+    if !grouped.is_empty() {
+        let refs: Vec<_> = grouped.iter().map(|(_, r)| (*r).clone()).collect();
+        let control = &ctx.control;
+        let mut results = ctx
+            .trash
+            .purge_many_items(&refs, &|| control.interrupted())
+            .into_iter();
+        for (position, _item_ref) in grouped {
+            outcomes[position] = Some(match results.next().flatten() {
+                Some(res) => trash_purge_executed(res),
+                None => Executed::Interrupted,
+            });
+        }
+    }
+    outcomes
+        .into_iter()
+        .map(|outcome| outcome.unwrap_or(Executed::Interrupted))
+        .collect()
 }
 
 /// What is at `path` right now, looked at again rather than remembered.

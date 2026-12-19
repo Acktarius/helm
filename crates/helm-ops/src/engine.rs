@@ -47,15 +47,16 @@ use helm_api::{
 
 use crate::job::{op_kind, JobRequest, JobSpec, PlanItem};
 use crate::journal::{
-    apply_history_retention, system_time_to_unix_secs, BackupState, FailedItemRecord, ItemOutcome,
-    Journal, LiveHistoryJob, OutcomeStore, PersistedOutcomeRow, RecoveredBackup, RetentionPolicy,
-    ReviewedSubmission, TerminalSummary, FAILED_ITEMS_RECORDED_MAX,
+    apply_history_retention, system_time_to_unix_secs, BackupState, FailedItemRecord,
+    FinishedBatchEntry, ItemOutcome, Journal, LiveHistoryJob, OutcomeStore, PersistedOutcomeRow,
+    RecoveredBackup, RetentionPolicy, ReviewedSubmission, TerminalSummary,
+    FAILED_ITEMS_RECORDED_MAX,
 };
 use crate::rate_limiter::{GlobalRate, RateLimiter};
 use crate::runner::{
-    execute_item_with_split_stream, execute_pack_members, execute_trash_group, pack_batch_end,
-    BackupCheckpoint, Control, ControlState, Executed, ItemContext, ItemMutation,
-    OverwriteBackupContext,
+    execute_item_with_split_stream, execute_pack_members, execute_trash_group,
+    execute_trash_purge_group, pack_batch_end, BackupCheckpoint, Control, ControlState, Executed,
+    ItemContext, ItemMutation, OverwriteBackupContext,
 };
 use crate::undo_stack::{UndoLimits, UndoStack};
 use crate::{
@@ -8140,14 +8141,24 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                                         indices,
                                         policy,
                                     }),
-                                    None => {
-                                        let end = pack_batch_end(&record.items, cursor);
-                                        Some(Step::Serial {
-                                            members: record.items[cursor..end].to_vec(),
+                                    None => match trash_purge_group(record, cursor) {
+                                        Some(indices) => Some(Step::TrashPurgeGroup {
+                                            items: indices
+                                                .iter()
+                                                .map(|&index| record.items[index].clone())
+                                                .collect(),
+                                            indices,
                                             policy,
-                                            index: cursor,
-                                        })
-                                    }
+                                        }),
+                                        None => {
+                                            let end = pack_batch_end(&record.items, cursor);
+                                            Some(Step::Serial {
+                                                members: record.items[cursor..end].to_vec(),
+                                                policy,
+                                                index: cursor,
+                                            })
+                                        }
+                                    },
                                 },
                             }
                         }
@@ -8198,6 +8209,11 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 items,
                 policy,
             }) => trash_group_step(&shared, id, &indices, &items, policy, &cache),
+            Some(Step::TrashPurgeGroup {
+                indices,
+                items,
+                policy,
+            }) => trash_purge_group_step(&shared, id, &indices, &items, policy, &cache),
         };
         if !keep_going {
             return;
@@ -8224,6 +8240,15 @@ enum Step {
     /// Consecutive trash items handed to the OS trash in one call (see
     /// [`trash_group`]).
     TrashGroup {
+        /// Plan indices, ascending, none of them finished ahead.
+        indices: Vec<usize>,
+        /// `items[n]` is the plan item at `indices[n]`.
+        items: Vec<PlanItem>,
+        policy: ConflictPolicy,
+    },
+    /// Consecutive trash-purge items handed to the OS trash in one call (see
+    /// [`trash_purge_group`]).
+    TrashPurgeGroup {
         /// Plan indices, ascending, none of them finished ahead.
         indices: Vec<usize>,
         /// `items[n]` is the plan item at `indices[n]`.
@@ -8341,10 +8366,10 @@ fn skip_step(
     true
 }
 
-/// Most trash items one OS trash call takes. The OS trash costs tens of
-/// milliseconds per item on Windows, so this also bounds how long progress
-/// goes unreported: 64 items is a few seconds.
-const TRASH_GROUP_ITEMS: usize = 64;
+/// Most trash or trash-purge items one OS trash call takes. Large enough to
+/// amortize per-batch journal fsyncs, quota checks, and shell notifications,
+/// while keeping progress updates and Pause/Cancel responsive.
+const TRASH_GROUP_ITEMS: usize = 512;
 
 /// The run of trash items starting at `cursor` worth one grouped OS trash
 /// call: consecutive unguarded [`crate::ItemAction::Trash`] items (stepping
@@ -8372,15 +8397,48 @@ fn trash_group(record: &JobRecord, cursor: usize) -> Option<Vec<usize>> {
     (indices.len() >= 2).then_some(indices)
 }
 
+/// The run of consecutive unguarded [`crate::ItemAction::TrashPurge`] items
+/// starting at `cursor` (capped at [`TRASH_GROUP_ITEMS`]). `None` when shorter
+/// than two.
+fn trash_purge_group(record: &JobRecord, cursor: usize) -> Option<Vec<usize>> {
+    let mut indices = Vec::new();
+    let mut index = cursor;
+    while index < record.items.len() && indices.len() < TRASH_GROUP_ITEMS {
+        if record.finished_ahead.contains(&index) {
+            index += 1;
+            continue;
+        }
+        let item = &record.items[index];
+        if item.action() != crate::ItemAction::TrashPurge
+            || item.is_guarded()
+            || record.recovered_in_flight.contains(&index)
+        {
+            break;
+        }
+        indices.push(index);
+        index += 1;
+    }
+    (indices.len() >= 2).then_some(indices)
+}
+
 /// Largest copy a batch runs concurrently (design D6). Anything bigger runs
 /// alone: it would hold the batch open long after its siblings drained, and
 /// its own throughput does not need company.
 const MAX_BATCH_COPY_BYTES: u64 = 16 * 1024 * 1024;
 
-/// Most items one batch takes — the bound on how many staging records one
-/// durable write covers and on how long a batch can keep a later barrier
-/// waiting.
+/// Most items one copy/move/mkdir batch takes — the bound on how many staging
+/// records one durable write covers and on how long a batch can keep a later
+/// barrier waiting.
 const MAX_BATCH_ITEMS: usize = 1024;
+
+/// Most items one permanent-delete batch takes. Unlinks have no staging files
+/// to track and execute in directory-sharded slices that still observe Pause
+/// and Cancel every few milliseconds, so larger batches amortize journal
+/// fsyncs across multi-thousand-file trees.
+const MAX_DELETE_BATCH_ITEMS: usize = 4096;
+
+/// Maximum leaf deletions executed per worker slice inside [`delete_batch_step`].
+const DELETE_SLICE_MAX: usize = 256;
 
 /// Homogeneous batch categories allowed to run concurrently in [`batch_step`].
 ///
@@ -8390,6 +8448,7 @@ const MAX_BATCH_ITEMS: usize = 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BatchKind {
     FileWork,
+    RemoveFile,
     Move,
     EnsureDir,
     RemoveDir,
@@ -8405,7 +8464,7 @@ fn batch_kind(record: &JobRecord, item: &PlanItem) -> Option<BatchKind> {
         {
             Some(BatchKind::FileWork)
         }
-        crate::ItemAction::Remove if !item.is_directory_step() => Some(BatchKind::FileWork),
+        crate::ItemAction::Remove if !item.is_directory_step() => Some(BatchKind::RemoveFile),
         crate::ItemAction::Remove if item.is_directory_step() => Some(BatchKind::RemoveDir),
         crate::ItemAction::EnsureDir if item.collision().is_none() => Some(BatchKind::EnsureDir),
         crate::ItemAction::MoveEntry
@@ -8528,7 +8587,8 @@ fn parallel_batch(
     let mut kind: Option<BatchKind> = None;
     let mut overlap = PathOverlapTracker::default();
     let mut case_insensitive = None;
-    while index < record.items.len() && indices.len() < MAX_BATCH_ITEMS {
+    let mut max_items = MAX_BATCH_ITEMS;
+    while index < record.items.len() && indices.len() < max_items {
         if record.finished_ahead.contains(&index) {
             index += 1;
             continue;
@@ -8538,7 +8598,12 @@ fn parallel_batch(
             break;
         };
         match kind {
-            None => kind = Some(item_kind),
+            None => {
+                kind = Some(item_kind);
+                if matches!(item_kind, BatchKind::RemoveFile | BatchKind::RemoveDir) {
+                    max_items = MAX_DELETE_BATCH_ITEMS;
+                }
+            }
             Some(expected) if expected != item_kind => break,
             Some(_) => {}
         }
@@ -10254,9 +10319,9 @@ fn serial_step(
 ///
 /// Journals the group up front as one batch — the same durable record a
 /// parallel batch writes, so recovery sees every item as possibly started —
-/// then settles each item through the same checkpoint a serial item uses. A
-/// stop-on-error failure stops the job after the group settles; the items the
-/// OS already trashed are recorded as done, because they are.
+/// then settles the whole group under one jobs lock and one buffered journal
+/// write. A stop-on-error failure stops the job after the group settles; the
+/// items the OS already trashed are recorded as done, because they are.
 fn trash_group_step(
     shared: &Arc<Shared>,
     id: u64,
@@ -10265,42 +10330,8 @@ fn trash_group_step(
     policy: ConflictPolicy,
     cache: &JobExecutionCache,
 ) -> bool {
-    let tags: Vec<(usize, StagingTag, &helm_vfs::VPath)> = indices
-        .iter()
-        .zip(items)
-        .filter_map(|(&index, item)| {
-            staging_tag_for(id, index).map(|tag| (index, tag, item.target()))
-        })
-        .collect();
-    let started: Vec<(usize, &str, &helm_vfs::VPath)> = tags
-        .iter()
-        .map(|(index, tag, target)| (*index, tag.as_str(), *target))
-        .collect();
-    if let Err(err) = journal_write(shared, |journal| {
-        journal.starting_batch(JobId::new(id), &started)
-    }) {
-        fail_job(shared, id, &err);
+    let Some(control) = start_grouped_step(shared, id, indices, items) else {
         return false;
-    }
-    let control = {
-        let mut jobs = lock(&shared.jobs);
-        let Some(record) = jobs.get_mut(&id) else {
-            return false;
-        };
-        start_in_flight(
-            record,
-            indices[0],
-            CurrentItem {
-                path: items[0].target().display(),
-                source: None,
-                total: items[0].known_bytes(),
-                verification: None,
-                transferred: WorkTotal::Unknown,
-            },
-            shared.clock.now(),
-            false,
-        );
-        record.control.clone()
     };
     let ctx = ItemContext {
         provider: &*shared.provider,
@@ -10318,62 +10349,170 @@ fn trash_group_step(
     let trash_paths: Vec<helm_vfs::VPath> = items.iter().map(|i| i.target().clone()).collect();
     let preserved_before = engine_undo::capture_preserved_guards_for_paths(shared, &trash_paths);
     let outcomes = execute_trash_group(items, &ctx);
+    settle_grouped_outcomes(
+        shared,
+        id,
+        indices,
+        items,
+        outcomes,
+        cache,
+        preserved_before,
+    )
+}
 
+/// One grouped OS trash-purge call over `items` ([`execute_trash_purge_group`]).
+/// Returns whether the job's loop goes on.
+fn trash_purge_group_step(
+    shared: &Arc<Shared>,
+    id: u64,
+    indices: &[usize],
+    items: &[PlanItem],
+    policy: ConflictPolicy,
+    cache: &JobExecutionCache,
+) -> bool {
+    let Some(control) = start_grouped_step(shared, id, indices, items) else {
+        return false;
+    };
+    let ctx = ItemContext {
+        provider: &*shared.provider,
+        policy,
+        control,
+        progress: None,
+        staging_tag: None,
+        on_copy_path: None,
+        force_generic_copy: false,
+        require_copy_proof: false,
+        fast_write: false,
+        trash: &*shared.trash,
+        overwrite_backup: None,
+    };
+    let outcomes = execute_trash_purge_group(items, &ctx);
+    settle_grouped_outcomes(shared, id, indices, items, outcomes, cache, Vec::new())
+}
+
+fn start_grouped_step(
+    shared: &Arc<Shared>,
+    id: u64,
+    indices: &[usize],
+    items: &[PlanItem],
+) -> Option<Control> {
+    let tags: Vec<(usize, StagingTag, &helm_vfs::VPath)> = indices
+        .iter()
+        .zip(items)
+        .filter_map(|(&index, item)| {
+            staging_tag_for(id, index).map(|tag| (index, tag, item.target()))
+        })
+        .collect();
+    let started: Vec<(usize, &str, &helm_vfs::VPath)> = tags
+        .iter()
+        .map(|(index, tag, target)| (*index, tag.as_str(), *target))
+        .collect();
+    if let Err(err) = journal_write(shared, |journal| {
+        journal.starting_batch(JobId::new(id), &started)
+    }) {
+        fail_job(shared, id, &err);
+        return None;
+    }
+    let mut jobs = lock(&shared.jobs);
+    let record = jobs.get_mut(&id)?;
+    if let (Some(&first_index), Some(first_item)) = (indices.first(), items.first()) {
+        start_in_flight(
+            record,
+            first_index,
+            CurrentItem {
+                path: first_item.target().display(),
+                source: None,
+                total: first_item.known_bytes(),
+                verification: None,
+                transferred: WorkTotal::Unknown,
+            },
+            shared.clock.now(),
+            false,
+        );
+    }
+    Some(record.control.clone())
+}
+
+fn settle_grouped_outcomes(
+    shared: &Arc<Shared>,
+    id: u64,
+    indices: &[usize],
+    items: &[PlanItem],
+    outcomes: Vec<Executed>,
+    cache: &JobExecutionCache,
+    preserved_before: Vec<crate::PreservedTargetGuard>,
+) -> bool {
+    let provider_identity = cache.validated_identity(shared);
     let mut failed_stop = false;
     let mut parked = None;
-    let mut succeeded_roots: Vec<helm_vfs::VPath> = Vec::new();
-    for ((&index, item), outcome) in indices.iter().zip(items).zip(outcomes) {
-        if matches!(outcome, Executed::Done { .. }) {
-            succeeded_roots.push(item.target().clone());
-        }
-        let Some((settled, event)) = checkpoint_locked(
-            shared,
-            id,
-            index,
-            std::slice::from_ref(item),
-            outcome,
-            0,
-            cache,
-        ) else {
+    let mut settled_items: Vec<(usize, Settled)> = Vec::with_capacity(indices.len());
+    let has_pending_failures;
+
+    let event = {
+        let mut jobs = lock(&shared.jobs);
+        let Some(record) = jobs.get_mut(&id) else {
             return false;
         };
-        failed_stop |= settled.failed_stop;
-        if parked.is_none() {
-            parked.clone_from(&settled.parked);
+        let mut succeeded_roots: Vec<helm_vfs::VPath> = Vec::new();
+        for ((&index, item), mut outcome) in indices.iter().zip(items).zip(outcomes) {
+            if !preserved_before.is_empty() && matches!(outcome, Executed::Done { .. }) {
+                succeeded_roots.push(item.target().clone());
+            }
+            // Deduplicate identical TrashPurge undo-barrier reasons once the job
+            // already recorded one, avoiding thousands of duplicate journal strings.
+            if item.action() == crate::ItemAction::TrashPurge
+                && !record.undo_facts.unavailable_reasons.is_empty()
+            {
+                if let Executed::Done { mutations, .. } = &mut outcome {
+                    mutations.retain(|m| !matches!(m, ItemMutation::Irreversible { .. }));
+                }
+            }
+            let settled = checkpoint_item(
+                shared,
+                record,
+                index,
+                std::slice::from_ref(item),
+                outcome,
+                0,
+                &provider_identity,
+            );
+            failed_stop |= settled.failed_stop;
+            if parked.is_none() {
+                parked.clone_from(&settled.parked);
+            }
+            settled_items.push((index, settled));
         }
-        if let Err(err) = journal_settled(shared, id, index, &settled) {
-            fail_job(shared, id, &err);
-            return false;
-        }
-        if let Some(event) = event {
-            (shared.sink)(event);
-        }
-    }
-    if !preserved_before.is_empty() && !succeeded_roots.is_empty() {
-        let kept: Vec<_> = preserved_before
-            .into_iter()
-            .filter(|guard| {
-                let target_segs = guard.target.path().segments();
-                succeeded_roots.iter().any(|root| {
-                    let root_segs = root.segments();
-                    target_segs.len() >= root_segs.len()
-                        && target_segs[..root_segs.len()] == *root_segs
+        if !preserved_before.is_empty() && !succeeded_roots.is_empty() {
+            let kept: Vec<_> = preserved_before
+                .into_iter()
+                .filter(|guard| {
+                    let target_segs = guard.target.path().segments();
+                    succeeded_roots.iter().any(|root| {
+                        let root_segs = root.segments();
+                        target_segs.len() >= root_segs.len()
+                            && target_segs[..root_segs.len()] == *root_segs
+                    })
                 })
-            })
-            .collect();
-        if !kept.is_empty() {
-            if let Some(record) = lock(&shared.jobs).get_mut(&id) {
+                .collect();
+            if !kept.is_empty() {
                 record.undo_facts.preserved_targets.extend(kept);
             }
         }
+        clear_in_flight(record);
+        has_pending_failures = !record.pending_failures.is_empty();
+        evict_global_outcomes(shared, &mut jobs);
+        shared.touch(&mut jobs, id)
+    };
+
+    if let Err(err) = journal_settled_batch(shared, id, &settled_items) {
+        fail_job(shared, id, &err);
+        return false;
+    }
+    if let Some(event) = event {
+        (shared.sink)(event);
     }
     shared.changed.notify_all();
-    if !failed_stop
-        && parked.is_none()
-        && lock(&shared.jobs)
-            .get(&id)
-            .is_none_or(|r| r.pending_failures.is_empty())
-    {
+    if !failed_stop && parked.is_none() && !has_pending_failures {
         return true;
     }
     let event = match publish_stop(shared, id, parked, failed_stop) {
@@ -10384,6 +10523,423 @@ fn trash_group_step(
         }
     };
     // A terminal stop notifies its own, newer generation (see `mark_stopped`).
+    let superseded = mark_stopped(shared, id);
+    if let (false, Some(event)) = (superseded, event) {
+        (shared.sink)(event);
+    }
+    shared.changed.notify_all();
+    false
+}
+
+/// Write every settled item's `Finished` records in a single buffered journal
+/// batch (handling any managed relocations, pending failures, or expansions
+/// identically to [`journal_settled`]).
+fn journal_settled_batch(
+    shared: &Arc<Shared>,
+    id: u64,
+    settled_items: &[(usize, Settled)],
+) -> Result<()> {
+    let has_special = settled_items.iter().any(|(_, settled)| {
+        settled.expanded.is_some()
+            || settled.finished.iter().any(|(_, outcome, _, facts)| {
+                *outcome == ItemOutcome::Done && facts.managed_relocation.is_some()
+            })
+    });
+    if has_special {
+        for (index, settled) in settled_items {
+            journal_settled(shared, id, *index, settled)?;
+        }
+        return Ok(());
+    }
+    let mut batch: Vec<FinishedBatchEntry<'_>> = Vec::with_capacity(settled_items.len());
+    for (index, settled) in settled_items {
+        for (finished, outcome, bytes, facts) in &settled.finished {
+            batch.push(FinishedBatchEntry {
+                index: *finished,
+                outcome: *outcome,
+                bytes: *bytes,
+                effects: &facts.effects,
+                unavailable_reasons: &facts.unavailable_reasons,
+                transfer: (*finished == *index)
+                    .then_some(settled.transfer.as_ref())
+                    .flatten(),
+                trash_failure: (*finished == *index)
+                    .then_some(settled.trash_failure)
+                    .flatten(),
+                recreated_parents: if *finished == *index {
+                    &settled.recreated_parents
+                } else {
+                    &[]
+                },
+            });
+        }
+    }
+    if !batch.is_empty() {
+        journal_write(shared, |journal| {
+            journal.finished_batch(JobId::new(id), &batch)
+        })?;
+    }
+    for (_, settled) in settled_items {
+        if let Some(failure) = &settled.failure {
+            journal_write(shared, |journal| {
+                journal.pending_failure(JobId::new(id), failure)
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Partition positions `0..items.len()` into directory-sharded slices of at
+/// most [`DELETE_SLICE_MAX`] items so parallel workers hit disjoint parent
+/// directories on tree deletes and chunk large flat folders cleanly.
+fn partition_delete_slices(items: &[PlanItem]) -> Vec<Vec<usize>> {
+    let mut slices = Vec::new();
+    let mut pos = 0usize;
+    while pos < items.len() {
+        let parent_segs = items[pos]
+            .target()
+            .segments()
+            .split_last()
+            .map(|(_, parent)| parent);
+        let start = pos;
+        pos += 1;
+        while pos < items.len() && (pos - start) < DELETE_SLICE_MAX {
+            let next_parent = items[pos]
+                .target()
+                .segments()
+                .split_last()
+                .map(|(_, parent)| parent);
+            if next_parent == parent_segs {
+                pos += 1;
+            } else {
+                break;
+            }
+        }
+        slices.push((start..pos).collect());
+    }
+    slices
+}
+
+/// Fast path for homogeneous unguarded permanent-delete batches
+/// ([`BatchKind::RemoveFile`] and [`BatchKind::RemoveDir`]).
+///
+/// Shards work by parent directory into slices of at most [`DELETE_SLICE_MAX`]
+/// items, executes each slice through [`VfsProvider::delete_batch`] with zero
+/// engine locks held, then checkpoints and journals the whole slice in one
+/// lock acquisition and one buffered journal write.
+fn delete_batch_step(
+    workers: &mut crate::workers::JobWorkers,
+    shared: &Arc<Shared>,
+    id: u64,
+    indices: Vec<usize>,
+    items: Vec<PlanItem>,
+    width: usize,
+    cache: &Arc<JobExecutionCache>,
+) -> bool {
+    let tags: Vec<(usize, StagingTag, &helm_vfs::VPath)> = indices
+        .iter()
+        .zip(&items)
+        .filter_map(|(&index, item)| {
+            staging_tag_for(id, index).map(|tag| (index, tag, item.target()))
+        })
+        .collect();
+    let started: Vec<(usize, &str, &helm_vfs::VPath)> = tags
+        .iter()
+        .map(|(index, tag, target)| (*index, tag.as_str(), *target))
+        .collect();
+    if let Err(err) = journal_write(shared, |journal| {
+        journal.starting_batch(JobId::new(id), &started)
+    }) {
+        fail_job(shared, id, &err);
+        return false;
+    }
+
+    let mode = if items.first().is_some_and(PlanItem::is_directory_step) {
+        helm_vfs::DeleteMode::EmptyDirectory
+    } else {
+        helm_vfs::DeleteMode::Single
+    };
+    let scope = items.first().map(|first| {
+        let s = shared.provider.transfer_scope(first.target());
+        (s, s)
+    });
+    let (control, error_policy) = {
+        let mut jobs = lock(&shared.jobs);
+        let Some(record) = jobs.get_mut(&id) else {
+            return false;
+        };
+        if let Some(scope) = scope {
+            if record.sample_scope != Some(scope) {
+                record.samples.clear();
+                record.sample_scope = Some(scope);
+            }
+        }
+        if let (Some(&first_index), Some(first_item)) = (indices.first(), items.first()) {
+            start_in_flight(
+                record,
+                first_index,
+                CurrentItem {
+                    path: first_item.target().display(),
+                    source: None,
+                    total: first_item.known_bytes(),
+                    verification: None,
+                    transferred: WorkTotal::Unknown,
+                },
+                shared.clock.now(),
+                false,
+            );
+        }
+        (record.control.clone(), record.spec.error_policy)
+    };
+
+    let stop_on_error = error_policy != helm_api::ErrorPolicy::Continue;
+    let slices = Arc::new(partition_delete_slices(&items));
+    let indices = Arc::new(indices);
+    let items = Arc::new(items);
+    let next_slice = Arc::new(AtomicUsize::new(0));
+    let halt = Arc::new(AtomicBool::new(false));
+    let failed_stop = Arc::new(AtomicBool::new(false));
+    let fatal = Arc::new(Mutex::new(None));
+
+    let worker_count = {
+        #[cfg(windows)]
+        {
+            // On Windows NTFS, the volume-wide `$Mft`/`$LogFile` and
+            // per-directory B-tree locks thrash past 2 workers on a single flat
+            // directory and past 4 workers on multi-directory trees.
+            let single_parent = items.first().and_then(|first| {
+                let (_, parent_segs) = first.target().segments().split_last()?;
+                items[1..]
+                    .iter()
+                    .all(|item| {
+                        item.target()
+                            .segments()
+                            .split_last()
+                            .is_some_and(|(_, segs)| segs == parent_segs)
+                    })
+                    .then_some(())
+            });
+            let ntfs_cap = if single_parent.is_some() { 2 } else { 4 };
+            width.min(ntfs_cap).min(slices.len()).max(1)
+        }
+        #[cfg(not(windows))]
+        {
+            width.min(slices.len()).max(1)
+        }
+    };
+    let operation = {
+        let shared = Arc::clone(shared);
+        let cache = Arc::clone(cache);
+        let slices = Arc::clone(&slices);
+        let indices = Arc::clone(&indices);
+        let items = Arc::clone(&items);
+        let next_slice = Arc::clone(&next_slice);
+        let halt = Arc::clone(&halt);
+        let failed_stop = Arc::clone(&failed_stop);
+        let fatal = Arc::clone(&fatal);
+        move || {
+            let fail = |err: OpsError| {
+                halt.store(true, Ordering::SeqCst);
+                lock(&fatal).get_or_insert(err);
+            };
+            loop {
+                if halt.load(Ordering::SeqCst) || control.state() != ControlState::Run {
+                    break;
+                }
+                let slice_idx = next_slice.fetch_add(1, Ordering::Relaxed);
+                let Some(slice) = slices.get(slice_idx) else {
+                    break;
+                };
+                let slice_paths: Vec<&VPath> = slice
+                    .iter()
+                    .filter_map(|&pos| items.get(pos).map(PlanItem::target))
+                    .collect();
+                let results =
+                    shared
+                        .provider
+                        .delete_batch(&slice_paths, mode, stop_on_error, &|| {
+                            halt.load(Ordering::SeqCst) || control.interrupted()
+                        });
+                let has_errors = results.iter().any(|res| matches!(res, Some(Err(_))));
+                let error_identity = has_errors.then(|| cache.validated_identity(&shared));
+
+                let mut journal_rows: Vec<(usize, ItemOutcome, u64, Vec<String>)> =
+                    Vec::with_capacity(slice.len());
+                let mut pending_failures: Vec<PendingFailure> = Vec::new();
+
+                let event = {
+                    let mut jobs = lock(&shared.jobs);
+                    let Some(record) = jobs.get_mut(&id) else {
+                        halt.store(true, Ordering::SeqCst);
+                        break;
+                    };
+                    if let Some(&first_pos) = slice.first() {
+                        if let (Some(&first_idx), Some(first_item)) =
+                            (indices.get(first_pos), items.get(first_pos))
+                        {
+                            record.current_index = Some(first_idx);
+                            record.current_item = Some(CurrentItem {
+                                path: first_item.target().display(),
+                                source: None,
+                                total: first_item.known_bytes(),
+                                verification: None,
+                                transferred: WorkTotal::Unknown,
+                            });
+                        }
+                    }
+                    for (&pos, outcome_opt) in slice.iter().zip(results) {
+                        let Some(res) = outcome_opt else {
+                            continue;
+                        };
+                        let (Some(&index), Some(item)) = (indices.get(pos), items.get(pos)) else {
+                            continue;
+                        };
+                        match res {
+                            Ok(()) => {
+                                let bytes = item.bytes();
+                                let reason = if record.undo_facts.unavailable_reasons.is_empty() {
+                                    let msg = format!(
+                                        "{} was permanently deleted and has no inverse",
+                                        item.target().display()
+                                    );
+                                    record.undo_facts.unavailable_reasons.push(msg.clone());
+                                    vec![msg]
+                                } else {
+                                    Vec::new()
+                                };
+                                settle_index(record, index, 1);
+                                record.progress.items_done =
+                                    record.progress.items_done.saturating_add(1);
+                                record.progress.bytes_done =
+                                    record.progress.bytes_done.saturating_add(bytes);
+                                if is_file_item(item) {
+                                    push_file_outcome_row(
+                                        &shared,
+                                        record,
+                                        index,
+                                        item.target().display(),
+                                        FileOutcomeResult::Succeeded,
+                                        WorkTotal::Unknown,
+                                        item.known_bytes(),
+                                    );
+                                    record.files_succeeded =
+                                        record.files_succeeded.saturating_add(1);
+                                }
+                                journal_rows.push((index, ItemOutcome::Done, bytes, reason));
+                            }
+                            Err(err) => {
+                                let identity = error_identity
+                                    .as_ref()
+                                    .cloned()
+                                    .unwrap_or_else(|| cache.validated_identity(&shared));
+                                let settled = checkpoint_item(
+                                    &shared,
+                                    record,
+                                    index,
+                                    std::slice::from_ref(item),
+                                    Executed::Failed(err),
+                                    0,
+                                    &identity,
+                                );
+                                if settled.failure.is_some() {
+                                    halt.store(true, Ordering::SeqCst);
+                                }
+                                if settled.failed_stop {
+                                    failed_stop.store(true, Ordering::SeqCst);
+                                    halt.store(true, Ordering::SeqCst);
+                                }
+                                for (finished_idx, outcome, bytes, facts) in settled.finished {
+                                    journal_rows.push((
+                                        finished_idx,
+                                        outcome,
+                                        bytes,
+                                        facts.unavailable_reasons,
+                                    ));
+                                }
+                                if let Some(failure) = settled.failure {
+                                    pending_failures.push(failure);
+                                }
+                            }
+                        }
+                    }
+                    evict_global_outcomes(&shared, &mut jobs);
+                    shared.touch(&mut jobs, id)
+                };
+
+                if !journal_rows.is_empty() {
+                    let entries: Vec<FinishedBatchEntry<'_>> = journal_rows
+                        .iter()
+                        .map(
+                            |(finished_idx, outcome, bytes, reasons)| FinishedBatchEntry {
+                                index: *finished_idx,
+                                outcome: *outcome,
+                                bytes: *bytes,
+                                effects: &[],
+                                unavailable_reasons: reasons,
+                                transfer: None,
+                                trash_failure: None,
+                                recreated_parents: &[],
+                            },
+                        )
+                        .collect();
+                    if let Err(err) = journal_write(&shared, |journal| {
+                        journal.finished_batch(JobId::new(id), &entries)
+                    }) {
+                        fail(err);
+                    }
+                }
+                for failure in &pending_failures {
+                    if let Err(err) = journal_write(&shared, |journal| {
+                        journal.pending_failure(JobId::new(id), failure)
+                    }) {
+                        fail(err);
+                    }
+                }
+                if let Some(event) = event {
+                    (shared.sink)(event);
+                }
+                shared.changed.notify_all();
+            }
+        }
+    };
+
+    if let Err(error) = workers.run(worker_count, operation) {
+        fail_job(
+            shared,
+            id,
+            &OpsError::Vfs(VfsError::Other {
+                message: format!("cannot run item workers: {error}"),
+            }),
+        );
+        return false;
+    }
+
+    let has_pending_failures = {
+        let mut jobs = lock(&shared.jobs);
+        if let Some(record) = jobs.get_mut(&id) {
+            clear_in_flight(record);
+            !record.pending_failures.is_empty()
+        } else {
+            false
+        }
+    };
+
+    let fatal = lock(&fatal).take();
+    if let Some(err) = fatal {
+        fail_job(shared, id, &err);
+        return false;
+    }
+    let failed_stop = failed_stop.load(Ordering::SeqCst);
+    if !failed_stop && !has_pending_failures {
+        return true;
+    }
+    let event = match publish_stop(shared, id, None, failed_stop) {
+        Ok(event) => event,
+        Err(err) => {
+            fail_job(shared, id, &err);
+            return false;
+        }
+    };
     let superseded = mark_stopped(shared, id);
     if let (false, Some(event)) = (superseded, event) {
         (shared.sink)(event);
@@ -10425,6 +10981,21 @@ fn batch_step(
         width,
         policy,
     } = batch;
+    let fast_delete = !items.is_empty()
+        && items.iter().all(|item| {
+            item.action() == crate::ItemAction::Remove
+                && !item.is_guarded()
+                && item.is_directory_step() == items[0].is_directory_step()
+        })
+        && lock(&shared.jobs).get(&id).is_some_and(|record| {
+            record.reviewed.is_none()
+                && !indices
+                    .iter()
+                    .any(|idx| record.recovered_in_flight.contains(idx))
+        });
+    if fast_delete {
+        return delete_batch_step(workers, shared, id, indices, items, width, cache);
+    }
     let recognizing: BTreeSet<_> =
         lock(&shared.jobs)
             .get(&id)

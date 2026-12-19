@@ -189,6 +189,33 @@ impl Workspace {
         Ok(())
     }
 
+    /// Batch variant of [`Self::refuse_git_revision_write`]: when every path
+    /// shares a parent folder with no nested mounts beneath it, check the
+    /// mount table once instead of once per target.
+    pub(crate) fn refuse_git_revision_writes(&self, paths: &[VPath], op: &str) -> Result<()> {
+        let Some(first) = paths.first() else {
+            return Ok(());
+        };
+        if paths.len() > 1 {
+            if let Some((_, parent_segs)) = first.segments().split_last() {
+                if paths[1..].iter().all(|p| {
+                    p.segments()
+                        .split_last()
+                        .is_some_and(|(_, segs)| segs == parent_segs)
+                }) {
+                    let parent = VPath::from_segments(parent_segs.to_vec());
+                    if !self.mounts.has_nested_mounts(&parent) {
+                        return self.refuse_git_revision_write(first, op);
+                    }
+                }
+            }
+        }
+        for path in paths {
+            self.refuse_git_revision_write(path, op)?;
+        }
+        Ok(())
+    }
+
     /// Refuse any operation job that would mutate a read-only Git revision mount.
     pub(crate) fn refuse_git_revision_job(&self, request: &helm_ops::JobRequest) -> Result<()> {
         use helm_ops::JobRequest;
@@ -203,10 +230,7 @@ impl Workspace {
                 destination,
             } => {
                 self.refuse_git_revision_write(destination, "file.move")?;
-                for src in sources {
-                    self.refuse_git_revision_write(src, "file.move")?;
-                }
-                Ok(())
+                self.refuse_git_revision_writes(sources, "file.move")
             }
             JobRequest::MoveTo { source, target } => {
                 self.refuse_git_revision_write(target, "file.move")?;
@@ -234,17 +258,9 @@ impl Workspace {
                 Ok(())
             }
             JobRequest::Delete { targets, .. } => {
-                for target in targets {
-                    self.refuse_git_revision_write(target, "file.delete_permanent")?;
-                }
-                Ok(())
+                self.refuse_git_revision_writes(targets, "file.delete_permanent")
             }
-            JobRequest::Trash { targets } => {
-                for target in targets {
-                    self.refuse_git_revision_write(target, "file.trash")?;
-                }
-                Ok(())
-            }
+            JobRequest::Trash { targets } => self.refuse_git_revision_writes(targets, "file.trash"),
             JobRequest::Rename { from, to } => {
                 self.refuse_git_revision_write(from, "file.rename")?;
                 self.refuse_git_revision_write(to, "file.rename")

@@ -279,14 +279,17 @@ fn scan_until_inner(
         }
         JobRequest::Delete { targets, recursive } => {
             require_sources(targets)?;
+            let mut known = KnownEntries::for_targets(targets);
             for target in targets {
                 if stop() {
                     break;
                 }
+                let known_meta = known.source(provider, target);
                 scan_delete(
                     provider,
                     sync_provider,
                     target,
+                    known_meta,
                     *recursive,
                     stop,
                     sync_stop,
@@ -297,11 +300,13 @@ fn scan_until_inner(
         }
         JobRequest::Trash { targets } => {
             require_sources(targets)?;
+            let mut known = KnownEntries::for_targets(targets);
             for target in targets {
                 if stop() {
                     break;
                 }
-                scan_trash(provider, target, &mut items, &mut errors);
+                let known_meta = known.source(provider, target);
+                scan_trash(provider, target, known_meta, &mut items, &mut errors);
             }
         }
         JobRequest::TrashRestore {
@@ -1388,6 +1393,14 @@ struct KnownEntries {
 }
 
 impl KnownEntries {
+    fn for_targets(targets: &[VPath]) -> Self {
+        Self {
+            batched: targets.len() >= LISTING_BATCH_MIN,
+            destination: None,
+            source_parents: HashMap::new(),
+        }
+    }
+
     fn for_sources(provider: &dyn VfsProvider, sources: &[VPath], destination: &VPath) -> Self {
         let batched = sources.len() >= LISTING_BATCH_MIN;
         let destination = if batched {
@@ -1519,6 +1532,7 @@ fn scan_delete(
     provider: &dyn VfsProvider,
     sync_provider: Option<&(dyn VfsProvider + Send + Sync)>,
     target: &VPath,
+    known_meta: Option<helm_vfs::Metadata>,
     recursive: bool,
     stop: &dyn Fn() -> bool,
     sync_stop: Option<&(dyn Fn() -> bool + Sync)>,
@@ -1528,7 +1542,7 @@ fn scan_delete(
     if stop() {
         return;
     }
-    let meta = match provider.metadata(target) {
+    let meta = match known_meta.map_or_else(|| provider.metadata(target), Ok) {
         Ok(meta) => meta,
         Err(error) => {
             errors.push(ScanError {
@@ -1603,10 +1617,11 @@ fn scan_delete(
 fn scan_trash(
     provider: &dyn VfsProvider,
     target: &VPath,
+    known_meta: Option<helm_vfs::Metadata>,
     items: &mut Vec<PlanItem>,
     errors: &mut Vec<ScanError>,
 ) {
-    match provider.metadata(target) {
+    match known_meta.map_or_else(|| provider.metadata(target), Ok) {
         Ok(_) => items.push(PlanItem::trash(target.clone())),
         Err(error) => errors.push(ScanError {
             path: target.clone(),

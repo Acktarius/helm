@@ -48,6 +48,9 @@ use super::restore::{
 };
 use super::{TrashError, TrashMoveOutcome, WINDOWS_TRASH_UNDO_UNAVAILABLE};
 
+#[path = "windows_fast.rs"]
+mod fast;
+
 const FLAGS: FILEOPERATION_FLAGS = FILEOPERATION_FLAGS(
     FOF_NO_UI.0
         | FOF_NO_CONNECTED_ELEMENTS.0
@@ -265,9 +268,34 @@ fn sta_recycle_sender() -> std::result::Result<std::sync::mpsc::Sender<RecycleRe
 }
 
 pub(super) fn recycle(paths: &[PathBuf]) -> Vec<Outcome> {
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    let (mut outcomes, fallback_indices) = fast::try_fast_recycle(paths);
+    if !fallback_indices.is_empty() {
+        let fallback_paths: Vec<PathBuf> = fallback_indices
+            .iter()
+            .map(|&idx| paths[idx].clone())
+            .collect();
+        let shell_outcomes = recycle_via_shell_sta(&fallback_paths);
+        for (idx, outcome) in fallback_indices.into_iter().zip(shell_outcomes) {
+            outcomes[idx] = Some(outcome);
+        }
+    }
+    outcomes
+        .into_iter()
+        .zip(paths)
+        .map(|(outcome, path)| {
+            outcome
+                .unwrap_or_else(|| Err(refused(path, "Windows returned no recycle outcome".into())))
+        })
+        .collect()
+}
+
+fn recycle_via_shell_sta(paths: &[PathBuf]) -> Vec<Outcome> {
     // Shell operations require an STA, even if the caller already belongs to an MTA.
     // Reuse one persistent STA worker across groups instead of creating a new
-    // thread and COM apartment per 64-item batch.
+    // thread and COM apartment per batch.
     let result = (|| -> std::result::Result<Vec<Outcome>, String> {
         let sender = sta_recycle_sender()?;
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
@@ -333,6 +361,9 @@ pub(super) fn validate_restore_windows(
     let Some(parsing_name) = decode_windows_key(&item.key) else {
         return Err(TrashRestoreError::MissingOrSpent { path: path_display });
     };
+    if let Some(fast_result) = fast::try_fast_validate_restore(&parsing_name, item, destination) {
+        return fast_result;
+    }
     let result = std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("helm-recycle-validate".into())
@@ -363,6 +394,9 @@ pub(super) fn restore_windows(
     let Some(parsing_name) = decode_windows_key(&item.key) else {
         return Err(TrashRestoreError::MissingOrSpent { path: path_display });
     };
+    if let Some(fast_result) = fast::try_fast_restore(&parsing_name, item, destination) {
+        return fast_result;
+    }
     let result = std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("helm-recycle-restore".into())
@@ -383,6 +417,36 @@ pub(super) fn restore_windows(
 }
 
 pub(super) fn purge_windows(item: &TrashItemRef) -> std::result::Result<(), TrashPurgeError> {
+    purge_many_windows(std::slice::from_ref(item), &|| false)
+        .pop()
+        .flatten()
+        .unwrap_or_else(|| {
+            Err(TrashPurgeError::Io {
+                path: item.proof.display_name(),
+                reason: "Windows Recycle Bin purge returned no outcome".to_string(),
+            })
+        })
+}
+
+pub(super) fn purge_many_windows(
+    items: &[TrashItemRef],
+    interrupted: &(dyn Fn() -> bool + Sync),
+) -> Vec<Option<std::result::Result<(), TrashPurgeError>>> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let (mut outcomes, fallback_indices) =
+        fast::try_fast_purge_many(items, decode_windows_key, interrupted);
+    for idx in fallback_indices {
+        if interrupted() {
+            break;
+        }
+        outcomes[idx] = Some(purge_via_shell(&items[idx]));
+    }
+    outcomes
+}
+
+fn purge_via_shell(item: &TrashItemRef) -> std::result::Result<(), TrashPurgeError> {
     let path_display = item
         .proof
         .display_original_path()
@@ -963,12 +1027,13 @@ fn recycle_on_sta(paths: &[PathBuf]) -> Result<Vec<Outcome>> {
     }
 
     // Collect any succeeded items whose PostDeleteItem shell item lacked full
-    // Recycle Bin properties (deleted-from / date-deleted), so we can resolve
-    // them in one single pass over FOLDERID_RecycleBinFolder.
+    // Recycle Bin properties (deleted-from / date-deleted): read the companion
+    // `$I*` sidecar directly from disk first (O(1)), and fall back to COM
+    // Recycle Bin enumeration only if `$I*` cannot be read.
     let mut captured: Vec<Option<(OsString, TrashInventoryItem)>> = Vec::with_capacity(paths.len());
     let mut lookup_keys: Vec<String> = Vec::new();
     for item in &items {
-        let entry = item.as_ref().ok().and_then(|sink| {
+        let mut entry = item.as_ref().ok().and_then(|sink| {
             let status = HRESULT(sink.get().status.load(Ordering::Relaxed));
             if status == S_OK || status == COPYENGINE_S_DONT_PROCESS_CHILDREN {
                 sink.get()
@@ -980,11 +1045,15 @@ fn recycle_on_sta(paths: &[PathBuf]) -> Result<Vec<Outcome>> {
                 None
             }
         });
-        if let Some((ref parsing_name, ref row)) = entry {
+        if let Some((ref parsing_name, ref mut row)) = entry {
             if row.original_path.is_none() || row.raw_deleted_at.is_none() {
-                let norm = normalized_windows_key(Path::new(parsing_name));
-                if !lookup_keys.contains(&norm) {
-                    lookup_keys.push(norm);
+                if let Some(disk_row) = fast::read_recycle_item_from_disk(parsing_name) {
+                    *row = disk_row;
+                } else {
+                    let norm = normalized_windows_key(Path::new(parsing_name));
+                    if !lookup_keys.contains(&norm) {
+                        lookup_keys.push(norm);
+                    }
                 }
             }
         }

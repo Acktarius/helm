@@ -1050,6 +1050,58 @@ impl VfsProvider for MountedProvider {
         provider.delete(&relative, mode)
     }
 
+    fn delete_batch(
+        &self,
+        paths: &[&VPath],
+        mode: crate::provider::DeleteMode,
+        stop_on_error: bool,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Vec<Option<Result<()>>> {
+        let mut outcomes = Vec::with_capacity(paths.len());
+        let mut index = 0usize;
+        while index < paths.len() {
+            if interrupted() {
+                outcomes.resize_with(paths.len(), || None);
+                break;
+            }
+            let (first_provider, first_rel) = match self.route(paths[index]) {
+                Ok(routed) => routed,
+                Err(err) => {
+                    outcomes.push(Some(Err(err)));
+                    if stop_on_error {
+                        outcomes.resize_with(paths.len(), || None);
+                        break;
+                    }
+                    index += 1;
+                    continue;
+                }
+            };
+            let mut relatives = vec![first_rel];
+            index += 1;
+            while index < paths.len() {
+                match self.route(paths[index]) {
+                    Ok((provider, rel)) if Arc::ptr_eq(&provider, &first_provider) => {
+                        relatives.push(rel);
+                        index += 1;
+                    }
+                    _ => break,
+                }
+            }
+            let rel_refs: Vec<&VPath> = relatives.iter().collect();
+            let batch_outcomes =
+                first_provider.delete_batch(&rel_refs, mode, stop_on_error, interrupted);
+            let stopped = batch_outcomes
+                .iter()
+                .any(|o| o.is_none() || (stop_on_error && o.as_ref().is_some_and(Result::is_err)));
+            outcomes.extend(batch_outcomes);
+            if stopped {
+                outcomes.resize_with(paths.len(), || None);
+                break;
+            }
+        }
+        outcomes
+    }
+
     fn rename(&self, from: &VPath, to: &VPath, opts: crate::provider::RenameOptions) -> Result<()> {
         let (from_provider, from_relative) = self.route(from)?;
         let (to_provider, to_relative) = self.route(to)?;

@@ -192,6 +192,27 @@ pub trait Trash: Send + Sync {
         })
     }
 
+    /// Permanently delete several items named by their keys and identity proofs:
+    /// one slot per item, in order (`Some(result)` for attempted items, `None`
+    /// once `interrupted()` became true and remaining items were not attempted).
+    /// Backends may parallelize removal and amortize shell notifications across
+    /// the group while stopping promptly on interruption.
+    fn purge_many_items(
+        &self,
+        items: &[TrashItemRef],
+        interrupted: &(dyn Fn() -> bool + Sync),
+    ) -> Vec<Option<Result<(), TrashPurgeError>>> {
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            if interrupted() {
+                out.resize_with(items.len(), || None);
+                break;
+            }
+            out.push(Some(self.purge_item(item)));
+        }
+        out
+    }
+
     /// Optional inventory port view of this trash backend.
     fn inventory(&self) -> Option<&dyn TrashInventory> {
         None
@@ -384,6 +405,29 @@ impl Trash for OsTrash {
             Err(TrashPurgeError::Unsupported {
                 reason: unsupported_inventory_reason(std::env::consts::OS).to_string(),
             })
+        }
+    }
+
+    fn purge_many_items(
+        &self,
+        items: &[TrashItemRef],
+        interrupted: &(dyn Fn() -> bool + Sync),
+    ) -> Vec<Option<Result<(), TrashPurgeError>>> {
+        #[cfg(windows)]
+        {
+            windows_recycle::purge_many_windows(items, interrupted)
+        }
+        #[cfg(not(windows))]
+        {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                if interrupted() {
+                    out.resize_with(items.len(), || None);
+                    break;
+                }
+                out.push(Some(self.purge_item(item)));
+            }
+            out
         }
     }
 

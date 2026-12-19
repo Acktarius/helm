@@ -3601,6 +3601,201 @@ impl VfsProvider for LocalProvider {
         delete_resolved(&real, path, mode)
     }
 
+    fn delete_batch(
+        &self,
+        paths: &[&VPath],
+        mode: DeleteMode,
+        stop_on_error: bool,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Vec<Option<Result<()>>> {
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        if mode == DeleteMode::Recursive {
+            let mut outcomes = Vec::with_capacity(paths.len());
+            for path in paths {
+                if interrupted() {
+                    outcomes.resize_with(paths.len(), || None);
+                    break;
+                }
+                let res = self.delete(path, mode);
+                let failed = res.is_err();
+                outcomes.push(Some(res));
+                if stop_on_error && failed {
+                    outcomes.resize_with(paths.len(), || None);
+                    break;
+                }
+            }
+            return outcomes;
+        }
+        // Acquire the shared namespace lock ONCE for the entire leaf batch
+        // (ADR-0195), and reuse the resolved parent prefix across contiguous
+        // siblings to avoid per-file PathBuf/UTF-16 allocations and path walks.
+        let _guard = match self.lock_mutations_shared() {
+            Ok(guard) => guard,
+            Err(err) => {
+                if stop_on_error {
+                    let mut out = Vec::with_capacity(paths.len());
+                    out.push(Some(Err(err)));
+                    out.resize_with(paths.len(), || None);
+                    return out;
+                }
+                return paths.iter().map(|_| Some(Err(err.clone()))).collect();
+            }
+        };
+        let mut outcomes = Vec::with_capacity(paths.len());
+        let mut index = 0usize;
+        #[cfg(windows)]
+        let mut wide_buf: Vec<u16> = Vec::with_capacity(260);
+        while index < paths.len() {
+            if interrupted() {
+                outcomes.resize_with(paths.len(), || None);
+                break;
+            }
+            let first = paths[index];
+            let Some((_, parent_segs)) = first.segments().split_last() else {
+                outcomes.push(Some(Err(VfsError::InvalidInput {
+                    message: "cannot delete the provider root".to_owned(),
+                })));
+                if stop_on_error {
+                    outcomes.resize_with(paths.len(), || None);
+                    break;
+                }
+                index += 1;
+                continue;
+            };
+            // Find the contiguous run of siblings sharing `parent_segs`.
+            let run_start = index;
+            index += 1;
+            while index < paths.len() {
+                if paths[index]
+                    .segments()
+                    .split_last()
+                    .is_some_and(|(_, segs)| segs == parent_segs)
+                {
+                    index += 1;
+                } else {
+                    break;
+                }
+            }
+            let parent_vpath = VPath::from_segments(parent_segs.to_vec());
+            let parent_real = match self.resolve(&parent_vpath) {
+                Ok(real) => real,
+                Err(_) => {
+                    // Fall back per-path so exact error messages name each child.
+                    for path in &paths[run_start..index] {
+                        if interrupted() {
+                            outcomes.resize_with(paths.len(), || None);
+                            return outcomes;
+                        }
+                        let res = self
+                            .resolve(path)
+                            .and_then(|real| delete_resolved(&real, path, mode));
+                        let failed = res.is_err();
+                        outcomes.push(Some(res));
+                        if stop_on_error && failed {
+                            outcomes.resize_with(paths.len(), || None);
+                            return outcomes;
+                        }
+                    }
+                    continue;
+                }
+            };
+
+            #[cfg(windows)]
+            let prefix_len = {
+                use std::os::windows::ffi::OsStrExt;
+                wide_buf.clear();
+                wide_buf.extend(parent_real.as_os_str().encode_wide());
+                if wide_buf.last() != Some(&(b'\\' as u16)) {
+                    wide_buf.push(b'\\' as u16);
+                }
+                wide_buf.len()
+            };
+
+            for path in &paths[run_start..index] {
+                if interrupted() {
+                    outcomes.resize_with(paths.len(), || None);
+                    return outcomes;
+                }
+                let res = (|| -> Result<()> {
+                    let Some((leaf, _)) = path.segments().split_last() else {
+                        return Err(VfsError::InvalidInput {
+                            message: "cannot delete the provider root".to_owned(),
+                        });
+                    };
+                    let leaf_os = leaf.as_os_str();
+                    if leaf_os == OsStr::new("..") {
+                        return Err(VfsError::Other {
+                            message: format!(
+                                "path traversal segment '..' rejected in {}",
+                                path.display()
+                            ),
+                        });
+                    }
+                    if is_staging_name(leaf_os) {
+                        return Err(VfsError::NotFound {
+                            path: path.display(),
+                        });
+                    }
+                    if crate::local_undo::is_internal_name(leaf_os) {
+                        let full = parent_real.join(leaf_os);
+                        if is_owned_internal_path(&full) {
+                            return Err(VfsError::NotFound {
+                                path: path.display(),
+                            });
+                        }
+                    }
+
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::ffi::OsStrExt;
+                        wide_buf.truncate(prefix_len);
+                        wide_buf.extend(leaf_os.encode_wide());
+                        wide_buf.push(0);
+                        let fast_res = match mode {
+                            DeleteMode::Single => {
+                                helm_platform::fs_no_follow::remove_file_fast_wide(&wide_buf)
+                            }
+                            DeleteMode::EmptyDirectory => {
+                                helm_platform::fs_no_follow::remove_empty_dir_fast_wide(&wide_buf)
+                            }
+                            DeleteMode::Recursive => Err(io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                "recursive delete uses single-item path",
+                            )),
+                        };
+                        match fast_res {
+                            Ok(()) => Ok(()),
+                            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                                Err(map_io_error(&err, path))
+                            }
+                            Err(first_err) => {
+                                // Slow error classification path: handles directory
+                                // symlinks/junctions under `Single`, and `NotADirectory`
+                                // under `EmptyDirectory`.
+                                let full = parent_real.join(leaf_os);
+                                classify_delete_error(&full, path, mode, first_err)
+                            }
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        let full = parent_real.join(leaf_os);
+                        delete_resolved(&full, path, mode)
+                    }
+                })();
+                let failed = res.is_err();
+                outcomes.push(Some(res));
+                if stop_on_error && failed {
+                    outcomes.resize_with(paths.len(), || None);
+                    return outcomes;
+                }
+            }
+        }
+        outcomes
+    }
+
     /// Move `from` to `to`, refusing an existing destination unless told.
     ///
     /// # The check-then-rename window
@@ -4139,42 +4334,61 @@ fn rename_resolved(
     })
 }
 
-fn delete_resolved(real: &Path, path: &VPath, mode: DeleteMode) -> Result<()> {
-    if mode == DeleteMode::Single {
-        match helm_platform::fs_no_follow::remove_file_fast(real) {
-            Ok(()) => return Ok(()),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                return Err(map_io_error(&err, path));
-            }
-            Err(first_err) => {
-                // Only stat on failure: directories (and directory symlinks on
-                // Windows) refuse file unlinking and need `fs::remove_dir`.
-                if let Ok(meta) = fs::symlink_metadata(real) {
-                    if meta.is_dir() {
-                        return fs::remove_dir(real).map_err(|err| map_io_error(&err, path));
-                    }
+fn classify_delete_error(
+    real: &Path,
+    path: &VPath,
+    mode: DeleteMode,
+    first_err: io::Error,
+) -> Result<()> {
+    match mode {
+        DeleteMode::Single => {
+            // Only stat on failure: directories (and directory symlinks on
+            // Windows) refuse file unlinking and need `fs::remove_dir`.
+            if let Ok(meta) = fs::symlink_metadata(real) {
+                if meta.is_dir() {
+                    return fs::remove_dir(real).map_err(|err| map_io_error(&err, path));
                 }
-                return Err(map_io_error(&first_err, path));
             }
+            Err(map_io_error(&first_err, path))
+        }
+        DeleteMode::EmptyDirectory => {
+            if let Ok(meta) = fs::symlink_metadata(real) {
+                if !meta.is_dir() {
+                    return Err(VfsError::NotADirectory {
+                        path: path.display(),
+                    });
+                }
+            }
+            Err(map_io_error(&first_err, path))
+        }
+        DeleteMode::Recursive => Err(map_io_error(&first_err, path)),
+    }
+}
+
+fn delete_resolved(real: &Path, path: &VPath, mode: DeleteMode) -> Result<()> {
+    match mode {
+        DeleteMode::Single => match helm_platform::fs_no_follow::remove_file_fast(real) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Err(map_io_error(&err, path)),
+            Err(first_err) => classify_delete_error(real, path, mode, first_err),
+        },
+        DeleteMode::EmptyDirectory => match fs::remove_dir(real) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Err(map_io_error(&err, path)),
+            Err(first_err) => classify_delete_error(real, path, mode, first_err),
+        },
+        DeleteMode::Recursive => {
+            let meta = fs::symlink_metadata(real).map_err(|err| map_io_error(&err, path))?;
+            // A symlink is removed as a link, never followed — deleting a link to a
+            // directory must not delete the directory.
+            if meta.is_dir() {
+                fs::remove_dir_all(real)
+            } else {
+                fs::remove_file(real)
+            }
+            .map_err(|err| map_io_error(&err, path))
         }
     }
-    let meta = fs::symlink_metadata(real).map_err(|err| map_io_error(&err, path))?;
-    if mode == DeleteMode::EmptyDirectory && !meta.is_dir() {
-        return Err(VfsError::NotADirectory {
-            path: path.display(),
-        });
-    }
-    // A symlink is removed as a link, never followed — deleting a link to a
-    // directory must not delete the directory.
-    if meta.is_dir() {
-        match mode {
-            DeleteMode::Single | DeleteMode::EmptyDirectory => fs::remove_dir(real),
-            DeleteMode::Recursive => fs::remove_dir_all(real),
-        }
-    } else {
-        fs::remove_file(real)
-    }
-    .map_err(|err| map_io_error(&err, path))
 }
 
 /// Map an [`io::Error`] to the typed [`VfsError`] the trait names for it.
@@ -6613,5 +6827,60 @@ mod windows_bulk_listing_tests {
         assert_eq!(parallel_items_for_storage_tier(StorageTier::Ssd), 8);
         assert_eq!(parallel_items_for_storage_tier(StorageTier::Nvme), 8);
         assert_eq!(parallel_items_for_storage_tier(StorageTier::Unknown), 8);
+    }
+
+    #[test]
+    fn delete_batch_removes_siblings_classifies_errors_and_honors_stop_and_interruption() {
+        let temp = tempfile::tempdir().unwrap();
+        let sub = temp.path().join("dir");
+        fs::create_dir(&sub).unwrap();
+        for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+            fs::write(sub.join(name), b"hello").unwrap();
+        }
+        let empty_dir = temp.path().join("empty_dir");
+        fs::create_dir(&empty_dir).unwrap();
+        let provider = LocalProvider::new(temp.path().to_owned());
+
+        let pa = VPath::parse("/dir/a.txt").unwrap();
+        let pmissing = VPath::parse("/dir/missing.txt").unwrap();
+        let pb = VPath::parse("/dir/b.txt").unwrap();
+        let pc = VPath::parse("/dir/c.txt").unwrap();
+        let pd = VPath::parse("/dir/d.txt").unwrap();
+
+        // stop_on_error = true stops on `missing.txt` and leaves `b.txt` unattempted.
+        let res =
+            provider.delete_batch(&[&pa, &pmissing, &pb], DeleteMode::Single, true, &|| false);
+        assert_eq!(res.len(), 3);
+        assert!(matches!(res[0], Some(Ok(()))));
+        assert!(matches!(res[1], Some(Err(VfsError::NotFound { .. }))));
+        assert!(res[2].is_none());
+        assert!(!sub.join("a.txt").exists());
+        assert!(sub.join("b.txt").exists());
+
+        // stop_on_error = false deletes past missing entries.
+        let res =
+            provider.delete_batch(&[&pmissing, &pb, &pc], DeleteMode::Single, false, &|| false);
+        assert!(matches!(res[0], Some(Err(VfsError::NotFound { .. }))));
+        assert!(matches!(res[1], Some(Ok(()))));
+        assert!(matches!(res[2], Some(Ok(()))));
+        assert!(!sub.join("b.txt").exists());
+        assert!(!sub.join("c.txt").exists());
+
+        // Interruption leaves remaining entries unattempted.
+        let res = provider.delete_batch(&[&pd], DeleteMode::Single, false, &|| true);
+        assert_eq!(res.len(), 1);
+        assert!(res[0].is_none());
+        assert!(sub.join("d.txt").exists());
+
+        // EmptyDirectory mode removes empty dirs and rejects regular files with NotADirectory.
+        let pempty = VPath::parse("/empty_dir").unwrap();
+        let res =
+            provider.delete_batch(&[&pempty, &pd], DeleteMode::EmptyDirectory, false, &|| {
+                false
+            });
+        assert!(matches!(res[0], Some(Ok(()))));
+        assert!(matches!(res[1], Some(Err(VfsError::NotADirectory { .. }))));
+        assert!(!empty_dir.exists());
+        assert!(sub.join("d.txt").exists());
     }
 }

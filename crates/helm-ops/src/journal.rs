@@ -1928,6 +1928,18 @@ impl Record {
     }
 }
 
+/// One item in a [`Journal::finished_batch`] write.
+pub(crate) struct FinishedBatchEntry<'a> {
+    pub index: usize,
+    pub outcome: ItemOutcome,
+    pub bytes: u64,
+    pub effects: &'a [crate::UndoEffect],
+    pub unavailable_reasons: &'a [String],
+    pub transfer: Option<&'a TransferOutcome>,
+    pub trash_failure: Option<crate::TrashItemFailureKind>,
+    pub recreated_parents: &'a [String],
+}
+
 /// How one item ended, for the journal's purposes.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ItemOutcome {
@@ -4083,6 +4095,68 @@ impl Journal {
             trash_failure,
             recreated_parents: recreated_parents.to_vec(),
         })
+    }
+
+    /// Encode and write a batch of `Finished` records in bounded 64 KiB
+    /// chunks without syncing — identical wire format to repeated
+    /// [`Self::finished_with_trash`] calls, without one syscall per item.
+    pub(crate) fn finished_batch(
+        &mut self,
+        job: JobId,
+        entries: &[FinishedBatchEntry<'_>],
+    ) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        if self.format < TRASH_INVENTORY_FORMAT_VERSION
+            && entries
+                .iter()
+                .any(|e| e.trash_failure.is_some() || !e.recreated_parents.is_empty())
+        {
+            self.write_record(&Record::Version(TRASH_INVENTORY_FORMAT_VERSION))?;
+            self.format = TRASH_INVENTORY_FORMAT_VERSION;
+        }
+        let mut buffer = Vec::with_capacity((entries.len().saturating_mul(160)).min(64 * 1024));
+        for entry in entries {
+            let start = buffer.len();
+            serde_json::to_writer(
+                &mut buffer,
+                &Record::Finished {
+                    job: job.get(),
+                    index: entry.index,
+                    outcome: entry.outcome,
+                    bytes: entry.bytes,
+                    effects: entry.effects.to_vec(),
+                    unavailable_reasons: entry.unavailable_reasons.to_vec(),
+                    transfer: entry.transfer.cloned(),
+                    managed_receipt: None,
+                    trash_failure: entry.trash_failure,
+                    recreated_parents: entry.recreated_parents.to_vec(),
+                },
+            )
+            .map_err(|err| OpsError::Journal {
+                message: format!("cannot encode finished batch record: {err}"),
+            })?;
+            if self.format < DECISION_FORMAT_VERSION
+                && crate::native_path::encoded_overlay(&buffer[start..])
+            {
+                if start > 0 {
+                    self.write_data(&buffer[..start])?;
+                }
+                self.write_record(&Record::Version(DECISION_FORMAT_VERSION))?;
+                self.format = DECISION_FORMAT_VERSION;
+                buffer.drain(..start);
+            }
+            buffer.push(b'\n');
+            if buffer.len() >= 64 * 1024 {
+                self.write_data(&buffer)?;
+                buffer.clear();
+            }
+        }
+        if !buffer.is_empty() {
+            self.write_data(&buffer)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn finished_managed_relocation(

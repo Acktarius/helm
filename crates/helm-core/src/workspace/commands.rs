@@ -405,9 +405,7 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                 return Ok(());
             }
             let targets = ws.chosen_paths_captured(args.capture.as_ref())?;
-            for target in &targets {
-                ws.refuse_git_revision_write(target, "file.delete_permanent")?;
-            }
+            ws.refuse_git_revision_writes(&targets, "file.delete_permanent")?;
             if !args.confirmed && ws.confirm_permanent_delete_required() {
                 return Err(CoreError::ConfirmationRequired {
                     target: confirmation_target(&targets),
@@ -448,24 +446,57 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                 return Ok(());
             }
             let targets = ws.chosen_paths_captured(args.capture.as_ref())?;
-            for target in &targets {
-                ws.refuse_git_revision_write(target, "file.trash")?;
-            }
-            let provider = ws.vfs_provider();
-            let permanent_subset: Vec<VPath> = targets
-                .iter()
-                .filter(|target| {
-                    matches!(
-                        provider.to_os_path(target),
-                        Err(VfsError::Unsupported { .. })
-                    )
-                })
-                .cloned()
-                .collect();
+            ws.refuse_git_revision_writes(&targets, "file.trash")?;
             if !args.confirmed {
+                let provider = ws.vfs_provider();
+                let mounts = ws.mounted_provider();
+                let single_mount_parent = targets.first().and_then(|first| {
+                    let (_, parent_segs) = first.segments().split_last()?;
+                    targets[1..]
+                        .iter()
+                        .all(|p| {
+                            p.segments()
+                                .split_last()
+                                .is_some_and(|(_, segs)| segs == parent_segs)
+                        })
+                        .then(|| VPath::from_segments(parent_segs.to_vec()))
+                        .filter(|parent| !mounts.has_nested_mounts(parent))
+                });
+                let owned_subset: Vec<VPath>;
+                let permanent_subset: &[VPath] = if let Some(parent) = single_mount_parent {
+                    match provider.to_os_path(&parent) {
+                        Ok(_) => &[],
+                        Err(VfsError::Unsupported { .. }) => &targets,
+                        Err(_) => {
+                            owned_subset = targets
+                                .iter()
+                                .filter(|target| {
+                                    matches!(
+                                        provider.to_os_path(target),
+                                        Err(VfsError::Unsupported { .. })
+                                    )
+                                })
+                                .cloned()
+                                .collect();
+                            &owned_subset
+                        }
+                    }
+                } else {
+                    owned_subset = targets
+                        .iter()
+                        .filter(|target| {
+                            matches!(
+                                provider.to_os_path(target),
+                                Err(VfsError::Unsupported { .. })
+                            )
+                        })
+                        .cloned()
+                        .collect();
+                    &owned_subset
+                };
                 let setting_on = ws.confirm_trash_required();
                 if let Some(subject) =
-                    trash_confirmation(targets.len(), &permanent_subset, setting_on)
+                    trash_confirmation(targets.len(), permanent_subset, setting_on)
                 {
                     return Err(CoreError::ConfirmationRequired {
                         target: confirmation_target(&targets),

@@ -1602,7 +1602,12 @@ impl ListingTable {
         if let Some(pos) = self.view.iter().position(|&existing| existing == id) {
             self.view.remove(pos);
         }
-        self.rederive_filter();
+        if let Some(filtered) = self.filtered.as_mut() {
+            if let Some(pos) = filtered.iter().position(|&existing| existing == id) {
+                filtered.remove(pos);
+            }
+        }
+        self.invalidate_sections();
         Some(id)
     }
 
@@ -1655,10 +1660,22 @@ impl ListingTable {
                 self.remove_at(id);
             }
         }
+        let had_upserts = deduped_upserts.iter().any(Option::is_some);
         for entry in deduped_upserts.into_iter().flatten() {
             self.push_entry(entry);
         }
-        self.rebuild_view();
+        if !had_upserts && self.pending_view.is_empty() {
+            // Removing entries from an already-sorted view preserves exact
+            // display and filter order — O(N) retain with zero sorting or
+            // filter re-evaluation (critical during bulk deletes).
+            self.view.retain(|id| self.columns.occupied[id.index()]);
+            if let Some(filtered) = self.filtered.as_mut() {
+                filtered.retain(|id| self.columns.occupied[id.index()]);
+            }
+            self.invalidate_sections();
+        } else {
+            self.rebuild_view();
+        }
     }
 
     /// Bring the table in line with a fresh enumeration of its directory
@@ -6572,5 +6589,39 @@ mod tests {
         assert_eq!(page.rows[249].name, "file_0499.txt");
         assert_eq!(page.rows[249].size, 20_499);
         assert_eq!(page.rows[799].name, "file_1049.txt");
+    }
+
+    #[test]
+    fn apply_patch_batch_removal_only_preserves_order_and_filter_without_full_rebuild() {
+        let mut table = ListingTable::empty();
+        let initial: Vec<DirEntry> = (0..500)
+            .map(|i| {
+                let ext = if i % 2 == 0 { "rs" } else { "txt" };
+                dir_entry(&format!("item_{i:04}.{ext}"), i as u64, false, false)
+            })
+            .collect();
+        table.insert_batch(initial);
+        table.set_filter("*.rs");
+        assert_eq!(table.query_window(0, 0).total, 250);
+
+        let rebuilds_before = table.rebuild_count();
+        let removals: Vec<VfsName> = (0..200)
+            .map(|i| {
+                let ext = if i % 2 == 0 { "rs" } else { "txt" };
+                VfsName::from(format!("item_{i:04}.{ext}").as_str())
+            })
+            .collect();
+        table.apply_patch_batch(removals, std::iter::empty());
+
+        assert_eq!(
+            table.rebuild_count(),
+            rebuilds_before,
+            "removal-only patch batch must retain order without triggering a full re-sort"
+        );
+        assert_eq!(table.len(), 300);
+        let page = table.query_window(0, 150);
+        assert_eq!(page.total, 150);
+        assert_eq!(page.rows[0].name, "item_0200.rs");
+        assert_eq!(page.rows[149].name, "item_0498.rs");
     }
 }
