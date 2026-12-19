@@ -1,7 +1,7 @@
 # file-panel Specification
 
 ## Purpose
-TBD - created by archiving change phase-2b-i-desktop-shell. Update Purpose after archive.
+Display a bounded window of files and folders in each pane, with recognizable icons, navigation, selection and layout controls that stay responsive as entries change.
 
 ## Requirements
 
@@ -528,7 +528,9 @@ stopped.
 - **THEN** the pane remains on the cancelled directory without reporting an error
 
 ### Requirement: Deferred bounded file-type icons
-File rows SHALL show an immediate generic icon and enrich it with the system
+For the System set, the following native resolution requirements apply. For other sets Helm SHALL use scalable file and folder artwork in all layouts without requesting ordinary system type icons. Actual previews and link indicators keep precedence. The native application override SHALL be optional and restricted to eligible local entries. A folder color overrides the standard folder art.
+
+With System selected, file rows SHALL show an immediate generic icon and enrich it with the system
 icon theme's artwork for the file's type, falling back to Helm's bundled
 file-type artwork whenever the theme has no icon for that type (including when
 the platform returns only a generic unassociated-file sheet) or themed
@@ -621,6 +623,10 @@ MUST NOT be presented to the user as an error.
   `.yaml`, `.bin`, `.pak`, `.dat`, or `.exe` without a themed/embedded icon
 - **THEN** Helm displays recognizable bundled category artwork rather than an
   unthemed blank white page
+
+#### Scenario: Large fallback artwork
+- **WHEN** an image preview is unavailable in a tile
+- **THEN** the selected pack supplies scalable artwork without enlarging a small system bitmap
 
 ### Requirement: Extension column reuses loaded names and existing sort
 Panes SHALL show Name, Ext, Size, and Modified columns with aligned headers and cells. For files the extension SHALL be the suffix after the last non-leading dot, and Name SHALL display the filename without that suffix while the Ext column shows it beside it (Total Commander; UX-23, 2026-11-21 — this supersedes the approved images' full-filename Name cell); directories and dotfiles without another dot SHALL retain their full name and an empty extension. Full filenames SHALL remain accessible and authoritative for paths, filters, selection, and activation. Ext sorting SHALL use existing core `SortKey::Ext`, with no extra I/O, listing fields, or full-list frontend processing. The active column's sort caret SHALL sit directly after its label (`Name ↑`). A Modified cell too narrow for the full date SHALL show a compact form — `06 Sep 13:22` for the current year, `06 Sep 2025` otherwise — rather than cutting the time. The Ext, Size and Modified columns SHALL be resizable by dragging their left header edge (Name takes the remainder); one set of widths SHALL apply to both panes and SHALL persist through core's typed `ui.column_widths` setting when a drag completes. A press on a column edge MUST NOT sort.

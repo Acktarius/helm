@@ -216,3 +216,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0210](0210-filter-sync-results-before-windowing.md) | Filter sync observations before windowing and keep approval independent | Accepted | 2026-12-18 |
 | [0211](0211-lazy-visible-window-enrichment-for-thumbnails-and-column-sets.md) | Lazy visible-window enrichment for thumbnails and column sets | Accepted | 2026-12-18 |
 | [0212](0212-retain-one-space-usage-scan-per-pane.md) | Retain one space usage scan per pane | Accepted | 2026-12-19 |
+| [0213](0213-selectable-icon-sets-and-geometry-only-imports.md) | Keep icon artwork separate from file data and import only geometry | Accepted | 2026-12-19 |

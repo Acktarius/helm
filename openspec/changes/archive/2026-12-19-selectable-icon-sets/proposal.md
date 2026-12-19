@@ -18,3 +18,7 @@ Offer Outline by default, Prism, Solid and System. Add a live sample, a folder t
 ## Impact
 
 Core settings, API snapshot, CLI, desktop rendering and documentation. No new dependencies or listing work.
+
+## Decision record
+
+This change is recorded as [ADR-0213](../../../../docs/adr/0213-selectable-icon-sets-and-geometry-only-imports.md).
