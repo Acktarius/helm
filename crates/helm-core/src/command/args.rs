@@ -358,6 +358,20 @@ impl<'de> Deserialize<'de> for TabCloseArgs {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupedArgs {
+    pub by: helm_api::GroupBy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FoldArgs {
+    /// Omit to fold or expand all sections.
+    pub group: Option<String>,
+    pub collapsed: bool,
+}
+
 /// `view.column_set`'s argument: which built-in column profile the active
 /// tab shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

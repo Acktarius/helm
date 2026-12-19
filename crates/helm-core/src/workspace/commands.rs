@@ -676,6 +676,14 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             ws.set_pane_layout(mode)
         })?;
     }
+    registry.attach_handler::<Option<crate::command::GroupedArgs>, _>(
+        CommandId::new("view.grouped"),
+        |ws, args| ws.group_by(args.map(|a| a.by)),
+    )?;
+    registry.attach_handler::<crate::command::FoldArgs, _>(
+        CommandId::new("view.fold"),
+        |ws, args| ws.fold_sections(args.group.as_deref(), args.collapsed),
+    )?;
     // No argument (a palette or bare chord) steps to the next set.
     registry.attach_handler::<Option<crate::command::ColumnSetArgs>, _>(
         CommandId::new("view.column_set"),

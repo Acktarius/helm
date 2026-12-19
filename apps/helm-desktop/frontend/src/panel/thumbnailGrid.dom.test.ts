@@ -2,7 +2,7 @@
 import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { ColumnWindow, Command, Query, Row, ThumbnailWindow, WindowResult } from "../generated/api";
+import type { ColumnWindow, Command, Query, Row, ThumbnailWindow, WindowResult, WorkspaceSnapshot } from "../generated/api";
 import { CoreCommandGateway } from "../coreCommandGateway";
 import { FilePanel } from "./FilePanel";
 
@@ -18,6 +18,7 @@ let columns: ColumnWindow | undefined;
 let thumbnails: ThumbnailWindow | undefined;
 let mode: WindowResult["view_mode"];
 let usage: WindowResult["usage"];
+let sections: WindowResult["sections"];
 let timeline: WindowResult["timeline"];
 const sent: Command[] = [];
 const cleanups: (() => void)[] = [];
@@ -36,7 +37,7 @@ beforeEach(() => {
     }
     const window: WindowResult = {
       source_id: 1, generation: 1, complete: true, enumeration_phase: "Complete",
-      total: rows.length, rows, cursor_index: 0, columns, thumbnails, view_mode: mode, usage, timeline,
+      total: rows.length, rows, cursor_index: 0, columns, thumbnails, view_mode: mode, usage, timeline, sections,
     };
     return { Window: window };
   });
@@ -44,6 +45,7 @@ beforeEach(() => {
   thumbnails = undefined;
   mode = undefined;
   usage = undefined;
+  sections = undefined;
   timeline = undefined;
   sent.length = 0;
 });
@@ -63,7 +65,8 @@ function mount() {
     get gitRevision() { return gitRevision(); },
     gitDimIgnored: false, gitBadgePosition: "right",
     commandGateway: new CoreCommandGateway(async command => { sent.push(command); return null; }),
-    refreshWorkspace: vi.fn(), onDriveMenu: vi.fn(), onFavorites: vi.fn(), onRowClick: vi.fn(),
+    refreshWorkspace: vi.fn(async () => ({ active_side: "left", left: { active_tab: 3 }, right: { active_tab: 4 } } as WorkspaceSnapshot)),
+    onDriveMenu: vi.fn(), onFavorites: vi.fn(), onRowClick: vi.fn(),
     onRowToggle: vi.fn(), onRowActivate: vi.fn(), onContextMenu: vi.fn(), onBackgroundClick: vi.fn(),
     onBackgroundContextMenu: vi.fn(), onPointerDragDown: vi.fn(), onCursorRow: vi.fn(),
   }), host));
@@ -91,19 +94,45 @@ it.each(["compact", "tiles"] as const)("renders %s with grid navigation and no p
 it("groups Timeline entries without inserting extra cursor positions", async () => {
   mode = "timeline";
   timeline = ["today", "today", "last_week"];
+  sections = { groups: [
+    { label: "Today", count: 2, bytes: 2, collapsed: false },
+    { label: "Last week", count: 1, bytes: 1, collapsed: false },
+  ] };
   const { host, refreshDecorations } = mount();
   await settle();
-  const labels = () => [...host.querySelectorAll(".timeline-label")].map(el => el.textContent);
+  const labels = () => [...host.querySelectorAll(".section-heading__label")].map(el => el.textContent);
   expect(labels()).toEqual(["Today", "Last week"]);
   const entries = host.querySelectorAll('[role="option"]');
   expect(entries).toHaveLength(3);
   expect(entries[1]?.getAttribute("aria-description")).toBe("Today");
   expect(host.querySelector(".panel__view-picker")?.getAttribute("aria-label")).toContain("Timeline");
   expect(host.querySelector(".row__thumb")).toBeNull();
+  expect(host.querySelector(".timeline-period")).toBeNull();
+  host.querySelector<HTMLButtonElement>(".section-heading")!.click();
+  await settle();
+  expect(sent).toContainEqual({ Execute: { id: "view.fold", args: { group: "Today", collapsed: true } } });
   timeline = ["yesterday", "this_month", "unknown"];
+  sections = { groups: ["Yesterday", "This month", "Unknown date"].map(label =>
+    ({ label, count: 1, bytes: 1, collapsed: false })) };
   refreshDecorations();
   await settle();
   expect(labels()).toEqual(["Yesterday", "This month", "Unknown date"]);
+});
+
+it("chooses Grouped criteria and expands folded sections without file clicks", async () => {
+  mode = "grouped";
+  sections = { by: "extension", groups: [{ label: ".png", count: 2, bytes: 2, collapsed: true }] };
+  const { host } = mount();
+  await settle();
+  const by = host.querySelector<HTMLSelectElement>('select[aria-label="Group by"]')!;
+  expect(by.value).toBe("extension");
+  by.value = "size";
+  by.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+  expect(sent).toContainEqual({ Execute: { id: "view.grouped", args: { by: "size" } } });
+  host.querySelector<HTMLButtonElement>(".section-controls__fold")!.click();
+  await settle();
+  expect(sent).toContainEqual({ Execute: { id: "view.fold", args: { collapsed: false } } });
 });
 
 it("shows space shares from the scan and updates the picker when the layout changes", async () => {

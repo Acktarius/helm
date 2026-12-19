@@ -34,6 +34,9 @@
 //! `filtered` is always re-derived fresh, never left stale against a `view`
 //! whose membership just changed.
 
+mod sections;
+pub(crate) use sections::SectionOrder;
+
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
@@ -515,7 +518,7 @@ pub struct ListingTable {
     pending_view: Vec<EntryId>,
     /// Active sort key/direction; default `(Name, Asc)`.
     sort: (SortKey, SortDirection),
-    timeline: bool,
+    sections: Option<Box<sections::Sections>>,
     /// Active filter pattern/mode, if any (Task 4.3). See struct invariants.
     filter_state: Option<FilterState>,
     /// Active filtered view — a subset of `view` in the same order, or
@@ -605,7 +608,7 @@ impl ListingTable {
             view: Vec::new(),
             pending_view: Vec::new(),
             sort: (SortKey::Name, SortDirection::Asc),
-            timeline: false,
+            sections: None,
             filter_state: None,
             filtered: None,
             show_hidden: false,
@@ -740,7 +743,10 @@ impl ListingTable {
     /// Callers flush lazily via [`Self::flush_pending_view`] before reading
     /// ordered view rows or on enumeration completion.
     pub(crate) fn stage_batch(&mut self, entries: impl IntoIterator<Item = DirEntry>) {
-        if self.filter_state.is_some() {
+        // Folded entries cannot be counted by adding the raw pending length.
+        if self.filter_state.is_some()
+            || self.sections.as_ref().is_some_and(|s| !s.folded.is_empty())
+        {
             self.insert_batch(entries);
             return;
         }
@@ -750,6 +756,7 @@ impl ListingTable {
         if grow > 0 {
             self.columns.reserve(grow);
         }
+        self.invalidate_sections();
         self.pending_view.reserve(lower);
         let show_hidden = self.show_hidden;
         for entry in iter {
@@ -796,9 +803,16 @@ impl ListingTable {
         }
     }
 
-    /// Total visible entries in the active view, including staged entries not
-    /// yet flushed into `view` (O(1), no flush required).
+    pub(crate) fn has_sections(&self) -> bool {
+        self.sections.is_some()
+    }
+
+    /// Staging is disabled during folding, so only flat or fully expanded
+    /// views can have pending entries.
     pub(crate) fn active_view_len(&self) -> usize {
+        if self.sections.as_ref().is_some_and(|s| !s.folded.is_empty()) {
+            return self.active_view().len();
+        }
         match &self.filtered {
             Some(filtered) => filtered.len(),
             None => self.view.len() + self.pending_view.len(),
@@ -891,6 +905,7 @@ impl ListingTable {
     /// ordered by the same total order as `view` and can take the identical
     /// splice.
     fn merge_into_filtered(&mut self, landed: &[EntryId]) {
+        self.invalidate_sections();
         let (key, direction) = self.display_order();
         let Some(state) = self.filter_state.as_ref() else {
             return;
@@ -915,6 +930,7 @@ impl ListingTable {
     /// [`Self::insert_sorted`]) go through [`Self::merge_into_filtered`]
     /// instead, which is linear in what actually landed.
     fn rederive_filter(&mut self) {
+        self.invalidate_sections();
         if let Some(state) = &self.filter_state {
             self.filtered = Some(filter_ids(
                 &self.columns,
@@ -1114,6 +1130,7 @@ impl ListingTable {
                 columns: None,
                 view_mode: Default::default(),
                 timeline: None,
+                sections: self.section_summary(),
                 thumbnails: None,
                 git: None,
                 initial_read_count: None,
@@ -1153,6 +1170,7 @@ impl ListingTable {
             columns: None,
             view_mode: Default::default(),
             timeline: None,
+            sections: self.section_summary(),
             thumbnails: None,
             git: None,
             initial_read_count: None,
@@ -1178,7 +1196,9 @@ impl ListingTable {
     /// The view `query_window` reads: `filtered` when a filter is active,
     /// else the full sorted `view`.
     fn active_view(&self) -> &[EntryId] {
-        self.filtered.as_deref().unwrap_or(&self.view)
+        self.section_ids()
+            .or(self.filtered.as_deref())
+            .unwrap_or(&self.view)
     }
 
     pub(crate) fn visible_entries(&self) -> impl Iterator<Item = (EntryId, ChosenEntryRef<'_>)> {
@@ -1394,6 +1414,7 @@ impl ListingTable {
     /// transition (a shorter pattern, a switch into/out of glob mode, or no
     /// prior filter) recomputes from the full sorted view.
     pub fn set_filter(&mut self, pattern: &str) {
+        self.invalidate_sections();
         self.flush_pending_view();
         if pattern.is_empty() {
             self.clear_filter();
@@ -1427,6 +1448,7 @@ impl ListingTable {
     /// Clear the active filter, reverting `query_window` to the full sorted
     /// view.
     pub fn clear_filter(&mut self) {
+        self.invalidate_sections();
         self.filter_state = None;
         self.filtered = None;
     }
@@ -1442,7 +1464,7 @@ impl ListingTable {
     /// ties on `Ext`/`Size`/`Mtime` always break by natural
     /// case-insensitive name ascending, regardless of `direction`.
     pub fn set_sort(&mut self, key: SortKey, direction: SortDirection) {
-        self.timeline = false;
+        self.sections = None;
         self.sort = (key, direction);
         self.rebuild_view();
     }
@@ -1450,20 +1472,11 @@ impl ListingTable {
     /// Keep the user's sort for navigation and persistence. All incremental
     /// updates and rebuilds must use the same temporary Timeline order.
     pub(crate) fn display_order(&self) -> (SortKey, SortDirection) {
-        if self.timeline {
+        if self.sections.is_some() {
             (SortKey::Mtime, SortDirection::Desc)
         } else {
             self.sort
         }
-    }
-
-    pub(crate) fn set_timeline(&mut self, enabled: bool) -> bool {
-        if self.timeline == enabled {
-            return false;
-        }
-        self.timeline = enabled;
-        self.rebuild_view();
-        true
     }
 
     /// Preferred sort retained when Timeline is active (default `(Name, Asc)`).
@@ -1824,6 +1837,7 @@ impl ListingTable {
     ///
     /// `pub(crate)` for [`crate::session::DirectorySizeHandle::apply`].
     pub(crate) fn set_size(&mut self, id: EntryId, size: u64) -> bool {
+        self.invalidate_sections();
         let idx = id.index();
         if !*self.columns.occupied.get(idx).unwrap_or(&false) {
             return false;
@@ -4211,9 +4225,42 @@ mod tests {
     }
 
     #[test]
+    fn grouped_sections_follow_watch_inserts_and_filter_changes() {
+        let mut table = ListingTable::empty();
+        table.set_sections(Some(SectionOrder::Grouped(helm_api::GroupBy::Extension)));
+        table.insert_batch([file_entry_with_mtime("older.TXT", 12, Some(10))]);
+        assert_eq!(
+            table.query_window(0, 1).sections.unwrap().groups[0].bytes,
+            12
+        );
+        table.insert_sorted(file_entry_with_mtime("new.txt", 3, Some(15)));
+        assert_eq!(table.query_window(0, 1).rows[0].name, "new.txt");
+        table.set_filter("old");
+        assert_eq!(
+            table.query_window(0, 1).sections.unwrap().groups[0].bytes,
+            12
+        );
+        table.clear_filter();
+        table.fold(Some(".txt"), true);
+        table.stage_batch([file_entry_with_mtime("latest.txt", 4, Some(22))]);
+        assert_eq!(table.active_view_len(), 0);
+        table.flush_pending_view();
+        let win = table.query_window(0, 1);
+        assert_eq!(win.total, 0);
+        assert_eq!(win.sections.unwrap().groups[0].bytes, 19);
+        table.fold(None, false);
+        table.insert_batch((0..400).map(|i| file_entry_with_mtime(&format!("x.{i}"), 1, None)));
+        let win = table.query_window(0, 1);
+        assert_eq!(win.total, 403);
+        let summary = win.sections.unwrap();
+        assert!(summary.groups.len() <= 258);
+        assert_eq!(summary.groups.iter().map(|g| g.count).sum::<u64>(), 403);
+    }
+
+    #[test]
     fn timeline_keeps_batches_and_watch_inserts_sorted_through_a_filter() {
         let mut table = ListingTable::empty();
-        table.set_timeline(true);
+        table.set_sections(Some(SectionOrder::Timeline(None)));
         table.insert_batch([
             file_entry_with_mtime("a.txt", 1, Some(10)),
             file_entry_with_mtime("b.txt", 1, Some(20)),
@@ -4233,7 +4280,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(names(&table), ["c.txt", "d.txt", "b.txt", "a.txt"]);
-        table.set_timeline(false);
+        table.set_sections(None);
         assert_eq!(names(&table), ["a.txt", "b.txt", "c.txt", "d.txt"]);
     }
 

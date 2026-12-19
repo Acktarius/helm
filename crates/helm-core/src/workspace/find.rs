@@ -90,6 +90,10 @@ impl FindTime {
         }
     }
 
+    pub(super) fn calendar(&self) -> Option<super::timeline::Bounds> {
+        super::timeline::cutoffs(self.wall.now_unix_seconds(), self.zone())
+    }
+
     pub(super) fn zone(&self) -> &dyn ZoneRules {
         self.zone.as_ref()
     }
@@ -282,8 +286,19 @@ impl Workspace {
             .map(|pending| (pending.epoch, &pending.entries));
         let found = self.find_tab(tab).ok_or(CoreError::UnknownTab(tab.get()))?;
         let file = found.file()?;
+        let timeline = self.pane_layout(found) == helm_api::PaneViewMode::Timeline;
+        let bounds = if timeline {
+            let bounds = self.find_time.calendar();
+            file.session().calendar(bounds);
+            bounds
+        } else {
+            None
+        };
         let (mut window, ids) =
             file.query_window_with_colors(offset, len, pending, self.window_colors());
+        if timeline {
+            window.timeline = Some(super::timeline::groups(&window.rows, bounds.as_ref()));
+        }
         if self.has_usage_scan() {
             if let Some(usage) = self.usage_window_for(file.path(), &window.rows) {
                 window.usage = Some(Box::new(usage));
@@ -321,13 +336,6 @@ impl Workspace {
         };
         let column_set = self.tab_column_set(found);
         window.view_mode = self.pane_layout(found);
-        if window.view_mode == helm_api::PaneViewMode::Timeline {
-            window.timeline = Some(super::timeline::groups(
-                &window.rows,
-                self.find_time.wall.now_unix_seconds(),
-                self.find_time.zone(),
-            ));
-        }
         let thumbnails = (window.view_mode == helm_api::PaneViewMode::Thumbnails)
             .then_some(self.enrichment.thumbnail_size);
         // The common case: nothing to decorate. Skip the per-row name and

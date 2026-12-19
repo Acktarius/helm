@@ -69,6 +69,8 @@ fn thumbnails_toggle_keeps_the_terminal_in_details() {
         "view.compact",
         "view.tiles",
         "view.timeline",
+        "view.grouped",
+        "view.fold",
         "view.space_usage",
     ] {
         app.execute_command(id, serde_json::Value::Null)

@@ -11,6 +11,7 @@
 
 /** Everything about the scroller that decides which rows are needed. */
 export interface Viewport {
+  sections?: import("./folderSections").SectionLayout;
   /** Visible height of the scrolling element, in CSS pixels. */
   heightPx: number;
   /** Current scroll position, in CSS pixels. */
@@ -33,12 +34,12 @@ export function entriesPerRow(viewport: Viewport): number {
 
 /** The visual row an entry index sits on. */
 export function visualRowOf(index: number, viewport: Viewport): number {
-  return Math.floor(index / entriesPerRow(viewport));
+  return viewport.sections?.slotOf(index) ?? Math.floor(index / entriesPerRow(viewport));
 }
 
 /** Visual rows `total` entries fill. */
 export function visualRowCount(total: number, viewport: Viewport): number {
-  return Math.ceil(Math.max(0, total) / entriesPerRow(viewport));
+  return viewport.sections?.slots ?? Math.ceil(Math.max(0, total) / entriesPerRow(viewport));
 }
 
 /** Round an entry offset down to the first entry of its visual row. */
@@ -55,9 +56,10 @@ function maxWindowOffset(total: number, len: number, viewport: Viewport): number
 }
 
 /** First visible entry: the first entry of the topmost (partly) visible row. */
-function firstVisibleEntry(viewport: Viewport): number {
+export function firstVisibleEntry(viewport: Viewport): number {
   if (viewport.rowHeightPx <= 0) return 0;
-  return Math.floor(viewport.scrollTopPx / viewport.rowHeightPx) * entriesPerRow(viewport);
+  const slot = Math.floor(viewport.scrollTopPx / viewport.rowHeightPx);
+  return viewport.sections?.entryAt(slot) ?? slot * entriesPerRow(viewport);
 }
 
 /** A bounded read, in the shape `Query::ListWindow` takes. */
@@ -110,7 +112,13 @@ export function pageRowCount(viewport: Viewport): number {
   if (viewport.rowHeightPx <= 0) {
     return 1;
   }
-  return Math.max(1, Math.floor(viewport.heightPx / viewport.rowHeightPx)) * entriesPerRow(viewport);
+  const slots = Math.floor(viewport.heightPx / viewport.rowHeightPx);
+  if (viewport.sections) {
+    const first = Math.floor(viewport.scrollTopPx / viewport.rowHeightPx);
+    const { entryAt } = viewport.sections;
+    return Math.max(1, entryAt(first + slots) - entryAt(first + 1));
+  }
+  return Math.max(1, slots) * entriesPerRow(viewport);
 }
 
 /**
@@ -234,8 +242,15 @@ export function scrollTopWithinRows(
   if (held === null || renderedRows <= 0 || viewport.rowHeightPx <= 0) {
     return targetPx;
   }
-  const top = visualRowOf(held.offset, viewport) * viewport.rowHeightPx;
-  const bottom = visualRowCount(held.offset + renderedRows, viewport) * viewport.rowHeightPx;
+  // All intervening headings are available, even if the adjacent entries
+  // are outside the held window.
+  const first = viewport.sections && held.offset > 0
+    ? viewport.sections.slotOf(held.offset - 1) + 1
+    : held.offset === 0 ? 0 : visualRowOf(held.offset, viewport);
+  const top = first * viewport.rowHeightPx;
+  const end = held.offset + renderedRows;
+  const bottom = (viewport.sections ? viewport.sections.slotOf(end)
+    : visualRowCount(end, viewport)) * viewport.rowHeightPx;
   return Math.min(Math.max(targetPx, top), Math.max(top, bottom - viewport.heightPx));
 }
 
@@ -352,11 +367,15 @@ export function scrollTopToRevealCursor(
     ),
   );
 
+  // Prefer keeping the cursor below a pinned heading in very short panes.
+  const space = Math.max(0, viewport.heightPx - viewport.rowHeightPx);
+  const above = viewport.sections ? Math.min(viewport.rowHeightPx, space) : marginPx;
+  const below = Math.min(marginPx, space - above);
   let next: number;
-  if (rowTop < viewTop + marginPx) {
-    next = rowTop - marginPx;
-  } else if (rowBottom > viewBottom - marginPx) {
-    next = rowBottom + marginPx - viewport.heightPx;
+  if (rowTop < viewTop + above) {
+    next = rowTop - above;
+  } else if (rowBottom > viewBottom - below) {
+    next = rowBottom + below - viewport.heightPx;
   } else {
     next = viewTop;
   }

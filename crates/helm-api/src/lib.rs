@@ -6384,6 +6384,34 @@ pub enum PaneViewMode {
     SpaceUsage,
     /// Files grouped by local modification date, newest first.
     Timeline,
+    /// Folder sections by file type, extension or size.
+    Grouped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupBy {
+    #[default]
+    FileType,
+    Extension,
+    Size,
+}
+
+/// Counts and totals include folded entries. The parent has no section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FolderSection {
+    pub label: String,
+    pub count: u64,
+    pub bytes: u64,
+    pub collapsed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FolderSections {
+    /// Absent for the calendar grouping in Timeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<GroupBy>,
+    pub groups: Vec<FolderSection>,
 }
 
 /// Calendar group for one entry in a Timeline window.
@@ -6647,6 +6675,9 @@ pub struct WindowResult {
     /// One group per returned row, only in Timeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeline: Option<Vec<TimelineGroup>>,
+    /// Section summaries in display order. Headers are never listing entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sections: Option<Box<FolderSections>>,
     /// Thumbnail states when the tab is in [`PaneViewMode::Thumbnails`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnails: Option<Box<ThumbnailWindow>>,
@@ -10979,6 +11010,7 @@ mod tests {
             columns: None,
             view_mode: Default::default(),
             timeline: None,
+            sections: None,
             thumbnails: None,
             git: None,
             initial_read_count: None,
@@ -11036,6 +11068,7 @@ mod tests {
             columns: None,
             view_mode: Default::default(),
             timeline: None,
+            sections: None,
             thumbnails: None,
             git: None,
             initial_read_count: None,
@@ -11071,6 +11104,7 @@ mod tests {
                 columns: None,
                 view_mode: Default::default(),
                 timeline: None,
+                sections: None,
                 thumbnails: None,
                 git: None,
                 initial_read_count: None,
@@ -11109,6 +11143,7 @@ mod tests {
             columns: None,
             view_mode: Default::default(),
             timeline: None,
+            sections: None,
             thumbnails: None,
             git: None,
             initial_read_count: None,
@@ -11138,6 +11173,7 @@ mod tests {
             columns: None,
             view_mode: Default::default(),
             timeline: None,
+            sections: None,
             thumbnails: None,
             git: None,
             initial_read_count: None,
@@ -12775,6 +12811,7 @@ quick_search: None,
                 columns: None,
                 view_mode: Default::default(),
                 timeline: None,
+                sections: None,
                 thumbnails: None,
                 git: None,
                 initial_read_count: None,
@@ -13301,6 +13338,7 @@ quick_search: None,
                     columns: None,
                     view_mode: Default::default(),
                     timeline: None,
+                    sections: None,
                     thumbnails: None,
                     git: None,
                     initial_read_count: None,
@@ -13689,6 +13727,7 @@ quick_search: None,
                 columns: None,
                 view_mode: Default::default(),
                 timeline: None,
+                sections: None,
                 thumbnails: None,
                 git: None,
                 initial_read_count: None,
@@ -14940,6 +14979,7 @@ quick_search: None,
             columns: None,
             view_mode: Default::default(),
             timeline: None,
+            sections: None,
             thumbnails: None,
             git: None,
             initial_read_count: None,
@@ -14971,6 +15011,7 @@ quick_search: None,
             columns: None,
             view_mode: Default::default(),
             timeline: None,
+            sections: None,
             thumbnails: None,
             git: None,
             initial_read_count: None,
@@ -15501,6 +15542,7 @@ quick_search: None,
             columns: None,
             view_mode: Default::default(),
             timeline: None,
+            sections: None,
             thumbnails: None,
             git: None,
             initial_read_count: None,

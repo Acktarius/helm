@@ -186,13 +186,13 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
       } catch (error) { fail(seq, tab, error); }
     },
 
-    async chooseLayout(mode: PaneViewMode, request: WindowRequest): Promise<void> {
+    async chooseLayout(mode: PaneViewMode | "fold", request: WindowRequest, args?: Record<string, string | boolean>): Promise<void> {
       const seq = ++sequence;
       const tab = options.tab();
       try {
         await options.commandGateway.addressed({
           pane: options.pane(), tab, refreshWorkspace: options.refreshWorkspace,
-          mutation: { Execute: { id: `view.${mode}` } },
+          mutation: { Execute: { id: `view.${mode}`, ...(args && { args }) } },
           refetch: () => fetchPanelProjection(options.queryCore, tab, request),
           publish: projection => publish(seq, tab, request, projection),
         });

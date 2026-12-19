@@ -53,6 +53,7 @@ fn pane(state: GitScanState, width: u16) -> PaneRender {
             columns: None,
             view_mode: Default::default(),
             timeline: None,
+            sections: None,
             thumbnails: None,
             git: Some(Box::new(GitWindow {
                 state,

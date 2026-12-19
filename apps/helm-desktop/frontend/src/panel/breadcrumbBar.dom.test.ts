@@ -106,7 +106,7 @@ describe("breadcrumb bar (UX-09)", () => {
     expect(button.getAttribute("aria-label")).toContain("Details");
     button.click();
     expect([...document.querySelectorAll('[role="menuitemradio"]')].map(item => item.textContent))
-      .toEqual(["Details", "Compact", "Tiles", "Thumbnails", "Timeline", "Space usage"]);
+      .toEqual(["Details", "Compact", "Tiles", "Thumbnails", "Timeline", "Grouped", "Space usage"]);
     expect($('[role="menuitemradio"][aria-checked="true"]')?.textContent).toBe("Details");
     $('[role="menuitemradio"][aria-checked="true"]')!.click();
     expect(navigate).toEqual([]);

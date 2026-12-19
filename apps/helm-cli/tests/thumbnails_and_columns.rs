@@ -211,6 +211,37 @@ fn layouts_keep_the_cursor_and_use_the_existing_space_scan() {
 }
 
 #[test]
+fn grouped_sections_fold_and_restore_the_underlying_order() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for (name, bytes) in [("a.txt", 1), ("b.PDF", 2), ("c.pdf", 3)] {
+        std::fs::write(dir.path().join(name), vec![0; bytes]).expect("file");
+    }
+    let mut cli = Driver::start(dir.path());
+    cli.send("wait");
+    cli.send("exec view.grouped");
+    let win = cli.window();
+    assert_eq!(win.meta["view_mode"], "grouped");
+    assert_eq!(win.meta["sections"]["groups"][0]["label"], "PDF documents");
+    cli.send(r#"exec view.grouped {"by":"extension"}"#);
+    let win = cli.window();
+    let pdf = &win.meta["sections"]["groups"][0];
+    assert_eq!(pdf["label"], ".pdf");
+    assert_eq!(pdf["count"], 2);
+    assert_eq!(pdf["bytes"], 5);
+    cli.send(r#"exec view.fold {"group":".pdf","collapsed":true}"#);
+    assert_eq!(cli.window().names, ["..", "a.txt"]);
+    cli.send(r#"exec view.fold {"collapsed":true}"#);
+    assert_eq!(cli.window().names, [".."]);
+    cli.send(r#"exec view.fold {"collapsed":false}"#);
+    assert_eq!(cli.window().names.len(), 4);
+    cli.send(r#"exec view.grouped {"by":"size"}"#);
+    assert_eq!(cli.window().meta["sections"]["groups"][0]["count"], 3);
+    cli.send("exec view.details");
+    assert_eq!(cli.window().names, ["..", "a.txt", "b.PDF", "c.pdf"]);
+    cli.finish();
+}
+
+#[test]
 fn timeline_groups_visible_entries_and_restores_name_order() {
     use std::time::{Duration, SystemTime};
     let dir = tempfile::tempdir().expect("tempdir");

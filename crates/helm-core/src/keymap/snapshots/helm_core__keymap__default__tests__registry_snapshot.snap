@@ -18940,6 +18940,32 @@ expression: rendered
     "bindings": []
   },
   {
+    "id": "view.fold",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "properties": {
+        "collapsed": {
+          "type": "boolean"
+        },
+        "group": {
+          "description": "Omit to fold or expand all sections.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "collapsed"
+      ],
+      "title": "FoldArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
     "id": "view.goto",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -19059,6 +19085,45 @@ expression: rendered
       ],
       "title": "GridColumnsArgs",
       "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "view.grouped",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/GroupedArgs"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "definitions": {
+        "GroupBy": {
+          "enum": [
+            "file_type",
+            "extension",
+            "size"
+          ],
+          "type": "string"
+        },
+        "GroupedArgs": {
+          "additionalProperties": false,
+          "properties": {
+            "by": {
+              "$ref": "#/definitions/GroupBy"
+            }
+          },
+          "required": [
+            "by"
+          ],
+          "type": "object"
+        }
+      },
+      "title": "Nullable_GroupedArgs"
     },
     "binding_args_schema": null,
     "bindings": []

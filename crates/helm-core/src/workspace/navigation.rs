@@ -460,10 +460,16 @@ impl Workspace {
         // live), so this lookup cannot fail.
         let has_parent = parent_target_of(&self.mounts, &target).is_some();
         let auto = self.enrichment.auto_view;
+        let clock = self.find_time.clone();
         if let Some(tab) = self.column_mut(side).tab_mut(index) {
             tab.apply_navigation(target, new_session, mode);
-            if tab.view.mode == helm_api::PaneViewMode::Timeline {
-                tab.sync_timeline(auto);
+            if preset.is_some_and(|p| p.sort.is_some()) {
+                tab.exit_sections_for_sort();
+            } else if matches!(
+                tab.view.mode,
+                helm_api::PaneViewMode::Timeline | helm_api::PaneViewMode::Grouped
+            ) {
+                tab.sync_sections(auto, &clock);
             }
             tab.set_remote_identity(remote);
             tab.set_git_revision(preserved_rev);
@@ -1073,7 +1079,10 @@ impl Workspace {
             self.sort_fed_view(key, direction);
             return Ok(());
         }
-        let timeline = self.pane_layout(self.active_tab()) == helm_api::PaneViewMode::Timeline;
+        let sectioned = matches!(
+            self.pane_layout(self.active_tab()),
+            helm_api::PaneViewMode::Timeline | helm_api::PaneViewMode::Grouped
+        );
         self.clear_keyboard_range_session();
         let tab = self.active_tab_mut();
         let file = tab.file_mut()?;
@@ -1082,9 +1091,8 @@ impl Workspace {
         // `Tab::context_revision`.
         file.touch_context();
         tab.preferred_sort = Some((key, direction));
-        if timeline {
-            // set_sort already replaced the Timeline order in one rebuild.
-            tab.view.mode = helm_api::PaneViewMode::Details;
+        if sectioned {
+            tab.exit_sections_for_sort();
             self.enrichment.notify(self.active_tab().id());
         }
         Ok(())

@@ -19734,6 +19734,59 @@ expression: rendered
         }
       }
     },
+    "FolderSection": {
+      "description": "Counts and totals include folded entries. The parent has no section.",
+      "type": "object",
+      "required": [
+        "bytes",
+        "collapsed",
+        "count",
+        "label"
+      ],
+      "properties": {
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "collapsed": {
+          "type": "boolean"
+        },
+        "count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "label": {
+          "type": "string"
+        }
+      }
+    },
+    "FolderSections": {
+      "type": "object",
+      "required": [
+        "groups"
+      ],
+      "properties": {
+        "by": {
+          "description": "Absent for the calendar grouping in Timeline.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/GroupBy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FolderSection"
+          }
+        }
+      }
+    },
     "FolderSuggestionContracts": {
       "description": "Argument and outcome types kept on the public schema before commands return them.",
       "type": "object",
@@ -21418,6 +21471,14 @@ expression: rendered
           },
           "additionalProperties": false
         }
+      ]
+    },
+    "GroupBy": {
+      "type": "string",
+      "enum": [
+        "file_type",
+        "extension",
+        "size"
       ]
     },
     "GroupEntryOutcome": {
@@ -27848,6 +27909,13 @@ expression: rendered
           "type": "string",
           "enum": [
             "timeline"
+          ]
+        },
+        {
+          "description": "Folder sections by file type, extension or size.",
+          "type": "string",
+          "enum": [
+            "grouped"
           ]
         }
       ]
@@ -41922,6 +41990,17 @@ expression: rendered
           "items": {
             "$ref": "#/definitions/Row"
           }
+        },
+        "sections": {
+          "description": "Section summaries in display order. Headers are never listing entries.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FolderSections"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "selection_context": {
           "description": "Bounded display acknowledgement and keyboard-range baseline for these rows.",

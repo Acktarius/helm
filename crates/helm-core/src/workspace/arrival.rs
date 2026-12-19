@@ -87,6 +87,13 @@ impl Workspace {
         if preset.landing == Some(FavoriteLanding::NewestFile) {
             file.land_newest_file();
         }
+        if preset.sort.is_some()
+            && self
+                .find_tab_mut(tab)
+                .is_some_and(|t| t.exit_sections_for_sort())
+        {
+            self.enrichment.notify(tab);
+        }
         self.sync_quick_view();
         self.mark_session_dirty();
     }

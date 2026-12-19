@@ -6,7 +6,9 @@ use helm_api::{Row, TimelineGroup as Group};
 
 use crate::find::{day_start, ZoneRules};
 
-fn cutoffs(now: i64, zone: &dyn ZoneRules) -> Option<[(i64, Group); 7]> {
+pub(crate) type Bounds = [(i64, Group); 7];
+
+pub(crate) fn cutoffs(now: i64, zone: &dyn ZoneRules) -> Option<Bounds> {
     let local = now.checked_add(i64::from(zone.utc_offset_seconds(now)?))?;
     let today = DateTime::from_timestamp(local, 0)?.date_naive();
     let monday =
@@ -32,7 +34,7 @@ fn cutoffs(now: i64, zone: &dyn ZoneRules) -> Option<[(i64, Group); 7]> {
     ])
 }
 
-fn classify(bounds: Option<&[(i64, Group); 7]>, mtime: Option<i64>) -> Group {
+pub(crate) fn classify(bounds: Option<&Bounds>, mtime: Option<i64>) -> Group {
     let (Some(bounds), Some(time)) = (bounds, mtime) else {
         return Group::Unknown;
     };
@@ -42,8 +44,7 @@ fn classify(bounds: Option<&[(i64, Group); 7]>, mtime: Option<i64>) -> Group {
         .unwrap_or(Group::Older)
 }
 
-pub(super) fn groups(rows: &[Row], now: i64, zone: &dyn ZoneRules) -> Vec<Group> {
-    let bounds = cutoffs(now, zone);
+pub(super) fn groups(rows: &[Row], bounds: Option<&Bounds>) -> Vec<Group> {
     rows.iter()
         .map(|row| {
             if row.is_parent {
@@ -51,7 +52,7 @@ pub(super) fn groups(rows: &[Row], now: i64, zone: &dyn ZoneRules) -> Vec<Group>
             } else if row.is_dir {
                 Group::Folders
             } else {
-                classify(bounds.as_ref(), row.mtime)
+                classify(bounds, row.mtime)
             }
         })
         .collect()

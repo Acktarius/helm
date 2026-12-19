@@ -166,7 +166,7 @@ mod space_usage;
 mod suggestions;
 mod tab;
 mod terminal;
-mod timeline;
+pub(crate) mod timeline;
 mod transfer;
 mod trash;
 mod vcs_quick_actions;

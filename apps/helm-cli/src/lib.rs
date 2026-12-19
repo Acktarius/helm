@@ -9238,6 +9238,9 @@ pub fn run_workspace_with_queue(
                 if let Some(groups) = &window.timeline {
                     meta["timeline"] = serde_json::json!(groups);
                 }
+                if let Some(sections) = &window.sections {
+                    meta["sections"] = serde_json::json!(sections);
+                }
                 if let Some(usage) = &window.usage {
                     meta["usage"] = serde_json::to_value(usage).map_err(|error| {
                         CliError::Msg(format!("encode space usage window: {error}"))
@@ -18014,6 +18017,7 @@ mod tests {
                 columns: None,
                 view_mode: Default::default(),
                 timeline: None,
+                sections: None,
                 thumbnails: None,
                 git: None,
                 initial_read_count: None,
@@ -18108,6 +18112,7 @@ mod tests {
             columns: None,
             view_mode: Default::default(),
             timeline: None,
+            sections: None,
             thumbnails: None,
             git: None,
             initial_read_count: None,

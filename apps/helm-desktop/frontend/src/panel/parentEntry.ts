@@ -9,7 +9,7 @@ import type { Row, WindowResult } from "../generated/api";
  * one row longer than the item count the footer shows. Every index the pane
  * sends back (cursor, activation, ranges) is a view index; core converts.
  */
-type WindowShape = Pick<WindowResult, "total" | "has_parent_entry">;
+type WindowShape = Pick<WindowResult, "total" | "has_parent_entry" | "sections">;
 
 /** True for the parent entry. The flag is the identity; the name is presentation. */
 export function isParentRow(row: Pick<Row, "is_parent">): boolean {
@@ -24,7 +24,8 @@ export function viewLength(window: WindowShape | null | undefined, bootstrap: nu
 
 /** Content entries only — the footer's item count, comparable to what the provider listed. */
 export function contentTotal(window: WindowShape | null | undefined, bootstrap: number): number {
-  return window?.total ?? bootstrap;
+  // Folding changes how many entries can be navigated, not the item count.
+  return window?.sections?.groups.reduce((sum, group) => sum + group.count, 0) ?? window?.total ?? bootstrap;
 }
 
 /**

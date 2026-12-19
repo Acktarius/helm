@@ -30,7 +30,7 @@ import {
 } from "../context-menu/contextMenuOrchestration";
 import type { AddressedOutcome, CoreCommandGateway } from "../coreCommandGateway";
 import { recordRoundtrip, registerPanel } from "../instrument";
-import type { ColumnWidths, FileSource, ProviderKind, PaneViewMode, PaneSide, Row, SelectionSummary, TimelineGroup, VcsBadgePosition, WindowResult, WorkspaceSnapshot } from "../generated/api";
+import type { ColumnWidths, FileSource, ProviderKind, PaneViewMode, PaneSide, Row, SelectionSummary, VcsBadgePosition, WindowResult, WorkspaceSnapshot } from "../generated/api";
 import { createFilePanelSortOrchestrator } from "./filePanelSortOrchestrator";
 import { closeFindResults, fetchPanelWindow } from "./paneChromeController";
 import { FindResultsStrip, findResultsHeading, matchCount } from "./FindResultsStrip";
@@ -101,11 +101,13 @@ import {
   pageWindowFor,
   placeRows,
   rowAtListingIndex,
+  firstVisibleEntry,
   scrollTopToRevealCursor,
   scrollTopWithinRows,
   windowFor,
 } from "./window";
-import { formatModified, formatModifiedCompact, formatSize } from "./format";
+import { sectionLayout } from "./folderSections";
+import { formatBytes, formatModified, formatModifiedCompact, formatSize } from "./format";
 import { formatUsageCell, formatUsageFooterView } from "./spaceUsage";
 import { resizedWidths, type ResizableColumn } from "./columnWidths";
 import { contentTotal, isParentRow, parentEntryCells, viewLength } from "./parentEntry";
@@ -396,19 +398,13 @@ function PaneBadge(props: { id: string; provider: string; description: { text: s
   );
 }
 
-const timelineLabels: Record<TimelineGroup, string> = {
-  parent: "", folders: "Folders", future: "Future", today: "Today", yesterday: "Yesterday",
-  this_week: "This week", last_week: "Last week", this_month: "This month",
-  last_month: "Last month", older: "Older", unknown: "Unknown date",
-};
-
 export function FilePanel(props: FilePanelProps) {
   const projectionState = createTabBoundPanelProjection(() => props.tab);
   const owningTab = () => props.tab;
   const window_ = projectionState.window;
   const [badgeRefresh, setBadgeRefresh] = createSignal<{
     listing: WindowResult;
-    window: Pick<WindowResult, "view_mode" | "timeline" | "git" | "svn" | "columns" | "thumbnails">;
+    window: Pick<WindowResult, "view_mode" | "sections" | "git" | "svn" | "columns" | "thumbnails">;
   }>();
   const badgeWindow = () => {
     const listing = window_();
@@ -421,8 +417,11 @@ export function FilePanel(props: FilePanelProps) {
   // refresh as Git markers (core's EnrichmentChanged bumps gitRevision).
   const columnCells = () => badgeWindow()?.columns;
   const thumbnailCells = () => badgeWindow()?.thumbnails;
-  const [timelineTop, setTimelineTop] = createSignal(0);
-  const timeline = () => badgeWindow()?.timeline;
+  const sections = createMemo(() => {
+    const groups = badgeWindow()?.sections?.groups;
+    return groups?.length ? sectionLayout(groups, !!window_()?.has_parent_entry) : undefined;
+  });
+  const allFolded = () => sections()?.headings.every(h => h.collapsed) ?? false;
   // Row geometry follows the `--row-height` token (re-picked per
   // `data-density`); the signal keeps the spacer/translate arithmetic and
   // the window fetches in step when density changes at runtime.
@@ -458,7 +457,7 @@ export function FilePanel(props: FilePanelProps) {
         !window.rows.every((row, i) => row.name === listing.rows[i]?.name)) return;
     setBadgeRefresh({
       listing,
-      window: { view_mode: window.view_mode, timeline: window.timeline, git: window.git, svn: window.svn, columns: window.columns, thumbnails: window.thumbnails },
+      window: { view_mode: window.view_mode, sections: window.sections, git: window.git, svn: window.svn, columns: window.columns, thumbnails: window.thumbnails },
     });
     appliedBadges = { tab, revision };
   });
@@ -700,17 +699,13 @@ export function FilePanel(props: FilePanelProps) {
 
   /** A row's rendered height: the token, or a whole tile in Thumbnails view. */
   const rowHeight = () => tile()?.heightPx ?? rowToken();
-  function updateTimelineTop() {
-    if (layout() === "timeline") setTimelineTop(Math.round((scroller?.scrollTop ?? 0) / rowHeight()));
-  }
-  createEffect(updateTimelineTop);
-
   function currentViewport() {
     return {
       heightPx: scroller?.clientHeight ?? 0,
       scrollTopPx: scroller?.scrollTop ?? 0,
       rowHeightPx: rowHeight(),
       columns: gridColumns(),
+      sections: sections(),
     };
   }
 
@@ -1318,7 +1313,7 @@ export function FilePanel(props: FilePanelProps) {
       const heldOffset = held()?.offset ?? 0;
       const perRow = gridColumns();
       const first = viewport.heightPx > 0
-        ? Math.max(0, Math.floor(viewport.scrollTopPx / rowPx)) * perRow
+        ? Math.max(0, firstVisibleEntry(viewport))
         : heldOffset;
       const visible = viewport.heightPx > 0
         ? (Math.ceil(viewport.heightPx / rowPx) + 1) * perRow
@@ -1530,6 +1525,15 @@ export function FilePanel(props: FilePanelProps) {
     window.removeEventListener("mousemove", moveColumnDrag);
     window.removeEventListener("mouseup", endColumnDrag);
   });
+
+  function changeLayout(mode: PaneViewMode | "fold", args?: Record<string, string | boolean>) {
+    scroller?.focus({ preventScroll: true });
+    const sectionRequest = held() ?? windowFor(currentViewport(), listingTotal());
+    void sortOrchestrator.chooseLayout(mode, sectionRequest, args).then(() => {
+      // Folding may shrink the view to less than the old window offset.
+      if (scroller) void fetchWindow();
+    });
+  }
 
   async function sortByHeader(key: VisibleSortKey) {
     const request = held() ?? windowFor(currentViewport(), listingTotal());
@@ -1913,6 +1917,8 @@ export function FilePanel(props: FilePanelProps) {
   // --- Thumbnails view geometry (see `thumbnailGrid.ts`) -----------------
   const placement = () => gridPlacement(held()?.offset ?? 0, gridColumns());
   const spacerHeight = () => {
+    const grouped = sections();
+    if (grouped) return grouped.slots * rowHeight();
     const geometry = tile();
     return geometry == null
       ? listingTotal() * rowHeight()
@@ -1990,7 +1996,7 @@ export function FilePanel(props: FilePanelProps) {
         "panel--thumbnails": layout() === "thumbnails",
         "panel--compact": layout() === "compact",
         "panel--tiles": layout() === "tiles",
-        "panel--timeline": layout() === "timeline",
+        "panel--sectioned": layout() === "timeline" || layout() === "grouped",
         "panel--usage": layout() === "space_usage",
       }}
       style={tile() == null ? undefined : {
@@ -2177,9 +2183,8 @@ export function FilePanel(props: FilePanelProps) {
               <PaneViewPicker id={`pane-${props.side}-view`} pane={paneLabel()}
                 mode={layout()} local={snapshot().provider_kind === "Local" || snapshot().provider_kind === "System"}
                 onChoose={mode => {
-                  scroller?.focus();
-                  if (mode === layout()) return;
-                  void sortOrchestrator.chooseLayout(mode, held() ?? windowFor(currentViewport(), listingTotal()));
+                  if (mode === layout()) scroller?.focus();
+                  else changeLayout(mode);
                 }} />
             </Show>
             <button
@@ -2280,15 +2285,34 @@ export function FilePanel(props: FilePanelProps) {
       >{statusMessage()}<Show when={window_()?.quick_search}>{search => (
         <span> Jump to: {search().prefix}. {search().matched ? "" : "No match. "}Ctrl+Up or Down finds another match; Escape clears.</span>
       )}</Show></p>
+      <Show when={layout() === "timeline" || layout() === "grouped"}>
+        <div class="section-controls" role="group" aria-label="Folder grouping">
+          <button type="button" aria-pressed={layout() === "timeline"}
+            onClick={() => changeLayout("timeline")}>Timeline</button>
+          <button type="button" aria-pressed={layout() === "grouped"}
+            onClick={() => changeLayout("grouped")}>Grouped</button>
+          <Show when={layout() === "grouped"}>
+            <label><span>Group by</span>
+              <select aria-label="Group by" value={badgeWindow()?.sections?.by ?? "file_type"}
+                onChange={e => changeLayout("grouped", { by: e.currentTarget.value })}>
+                <option value="file_type">File type</option>
+                <option value="extension">Extension</option>
+                <option value="size">Size</option>
+              </select>
+            </label>
+          </Show>
+          <button type="button" class="section-controls__fold" disabled={!sections()}
+            onClick={() => changeLayout("fold", { collapsed: !allFolded() })}>
+            {allFolded() ? "Expand all" : "Collapse all"}
+          </button>
+        </div>
+      </Show>
       <div
         class="panel__sort"
         style={{ "--panel-scrollbar-width": `${scrollbarWidth()}px` }}
         role="group"
         aria-label={`${paneLabel()} sort controls`}
       >
-        <Show when={layout() === "timeline"}>
-          <span class="panel__sort-label timeline-heading">Period</span>
-        </Show>
         <For each={headers()}>
           {(header) => (<>
             {/* A fed pane's Location column (UX-10) sits right of Name. It
@@ -2307,7 +2331,7 @@ export function FilePanel(props: FilePanelProps) {
             >
               <span>{header.visibleLabel}</span>
               <span class="panel__sort-direction" aria-hidden="true">{header.visibleIndicator}</span>
-              <Show when={layout() !== "timeline" && RESIZABLE[header.key]}>
+              <Show when={layout() !== "timeline" && layout() !== "grouped" && RESIZABLE[header.key]}>
                 {(column) => (
                   <span
                     class="panel__col-resize"
@@ -2364,7 +2388,7 @@ export function FilePanel(props: FilePanelProps) {
           aria-multiselectable="true"
           aria-activedescendant={renderedCursorOptionId()}
           ref={scroller}
-          onScroll={() => { updateTimelineTop(); void fetchWindow(); }}
+          onScroll={() => void fetchWindow()}
           onKeyDown={handleListKey}
           onMouseDown={handleBackgroundMouseDown}
           onMouseUp={(event) => backgroundPointer.mouseUp(event)}
@@ -2373,12 +2397,33 @@ export function FilePanel(props: FilePanelProps) {
           tabindex="0"
         >
           <Show
-            when={state().kind === "empty" && !props.incoming && !window_()?.has_parent_entry}
+            when={state().kind === "empty" && !sections() && !props.incoming && !window_()?.has_parent_entry}
             fallback={
               <>
               {/* Full-height spacer: the scrollbar reflects the whole directory
                  while only a window of rows exists in the DOM. */}
               <div class="panel__spacer" style={{ height: `${spacerHeight()}px` }}>
+                <Index each={sections()?.headings}>{heading => (
+                  <div class="section-span" style={{ top: `${heading().slot * rowHeight()}px`,
+                    height: `${(1 + heading().length) * rowHeight()}px` }}>
+                    <button type="button" class="section-heading" aria-expanded={!heading().collapsed}
+                      style={{ height: `${rowHeight()}px` }}
+                      onMouseDown={e => e.stopPropagation()} onMouseUp={e => e.stopPropagation()}
+                      onKeyDown={e => e.stopPropagation()}
+                      onClick={e => {
+                        e.stopPropagation();
+                        changeLayout("fold", { group: heading().label, collapsed: !heading().collapsed });
+                      }}>
+                      <svg aria-hidden="true" viewBox={PHOSPHOR_VIEWBOX}>
+                        <path d={heading().collapsed ? phosphorPaths.caretRight : phosphorPaths.caretDown} />
+                      </svg>
+                      <span class="section-heading__label">{heading().label}</span>
+                      <span>({heading().count.toLocaleString()})</span>
+                      <span class="section-heading__rule" />
+                      <Show when={heading().label !== "Folders"}>{formatBytes(heading().bytes)}</Show>
+                    </button>
+                  </div>
+                )}</Index>
                 <div
                   class="panel__rows"
                   style={{ transform: `translateY(${rowsTop()}px)` }}
@@ -2394,9 +2439,7 @@ export function FilePanel(props: FilePanelProps) {
                   <Index each={positioned()}>
                     {(entry, rowIdx) => {
                       const option = () => virtualOptionMetadata(props.side, entry(), listingTotal());
-                      const group = () => timeline()?.[rowIdx];
-                      const groupLabel = () => timelineLabels[group() ?? "parent"];
-                      const startsGroup = () => group() !== timeline()?.[rowIdx - 1];
+                      const groupLabel = () => sections()?.label(entry().index);
                       const marker = () => gitMarkerAt(git(), rowIdx);
                       const markerDescription = createMemo(
                         () => {
@@ -2465,7 +2508,8 @@ export function FilePanel(props: FilePanelProps) {
                           "row--drop-target": dropTargetRow() === entry().index,
                           "row--hit": fedHitRoots() != null,
                         }}
-                        style={{ height: `${rowHeight()}px` }}
+                        style={{ height: `${rowHeight()}px`,
+                          top: sections() ? `${(sections()!.slotOf(entry().index) - entry().index) * rowHeight()}px` : undefined }}
                         onMouseDown={(event) => {
                           openRightPointerContextMenu(event, entry().index);
                           const rendered = window_();
@@ -2499,14 +2543,6 @@ export function FilePanel(props: FilePanelProps) {
                         }}
                         onContextMenu={(event) => openNativeContextMenu(event, entry().index)}
                       >
-                        <Show when={layout() === "timeline"}>
-                          <span class="timeline-period" aria-hidden="true"
-                            classList={{ "timeline-period--start": startsGroup() && group() !== "parent" }}>
-                            <Show when={startsGroup() || entry().index === timelineTop()}>
-                              <span class="timeline-label">{groupLabel()}</span>
-                            </Show>
-                          </span>
-                        </Show>
                         <Show when={layout() === "thumbnails" || layout() === "tiles"}>
                           <span class="row__thumb" aria-hidden="true">
                             <Show
@@ -2785,7 +2821,7 @@ export function FilePanel(props: FilePanelProps) {
                   </Index>
                 </div>
               </div>
-              <Show when={state().kind === "empty" && !props.incoming}>{emptyState()}</Show>
+              <Show when={state().kind === "empty" && !sections() && !props.incoming}>{emptyState()}</Show>
               </>
             }
           >
@@ -2909,7 +2945,7 @@ export function FilePanel(props: FilePanelProps) {
       <footer class="panel__footer" data-testid={paneFooterTestId(props.side)} onContextMenu={openFolderMenu}>
         <div class="panel__footer-left">
           <span class="panel__footer-summary" data-testid={`pane-${props.side}-summary`}>
-            {selectionSummary()}
+            {selectionSummary()}<Show when={sections()}>{s => ` · ${s().headings.length} ${s().headings.length === 1 ? "group" : "groups"}`}</Show>
           </span>
           <Show when={vcsFooter()}>{status => {
             const onOpen = () => status().provider === "SVN" ? props.onOpenSvnChanges : props.onOpenGitChanges;

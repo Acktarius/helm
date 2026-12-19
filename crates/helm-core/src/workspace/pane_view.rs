@@ -4,6 +4,7 @@
 use helm_api::{ColumnSetId, PaneSide, PaneViewMode};
 
 use crate::error::Result;
+use crate::listing::SectionOrder;
 
 use super::tab::Tab;
 use super::Workspace;
@@ -28,12 +29,32 @@ impl Tab {
         self.file().is_ok_and(|file| file.find_view().is_none())
     }
 
+    /// A column sort (including a favorite preset) supersedes grouping.
+    pub(super) fn exit_sections_for_sort(&mut self) -> bool {
+        if !matches!(
+            self.view.mode,
+            PaneViewMode::Timeline | PaneViewMode::Grouped
+        ) {
+            return false;
+        }
+        self.view.mode = PaneViewMode::Details;
+        self.view.manual_route = Some(self.route_generation());
+        true
+    }
+
     /// The order belongs to the underlying folder even when Find covers it.
-    pub(super) fn sync_timeline(&mut self, auto: bool) {
-        let enabled = self.view.mode == PaneViewMode::Timeline
-            && (!auto || self.view.manual_route == Some(self.route_generation()));
+    pub(super) fn sync_sections(&mut self, auto: bool, clock: &super::find::FindTime) {
+        let mode = if auto && self.view.manual_route != Some(self.route_generation()) {
+            None
+        } else {
+            match self.view.mode {
+                PaneViewMode::Timeline => Some(SectionOrder::Timeline(clock.calendar())),
+                PaneViewMode::Grouped => Some(SectionOrder::Grouped(self.view.group_by)),
+                _ => None,
+            }
+        };
         if let Ok(file) = self.file_mut() {
-            if file.session().set_timeline(enabled) {
+            if file.session().set_sections(mode) {
                 file.clear_keyboard_range();
                 file.touch_context();
             }
@@ -68,10 +89,11 @@ impl Workspace {
             })
             .map(Tab::id)
             .collect();
+        let clock = self.find_time.clone();
         for tab in affected {
             if auto_changed {
                 if let Some(tab) = self.find_tab_mut(tab) {
-                    tab.sync_timeline(ui.auto_view);
+                    tab.sync_sections(ui.auto_view, &clock);
                 }
             }
             self.enrichment.notify(tab);
@@ -120,9 +142,55 @@ impl Workspace {
         tab.view.mode
     }
 
+    pub(super) fn group_by(&mut self, by: Option<helm_api::GroupBy>) -> Result<()> {
+        self.choose_layout(PaneViewMode::Grouped, by)
+    }
+
+    pub(super) fn fold_sections(&mut self, group: Option<&str>, collapsed: bool) -> Result<()> {
+        if !matches!(
+            self.pane_layout(self.active_tab()),
+            PaneViewMode::Grouped | PaneViewMode::Timeline
+        ) {
+            return Ok(());
+        }
+        // Account for midnight since the last listing query.
+        if self.pane_layout(self.active_tab()) == PaneViewMode::Timeline {
+            self.active_tab()
+                .file()?
+                .session()
+                .calendar(self.find_time.calendar());
+        }
+        let file = self.active_tab_mut().file_mut()?;
+        let cursor = file.cursor_view_index();
+        if !file.session().fold_sections(group, collapsed) {
+            return Ok(());
+        }
+        file.clear_keyboard_range();
+        file.touch_context();
+        // Keep a visible cursor anchored to its ID. Never leave a hidden
+        // cursor as the implicit target of a destructive action.
+        if file.cursor().is_some() && file.cursor_view_index().is_none() {
+            let parent = u64::from(file.has_parent());
+            let total = file.session().query_window(0, 0).total + parent;
+            file.set_cursor(None);
+            if total == 0 {
+                self.sync_quick_view();
+                self.mark_session_dirty();
+            } else {
+                self.land_cursor_at(cursor.unwrap_or(parent).min(total - 1));
+            }
+        }
+        self.enrichment.notify(self.active_tab().id());
+        Ok(())
+    }
+
     /// Explicit choices keep the listing, cursor and marks. A refused scan
     /// leaves the previous layout untouched.
     pub fn set_pane_layout(&mut self, mode: PaneViewMode) -> Result<()> {
+        self.choose_layout(mode, None)
+    }
+
+    fn choose_layout(&mut self, mode: PaneViewMode, by: Option<helm_api::GroupBy>) -> Result<()> {
         if self.enrichment.list_only || !self.active_tab().can_show_thumbnails() {
             return Ok(());
         }
@@ -131,12 +199,17 @@ impl Workspace {
             self.calculate_all_dir_sizes()?;
         }
         let auto = self.enrichment.auto_view;
+        let clock = self.find_time.clone();
         let tab = self.active_tab_mut();
-        let reorder = mode == PaneViewMode::Timeline || tab.view.mode == PaneViewMode::Timeline;
+        if let Some(by) = by {
+            tab.view.group_by = by;
+        }
+        let sectioned = |m| matches!(m, PaneViewMode::Grouped | PaneViewMode::Timeline);
+        let reorder = sectioned(mode) || sectioned(tab.view.mode);
         tab.view.mode = mode;
         tab.view.manual_route = Some(tab.route_generation());
         if reorder {
-            tab.sync_timeline(auto);
+            tab.sync_sections(auto, &clock);
         }
         self.enrichment.notify(self.active_tab().id());
         Ok(())

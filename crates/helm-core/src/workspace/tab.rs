@@ -192,6 +192,7 @@ pub(super) struct TabView {
     /// `None` follows `ui.default_column_set`.
     pub column_set: Option<helm_api::ColumnSetId>,
     pub grid_columns: u32,
+    pub group_by: helm_api::GroupBy,
 }
 
 impl Default for TabView {
@@ -201,6 +202,7 @@ impl Default for TabView {
             manual_route: None,
             column_set: None,
             grid_columns: 4,
+            group_by: Default::default(),
         }
     }
 }

@@ -544,6 +544,7 @@ impl Workspace {
         self.before_favorite_health_route_change(id);
         self.unregister_tab_usage(id);
         let auto = self.enrichment.auto_view;
+        let clock = self.find_time.clone();
         let tab = match self.column_mut(side).tab_mut(index) {
             Some(tab) => tab,
             None => {
@@ -556,8 +557,11 @@ impl Workspace {
             }
         };
         tab.apply_navigation(target, session, mode);
-        if tab.view.mode == helm_api::PaneViewMode::Timeline {
-            tab.sync_timeline(auto);
+        if matches!(
+            tab.view.mode,
+            helm_api::PaneViewMode::Timeline | helm_api::PaneViewMode::Grouped
+        ) {
+            tab.sync_sections(auto, &clock);
         }
         tab.set_git_revision(Some(tab_rev));
         tab.set_has_parent(has_parent);

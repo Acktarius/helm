@@ -146,7 +146,7 @@ impl Workspace {
     /// as a refusal until the next command reconciles: the false refusal this
     /// change exists to remove. Either way the documented contract holds, since
     /// no stale cursor survives and nothing panics.
-    fn land_cursor_at(&mut self, target: u64) {
+    pub(super) fn land_cursor_at(&mut self, target: u64) {
         let Ok(file) = self.active_tab().file() else {
             return;
         };

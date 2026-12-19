@@ -178,6 +178,15 @@ fn lock_table_ready(mutex: &Mutex<ListingTable>) -> MutexGuard<'_, ListingTable>
     table
 }
 
+/// A metadata-only window can skip sorting unless it also needs group totals.
+fn lock_table_for_window(mutex: &Mutex<ListingTable>, len: u32) -> MutexGuard<'_, ListingTable> {
+    let mut table = lock_or_recover(mutex);
+    if len != 0 || table.has_sections() {
+        table.flush_pending_view();
+    }
+    table
+}
+
 /// The one-shot closure [`BEFORE_VIEW_RESOLVE`] holds — see that static.
 #[cfg(test)]
 type ViewResolveInterleave = Box<dyn FnOnce(&ListingSession)>;
@@ -1387,11 +1396,7 @@ impl ListingSession {
     /// of reaching for `Self::is_complete` directly — the wire-level answer
     /// to "is this listing still streaming?" (ADR-0004).
     pub fn query_window(&self, offset: u64, len: u32) -> WindowResult {
-        let table = if len == 0 {
-            lock_or_recover(&self.shared.table)
-        } else {
-            lock_table_ready(&self.shared.table)
-        };
+        let table = lock_table_for_window(&self.shared.table, len);
         let mut result = table.query_window(offset, len);
         if len == 0 {
             result.total = table.active_view_len() as u64;
@@ -1445,11 +1450,7 @@ impl ListingSession {
         pending: Option<(u64, &HashMap<EntryId, u64>)>,
         mut colors: Option<crate::file_colors::FileColorEvaluator<'_>>,
     ) -> (WindowResult, Vec<EntryId>) {
-        let table = if len == 0 {
-            lock_or_recover(&self.shared.table)
-        } else {
-            lock_table_ready(&self.shared.table)
-        };
+        let table = lock_table_for_window(&self.shared.table, len);
         let (mut result, ids) = table.query_window_with_ids(offset, len);
         if len == 0 {
             result.total = table.active_view_len() as u64;
@@ -1546,9 +1547,25 @@ impl ListingSession {
         self.shared.bump_and_emit_locked(&table);
     }
 
-    pub(crate) fn set_timeline(&self, enabled: bool) -> bool {
+    pub(crate) fn fold_sections(&self, group: Option<&str>, collapsed: bool) -> bool {
+        let mut table = lock_table_ready(&self.shared.table);
+        let changed = table.fold(group, collapsed);
+        if changed {
+            self.shared.bump_and_emit_locked(&table);
+        }
+        changed
+    }
+
+    pub(crate) fn calendar(&self, bounds: Option<crate::workspace::timeline::Bounds>) {
         let mut table = lock_or_recover(&self.shared.table);
-        let changed = table.set_timeline(enabled);
+        if table.calendar(bounds) {
+            self.shared.bump_and_emit_locked(&table);
+        }
+    }
+
+    pub(crate) fn set_sections(&self, mode: Option<crate::listing::SectionOrder>) -> bool {
+        let mut table = lock_or_recover(&self.shared.table);
+        let changed = table.set_sections(mode);
         if changed {
             self.shared.bump_and_emit_locked(&table);
         }
@@ -8185,6 +8202,43 @@ mod tests {
 mod cached_refresh_tests {
     use super::*;
     use helm_testkit::FakeVfs;
+
+    #[test]
+    fn grouped_sections_metadata_only_windows_include_staged_entries() {
+        let (provider, _, path) = fixture();
+        let mut entries = provider
+            .list(&path, ListOptions::default())
+            .unwrap()
+            .collect::<helm_vfs::Result<Vec<_>>>()
+            .unwrap();
+        let provider: Arc<dyn VfsProvider + Send + Sync> = provider;
+        let session = ListingSession {
+            shared: new_shared(),
+            path,
+            provider: Arc::downgrade(&provider),
+            watch_active: false,
+        };
+        session.set_sections(Some(crate::listing::SectionOrder::Grouped(
+            helm_api::GroupBy::FileType,
+        )));
+        let mut first = vec![entries.pop().unwrap()];
+        land_batch(&session.shared, &mut first);
+        let win = session.query_window(0, 0);
+        assert_eq!(win.total, 1);
+        assert_eq!(win.sections.unwrap().groups[0].count, 1);
+        land_batch(&session.shared, &mut entries);
+        let (win, _) = session.query_window_with_ids(0, 0, None);
+        assert!(win.total > 1);
+        assert_eq!(
+            win.sections
+                .unwrap()
+                .groups
+                .iter()
+                .map(|g| g.count)
+                .sum::<u64>(),
+            win.total
+        );
+    }
 
     #[test]
     fn initial_folder_loading_count_is_unfiltered_and_clears_on_terminal_states() {

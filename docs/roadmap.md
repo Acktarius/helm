@@ -205,15 +205,14 @@ first stable release.
 
 ### Folder view backlog
 
-Helm already offers [Details, Compact, Tiles, Thumbnails, Timeline and Space usage](user-guide.md#folder-views-and-column-sets).
+Helm already offers [Details, Compact, Tiles, Thumbnails, Timeline, Grouped and Space usage](user-guide.md#folder-views-and-column-sets).
 The following ideas are candidates for later work. Start with **Gallery**, then
-**Grouped**, **Columns** and **Treemap**. Branch
+**Columns** and **Treemap**. Branch
 and Developer have separate plans to build on.
 
 | View | What it would let you do | Implementation starting point |
 |---|---|---|
 | Gallery | Browse photos, screenshots and documents in a large preview above a thumbnail strip. Keep the opposite pane free for file operations. | Reuse [Quick view](../openspec/specs/quick-view/spec.md) for the selected file and [Thumbnails](../openspec/specs/thumbnail-view/spec.md) for the visible strip. Cancel stale previews when the cursor moves. |
-| Grouped | Collapse and expand groups by extension, file type, size or date in an existing layout. | Add **Group by** independently of layout and column set. Keep headings out of file selection and preserve marks when groups collapse. |
 | Columns | Follow a folder hierarchy across adjacent columns within one pane. Selecting a folder shows its children to the right. | Give each visible level a bounded listing window. Define how Left and Right move between levels and which folder receives file operations. |
 | Treemap | Spot large files and folders by area, then drill down into a folder or return to its parent. | Reuse the [Space usage scan](../openspec/specs/space-usage/spec.md). Identify partial totals and keep a keyboard route to the same entries. |
 | Branch (R11) | Browse files from a whole subtree or selected folders in one flat list. | Continue the [Branch View proposal](../openspec/changes/branch-view/proposal.md). Show relative paths so same-named files stay distinguishable during transfers. |

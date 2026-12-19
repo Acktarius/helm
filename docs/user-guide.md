@@ -1142,7 +1142,7 @@ omitted subfolders.
 
 Open **Change view** beside the filter icon on either pane’s path bar. The
 checkmark shows that tab’s current layout. Switching keeps the cursor
-and marked files. Timeline temporarily changes the sort order.
+and marked files. Timeline and Grouped temporarily change the sort order.
 
 | View | What you see |
 | --- | --- |
@@ -1151,14 +1151,26 @@ and marked files. Timeline temporarily changes the sort order.
 | **Tiles** | A larger file-type icon alongside the filename, size and last modified date. |
 | **Thumbnails** | Picture previews with names underneath. **Ctrl+Shift+F1** opens this view or returns to Details. |
 | **Timeline** | Folders first, then files grouped by when they were last modified, newest first. |
+| **Grouped** | Folders first, then files grouped by file type, extension or size. Within each group, the newest files come first. |
 | **Space usage** | A horizontal bar, percentage and size for each measured item. Choosing it on a local disk uses a covering scan or starts a [folder space scan](#folder-space-usage). |
 
 **Timeline** uses local dates. Today and Yesterday take precedence over This
 week and Last week. Weeks start on Monday. Remaining files fall under This
 month, Last month or Older. Future dates and missing timestamps appear as
-Future and Unknown date. The labels share the file rows, so the arrow keys
-still move from one entry to the next. Switching views restores your previous
-sort. Choosing a sort in Timeline opens Details with that sort.
+Future and Unknown date.
+
+**Grouped** starts with **File type**. Choose **Extension** to collect matching
+suffixes regardless of case, or **Size** to split files at 100 KB and 1 MB.
+In folders with unusually many distinct suffixes, **Other extensions** collects
+overflow so the pane stays responsive.
+
+In either view, click a heading to fold or expand its rows. **Collapse all**
+leaves just the headings and the parent entry. **Expand all** brings the
+rows back. Each heading shows the item count and, for files, the combined
+size after filtering. Arrow keys move between visible entries. Marked files
+stay marked even when folded, so check the selection before a file operation.
+Switching to an ordinary layout restores your previous sort. Choosing a sort
+in either view opens Details with that sort.
 
 **Settings → General → Choose folder views automatically** is off by default.
 When on, folder names are matched without regard to case. Pictures, Photos,
@@ -1199,9 +1211,13 @@ In the terminal the extra column is the last one in the row; in the CLI,
 filled.
 
 In a CLI workspace, use `exec view.details`, `exec view.compact`,
-`exec view.tiles`, `exec view.thumbnails`, `exec view.timeline` or `exec view.space_usage`.
+`exec view.tiles`, `exec view.thumbnails`, `exec view.timeline`, `exec view.grouped` or `exec view.space_usage`.
 `query window left` reports `view_mode` for layouts other than Details.
 In Timeline, the `timeline` array gives the group for each returned entry.
+Both sectioned views report `sections.groups` for the whole filtered folder.
+Use `exec view.grouped {"by":"extension"}` (or `file_type` or `size`), then
+`exec view.fold {"group":".pdf","collapsed":true}` to fold one group by
+its label. Omit `group` to affect all groups. Use `false` to expand.
 Use `wait-usage` before reading the completed scan.
 
 ## Command Dock

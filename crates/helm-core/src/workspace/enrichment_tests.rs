@@ -422,6 +422,105 @@ fn toggling_view_mode_keeps_cursor_and_selection() {
 }
 
 #[test]
+fn grouped_sections_folded_root_has_no_implicit_file_target() {
+    let mut f = fixture(|b| b.file("/one.pdf", 1));
+    f.ws.navigate(PaneSide::Left, VPath::root()).expect("root");
+    f.wait_listed();
+    f.ws.group_by(None).expect("group");
+    f.ws.cursor_to(2).expect("pdf");
+    assert!(f.ws.chosen_paths().is_ok());
+    f.ws.fold_sections(None, true).expect("fold");
+    assert_eq!(f.window(8).total, 0);
+    assert!(matches!(f.ws.chosen_paths(), Err(CoreError::NothingChosen)));
+}
+
+#[test]
+fn grouped_sections_yield_to_favorite_sorts_on_both_arrival_paths() {
+    use super::history::HistoryMode;
+    let mut f = fixture(|b| b.file("/photos/a", 1).file("/docs/b", 2));
+    let preset = helm_api::FavoriteViewPreset {
+        sort: Some(helm_api::FavoriteViewSort {
+            key: helm_api::FavoriteSortKey::Size,
+            direction: helm_api::FavoriteSortDirection::Asc,
+        }),
+        ..Default::default()
+    };
+    f.ws.group_by(None).unwrap();
+    f.ws.reapply_arrival_preset(f.tab(), Some(&preset));
+    assert_eq!(f.window(5).view_mode, PaneViewMode::Details);
+    f.ws.set_pane_layout(PaneViewMode::Timeline).unwrap();
+    let target = VPath::parse("/docs").unwrap();
+    let session =
+        f.ws.prepare_folder_navigation(f.ws.active_tab(), &target, HistoryMode::Push)
+            .unwrap();
+    super::arrival::apply_arrival_view(&session, &preset);
+    f.ws.install_folder_session(
+        (PaneSide::Left, 0),
+        target,
+        session,
+        HistoryMode::Push,
+        None,
+        Some(&preset),
+    )
+    .unwrap();
+    f.wait_listed();
+    let win = f.window(5);
+    assert_eq!(win.view_mode, PaneViewMode::Details);
+    assert!(win.sections.is_none());
+    assert_eq!(
+        f.ws.pane_chrome(f.tab()).unwrap().sort_key,
+        helm_api::SortKey::Size
+    );
+}
+
+#[test]
+fn grouped_sections_preserve_marks_and_count_beyond_the_window() {
+    let mut f = fixture(|b| {
+        b.file("/photos/a.pdf", 102400)
+            .file("/photos/b.PDF", 1048576)
+            .file("/photos/c.txt", 1)
+    });
+    f.ws.toggle_selection_at(1).expect("mark a");
+    f.ws.group_by(Some(helm_api::GroupBy::Extension))
+        .expect("extension");
+    let win = f.ws.query_list_window(f.tab(), 2, 1).expect("slice");
+    let summary = win.sections.expect("sections");
+    assert_eq!(summary.groups[0].count, 2);
+    assert_eq!(summary.groups[0].bytes, 102400 + 1048576);
+    assert_eq!(win.rows.len(), 1);
+    f.ws.fold_sections(Some(".pdf"), true).expect("fold");
+    let folded = f.window(4);
+    assert_eq!(folded.total, 1);
+    assert_eq!(folded.rows[1].name, "c.txt");
+    assert_eq!(folded.cursor_index, Some(1));
+    f.ws.fold_sections(None, false).expect("expand");
+    let open = f.window(4);
+    assert!(open.rows.iter().any(|r| r.name == "a.pdf" && r.selected));
+    f.ws.group_by(Some(helm_api::GroupBy::Size)).expect("size");
+    let groups = f.window(4).sections.expect("sections").groups;
+    assert_eq!(
+        groups.iter().map(|g| g.bytes).collect::<Vec<_>>(),
+        [1, 102400, 1048576]
+    );
+    f.ws.quick_filter("pdf").expect("filter");
+    assert_eq!(
+        f.window(4).sections.expect("filtered groups").groups.len(),
+        2
+    );
+    f.ws.set_pane_layout(PaneViewMode::Timeline)
+        .expect("timeline");
+    f.ws.fold_sections(None, true).expect("fold all");
+    let win = f.window(4);
+    assert_eq!(win.total, 0);
+    assert_eq!(win.rows.len(), 1);
+    assert!(win.rows[0].is_parent);
+    assert_eq!(win.sections.expect("folded").groups[0].count, 2);
+    f.ws.set_pane_layout(PaneViewMode::Details)
+        .expect("restore");
+    assert_eq!(f.window(4).total, 2);
+}
+
+#[test]
 fn timeline_keeps_identity_and_restores_sort_after_navigation() {
     let mut f = fixture(|b| {
         b.file("/photos/a", 1)
@@ -434,7 +533,10 @@ fn timeline_keeps_identity_and_restores_sort_after_navigation() {
     f.ws.toggle_selection_at(1).expect("mark b");
     f.ws.set_pane_layout(PaneViewMode::Timeline)
         .expect("timeline");
+    let session_generation = |f: &Fixture| f.ws.active_tab().file().unwrap().session().generation();
+    let before = session_generation(&f);
     let win = f.window(3);
+    assert_eq!(session_generation(&f), before);
     assert_eq!(win.view_mode, PaneViewMode::Timeline);
     let chrome = f.ws.pane_chrome(f.tab()).expect("chrome");
     assert_eq!(chrome.sort_key, helm_api::SortKey::Mtime);

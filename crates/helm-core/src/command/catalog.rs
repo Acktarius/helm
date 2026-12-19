@@ -53,14 +53,15 @@ use super::args::{
     CursorToArgs, DeletePermanentArgs, DiscoverySubscriberArgs, FileActivateArgs, FileCreateArgs,
     FileEditArgs, FileOpenSystemArgs, FindCloseResultsArgs, FindJumpArgs, FindRefineArgs,
     FindSavedDeleteArgs, FindSavedRenameArgs, FindSavedSaveArgs, FindSetCursorArgs, FindStartArgs,
-    GridColumnsArgs, JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs,
-    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
-    LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
-    RenameArgs, RevealJobArgs, SelectContextPrepareArgs, SelectContextValidateArgs,
-    SelectRangeMoveArgs, SelectRangePageArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs,
-    SplitFileArgs, TabActivateArgs, TabCloseArgs, TabLockArgs, TrashArgs, UserCommandBindingArgs,
-    UserCommandRunArgs, VcsQuickActionArgs, ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs,
-    ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTargetArgs,
+    FoldArgs, GridColumnsArgs, GroupedArgs, JobIdArgs, LocationsBrowseSharesArgs,
+    LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
+    LocationsOpenArgs, LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs,
+    PaneArgs, PatternArgs, RenameArgs, RevealJobArgs, SelectContextPrepareArgs,
+    SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs, SelectRangeToArgs,
+    SelectToggleAtArgs, SortArgs, SplitFileArgs, TabActivateArgs, TabCloseArgs, TabLockArgs,
+    TrashArgs, UserCommandBindingArgs, UserCommandRunArgs, VcsQuickActionArgs, ViewGotoArgs,
+    ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs,
+    ViewTargetArgs,
 };
 use super::args::{EditSessionCloseArgs, EditSessionDiscardArgs, EditSessionSyncArgs};
 use super::meta::{Category, CommandId, CommandMeta};
@@ -288,6 +289,8 @@ fn build_phase2a_commands() -> Vec<CommandMeta> {
         CommandMeta::new::<NoArgs>(CommandId::new("view.thumbnails"), "Thumbnails View", Category::Panel, None),
         CommandMeta::new::<NoArgs>(CommandId::new("view.timeline"), "Timeline View", Category::Panel, None),
         CommandMeta::new::<NoArgs>(CommandId::new("view.space_usage"), "Space Usage View", Category::Panel, None),
+        CommandMeta::new::<Option<GroupedArgs>>(CommandId::new("view.grouped"), "Grouped View", Category::Panel, None),
+        CommandMeta::new::<FoldArgs>(CommandId::new("view.fold"), "Fold Folder Sections", Category::Panel, None),
         CommandMeta::new::<Option<ColumnSetArgs>>(
             CommandId::new("view.column_set"),
             "Choose Column Set",
