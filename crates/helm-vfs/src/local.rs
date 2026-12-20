@@ -10,8 +10,14 @@ use std::time::UNIX_EPOCH;
 
 #[cfg(windows)]
 use helm_platform::dir_enum::{is_bulk_query_unsupported, BulkDirReader, RawDirEntry};
+#[cfg(windows)]
+use helm_platform::dir_watch::{DirWatchEvent, WindowsDirWatcher};
+#[cfg(any(not(windows), test))]
 use notify::event::{ModifyKind, RenameMode};
-use notify::{EventKind, RecursiveMode, Watcher};
+#[cfg(any(not(windows), test))]
+use notify::EventKind;
+#[cfg(not(windows))]
+use notify::{RecursiveMode, Watcher};
 
 use crate::error::{Result, VfsError};
 #[cfg(not(windows))]
@@ -1392,6 +1398,9 @@ struct WatcherHandle {
     /// Held, never read — owning it is the entire point, and its `Drop` is
     /// what actually releases the OS-level watch. Underscore-prefixed so
     /// `dead_code` doesn't flag a field that exists purely for its lifetime.
+    #[cfg(windows)]
+    _watcher: WindowsDirWatcher,
+    #[cfg(not(windows))]
     _watcher: notify::RecommendedWatcher,
     /// Declared last on purpose — see the struct docs.
     _liveness: LiveToken,
@@ -3918,20 +3927,32 @@ impl VfsProvider for LocalProvider {
         let (stream, sender, mut guard) = WatchStream::channel();
 
         let base = path.clone();
-        let callback_dir = resolved_dir.clone();
-        let mut watcher =
-            notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-                handle_notify_event(&sender, &base, &callback_dir, result);
-            })
-            .map_err(|err| VfsError::Io {
-                message: format!("failed to create watcher for {}: {err}", path.display()),
-            })?;
+        #[cfg(windows)]
+        let watcher = WindowsDirWatcher::start(&resolved_dir, move |event| {
+            handle_windows_watch_event(&sender, &base, event);
+        })
+        .map_err(|err| VfsError::Io {
+            message: format!("failed to watch {}: {err}", path.display()),
+        })?;
 
-        watcher
-            .watch(&resolved_dir, RecursiveMode::NonRecursive)
-            .map_err(|err| VfsError::Io {
-                message: format!("failed to watch {}: {err}", path.display()),
-            })?;
+        #[cfg(not(windows))]
+        let watcher = {
+            let callback_dir = resolved_dir.clone();
+            let mut watcher =
+                notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+                    handle_notify_event(&sender, &base, &callback_dir, result);
+                })
+                .map_err(|err| VfsError::Io {
+                    message: format!("failed to create watcher for {}: {err}", path.display()),
+                })?;
+
+            watcher
+                .watch(&resolved_dir, RecursiveMode::NonRecursive)
+                .map_err(|err| VfsError::Io {
+                    message: format!("failed to watch {}: {err}", path.display()),
+                })?;
+            watcher
+        };
 
         // Armed successfully: from here on the watcher owns OS-level
         // resources that must be released, so it counts as live. Counted
@@ -4098,6 +4119,26 @@ impl VfsProvider for LocalProvider {
 ///   any other path count, `Modify(Name(Other | Any))`, top-level
 ///   `Any`/`Other`, or a backend error/overflow — becomes a single `Rescan`
 ///   for the watched directory (`base`), never a guess.
+#[cfg(windows)]
+fn handle_windows_watch_event(sender: &WatchSender, base: &VPath, event: DirWatchEvent) {
+    let (name, kind) = match event {
+        DirWatchEvent::Created(name) => (name, WatchEventKind::Created),
+        DirWatchEvent::Deleted(name) => (name, WatchEventKind::Deleted),
+        DirWatchEvent::Modified(name) => (name, WatchEventKind::Modified),
+        DirWatchEvent::Rescan => {
+            sender.send(Ok(rescan_event(base)));
+            return;
+        }
+    };
+    if is_staging_name(&name) {
+        return;
+    }
+    let mut child = base.clone();
+    child.push(VfsName::from(name));
+    sender.send(Ok(WatchEvent { path: child, kind }));
+}
+
+#[cfg(any(not(windows), test))]
 fn handle_notify_event(
     sender: &WatchSender,
     base: &VPath,
@@ -4210,6 +4251,7 @@ fn rescan_event(base: &VPath) -> WatchEvent {
 ///   `Rescan` rather than guessed at.
 /// - An event with no paths at all can't be attributed to anything either —
 ///   same treatment.
+#[cfg(any(not(windows), test))]
 fn emit_for_paths(
     sender: &WatchSender,
     base: &VPath,
@@ -4242,6 +4284,7 @@ fn emit_for_paths(
 /// `resolved_dir` (the directory actually being watched), or `None` if
 /// `event_path` isn't exactly that — a directly-watched, non-recursive
 /// child.
+#[cfg(any(not(windows), test))]
 fn child_vpath(resolved_dir: &Path, base: &VPath, event_path: &Path) -> Option<VPath> {
     let file_name = event_path.file_name()?;
     if event_path.parent()? != resolved_dir {

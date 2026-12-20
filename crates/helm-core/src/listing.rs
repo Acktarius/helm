@@ -1645,7 +1645,7 @@ impl ListingTable {
             }
             deduped_upserts.push(Some(entry));
         }
-        if !to_remove_names.is_empty() {
+        let had_removals = if !to_remove_names.is_empty() {
             let matching_ids: Vec<EntryId> = self
                 .columns
                 .raw_names
@@ -1656,24 +1656,37 @@ impl ListingTable {
                     (*occupied && to_remove_names.contains(name)).then_some(EntryId(idx as u32))
                 })
                 .collect();
+            let any = !matching_ids.is_empty();
             for id in matching_ids {
                 self.remove_at(id);
             }
-        }
-        let had_upserts = deduped_upserts.iter().any(Option::is_some);
-        for entry in deduped_upserts.into_iter().flatten() {
-            self.push_entry(entry);
-        }
-        if !had_upserts && self.pending_view.is_empty() {
-            // Removing entries from an already-sorted view preserves exact
-            // display and filter order — O(N) retain with zero sorting or
-            // filter re-evaluation (critical during bulk deletes).
-            self.view.retain(|id| self.columns.occupied[id.index()]);
-            if let Some(filtered) = self.filtered.as_mut() {
-                filtered.retain(|id| self.columns.occupied[id.index()]);
+            any
+        } else {
+            false
+        };
+        if self.pending_view.is_empty() {
+            // Retain existing sorted views BEFORE pushing upserts so recycled
+            // slots cannot alias surviving ids, then sort only the newly
+            // inserted k entries and galloping-merge them in O(N + k log k)
+            // instead of a full O(N log N) `rebuild_view`.
+            if had_removals {
+                self.view.retain(|id| self.columns.occupied[id.index()]);
+                if let Some(filtered) = self.filtered.as_mut() {
+                    filtered.retain(|id| self.columns.occupied[id.index()]);
+                }
+            }
+            let mut inserted_ids = Vec::new();
+            for entry in deduped_upserts.into_iter().flatten() {
+                inserted_ids.push(self.push_entry(entry));
+            }
+            if !inserted_ids.is_empty() {
+                self.merge_into_view(inserted_ids);
             }
             self.invalidate_sections();
         } else {
+            for entry in deduped_upserts.into_iter().flatten() {
+                self.push_entry(entry);
+            }
             self.rebuild_view();
         }
     }
@@ -6623,5 +6636,57 @@ mod tests {
         assert_eq!(page.total, 150);
         assert_eq!(page.rows[0].name, "item_0200.rs");
         assert_eq!(page.rows[149].name, "item_0498.rs");
+    }
+
+    #[test]
+    fn apply_patch_batch_upserts_and_removals_merge_without_full_rebuild() {
+        let mut table = ListingTable::empty();
+        let initial: Vec<DirEntry> = (0..500)
+            .map(|i| {
+                let ext = if i % 2 == 0 { "rs" } else { "txt" };
+                dir_entry(&format!("item_{i:04}.{ext}"), i as u64, false, false)
+            })
+            .collect();
+        table.insert_batch(initial);
+        table.set_filter("*.rs");
+        assert_eq!(table.query_window(0, 0).total, 250);
+
+        let rebuilds_before = table.rebuild_count();
+        let removals: Vec<VfsName> = (0..100)
+            .map(|i| {
+                let ext = if i % 2 == 0 { "rs" } else { "txt" };
+                VfsName::from(format!("item_{i:04}.{ext}").as_str())
+            })
+            .collect();
+        // Mix in-place size updates (same names that recycle freed slots) and brand-new rows.
+        let mut upserts: Vec<DirEntry> = (100..200)
+            .map(|i| {
+                let ext = if i % 2 == 0 { "rs" } else { "txt" };
+                dir_entry(&format!("item_{i:04}.{ext}"), (i * 10) as u64, false, false)
+            })
+            .collect();
+        for i in 500..600 {
+            let ext = if i % 2 == 0 { "rs" } else { "txt" };
+            upserts.push(dir_entry(
+                &format!("item_{i:04}.{ext}"),
+                i as u64,
+                false,
+                false,
+            ));
+        }
+
+        table.apply_patch_batch(removals, upserts);
+
+        assert_eq!(
+            table.rebuild_count(),
+            rebuilds_before,
+            "mixed upsert+removal patch batch must incrementally merge without triggering a full rebuild"
+        );
+        assert_eq!(table.len(), 500);
+        let page = table.query_window(0, 300);
+        assert_eq!(page.total, 250);
+        assert_eq!(page.rows[0].name, "item_0100.rs");
+        assert_eq!(page.rows[0].size, 1000);
+        assert_eq!(page.rows[249].name, "item_0598.rs");
     }
 }

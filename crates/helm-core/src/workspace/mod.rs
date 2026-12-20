@@ -694,6 +694,10 @@ pub struct Workspace {
     /// Engine terminal-sequence watermark already reflected into watchless tabs
     /// (archives, SFTP, or watch-degraded folders).
     watchless_rescan_cursor: u64,
+    /// Engine terminal-sequence watermark already reflected into watched tabs
+    /// after bulk operations settle (reconciling coarse watch mode and any OS
+    /// notification overflow).
+    bulk_watched_rescan_cursor: u64,
     /// Optional explicit Trash backend override (tests/fixtures); falls back to
     /// `engine.trash()` when attached, or `OsTrash`.
     trash_override: Option<Arc<dyn helm_platform::trash::Trash>>,
@@ -1165,6 +1169,7 @@ impl Workspace {
             last_multi_rename_apply_job: None,
             operation_captures: Vec::new(),
             watchless_rescan_cursor: 0,
+            bulk_watched_rescan_cursor: 0,
             trash_override: None,
             trash_refresh_cursor: 0,
             previous_selections: HashMap::new(),
@@ -1506,6 +1511,7 @@ impl Workspace {
             .settings_publications
             .attach_engine(&engine);
         self.watchless_rescan_cursor = engine.terminal_sequence_cursor();
+        self.bulk_watched_rescan_cursor = self.watchless_rescan_cursor;
         self.trash_refresh_cursor = self.watchless_rescan_cursor;
         if let Some(tree) = self.folder_tree.as_mut() {
             tree.set_job_cursor(self.watchless_rescan_cursor);

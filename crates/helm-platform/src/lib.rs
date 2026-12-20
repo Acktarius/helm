@@ -148,6 +148,8 @@ pub mod credentials;
 #[cfg(windows)]
 pub mod dir_enum;
 pub mod dir_link;
+#[cfg(windows)]
+pub mod dir_watch;
 pub mod discovery;
 pub mod drives;
 pub mod edit_temp;

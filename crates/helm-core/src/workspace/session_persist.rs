@@ -495,6 +495,7 @@ impl Workspace {
             last_multi_rename_apply_job: None,
             operation_captures: Vec::new(),
             watchless_rescan_cursor: 0,
+            bulk_watched_rescan_cursor: 0,
             trash_override: None,
             trash_refresh_cursor: 0,
             previous_selections: std::collections::HashMap::new(),

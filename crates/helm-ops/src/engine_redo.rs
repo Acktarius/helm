@@ -25,7 +25,7 @@ use crate::error::{OpsError, Result};
 use crate::journal::{Journal, RecoveredUndo};
 use crate::redo::{plan_redo, redo_unavailable_reason};
 use crate::runner::UNPROVEN_RESULT_REASON;
-use crate::undo_stack::{StackEntry, UndoLimits, UndoStack};
+use crate::undo_stack::{StackEntry, TopRef, UndoLimits, UndoStack};
 use crate::{
     plan_reversal, preflight_reverse_plan_with_trash, JobRequest, JobState, ProviderIdentity,
     ReverseItemOutcome, ReversePlan, ReversePlanError, ReversePlanItem, UndoEffect, UndoReceipt,
@@ -48,6 +48,13 @@ pub(super) enum Direction {
 }
 
 impl Direction {
+    fn cache_tag(self) -> u8 {
+        match self {
+            Self::Undo => 0,
+            Self::Redo => 1,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Undo => "Undo",
@@ -250,42 +257,88 @@ fn foreign_provider(direction: Direction) -> String {
 
 /// The top of `direction`'s stack as frontends show it. Any unfinished
 /// mutating job masks it as busy.
+///
+/// Reads the top entry by reference and caches the plan/provider readiness
+/// check on the stack, avoiding cloning large [`UndoReceipt`]s or rebuilding
+/// 100k-item reverse plans on every poll.
 pub(super) fn status(shared: &Shared, direction: Direction) -> EngineUndoStatus {
     if any_unfinished(shared) {
         return EngineUndoStatus::Busy;
     }
-    let top = lock(direction.stack(shared)).top();
-    match top {
-        RecoveredUndo::Empty | RecoveredUndo::Spent(_) => EngineUndoStatus::Empty,
-        RecoveredUndo::Consuming { .. } => EngineUndoStatus::Busy,
-        RecoveredUndo::Ready(receipt) => ready_status(shared, direction, &receipt),
-        RecoveredUndo::Unavailable(descriptor) => EngineUndoStatus::Unavailable(descriptor),
-    }
-}
-
-fn ready_status(shared: &Shared, direction: Direction, receipt: &UndoReceipt) -> EngineUndoStatus {
-    let label = direction.label();
-    if lock(&shared.journal).is_none() {
-        return unavailable_status(receipt, format!("{label} requires a durable queue"));
-    }
-    let provider_identity = match validated_provider_identity(shared) {
-        Ok(identity) => identity,
-        Err(issue) => return unavailable_status(receipt, identity_reason(direction, issue)),
-    };
-    let plan = match direction.plan(receipt) {
-        Ok(plan) => plan,
-        Err(error) => {
-            return unavailable_status(receipt, format!("{label} plan is not supported: {error}"))
+    let has_journal = lock(&shared.journal).is_some();
+    let provider_identity = validated_provider_identity(shared);
+    let mut stack = lock(direction.stack(shared));
+    let (descriptor, key) = match stack.top_ref() {
+        TopRef::Empty | TopRef::Spent => return EngineUndoStatus::Empty,
+        TopRef::Consuming => return EngineUndoStatus::Busy,
+        TopRef::Unavailable(descriptor) => {
+            return EngineUndoStatus::Unavailable(descriptor.clone());
+        }
+        TopRef::Ready(receipt) => {
+            let label = direction.label();
+            if !has_journal {
+                return unavailable_status(receipt, format!("{label} requires a durable queue"));
+            }
+            let descriptor = EngineUndoDescriptor {
+                source_job_id: receipt.source_job_id(),
+                origin: receipt.origin(),
+                submission_sequence: receipt.submission_sequence(),
+            };
+            let key = (receipt.source_job_id().get(), receipt.submission_sequence());
+            (descriptor, key)
         }
     };
-    if !reverse_plan_matches_provider(&plan, provider_identity) {
-        return unavailable_status(receipt, foreign_provider(direction));
+    let label = direction.label();
+    let provider_identity = match provider_identity {
+        Ok(identity) => identity,
+        Err(issue) => {
+            return EngineUndoStatus::Unavailable(UndoUnavailable::new(
+                descriptor.source_job_id,
+                descriptor.origin,
+                descriptor.submission_sequence,
+                identity_reason(direction, issue),
+            ));
+        }
+    };
+    if let Some(cached) = stack.cached_ready_check(direction.cache_tag(), key, provider_identity) {
+        return match cached {
+            Ok(()) => EngineUndoStatus::Ready(descriptor),
+            Err(reason) => EngineUndoStatus::Unavailable(UndoUnavailable::new(
+                descriptor.source_job_id,
+                descriptor.origin,
+                descriptor.submission_sequence,
+                reason.clone(),
+            )),
+        };
     }
-    EngineUndoStatus::Ready(EngineUndoDescriptor {
-        source_job_id: receipt.source_job_id(),
-        origin: receipt.origin(),
-        submission_sequence: receipt.submission_sequence(),
-    })
+    let result = match stack.top_ref() {
+        TopRef::Ready(receipt) => match direction.plan(receipt) {
+            Ok(plan) => {
+                if reverse_plan_matches_provider(&plan, provider_identity) {
+                    Ok(())
+                } else {
+                    Err(foreign_provider(direction))
+                }
+            }
+            Err(error) => Err(format!("{label} plan is not supported: {error}")),
+        },
+        _ => return EngineUndoStatus::Empty,
+    };
+    stack.set_cached_ready_check(
+        direction.cache_tag(),
+        key,
+        provider_identity.clone(),
+        result.clone(),
+    );
+    match result {
+        Ok(()) => EngineUndoStatus::Ready(descriptor),
+        Err(reason) => EngineUndoStatus::Unavailable(UndoUnavailable::new(
+            descriptor.source_job_id,
+            descriptor.origin,
+            descriptor.submission_sequence,
+            reason,
+        )),
+    }
 }
 
 /// Finish a submission a crash interrupted after its prepared record:
@@ -506,4 +559,37 @@ pub(super) fn reverse_job_touches(record: &JobRecord, touches: impl Fn(&VPath) -
         .reverse_items
         .as_ref()
         .is_none_or(|items| items.iter().any(item_touches))
+}
+
+/// Visit every path a reverse job's known plan touches. Returns `false` if the
+/// plan is not known yet (caller must assume any target may be touched).
+pub(super) fn for_each_reverse_job_path(record: &JobRecord, mut visit: impl FnMut(&VPath)) -> bool {
+    let Some(items) = record.reverse_items.as_ref() else {
+        return false;
+    };
+    for item in items {
+        match item {
+            ReversePlanItem::RemoveLink { target, .. }
+            | ReversePlanItem::RemoveCreated { target, .. }
+            | ReversePlanItem::CreateDirectory { target } => visit(target.path()),
+            ReversePlanItem::Relocate {
+                source,
+                destination,
+                ..
+            } => {
+                visit(source.path());
+                visit(destination.path());
+            }
+            ReversePlanItem::RestoreReplaced { target, backup, .. } => {
+                visit(target.path());
+                visit(backup.destination().path());
+            }
+            ReversePlanItem::RestoreTrashed { original, .. } => visit(original.path()),
+            ReversePlanItem::RestoreCrossVolumeMove { from, to, .. } => {
+                visit(from.path());
+                visit(to.path());
+            }
+        }
+    }
+    true
 }

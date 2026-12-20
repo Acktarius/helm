@@ -346,12 +346,20 @@ struct CachedVolumeQuota {
     max_bytes: u64,
     used_bytes: u64,
     sampled_at: Instant,
+    /// Last time a Helm recycle batch updated this drive's accounting. Keeps
+    /// active multi-batch recycle jobs from re-scanning tens of thousands of
+    /// `$I*` files mid-job when `VOLUME_QUOTA_TTL` elapses.
+    last_activity_at: Instant,
 }
 
-/// How long a volume's Recycle Bin policy & usage estimate stays cached across
-/// consecutive batches (re-probed immediately if an item exceeds remaining
-/// quota).
+/// How long an idle volume's Recycle Bin policy & usage estimate stays cached
+/// across batches (re-probed immediately if an item exceeds remaining quota).
 const VOLUME_QUOTA_TTL: Duration = Duration::from_secs(10);
+
+/// Consecutive batches within this gap keep reusing the operation's atomic
+/// quota accounting up to `ACTIVE_RECYCLE_MAX_AGE`.
+const ACTIVE_RECYCLE_IDLE_TTL: Duration = Duration::from_secs(2);
+const ACTIVE_RECYCLE_MAX_AGE: Duration = Duration::from_secs(120);
 
 fn volume_quota_cache() -> &'static Mutex<HashMap<char, CachedVolumeQuota>> {
     static CACHE: OnceLock<Mutex<HashMap<char, CachedVolumeQuota>>> = OnceLock::new();
@@ -364,6 +372,7 @@ fn note_volume_recycled_bytes(drive: char, added: u64) {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(entry) = cache.get_mut(&drive) {
         entry.used_bytes = entry.used_bytes.saturating_add(added);
+        entry.last_activity_at = Instant::now();
     }
 }
 
@@ -478,7 +487,12 @@ fn probe_volume_recycle(drive: char) -> Option<VolumeRecycleState> {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(cached) = cache.get(&drive) {
-            if now.saturating_duration_since(cached.sampled_at) < VOLUME_QUOTA_TTL {
+            let since_sample = now.saturating_duration_since(cached.sampled_at);
+            let since_activity = now.saturating_duration_since(cached.last_activity_at);
+            let fresh = since_sample < VOLUME_QUOTA_TTL
+                || (since_activity < ACTIVE_RECYCLE_IDLE_TTL
+                    && since_sample < ACTIVE_RECYCLE_MAX_AGE);
+            if fresh {
                 let remaining = cached.max_bytes.saturating_sub(cached.used_bytes);
                 if remaining > 0 {
                     return Some(VolumeRecycleState {
@@ -602,13 +616,15 @@ fn probe_volume_recycle_fresh(drive: char) -> Option<VolumeRecycleState> {
         let mut cache = volume_quota_cache()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = Instant::now();
         cache.insert(
             drive,
             CachedVolumeQuota {
                 recycle_dir: recycle_dir.clone(),
                 max_bytes,
                 used_bytes: current_bytes,
-                sampled_at: Instant::now(),
+                sampled_at: now,
+                last_activity_at: now,
             },
         );
     }
@@ -800,7 +816,67 @@ fn list_parent_attrs_and_sizes(dir: &Path) -> Option<HashMap<OsString, (u32, u64
     Some(map)
 }
 
-type ParentAttrsCache = HashMap<PathBuf, Option<HashMap<OsString, (u32, u64)>>>;
+struct CachedParentAttrs {
+    entries: HashMap<OsString, (u32, u64)>,
+    created_at: Instant,
+    last_used_at: Instant,
+}
+
+const PARENT_CACHE_MAX_DIRS: usize = 8;
+const PARENT_CACHE_IDLE_TTL: Duration = Duration::from_secs(2);
+const PARENT_CACHE_MAX_AGE: Duration = Duration::from_secs(60);
+
+/// Bounded cross-batch cache of `(file_attributes, size)` maps per source
+/// parent directory. Eliminates repeating a full `BulkDirReader` scan on every
+/// 512-item trash batch (`9.82M` entries read -> `100k` entries read for 100k
+/// flat files). Entries are checked out lock-free during a batch and have each
+/// successfully recycled filename removed before returning.
+fn shared_parent_attrs_cache() -> &'static Mutex<HashMap<PathBuf, CachedParentAttrs>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedParentAttrs>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn checkout_parent_attrs(parent: &Path) -> Option<CachedParentAttrs> {
+    let now = Instant::now();
+    let mut cache = shared_parent_attrs_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entry = cache.remove(parent)?;
+    let fresh = now.saturating_duration_since(entry.last_used_at) < PARENT_CACHE_IDLE_TTL
+        && now.saturating_duration_since(entry.created_at) < PARENT_CACHE_MAX_AGE;
+    fresh.then_some(entry)
+}
+
+fn return_parent_attrs(parent: PathBuf, mut entry: CachedParentAttrs) {
+    if entry.entries.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    if now.saturating_duration_since(entry.created_at) >= PARENT_CACHE_MAX_AGE {
+        return;
+    }
+    entry.last_used_at = now;
+    let mut cache = shared_parent_attrs_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache.retain(|_, cached| {
+        now.saturating_duration_since(cached.last_used_at) < PARENT_CACHE_IDLE_TTL
+            && now.saturating_duration_since(cached.created_at) < PARENT_CACHE_MAX_AGE
+    });
+    while cache.len() >= PARENT_CACHE_MAX_DIRS {
+        let oldest = cache
+            .iter()
+            .min_by_key(|(_, cached)| cached.last_used_at)
+            .map(|(key, _)| key.clone());
+        let Some(oldest) = oldest else {
+            break;
+        };
+        cache.remove(&oldest);
+    }
+    cache.insert(parent, entry);
+}
+
+type ParentAttrsCache = HashMap<PathBuf, Option<CachedParentAttrs>>;
 
 struct RecycledOne {
     outcome: Outcome,
@@ -842,8 +918,18 @@ fn try_recycle_one(
         simplified.parent().and_then(|parent| {
             parent_cache
                 .entry(parent.to_path_buf())
-                .or_insert_with(|| list_parent_attrs_and_sizes(parent))
+                .or_insert_with(|| {
+                    checkout_parent_attrs(parent).or_else(|| {
+                        let now = Instant::now();
+                        list_parent_attrs_and_sizes(parent).map(|entries| CachedParentAttrs {
+                            entries,
+                            created_at: now,
+                            last_used_at: now,
+                        })
+                    })
+                })
                 .as_ref()?
+                .entries
                 .get(&native_name)
                 .copied()
         })
@@ -924,6 +1010,13 @@ fn try_recycle_one(
 
     let r_path = recycled_r?;
     vol_state.remaining_quota = vol_state.remaining_quota.saturating_sub(item_size);
+    if use_parent_cache {
+        if let Some(parent) = simplified.parent() {
+            if let Some(Some(cached)) = parent_cache.get_mut(parent) {
+                cached.entries.remove(&native_name);
+            }
+        }
+    }
 
     let ft = FILETIME {
         dwLowDateTime: (ticks & 0xFFFF_FFFF) as u32,
@@ -986,10 +1079,13 @@ pub(super) fn try_fast_recycle(paths: &[PathBuf]) -> (Vec<Option<Outcome>>, Vec<
         }
     }
 
-    for (drive, added) in recycled_bytes_by_drive {
-        if added > 0 {
-            note_volume_recycled_bytes(drive, added);
+    for (parent, cached) in parent_cache {
+        if let Some(entry) = cached {
+            return_parent_attrs(parent, entry);
         }
+    }
+    for (drive, added) in recycled_bytes_by_drive {
+        note_volume_recycled_bytes(drive, added);
     }
     for dir in &notified_rb_dirs {
         notify_shell_dir_updated(dir);

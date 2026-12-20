@@ -5253,10 +5253,15 @@ fn read_records_through(path: &Path, limit: Option<u64>, max_format: u32) -> Res
 /// index so that items completing out of order are each settled exactly.
 #[derive(Default)]
 struct ItemProgress {
-    /// Started and not yet finished, in record order. Several entries may
-    /// share an index: a resumed job re-starts its interrupted item under a
-    /// fresh tag and the older entry stays listed, as it always has.
-    in_flight: Vec<(usize, helm_vfs::VPath, String)>,
+    /// Started and not yet finished, in record order (tombstoned as `None` on
+    /// removal so finish/pop are O(1) rather than O(N) Vec shifts). Several
+    /// entries may share an index: a resumed job re-starts its interrupted
+    /// item under a fresh tag and the older entry stays listed, as it always
+    /// has.
+    in_flight: Vec<Option<(usize, helm_vfs::VPath, String)>>,
+    /// Per-index stack of live slot positions in [`Self::in_flight`], enabling
+    /// O(1) removal of the most recent entry for a given item index.
+    in_flight_slots: HashMap<usize, Vec<usize>>,
     /// Finished indices above the cursor.
     finished: BTreeSet<usize>,
     /// Undo effects per item index, flattened in index order at the end —
@@ -5273,11 +5278,65 @@ struct ItemProgress {
 }
 
 impl ItemProgress {
+    fn push_in_flight(&mut self, index: usize, path: helm_vfs::VPath, tag: String) {
+        let slot = self.in_flight.len();
+        self.in_flight.push(Some((index, path, tag)));
+        self.in_flight_slots.entry(index).or_default().push(slot);
+    }
+
+    fn remove_all_in_flight(&mut self, index: usize) {
+        if let Some(slots) = self.in_flight_slots.remove(&index) {
+            for slot in slots {
+                if let Some(entry) = self.in_flight.get_mut(slot) {
+                    *entry = None;
+                }
+            }
+        }
+    }
+
+    fn clear_in_flight(&mut self) {
+        self.in_flight.clear();
+        self.in_flight_slots.clear();
+    }
+
+    fn pop_last_in_flight(&mut self) {
+        while let Some(last) = self.in_flight.pop() {
+            if let Some((idx, _, _)) = last {
+                if let Some(slots) = self.in_flight_slots.get_mut(&idx) {
+                    slots.pop();
+                    if slots.is_empty() {
+                        self.in_flight_slots.remove(&idx);
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    fn take_in_flight(&mut self) -> Vec<(usize, helm_vfs::VPath, String)> {
+        self.in_flight_slots.clear();
+        std::mem::take(&mut self.in_flight)
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
     fn finish(&mut self, cursor: &mut usize, index: usize, effects: Vec<crate::UndoEffect>) {
         self.in_flight_items.remove(&index);
         self.verified_copies.remove(&index);
-        if let Some(at) = self.in_flight.iter().rposition(|entry| entry.0 == index) {
-            self.in_flight.remove(at);
+        let removed_slot = if let Some(slots) = self.in_flight_slots.get_mut(&index) {
+            let slot = slots.pop();
+            if slots.is_empty() {
+                self.in_flight_slots.remove(&index);
+            }
+            slot
+        } else {
+            None
+        };
+        if let Some(slot) = removed_slot {
+            if let Some(entry) = self.in_flight.get_mut(slot) {
+                *entry = None;
+            }
         } else if !self.batched {
             // A serially run item that journals no `Started` (a guard skip, a
             // pack member after the first) settles the most recent leftover,
@@ -5286,7 +5345,7 @@ impl ItemProgress {
             // interruption, discarded by the open that followed it. Once the
             // job has a batch a leftover may be a live sibling, so nothing is
             // removed.
-            self.in_flight.pop();
+            self.pop_last_in_flight();
         }
         if index >= *cursor {
             self.finished.insert(index);
@@ -5309,8 +5368,12 @@ impl ItemProgress {
                 key
             }
         };
-        for entry in &mut self.in_flight {
-            entry.0 = shift(entry.0);
+        self.in_flight_slots.clear();
+        for (slot, entry) in self.in_flight.iter_mut().enumerate() {
+            if let Some(entry) = entry.as_mut() {
+                entry.0 = shift(entry.0);
+                self.in_flight_slots.entry(entry.0).or_default().push(slot);
+            }
         }
         // Nor does the replaced item's being in flight: it was the move that
         // started, not any of the items replacing it.
@@ -5706,7 +5769,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                             entry.exact = false;
                         }
                         if let Some(state) = progress.get_mut(&job) {
-                            state.in_flight.retain(|(at, _, _)| *at != index);
+                            state.remove_all_in_flight(index);
                             state.in_flight_items.remove(&index);
                             state
                                 .effects
@@ -5835,7 +5898,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                             }
                         }
                     }
-                    state.in_flight.push((index, path, tag));
+                    state.push_in_flight(index, path, tag);
                     state.in_flight_items.insert(index);
                 }
             }
@@ -5848,9 +5911,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                         }
                         state.verified_copies.remove(&item.index);
                         state.in_flight_items.insert(item.index);
-                        state
-                            .in_flight
-                            .push((item.index, item.target.to_vpath(), item.tag));
+                        state.push_in_flight(item.index, item.target.to_vpath(), item.tag);
                     }
                 }
             }
@@ -6106,7 +6167,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                     }
                 }
                 if let Some(items) = progress.get_mut(&job) {
-                    items.in_flight.clear();
+                    items.clear_in_flight();
                     items.in_flight_items.clear();
                 }
             }
@@ -6243,13 +6304,13 @@ fn fold(records: Vec<Record>) -> Recovered {
                 item.strict_target();
             }
         }
-        let Some(state) = progress.remove(id) else {
+        let Some(mut state) = progress.remove(id) else {
             continue;
         };
         if !entry.deferred_scan && !state.in_flight_items.is_empty() {
-            in_flight_items.insert(*id, state.in_flight_items);
+            in_flight_items.insert(*id, std::mem::take(&mut state.in_flight_items));
         }
-        let mut in_flight = state.in_flight;
+        let mut in_flight = state.take_in_flight();
         // Stable: entries sharing an index keep their record order.
         in_flight.sort_by_key(|entry| entry.0);
         entry.in_flight = in_flight
@@ -8130,5 +8191,43 @@ mod transfer_journal {
         );
         assert_eq!(retired.transfer_options.speed_limit, limit);
         assert_eq!(retired.filter_counts, Some(counts));
+    }
+
+    #[test]
+    fn item_progress_handles_large_out_of_order_batch_and_duplicates() {
+        let mut progress = ItemProgress {
+            batched: true,
+            ..ItemProgress::default()
+        };
+        let n = 4096usize;
+        for i in 0..n {
+            progress.push_in_flight(
+                i,
+                VPath::parse(&format!("/f_{i:04}.txt")).expect("vpath"),
+                format!("tag-{i}"),
+            );
+        }
+        // Re-start index 7 under a fresh tag (duplicate index preserves older tag when finished once).
+        progress.push_in_flight(
+            7,
+            VPath::parse("/f_0007.txt").expect("vpath"),
+            "tag-7-v2".into(),
+        );
+
+        let mut cursor = 0usize;
+        // Finish all odd indices except 1, then even indices, out of order.
+        for i in (0..n).rev() {
+            if i == 1 {
+                continue;
+            }
+            progress.finish(&mut cursor, i, Vec::new());
+        }
+        assert_eq!(cursor, 1);
+        let remaining = progress.take_in_flight();
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[0].0, 1);
+        assert_eq!(remaining[0].2, "tag-1");
+        assert_eq!(remaining[1].0, 7);
+        assert_eq!(remaining[1].2, "tag-7");
     }
 }

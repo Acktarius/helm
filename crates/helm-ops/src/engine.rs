@@ -1024,73 +1024,273 @@ pub struct MutationTarget<'a> {
     pub include_descendants: bool,
 }
 
-fn entry_segments_affect_target(entry: &[helm_vfs::VfsName], target: MutationTarget<'_>) -> bool {
-    let t = target.path.segments();
-    // Target is the mutated entry itself or inside a mutated ancestor entry.
-    if entry == t || (!entry.is_empty() && t.starts_with(entry)) {
-        return true;
+/// Pre-indexed target set for matching settled job mutations against many
+/// directory targets (e.g. open tabs or hundreds of loaded folder-tree nodes)
+/// in a single pass over each job's items (`O(targets * depth + items)`)
+/// instead of `O(targets * items)`.
+struct TargetMatcher<'a> {
+    /// Exact target segments (`entry == t`) and non-empty strict prefixes of
+    /// targets (`!entry.is_empty() && t.starts_with(entry)`).
+    entry_self_or_ancestor: HashMap<&'a [helm_vfs::VfsName], Vec<usize>>,
+    /// Exact target segments, queried with a direct parent (`entry.len() ==
+    /// t.len() + 1 && entry.starts_with(t)`) or with `dir` (`d == t`).
+    exact_targets: HashMap<&'a [helm_vfs::VfsName], Vec<usize>>,
+    /// Targets with `include_descendants == true`, keyed by `t`.
+    descendant_targets: HashMap<&'a [helm_vfs::VfsName], Vec<usize>>,
+    /// Prefix `&t[..k]` (`0 <= k < t.len()`) mapped to `(&t[k], idx)` for
+    /// `TransferChildren` child-segment overlap tests.
+    child_segment_targets: HashMap<&'a [helm_vfs::VfsName], Vec<(&'a helm_vfs::VfsName, usize)>>,
+    matched: Vec<bool>,
+    remaining: usize,
+}
+
+impl<'a> TargetMatcher<'a> {
+    fn new(targets: &[MutationTarget<'a>]) -> Self {
+        let mut entry_self_or_ancestor: HashMap<&'a [helm_vfs::VfsName], Vec<usize>> =
+            HashMap::with_capacity(targets.len() * 2);
+        let mut exact_targets: HashMap<&'a [helm_vfs::VfsName], Vec<usize>> =
+            HashMap::with_capacity(targets.len());
+        let mut descendant_targets: HashMap<&'a [helm_vfs::VfsName], Vec<usize>> = HashMap::new();
+        let mut child_segment_targets: HashMap<
+            &'a [helm_vfs::VfsName],
+            Vec<(&'a helm_vfs::VfsName, usize)>,
+        > = HashMap::new();
+
+        for (idx, target) in targets.iter().enumerate() {
+            let segs = target.path.segments();
+            exact_targets.entry(segs).or_default().push(idx);
+            entry_self_or_ancestor.entry(segs).or_default().push(idx);
+            for k in 1..segs.len() {
+                entry_self_or_ancestor
+                    .entry(&segs[..k])
+                    .or_default()
+                    .push(idx);
+            }
+            for k in 0..segs.len() {
+                child_segment_targets
+                    .entry(&segs[..k])
+                    .or_default()
+                    .push((&segs[k], idx));
+            }
+            if target.include_descendants {
+                descendant_targets.entry(segs).or_default().push(idx);
+            }
+        }
+
+        Self {
+            entry_self_or_ancestor,
+            exact_targets,
+            descendant_targets,
+            child_segment_targets,
+            matched: vec![false; targets.len()],
+            remaining: targets.len(),
+        }
     }
-    // Mutated entry is a direct child of target.
-    if entry.len() == t.len() + 1 && entry.starts_with(t) {
-        return true;
+
+    fn is_done(&self) -> bool {
+        self.remaining == 0
     }
-    // Archive listings synthesize implied parent directories from deeper paths.
-    target.include_descendants && entry.starts_with(t)
-}
 
-fn entry_affects_target(entry: &helm_vfs::VPath, target: MutationTarget<'_>) -> bool {
-    entry_segments_affect_target(entry.segments(), target)
-}
-
-fn dir_affects_target(dir: &helm_vfs::VPath, target: MutationTarget<'_>) -> bool {
-    let d = dir.segments();
-    let t = target.path.segments();
-    d == t || (target.include_descendants && d.starts_with(t))
-}
-
-fn child_segments_affect_target(
-    parent: &helm_vfs::VPath,
-    names: &[helm_vfs::VfsName],
-    target: MutationTarget<'_>,
-) -> bool {
-    let p = parent.segments();
-    let t = target.path.segments();
-    if t.len() <= p.len() || !t.starts_with(p) {
-        return false;
+    fn mark_all(&mut self) {
+        self.matched.fill(true);
+        self.remaining = 0;
     }
-    let child = &t[p.len()];
-    names.iter().any(|name| name == child)
+
+    fn mark_indices(&mut self, indices: &[usize]) {
+        for &idx in indices {
+            if let Some(slot) = self.matched.get_mut(idx) {
+                if !*slot {
+                    *slot = true;
+                    self.remaining = self.remaining.saturating_sub(1);
+                }
+            }
+        }
+    }
+
+    fn mark_dir_segments(&mut self, dir: &[helm_vfs::VfsName]) {
+        if self.remaining == 0 {
+            return;
+        }
+        if let Some(indices) = self.exact_targets.get(dir) {
+            for &idx in indices {
+                if let Some(slot) = self.matched.get_mut(idx) {
+                    if !*slot {
+                        *slot = true;
+                        self.remaining = self.remaining.saturating_sub(1);
+                    }
+                }
+            }
+        }
+        if self.remaining > 0 && !self.descendant_targets.is_empty() {
+            for k in 0..=dir.len() {
+                if let Some(indices) = self.descendant_targets.get(&dir[..k]) {
+                    for &idx in indices {
+                        if let Some(slot) = self.matched.get_mut(idx) {
+                            if !*slot {
+                                *slot = true;
+                                self.remaining = self.remaining.saturating_sub(1);
+                            }
+                        }
+                    }
+                    if self.remaining == 0 {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    fn mark_dir(&mut self, dir: &helm_vfs::VPath) {
+        self.mark_dir_segments(dir.segments());
+    }
+
+    fn mark_entry_segments(&mut self, entry: &[helm_vfs::VfsName]) {
+        if self.remaining == 0 {
+            return;
+        }
+        if let Some(indices) = self.entry_self_or_ancestor.get(entry) {
+            for &idx in indices {
+                if let Some(slot) = self.matched.get_mut(idx) {
+                    if !*slot {
+                        *slot = true;
+                        self.remaining = self.remaining.saturating_sub(1);
+                    }
+                }
+            }
+            if self.remaining == 0 {
+                return;
+            }
+        }
+        if let Some((_, parent)) = entry.split_last() {
+            if let Some(indices) = self.exact_targets.get(parent) {
+                for &idx in indices {
+                    if let Some(slot) = self.matched.get_mut(idx) {
+                        if !*slot {
+                            *slot = true;
+                            self.remaining = self.remaining.saturating_sub(1);
+                        }
+                    }
+                }
+                if self.remaining == 0 {
+                    return;
+                }
+            }
+        }
+        if !self.descendant_targets.is_empty() {
+            for k in 0..=entry.len() {
+                if let Some(indices) = self.descendant_targets.get(&entry[..k]) {
+                    for &idx in indices {
+                        if let Some(slot) = self.matched.get_mut(idx) {
+                            if !*slot {
+                                *slot = true;
+                                self.remaining = self.remaining.saturating_sub(1);
+                            }
+                        }
+                    }
+                    if self.remaining == 0 {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    fn mark_entry(&mut self, entry: &helm_vfs::VPath) {
+        self.mark_entry_segments(entry.segments());
+    }
+
+    fn mark_child_segments(&mut self, parent: &helm_vfs::VPath, names: &[helm_vfs::VfsName]) {
+        if self.remaining == 0 {
+            return;
+        }
+        let Some(wanted) = self.child_segment_targets.get(parent.segments()) else {
+            return;
+        };
+        let mut pending_by_name: HashMap<&helm_vfs::VfsName, Vec<usize>> = HashMap::new();
+        for &(child, idx) in wanted {
+            if !self.matched[idx] {
+                pending_by_name.entry(child).or_default().push(idx);
+            }
+        }
+        if pending_by_name.is_empty() {
+            return;
+        }
+        for name in names {
+            if let Some(indices) = pending_by_name.remove(name) {
+                self.mark_indices(&indices);
+                if self.remaining == 0 || pending_by_name.is_empty() {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn into_matched_indices(self) -> Vec<usize> {
+        self.matched
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, m)| m.then_some(i))
+            .collect()
+    }
 }
 
-fn record_may_mutate_target(record: &JobRecord, target: MutationTarget<'_>) -> bool {
+fn record_estimated_items(record: &JobRecord) -> u64 {
+    let known = record
+        .progress
+        .items_total
+        .max(record.items.len() as u64)
+        .max(record.files_total);
+    let hint = match &record.spec.request {
+        crate::JobRequest::TransferChildren { names, .. } => names.len() as u64,
+        crate::JobRequest::Copy { sources, .. }
+        | crate::JobRequest::Move { sources, .. }
+        | crate::JobRequest::Pack { sources, .. }
+        | crate::JobRequest::Unpack { sources, .. }
+        | crate::JobRequest::TestArchive { sources } => sources.len() as u64,
+        crate::JobRequest::Delete { targets, .. }
+        | crate::JobRequest::Trash { targets }
+        | crate::JobRequest::ChangeAttributes { targets, .. } => targets.len() as u64,
+        crate::JobRequest::TransferPairs { pairs, .. }
+        | crate::JobRequest::CreateLinks { pairs, .. }
+        | crate::JobRequest::MultiRename { pairs } => pairs.len() as u64,
+        _ => 0,
+    };
+    known.max(hint)
+}
+
+fn match_record_targets(record: &JobRecord, matcher: &mut TargetMatcher<'_>) {
     use crate::{ItemAction, JobRequest};
 
-    let request_mutates = match &record.spec.request {
+    match &record.spec.request {
         JobRequest::TransferChildren {
             operation,
             parent,
             names,
             destination,
         } => {
-            dir_affects_target(destination, target)
-                || (*operation == helm_api::TransferOperation::Move
-                    && (dir_affects_target(parent, target)
-                        || child_segments_affect_target(parent, names, target)))
+            matcher.mark_dir(destination);
+            if *operation == helm_api::TransferOperation::Move {
+                matcher.mark_dir(parent);
+                matcher.mark_child_segments(parent, names);
+            }
         }
         JobRequest::Copy { destination, .. }
         | JobRequest::Unpack { destination, .. }
         | JobRequest::SplitFile {
             destination_dir: destination,
             ..
-        } => dir_affects_target(destination, target),
+        } => matcher.mark_dir(destination),
         JobRequest::Move {
             sources,
             destination,
         } => {
-            dir_affects_target(destination, target)
-                || sources
-                    .iter()
-                    .any(|source| entry_affects_target(source, target))
+            matcher.mark_dir(destination);
+            for source in sources {
+                matcher.mark_entry(source);
+                if matcher.is_done() {
+                    return;
+                }
+            }
         }
         JobRequest::CopyTo { target: dest, .. }
         | JobRequest::Pack {
@@ -1098,63 +1298,109 @@ fn record_may_mutate_target(record: &JobRecord, target: MutationTarget<'_>) -> b
         }
         | JobRequest::CombineFiles {
             destination: dest, ..
-        } => entry_affects_target(dest, target),
+        } => matcher.mark_entry(dest),
         JobRequest::MoveTo {
             source: from,
             target: to,
         }
         | JobRequest::Rename { from, to } => {
-            entry_affects_target(from, target) || entry_affects_target(to, target)
+            matcher.mark_entry(from);
+            matcher.mark_entry(to);
         }
         JobRequest::Delete { targets, .. }
         | JobRequest::Trash { targets }
-        | JobRequest::ChangeAttributes { targets, .. } => targets
-            .iter()
-            .any(|path| entry_affects_target(path, target)),
-        JobRequest::TrashRestore { destination, .. } => match destination {
-            crate::TrashRestoreDestination::OriginalPath => false,
-            crate::TrashRestoreDestination::Folder(dir) => dir_affects_target(dir, target),
-        },
-        JobRequest::ElevatedRetry(_) => true,
-        JobRequest::TrashPurge { .. } | JobRequest::TestArchive { .. } => false,
-        JobRequest::TransferPairs { op, pairs } => pairs.iter().any(|(from, to)| {
-            entry_affects_target(to, target)
-                || (*op == helm_api::TransferOperation::Move && entry_affects_target(from, target))
-        }),
-        JobRequest::CreateLinks { pairs, .. } => {
-            pairs.iter().any(|(_, to)| entry_affects_target(to, target))
+        | JobRequest::ChangeAttributes { targets, .. } => {
+            for path in targets {
+                matcher.mark_entry(path);
+                if matcher.is_done() {
+                    return;
+                }
+            }
         }
-        JobRequest::MultiRename { pairs } => pairs.iter().any(|(from, to)| {
-            entry_affects_target(from, target) || entry_affects_target(to, target)
-        }),
+        JobRequest::TrashRestore { destination, .. } => {
+            if let crate::TrashRestoreDestination::Folder(dir) = destination {
+                matcher.mark_dir(dir);
+            }
+        }
+        JobRequest::ElevatedRetry(_) => {
+            matcher.mark_all();
+            return;
+        }
+        JobRequest::TrashPurge { .. } | JobRequest::TestArchive { .. } => {}
+        JobRequest::TransferPairs { op, pairs } => {
+            for (from, to) in pairs {
+                matcher.mark_entry(to);
+                if *op == helm_api::TransferOperation::Move {
+                    matcher.mark_entry(from);
+                }
+                if matcher.is_done() {
+                    return;
+                }
+            }
+        }
+        JobRequest::CreateLinks { pairs, .. } => {
+            for (_, to) in pairs {
+                matcher.mark_entry(to);
+                if matcher.is_done() {
+                    return;
+                }
+            }
+        }
+        JobRequest::MultiRename { pairs } => {
+            for (from, to) in pairs {
+                matcher.mark_entry(from);
+                matcher.mark_entry(to);
+                if matcher.is_done() {
+                    return;
+                }
+            }
+        }
         JobRequest::Mkdir { path }
         | JobRequest::CreateFile { path }
-        | JobRequest::PublishLocalFile { target: path, .. } => entry_affects_target(path, target),
+        | JobRequest::PublishLocalFile { target: path, .. } => matcher.mark_entry(path),
         JobRequest::MkdirAll { path, levels } => {
             let segs = path.segments();
             let count = (*levels as usize).clamp(1, segs.len().max(1));
             let start = segs.len().saturating_sub(count);
-            (start..segs.len()).any(|idx| entry_segments_affect_target(&segs[..=idx], target))
+            for idx in start..segs.len() {
+                matcher.mark_entry_segments(&segs[..=idx]);
+                if matcher.is_done() {
+                    return;
+                }
+            }
         }
         JobRequest::Undo { .. } | JobRequest::Redo { .. } => {
-            engine_redo::reverse_job_touches(record, |path| entry_affects_target(path, target))
+            if !engine_redo::for_each_reverse_job_path(record, |path| matcher.mark_entry(path)) {
+                matcher.mark_all();
+                return;
+            }
         }
-    };
+    }
 
-    request_mutates
-        || record.items.iter().any(|item| {
-            !matches!(
-                item.action(),
-                ItemAction::TrashPurge | ItemAction::TestArchive | ItemAction::SkipEncryptedArchive
-            ) && (entry_affects_target(item.target(), target)
-                || (item.action() == ItemAction::MoveEntry
-                    && item
-                        .source()
-                        .is_some_and(|source| entry_affects_target(source, target))))
-        })
+    if matcher.is_done() {
+        return;
+    }
+
+    for item in &record.items {
+        if matches!(
+            item.action(),
+            ItemAction::TrashPurge | ItemAction::TestArchive | ItemAction::SkipEncryptedArchive
+        ) {
+            continue;
+        }
+        matcher.mark_entry(item.target());
+        if item.action() == ItemAction::MoveEntry {
+            if let Some(source) = item.source() {
+                matcher.mark_entry(source);
+            }
+        }
+        if matcher.is_done() {
+            return;
+        }
+    }
 }
 
-fn record_may_mutate_folders(record: &JobRecord, target: MutationTarget<'_>) -> bool {
+fn match_record_folder_targets(record: &JobRecord, matcher: &mut TargetMatcher<'_>) {
     if matches!(
         record.spec.request,
         crate::JobRequest::Undo { .. }
@@ -1163,16 +1409,23 @@ fn record_may_mutate_folders(record: &JobRecord, target: MutationTarget<'_>) -> 
             | crate::JobRequest::TrashRestore { .. }
     ) {
         // These plans identify the affected paths without their entry kind.
-        return record_may_mutate_target(record, target);
+        match_record_targets(record, matcher);
+        return;
     }
-    record.items.iter().any(|item| {
-        (item.action().makes_directory() || item.is_directory_step())
-            && (entry_affects_target(item.target(), target)
-                || (item.action() == crate::ItemAction::MoveEntry
-                    && item
-                        .source()
-                        .is_some_and(|source| entry_affects_target(source, target))))
-    })
+    for item in &record.items {
+        if !(item.action().makes_directory() || item.is_directory_step()) {
+            continue;
+        }
+        matcher.mark_entry(item.target());
+        if item.action() == crate::ItemAction::MoveEntry {
+            if let Some(source) = item.source() {
+                matcher.mark_entry(source);
+            }
+        }
+        if matcher.is_done() {
+            return;
+        }
+    }
 }
 
 /// Semantic undo facts captured from items that actually mutated storage.
@@ -1571,23 +1824,25 @@ pub(crate) fn count_file_items(items: &[PlanItem]) -> u64 {
     items.iter().filter(|item| is_file_item(item)).count() as u64
 }
 
-/// Locate a pending file in the existing plan. Its plan index also identifies
-/// any in-flight read-back for that file, even when a sibling is the current item.
-fn nth_pending_file(record: &JobRecord, pending_index: u64) -> Option<(usize, &PlanItem)> {
+/// Single-pass iterator over pending file-shaped items in the existing plan,
+/// starting after `skip` pending file items. Yielding a contiguous window takes
+/// one pass over `items[cursor..]` instead of `window_len` separate `.nth()` scans.
+fn pending_files_from(record: &JobRecord, skip: u64) -> impl Iterator<Item = (usize, &PlanItem)> {
     let cursor = record.cursor;
     record
         .items
-        .get(cursor..)?
+        .get(cursor..)
+        .unwrap_or(&[])
         .iter()
         .enumerate()
-        .filter(|(offset, item)| {
+        .filter(move |(offset, item)| {
             !record
                 .finished_ahead
                 .contains(&cursor.saturating_add(*offset))
                 && is_file_item(item)
         })
-        .nth(pending_index as usize)
-        .map(|(offset, item)| (cursor + offset, item))
+        .skip(skip as usize)
+        .map(move |(offset, item)| (cursor + offset, item))
 }
 
 /// Step `record`'s cursor over every item already recorded complete ahead of
@@ -6673,12 +6928,18 @@ impl Engine {
                     destination,
                     ..
                 } => {
-                    uses(destination)
-                        || names.iter().any(|name| {
-                            let mut path = parent.clone();
-                            path.push(name.clone());
-                            overlaps(&path)
-                        })
+                    uses(destination) || {
+                        let p = parent.segments();
+                        let r = root.segments();
+                        if p.starts_with(r) {
+                            !names.is_empty()
+                        } else if r.len() > p.len() && r.starts_with(p) {
+                            let child = &r[p.len()];
+                            names.iter().any(|name| name == child)
+                        } else {
+                            false
+                        }
+                    }
                 }
                 JobRequest::Copy {
                     sources,
@@ -6812,7 +7073,7 @@ impl Engine {
         since: u64,
         targets: &[MutationTarget<'_>],
     ) -> (Vec<usize>, u64) {
-        self.settled_targets_matching(since, targets, record_may_mutate_target)
+        self.settled_targets_matching(since, targets, match_record_targets)
     }
 
     /// Like `settled_mutated_targets`, restricted to plans that affect folder rows.
@@ -6821,14 +7082,47 @@ impl Engine {
         since: u64,
         targets: &[MutationTarget<'_>],
     ) -> (Vec<usize>, u64) {
-        self.settled_targets_matching(since, targets, record_may_mutate_folders)
+        self.settled_targets_matching(since, targets, match_record_folder_targets)
     }
 
-    fn settled_targets_matching(
+    /// Indices into `targets` currently being mutated by a running bulk job
+    /// (`items >= min_items`). Used by watched tabs to enter coarse watch mode
+    /// during large operations so per-file metadata re-stats don't compete with
+    /// the job.
+    pub fn active_bulk_mutated_targets(
+        &self,
+        targets: &[MutationTarget<'_>],
+        min_items: u64,
+    ) -> Vec<usize> {
+        if targets.is_empty() {
+            return Vec::new();
+        }
+        let mut matcher = TargetMatcher::new(targets);
+        let jobs = lock(&self.shared.jobs);
+        for record in jobs.values() {
+            let active =
+                record.running || matches!(record.state, JobState::Running | JobState::Queued);
+            if !active || record_estimated_items(record) < min_items {
+                continue;
+            }
+            match_record_targets(record, &mut matcher);
+            if matcher.is_done() {
+                break;
+            }
+        }
+        matcher.into_matched_indices()
+    }
+
+    /// Indices into `targets` whose listings were mutated by a bulk job
+    /// (`items >= min_items`) that settled since `since`, paired with the new
+    /// terminal watermark. Watched tabs use this to run one in-place rescan
+    /// after a large operation finishes, guaranteeing consistency even after
+    /// coarse watch mode or OS notification overflow.
+    pub fn settled_bulk_mutated_targets(
         &self,
         since: u64,
         targets: &[MutationTarget<'_>],
-        affects: impl Fn(&JobRecord, MutationTarget<'_>) -> bool,
+        min_items: u64,
     ) -> (Vec<usize>, u64) {
         let current = self.shared.next_terminal_seq.load(Ordering::Acquire);
         if current <= since {
@@ -6837,9 +7131,40 @@ impl Engine {
         if targets.is_empty() {
             return (Vec::new(), current);
         }
+        let mut matcher = TargetMatcher::new(targets);
         let jobs = lock(&self.shared.jobs);
         let end = self.shared.next_terminal_seq.load(Ordering::Acquire);
-        let mut matched = vec![false; targets.len()];
+        for record in jobs.values() {
+            let Some(seq) = record.terminal_sequence else {
+                continue;
+            };
+            if seq < since || seq >= end || record_estimated_items(record) < min_items {
+                continue;
+            }
+            match_record_targets(record, &mut matcher);
+            if matcher.is_done() {
+                break;
+            }
+        }
+        (matcher.into_matched_indices(), end)
+    }
+
+    fn settled_targets_matching(
+        &self,
+        since: u64,
+        targets: &[MutationTarget<'_>],
+        match_record: impl Fn(&JobRecord, &mut TargetMatcher<'_>),
+    ) -> (Vec<usize>, u64) {
+        let current = self.shared.next_terminal_seq.load(Ordering::Acquire);
+        if current <= since {
+            return (Vec::new(), since);
+        }
+        if targets.is_empty() {
+            return (Vec::new(), current);
+        }
+        let mut matcher = TargetMatcher::new(targets);
+        let jobs = lock(&self.shared.jobs);
+        let end = self.shared.next_terminal_seq.load(Ordering::Acquire);
         for record in jobs.values() {
             let Some(seq) = record.terminal_sequence else {
                 continue;
@@ -6847,21 +7172,12 @@ impl Engine {
             if seq < since || seq >= end {
                 continue;
             }
-            for (idx, target) in targets.iter().enumerate() {
-                if !matched[idx] && affects(record, *target) {
-                    matched[idx] = true;
-                }
-            }
-            if matched.iter().all(|&m| m) {
+            match_record(record, &mut matcher);
+            if matcher.is_done() {
                 break;
             }
         }
-        let indices = matched
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, m)| m.then_some(i))
-            .collect();
-        (indices, end)
+        (matcher.into_matched_indices(), end)
     }
 
     /// Whether `id`'s terminal issues still need a look in this engine
@@ -7256,33 +7572,32 @@ impl Engine {
         let start = offset.min(total);
         let end = start.saturating_add(u64::from(len)).min(total);
         let mut rows = Vec::with_capacity((end - start) as usize);
-        for index in start..end {
-            let row = if index < settled {
-                if index < retained_from {
-                    FileOutcomeRow::Expired
-                } else {
-                    let position = (index - retained_from) as usize;
-                    match record.file_outcome_rows.get(position) {
-                        Some(entry) => FileOutcomeRow::Settled {
-                            path: entry.path.clone(),
-                            result: entry.result,
-                            transferred: entry.transferred,
-                            total: entry.total,
-                        },
-                        // Structural fallback: `nth_pending_file`'s doc
-                        // comment above defends the identical assumption the
-                        // same way, for the identical reason — should not
-                        // happen when `total`/`retained_from` bookkeeping is
-                        // accurate, but this crate denies panics in
-                        // production code, so an index that ever turns out
-                        // to be wrong reports unavailable rather than
-                        // crashing a read query.
-                        None => FileOutcomeRow::Expired,
-                    }
-                }
+        let settled_end = end.min(settled);
+        for index in start..settled_end {
+            let row = if index < retained_from {
+                FileOutcomeRow::Expired
             } else {
-                let pending_index = index - settled;
-                match nth_pending_file(record, pending_index) {
+                let position = (index - retained_from) as usize;
+                match record.file_outcome_rows.get(position) {
+                    Some(entry) => FileOutcomeRow::Settled {
+                        path: entry.path.clone(),
+                        result: entry.result,
+                        transferred: entry.transferred,
+                        total: entry.total,
+                    },
+                    // Structural fallback: defends the same invariant as the
+                    // pending arm below without panicking in production code.
+                    None => FileOutcomeRow::Expired,
+                }
+            };
+            rows.push(row);
+        }
+        if end > settled {
+            let pending_start = start.saturating_sub(settled);
+            let pending_count = (end - start.max(settled)) as usize;
+            let mut pending = pending_files_from(record, pending_start);
+            for _ in 0..pending_count {
+                let row = match pending.next() {
                     Some((item_index, item)) => {
                         let path = item.target().display();
                         match in_flight_entry(record, item_index).and_then(|item| item.verification)
@@ -7299,9 +7614,9 @@ impl Engine {
                     // Should not happen; report it as unavailable rather than
                     // fabricating a path or panicking.
                     None => FileOutcomeRow::Expired,
-                }
-            };
-            rows.push(row);
+                };
+                rows.push(row);
+            }
         }
         Some(FileOutcomeWindow {
             rows,

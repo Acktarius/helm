@@ -313,12 +313,6 @@ fn release(shared: &Arc<Shared>, released: Vec<BackupOwnership>) {
     }
 }
 
-fn path_covers(root: &VPath, candidate: &VPath) -> bool {
-    let root_segs = root.segments();
-    let cand_segs = candidate.segments();
-    cand_segs.len() >= root_segs.len() && cand_segs[..root_segs.len()] == *root_segs
-}
-
 fn hash_optional_bool(hasher: &mut Sha256Hasher, value: Option<bool>) {
     let tag: u8 = match value {
         None => 0,
@@ -401,34 +395,10 @@ pub(super) fn capture_preserved_guards_for_paths(
     if touched_paths.is_empty() {
         return Vec::new();
     }
-    let mut candidates: Vec<(EffectPath, helm_vfs::MutationProof)> = Vec::new();
-    {
-        let stack = lock(&shared.undo_stack);
-        for entry in stack.entries() {
-            let Some(receipt) = entry.receipt() else {
-                continue;
-            };
-            for effect in receipt.effects() {
-                let (target, proof) = match effect {
-                    UndoEffect::Created { target, proof }
-                    | UndoEffect::Replaced { target, proof, .. }
-                    | UndoEffect::MovedCrossVolume {
-                        to: target, proof, ..
-                    } => (target, *proof),
-                    _ => continue,
-                };
-                if touched_paths
-                    .iter()
-                    .any(|root| path_covers(root, target.path()))
-                    && !candidates
-                        .iter()
-                        .any(|(seen, seen_proof)| seen == target && *seen_proof == proof)
-                {
-                    candidates.push((target.clone(), proof));
-                }
-            }
-        }
-    }
+    let candidates = {
+        let mut stack = lock(&shared.undo_stack);
+        stack.preserved_targets_for_paths(touched_paths)
+    };
     if candidates.is_empty() {
         return Vec::new();
     }

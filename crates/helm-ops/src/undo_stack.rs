@@ -3,12 +3,17 @@
 //! Pure data shared by journal replay and the engine. It never touches the
 //! journal or a provider; callers make every change durable first.
 
+use std::collections::HashSet;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
 use helm_api::JobId;
+use helm_vfs::{MutationProof, VPath};
 
 use crate::journal::RecoveredUndo;
-use crate::undo::{BackupOwnership, UndoEffect, UndoReceipt, UndoUnavailable};
+use crate::undo::{
+    BackupOwnership, EffectPath, ProviderIdentity, UndoEffect, UndoReceipt, UndoUnavailable,
+};
 
 /// Barrier reason when one job's overwrite backups exceed the undo byte budget.
 pub const UNDO_BACKUP_LIMIT_REASON: &str =
@@ -128,6 +133,50 @@ pub(crate) fn receipt_backups(receipt: &UndoReceipt) -> impl Iterator<Item = &Ba
     })
 }
 
+/// Sorted `(EffectPath, MutationProof)` entries from every `Ready`/`Consuming`
+/// receipt currently on the stack, ordered by `target.path().segments()` so
+/// prefix queries (`path_covers(root, target)`) scan only the contiguous
+/// matching slice in `O(log E + matches)`.
+#[derive(Debug, Clone)]
+struct PreservedTargetIndex {
+    entries: Vec<(EffectPath, MutationProof)>,
+}
+
+/// Cached plan/provider readiness check for the current top receipt so
+/// repeated status polls never clone the receipt or rebuild its reverse plan.
+#[derive(Debug, Clone)]
+struct CachedReadyCheck {
+    direction_tag: u8,
+    key: (u64, u64),
+    provider: ProviderIdentity,
+    result: std::result::Result<(), String>,
+}
+
+/// Non-semantic derived caches owned by [`UndoStack`], cleared on any mutation.
+#[derive(Debug, Clone, Default)]
+struct StackCaches {
+    preserved_index: Option<Arc<PreservedTargetIndex>>,
+    ready_check: Option<CachedReadyCheck>,
+}
+
+impl PartialEq for StackCaches {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for StackCaches {}
+
+/// Borrowed view of the top of an [`UndoStack`] — avoids cloning large
+/// [`UndoReceipt`]s on read-only status checks.
+pub(crate) enum TopRef<'a> {
+    Empty,
+    Spent,
+    Consuming,
+    Ready(&'a UndoReceipt),
+    Unavailable(&'a UndoUnavailable),
+}
+
 /// Undo entries ordered by source submission sequence; the top is the last.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct UndoStack {
@@ -136,12 +185,136 @@ pub(crate) struct UndoStack {
     spent: Option<UndoReceipt>,
     /// No entry at or below this sequence may enter the stack again.
     retired: Option<u64>,
+    /// Derived lookup caches; invalidated on every stack mutation.
+    caches: StackCaches,
 }
 
 impl UndoStack {
+    fn invalidate_caches(&mut self) {
+        self.caches.preserved_index = None;
+        self.caches.ready_check = None;
+    }
+
     /// Entries from the bottom (oldest) to the top (newest).
     pub(crate) fn entries(&self) -> &[StackEntry] {
         &self.entries
+    }
+
+    /// Borrowed view of the top entry without cloning any [`UndoReceipt`].
+    pub(crate) fn top_ref(&self) -> TopRef<'_> {
+        match (self.entries.last(), &self.spent) {
+            (Some(entry), _) => match &entry.state {
+                RecoveredUndo::Empty => TopRef::Empty,
+                RecoveredUndo::Spent(_) => TopRef::Spent,
+                RecoveredUndo::Consuming { .. } => TopRef::Consuming,
+                RecoveredUndo::Ready(receipt) => TopRef::Ready(receipt),
+                RecoveredUndo::Unavailable(descriptor) => TopRef::Unavailable(descriptor),
+            },
+            (None, Some(_)) => TopRef::Spent,
+            (None, None) => TopRef::Empty,
+        }
+    }
+
+    /// Look up a cached readiness verdict for `(direction_tag, key, provider)`.
+    pub(crate) fn cached_ready_check(
+        &self,
+        direction_tag: u8,
+        key: (u64, u64),
+        provider: &ProviderIdentity,
+    ) -> Option<&std::result::Result<(), String>> {
+        self.caches
+            .ready_check
+            .as_ref()
+            .filter(|cached| {
+                cached.direction_tag == direction_tag
+                    && cached.key == key
+                    && cached.provider == *provider
+            })
+            .map(|cached| &cached.result)
+    }
+
+    /// Cache the readiness verdict for the current top receipt.
+    pub(crate) fn set_cached_ready_check(
+        &mut self,
+        direction_tag: u8,
+        key: (u64, u64),
+        provider: ProviderIdentity,
+        result: std::result::Result<(), String>,
+    ) {
+        self.caches.ready_check = Some(CachedReadyCheck {
+            direction_tag,
+            key,
+            provider,
+            result,
+        });
+    }
+
+    /// Return all unique `(EffectPath, MutationProof)` pairs from ready or
+    /// consuming receipts whose path is covered by any root in `touched_paths`.
+    ///
+    /// Lazily builds a path-sorted index once per stack mutation so a batch of
+    /// `K` touched paths against `E` undo effects runs in `O(K log E + matches)`
+    /// instead of `O(K * E)`.
+    pub(crate) fn preserved_targets_for_paths(
+        &mut self,
+        touched_paths: &[VPath],
+    ) -> Vec<(EffectPath, MutationProof)> {
+        if touched_paths.is_empty() {
+            return Vec::new();
+        }
+        let index = self
+            .caches
+            .preserved_index
+            .get_or_insert_with(|| {
+                let mut seen: HashSet<(EffectPath, MutationProof)> = HashSet::new();
+                let mut entries: Vec<(EffectPath, MutationProof)> = Vec::new();
+                for entry in &self.entries {
+                    let Some(receipt) = entry.receipt() else {
+                        continue;
+                    };
+                    for effect in receipt.effects() {
+                        let (target, proof) = match effect {
+                            UndoEffect::Created { target, proof }
+                            | UndoEffect::Replaced { target, proof, .. }
+                            | UndoEffect::MovedCrossVolume {
+                                to: target, proof, ..
+                            } => (target, *proof),
+                            _ => continue,
+                        };
+                        let pair = (target.clone(), proof);
+                        if seen.insert(pair.clone()) {
+                            entries.push(pair);
+                        }
+                    }
+                }
+                entries.sort_unstable_by(|a, b| a.0.path().segments().cmp(b.0.path().segments()));
+                Arc::new(PreservedTargetIndex { entries })
+            })
+            .clone();
+
+        if index.entries.is_empty() {
+            return Vec::new();
+        }
+
+        let mut candidates: Vec<(EffectPath, MutationProof)> = Vec::new();
+        let mut seen: HashSet<(EffectPath, MutationProof)> = HashSet::new();
+        for root in touched_paths {
+            let root_segs = root.segments();
+            let start = index
+                .entries
+                .partition_point(|(target, _)| target.path().segments() < root_segs);
+            for (target, proof) in &index.entries[start..] {
+                let cand_segs = target.path().segments();
+                if cand_segs.len() < root_segs.len() || cand_segs[..root_segs.len()] != *root_segs {
+                    break;
+                }
+                let pair = (target.clone(), *proof);
+                if seen.insert(pair.clone()) {
+                    candidates.push(pair);
+                }
+            }
+        }
+        candidates
     }
 
     /// The top entry, or what the last undo spent when the stack is empty.
@@ -172,6 +345,7 @@ impl UndoStack {
 
     /// Insert beneath every later submission; replaces an entry of the same sequence.
     pub(crate) fn insert(&mut self, entry: StackEntry) {
+        self.invalidate_caches();
         let sequence = entry.sequence();
         self.entries
             .retain(|current| current.sequence() != sequence);
@@ -183,6 +357,7 @@ impl UndoStack {
 
     /// Drop every entry for good; none of them can be pushed again.
     pub(crate) fn clear(&mut self) {
+        self.invalidate_caches();
         if let Some(newest) = self.entries.last().map(StackEntry::sequence) {
             self.retire(newest);
         }
@@ -192,6 +367,7 @@ impl UndoStack {
 
     /// Legacy single-slot replacement: forget everything, then hold `entry`.
     pub(crate) fn replace_with(&mut self, entry: Option<StackEntry>) {
+        self.invalidate_caches();
         self.entries.clear();
         self.spent = None;
         self.entries.extend(entry);
@@ -218,6 +394,7 @@ impl UndoStack {
             receipt: receipt.clone(),
             reverse_job,
         };
+        self.invalidate_caches();
         true
     }
 
@@ -243,14 +420,20 @@ impl UndoStack {
         };
         self.entries.remove(at);
         self.spent = Some(receipt);
+        self.invalidate_caches();
         true
     }
 
     /// Remove the exact entry for good, whatever its state.
     pub(crate) fn evict(&mut self, source: u64, sequence: u64) -> Option<StackEntry> {
         self.retire(sequence);
-        self.position(source, sequence)
-            .map(|at| self.entries.remove(at))
+        let removed = self
+            .position(source, sequence)
+            .map(|at| self.entries.remove(at));
+        if removed.is_some() {
+            self.invalidate_caches();
+        }
+        removed
     }
 
     /// Raise the frontier below which nothing can be pushed again.
@@ -285,5 +468,96 @@ impl UndoStack {
         self.entries
             .iter()
             .position(|entry| entry.key() == (source, sequence))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::undo::UndoOrigin;
+
+    fn effect_path(p: &str) -> EffectPath {
+        EffectPath::new(
+            ProviderIdentity::new("local:test"),
+            VPath::parse(p).expect("vpath"),
+        )
+    }
+
+    fn proof(byte: u8) -> MutationProof {
+        MutationProof::new(1, [byte; 16])
+    }
+
+    #[test]
+    fn preserved_targets_index_finds_exact_and_subtree_matches_and_invalidates() {
+        let mut stack = UndoStack::default();
+        let mut effects = Vec::new();
+        for i in 0..500u32 {
+            effects.push(UndoEffect::Created {
+                target: effect_path(&format!("/dir_a/file_{i:04}.txt")),
+                proof: proof((i % 251) as u8),
+            });
+        }
+        effects.push(UndoEffect::Created {
+            target: effect_path("/dir_b/nested/deep.txt"),
+            proof: proof(9),
+        });
+        // Duplicate effect across receipts to verify deduplication.
+        let receipt1 = UndoReceipt::new(JobId::new(1), UndoOrigin::Copy, 1, effects);
+        let receipt2 = UndoReceipt::new(
+            JobId::new(2),
+            UndoOrigin::Copy,
+            2,
+            vec![UndoEffect::Created {
+                target: effect_path("/dir_b/nested/deep.txt"),
+                proof: proof(9),
+            }],
+        );
+        stack.insert(StackEntry::ready(receipt1, 0));
+        stack.insert(StackEntry::ready(receipt2, 0));
+
+        // Disjoint path returns nothing.
+        let none = stack.preserved_targets_for_paths(&[VPath::parse("/dir_c").expect("vpath")]);
+        assert!(none.is_empty());
+
+        // Subtree root matches nested file once (deduplicated).
+        let subtree = stack.preserved_targets_for_paths(&[VPath::parse("/dir_b").expect("vpath")]);
+        assert_eq!(subtree.len(), 1);
+        assert_eq!(subtree[0].0, effect_path("/dir_b/nested/deep.txt"));
+
+        // Exact file + parent overlap deduplicates cleanly.
+        let exact = stack.preserved_targets_for_paths(&[
+            VPath::parse("/dir_a/file_0042.txt").expect("vpath"),
+            VPath::parse("/dir_a/file_0042.txt").expect("vpath"),
+        ]);
+        assert_eq!(exact.len(), 1);
+        assert_eq!(exact[0].0, effect_path("/dir_a/file_0042.txt"));
+
+        // Cache invalidates after eviction.
+        stack.evict(1, 1);
+        let after_evict =
+            stack.preserved_targets_for_paths(&[VPath::parse("/dir_a").expect("vpath")]);
+        assert!(after_evict.is_empty());
+    }
+
+    #[test]
+    fn cached_ready_check_invalidates_on_stack_mutation() {
+        let mut stack = UndoStack::default();
+        let receipt = UndoReceipt::new(
+            JobId::new(1),
+            UndoOrigin::Copy,
+            1,
+            vec![UndoEffect::Created {
+                target: effect_path("/a.txt"),
+                proof: proof(1),
+            }],
+        );
+        stack.insert(StackEntry::ready(receipt, 0));
+        let pid = ProviderIdentity::new("local:test");
+        assert!(stack.cached_ready_check(0, (1, 1), &pid).is_none());
+        stack.set_cached_ready_check(0, (1, 1), pid.clone(), Ok(()));
+        assert_eq!(stack.cached_ready_check(0, (1, 1), &pid), Some(&Ok(())));
+
+        assert!(stack.mark_consuming(1, 1, JobId::new(2)));
+        assert!(stack.cached_ready_check(0, (1, 1), &pid).is_none());
     }
 }

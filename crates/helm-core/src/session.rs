@@ -671,6 +671,13 @@ struct Shared {
     /// it with the raw batch before `Rescan` handling or patching without
     /// starting another watch.
     watch_observer: Mutex<Option<WatchBatchObserver>>,
+    /// Coarse watch mode: active while a bulk Helm job is writing into this
+    /// watched directory. Suppresses per-file `provider.metadata()` re-stats
+    /// and mid-job rescans, deferring reconciliation to one clean in-place
+    /// rescan when the job settles.
+    coarse_watch: AtomicBool,
+    /// Whether any watch event arrived while [`Self::coarse_watch`] was active.
+    coarse_watch_dirty: AtomicBool,
 
     /// Test-only receipt count for synchronizing stepped-clock watch tests
     /// with work accepted by the background worker. Compiled out of product
@@ -679,6 +686,8 @@ struct Shared {
     test_watch_events_received: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     test_watch_waiting_for_refresh: AtomicBool,
+    #[cfg(test)]
+    test_watch_metadata_reads: AtomicU64,
 
     /// Test-only: make this session's rescans replace the table and start a
     /// new enumeration epoch, as every rescan did before the 2026-11-17
@@ -979,10 +988,14 @@ fn new_shared_with_sink(
         event_tx,
         event_rx: Mutex::new(Some(event_rx)),
         watch_observer: Mutex::new(None),
+        coarse_watch: AtomicBool::new(false),
+        coarse_watch_dirty: AtomicBool::new(false),
         #[cfg(test)]
         test_watch_events_received: std::sync::atomic::AtomicUsize::new(0),
         #[cfg(test)]
         test_watch_waiting_for_refresh: AtomicBool::new(false),
+        #[cfg(test)]
+        test_watch_metadata_reads: AtomicU64::new(0),
         #[cfg(test)]
         test_superseding_rescans: AtomicBool::new(SUPERSEDING_RESCANS.with(std::cell::Cell::get)),
         #[cfg(feature = "soak-diag")]
@@ -1332,6 +1345,21 @@ impl ListingSession {
     /// listing can never overwrite a newer mutation.
     pub(crate) fn request_rescan(&self) {
         request_rescan(&self.shared, &self.provider, &self.path);
+    }
+
+    /// Toggle coarse watch mode while a bulk Helm operation mutates this
+    /// watched directory. Leaving coarse mode after any suppressed event
+    /// schedules one in-place background rescan.
+    pub(crate) fn set_coarse_watch(&self, active: bool) {
+        let was_active = self.shared.coarse_watch.swap(active, Ordering::AcqRel);
+        if was_active && !active && self.shared.coarse_watch_dirty.swap(false, Ordering::AcqRel) {
+            self.request_rescan();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_watch_metadata_reads(&self) -> u64 {
+        self.shared.test_watch_metadata_reads.load(Ordering::SeqCst)
     }
 
     /// The caller can request a rescan from a worker without prolonging this
@@ -3764,6 +3792,20 @@ fn watch_worker_loop(
             }
         }
 
+        if shared.coarse_watch.load(Ordering::Acquire) {
+            if !pending.is_empty() {
+                notify_watch_observer(shared, &pending);
+                pending.clear();
+                last_event_at = None;
+                batch_opened = None;
+                shared.coarse_watch_dirty.store(true, Ordering::Release);
+            }
+            if idle {
+                thread::sleep(WATCH_POLL_TICK);
+            }
+            continue;
+        }
+
         let trailing_edge_elapsed = last_event_at
             .is_some_and(|last| clock.now().saturating_duration_since(last) >= DEBOUNCE);
         let max_age = if sustained {
@@ -3851,6 +3893,10 @@ fn apply_watch_batch(
     events: Vec<WatchEvent>,
 ) {
     notify_watch_observer(shared, &events);
+    if shared.coarse_watch.load(Ordering::Acquire) {
+        shared.coarse_watch_dirty.store(true, Ordering::Release);
+        return;
+    }
     if events.iter().any(|e| e.kind == WatchEventKind::Rescan) {
         rescan(shared, provider, watched_path);
         return;
@@ -3879,6 +3925,10 @@ fn apply_watch_batch(
     for (name, event) in folded {
         match event.kind {
             WatchEventKind::Created | WatchEventKind::Modified => {
+                #[cfg(test)]
+                shared
+                    .test_watch_metadata_reads
+                    .fetch_add(1, Ordering::SeqCst);
                 match provider.metadata(&event.path) {
                     Ok(metadata) => upserts.push(DirEntry { name, metadata }),
                     // Race: the path is gone again already, so it is a
@@ -8542,5 +8592,45 @@ mod cached_refresh_tests {
                 .capacity(),
             0
         );
+    }
+
+    #[test]
+    fn coarse_watch_suppresses_metadata_reads_and_rescans_on_exit() {
+        let (provider, shared, path) = fixture();
+        shared.complete.store(true, Ordering::SeqCst);
+        let erased: Arc<dyn VfsProvider + Send + Sync> = Arc::clone(&provider) as _;
+        let session = ListingSession {
+            shared: Arc::clone(&shared),
+            path: path.clone(),
+            provider: Arc::downgrade(&erased),
+            watch_active: true,
+        };
+
+        session.set_coarse_watch(true);
+        let events: Vec<WatchEvent> = (0..100)
+            .map(|i| WatchEvent {
+                path: VPath::parse(&format!("/f_{i:04}.txt")).expect("vpath"),
+                kind: WatchEventKind::Created,
+            })
+            .collect();
+        apply_watch_batch(&shared, erased.as_ref(), &path, events);
+
+        assert_eq!(
+            session.test_watch_metadata_reads(),
+            0,
+            "coarse watch mode must perform zero per-file metadata reads"
+        );
+        assert!(shared.coarse_watch_dirty.load(Ordering::SeqCst));
+
+        // Leaving coarse watch mode when dirty schedules one in-place rescan.
+        session.set_coarse_watch(false);
+        assert!(!shared.coarse_watch_dirty.load(Ordering::SeqCst));
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while session.has_pending_rescan() && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!session.has_pending_rescan());
+        let page = session.query_window(0, 10);
+        assert!(page.rows.iter().any(|r| r.name == "old-folder"));
     }
 }

@@ -988,6 +988,7 @@ impl Workspace {
             cut_offer: pending.cut_offer,
             cut_sources: pending.cut_sources,
         });
+        self.sync_watched_tabs_for_jobs();
     }
 
     /// Reconcile every captured operation whose job has reached a terminal
@@ -1009,6 +1010,7 @@ impl Workspace {
         self.reconcile_pending_create_edits();
         self.resolve_pending_cursor_continuity();
         self.rescan_watchless_tabs_for_settled_jobs();
+        self.sync_watched_tabs_for_jobs();
         self.sync_trash_tabs_for_settled_jobs();
         self.reconcile_folder_tree();
         if self.operation_captures.is_empty() {
@@ -1096,6 +1098,87 @@ impl Workspace {
             if let Some(tab) = self.column(*side).tab(*tab_index) {
                 if let Ok(file) = tab.file() {
                     file.session().request_rescan();
+                }
+            }
+        }
+    }
+
+    /// Coordinate watched file tabs with bulk operations (`>= 64` items):
+    /// - While a bulk job actively mutates a watched tab's folder, switch that
+    ///   tab into coarse watch mode so per-file metadata re-stats don't compete
+    ///   with the job.
+    /// - When a bulk job settles on a watched tab's folder, schedule one
+    ///   in-place background rescan to guarantee consistency after coarse mode
+    ///   or OS watcher buffer overflow.
+    fn sync_watched_tabs_for_jobs(&mut self) {
+        const BULK_WATCH_THRESHOLD: u64 = 64;
+
+        let Some(engine) = self.engine.as_ref() else {
+            return;
+        };
+        let mut watched: Vec<(PaneSide, usize, VPath, bool)> = Vec::new();
+        for side in [PaneSide::Left, PaneSide::Right] {
+            for (index, tab) in self.column(side).tabs().iter().enumerate() {
+                let Ok(file) = tab.file() else {
+                    continue;
+                };
+                if !file.session().has_watch_worker() {
+                    continue;
+                }
+                let path = file.path().clone();
+                watched.push((side, index, path, false));
+            }
+        }
+        if watched.is_empty() {
+            let cursor = engine.terminal_sequence_cursor();
+            if cursor > self.bulk_watched_rescan_cursor {
+                self.bulk_watched_rescan_cursor = cursor;
+            }
+            return;
+        }
+        let targets: Vec<helm_ops::MutationTarget<'_>> = watched
+            .iter()
+            .map(
+                |(_, _, path, include_descendants)| helm_ops::MutationTarget {
+                    path,
+                    include_descendants: *include_descendants,
+                },
+            )
+            .collect();
+
+        let active = engine.active_bulk_mutated_targets(&targets, BULK_WATCH_THRESHOLD);
+        let mut active_flags = vec![false; watched.len()];
+        for idx in active {
+            if let Some(slot) = active_flags.get_mut(idx) {
+                *slot = true;
+            }
+        }
+        for ((side, tab_index, _, _), is_active) in watched.iter().zip(active_flags.iter().copied())
+        {
+            if let Some(tab) = self.column(*side).tab(*tab_index) {
+                if let Ok(file) = tab.file() {
+                    file.session().set_coarse_watch(is_active);
+                }
+            }
+        }
+
+        let cursor = engine.terminal_sequence_cursor();
+        if cursor > self.bulk_watched_rescan_cursor {
+            let (settled, next_cursor) = engine.settled_bulk_mutated_targets(
+                self.bulk_watched_rescan_cursor,
+                &targets,
+                BULK_WATCH_THRESHOLD,
+            );
+            self.bulk_watched_rescan_cursor = next_cursor;
+            for idx in settled {
+                if active_flags.get(idx).copied().unwrap_or(false) {
+                    continue;
+                }
+                let (side, tab_index, _, _) = &watched[idx];
+                if let Some(tab) = self.column(*side).tab(*tab_index) {
+                    if let Ok(file) = tab.file() {
+                        file.session().request_rescan();
+                    }
                 }
             }
         }
