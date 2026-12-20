@@ -38,8 +38,9 @@ use crate::provider::{
     Capabilities, CopyBatchItem, CopyBatchOptions, DeleteMode, DirEntry, EntryAttributes,
     FastCopyReport, FileType, GuardedBackupRestoreOutcome, GuardedDeleteOutcome,
     GuardedRelocationOutcome, ListOptions, ListingStream, Metadata, MutationProof, ReadHandle,
-    RenameOptions, SetAttributesRequest, StagingTag, TargetKind, UndoBackupTag, VfsProvider,
-    WatchEvent, WatchEventKind, WatchSender, WatchStream, WriteHandle, WriteOptions,
+    RenameBatchItem, RenameBatchOptions, RenameBatchReport, RenameOptions, SetAttributesRequest,
+    StagingTag, TargetKind, UndoBackupTag, VfsProvider, WatchEvent, WatchEventKind, WatchSender,
+    WatchStream, WriteHandle, WriteOptions,
 };
 use crate::vpath::VPath;
 
@@ -3402,6 +3403,28 @@ impl VfsProvider for LocalProvider {
         crate::local_write::discard_staged(&real, dest, tag)
     }
 
+    fn discard_incomplete_batch(&self, items: &[(&VPath, &StagingTag)]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let _guard = self.lock_mutations_shared()?;
+        let mut by_parent: std::collections::HashMap<PathBuf, Vec<(&VPath, &StagingTag)>> =
+            std::collections::HashMap::new();
+        for &(dest, tag) in items {
+            let real = self.resolve(dest)?;
+            if let Some(parent) = real.parent() {
+                by_parent
+                    .entry(parent.to_path_buf())
+                    .or_default()
+                    .push((dest, tag));
+            }
+        }
+        for (parent, group) in by_parent {
+            crate::local_write::discard_staged_parent_batch(&parent, &group)?;
+        }
+        Ok(())
+    }
+
     fn capture_mutation_proof(&self, path: &VPath) -> Result<MutationProof> {
         let bound_root = self.bind_strong_path(path, "capture_mutation_proof", false, false)?;
         let real = bound_root.resolve(path)?;
@@ -4076,6 +4099,309 @@ impl VfsProvider for LocalProvider {
             }
         }
         rename_resolved(&real_from, &real_to, from, to, opts)
+    }
+
+    fn rename_batch(
+        &self,
+        items: &[RenameBatchItem<'_>],
+        opts: RenameBatchOptions,
+        stop_on_error: bool,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Option<Vec<Option<Result<RenameBatchReport>>>> {
+        if items.is_empty() {
+            return Some(Vec::new());
+        }
+        if !opts.no_replace {
+            return None;
+        }
+        let Ok(bound_root) = self.bind_root() else {
+            return None;
+        };
+
+        let mut outcomes: Vec<Option<Result<RenameBatchReport>>> = vec![None; items.len()];
+        let mut index = 0usize;
+        let mut halted = false;
+        while index < items.len() && !halted {
+            if interrupted() {
+                break;
+            }
+            let first = items[index];
+            let (Some((_, src_parent_segs)), Some((_, dst_parent_segs))) = (
+                first.source.segments().split_last(),
+                first.dest.segments().split_last(),
+            ) else {
+                outcomes[index] = Some(Err(VfsError::FastCopyFallback {
+                    message: "root rename deferred to per-item path".to_owned(),
+                }));
+                index += 1;
+                continue;
+            };
+            let run_start = index;
+            index += 1;
+            while index < items.len() {
+                let next = items[index];
+                let same_parents = next
+                    .source
+                    .segments()
+                    .split_last()
+                    .is_some_and(|(_, segs)| segs == src_parent_segs)
+                    && next
+                        .dest
+                        .segments()
+                        .split_last()
+                        .is_some_and(|(_, segs)| segs == dst_parent_segs);
+                if same_parents {
+                    index += 1;
+                } else {
+                    break;
+                }
+            }
+
+            let src_parent_vpath = VPath::from_segments(src_parent_segs.to_vec());
+            let dst_parent_vpath = VPath::from_segments(dst_parent_segs.to_vec());
+            let (Ok(src_parent_os), Ok(dst_parent_os)) = (
+                bound_root.resolve(&src_parent_vpath),
+                bound_root.resolve(&dst_parent_vpath),
+            ) else {
+                for slot in &mut outcomes[run_start..index] {
+                    *slot = Some(Err(VfsError::FastCopyFallback {
+                        message: "parent resolution deferred to per-item path".to_owned(),
+                    }));
+                }
+                continue;
+            };
+
+            let strong_src =
+                opts.capture_identity && bound_root.strong_path_supported(first.source);
+
+            #[cfg(windows)]
+            let _lock_guard = match self.lock_mutations() {
+                Ok(guard) => guard,
+                Err(err) => {
+                    outcomes[run_start] = Some(Err(err));
+                    break;
+                }
+            };
+            #[cfg(target_os = "linux")]
+            let _lock_guard = if strong_src {
+                match self.lock_mutations() {
+                    Ok(guard) => Some(guard),
+                    Err(err) => {
+                        outcomes[run_start] = Some(Err(err));
+                        break;
+                    }
+                }
+            } else {
+                None
+            };
+            #[cfg(target_os = "linux")]
+            let _shared_guard = if !strong_src {
+                match self.lock_mutations_shared() {
+                    Ok(guard) => Some(guard),
+                    Err(err) => {
+                        outcomes[run_start] = Some(Err(err));
+                        break;
+                    }
+                }
+            } else {
+                None
+            };
+            #[cfg(all(not(windows), not(target_os = "linux")))]
+            let _shared_guard = match self.lock_mutations_shared() {
+                Ok(guard) => guard,
+                Err(err) => {
+                    outcomes[run_start] = Some(Err(err));
+                    break;
+                }
+            };
+
+            if bound_root.revalidate().is_err() {
+                for slot in &mut outcomes[run_start..index] {
+                    *slot = Some(Err(VfsError::FastCopyFallback {
+                        message: "root revalidation deferred to per-item path".to_owned(),
+                    }));
+                }
+                continue;
+            }
+
+            let mut any_succeeded = false;
+            for (offset, item) in items[run_start..index].iter().enumerate() {
+                if interrupted() {
+                    halted = true;
+                    break;
+                }
+                let abs_idx = run_start + offset;
+                let (Some((src_name, _)), Some((dst_name, _))) = (
+                    item.source.segments().split_last(),
+                    item.dest.segments().split_last(),
+                ) else {
+                    outcomes[abs_idx] = Some(Err(VfsError::FastCopyFallback {
+                        message: "missing leaf segment".to_owned(),
+                    }));
+                    continue;
+                };
+                let src_os = src_name.as_os_str();
+                let dst_os = dst_name.as_os_str();
+                if src_os == OsStr::new("..")
+                    || dst_os == OsStr::new("..")
+                    || is_staging_name(src_os)
+                    || is_staging_name(dst_os)
+                {
+                    outcomes[abs_idx] = Some(Err(VfsError::FastCopyFallback {
+                        message: "special filename deferred to per-item path".to_owned(),
+                    }));
+                    continue;
+                }
+                let src_joined = src_parent_os.join(src_os);
+                let dst_joined = dst_parent_os.join(dst_os);
+                if is_owned_internal_path(&src_joined) || is_owned_internal_path(&dst_joined) {
+                    outcomes[abs_idx] = Some(Err(VfsError::FastCopyFallback {
+                        message: "internal path deferred to per-item path".to_owned(),
+                    }));
+                    continue;
+                }
+                let (Ok(real_from), Ok(real_to)) =
+                    (resolve_fs_path(src_joined), resolve_fs_path(dst_joined))
+                else {
+                    outcomes[abs_idx] = Some(Err(VfsError::FastCopyFallback {
+                        message: "path normalization deferred to per-item path".to_owned(),
+                    }));
+                    continue;
+                };
+                if real_from == real_to {
+                    outcomes[abs_idx] = Some(Err(VfsError::FastCopyFallback {
+                        message: "same-path rename deferred to per-item path".to_owned(),
+                    }));
+                    continue;
+                }
+
+                #[cfg(windows)]
+                {
+                    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+                    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                    let (file, attrs, id_opt) =
+                        match helm_platform::fs_no_follow::open_for_rename(&real_from) {
+                            Ok(opened) => opened,
+                            Err(_) => {
+                                outcomes[abs_idx] = Some(Err(VfsError::FastCopyFallback {
+                                    message: "source open deferred to per-item path".to_owned(),
+                                }));
+                                continue;
+                            }
+                        };
+                    if (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 {
+                        drop(file);
+                        outcomes[abs_idx] = Some(Err(VfsError::FastCopyFallback {
+                            message: "non-leaf rename deferred to per-item path".to_owned(),
+                        }));
+                        continue;
+                    }
+                    let rename_res = helm_platform::rename_open_handle_no_replace(&file, &real_to);
+                    drop(file);
+                    match rename_res {
+                        Ok(()) => {
+                            let identity = if strong_src {
+                                id_opt.map(|[volume, low, high, birth]| {
+                                    format!(
+                                        "local-windows-fileid-v1:{volume:016x}:{high:016x}{low:016x}:{birth:016x}"
+                                    )
+                                })
+                            } else {
+                                None
+                            };
+                            any_succeeded = true;
+                            outcomes[abs_idx] = Some(Ok(RenameBatchReport { identity }));
+                        }
+                        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                            outcomes[abs_idx] = Some(Err(VfsError::AlreadyExists {
+                                path: item.dest.display(),
+                            }));
+                            if stop_on_error {
+                                halted = true;
+                                break;
+                            }
+                        }
+                        Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {
+                            outcomes[abs_idx] = Some(Err(VfsError::CrossDevice {
+                                from: item.source.display(),
+                                to: item.dest.display(),
+                            }));
+                            halted = true;
+                            break;
+                        }
+                        Err(_) => {
+                            outcomes[abs_idx] = Some(Err(VfsError::FastCopyFallback {
+                                message: "in-handle rename deferred to per-item path".to_owned(),
+                            }));
+                        }
+                    }
+                }
+
+                #[cfg(not(windows))]
+                {
+                    let Ok(meta) = fs::symlink_metadata(&real_from) else {
+                        outcomes[abs_idx] = Some(Err(VfsError::FastCopyFallback {
+                            message: "source stat deferred to per-item path".to_owned(),
+                        }));
+                        continue;
+                    };
+                    if meta.is_dir() || meta.file_type().is_symlink() {
+                        outcomes[abs_idx] = Some(Err(VfsError::FastCopyFallback {
+                            message: "non-leaf rename deferred to per-item path".to_owned(),
+                        }));
+                        continue;
+                    }
+                    #[cfg(target_os = "linux")]
+                    let identity = if strong_src {
+                        create_relocation_identity(&real_from, item.source)
+                            .ok()
+                            .map(relocation_identity_text)
+                    } else {
+                        None
+                    };
+                    #[cfg(not(target_os = "linux"))]
+                    let identity = None;
+                    match helm_platform::rename_no_replace(&real_from, &real_to) {
+                        Ok(()) => {
+                            any_succeeded = true;
+                            outcomes[abs_idx] = Some(Ok(RenameBatchReport { identity }));
+                        }
+                        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                            outcomes[abs_idx] = Some(Err(VfsError::AlreadyExists {
+                                path: item.dest.display(),
+                            }));
+                            if stop_on_error {
+                                halted = true;
+                                break;
+                            }
+                        }
+                        Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {
+                            outcomes[abs_idx] = Some(Err(VfsError::CrossDevice {
+                                from: item.source.display(),
+                                to: item.dest.display(),
+                            }));
+                            halted = true;
+                            break;
+                        }
+                        Err(_) => {
+                            outcomes[abs_idx] = Some(Err(VfsError::FastCopyFallback {
+                                message: "rename_no_replace deferred to per-item path".to_owned(),
+                            }));
+                        }
+                    }
+                }
+            }
+
+            if strong_src && any_succeeded && !bound_root.strong_path_supported(first.source) {
+                for slot in &mut outcomes[run_start..index] {
+                    if let Some(Ok(report)) = slot {
+                        report.identity = None;
+                    }
+                }
+            }
+        }
+
+        Some(outcomes)
     }
 
     /// Watch `path` (a directory) non-recursively via the `notify` crate.
@@ -7182,6 +7508,92 @@ mod windows_bulk_listing_tests {
 
         let r_b = results[3].as_ref().unwrap().as_ref().expect("b.txt copied");
         assert_eq!(r_b.bytes_copied, 4);
+        assert_eq!(fs::read(dst.join("b.txt")).unwrap(), b"beta");
+    }
+
+    #[test]
+    fn rename_batch_moves_leaf_files_with_identity_and_defers_dirs_and_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        fs::create_dir(&src).unwrap();
+        fs::create_dir(&dst).unwrap();
+
+        fs::write(src.join("a.txt"), b"alpha").unwrap();
+        fs::create_dir(src.join("subdir")).unwrap();
+        fs::write(src.join("existing.txt"), b"new").unwrap();
+        fs::write(dst.join("existing.txt"), b"old").unwrap();
+        fs::write(src.join("b.txt"), b"beta").unwrap();
+
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        let s_a = VPath::parse("/src/a.txt").unwrap();
+        let d_a = VPath::parse("/dst/a.txt").unwrap();
+        let s_dir = VPath::parse("/src/subdir").unwrap();
+        let d_dir = VPath::parse("/dst/subdir").unwrap();
+        let s_ex = VPath::parse("/src/existing.txt").unwrap();
+        let d_ex = VPath::parse("/dst/existing.txt").unwrap();
+        let s_b = VPath::parse("/src/b.txt").unwrap();
+        let d_b = VPath::parse("/dst/b.txt").unwrap();
+
+        let expected_id_a = provider.capture_relocation_identity(&s_a).ok();
+
+        let items = [
+            RenameBatchItem {
+                source: &s_a,
+                dest: &d_a,
+            },
+            RenameBatchItem {
+                source: &s_dir,
+                dest: &d_dir,
+            },
+            RenameBatchItem {
+                source: &s_ex,
+                dest: &d_ex,
+            },
+            RenameBatchItem {
+                source: &s_b,
+                dest: &d_b,
+            },
+        ];
+
+        let results = provider
+            .rename_batch(
+                &items,
+                RenameBatchOptions {
+                    no_replace: true,
+                    capture_identity: true,
+                },
+                false,
+                &|| false,
+            )
+            .expect("LocalProvider supports rename_batch");
+
+        assert_eq!(results.len(), 4);
+        let r_a = results[0].as_ref().unwrap().as_ref().expect("a.txt moved");
+        assert!(!src.join("a.txt").exists());
+        assert_eq!(fs::read(dst.join("a.txt")).unwrap(), b"alpha");
+        if let Some(expected) = expected_id_a {
+            assert_eq!(r_a.identity.as_deref(), Some(expected.as_str()));
+            let after = provider
+                .inspect_relocation_identity(&d_a, &expected)
+                .expect("relocation identity survives rename_batch");
+            assert_eq!(after, expected);
+        }
+
+        assert!(matches!(
+            results[1],
+            Some(Err(VfsError::FastCopyFallback { .. }))
+        ));
+        assert!(src.join("subdir").exists());
+
+        assert!(matches!(
+            results[2],
+            Some(Err(VfsError::AlreadyExists { .. }))
+        ));
+        assert_eq!(fs::read(dst.join("existing.txt")).unwrap(), b"old");
+
+        assert!(results[3].as_ref().unwrap().is_ok());
+        assert!(!src.join("b.txt").exists());
         assert_eq!(fs::read(dst.join("b.txt")).unwrap(), b"beta");
     }
 }

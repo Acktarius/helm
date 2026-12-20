@@ -26,7 +26,7 @@
 //! link by construction. The prohibition on callbacks is about `helm-api` —
 //! the wire — which sits above both this crate and its caller.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
 use std::thread;
@@ -1571,6 +1571,13 @@ struct JobRecord {
     /// Set once a batched `MoveEntry` observes cross-device expansion so the
     /// remainder of this job runs moves serially instead of halting batches.
     disable_move_batching: bool,
+    /// Lazily populated O(1) index of destination publications for cross-volume
+    /// move removal pairing (avoids O(N^2) reverse scans of `undo_facts.effects`
+    /// and `items`).
+    cross_volume_dest_index: Option<CrossVolumeDestIndex>,
+    /// Lazily populated O(N) dependency sets for `MultiRename` jobs (avoids
+    /// O(N^2) backward/forward scans in `serial_step` and `internal_move_stage`).
+    multi_rename_deps: Option<MultiRenameDeps>,
     recovered_verified_copies: BTreeMap<usize, crate::journal::VerifiedCopy>,
     recovered_move_sources: Option<HashMap<helm_vfs::VPath, helm_vfs::MutationProof>>,
     state: JobState,
@@ -3179,6 +3186,8 @@ impl JobRecord {
             recreated_parents: job.recreated_parents,
             recovered_in_flight: BTreeSet::new(),
             disable_move_batching: false,
+            cross_volume_dest_index: None,
+            multi_rename_deps: None,
             recovered_verified_copies: job.verified_copies,
             recovered_move_sources: Some(job.verified_move_sources),
             state,
@@ -3710,8 +3719,9 @@ struct Shared {
     pending_backup_cleanups: Mutex<Vec<BackupOwnership>>,
     /// Last actionable refusal for each pending cleanup.
     backup_cleanup_failures: Mutex<Vec<BackupCleanupFailure>>,
-    /// Exact backup facts known from durable ownership checkpoints.
-    known_backups: Mutex<Vec<RecoveredBackup>>,
+    /// Exact backup facts known from durable ownership checkpoints, indexed by
+    /// `(source_job_id, item_index)` for O(1) transitions under overwrite bursts.
+    known_backups: Mutex<HashMap<(u64, usize), RecoveredBackup>>,
     /// Durable undo stack. Active jobs are overlaid as [`EngineUndoStatus::Busy`].
     undo_stack: Mutex<UndoStack>,
     /// Durable redo stack: steps undone since the last ordinary submission.
@@ -3731,6 +3741,10 @@ struct Shared {
     before_terminal_undo: Mutex<Option<TerminalFinalizationGate>>,
     #[cfg(test)]
     before_stop_publication: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Count of non-terminal jobs currently in `self.jobs` so hot workspace
+    /// polls can short-circuit `active_bulk_mutated_targets` without locking
+    /// or scanning history when the queue is idle.
+    active_non_terminal: AtomicUsize,
     /// Bumped whenever any job's [`ActiveGroup`] changes — a job entering or
     /// leaving Active, or moving between its priority groups — and on every
     /// fresh submission. Never bumped by a bare progress update. Read by
@@ -3944,22 +3958,19 @@ fn remember_backup_checkpoint(
     ownership: &BackupOwnership,
 ) {
     let mut backups = lock(&shared.known_backups);
+    let key = (ownership.source_job_id().get(), ownership.item_index());
     match state {
         BackupCheckpoint::Owned => {
-            backups.retain(|backup| {
-                backup.ownership.source_job_id() != ownership.source_job_id()
-                    || backup.ownership.item_index() != ownership.item_index()
-            });
-            backups.push(RecoveredBackup {
-                ownership: ownership.clone(),
-                state: BackupState::Recorded,
-            });
+            backups.insert(
+                key,
+                RecoveredBackup {
+                    ownership: ownership.clone(),
+                    state: BackupState::Recorded,
+                },
+            );
         }
         BackupCheckpoint::Stashed | BackupCheckpoint::Published => {
-            if let Some(backup) = backups
-                .iter_mut()
-                .find(|backup| backup.ownership == *ownership)
-            {
+            if let Some(backup) = backups.get_mut(&key).filter(|b| b.ownership == *ownership) {
                 if state == BackupCheckpoint::Stashed {
                     backup.state = BackupState::Stashed;
                 } else if backup.state == BackupState::Stashed {
@@ -4255,14 +4266,123 @@ fn absorb_superseded_cross_volume_effects(effects: &mut Vec<crate::UndoEffect>) 
     });
 }
 
+/// Incremental destination-to-publication index for O(1) cross-volume removal
+/// pairing (eliminates O(N^2) backward scans of `undo_facts.effects` and `items`).
+#[derive(Default)]
+struct CrossVolumeDestIndex {
+    indexed_effects: usize,
+    file_proofs: HashMap<VPath, (EffectPath, helm_vfs::MutationProof, Option<BackupOwnership>)>,
+    dir_proofs: HashMap<VPath, helm_vfs::MutationProof>,
+    /// Earliest plan index of an `EnsureDir` / directory-creating step per target.
+    dir_step_first_index: HashMap<VPath, usize>,
+    indexed_items_len: usize,
+}
+
+impl CrossVolumeDestIndex {
+    fn sync(&mut self, effects: &[crate::UndoEffect], items: &[PlanItem]) {
+        if effects.len() < self.indexed_effects {
+            self.file_proofs.clear();
+            self.dir_proofs.clear();
+            self.indexed_effects = 0;
+        }
+        for effect in &effects[self.indexed_effects..] {
+            match effect {
+                crate::UndoEffect::Created { target, proof } => {
+                    self.file_proofs
+                        .insert(target.path().clone(), (target.clone(), *proof, None));
+                    self.dir_proofs.insert(target.path().clone(), *proof);
+                }
+                crate::UndoEffect::Replaced {
+                    target,
+                    backup,
+                    proof,
+                } => {
+                    self.file_proofs.insert(
+                        target.path().clone(),
+                        (target.clone(), *proof, Some(backup.clone())),
+                    );
+                }
+                _ => {}
+            }
+        }
+        self.indexed_effects = effects.len();
+
+        if items.len() != self.indexed_items_len {
+            self.dir_step_first_index.clear();
+            for (i, item) in items.iter().enumerate() {
+                if item.action().makes_directory() {
+                    self.dir_step_first_index
+                        .entry(item.target().clone())
+                        .or_insert(i);
+                }
+            }
+            self.indexed_items_len = items.len();
+        }
+    }
+}
+
+/// Precomputed O(N) dependency sets for `MultiRename` jobs.
+struct MultiRenameDeps {
+    items_len: usize,
+    /// Indices whose `source` equals an earlier `MoveEntry`'s `target`.
+    dependent_indices: HashSet<usize>,
+    /// Indices whose `target` equals a later `MoveEntry`'s `source`.
+    internal_stage_indices: HashSet<usize>,
+}
+
+impl MultiRenameDeps {
+    fn build(items: &[PlanItem]) -> Self {
+        let mut earlier_targets: HashSet<&VPath> = HashSet::new();
+        let mut dependent_indices = HashSet::new();
+        for (i, item) in items.iter().enumerate() {
+            if item.action() == crate::ItemAction::MoveEntry {
+                if let Some(src) = item.source() {
+                    if earlier_targets.contains(src) {
+                        dependent_indices.insert(i);
+                    }
+                }
+                earlier_targets.insert(item.target());
+            }
+        }
+        let mut later_sources: HashSet<&VPath> = HashSet::new();
+        let mut internal_stage_indices = HashSet::new();
+        for (i, item) in items.iter().enumerate().rev() {
+            if item.action() == crate::ItemAction::MoveEntry {
+                if later_sources.contains(item.target()) {
+                    internal_stage_indices.insert(i);
+                }
+                if let Some(src) = item.source() {
+                    later_sources.insert(src);
+                }
+            }
+        }
+        Self {
+            items_len: items.len(),
+            dependent_indices,
+            internal_stage_indices,
+        }
+    }
+}
+
 /// Pair guarded cross-volume source removals with the job's already-recorded
 /// destination copy/directory effects. Unpaired removals stay fail-closed.
 fn resolve_cross_volume_removals(
-    record: &JobRecord,
+    record: &mut JobRecord,
     index: usize,
     mutations: &mut Vec<ItemMutation>,
     provider_identity: &std::result::Result<ProviderIdentity, ProviderIdentityIssue>,
 ) -> JobUndoFacts {
+    let has_cross_volume = mutations
+        .iter()
+        .any(|m| matches!(m, ItemMutation::CrossVolumeSourceRemoved { .. }));
+    if !has_cross_volume {
+        return JobUndoFacts::default();
+    }
+    let dest_index = record
+        .cross_volume_dest_index
+        .get_or_insert_with(CrossVolumeDestIndex::default);
+    dest_index.sync(&record.undo_facts.effects, &record.items);
+
     let mut resolved = JobUndoFacts::default();
     let mut kept = Vec::with_capacity(mutations.len());
     for mutation in std::mem::take(mutations) {
@@ -4285,27 +4405,7 @@ fn resolve_cross_volume_removals(
             continue;
         };
         if !is_dir {
-            let matched = record
-                .undo_facts
-                .effects
-                .iter()
-                .rev()
-                .find_map(|effect| match effect {
-                    crate::UndoEffect::Created { target, proof }
-                        if target.path() == &destination =>
-                    {
-                        Some((target.clone(), *proof, None))
-                    }
-                    crate::UndoEffect::Replaced {
-                        target,
-                        backup,
-                        proof,
-                    } if target.path() == &destination => {
-                        Some((target.clone(), *proof, Some(backup.clone())))
-                    }
-                    _ => None,
-                });
-            if let Some((to, proof, backup)) = matched {
+            if let Some((to, proof, backup)) = dest_index.file_proofs.get(&destination).cloned() {
                 resolved.effects.push(crate::UndoEffect::MovedCrossVolume {
                     from: EffectPath::new(identity.clone(), source),
                     to,
@@ -4319,26 +4419,12 @@ fn resolve_cross_volume_removals(
                 ));
             }
         } else {
-            let created_proof =
-                record
-                    .undo_facts
-                    .effects
-                    .iter()
-                    .rev()
-                    .find_map(|effect| match effect {
-                        crate::UndoEffect::Created { target, proof }
-                            if target.path() == &destination =>
-                        {
-                            Some(*proof)
-                        }
-                        _ => None,
-                    });
+            let created_proof = dest_index.dir_proofs.get(&destination).copied();
             let dir_step_present = created_proof.is_some()
-                || record.items[..index.min(record.items.len())]
-                    .iter()
-                    .any(|earlier| {
-                        earlier.action().makes_directory() && earlier.target() == &destination
-                    });
+                || dest_index
+                    .dir_step_first_index
+                    .get(&destination)
+                    .is_some_and(|&first_idx| first_idx < index);
             if dir_step_present {
                 resolved
                     .effects
@@ -4431,6 +4517,8 @@ fn reverse_job_record(
         recreated_parents: Vec::new(),
         recovered_in_flight: BTreeSet::new(),
         disable_move_batching: false,
+        cross_volume_dest_index: None,
+        multi_rename_deps: None,
         recovered_verified_copies: BTreeMap::new(),
         recovered_move_sources: None,
         state: JobState::Queued,
@@ -4703,6 +4791,17 @@ impl Shared {
     fn note_order(&self, record: &mut JobRecord) {
         let group = active_group(record.state, record.awaiting_resume);
         if group != record.order_group {
+            let was_terminal = record.order_group == ActiveGroup::Terminal;
+            let now_terminal = group == ActiveGroup::Terminal;
+            if !was_terminal && now_terminal {
+                let _ = self.active_non_terminal.fetch_update(
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                    |n| Some(n.saturating_sub(1)),
+                );
+            } else if was_terminal && !now_terminal {
+                self.active_non_terminal.fetch_add(1, Ordering::Relaxed);
+            }
             if group != ActiveGroup::Queued && group != ActiveGroup::Paused {
                 record.queue_rank = usize::MAX;
             }
@@ -4857,9 +4956,10 @@ fn schedule_backup_cleanup_shared(shared: &Arc<Shared>, ownership: BackupOwnersh
 }
 
 fn retire_replacement_backup(shared: &Arc<Shared>, ownership: BackupOwnership) {
+    let key = (ownership.source_job_id().get(), ownership.item_index());
     let still_owned = lock(&shared.known_backups)
-        .iter()
-        .any(|pending| pending.ownership == ownership);
+        .get(&key)
+        .is_some_and(|pending| pending.ownership == ownership);
     if !still_owned {
         return;
     }
@@ -4914,12 +5014,9 @@ fn attempt_pending_backup_cleanup(shared: &Arc<Shared>, ownership: &BackupOwners
         );
         return Err(err);
     }
+    let backup_key = (ownership.source_job_id().get(), ownership.item_index());
     let recorded_mismatch = lock(&shared.known_backups)
-        .iter()
-        .find(|backup| {
-            backup.ownership.source_job_id() == ownership.source_job_id()
-                && backup.ownership.item_index() == ownership.item_index()
-        })
+        .get(&backup_key)
         .is_some_and(|backup| backup.ownership != *ownership);
     if recorded_mismatch {
         let err = OpsError::InvalidRequest {
@@ -4962,7 +5059,15 @@ fn attempt_pending_backup_cleanup(shared: &Arc<Shared>, ownership: &BackupOwners
     }
     lock(&shared.pending_backup_cleanups).retain(|pending| pending != ownership);
     lock(&shared.backup_cleanup_failures).retain(|failure| failure.ownership != *ownership);
-    lock(&shared.known_backups).retain(|backup| backup.ownership != *ownership);
+    {
+        let mut backups = lock(&shared.known_backups);
+        if backups
+            .get(&backup_key)
+            .is_some_and(|backup| backup.ownership == *ownership)
+        {
+            backups.remove(&backup_key);
+        }
+    }
     Ok(())
 }
 
@@ -5008,7 +5113,7 @@ impl Engine {
                 compaction_finished: Condvar::new(),
                 pending_backup_cleanups: Mutex::new(Vec::new()),
                 backup_cleanup_failures: Mutex::new(Vec::new()),
-                known_backups: Mutex::new(Vec::new()),
+                known_backups: Mutex::new(HashMap::new()),
                 undo_stack: Mutex::new(UndoStack::default()),
                 redo_stack: Mutex::new(UndoStack::default()),
                 undo_limits: Mutex::new(UndoLimits::DEFAULT),
@@ -5020,6 +5125,7 @@ impl Engine {
                 before_terminal_undo: Mutex::new(None),
                 #[cfg(test)]
                 before_stop_publication: Mutex::new(None),
+                active_non_terminal: AtomicUsize::new(0),
                 order_generation: AtomicU64::new(0),
                 next_terminal_seq: AtomicU64::new(0),
                 next_outcome_seq: AtomicU64::new(0),
@@ -5108,14 +5214,22 @@ impl Engine {
         let mut jobs = BTreeMap::new();
         let mut retry_links = Vec::new();
         let mut next_terminal_seq = 0u64;
+        let mut initial_active = 0usize;
         for job in recovered_jobs {
             // Whatever the kill left is removed before anything runs. The
             // provider knows how it stages; the engine supplies the one fact
             // it cannot have — that this write is no longer in flight.
-            for (dest, tag) in &job.in_flight {
-                if let Ok(tag) = StagingTag::new(tag.clone()) {
-                    let _ = provider.discard_incomplete(dest, &tag);
-                }
+            // Batch all in-flight tags per job so providers scan each parent
+            // directory once instead of O(tags * dir_entries).
+            let valid_tags: Vec<(&VPath, StagingTag)> = job
+                .in_flight
+                .iter()
+                .filter_map(|(dest, tag)| StagingTag::new(tag.clone()).ok().map(|t| (dest, t)))
+                .collect();
+            if !valid_tags.is_empty() {
+                let refs: Vec<(&VPath, &StagingTag)> =
+                    valid_tags.iter().map(|(dest, tag)| (*dest, tag)).collect();
+                let _ = provider.discard_incomplete_batch(&refs);
             }
             let id = job.id.get();
             if let Some(original) = job.retry_of {
@@ -5139,6 +5253,8 @@ impl Engine {
             if record.order_group == ActiveGroup::Terminal {
                 record.terminal_sequence = Some(next_terminal_seq);
                 next_terminal_seq += 1;
+            } else {
+                initial_active += 1;
             }
             refresh_history_search(&mut record);
             jobs.insert(id, record);
@@ -5176,7 +5292,21 @@ impl Engine {
                 compaction_finished: Condvar::new(),
                 pending_backup_cleanups: Mutex::new(recovered.pending_backup_cleanups),
                 backup_cleanup_failures: Mutex::new(Vec::new()),
-                known_backups: Mutex::new(recovered.pending_backups),
+                known_backups: Mutex::new(
+                    recovered
+                        .pending_backups
+                        .into_iter()
+                        .map(|backup| {
+                            (
+                                (
+                                    backup.ownership.source_job_id().get(),
+                                    backup.ownership.item_index(),
+                                ),
+                                backup,
+                            )
+                        })
+                        .collect(),
+                ),
                 undo_stack: Mutex::new(recovered.undo_replay.stack),
                 redo_stack: Mutex::new(recovered.undo_replay.redo.stack),
                 undo_limits: Mutex::new(UndoLimits::DEFAULT),
@@ -5188,6 +5318,7 @@ impl Engine {
                 before_terminal_undo: Mutex::new(None),
                 #[cfg(test)]
                 before_stop_publication: Mutex::new(None),
+                active_non_terminal: AtomicUsize::new(initial_active),
                 order_generation: AtomicU64::new(0),
                 next_terminal_seq: AtomicU64::new(next_terminal_seq),
                 next_outcome_seq: AtomicU64::new(0),
@@ -6014,6 +6145,8 @@ impl Engine {
             recreated_parents: Vec::new(),
             recovered_in_flight: BTreeSet::new(),
             disable_move_batching: false,
+            cross_volume_dest_index: None,
+            multi_rename_deps: None,
             recovered_verified_copies: BTreeMap::new(),
             recovered_move_sources: None,
             state: JobState::Queued,
@@ -6091,6 +6224,11 @@ impl Engine {
 
         let mut jobs = lock(&self.shared.jobs);
         let retry_of = record.spec.retry_of;
+        if record.order_group != ActiveGroup::Terminal {
+            self.shared
+                .active_non_terminal
+                .fetch_add(1, Ordering::Relaxed);
+        }
         jobs.insert(id, record);
         let original_event = retry_of
             .and_then(|original| update_retry_link(&mut jobs, original, JobId::new(id), true));
@@ -6842,6 +6980,65 @@ impl Engine {
             .map(|path| path.chars().flat_map(char::to_lowercase).collect());
         let jobs = lock(&self.shared.jobs);
         let order_generation = self.shared.order_generation.load(Ordering::Relaxed);
+        if view == QueueView::History {
+            const BOUNDED_HEAP_LIMIT: usize = 2048;
+            let requested_end = offset.saturating_add(u64::from(len));
+            if requested_end <= BOUNDED_HEAP_LIMIT as u64 {
+                let cap = requested_end as usize;
+                let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<(u64, u64)>> =
+                    std::collections::BinaryHeap::with_capacity(cap.saturating_add(1));
+                let mut total = 0u64;
+                for (&id, record) in jobs.iter() {
+                    if record.order_group != ActiveGroup::Terminal
+                        || (!kinds.is_empty() && !kinds.contains(&op_kind(&record.spec.request)))
+                        || needle
+                            .as_deref()
+                            .is_some_and(|needle| !history_path_matches(record, needle))
+                    {
+                        continue;
+                    }
+                    let group = StatusGroup::for_job(record.state, record.failure_count());
+                    if let Some(counts) = counts.as_mut() {
+                        match group {
+                            Some(StatusGroup::Problems) => counts.problems += 1,
+                            Some(StatusGroup::Completed) => counts.completed += 1,
+                            Some(StatusGroup::Cancelled) => counts.cancelled += 1,
+                            None => {}
+                        }
+                    }
+                    if status.is_some() && status != group {
+                        continue;
+                    }
+                    total += 1;
+                    if cap == 0 {
+                        continue;
+                    }
+                    let key = (record.terminal_sequence.unwrap_or(0), id);
+                    if heap.len() < cap {
+                        heap.push(std::cmp::Reverse(key));
+                    } else if heap.peek().is_some_and(|min_entry| key > min_entry.0) {
+                        heap.pop();
+                        heap.push(std::cmp::Reverse(key));
+                    }
+                }
+                let mut top: Vec<(u64, u64)> = heap.into_iter().map(|r| r.0).collect();
+                top.sort_unstable_by(|a, b| b.cmp(a));
+                let start = (offset.min(total)) as usize;
+                let end = start.saturating_add(len as usize).min(top.len());
+                let page_jobs = top[start..end]
+                    .iter()
+                    .filter_map(|&(_, id)| {
+                        jobs.get(&id).map(|record| record.summary(JobId::new(id)))
+                    })
+                    .collect();
+                return QueueWindow {
+                    jobs: page_jobs,
+                    total,
+                    order_generation,
+                    counts,
+                };
+            }
+        }
         let mut rows: Vec<(u64, &JobRecord)> = jobs
             .iter()
             .filter(|(_, record)| {
@@ -7189,7 +7386,7 @@ impl Engine {
         targets: &[MutationTarget<'_>],
         min_items: u64,
     ) -> Vec<usize> {
-        if targets.is_empty() {
+        if targets.is_empty() || self.shared.active_non_terminal.load(Ordering::Relaxed) == 0 {
             return Vec::new();
         }
         let mut matcher = TargetMatcher::new(targets);
@@ -8044,14 +8241,21 @@ fn conflict_availability(
 }
 
 fn internal_move_stage(record: &JobRecord, index: usize) -> bool {
-    matches!(record.spec.request, JobRequest::MultiRename { .. })
-        && record.items.get(index).is_some_and(|item| {
-            item.action() == crate::ItemAction::MoveEntry
-                && record.items[index + 1..].iter().any(|later| {
-                    later.action() == crate::ItemAction::MoveEntry
-                        && later.source() == Some(item.target())
-                })
-        })
+    if !matches!(record.spec.request, JobRequest::MultiRename { .. }) {
+        return false;
+    }
+    if let Some(deps) = &record.multi_rename_deps {
+        if deps.items_len == record.items.len() {
+            return deps.internal_stage_indices.contains(&index);
+        }
+    }
+    record.items.get(index).is_some_and(|item| {
+        item.action() == crate::ItemAction::MoveEntry
+            && record.items[index + 1..].iter().any(|later| {
+                later.action() == crate::ItemAction::MoveEntry
+                    && later.source() == Some(item.target())
+            })
+    })
 }
 
 fn conflict_decisions(record: &JobRecord, index: usize) -> ConflictDecisions {
@@ -8270,7 +8474,6 @@ fn prepare_deferred_plan(shared: &Arc<Shared>, id: u64) -> bool {
         let Some(record) = jobs.get_mut(&id) else {
             return false;
         };
-        record.items = plan.items().to_vec();
         record.filter_counts = plan.filter_counts();
         record.progress.items_total = plan.item_count();
         record.progress.bytes_total = plan.total_bytes();
@@ -8283,6 +8486,7 @@ fn prepare_deferred_plan(shared: &Arc<Shared>, id: u64) -> bool {
             .filter(|_| spec.error_policy != helm_api::ErrorPolicy::Ask)
             .map(JobFailure::from)
             .collect();
+        record.items = plan.take_items();
         record.needs_scan = false;
         shared.touch(&mut jobs, id)
     };
@@ -8841,14 +9045,18 @@ const MAX_BATCH_COPY_BYTES: u64 = 16 * 1024 * 1024;
 /// barrier waiting.
 const MAX_BATCH_ITEMS: usize = 1024;
 
-/// Most items one permanent-delete batch takes. Unlinks have no staging files
-/// to track and execute in directory-sharded slices that still observe Pause
-/// and Cancel every few milliseconds, so larger batches amortize journal
-/// fsyncs across multi-thousand-file trees.
+/// Most items one permanent-delete, copy, or move batch takes. Amortizes
+/// `starting_batch` journal fsyncs across large trees and lets copy batches
+/// span multiple sibling directories for disjoint NTFS worker scheduling.
 const MAX_DELETE_BATCH_ITEMS: usize = 4096;
+const MAX_COPY_BATCH_ITEMS: usize = 4096;
+const MAX_MOVE_BATCH_ITEMS: usize = 4096;
 
 /// Maximum leaf deletions executed per worker slice inside [`delete_batch_step`].
 const DELETE_SLICE_MAX: usize = 256;
+
+/// Maximum leaf renames executed per slice inside [`move_batch_step`].
+const MOVE_SLICE_MAX: usize = 256;
 
 /// Homogeneous batch categories allowed to run concurrently in [`batch_step`].
 ///
@@ -9010,9 +9218,12 @@ fn parallel_batch(
         match kind {
             None => {
                 kind = Some(item_kind);
-                if matches!(item_kind, BatchKind::RemoveFile | BatchKind::RemoveDir) {
-                    max_items = MAX_DELETE_BATCH_ITEMS;
-                }
+                max_items = match item_kind {
+                    BatchKind::RemoveFile | BatchKind::RemoveDir => MAX_DELETE_BATCH_ITEMS,
+                    BatchKind::FileWork => MAX_COPY_BATCH_ITEMS,
+                    BatchKind::Move => MAX_MOVE_BATCH_ITEMS,
+                    BatchKind::EnsureDir => MAX_BATCH_ITEMS,
+                };
             }
             Some(expected) if expected != item_kind => break,
             Some(_) => {}
@@ -9571,21 +9782,15 @@ fn run_item(
             ..
         } | Executed::RetryableScanFailed(_)
     ) {
+        let key = (id, index);
         let restored = lock(&shared.known_backups)
-            .iter()
-            .find(|backup| {
-                backup.ownership.source_job_id().get() == id
-                    && backup.ownership.item_index() == index
-            })
-            .map(|backup| backup.ownership.clone());
+            .remove(&key)
+            .map(|backup| backup.ownership);
         if let Some(ownership) = restored {
             journal_write(shared, |journal| {
                 journal.record_backup_cleanup_complete(&ownership)
             })?;
         }
-        lock(&shared.known_backups).retain(|backup| {
-            backup.ownership.source_job_id().get() != id || backup.ownership.item_index() != index
-        });
     }
     Ok((outcome, announced_bytes))
 }
@@ -10243,6 +10448,10 @@ fn checkpoint_item(
             // `count_as_file`'s docs), so the net change is "no change" for an
             // ordinary move expansion, and never double-counts the moved file.
             let expanded_files = count_file_items(&items);
+            let old_bytes = item.bytes();
+            let added_bytes = items
+                .iter()
+                .fold(0u64, |sum, child| sum.saturating_add(child.bytes()));
             settled.expanded = Some(items.clone());
             let at = index;
             let added = items.len();
@@ -10264,9 +10473,10 @@ fn checkpoint_item(
                 .saturating_add(added as u64)
                 .saturating_sub(1);
             record.progress.bytes_total = record
-                .items
-                .iter()
-                .fold(0u64, |sum, item| sum.saturating_add(item.bytes()));
+                .progress
+                .bytes_total
+                .saturating_add(added_bytes)
+                .saturating_sub(old_bytes);
             record.files_total = if count_as_file {
                 record
                     .files_total
@@ -10601,14 +10811,23 @@ fn serial_step(
     // the copy phase was clean. Checked here rather than in the runner
     // because only the queue knows what the job has done so far.
     let (guard_blocked, policy) = {
-        let jobs = lock(&shared.jobs);
-        jobs.get(&id).map_or((false, policy), |record| {
-            let dependent_rename = matches!(record.spec.request, JobRequest::MultiRename { .. })
+        let mut jobs = lock(&shared.jobs);
+        jobs.get_mut(&id).map_or((false, policy), |record| {
+            let is_multi_rename = matches!(record.spec.request, JobRequest::MultiRename { .. });
+            if is_multi_rename
+                && record
+                    .multi_rename_deps
+                    .as_ref()
+                    .is_none_or(|deps| deps.items_len != record.items.len())
+            {
+                record.multi_rename_deps = Some(MultiRenameDeps::build(&record.items));
+            }
+            let dependent_rename = is_multi_rename
                 && item.action() == crate::ItemAction::MoveEntry
-                && record.items[..cursor].iter().any(|earlier| {
-                    earlier.action() == crate::ItemAction::MoveEntry
-                        && item.source() == Some(earlier.target())
-                });
+                && record
+                    .multi_rename_deps
+                    .as_ref()
+                    .is_some_and(|deps| deps.dependent_indices.contains(&cursor));
             let filtered_file_cleanup = item.is_guarded()
                 && record
                     .spec
@@ -11033,11 +11252,82 @@ fn partition_delete_slices(items: &[PlanItem]) -> Vec<Vec<usize>> {
 /// Maximum number of small-file sibling copies executed per amortized
 /// [`VfsProvider::copy_batch`] slice (keeps open staging handles per worker
 /// bounded and gives prompt cancel/pause response).
-const COPY_SLICE_MAX: usize = 32;
+const COPY_SLICE_MAX: usize = 64;
+
+/// Maximum planned file size routed into [`VfsProvider::copy_batch`]. Larger
+/// files skip the sibling small-file open+stat probe and go straight to
+/// `fast_copy` / streaming (`run_item`).
+const COPY_BATCH_SMALL_FILE_MAX_BYTES: u64 = 64 * 1024;
+
+/// Partition positions `0..items.len()` into `(source_parent, dest_parent)`
+/// sibling slices of at most [`COPY_SLICE_MAX`] items, interleaved round-robin
+/// across distinct parent-directory pairs so concurrent workers target disjoint
+/// directories instead of contending on the same NTFS directory B-tree lock.
+/// Returns `(slices, distinct_parent_pairs)`.
+fn partition_copy_slices(items: &[PlanItem]) -> (Vec<Vec<usize>>, usize) {
+    type ParentPair<'a> = (
+        Option<&'a [helm_vfs::VfsName]>,
+        Option<&'a [helm_vfs::VfsName]>,
+    );
+    fn parent_pair(item: &PlanItem) -> ParentPair<'_> {
+        let src = item
+            .source()
+            .and_then(|p| p.segments().split_last().map(|(_, parent)| parent));
+        let dst = item
+            .target()
+            .segments()
+            .split_last()
+            .map(|(_, parent)| parent);
+        (src, dst)
+    }
+    let mut group_order: Vec<ParentPair<'_>> = Vec::new();
+    let mut group_slices: Vec<std::collections::VecDeque<Vec<usize>>> = Vec::new();
+    let mut pos = 0usize;
+    while pos < items.len() {
+        let pair = parent_pair(&items[pos]);
+        let start = pos;
+        pos += 1;
+        while pos < items.len() && (pos - start) < COPY_SLICE_MAX {
+            if parent_pair(&items[pos]) == pair {
+                pos += 1;
+            } else {
+                break;
+            }
+        }
+        let slice: Vec<usize> = (start..pos).collect();
+        if let Some(group_idx) = group_order.iter().position(|existing| *existing == pair) {
+            group_slices[group_idx].push_back(slice);
+        } else {
+            group_order.push(pair);
+            let mut deque = std::collections::VecDeque::new();
+            deque.push_back(slice);
+            group_slices.push(deque);
+        }
+    }
+    let distinct_groups = group_slices.len();
+    let total_slices: usize = group_slices
+        .iter()
+        .map(std::collections::VecDeque::len)
+        .sum();
+    let mut slices = Vec::with_capacity(total_slices);
+    loop {
+        let mut pushed_any = false;
+        for group in &mut group_slices {
+            if let Some(slice) = group.pop_front() {
+                slices.push(slice);
+                pushed_any = true;
+            }
+        }
+        if !pushed_any {
+            break;
+        }
+    }
+    (slices, distinct_groups)
+}
 
 /// Partition positions `0..items.len()` into contiguous `(source_parent,
-/// dest_parent)` sibling slices of at most [`COPY_SLICE_MAX`] items.
-fn partition_copy_slices(items: &[PlanItem]) -> Vec<Vec<usize>> {
+/// dest_parent)` sibling slices of at most [`MOVE_SLICE_MAX`] items.
+fn partition_move_slices(items: &[PlanItem]) -> Vec<Vec<usize>> {
     fn parent_pair(
         item: &PlanItem,
     ) -> (Option<&[helm_vfs::VfsName]>, Option<&[helm_vfs::VfsName]>) {
@@ -11057,7 +11347,7 @@ fn partition_copy_slices(items: &[PlanItem]) -> Vec<Vec<usize>> {
         let pair = parent_pair(&items[pos]);
         let start = pos;
         pos += 1;
-        while pos < items.len() && (pos - start) < COPY_SLICE_MAX {
+        while pos < items.len() && (pos - start) < MOVE_SLICE_MAX {
             if parent_pair(&items[pos]) == pair {
                 pos += 1;
             } else {
@@ -11152,7 +11442,8 @@ fn copy_batch_step(
             .map(|&index| staging_tag_for(id, index))
             .collect(),
     );
-    let slices = Arc::new(partition_copy_slices(&items));
+    let (partitioned_slices, distinct_parent_pairs) = partition_copy_slices(&items);
+    let slices = Arc::new(partitioned_slices);
     let indices = Arc::new(indices);
     let items = Arc::new(items);
     let next_slice = Arc::new(AtomicUsize::new(0));
@@ -11165,24 +11456,18 @@ fn copy_batch_step(
         #[cfg(windows)]
         {
             // Cap same-parent NTFS contention on flat folders while keeping
-            // full parallelism across multi-directory trees.
-            let single_parent = items.first().and_then(|first| {
-                let (_, parent_segs) = first.target().segments().split_last()?;
-                items[1..]
-                    .iter()
-                    .all(|item| {
-                        item.target()
-                            .segments()
-                            .split_last()
-                            .is_some_and(|(_, segs)| segs == parent_segs)
-                    })
-                    .then_some(())
-            });
-            let ntfs_cap = if single_parent.is_some() { 4 } else { width };
+            // bounded parallelism across distinct directories (matching the
+            // NTFS sweet spot without oversubscribing `$Mft`/`$LogFile`).
+            let ntfs_cap = if distinct_parent_pairs <= 1 {
+                2
+            } else {
+                distinct_parent_pairs.min(4)
+            };
             width.min(ntfs_cap).min(slices.len()).max(1)
         }
         #[cfg(not(windows))]
         {
+            let _ = distinct_parent_pairs;
             width.min(slices.len()).max(1)
         }
     };
@@ -11215,21 +11500,33 @@ fn copy_batch_step(
                     break;
                 };
 
-                let batch_items: Vec<helm_vfs::CopyBatchItem<'_>> = slice
-                    .iter()
-                    .filter_map(|&pos| {
-                        let item = items.get(pos)?;
-                        let source = item.source()?;
-                        Some(helm_vfs::CopyBatchItem {
-                            source,
-                            dest: item.target(),
-                            staging_tag: tag_by_pos.get(pos).and_then(Option::as_ref),
-                        })
-                    })
-                    .collect();
+                // Partition small files (<= 64 KiB) for `copy_batch` and send
+                // larger planned files directly to `run_item` to avoid a
+                // redundant open+stat probe inside `copy_batch_siblings`.
+                let mut small_positions: Vec<usize> = Vec::with_capacity(slice.len());
+                let mut batch_items: Vec<helm_vfs::CopyBatchItem<'_>> =
+                    Vec::with_capacity(slice.len());
+                let mut direct_positions: Vec<usize> = Vec::new();
+                for &pos in slice {
+                    let Some(item) = items.get(pos) else {
+                        continue;
+                    };
+                    if let Some(source) = item.source() {
+                        if item.bytes() <= COPY_BATCH_SMALL_FILE_MAX_BYTES {
+                            small_positions.push(pos);
+                            batch_items.push(helm_vfs::CopyBatchItem {
+                                source,
+                                dest: item.target(),
+                                staging_tag: tag_by_pos.get(pos).and_then(Option::as_ref),
+                            });
+                            continue;
+                        }
+                    }
+                    direct_positions.push(pos);
+                }
 
                 // Execute amortized VFS copy_batch with ZERO engine locks held.
-                let raw_results = if batch_items.len() == slice.len() {
+                let raw_results = if !batch_items.is_empty() {
                     shared.provider.copy_batch(
                         &batch_items,
                         batch_opts,
@@ -11246,14 +11543,17 @@ fn copy_batch_step(
                 // `from_batch` distinguishes direct `copy_batch` completions from `run_item`.
                 let mut completed: Vec<(usize, usize, Executed, u64, bool)> =
                     Vec::with_capacity(slice.len());
+                let mut slice_stopped = false;
 
                 match raw_results {
                     Some(results) => {
-                        for (&pos, outcome_opt) in slice.iter().zip(results) {
+                        for (&pos, outcome_opt) in small_positions.iter().zip(results) {
                             if halt.load(Ordering::SeqCst) || control.state() != ControlState::Run {
+                                slice_stopped = true;
                                 break;
                             }
                             let Some(res) = outcome_opt else {
+                                slice_stopped = true;
                                 break;
                             };
                             let (Some(&index), Some(item)) = (indices.get(pos), items.get(pos))
@@ -11303,11 +11603,13 @@ fn copy_batch_step(
                                                 ));
                                             completed.push((pos, index, outcome, announced, false));
                                             if stop_now {
+                                                slice_stopped = true;
                                                 break;
                                             }
                                         }
                                         Err(err) => {
                                             fail(err);
+                                            slice_stopped = true;
                                             break;
                                         }
                                     }
@@ -11316,48 +11618,49 @@ fn copy_batch_step(
                         }
                     }
                     None => {
-                        for &pos in slice {
-                            if halt.load(Ordering::SeqCst) || control.state() != ControlState::Run {
-                                break;
-                            }
-                            let (Some(&index), Some(item)) = (indices.get(pos), items.get(pos))
-                            else {
-                                continue;
-                            };
-                            let members = std::slice::from_ref(item);
-                            match run_item(
-                                &shared,
-                                id,
-                                index,
-                                members,
-                                policy,
-                                control.clone(),
-                                durable_undo_provider,
-                                false,
-                                &cache,
-                                Some(&mut worker_streams),
-                            ) {
-                                Ok((outcome, announced)) => {
-                                    let stop_now = matches!(
-                                        outcome,
-                                        Executed::Parked(_) | Executed::Interrupted
-                                    ) || (stop_on_error
-                                        && matches!(
-                                            outcome,
-                                            Executed::Failed(_)
-                                                | Executed::FailedWithKind { .. }
-                                                | Executed::RetryableFailed { .. }
-                                                | Executed::FailedWithMutations { .. }
-                                        ));
-                                    completed.push((pos, index, outcome, announced, false));
-                                    if stop_now {
-                                        break;
-                                    }
-                                }
-                                Err(err) => {
-                                    fail(err);
+                        direct_positions.splice(0..0, small_positions);
+                    }
+                }
+                if !slice_stopped {
+                    for pos in direct_positions {
+                        if halt.load(Ordering::SeqCst) || control.state() != ControlState::Run {
+                            break;
+                        }
+                        let (Some(&index), Some(item)) = (indices.get(pos), items.get(pos)) else {
+                            continue;
+                        };
+                        let members = std::slice::from_ref(item);
+                        match run_item(
+                            &shared,
+                            id,
+                            index,
+                            members,
+                            policy,
+                            control.clone(),
+                            durable_undo_provider,
+                            false,
+                            &cache,
+                            Some(&mut worker_streams),
+                        ) {
+                            Ok((outcome, announced)) => {
+                                let stop_now =
+                                    matches!(outcome, Executed::Parked(_) | Executed::Interrupted)
+                                        || (stop_on_error
+                                            && matches!(
+                                                outcome,
+                                                Executed::Failed(_)
+                                                    | Executed::FailedWithKind { .. }
+                                                    | Executed::RetryableFailed { .. }
+                                                    | Executed::FailedWithMutations { .. }
+                                            ));
+                                completed.push((pos, index, outcome, announced, false));
+                                if stop_now {
                                     break;
                                 }
+                            }
+                            Err(err) => {
+                                fail(err);
+                                break;
                             }
                         }
                     }
@@ -11437,6 +11740,389 @@ fn copy_batch_step(
             id,
             &OpsError::Vfs(VfsError::Other {
                 message: format!("cannot run copy batch workers: {error}"),
+            }),
+        );
+        return false;
+    }
+
+    {
+        let mut jobs = lock(&shared.jobs);
+        if let Some(record) = jobs.get_mut(&id) {
+            clear_in_flight(record);
+        }
+    }
+
+    let fatal = lock(&fatal).take();
+    if let Some(err) = fatal {
+        fail_job(shared, id, &err);
+        return false;
+    }
+    let failed_stop = failed_stop.load(Ordering::SeqCst);
+    let parked = lock(&parks).drain(..).min_by_key(|(index, _)| *index);
+    if !failed_stop
+        && parked.is_none()
+        && lock(&shared.jobs)
+            .get(&id)
+            .is_none_or(|r| r.pending_failures.is_empty())
+    {
+        return true;
+    }
+    let event = match publish_stop(shared, id, parked, failed_stop) {
+        Ok(event) => event,
+        Err(err) => {
+            fail_job(shared, id, &err);
+            return false;
+        }
+    };
+    let superseded = mark_stopped(shared, id);
+    if let (false, Some(event)) = (superseded, event) {
+        (shared.sink)(event);
+    }
+    shared.changed.notify_all();
+    false
+}
+
+/// Fast path for homogeneous no-replace `MoveEntry` batches backed by a
+/// provider implementing [`VfsProvider::rename_batch`].
+///
+/// Executes each sibling slice with zero engine locks held, falls back to
+/// [`run_item`] for any directory/symlink/conflict/error, halts cleanly on
+/// `CrossDevice` so `run_job` expands the cross-volume move, and settles the
+/// entire slice under one `shared.jobs` lock and one `journal_settled_batch`.
+#[allow(clippy::too_many_arguments)]
+fn move_batch_step(
+    workers: &mut crate::workers::JobWorkers,
+    shared: &Arc<Shared>,
+    id: u64,
+    indices: Vec<usize>,
+    items: Vec<PlanItem>,
+    width: usize,
+    policy: ConflictPolicy,
+    durable_undo_provider: bool,
+    cache: &Arc<JobExecutionCache>,
+) -> bool {
+    let tags: Vec<(usize, StagingTag, &helm_vfs::VPath)> = indices
+        .iter()
+        .zip(&items)
+        .filter_map(|(&index, item)| {
+            staging_tag_for(id, index).map(|tag| (index, tag, item.target()))
+        })
+        .collect();
+    let started: Vec<(usize, &str, &helm_vfs::VPath)> = tags
+        .iter()
+        .map(|(index, tag, target)| (*index, tag.as_str(), *target))
+        .collect();
+    if let Err(err) = journal_write(shared, |journal| {
+        journal.starting_batch(JobId::new(id), &started)
+    }) {
+        fail_job(shared, id, &err);
+        return false;
+    }
+
+    let (control, error_policy) = {
+        let jobs = lock(&shared.jobs);
+        let Some(record) = jobs.get(&id) else {
+            return false;
+        };
+        (record.control.clone(), record.spec.error_policy)
+    };
+
+    let stop_on_error = error_policy != helm_api::ErrorPolicy::Continue;
+    let provider_identity = Arc::new(cache.validated_identity(shared));
+    let batch_opts = helm_vfs::RenameBatchOptions {
+        no_replace: true,
+        capture_identity: durable_undo_provider,
+    };
+
+    let slices = Arc::new(partition_move_slices(&items));
+    let indices = Arc::new(indices);
+    let items = Arc::new(items);
+    let next_slice = Arc::new(AtomicUsize::new(0));
+    let halt = Arc::new(AtomicBool::new(false));
+    let parks = Arc::new(Mutex::new(Vec::new()));
+    let failed_stop = Arc::new(AtomicBool::new(false));
+    let fatal = Arc::new(Mutex::new(None));
+
+    let worker_count = {
+        #[cfg(windows)]
+        {
+            // `LocalProvider::rename_batch` holds the NTFS mutation lock per
+            // slice on Windows to avoid kernel ERESOURCE lock convoying, so
+            // one worker eliminates all cross-thread lock contention.
+            let _ = width;
+            1
+        }
+        #[cfg(not(windows))]
+        {
+            width.min(slices.len()).max(1)
+        }
+    };
+
+    let operation = {
+        let shared = Arc::clone(shared);
+        let cache = Arc::clone(cache);
+        let provider_identity = Arc::clone(&provider_identity);
+        let slices = Arc::clone(&slices);
+        let indices = Arc::clone(&indices);
+        let items = Arc::clone(&items);
+        let next_slice = Arc::clone(&next_slice);
+        let halt = Arc::clone(&halt);
+        let parks = Arc::clone(&parks);
+        let failed_stop = Arc::clone(&failed_stop);
+        let fatal = Arc::clone(&fatal);
+        move || {
+            let mut worker_streams = engine_unpack::ItemStreams::default();
+            let fail = |err: OpsError| {
+                halt.store(true, Ordering::SeqCst);
+                lock(&fatal).get_or_insert(err);
+            };
+            loop {
+                if halt.load(Ordering::SeqCst) || control.state() != ControlState::Run {
+                    break;
+                }
+                let slice_idx = next_slice.fetch_add(1, Ordering::Relaxed);
+                let Some(slice) = slices.get(slice_idx) else {
+                    break;
+                };
+
+                let batch_items: Vec<helm_vfs::RenameBatchItem<'_>> = slice
+                    .iter()
+                    .filter_map(|&pos| {
+                        let item = items.get(pos)?;
+                        let source = item.source()?;
+                        Some(helm_vfs::RenameBatchItem {
+                            source,
+                            dest: item.target(),
+                        })
+                    })
+                    .collect();
+
+                let raw_results = if batch_items.len() == slice.len() {
+                    shared
+                        .provider
+                        .rename_batch(&batch_items, batch_opts, false, &|| {
+                            halt.load(Ordering::SeqCst) || control.interrupted()
+                        })
+                } else {
+                    None
+                };
+
+                let mut completed: Vec<(usize, usize, Executed, u64, bool)> =
+                    Vec::with_capacity(slice.len());
+
+                match raw_results {
+                    Some(results) => {
+                        for (&pos, outcome_opt) in slice.iter().zip(results) {
+                            if halt.load(Ordering::SeqCst) || control.state() != ControlState::Run {
+                                break;
+                            }
+                            let Some(res) = outcome_opt else {
+                                break;
+                            };
+                            let (Some(&index), Some(item)) = (indices.get(pos), items.get(pos))
+                            else {
+                                continue;
+                            };
+                            match res {
+                                Ok(report) => {
+                                    if let Some(source) = item.source() {
+                                        let executed = crate::runner::move_batch_done(
+                                            source,
+                                            item.target(),
+                                            item.bytes(),
+                                            report.identity,
+                                        );
+                                        completed.push((pos, index, executed, 0, true));
+                                    }
+                                }
+                                Err(VfsError::AlreadyExists { .. })
+                                    if policy == ConflictPolicy::Skip =>
+                                {
+                                    completed.push((pos, index, Executed::Skipped, 0, true));
+                                }
+                                Err(VfsError::CrossDevice { .. }) => {
+                                    if let Some(record) = lock(&shared.jobs).get_mut(&id) {
+                                        record.disable_move_batching = true;
+                                    }
+                                    halt.store(true, Ordering::SeqCst);
+                                    break;
+                                }
+                                Err(_) => {
+                                    let members = std::slice::from_ref(item);
+                                    match run_item(
+                                        &shared,
+                                        id,
+                                        index,
+                                        members,
+                                        policy,
+                                        control.clone(),
+                                        durable_undo_provider,
+                                        false,
+                                        &cache,
+                                        Some(&mut worker_streams),
+                                    ) {
+                                        Ok((Executed::Expanded(_), _)) => {
+                                            if let Some(record) = lock(&shared.jobs).get_mut(&id) {
+                                                record.disable_move_batching = true;
+                                            }
+                                            halt.store(true, Ordering::SeqCst);
+                                            break;
+                                        }
+                                        Ok((outcome, announced)) => {
+                                            let stop_now = matches!(
+                                                outcome,
+                                                Executed::Parked(_) | Executed::Interrupted
+                                            ) || (stop_on_error
+                                                && matches!(
+                                                    outcome,
+                                                    Executed::Failed(_)
+                                                        | Executed::FailedWithKind { .. }
+                                                        | Executed::RetryableFailed { .. }
+                                                        | Executed::FailedWithMutations { .. }
+                                                ));
+                                            completed.push((pos, index, outcome, announced, false));
+                                            if stop_now {
+                                                break;
+                                            }
+                                        }
+                                        Err(err) => {
+                                            fail(err);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    None => {
+                        for &pos in slice {
+                            if halt.load(Ordering::SeqCst) || control.state() != ControlState::Run {
+                                break;
+                            }
+                            let (Some(&index), Some(item)) = (indices.get(pos), items.get(pos))
+                            else {
+                                continue;
+                            };
+                            let members = std::slice::from_ref(item);
+                            match run_item(
+                                &shared,
+                                id,
+                                index,
+                                members,
+                                policy,
+                                control.clone(),
+                                durable_undo_provider,
+                                false,
+                                &cache,
+                                Some(&mut worker_streams),
+                            ) {
+                                Ok((Executed::Expanded(_), _)) => {
+                                    if let Some(record) = lock(&shared.jobs).get_mut(&id) {
+                                        record.disable_move_batching = true;
+                                    }
+                                    halt.store(true, Ordering::SeqCst);
+                                    break;
+                                }
+                                Ok((outcome, announced)) => {
+                                    let stop_now = matches!(
+                                        outcome,
+                                        Executed::Parked(_) | Executed::Interrupted
+                                    ) || (stop_on_error
+                                        && matches!(
+                                            outcome,
+                                            Executed::Failed(_)
+                                                | Executed::FailedWithKind { .. }
+                                                | Executed::RetryableFailed { .. }
+                                                | Executed::FailedWithMutations { .. }
+                                        ));
+                                    completed.push((pos, index, outcome, announced, false));
+                                    if stop_now {
+                                        break;
+                                    }
+                                }
+                                Err(err) => {
+                                    fail(err);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if completed.is_empty() {
+                    continue;
+                }
+
+                let mut settled_items: Vec<(usize, Settled)> = Vec::with_capacity(completed.len());
+                let event = {
+                    let mut jobs = lock(&shared.jobs);
+                    let Some(record) = jobs.get_mut(&id) else {
+                        halt.store(true, Ordering::SeqCst);
+                        break;
+                    };
+                    let now = shared.clock.now();
+                    for (pos, index, outcome, announced_bytes, from_batch) in completed {
+                        let Some(item) = items.get(pos) else {
+                            continue;
+                        };
+                        if from_batch {
+                            start_in_flight(
+                                record,
+                                index,
+                                CurrentItem {
+                                    path: item.target().display(),
+                                    source: item.source().map(VPath::display),
+                                    total: item.known_bytes(),
+                                    verification: None,
+                                    transferred: WorkTotal::Known(0),
+                                },
+                                now,
+                                false,
+                            );
+                        }
+                        let settled = checkpoint_item(
+                            &shared,
+                            record,
+                            index,
+                            std::slice::from_ref(item),
+                            outcome,
+                            announced_bytes,
+                            &provider_identity,
+                        );
+                        if settled.failure.is_some() {
+                            halt.store(true, Ordering::SeqCst);
+                        }
+                        if settled.failed_stop {
+                            failed_stop.store(true, Ordering::SeqCst);
+                            halt.store(true, Ordering::SeqCst);
+                        }
+                        if let Some(parked) = settled.parked.clone() {
+                            lock(&parks).push(parked);
+                            halt.store(true, Ordering::SeqCst);
+                        }
+                        settled_items.push((index, settled));
+                    }
+                    evict_global_outcomes(&shared, &mut jobs);
+                    shared.touch(&mut jobs, id)
+                };
+
+                if let Err(err) = journal_settled_batch(&shared, id, &settled_items) {
+                    fail(err);
+                }
+                if let Some(event) = event {
+                    (shared.sink)(event);
+                }
+                shared.changed.notify_all();
+            }
+        }
+    };
+
+    if let Err(error) = workers.run(worker_count, operation) {
+        fail_job(
+            shared,
+            id,
+            &OpsError::Vfs(VfsError::Other {
+                message: format!("cannot run move batch workers: {error}"),
             }),
         );
         return false;
@@ -11855,6 +12541,43 @@ fn batch_step(
     if fast_delete {
         return delete_batch_step(workers, shared, id, indices, items, width, cache);
     }
+    let fast_move_batch = !items.is_empty()
+        && matches!(
+            policy,
+            ConflictPolicy::Ask | ConflictPolicy::Skip | ConflictPolicy::Fail
+        )
+        && items.iter().all(|item| {
+            item.action() == crate::ItemAction::MoveEntry
+                && item.source().is_some()
+                && !item.has_named_target()
+                && item.expected_source_kind().is_none()
+        })
+        && shared
+            .provider
+            .rename_batch(&[], helm_vfs::RenameBatchOptions::default(), false, &|| {
+                false
+            })
+            .is_some()
+        && lock(&shared.jobs).get(&id).is_some_and(|record| {
+            record.reviewed.is_none()
+                && !record.spec.transfer_options.verify
+                && !indices
+                    .iter()
+                    .any(|idx| record.recovered_in_flight.contains(idx))
+        });
+    if fast_move_batch {
+        return move_batch_step(
+            workers,
+            shared,
+            id,
+            indices,
+            items,
+            width,
+            policy,
+            durable_undo_provider,
+            cache,
+        );
+    }
     let fast_copy_batch = !items.is_empty()
         && matches!(
             policy,
@@ -11863,7 +12586,15 @@ fn batch_step(
         && items
             .iter()
             .all(|item| item.action() == crate::ItemAction::CopyFile && item.source().is_some())
-        && shared.provider.capabilities().fast_copy
+        && items.first().is_some_and(|first| {
+            first.source().is_some_and(|src| {
+                cache
+                    .capabilities_at(shared, src)
+                    .is_ok_and(|c| c.fast_copy)
+            }) && cache
+                .capabilities_at(shared, first.target())
+                .is_ok_and(|c| c.fast_copy)
+        })
         && lock(&shared.global_rate).is_none()
         && shared
             .provider

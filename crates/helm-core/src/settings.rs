@@ -1368,10 +1368,19 @@ impl Default for FavoritesSettings {
     }
 }
 
+#[derive(Debug, Clone)]
+struct CachedSettings {
+    /// `None` when the file did not exist (`NotFound`), or `Some((mtime, len))`
+    /// when loaded from disk.
+    stamp: Option<(Option<std::time::SystemTime>, u64)>,
+    settings: Settings,
+}
+
 /// Durable TOML store for [`Settings`].
 #[derive(Debug, Clone)]
 pub struct SettingsStore {
     path: PathBuf,
+    cache: std::sync::Arc<std::sync::Mutex<Option<CachedSettings>>>,
 }
 
 /// Default on-disk path: `<data_dir>/settings.toml`.
@@ -1386,7 +1395,10 @@ pub fn default_path() -> Result<PathBuf, SettingsError> {
 impl SettingsStore {
     /// Store backed by an injectable path (tests, custom locations).
     pub fn at(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            cache: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        }
     }
 
     /// Store at [`default_path`].
@@ -1412,11 +1424,9 @@ impl SettingsStore {
     /// Load settings. A missing file yields [`Settings::default`]; a
     /// malformed or wrong-version file fails fast.
     pub fn load(&self) -> Result<Settings, SettingsError> {
-        let raw = match std::fs::read_to_string(&self.path) {
-            Ok(raw) => raw,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Settings::default());
-            }
+        let current_stamp = match std::fs::metadata(&self.path) {
+            Ok(meta) => Some((meta.modified().ok(), meta.len())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => {
                 return Err(SettingsError::Io {
                     path: self.path.display().to_string(),
@@ -1424,7 +1434,55 @@ impl SettingsStore {
                 });
             }
         };
-        parse_settings_toml(&self.path, &raw)
+        {
+            let guard = self
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(cached) = guard.as_ref() {
+                let stamp_usable = current_stamp
+                    .as_ref()
+                    .is_none_or(|(mtime, _)| mtime.is_some());
+                if stamp_usable && cached.stamp == current_stamp {
+                    return Ok(cached.settings.clone());
+                }
+            }
+        }
+        let parsed = if current_stamp.is_none() {
+            Settings::default()
+        } else {
+            let raw = match std::fs::read_to_string(&self.path) {
+                Ok(raw) => raw,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let defaults = Settings::default();
+                    let mut guard = self
+                        .cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    *guard = Some(CachedSettings {
+                        stamp: None,
+                        settings: defaults.clone(),
+                    });
+                    return Ok(defaults);
+                }
+                Err(e) => {
+                    return Err(SettingsError::Io {
+                        path: self.path.display().to_string(),
+                        reason: e.to_string(),
+                    });
+                }
+            };
+            parse_settings_toml(&self.path, &raw)?
+        };
+        let mut guard = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = Some(CachedSettings {
+            stamp: current_stamp,
+            settings: parsed.clone(),
+        });
+        Ok(parsed)
     }
 
     /// Persist settings atomically: write a temp file next to the target,
@@ -1544,7 +1602,15 @@ impl SettingsStore {
         std::fs::rename(&tmp, &self.path).map_err(|e| SettingsError::Io {
             path: self.path.display().to_string(),
             reason: e.to_string(),
-        })
+        })?;
+        // Invalidate cached parse so the next load sees the freshly saved file
+        // even on coarse-mtime filesystems.
+        let mut guard = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = None;
+        Ok(())
     }
 
     /// Parse `source` and save it only when it is valid. A refusal leaves the

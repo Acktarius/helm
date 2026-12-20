@@ -292,7 +292,7 @@ fn evict_over_limits(
 /// Every backup the journal still owns for `job`, ready entry or barrier.
 fn job_backups(shared: &Shared, job: JobId) -> Vec<BackupOwnership> {
     lock(&shared.known_backups)
-        .iter()
+        .values()
         .filter(|backup| backup.ownership.source_job_id() == job)
         .map(|backup| backup.ownership.clone())
         .collect()
@@ -438,8 +438,10 @@ pub(super) fn refresh_preserved_targets_after_undo(shared: &Arc<Shared>, undone:
     if undone.preserved_targets().is_empty() {
         return;
     }
-    let mut updates: Vec<(EffectPath, helm_vfs::MutationProof, helm_vfs::MutationProof)> =
-        Vec::new();
+    let mut updates: std::collections::HashMap<
+        (EffectPath, helm_vfs::MutationProof),
+        helm_vfs::MutationProof,
+    > = std::collections::HashMap::new();
     for guard in undone.preserved_targets() {
         if compute_preserved_digest(&*shared.provider, guard.target.path())
             != Some(guard.content_digest)
@@ -463,7 +465,7 @@ pub(super) fn refresh_preserved_targets_after_undo(shared: &Arc<Shared>, undone:
             continue;
         };
         if fresh_proof != guard.prior_proof {
-            updates.push((guard.target.clone(), guard.prior_proof, fresh_proof));
+            updates.insert((guard.target.clone(), guard.prior_proof), fresh_proof);
         }
     }
     if updates.is_empty() {
@@ -478,11 +480,7 @@ pub(super) fn refresh_preserved_targets_after_undo(shared: &Arc<Shared>, undone:
                 continue;
             };
             let mut updated = receipt.clone();
-            let mut changed = false;
-            for (target, prior_proof, fresh_proof) in &updates {
-                changed |= updated.replace_target_proof(target, prior_proof, *fresh_proof);
-            }
-            if changed {
+            if updated.replace_target_proofs(&updates) {
                 refreshed_entries.push((updated, entry.backup_bytes()));
             }
         }

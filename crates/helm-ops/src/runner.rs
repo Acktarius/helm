@@ -495,6 +495,27 @@ pub(crate) fn copy_batch_done(
     Executed::Done { bytes, mutations }
 }
 
+/// Build an [`Executed::Done`] outcome for a no-replace same-provider leaf move
+/// published by [`helm_vfs::VfsProvider::rename_batch`], matching `execute_move`.
+pub(crate) fn move_batch_done(
+    source: &VPath,
+    target: &VPath,
+    bytes: u64,
+    identity: Option<String>,
+) -> Executed {
+    let mutations = match identity.and_then(|id| RelocationIdentity::new(id).ok()) {
+        Some(identity) => vec![ItemMutation::Relocated {
+            from: source.clone(),
+            to: target.clone(),
+            identity,
+        }],
+        None => vec![ItemMutation::Irreversible {
+            reason: "Move/rename Undo is unavailable on this provider".to_owned(),
+        }],
+    };
+    Executed::Done { bytes, mutations }
+}
+
 /// What happened to one item.
 #[derive(Debug)]
 pub enum Executed {
@@ -1976,6 +1997,23 @@ fn execute_create_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
 }
 
 fn execute_ensure_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
+    // Planned-free fast path: try `mkdir` directly without a pre-stat, falling
+    // back to occupant inspection only when something already exists.
+    if item.collision().is_none() {
+        match ctx.provider.mkdir(item.target()) {
+            Ok(()) => {
+                return Executed::Done {
+                    bytes: 0,
+                    mutations: created_or_unavailable(
+                        item.target(),
+                        ctx.provider.capture_mutation_proof(item.target()),
+                    ),
+                };
+            }
+            Err(VfsError::AlreadyExists { .. }) => {}
+            Err(err) => return Executed::Failed(err),
+        }
+    }
     match occupant(ctx.provider, item.target()) {
         // Already a directory: the goal state holds, and nothing was
         // destroyed to reach it. Copying a tree into a destination that
@@ -2877,7 +2915,7 @@ fn copy_bytes_generic(
         static GENERIC_COPY_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
     }
     let buf = GENERIC_COPY_BUF.with(|cell| {
-        let mut v = cell.borrow_mut().split_off(0);
+        let mut v = std::mem::take(&mut *cell.borrow_mut());
         if v.len() != CHUNK {
             v.resize(CHUNK, 0);
         }

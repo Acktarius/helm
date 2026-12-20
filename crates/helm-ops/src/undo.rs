@@ -561,35 +561,29 @@ impl UndoReceipt {
         &self.preserved_targets
     }
 
-    /// Update any `Created` or `Replaced` effect matching `(target, prior_proof)`
-    /// to `fresh_proof`. Returns whether at least one effect changed.
-    pub(crate) fn replace_target_proof(
+    /// Update any `Created`, `Replaced`, or `MovedCrossVolume` effect matching
+    /// `(target, prior_proof)` in `updates` to its fresh proof in a single
+    /// linear pass over this receipt's effects.
+    pub(crate) fn replace_target_proofs(
         &mut self,
-        target: &EffectPath,
-        prior_proof: &MutationProof,
-        fresh_proof: MutationProof,
+        updates: &std::collections::HashMap<(EffectPath, MutationProof), MutationProof>,
     ) -> bool {
+        if updates.is_empty() {
+            return false;
+        }
         let mut changed = false;
         for effect in &mut self.effects {
-            match effect {
-                UndoEffect::Created {
-                    target: effect_target,
-                    proof,
-                }
-                | UndoEffect::Replaced {
-                    target: effect_target,
-                    proof,
-                    ..
-                }
+            let (effect_target, proof) = match effect {
+                UndoEffect::Created { target, proof }
+                | UndoEffect::Replaced { target, proof, .. }
                 | UndoEffect::MovedCrossVolume {
-                    to: effect_target,
-                    proof,
-                    ..
-                } if effect_target == target && proof == prior_proof => {
-                    *proof = fresh_proof;
-                    changed = true;
-                }
-                _ => {}
+                    to: target, proof, ..
+                } => (target, proof),
+                _ => continue,
+            };
+            if let Some(&fresh_proof) = updates.get(&(effect_target.clone(), *proof)) {
+                *proof = fresh_proof;
+                changed = true;
             }
         }
         changed

@@ -370,9 +370,10 @@ struct VolumePolicy {
     recycle_dir_mtime: Option<SystemTime>,
 }
 
-fn volume_quota_cache() -> &'static Mutex<HashMap<char, CachedVolumeQuota>> {
-    static CACHE: OnceLock<Mutex<HashMap<char, CachedVolumeQuota>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+fn volume_quota_cache() -> &'static (Mutex<HashMap<char, CachedVolumeQuota>>, std::sync::Condvar) {
+    static CACHE: OnceLock<(Mutex<HashMap<char, CachedVolumeQuota>>, std::sync::Condvar)> =
+        OnceLock::new();
+    CACHE.get_or_init(|| (Mutex::new(HashMap::new()), std::sync::Condvar::new()))
 }
 
 fn note_volume_recycled_bytes(drive: char, added: u64, recycle_dir: &Path) {
@@ -380,6 +381,7 @@ fn note_volume_recycled_bytes(drive: char, added: u64, recycle_dir: &Path) {
         .ok()
         .and_then(|m| m.modified().ok());
     let mut cache = volume_quota_cache()
+        .0
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(entry) = cache.get_mut(&drive) {
@@ -401,6 +403,7 @@ fn note_volume_purged_bytes(recycle_dir: &Path, freed: u64) {
         .ok()
         .and_then(|m| m.modified().ok());
     let mut cache = volume_quota_cache()
+        .0
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(entry) = cache.get_mut(&drive) {
@@ -624,9 +627,8 @@ fn spawn_background_quota_probe(drive: char, recycle_dir: PathBuf, max_bytes: u6
             let after_mtime = fs::symlink_metadata(&recycle_dir)
                 .ok()
                 .and_then(|m| m.modified().ok());
-            let mut cache = volume_quota_cache()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (lock, cvar) = volume_quota_cache();
+            let mut cache = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(bytes) = measured {
                 let pending_added = cache.get(&drive).map_or(0, |entry| entry.pending_added);
                 cache.insert(
@@ -643,6 +645,7 @@ fn spawn_background_quota_probe(drive: char, recycle_dir: PathBuf, max_bytes: u6
             } else if let Some(entry) = cache.get_mut(&drive) {
                 entry.probe_in_flight = false;
             }
+            cvar.notify_all();
         });
 }
 
@@ -656,6 +659,7 @@ fn probe_volume_recycle(drive: char) -> Option<VolumeRecycleState> {
     let mut spawn_bg = false;
     let state = {
         let mut cache = volume_quota_cache()
+            .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(cached) = cache.get_mut(&drive) {
@@ -721,28 +725,76 @@ fn probe_volume_recycle(drive: char) -> Option<VolumeRecycleState> {
 
 fn probe_volume_recycle_fresh(drive: char) -> Option<VolumeRecycleState> {
     let policy = probe_volume_policy(drive)?;
-    let current_bytes = measure_volume_recycle_bytes(drive, &policy.recycle_dir)?;
+    let (lock, cvar) = volume_quota_cache();
+    {
+        let mut cache = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        while cache.get(&drive).is_some_and(|entry| entry.probe_in_flight) {
+            cache = cvar
+                .wait(cache)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        if let Some(cached) = cache.get(&drive) {
+            if cached.exact
+                && policy.recycle_dir_mtime.is_some()
+                && cached.recycle_dir_mtime == policy.recycle_dir_mtime
+            {
+                let remaining = policy.max_bytes.saturating_sub(cached.used_bytes);
+                if remaining == 0 {
+                    return None;
+                }
+                return Some(VolumeRecycleState {
+                    recycle_dir: policy.recycle_dir,
+                    max_bytes: policy.max_bytes,
+                    remaining_quota: remaining,
+                    exact: true,
+                });
+            }
+        }
+        cache
+            .entry(drive)
+            .and_modify(|entry| {
+                entry.probe_in_flight = true;
+                entry.pending_added = 0;
+            })
+            .or_insert(CachedVolumeQuota {
+                max_bytes: policy.max_bytes,
+                used_bytes: 0,
+                pending_added: 0,
+                recycle_dir_mtime: policy.recycle_dir_mtime,
+                exact: false,
+                probe_in_flight: true,
+            });
+    }
+    let measured = measure_volume_recycle_bytes(drive, &policy.recycle_dir);
     let after_mtime = fs::symlink_metadata(&policy.recycle_dir)
         .ok()
         .and_then(|m| m.modified().ok())
         .or(policy.recycle_dir_mtime);
-    let remaining_quota = policy.max_bytes.saturating_sub(current_bytes);
-    {
-        let mut cache = volume_quota_cache()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let remaining_quota = {
+        let mut cache = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(current_bytes) = measured else {
+            if let Some(entry) = cache.get_mut(&drive) {
+                entry.probe_in_flight = false;
+            }
+            cvar.notify_all();
+            return None;
+        };
+        let pending_added = cache.get(&drive).map_or(0, |entry| entry.pending_added);
+        let used_bytes = current_bytes.saturating_add(pending_added);
         cache.insert(
             drive,
             CachedVolumeQuota {
                 max_bytes: policy.max_bytes,
-                used_bytes: current_bytes,
+                used_bytes,
                 pending_added: 0,
                 recycle_dir_mtime: after_mtime,
                 exact: true,
                 probe_in_flight: false,
             },
         );
-    }
+        cvar.notify_all();
+        policy.max_bytes.saturating_sub(used_bytes)
+    };
     if remaining_quota == 0 {
         return None;
     }

@@ -7026,9 +7026,16 @@ function App(props: AppProps) {
       if (quickViewEnabled() && tab === activeTabId()) {
         void quickViewController?.refreshMissing();
       }
-      // The pane/tab structure can change too (a tab's `total` moves as a
-      // directory grows), so the snapshot is re-read alongside.
-      requestListingWorkspaceRefresh();
+      // Only re-read the full Workspace snapshot if this tab isn't in the
+      // current snapshot yet; `FilePanel` already updates `total` from its
+      // bounded `ListWindow` without taking the workspace lock twice per batch.
+      const currentWs = workspace.error == null ? workspace() : undefined;
+      const tabKnown = currentWs != null
+        && (currentWs.left.tabs.some((t) => t.tab === tab)
+          || currentWs.right.tabs.some((t) => t.tab === tab));
+      if (!tabKnown) {
+        requestListingWorkspaceRefresh();
+      }
     }, (tab) => {
       recordEvent();
       setGitRevisions(tab, n => (n ?? 0) + 1);

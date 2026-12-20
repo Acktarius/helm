@@ -1358,9 +1358,26 @@ fn cmp_encoded(a_wide: bool, a_bytes: &[u8], b_wide: bool, b_bytes: &[u8]) -> Or
 }
 
 fn cmp_vfs_names(a: &VfsName, b: &VfsName) -> Ordering {
-    let (aw, ab) = encode_name_buf(a);
-    let (bw, bb) = encode_name_buf(b);
-    cmp_encoded(aw, &ab, bw, &bb)
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        a.as_os_str().as_bytes().cmp(b.as_os_str().as_bytes())
+    }
+    #[cfg(windows)]
+    {
+        if let (Some(sa), Some(sb)) = (a.as_os_str().to_str(), b.as_os_str().to_str()) {
+            return sa.as_bytes().cmp(sb.as_bytes());
+        }
+        let (aw, ab) = encode_name_buf(a);
+        let (bw, bb) = encode_name_buf(b);
+        cmp_encoded(aw, &ab, bw, &bb)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let (aw, ab) = encode_name_buf(a);
+        let (bw, bb) = encode_name_buf(b);
+        cmp_encoded(aw, &ab, bw, &bb)
+    }
 }
 
 #[cfg(test)]

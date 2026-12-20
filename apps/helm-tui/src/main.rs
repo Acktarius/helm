@@ -130,24 +130,33 @@ fn run_loop(
         };
         if event::poll(poll_timeout)? {
             active_ticks = 8;
-            match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    app.handle_key(key);
-                    if let Some(status) = attached.take_status() {
-                        terminal.clear()?;
-                        app.report_attached_status(attached_terminal::describe_result(status));
+            // Drain queued input events in a bounded batch before redrawing so
+            // held arrow/PageDown keys stay crisp without one full frame per event.
+            let mut drained = 0usize;
+            loop {
+                match event::read()? {
+                    Event::Key(key) if key.kind == KeyEventKind::Press => {
+                        app.handle_key(key);
+                        if let Some(status) = attached.take_status() {
+                            terminal.clear()?;
+                            app.report_attached_status(attached_terminal::describe_result(status));
+                        }
+                        dirty = true;
                     }
-                    dirty = true;
+                    Event::Resize(width, height) => {
+                        app.handle_resize(width, height);
+                        dirty = true;
+                    }
+                    Event::FocusGained => {
+                        app.handle_focus_gained();
+                        dirty = true;
+                    }
+                    _ => {}
                 }
-                Event::Resize(width, height) => {
-                    app.handle_resize(width, height);
-                    dirty = true;
+                drained += 1;
+                if app.should_quit || drained >= 64 || !event::poll(Duration::ZERO)? {
+                    break;
                 }
-                Event::FocusGained => {
-                    app.handle_focus_gained();
-                    dirty = true;
-                }
-                _ => {}
             }
         }
     }

@@ -54,6 +54,69 @@ pub fn entry_identity(path: &Path) -> io::Result<[u64; 4]> {
     ])
 }
 
+/// Open an existing node without following a final link for an in-handle
+/// no-replace rename, reading its `FILE_ATTRIBUTE_*` bitmask and optional
+/// rename-stable identity (`[volume, low, high, birth]`, identical to
+/// [`entry_identity`]) from the same handle without a second open.
+#[cfg(windows)]
+pub fn open_for_rename(path: &Path) -> io::Result<(File, u32, Option<[u64; 4]>)> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FileBasicInfo, FileIdInfo, GetFileInformationByHandleEx, DELETE, FILE_BASIC_INFO,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    let file = fs::OpenOptions::new()
+        .access_mode(DELETE.0 | FILE_READ_ATTRIBUTES.0)
+        .share_mode(FILE_SHARE_DELETE.0 | FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)?;
+
+    let mut basic = FILE_BASIC_INFO::default();
+    // SAFETY: `file` owns a live handle; `basic` matches `FileBasicInfo`.
+    unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(file.as_raw_handle()),
+            FileBasicInfo,
+            std::ptr::from_mut(&mut basic).cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    }
+    .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))?;
+
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: `file` owns a live handle; `info` matches `FileIdInfo`.
+    let id_ok = unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(file.as_raw_handle()),
+            FileIdInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    }
+    .is_ok();
+
+    let birth = u64::try_from(basic.CreationTime).unwrap_or(0);
+    let identity = if id_ok && birth != 0 && !info.FileId.Identifier.iter().all(|byte| *byte == 0) {
+        let mut low = [0; 8];
+        low.copy_from_slice(&info.FileId.Identifier[..8]);
+        let mut high = [0; 8];
+        high.copy_from_slice(&info.FileId.Identifier[8..]);
+        Some([
+            info.VolumeSerialNumber,
+            u64::from_le_bytes(low),
+            u64::from_le_bytes(high),
+            birth,
+        ])
+    } else {
+        None
+    };
+
+    Ok((file, basic.FileAttributes, identity))
+}
+
 /// What a Windows mutation proof records about one node, read from one open
 /// handle: identity (volume serial number plus the 128-bit file ID), the
 /// attribute bits, the length, and the NTFS last-write and change times in
@@ -598,5 +661,18 @@ mod identity_tests {
         let full = super::node_info(&handle).expect("node_info");
         let light = super::node_identity(&handle).expect("node_identity");
         assert_eq!(light, (full.volume_serial, full.file_id, full.attributes));
+    }
+
+    #[test]
+    fn open_for_rename_identity_matches_entry_identity() {
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let file_path = dir.path().join("move-me.txt");
+        std::fs::write(&file_path, b"payload").expect("write");
+        let expected = super::entry_identity(&file_path).expect("entry_identity");
+        let (handle, attrs, identity) =
+            super::open_for_rename(&file_path).expect("open_for_rename");
+        assert_eq!(attrs & 0x10, 0, "regular file must not carry directory bit");
+        assert_eq!(identity, Some(expected));
+        drop(handle);
     }
 }

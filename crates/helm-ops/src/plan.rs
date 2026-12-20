@@ -1365,9 +1365,31 @@ fn scan_copy_to_with(
             level.into_iter().zip(listed)
         {
             errors.append(&mut dir_errors);
-            let probe = |path: &VPath| {
+            let existing_dest = if !absent && entries.len() >= LISTING_BATCH_MIN {
+                list_by_name(provider, &dir_target).map(|listed_dest| {
+                    listed_dest
+                        .into_iter()
+                        .map(|(name, meta)| {
+                            (
+                                name,
+                                Collision {
+                                    existing: meta.file_type,
+                                    size: meta.size,
+                                    incoming: None,
+                                    observed: None,
+                                },
+                            )
+                        })
+                        .collect::<HashMap<OsString, Collision>>()
+                })
+            } else {
+                None
+            };
+            let probe = |name: &std::ffi::OsStr, path: &VPath| {
                 if absent {
                     None
+                } else if let Some(ref listed_dest) = existing_dest {
+                    listed_dest.get(name).cloned()
                 } else {
                     look_for_collision(provider, path)
                 }
@@ -1380,7 +1402,7 @@ fn scan_copy_to_with(
 
                 match entry.metadata.file_type {
                     FileType::Dir => {
-                        let occupant = probe(&child_target);
+                        let occupant = probe(entry.name.as_os_str(), &child_target);
                         let child_absent = occupant.is_none();
                         level_dirs.push(collided(
                             PlanItem::ensure_dir(child_target.clone()),
@@ -1404,7 +1426,7 @@ fn scan_copy_to_with(
                                 },
                             });
                         } else {
-                            let occupant = probe(&child_target);
+                            let occupant = probe(entry.name.as_os_str(), &child_target);
                             level_files.push(collided(
                                 PlanItem::copy_file(
                                     child_source,
@@ -1416,7 +1438,7 @@ fn scan_copy_to_with(
                         }
                     }
                     FileType::File => {
-                        let occupant = probe(&child_target);
+                        let occupant = probe(entry.name.as_os_str(), &child_target);
                         level_files.push(collided(
                             PlanItem::copy_file(child_source, child_target, entry.metadata.size),
                             occupant,

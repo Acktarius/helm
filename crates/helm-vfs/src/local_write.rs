@@ -337,6 +337,76 @@ pub(crate) fn discard_staged(dest: &Path, dest_vpath: &VPath, tag: &StagingTag) 
     Ok(())
 }
 
+/// Remove staging artefacts for multiple tags sharing one parent directory in a
+/// single `read_dir` scan instead of re-enumerating the parent per tag.
+pub(crate) fn discard_staged_parent_batch(
+    parent: &Path,
+    entries_to_discard: &[(&VPath, &StagingTag)],
+) -> Result<()> {
+    if entries_to_discard.is_empty() {
+        return Ok(());
+    }
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => {
+            let dest_display = entries_to_discard[0].0.display();
+            return Err(VfsError::Io {
+                message: format!(
+                    "cannot scan {} for an incomplete write to {dest_display}: {err}",
+                    parent.display()
+                ),
+            });
+        }
+    };
+    let tag_map: std::collections::HashMap<&str, &VPath> = entries_to_discard
+        .iter()
+        .map(|(vpath, tag)| (tag.as_str(), *vpath))
+        .collect();
+    let tag_header = format!("{STAGING_PREFIX}{TAG_MARKER}");
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => continue,
+        };
+        let file_name = entry.file_name();
+        let bytes = file_name.as_encoded_bytes();
+        let Some(rest) = bytes.strip_prefix(tag_header.as_bytes()) else {
+            continue;
+        };
+        let Some(dot) = rest.iter().position(|&b| b == b'.') else {
+            continue;
+        };
+        let Ok(tag_str) = std::str::from_utf8(&rest[..dot]) else {
+            continue;
+        };
+        let Some(&dest_vpath) = tag_map.get(tag_str) else {
+            continue;
+        };
+        #[cfg(windows)]
+        let removal = if file_name.to_string_lossy().ends_with(".junction") {
+            helm_platform::links::discard_junction(&entry.path())
+        } else {
+            fs::remove_file(entry.path())
+        };
+        #[cfg(not(windows))]
+        let removal = fs::remove_file(entry.path());
+        match removal {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(VfsError::Io {
+                    message: format!(
+                        "cannot discard the incomplete write to {}: {err}",
+                        dest_vpath.display()
+                    ),
+                })
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Byte-wise prefix test, for the same reason [`is_staging_name`] is byte-wise:
 /// a lossy conversion can make a name whose bytes are not the prefix *render*
 /// as though it were, and this one decides whether to delete a file.

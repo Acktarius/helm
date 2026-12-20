@@ -1360,12 +1360,13 @@ impl ListingSession {
 
     /// Toggle coarse watch mode while a bulk Helm operation mutates this
     /// watched directory. Leaving coarse mode after any suppressed event
-    /// schedules one in-place background rescan.
-    pub(crate) fn set_coarse_watch(&self, active: bool) {
+    /// schedules one in-place background rescan and returns `true`.
+    pub(crate) fn set_coarse_watch(&self, active: bool) -> bool {
         let was_active = self.shared.coarse_watch.swap(active, Ordering::AcqRel);
         if was_active && !active && self.shared.coarse_watch_dirty.swap(false, Ordering::AcqRel) {
-            self.request_rescan();
+            return request_rescan(&self.shared, &self.provider, &self.path);
         }
+        false
     }
 
     #[cfg(test)]

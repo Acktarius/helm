@@ -13265,9 +13265,6 @@ impl App {
             }
             return text;
         }
-        let Ok(commands) = self.query_commands(&Query::Commands { query: None }) else {
-            return String::new();
-        };
         let mut text = String::new();
         for (id, label) in [
             ("cmdline.focus", "Command Dock"),
@@ -13283,22 +13280,15 @@ impl App {
             ("ui.quick_filter_open", "Filter"),
             ("palette.open", "Commands"),
         ] {
-            let Some(binding) =
-                commands
+            let bindings = self.keymap_bindings_for(id);
+            let Some(binding) = (if id == "cmdline.focus" {
+                bindings
                     .iter()
-                    .find(|command| command.id == id)
-                    .and_then(|command| {
-                        let bindings = &command.bindings;
-                        if id == "cmdline.focus" {
-                            bindings
-                                .iter()
-                                .find(|binding| binding.as_str() == "Ctrl+O")
-                                .or_else(|| bindings.first())
-                        } else {
-                            bindings.first()
-                        }
-                    })
-            else {
+                    .find(|binding| binding.as_str() == "Ctrl+O")
+                    .or_else(|| bindings.first())
+            } else {
+                bindings.first()
+            }) else {
                 continue;
             };
             let hint = format!("{binding} {label}");
@@ -14012,14 +14002,40 @@ impl App {
         })
     }
 
+    fn keymap_bindings_for(&self, id: &str) -> Vec<String> {
+        self.shell.with_workspace(|_ws, _reg, km| {
+            let mut chords: Vec<String> = km
+                .bindings()
+                .filter(|(_, binding)| binding.command == id)
+                .map(|(seq, _)| {
+                    seq.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .collect();
+            chords.sort();
+            chords
+        })
+    }
+
     fn with_undo_query(&self, summary: QueueSummary, width: u16) -> QueueSummary {
         match self.query_undo() {
             Ok(info) => {
-                let commands = self
-                    .query_commands(&Query::Commands { query: None })
-                    .unwrap_or_default();
-                let undo = with_undo_status(summary, &info, hint_binding(&commands, "file.undo"));
-                let redo = hint_binding(&commands, "file.redo");
+                let undo_bindings = self.keymap_bindings_for("file.undo");
+                let redo_bindings = self.keymap_bindings_for("file.redo");
+                let undo = with_undo_status(
+                    summary,
+                    &info,
+                    undo_bindings
+                        .iter()
+                        .min_by_key(|binding| binding.len())
+                        .map(String::as_str),
+                );
+                let redo = redo_bindings
+                    .iter()
+                    .min_by_key(|binding| binding.len())
+                    .map(String::as_str);
                 with_redo_status(undo, &info, redo, usize::from(width))
             }
             Err(err) => {
@@ -14599,19 +14615,6 @@ fn format_actionable_api_error(err: &ApiError) -> String {
         Some(action) if !action.is_empty() => format!("{} — {}", err.reason, action),
         _ => err.reason.clone(),
     }
-}
-
-/// The key a status hint names for `id`: its shortest live binding, so the
-/// hint stays short. For redo that is Ctrl+Y, which every terminal delivers;
-/// legacy terminals send Ctrl+Shift+Z as plain Ctrl+Z.
-fn hint_binding<'a>(commands: &'a [helm_api::CommandInfo], id: &str) -> Option<&'a str> {
-    commands
-        .iter()
-        .find(|command| command.id == id)?
-        .bindings
-        .iter()
-        .min_by_key(|binding| binding.len())
-        .map(String::as_str)
 }
 
 /// Plain text for a refused `file.undo` or `file.redo`, from its typed kind.

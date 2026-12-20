@@ -1280,11 +1280,15 @@ impl Workspace {
                 *slot = true;
             }
         }
-        for ((side, tab_index, _, _), is_active) in watched.iter().zip(active_flags.iter().copied())
+        let mut already_rescanned = vec![false; watched.len()];
+        for ((idx, (side, tab_index, _, _)), is_active) in
+            watched.iter().enumerate().zip(active_flags.iter().copied())
         {
             if let Some(tab) = self.column(*side).tab(*tab_index) {
                 if let Ok(file) = tab.file() {
-                    file.session().set_coarse_watch(is_active);
+                    if file.session().set_coarse_watch(is_active) {
+                        already_rescanned[idx] = true;
+                    }
                 }
             }
         }
@@ -1298,7 +1302,9 @@ impl Workspace {
             );
             self.bulk_watched_rescan_cursor = next_cursor;
             for idx in settled {
-                if active_flags.get(idx).copied().unwrap_or(false) {
+                if active_flags.get(idx).copied().unwrap_or(false)
+                    || already_rescanned.get(idx).copied().unwrap_or(false)
+                {
                     continue;
                 }
                 let (side, tab_index, _, _) = &watched[idx];

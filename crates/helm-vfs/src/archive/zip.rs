@@ -1257,12 +1257,10 @@ impl LocalZipUnpackIndex {
         let os_path = provider.to_os_path(archive).ok()?;
         let file = std::fs::File::open(&os_path).ok()?;
         let mut zip = ZipArchive::new(BufReader::new(file)).ok()?;
+        let mut seen = std::collections::HashSet::with_capacity(zip.len());
         let mut members = HashMap::with_capacity(zip.len());
         for i in 0..zip.len() {
             let raw = zip.by_index_raw(i).ok()?;
-            if raw.encrypted() {
-                return None;
-            }
             let is_symlink = raw
                 .unix_mode()
                 .is_some_and(|mode| (mode & 0o170000) == 0o120000);
@@ -1277,14 +1275,24 @@ impl LocalZipUnpackIndex {
             if is_dir_hint || raw.is_dir() {
                 continue;
             }
+            // Duplicate normalized member names require sequential replay order.
+            if !seen.insert(segments.clone()) {
+                return None;
+            }
+            // Skip encrypted, exotic-codec, or oversized compressed members so
+            // they fall back individually to sequential streaming instead of
+            // disabling parallel extraction for every other member in the ZIP.
+            if raw.encrypted() {
+                continue;
+            }
             let is_deflate = match raw.compression() {
                 CompressionMethod::Stored => false,
                 CompressionMethod::Deflated => true,
-                _ => return None,
+                _ => continue,
             };
             let uncompressed_size = raw.size();
             if is_deflate && uncompressed_size > PARALLEL_ZIP_COMPRESSED_MAX_BYTES {
-                return None;
+                continue;
             }
             let spec = ZipDirectSpec {
                 header_start: raw.header_start(),
@@ -1294,12 +1302,17 @@ impl LocalZipUnpackIndex {
                 is_deflate,
                 mtime: member_mtime(&raw),
             };
-            // Duplicate normalized member names require sequential replay order.
-            if members.insert(segments, spec).is_some() {
-                return None;
-            }
+            members.insert(segments, spec);
+        }
+        if members.is_empty() {
+            return None;
         }
         Some(Arc::new(Self { os_path, members }))
+    }
+
+    /// True when `segments` is directly extractable through this index.
+    pub fn contains_member(&self, segments: &[VfsName]) -> bool {
+        self.members.contains_key(segments)
     }
 }
 

@@ -64,7 +64,7 @@ fn failure_parking_never_turns_a_stash_journal_failure_into_an_item_question() {
     assert!(vfs.metadata(&vp("/out/a")).is_err());
     let backups = lock(&engine.shared.known_backups);
     assert_eq!(backups.len(), 1);
-    let ownership = &backups[0].ownership;
+    let ownership = &backups.values().next().expect("recorded backup").ownership;
     assert_eq!(ownership.source_job_id(), id);
     assert_eq!(ownership.item_index(), 0);
     assert_eq!(ownership.destination().path(), &vp("/out/a"));

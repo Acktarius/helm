@@ -1545,6 +1545,9 @@ impl ListingTable {
     /// ties on `Ext`/`Size`/`Mtime` always break by natural
     /// case-insensitive name ascending, regardless of `direction`.
     pub fn set_sort(&mut self, key: SortKey, direction: SortDirection) {
+        if self.sections.is_none() && self.sort == (key, direction) {
+            return;
+        }
         self.sections = None;
         self.sort = (key, direction);
         self.rebuild_view();
@@ -1802,11 +1805,18 @@ impl ListingTable {
             .filter(|(_, (_, occupied))| **occupied)
             .map(|(i, (name, _))| (name.clone(), EntryId(i as u32)))
             .collect();
+        let active_sort = self.display_order().0;
+        let has_sections = self.sections.is_some();
+        let mut needs_rebuild = false;
         for entry in fresh {
             match existing.remove(&entry.name) {
                 Some(id) if self.same_object(id, &entry.metadata) => {
                     let is_dir = entry.metadata.is_dir();
                     let name = entry.name;
+                    let i = id.index();
+                    let old_flags = self.columns.flags.get(i).copied();
+                    let old_size = self.columns.sizes.get(i).copied();
+                    let old_mtime = self.columns.mtimes.get(i).copied();
                     self.refresh_slot(id, &entry.metadata);
                     if is_dir {
                         if let Some(lookup) = self.known_dir_size.0.as_ref() {
@@ -1818,7 +1828,6 @@ impl ListingTable {
                                 Some((known, precision)) => (known, SizeState::from(precision)),
                                 None => (entry.metadata.size, SizeState::Unknown),
                             };
-                            let i = id.index();
                             if let Some(v) = self.columns.sizes.get_mut(i) {
                                 *v = next_size;
                             }
@@ -1827,20 +1836,40 @@ impl ListingTable {
                             }
                         }
                     }
+                    if !needs_rebuild {
+                        let flags_changed = self.columns.flags.get(i).copied() != old_flags;
+                        let sort_key_changed = match active_sort {
+                            SortKey::Size => self.columns.sizes.get(i).copied() != old_size,
+                            SortKey::Mtime => self.columns.mtimes.get(i).copied() != old_mtime,
+                            SortKey::Name | SortKey::Ext => false,
+                        };
+                        let section_changed =
+                            has_sections && self.columns.mtimes.get(i).copied() != old_mtime;
+                        if flags_changed || sort_key_changed || section_changed {
+                            needs_rebuild = true;
+                        }
+                    }
                 }
                 Some(id) => {
                     self.push_entry(entry);
                     self.remove_at(id);
+                    needs_rebuild = true;
                 }
                 None => {
                     self.push_entry(entry);
+                    needs_rebuild = true;
                 }
             }
         }
-        for id in existing.into_values() {
-            self.remove_at(id);
+        if !existing.is_empty() {
+            for id in existing.into_values() {
+                self.remove_at(id);
+            }
+            needs_rebuild = true;
         }
-        self.rebuild_view();
+        if needs_rebuild {
+            self.rebuild_view();
+        }
     }
 
     /// True when `entry` re-stats a directory row that carries a computed
@@ -1853,6 +1882,10 @@ impl ListingTable {
         &mut self,
         entry: &DirEntry,
     ) -> bool {
+        let flags = EntryFlags::from(&entry.metadata);
+        if !flags.is_dir() {
+            return false;
+        }
         let Some(idx) = self
             .columns
             .raw_names
@@ -1862,9 +1895,7 @@ impl ListingTable {
         else {
             return false;
         };
-        let flags = EntryFlags::from(&entry.metadata);
-        let keep_size = flags.is_dir()
-            && self.columns.flags.get(idx) == Some(&flags)
+        let keep_size = self.columns.flags.get(idx) == Some(&flags)
             && self
                 .columns
                 .size_state
@@ -1966,7 +1997,9 @@ impl ListingTable {
         if let Some(state) = self.columns.size_state.get_mut(idx) {
             *state = SizeState::Exact;
         }
-        self.rebuild_view();
+        if self.display_order().0 == SortKey::Size {
+            self.rebuild_view();
+        }
         true
     }
 
@@ -2042,7 +2075,7 @@ impl ListingTable {
                 }
             }
         }
-        if applied > 0 {
+        if applied > 0 && self.display_order().0 == SortKey::Size {
             self.rebuild_view();
         }
         applied

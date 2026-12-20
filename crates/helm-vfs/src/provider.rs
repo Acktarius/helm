@@ -662,6 +662,27 @@ pub struct RenamePublication {
     pub proof: Option<MutationProof>,
 }
 
+/// One file pair inside a [`VfsProvider::rename_batch`] slice.
+#[derive(Debug, Clone, Copy)]
+pub struct RenameBatchItem<'a> {
+    pub source: &'a VPath,
+    pub dest: &'a VPath,
+}
+
+/// Options shared across every item in a [`VfsProvider::rename_batch`] slice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RenameBatchOptions {
+    pub no_replace: bool,
+    pub capture_identity: bool,
+}
+
+/// Outcome of one successful rename inside [`VfsProvider::rename_batch`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RenameBatchReport {
+    /// Stable entry identity captured before renaming, when available.
+    pub identity: Option<String>,
+}
+
 /// Delete semantics for [`VfsProvider::delete`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DeleteMode {
@@ -2654,6 +2675,36 @@ pub trait VfsProvider {
             identity,
             proof: None,
         })
+    }
+
+    /// Rename a slice of same-provider leaf files in one amortized call,
+    /// reusing bound roots, parent path resolution, ancestor geometry checks,
+    /// and the mutation lock across contiguous siblings.
+    ///
+    /// Returns `None` when this provider does not implement batched renames.
+    /// When `Some(outcomes)` is returned, it has length `items.len()` with
+    /// `Some(result)` for every attempted item and `None` for any item skipped
+    /// after `stop_on_error`, `CrossDevice`, or `interrupted()`.
+    fn rename_batch(
+        &self,
+        items: &[RenameBatchItem<'_>],
+        opts: RenameBatchOptions,
+        stop_on_error: bool,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Option<Vec<Option<Result<RenameBatchReport>>>> {
+        let _ = (items, opts, stop_on_error, interrupted);
+        None
+    }
+
+    /// Discard staging artefacts for a batch of `(dest, tag)` pairs.
+    ///
+    /// Providers that scan a parent directory may override this to enumerate
+    /// each distinct parent once instead of once per tag.
+    fn discard_incomplete_batch(&self, items: &[(&VPath, &StagingTag)]) -> Result<()> {
+        for (dest, tag) in items {
+            self.discard_incomplete(dest, tag)?;
+        }
+        Ok(())
     }
 
     /// Move `from` to vacant `to` only when `from` still has `identity`.

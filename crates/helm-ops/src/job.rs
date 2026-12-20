@@ -1421,6 +1421,11 @@ impl Plan {
         &self.items
     }
 
+    /// Move the plan's items out without cloning.
+    pub(crate) fn take_items(&mut self) -> Vec<PlanItem> {
+        std::mem::take(&mut self.items)
+    }
+
     /// What the scan could not read. Non-empty means the job will do less than
     /// was asked, and the caller is entitled to know before it starts.
     pub fn scan_errors(&self) -> &[ScanError] {

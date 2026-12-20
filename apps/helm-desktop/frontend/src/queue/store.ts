@@ -656,7 +656,16 @@ export function createQueueStore(deps: {
         tasks.push(refreshTransferDetail(jobId));
       }
     } else {
-      tasks.push(refreshJobs(), refreshUndo());
+      if (knownInList && updated != null) {
+        // Patch the existing job in place instead of refetching up to 1,000
+        // History jobs via `Query::Jobs` on every state transition.
+        const nextJobs = jobs().map((entry) => (entry.id === jobId ? updated : entry));
+        setJobs(nextJobs);
+        conflict.observe(nextJobs);
+        tasks.push(refreshUndo());
+      } else {
+        tasks.push(refreshJobs(), refreshUndo());
+      }
       if (panelOpen()) {
         const active = activeWindow();
         if (active !== undefined) {

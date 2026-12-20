@@ -1261,7 +1261,9 @@ export function FilePanel(props: FilePanelProps) {
   // bounded core window lands, so keep those object identities separate.
   const positioned = createMemo(() => placeRows(rows(), held()?.offset ?? 0, null));
   const [coreSelectionSummary, setCoreSelectionSummary] = createSignal<SelectionSummary | null>(null);
-  const selectionRevision = createMemo(() => props.revision ?? 0);
+  const selectionRevision = createMemo(() =>
+    window_()?.selection_context?.revision ?? (props.revision ?? 0),
+  );
   // One summary query in flight per pane, plus one trailing: chrome identity
   // moves with every landed batch, and a query per batch sent ~150 of them
   // through the workspace lock while a 135k-entry folder streamed in.

@@ -60,8 +60,12 @@ pub(super) fn item_width(
             .max_by_key(|archive| archive.segments().len());
         let _ = (destination, each_to_separate_subdir);
         if let Some(archive) = archive {
-            if cache.local_zip_index(archive).is_some() {
-                return provider.parallel_items_between(item.target(), item.target());
+            if let Some(zip_index) = cache.local_zip_index(archive) {
+                if let Some(segments) = member.segments().strip_prefix(archive.segments()) {
+                    if zip_index.contains_member(segments) {
+                        return provider.parallel_items_between(item.target(), item.target());
+                    }
+                }
             }
         }
         return 1;

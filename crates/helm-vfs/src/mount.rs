@@ -919,6 +919,34 @@ impl VfsProvider for MountedProvider {
         provider.discard_incomplete(&relative, tag)
     }
 
+    fn discard_incomplete_batch(
+        &self,
+        items: &[(&VPath, &crate::provider::StagingTag)],
+    ) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        type DiscardGroup<'a> = (
+            Arc<dyn VfsProvider + Send + Sync>,
+            Vec<(VPath, &'a crate::provider::StagingTag)>,
+        );
+        let mut groups: Vec<DiscardGroup<'_>> = Vec::new();
+        for &(dest, tag) in items {
+            let (provider, relative) = self.route(dest)?;
+            if let Some((_, list)) = groups.iter_mut().find(|(p, _)| Arc::ptr_eq(p, &provider)) {
+                list.push((relative, tag));
+            } else {
+                groups.push((provider, vec![(relative, tag)]));
+            }
+        }
+        for (provider, list) in groups {
+            let refs: Vec<(&VPath, &crate::provider::StagingTag)> =
+                list.iter().map(|(path, tag)| (path, *tag)).collect();
+            provider.discard_incomplete_batch(&refs)?;
+        }
+        Ok(())
+    }
+
     fn fast_copy(
         &self,
         source: &VPath,
@@ -1167,6 +1195,38 @@ impl VfsProvider for MountedProvider {
             });
         }
         from_provider.rename_with_undo_facts(&from_relative, &to_relative, opts)
+    }
+
+    fn rename_batch(
+        &self,
+        items: &[crate::provider::RenameBatchItem<'_>],
+        opts: crate::provider::RenameBatchOptions,
+        stop_on_error: bool,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Option<Vec<Option<Result<crate::provider::RenameBatchReport>>>> {
+        if items.is_empty() {
+            return Some(Vec::new());
+        }
+        let first = items[0];
+        let (src_provider, _) = self.route(first.source).ok()?;
+        let (dst_provider, _) = self.route(first.dest).ok()?;
+        if !Arc::ptr_eq(&src_provider, &dst_provider) {
+            return None;
+        }
+        let mut routed_pairs: Vec<(VPath, VPath)> = Vec::with_capacity(items.len());
+        for item in items {
+            let (sp, sr) = self.route(item.source).ok()?;
+            let (dp, dr) = self.route(item.dest).ok()?;
+            if !Arc::ptr_eq(&sp, &src_provider) || !Arc::ptr_eq(&dp, &src_provider) {
+                return None;
+            }
+            routed_pairs.push((sr, dr));
+        }
+        let routed_items: Vec<crate::provider::RenameBatchItem<'_>> = routed_pairs
+            .iter()
+            .map(|(source, dest)| crate::provider::RenameBatchItem { source, dest })
+            .collect();
+        src_provider.rename_batch(&routed_items, opts, stop_on_error, interrupted)
     }
 
     fn relocate_if_identity_matches(
