@@ -116,6 +116,10 @@ impl Workspace {
                 self.pending_create_edits.pop_front();
             }
             self.pending_create_edits.push_back((job_id, path));
+            self.pending_create_edits_count.store(
+                self.pending_create_edits.len(),
+                std::sync::atomic::Ordering::Release,
+            );
         }
         Ok(())
     }
@@ -156,6 +160,10 @@ impl Workspace {
             }
         }
         self.pending_create_edits = still_running;
+        self.pending_create_edits_count.store(
+            self.pending_create_edits.len(),
+            std::sync::atomic::Ordering::Release,
+        );
     }
 
     fn open_created_file_in_editor_setting(&self) -> bool {

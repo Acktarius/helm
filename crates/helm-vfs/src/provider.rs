@@ -562,6 +562,13 @@ pub struct FastCopyOptions {
 /// Cumulative progress after one bounded segment of a [`VfsProvider::fast_copy`].
 ///
 /// One file pair inside a [`VfsProvider::copy_batch`] slice.
+/// One verified staged copy entry passed to [`VerifiedCopyBeforePublish`]:
+/// `(item_index, bytes_copied, sha256_digest)`.
+pub type VerifiedCopyEntry = (usize, u64, [u8; 32]);
+
+/// Pre-publication checkpoint callback for [`VfsProvider::copy_batch_verified`].
+pub type VerifiedCopyBeforePublish<'a> = &'a mut dyn FnMut(&[VerifiedCopyEntry]) -> Result<()>;
+
 #[derive(Debug, Clone, Copy)]
 pub struct CopyBatchItem<'a> {
     pub source: &'a VPath,
@@ -1781,6 +1788,30 @@ impl WatchStream {
         }
     }
 
+    /// Wait up to `timeout` for the next event, waking immediately when an
+    /// event arrives or the stream terminates.
+    pub fn recv_timeout(&self, timeout: std::time::Duration) -> TryRecvResult {
+        if let Some(rescan) = self.take_overflow_rescan() {
+            return TryRecvResult::Event(rescan);
+        }
+        match self.rx.recv_timeout(timeout) {
+            Ok(event) => {
+                self.diag_note_dequeue();
+                TryRecvResult::Event(event)
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => TryRecvResult::Terminated,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if let Some(rescan) = self.take_overflow_rescan() {
+                    TryRecvResult::Event(rescan)
+                } else if self.terminated.load(Ordering::Acquire) {
+                    TryRecvResult::Terminated
+                } else {
+                    TryRecvResult::Empty
+                }
+            }
+        }
+    }
+
     /// F77 diagnosis: record that one event was just dequeued — mirrors the
     /// increment [`WatchSender::send`] does on enqueue. A no-op with the
     /// feature off (inlines to nothing; no field to update).
@@ -2600,6 +2631,33 @@ pub trait VfsProvider {
         interrupted: &dyn Fn() -> bool,
     ) -> Option<Vec<Option<Result<FastCopyReport>>>> {
         let _ = (items, opts, stop_on_error, interrupted);
+        None
+    }
+
+    /// Verified variant of [`Self::copy_batch`]: stages each small file,
+    /// independently reads back the staged bytes to compare `digest_bytes`
+    /// against the source digest, invokes `before_publish` with
+    /// `(item_index, bytes_copied, digest)` for every verified staged entry
+    /// strictly BEFORE atomic no-replace publication, and then publishes under
+    /// one shared mutation lock.
+    #[allow(clippy::too_many_arguments)]
+    fn copy_batch_verified(
+        &self,
+        items: &[CopyBatchItem<'_>],
+        opts: CopyBatchOptions,
+        stop_on_error: bool,
+        interrupted: &dyn Fn() -> bool,
+        digest_bytes: &dyn Fn(&[u8]) -> [u8; 32],
+        before_publish: VerifiedCopyBeforePublish<'_>,
+    ) -> Option<Vec<Option<Result<FastCopyReport>>>> {
+        let _ = (
+            items,
+            opts,
+            stop_on_error,
+            interrupted,
+            digest_bytes,
+            before_publish,
+        );
         None
     }
 

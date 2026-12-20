@@ -19,6 +19,8 @@ interface FilePanelSortOrchestratorOptions {
   chrome?: () => PaneChromeSnapshot | null;
   window?: () => WindowResult | null;
   publish: (projection: PanelProjection, request: WindowRequest, chromeFresh: boolean) => void;
+  /** Called after an addressed pane-chrome mutation publishes so the shell can sync Workspace snapshot state. */
+  onAddressedPublished?: () => void;
   publishChrome?: (tab: number, chrome: PaneChromeSnapshot) => boolean;
   /** Resolve the full viewport window once a zero-row initial-reading probe finishes. */
   resolveFullWindow?: (total: number) => WindowRequest;
@@ -102,7 +104,13 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
       options.fail(error instanceof Error ? error.message : String(error));
     }
   };
-  const publish = (seq: number, tab: number, request: WindowRequest, projection: PanelProjection, chromeFresh = true) => {
+  const publish = (
+    seq: number,
+    tab: number,
+    request: WindowRequest,
+    projection: PanelProjection,
+    chromeFresh = true,
+  ) => {
     if (!current(seq, tab) || projection.tab !== options.tab()) return;
     settledSequence = seq;
     if (chromeFresh) windowSequence += 1;
@@ -196,11 +204,12 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
       const seq = ++sequence;
       const tab = options.tab();
       try {
-        await sortPaneByHeader(options.commandGateway, {
+        const outcome = await sortPaneByHeader(options.commandGateway, {
           pane: options.pane(), tab, refreshWorkspace: options.refreshWorkspace,
           refetch: () => fetchPanelProjection(options.queryCore, tab, request),
           publish: (projection) => publish(seq, tab, request, projection),
         }, key);
+        if (outcome === "published") options.onAddressedPublished?.();
       } catch (error) { fail(seq, tab, error); }
     },
 
@@ -208,12 +217,13 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
       const seq = ++sequence;
       const tab = options.tab();
       try {
-        await options.commandGateway.addressed({
+        const outcome = await options.commandGateway.addressed({
           pane: options.pane(), tab, refreshWorkspace: options.refreshWorkspace,
           mutation: { Execute: { id: `view.${mode}`, ...(args && { args }) } },
           refetch: () => fetchPanelProjection(options.queryCore, tab, request),
           publish: projection => publish(seq, tab, request, projection),
         });
+        if (outcome === "published") options.onAddressedPublished?.();
       } catch (error) { fail(seq, tab, error); }
     },
 
@@ -229,6 +239,9 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
           refreshWorkspace: options.refreshWorkspace,
           refetch: () => fetchPanelProjection(options.queryCore, tab, filterRequest),
           publish: (projection) => publish(seq, tab, filterRequest, projection),
+        }).then((outcome) => {
+          if (outcome === "published") options.onAddressedPublished?.();
+          return outcome;
         });
       } catch (error) {
         fail(seq, tab, error);
@@ -240,11 +253,12 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
       const seq = ++sequence;
       const tab = options.tab();
       try {
-        await navigatePaneBreadcrumb(options.commandGateway, {
+        const outcome = await navigatePaneBreadcrumb(options.commandGateway, {
           pane: options.pane(), tab, refreshWorkspace: options.refreshWorkspace,
           refetch: () => fetchPanelProjection(options.queryCore, tab, request),
           publish: (projection) => publish(seq, tab, request, projection),
         }, target);
+        if (outcome === "published") options.onAddressedPublished?.();
       } catch (error) { fail(seq, tab, error); }
     },
 
@@ -252,11 +266,13 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
       const seq = ++sequence;
       const tab = options.tab();
       try {
-        return await refreshPane(options.commandGateway, {
+        const outcome = await refreshPane(options.commandGateway, {
           pane: options.pane(), tab, refreshWorkspace: options.refreshWorkspace,
           refetch: () => fetchPanelProjection(options.queryCore, tab, request),
           publish: (projection) => publish(seq, tab, request, projection),
         });
+        if (outcome === "published") options.onAddressedPublished?.();
+        return outcome;
       } catch (error) {
         fail(seq, tab, error);
         return "failed";
@@ -267,11 +283,13 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
       const seq = ++sequence;
       const tab = options.tab();
       try {
-        return await historyBackPane(options.commandGateway, {
+        const outcome = await historyBackPane(options.commandGateway, {
           pane: options.pane(), tab, refreshWorkspace: options.refreshWorkspace,
           refetch: () => fetchPanelProjection(options.queryCore, tab, request),
           publish: (projection) => publish(seq, tab, request, projection),
         });
+        if (outcome === "published") options.onAddressedPublished?.();
+        return outcome;
       } catch (error) {
         fail(seq, tab, error);
         return "failed";
@@ -283,11 +301,13 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
       const seq = ++sequence;
       const tab = options.tab();
       try {
-        return await cancelPaneListing(options.commandGateway, {
+        const outcome = await cancelPaneListing(options.commandGateway, {
           pane: options.pane(), tab, refreshWorkspace: options.refreshWorkspace,
           refetch: () => fetchPanelProjection(options.queryCore, tab, request),
           publish: (projection) => publish(seq, tab, request, projection),
         });
+        if (outcome === "published") options.onAddressedPublished?.();
+        return outcome;
       } catch (error) {
         fail(seq, tab, error);
         return "failed";
@@ -312,11 +332,13 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
       if (tab !== options.tab()) return "stale";
       const seq = ++sequence;
       try {
-        return await close({
+        const outcome = await close({
           pane: options.pane(), tab, refreshWorkspace: options.refreshWorkspace,
           refetch: () => fetchPanelProjection(options.queryCore, tab, request),
           publish: (projection) => publish(seq, tab, request, projection),
         });
+        if (outcome === "published") options.onAddressedPublished?.();
+        return outcome;
       } catch (error) {
         // A refused close changed nothing, so it must not strand a fetch
         // that was already reading this pane: when nothing newer started,

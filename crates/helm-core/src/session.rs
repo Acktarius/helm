@@ -160,6 +160,9 @@ const WATCH_SUSTAINED_BATCH_AGE: Duration = Duration::from_millis(500);
 /// timing. See [`watch_worker_loop`]'s docs for the full determinism
 /// argument (this is the "poll-tick" the task brief calls for).
 const WATCH_POLL_TICK: Duration = Duration::from_millis(5);
+/// Idle wait when no watch events are pending so idle tabs park on the
+/// channel instead of waking every 5 ms. Wakes immediately on the next event.
+const WATCH_IDLE_WAIT: Duration = Duration::from_millis(100);
 
 /// Most watch events [`watch_worker_loop`] takes in one pass before it
 /// re-checks its flush conditions — the channel's own capacity, so one pass
@@ -3963,8 +3966,15 @@ fn watch_worker_loop(
         // backed-up channel overflowed into full rescans. Capped per pass so
         // the flush checks below still run under a flood.
         let mut idle = false;
-        for _ in 0..WATCH_DRAIN_PER_TICK {
-            match stream.try_recv() {
+        let mut waited_idle = false;
+        for drained in 0..WATCH_DRAIN_PER_TICK {
+            let received = if drained == 0 && pending.is_empty() {
+                waited_idle = true;
+                stream.recv_timeout(WATCH_IDLE_WAIT)
+            } else {
+                stream.try_recv()
+            };
+            match received {
                 TryRecvResult::Event(Ok(event)) => {
                     let now = clock.now();
                     if pending.is_empty() {
@@ -4012,7 +4022,7 @@ fn watch_worker_loop(
                 batch_opened = None;
                 shared.coarse_watch_dirty.store(true, Ordering::Release);
             }
-            if idle {
+            if idle && !waited_idle {
                 thread::sleep(WATCH_POLL_TICK);
             }
             continue;
@@ -4035,8 +4045,10 @@ fn watch_worker_loop(
             batch_opened = None;
         }
 
-        // Sleep only when caught up; with a backlog, go straight back to it.
-        if idle {
+        // Sleep only when caught up with pending debounce work; when
+        // `pending` was already empty, the next iteration blocks in
+        // `recv_timeout(WATCH_IDLE_WAIT)`.
+        if idle && !pending.is_empty() {
             thread::sleep(WATCH_POLL_TICK);
         }
     }
@@ -6555,14 +6567,26 @@ mod tests {
 
             assert_eq!(
                 session.table_rebuild_count(),
-                rebuilds_before + 1,
-                "apply_many must rebuild the view exactly once for all 500 directories"
+                rebuilds_before,
+                "apply_many under SortKey::Name must skip full view rebuilds"
             );
             assert_eq!(
                 session.generation(),
                 gen_before + 1,
                 "apply_many must bump generation exactly once for the batch"
             );
+
+            // Under SortKey::Size, a 500-directory batch must still rebuild
+            // the view at most once (never per entry).
+            session.set_sort(SortKey::Size, SortDirection::Desc);
+            let rebuilds_size_before = session.table_rebuild_count();
+            handle.apply_many(&updates);
+            assert_eq!(
+                session.table_rebuild_count(),
+                rebuilds_size_before + 1,
+                "apply_many under SortKey::Size must rebuild the view exactly once for all 500 directories"
+            );
+            session.set_sort(SortKey::Name, SortDirection::Asc);
 
             let win = session.query_window(0, 600);
             assert_eq!(win.total, 501);

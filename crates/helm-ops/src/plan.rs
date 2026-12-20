@@ -1365,13 +1365,17 @@ fn scan_copy_to_with(
             level.into_iter().zip(listed)
         {
             errors.append(&mut dir_errors);
+            let case_insensitive = !absent
+                && entries.len() >= LISTING_BATCH_MIN
+                && provider.case_insensitive_names(&dir_target);
             let existing_dest = if !absent && entries.len() >= LISTING_BATCH_MIN {
                 list_by_name(provider, &dir_target).map(|listed_dest| {
                     listed_dest
                         .into_iter()
                         .map(|(name, meta)| {
+                            let key = normalize_collision_key(name.as_os_str(), case_insensitive);
                             (
-                                name,
+                                key,
                                 Collision {
                                     existing: meta.file_type,
                                     size: meta.size,
@@ -1389,7 +1393,8 @@ fn scan_copy_to_with(
                 if absent {
                     None
                 } else if let Some(ref listed_dest) = existing_dest {
-                    listed_dest.get(name).cloned()
+                    let key = normalize_collision_key(name, case_insensitive);
+                    listed_dest.get(&key).cloned()
                 } else {
                     look_for_collision(provider, path)
                 }
@@ -1447,12 +1452,13 @@ fn scan_copy_to_with(
                 }
             }
         }
-        // Emit files at this depth (whose parent directories already exist)
-        // before sibling directories of the next depth. Sibling EnsureDirs stay
-        // contiguous for parallel directory batching, and files at every depth
-        // stay contiguous across all sibling folders for 256-item copy batches.
-        items.append(&mut level_files);
+        // Emit sibling directories at this depth before sibling files at this
+        // depth: sibling EnsureDirs stay contiguous for parallel directory
+        // batching, files at every depth stay contiguous across all sibling
+        // folders for 256-item copy batches, and every directory precedes both
+        // its sibling files and its next-level descendants.
         items.append(&mut level_dirs);
+        items.append(&mut level_files);
         level = next_level;
     }
 }
@@ -1533,19 +1539,30 @@ impl KnownEntries {
     }
 }
 
-/// One listing of `dir`, keyed by entry name; `None` if it cannot be listed
-/// (callers then fall back to per-path stats, which report the real error).
+fn normalize_collision_key(name: &std::ffi::OsStr, case_insensitive: bool) -> OsString {
+    if !case_insensitive {
+        return name.to_os_string();
+    }
+    match name.to_str() {
+        Some(text) => OsString::from(text.to_lowercase()),
+        None => name.to_os_string(),
+    }
+}
+
+/// One listing of `dir`, keyed by entry name; `None` if it cannot be listed or
+/// any entry in the stream failed (callers then fall back to per-path stats,
+/// which report the exact error and never miss occupants on partial listings).
 fn list_by_name(
     provider: &dyn VfsProvider,
     dir: &VPath,
 ) -> Option<HashMap<OsString, helm_vfs::Metadata>> {
     let stream = provider.list(dir, ListOptions::default()).ok()?;
-    Some(
-        stream
-            .filter_map(std::result::Result::ok)
-            .map(|entry| (entry.name.as_os_str().to_os_string(), entry.metadata))
-            .collect(),
-    )
+    let mut out = HashMap::new();
+    for item in stream {
+        let entry = item.ok()?;
+        out.insert(entry.name.as_os_str().to_os_string(), entry.metadata);
+    }
+    Some(out)
 }
 
 fn collided(item: PlanItem, occupant: Option<Collision>) -> PlanItem {

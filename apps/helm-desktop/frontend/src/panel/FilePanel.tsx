@@ -724,6 +724,9 @@ export function FilePanel(props: FilePanelProps) {
       projectionState.publish(projection.tab, projection.chrome, projection.window, request, chromeFresh);
       setFailure(null);
     },
+    onAddressedPublished: () => {
+      void props.refreshWorkspace().catch(() => {});
+    },
     publishChrome: (tab, nextChrome) => projectionState.publishChrome(tab, nextChrome),
     resolveFullWindow: (total) => windowFor(glideViewport(), total),
     fail: setFailure,
@@ -849,8 +852,21 @@ export function FilePanel(props: FilePanelProps) {
   // explicit. Memoized the same way, so a workspace refetch that changed
   // nothing fetches nothing. Deferred: mount belongs to `initial`.
   const chromeIdentity = createMemo(() => props.chromeIdentity);
-  createEffect(on(chromeIdentity, () =>
-    void sortOrchestrator.fetch(windowFor(currentViewport(), listingTotal())), { defer: true }));
+  createEffect(on(chromeIdentity, (identity) => {
+    // Skip duplicate full projection when the already-published chrome for this
+    // tab matches the incoming Workspace chromeIdentity (e.g. right after an
+    // addressed pane-chrome action or Enter navigation source-transition).
+    const current = chrome();
+    if (
+      current != null
+      && owningTab() === props.tab
+      && current.listing_kind !== "find_results"
+      && `${current.path}\u0000${current.listing_kind ?? ""}\u0000${current.sort_key}\u0000${current.sort_direction}` === identity
+    ) {
+      return;
+    }
+    void sortOrchestrator.fetch(windowFor(currentViewport(), listingTotal()));
+  }, { defer: true }));
   createEffect(on([tabIdentity, chromeIdentity, window_], ([, , window], previous) => {
     // Navigation also invalidates a deadline when the previous rows are
     // still visible while the next window is in flight.

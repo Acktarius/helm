@@ -216,6 +216,28 @@ pub fn create_staging_file(path: &Path) -> io::Result<std::fs::File> {
         .open(path)
 }
 
+/// Create a brand-new staging file with read, write, attribute-read, and
+/// `DELETE` access so verified small-file batches can write bytes, seek and
+/// read them back independently through the OS handle for SHA-256 verification,
+/// publish atomically via [`rename_open_handle_no_replace`], and capture the
+/// open-handle proof without opening a second handle.
+#[cfg(windows)]
+pub fn create_staging_file_rw(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use windows::Win32::Storage::FileSystem::{
+        DELETE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .access_mode(FILE_GENERIC_READ.0 | FILE_GENERIC_WRITE.0 | FILE_READ_ATTRIBUTES.0 | DELETE.0)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
+        .open(path)
+}
+
 /// Atomically rename an already-open file handle (opened with `DELETE` access)
 /// to a vacant `destination` without replacing an existing entry.
 ///

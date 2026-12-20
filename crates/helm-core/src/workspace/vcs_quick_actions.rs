@@ -31,6 +31,26 @@ pub(super) fn default_vcs_client_probe() -> Arc<dyn VcsClientProbe> {
     Arc::new(OsVcsClientProbe::new())
 }
 
+/// True when `path` is a Windows UNC share (`\\server\share` or `\\?\UNC\...`),
+/// where synchronous ancestor probes in `Query::Workspace` would stall on
+/// network filesystem stat round-trips.
+fn is_unc_os_path(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        matches!(
+            path.components().next(),
+            Some(Component::Prefix(prefix))
+                if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 pub(super) struct VcsAncestryCache {
     entries: Mutex<HashMap<TabId, (VPath, VcsAncestry)>>,
     probes: AtomicU64,
@@ -273,15 +293,20 @@ impl Workspace {
                 }
             }
         }
-        let ancestry = match self.mounts.project_os_path(path) {
-            Ok(os_path) if os_path.is_absolute() => {
-                self.vcs_ancestry_cache
-                    .probes
-                    .fetch_add(1, Ordering::Relaxed);
-                helm_vcs::detect_ancestry(&os_path)
-            }
-            _ => VcsAncestry::default(),
-        };
+        let ancestry =
+            if self.mounts.provider_kind_at(path).ok() == Some(helm_vfs::ProviderKind::Local) {
+                match self.mounts.project_os_path(path) {
+                    Ok(os_path) if os_path.is_absolute() && !is_unc_os_path(&os_path) => {
+                        self.vcs_ancestry_cache
+                            .probes
+                            .fetch_add(1, Ordering::Relaxed);
+                        helm_vcs::detect_ancestry(&os_path)
+                    }
+                    _ => VcsAncestry::default(),
+                }
+            } else {
+                VcsAncestry::default()
+            };
         if let Ok(mut guard) = self.vcs_ancestry_cache.entries.lock() {
             guard.insert(tab_id, (path.clone(), ancestry.clone()));
         }

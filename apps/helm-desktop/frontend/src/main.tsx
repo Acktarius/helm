@@ -7007,6 +7007,15 @@ function App(props: AppProps) {
       });
     });
 
+    // Trailing debounced Workspace refresh for known-tab listing invalidations:
+    // coalesces 150+ streaming batches into one trailing refresh so rescan
+    // flags (`restore_previous_available`, VCS quick actions, tab totals)
+    // always converge without flooding the workspace lock during bursts.
+    let listingWorkspaceTimer: ReturnType<typeof setTimeout> | undefined;
+    onCleanup(() => {
+      if (listingWorkspaceTimer !== undefined) clearTimeout(listingWorkspaceTimer);
+    });
+
     // Core says which tab went stale; the panel re-queries it. The tab id is
     // an address, not data — nothing rendered comes from the event itself,
     // which is what lets the shell's pump coalesce and drop them.
@@ -7026,15 +7035,24 @@ function App(props: AppProps) {
       if (quickViewEnabled() && tab === activeTabId()) {
         void quickViewController?.refreshMissing();
       }
-      // Only re-read the full Workspace snapshot if this tab isn't in the
-      // current snapshot yet; `FilePanel` already updates `total` from its
-      // bounded `ListWindow` without taking the workspace lock twice per batch.
+      // Refresh immediately if this tab isn't in the snapshot yet; otherwise
+      // coalesce bursts into one trailing refresh 250 ms after the last event.
       const currentWs = workspace.error == null ? workspace() : undefined;
       const tabKnown = currentWs != null
         && (currentWs.left.tabs.some((t) => t.tab === tab)
           || currentWs.right.tabs.some((t) => t.tab === tab));
       if (!tabKnown) {
+        if (listingWorkspaceTimer !== undefined) {
+          clearTimeout(listingWorkspaceTimer);
+          listingWorkspaceTimer = undefined;
+        }
         requestListingWorkspaceRefresh();
+      } else {
+        if (listingWorkspaceTimer !== undefined) clearTimeout(listingWorkspaceTimer);
+        listingWorkspaceTimer = setTimeout(() => {
+          listingWorkspaceTimer = undefined;
+          requestListingWorkspaceRefresh();
+        }, 250);
       }
     }, (tab) => {
       recordEvent();

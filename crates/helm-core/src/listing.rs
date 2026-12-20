@@ -858,26 +858,37 @@ impl ListingTable {
                 let rows = sort_rows_for_columns(columns, key, direction, rows);
                 rows.into_iter().map(|row| EntryId(row.id)).collect()
             };
-            let existing = std::mem::take(&mut self.view);
-            let mut merged = Vec::with_capacity(existing.len() + sorted_pending.len());
-            let mut i = 0usize;
-            let mut j = 0usize;
-            while let (Some(&a), Some(&b)) = (existing.get(i), sorted_pending.get(j)) {
-                if view_order_total(columns, key, direction, a, b) != Ordering::Greater {
-                    merged.push(a);
-                    i += 1;
-                } else {
-                    merged.push(b);
-                    j += 1;
+            if self.view.last().is_none_or(|&last| {
+                sorted_pending.first().is_some_and(|&first| {
+                    view_order_total(columns, key, direction, last, first) != Ordering::Greater
+                })
+            }) {
+                // Fast path for already-ordered streaming batches (e.g. NTFS
+                // alphabetical B-tree enumeration): append directly in O(K)
+                // without allocating or copying the existing M-element view.
+                self.view.extend_from_slice(&sorted_pending);
+            } else {
+                let existing = std::mem::take(&mut self.view);
+                let mut merged = Vec::with_capacity(existing.len() + sorted_pending.len());
+                let mut i = 0usize;
+                let mut j = 0usize;
+                while let (Some(&a), Some(&b)) = (existing.get(i), sorted_pending.get(j)) {
+                    if view_order_total(columns, key, direction, a, b) != Ordering::Greater {
+                        merged.push(a);
+                        i += 1;
+                    } else {
+                        merged.push(b);
+                        j += 1;
+                    }
                 }
+                if let Some(rest) = existing.get(i..) {
+                    merged.extend_from_slice(rest);
+                }
+                if let Some(rest) = sorted_pending.get(j..) {
+                    merged.extend_from_slice(rest);
+                }
+                self.view = merged;
             }
-            if let Some(rest) = existing.get(i..) {
-                merged.extend_from_slice(rest);
-            }
-            if let Some(rest) = sorted_pending.get(j..) {
-                merged.extend_from_slice(rest);
-            }
-            self.view = merged;
             self.rederive_filter();
         } else {
             self.merge_into_view(pending);
@@ -1843,8 +1854,9 @@ impl ListingTable {
                             SortKey::Mtime => self.columns.mtimes.get(i).copied() != old_mtime,
                             SortKey::Name | SortKey::Ext => false,
                         };
-                        let section_changed =
-                            has_sections && self.columns.mtimes.get(i).copied() != old_mtime;
+                        let section_changed = has_sections
+                            && (self.columns.mtimes.get(i).copied() != old_mtime
+                                || self.columns.sizes.get(i).copied() != old_size);
                         if flags_changed || sort_key_changed || section_changed {
                             needs_rebuild = true;
                         }
@@ -2075,8 +2087,12 @@ impl ListingTable {
                 }
             }
         }
-        if applied > 0 && self.display_order().0 == SortKey::Size {
-            self.rebuild_view();
+        if applied > 0 {
+            if self.display_order().0 == SortKey::Size {
+                self.rebuild_view();
+            } else {
+                self.invalidate_sections();
+            }
         }
         applied
     }

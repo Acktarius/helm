@@ -3907,6 +3907,62 @@ impl Journal {
         Ok(())
     }
 
+    /// Encode and write a batch of `VerifiedCopy` checkpoint records in one
+    /// buffered pass, syncing once when the accumulated count crosses
+    /// [`VERIFIED_COPY_SYNC_EVERY`].
+    pub(crate) fn verified_copy_batch(
+        &mut self,
+        job: JobId,
+        entries: &[(usize, &helm_vfs::VPath, u64, [u8; 32])],
+    ) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut buffer = Vec::with_capacity((entries.len().saturating_mul(160)).min(64 * 1024));
+        for &(index, target, bytes, digest) in entries {
+            let start = buffer.len();
+            serde_json::to_writer(
+                &mut buffer,
+                &Record::VerifiedCopy {
+                    job: job.get(),
+                    index,
+                    copy: VerifiedCopy {
+                        target: PathRecord::of(target),
+                        bytes,
+                        digest,
+                        source_proof: None,
+                    },
+                },
+            )
+            .map_err(|err| OpsError::Journal {
+                message: format!("cannot encode verified copy batch record: {err}"),
+            })?;
+            if self.format < DECISION_FORMAT_VERSION
+                && crate::native_path::encoded_overlay(&buffer[start..])
+            {
+                if start > 0 {
+                    self.write_data(&buffer[..start])?;
+                }
+                self.write_record(&Record::Version(DECISION_FORMAT_VERSION))?;
+                self.format = DECISION_FORMAT_VERSION;
+                buffer.drain(..start);
+            }
+            buffer.push(b'\n');
+            if buffer.len() >= 64 * 1024 {
+                self.write_data(&buffer)?;
+                buffer.clear();
+            }
+        }
+        if !buffer.is_empty() {
+            self.write_data(&buffer)?;
+        }
+        self.unsynced_verified_copies = self.unsynced_verified_copies.saturating_add(entries.len());
+        if self.unsynced_verified_copies >= VERIFIED_COPY_SYNC_EVERY {
+            self.sync()?;
+        }
+        Ok(())
+    }
+
     /// A plan is committed only after all Item records and Planned are synced.
     /// Bound temporary encoding storage rather than issuing one syscall per item.
     fn write_plan_items(&mut self, job: JobId, items: &[PlanItem]) -> Result<()> {

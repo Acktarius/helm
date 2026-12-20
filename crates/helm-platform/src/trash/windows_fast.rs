@@ -431,7 +431,7 @@ fn measure_recycle_bin_usage_fast(recycle_dir: &Path) -> Option<u64> {
         if wide.next() == Some(b'$' as u16)
             && matches!(wide.next(), Some(c) if c == b'I' as u16 || c == b'i' as u16)
         {
-            i_names.push(entry.name);
+            i_names.push(entry.name.to_os_string());
         }
     }
     if i_names.is_empty() {
@@ -620,7 +620,7 @@ fn measure_volume_recycle_bytes(drive: char, recycle_dir: &Path) -> Option<u64> 
 }
 
 fn spawn_background_quota_probe(drive: char, recycle_dir: PathBuf, max_bytes: u64) {
-    let _ = std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name(format!("helm-rb-quota-{drive}"))
         .spawn(move || {
             let measured = measure_volume_recycle_bytes(drive, &recycle_dir);
@@ -647,6 +647,14 @@ fn spawn_background_quota_probe(drive: char, recycle_dir: PathBuf, max_bytes: u6
             }
             cvar.notify_all();
         });
+    if spawned.is_err() {
+        let (lock, cvar) = volume_quota_cache();
+        let mut cache = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = cache.get_mut(&drive) {
+            entry.probe_in_flight = false;
+        }
+        cvar.notify_all();
+    }
 }
 
 /// Fast non-blocking volume check (< 0.2 ms): verifies Recycle Bin policy and
@@ -728,10 +736,17 @@ fn probe_volume_recycle_fresh(drive: char) -> Option<VolumeRecycleState> {
     let (lock, cvar) = volume_quota_cache();
     {
         let mut cache = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while cache.get(&drive).is_some_and(|entry| entry.probe_in_flight) {
-            cache = cvar
-                .wait(cache)
+            let remaining = deadline.checked_duration_since(std::time::Instant::now())?;
+            let (next, wait_res) = cvar
+                .wait_timeout(cache, remaining)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            cache = next;
+            if wait_res.timed_out() && cache.get(&drive).is_some_and(|entry| entry.probe_in_flight)
+            {
+                return None;
+            }
         }
         if let Some(cached) = cache.get(&drive) {
             if cached.exact
@@ -901,7 +916,7 @@ fn scan_one_dir_size(
             continue;
         }
         if entry.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
-            next_dirs.push(dir.join(&entry.name));
+            next_dirs.push(dir.join(&*entry.name));
         } else {
             local_bytes = local_bytes.saturating_add(entry.size);
             if local_bytes > limit {
@@ -984,7 +999,7 @@ fn list_parent_attrs_and_sizes(dir: &Path) -> Option<HashMap<OsString, (u32, u64
         let Ok(entry) = entry else {
             continue;
         };
-        map.insert(entry.name, (entry.attributes, entry.size));
+        map.insert(entry.name.to_os_string(), (entry.attributes, entry.size));
     }
     Some(map)
 }
@@ -1446,7 +1461,7 @@ fn fast_remove_tree_no_follow(root: &Path) -> io::Result<()> {
             let reader = crate::dir_enum::BulkDirReader::open(&dir)?;
             for entry in reader {
                 let entry = entry?;
-                let child = dir.join(&entry.name);
+                let child = dir.join(&*entry.name);
                 let is_reparse = entry.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
                 let is_dir = entry.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
                 if is_dir && !is_reparse {

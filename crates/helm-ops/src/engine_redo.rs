@@ -159,6 +159,7 @@ pub(super) fn submit(engine: &Engine, direction: Direction) -> Result<JobId> {
         direction.record_submitted(journal, id, &receipt, plan.items())
     })?;
     let record = job_record(direction, &receipt, plan.items().to_vec(), false);
+    shared.note_job_inserted(&record);
     lock(&shared.jobs).insert(id.get(), record);
     shared.bump_order();
     if journal_write(shared, |journal| direction.record_spent(journal, &receipt)).is_ok() {
@@ -361,6 +362,7 @@ pub(super) fn recover_consuming(shared: &Arc<Shared>, direction: Direction) -> R
             direction.record_submitted(journal, job, &receipt, plan.items())
         })?;
         let record = job_record(direction, &receipt, plan.items().to_vec(), true);
+        shared.note_job_inserted(&record);
         lock(&shared.jobs).insert(job.get(), record);
     }
     journal_write(shared, |journal| direction.record_spent(journal, &receipt))?;

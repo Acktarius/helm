@@ -1477,6 +1477,47 @@ impl LocalProvider {
         stop_on_error: bool,
         interrupted: &dyn Fn() -> bool,
     ) -> Option<Vec<Option<Result<FastCopyReport>>>> {
+        self.copy_batch_from_local_inner(
+            source_provider,
+            items,
+            opts,
+            stop_on_error,
+            interrupted,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn copy_batch_from_local_verified(
+        &self,
+        source_provider: &LocalProvider,
+        items: &[CopyBatchItem<'_>],
+        opts: CopyBatchOptions,
+        stop_on_error: bool,
+        interrupted: &dyn Fn() -> bool,
+        digest_bytes: &dyn Fn(&[u8]) -> [u8; 32],
+        before_publish: crate::provider::VerifiedCopyBeforePublish<'_>,
+    ) -> Option<Vec<Option<Result<FastCopyReport>>>> {
+        self.copy_batch_from_local_inner(
+            source_provider,
+            items,
+            opts,
+            stop_on_error,
+            interrupted,
+            Some((digest_bytes, before_publish)),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn copy_batch_from_local_inner(
+        &self,
+        source_provider: &LocalProvider,
+        items: &[CopyBatchItem<'_>],
+        opts: CopyBatchOptions,
+        stop_on_error: bool,
+        interrupted: &dyn Fn() -> bool,
+        mut verified: Option<crate::local_fast_copy::VerifiedBatchHooks<'_>>,
+    ) -> Option<Vec<Option<Result<FastCopyReport>>>> {
         if !self.capabilities().fast_copy || !source_provider.capabilities().fast_copy {
             return None;
         }
@@ -1598,16 +1639,42 @@ impl LocalProvider {
                 continue;
             }
 
-            let run_outcomes = crate::local_fast_copy::fast_copy_batch_siblings(
-                &src_parent_os,
-                &dst_parent_os,
-                &siblings,
-                opts,
-                &self.mutation_lock,
-                &dest_bound,
-                stop_on_error,
-                interrupted,
-            );
+            let run_outcomes = match verified.as_mut() {
+                Some((digest_fn, before_publish)) => {
+                    let mut mapped_before_publish = |entries: &[(usize, u64, [u8; 32])]| {
+                        let remapped: Vec<(usize, u64, [u8; 32])> = entries
+                            .iter()
+                            .filter_map(|&(sib_idx, bytes, digest)| {
+                                resolved_indices
+                                    .get(sib_idx)
+                                    .map(|&abs_idx| (abs_idx, bytes, digest))
+                            })
+                            .collect();
+                        before_publish(&remapped)
+                    };
+                    crate::local_fast_copy::fast_copy_batch_siblings_verified(
+                        &src_parent_os,
+                        &dst_parent_os,
+                        &siblings,
+                        opts,
+                        &self.mutation_lock,
+                        &dest_bound,
+                        stop_on_error,
+                        interrupted,
+                        (*digest_fn, &mut mapped_before_publish),
+                    )
+                }
+                None => crate::local_fast_copy::fast_copy_batch_siblings(
+                    &src_parent_os,
+                    &dst_parent_os,
+                    &siblings,
+                    opts,
+                    &self.mutation_lock,
+                    &dest_bound,
+                    stop_on_error,
+                    interrupted,
+                ),
+            };
             let mut stopped = false;
             for (abs_idx, outcome) in resolved_indices.into_iter().zip(run_outcomes) {
                 if outcome.is_none()
@@ -3388,6 +3455,26 @@ impl VfsProvider for LocalProvider {
         self.copy_batch_from_local(self, items, opts, stop_on_error, interrupted)
     }
 
+    fn copy_batch_verified(
+        &self,
+        items: &[CopyBatchItem<'_>],
+        opts: CopyBatchOptions,
+        stop_on_error: bool,
+        interrupted: &dyn Fn() -> bool,
+        digest_bytes: &dyn Fn(&[u8]) -> [u8; 32],
+        before_publish: crate::provider::VerifiedCopyBeforePublish<'_>,
+    ) -> Option<Vec<Option<Result<FastCopyReport>>>> {
+        self.copy_batch_from_local_verified(
+            self,
+            items,
+            opts,
+            stop_on_error,
+            interrupted,
+            digest_bytes,
+            before_publish,
+        )
+    }
+
     /// Removes any staging artefact left beside `dest` under `tag`.
     ///
     /// See [`VfsProvider::discard_incomplete`] for the obligations; the
@@ -3410,8 +3497,15 @@ impl VfsProvider for LocalProvider {
         let _guard = self.lock_mutations_shared()?;
         let mut by_parent: std::collections::HashMap<PathBuf, Vec<(&VPath, &StagingTag)>> =
             std::collections::HashMap::new();
+        let mut first_err: Option<VfsError> = None;
         for &(dest, tag) in items {
-            let real = self.resolve(dest)?;
+            let real = match self.resolve(dest) {
+                Ok(real) => real,
+                Err(err) => {
+                    first_err.get_or_insert(err);
+                    continue;
+                }
+            };
             if let Some(parent) = real.parent() {
                 by_parent
                     .entry(parent.to_path_buf())
@@ -3420,9 +3514,14 @@ impl VfsProvider for LocalProvider {
             }
         }
         for (parent, group) in by_parent {
-            crate::local_write::discard_staged_parent_batch(&parent, &group)?;
+            if let Err(err) = crate::local_write::discard_staged_parent_batch(&parent, &group) {
+                first_err.get_or_insert(err);
+            }
         }
-        Ok(())
+        match first_err {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 
     fn capture_mutation_proof(&self, path: &VPath) -> Result<MutationProof> {
@@ -5178,7 +5277,7 @@ fn raw_dir_entry_to_dir_entry(dir: &Path, raw: RawDirEntry) -> DirEntry {
     let file_type = if raw.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
         && raw.reparse_tag & NAME_SURROGATE != 0
     {
-        symlink_type(&dir.join(&raw.name))
+        symlink_type(&dir.join(&*raw.name))
     } else if raw.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
         FileType::Dir
     } else {
@@ -7187,7 +7286,7 @@ mod windows_bulk_listing_tests {
         let cases = [("readonly", 0x1, true, false), ("system", 0x4, false, true)];
         for (name, flags, readonly, system) in cases {
             let item = WindowsEntry::Bulk(RawDirEntry {
-                name: name.into(),
+                name: Arc::from(OsStr::new(name)),
                 attributes: flags,
                 reparse_tag: 0,
                 size: 0,

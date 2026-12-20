@@ -2,13 +2,14 @@
 
 use std::{
     cell::RefCell,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs::{File, OpenOptions},
     io,
     mem::{offset_of, size_of, size_of_val},
     os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle},
     path::Path,
     slice,
+    sync::Arc,
 };
 
 /// Default directory query batch size: 64 KiB.
@@ -63,8 +64,10 @@ use windows::Win32::{
 /// Metadata returned by the directory query itself.
 #[derive(Debug)]
 pub struct RawDirEntry {
-    /// File name relative to the directory handle.
-    pub name: OsString,
+    /// File name relative to the directory handle, allocated once directly as
+    /// `Arc<OsStr>` so callers (`VfsName::from(Arc<OsStr>)`) avoid a second
+    /// heap allocation per entry.
+    pub name: Arc<OsStr>,
     /// Native file attribute bits.
     pub attributes: u32,
     /// Native reparse tag, or zero for an ordinary entry.
@@ -292,7 +295,7 @@ fn parse_record(words: &[u64]) -> io::Result<(Option<RawDirEntry>, usize)> {
     }
     Ok((
         Some(RawDirEntry {
-            name: wide_to_os_string(name),
+            name: wide_to_arc_os_str(name),
             attributes: header.FileAttributes,
             reparse_tag: if header.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
                 header.EaSize
@@ -306,19 +309,29 @@ fn parse_record(words: &[u64]) -> io::Result<(Option<RawDirEntry>, usize)> {
     ))
 }
 
-/// Convert a UTF-16 Windows filename to [`OsString`], taking a single-pass
-/// ASCII fast path for the common case where every code unit is `< 0x80`.
+/// Convert a UTF-16 Windows filename directly into `Arc<OsStr>`, using a
+/// stack-allocated ASCII fast path so the common case allocates exactly once
+/// (for the `Arc<OsStr>` itself) instead of allocating an intermediate
+/// `Vec<u8>` / `OsString`.
 #[inline]
-fn wide_to_os_string(wide: &[u16]) -> OsString {
-    if wide.iter().all(|&unit| unit < 0x80) {
+fn wide_to_arc_os_str(wide: &[u16]) -> Arc<OsStr> {
+    if wide.len() <= 256 && wide.iter().all(|&unit| unit < 0x80) {
+        let mut stack = [0u8; 256];
+        for (dst, &unit) in stack.iter_mut().zip(wide.iter()) {
+            *dst = unit as u8;
+        }
+        // SAFETY: Every code unit was verified `< 0x80` above, so the slice is
+        // valid ASCII (and therefore valid UTF-8).
+        let ascii = unsafe { std::str::from_utf8_unchecked(&stack[..wide.len()]) };
+        Arc::from(OsStr::new(ascii))
+    } else if wide.iter().all(|&unit| unit < 0x80) {
         let mut bytes = Vec::with_capacity(wide.len());
         bytes.extend(wide.iter().map(|&unit| unit as u8));
-        // SAFETY: Every code unit was verified `< 0x80` above, so `bytes` is
-        // valid ASCII (and therefore valid UTF-8).
+        // SAFETY: Every code unit was verified `< 0x80` above.
         let ascii = unsafe { String::from_utf8_unchecked(bytes) };
-        OsString::from(ascii)
+        Arc::from(OsStr::new(&ascii))
     } else {
-        OsString::from_wide(wide)
+        Arc::from(OsString::from_wide(wide))
     }
 }
 
@@ -418,7 +431,7 @@ mod tests {
         for mut reader in readers {
             let mut actual = BTreeSet::new();
             for entry in &mut reader {
-                assert!(actual.insert(entry?.name), "duplicate entry");
+                assert!(actual.insert(entry?.name.to_os_string()), "duplicate entry");
             }
             assert_eq!(actual, expected);
             counts.push(reader.queries());
@@ -438,8 +451,8 @@ mod tests {
         let mut names = BTreeSet::from([OsString::from(dirname), OsString::from(filename)]);
         for entry in BulkDirReader::open(dir.path())? {
             let entry = entry?;
-            assert!(names.remove(&entry.name));
-            let meta = fs::symlink_metadata(dir.path().join(entry.name))?;
+            assert!(names.remove(entry.name.as_ref()));
+            let meta = fs::symlink_metadata(dir.path().join(&*entry.name))?;
             assert_eq!(entry.attributes, meta.file_attributes());
             assert_eq!(entry.size, meta.len());
             assert_eq!(entry.last_write, meta.last_write_time() as i64);
@@ -520,7 +533,7 @@ mod tests {
         symlink_dir(&target, &alias)?;
         let entries = BulkDirReader::open(&alias)?.collect::<io::Result<Vec<_>>>()?;
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].name, link.file_name().unwrap());
+        assert_eq!(&*entries[0].name, link.file_name().unwrap());
         assert_ne!(entries[0].attributes & FILE_ATTRIBUTE_REPARSE_POINT.0, 0);
         assert_ne!(entries[0].reparse_tag & 0x2000_0000, 0);
         Ok(())
@@ -584,7 +597,7 @@ mod tests {
     }
 
     #[test]
-    fn wide_to_os_string_matches_from_wide_for_ascii_unicode_and_unpaired_surrogate() {
+    fn wide_to_arc_os_str_matches_from_wide_for_ascii_unicode_and_unpaired_surrogate() {
         let cases: &[&[u16]] = &[
             &[],
             &[
@@ -601,7 +614,10 @@ mod tests {
             &[b'b' as u16, 0xD800, b'a' as u16],
         ];
         for wide in cases {
-            assert_eq!(wide_to_os_string(wide), OsString::from_wide(wide));
+            assert_eq!(
+                &*wide_to_arc_os_str(wide),
+                OsString::from_wide(wide).as_os_str()
+            );
         }
     }
 

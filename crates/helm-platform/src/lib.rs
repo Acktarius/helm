@@ -199,7 +199,7 @@ pub mod vcs_clients;
 
 #[cfg(windows)]
 pub use rename_no_replace::{
-    create_staging_file, open_sequential_read, rename_checked_directory,
+    create_staging_file, create_staging_file_rw, open_sequential_read, rename_checked_directory,
     rename_open_handle_no_replace,
 };
 pub use rename_no_replace::{

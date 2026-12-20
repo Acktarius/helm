@@ -142,6 +142,9 @@ impl ItemStreams {
             .segments()
             .strip_prefix(archive.segments())
             .ok_or_else(|| missing_member(member))?;
+        if !zip_index.contains_member(segments) {
+            return Ok(None);
+        }
         let worker = match self.zip_workers.entry(archive.clone()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
@@ -188,18 +191,20 @@ impl ItemStreams {
                 .segments()
                 .strip_prefix(archive.segments())
                 .ok_or_else(|| missing_member(member))?;
-            let worker = match self.zip_workers.entry(archive.clone()) {
-                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(LocalZipUnpackWorker::open(Arc::clone(zip_index))?)
-                }
-            };
-            let direct = worker.read_member(segments)?;
-            return Ok(Some(unpack::mount_direct_member(
-                &shared.provider,
-                member.clone(),
-                direct,
-            )));
+            if zip_index.contains_member(segments) {
+                let worker = match self.zip_workers.entry(archive.clone()) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(LocalZipUnpackWorker::open(Arc::clone(zip_index))?)
+                    }
+                };
+                let direct = worker.read_member(segments)?;
+                return Ok(Some(unpack::mount_direct_member(
+                    &shared.provider,
+                    member.clone(),
+                    direct,
+                )));
+            }
         }
         let stream = self.select_stream(shared, id, archive, index, ctx.control.clone())?;
         let drained = |bytes| report_drained(shared, id, bytes);

@@ -646,6 +646,10 @@ pub struct Workspace {
     /// Bounded queue of `file.create` jobs awaiting clean publish before
     /// launching the external editor.
     pending_create_edits: std::collections::VecDeque<(helm_api::JobId, VPath)>,
+    /// Mirror of `pending_create_edits.len()` so off-lock `Query::Job` /
+    /// `Query::Jobs` fast paths can skip acquiring the workspace mutex when no
+    /// create-and-edit launches are waiting to reconcile.
+    pending_create_edits_count: Arc<std::sync::atomic::AtomicUsize>,
     /// Most recent non-fatal post-create editor notice (e.g. non-local path).
     last_create_editor_notice: Option<helm_api::EditorNoticeSnapshot>,
     /// Monotonic sequence for [`Self::last_create_editor_notice`].
@@ -1149,6 +1153,7 @@ impl Workspace {
             editor_launcher: edit::default_editor_launcher(),
             edit_sessions: edit_session::EditSessionManager::new(),
             pending_create_edits: std::collections::VecDeque::new(),
+            pending_create_edits_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             last_create_editor_notice: None,
             next_editor_notice_seq: 1,
             terminal_launcher: terminal::default_terminal_launcher(),
@@ -1582,6 +1587,13 @@ impl Workspace {
     /// The attached operation queue, if there is one.
     pub fn engine(&self) -> Option<&std::sync::Arc<helm_ops::Engine>> {
         self.engine.as_ref()
+    }
+
+    /// Live count of pending `file.create`-and-open jobs awaiting completion.
+    /// Shared with shells so `Query::Job` / `Query::Jobs` can answer directly
+    /// against [`Self::engine`] without taking the workspace lock when zero.
+    pub fn pending_create_edits_count(&self) -> Arc<std::sync::atomic::AtomicUsize> {
+        Arc::clone(&self.pending_create_edits_count)
     }
 
     /// The shared recovery/restore generation (task 4.1) — the current value

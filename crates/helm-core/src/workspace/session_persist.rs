@@ -479,6 +479,7 @@ impl Workspace {
             editor_launcher: super::edit::default_editor_launcher(),
             edit_sessions: super::edit_session::EditSessionManager::new(),
             pending_create_edits: std::collections::VecDeque::new(),
+            pending_create_edits_count: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             last_create_editor_notice: None,
             next_editor_notice_seq: 1,
             terminal_launcher: super::terminal::default_terminal_launcher(),

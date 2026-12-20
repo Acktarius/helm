@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::fs;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -58,6 +58,22 @@ pub(crate) const SMALL_FILE_PROOF_MAX_BYTES: u64 = 64 * 1024;
 
 thread_local! {
     static SMALL_COPY_BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static VERIFY_READBACK_BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+fn with_verify_readback_buffer<R>(capacity: usize, f: impl FnOnce(&mut Vec<u8>) -> R) -> R {
+    VERIFY_READBACK_BUFFER.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        buf.clear();
+        if buf.capacity() < capacity {
+            buf.reserve(capacity);
+        }
+        let result = f(&mut buf);
+        if buf.capacity() > (SMALL_FILE_PROOF_MAX_BYTES as usize).saturating_add(4096) {
+            *buf = Vec::new();
+        }
+        result
+    })
 }
 
 fn with_small_copy_buffer<R>(capacity: usize, f: impl FnOnce(&mut Vec<u8>) -> R) -> R {
@@ -346,6 +362,61 @@ pub(crate) fn fast_copy_batch_siblings(
     stop_on_error: bool,
     interrupted: &dyn Fn() -> bool,
 ) -> Vec<Option<Result<FastCopyReport>>> {
+    fast_copy_batch_siblings_inner(
+        src_parent_os,
+        dst_parent_os,
+        siblings,
+        opts,
+        mutation_lock,
+        bound_root,
+        stop_on_error,
+        interrupted,
+        None,
+    )
+}
+
+pub(crate) type VerifiedBatchHooks<'a> = (
+    &'a dyn Fn(&[u8]) -> [u8; 32],
+    &'a mut dyn FnMut(&[(usize, u64, [u8; 32])]) -> Result<()>,
+);
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fast_copy_batch_siblings_verified(
+    src_parent_os: &Path,
+    dst_parent_os: &Path,
+    siblings: &[ResolvedCopySibling<'_>],
+    opts: CopyBatchOptions,
+    mutation_lock: &RootMutationLock,
+    bound_root: &BoundRoot,
+    stop_on_error: bool,
+    interrupted: &dyn Fn() -> bool,
+    verified: VerifiedBatchHooks<'_>,
+) -> Vec<Option<Result<FastCopyReport>>> {
+    fast_copy_batch_siblings_inner(
+        src_parent_os,
+        dst_parent_os,
+        siblings,
+        opts,
+        mutation_lock,
+        bound_root,
+        stop_on_error,
+        interrupted,
+        Some(verified),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fast_copy_batch_siblings_inner(
+    src_parent_os: &Path,
+    dst_parent_os: &Path,
+    siblings: &[ResolvedCopySibling<'_>],
+    opts: CopyBatchOptions,
+    mutation_lock: &RootMutationLock,
+    bound_root: &BoundRoot,
+    stop_on_error: bool,
+    interrupted: &dyn Fn() -> bool,
+    mut verified: Option<VerifiedBatchHooks<'_>>,
+) -> Vec<Option<Result<FastCopyReport>>> {
     let mut outcomes: Vec<Option<Result<FastCopyReport>>> = vec![None; siblings.len()];
     if siblings.is_empty() {
         return outcomes;
@@ -386,8 +457,8 @@ pub(crate) fn fast_copy_batch_siblings(
     }
 
     // Fast-write direct_new_file mode: one shared mutation lock + one root
-    // revalidation for the entire sibling slice.
-    if opts.direct_new_file && opts.no_replace && !opts.require_proof {
+    // revalidation for the entire sibling slice. Never used when verifying.
+    if verified.is_none() && opts.direct_new_file && opts.no_replace && !opts.require_proof {
         let _guard = match acquire_shared_mutation_lock(mutation_lock) {
             Ok(guard) => guard,
             Err(err) => {
@@ -452,6 +523,7 @@ pub(crate) fn fast_copy_batch_siblings(
         dest_vpath: &'a VPath,
         staged: fs::File,
         copied: u64,
+        digest: Option<[u8; 32]>,
         mtime_pinned: bool,
         hasher: Option<blake3::Hasher>,
         pre_close: Option<crate::local_undo::PreCloseProofState>,
@@ -505,17 +577,50 @@ pub(crate) fn fast_copy_batch_siblings(
             .then(crate::local_undo::file_proof_hasher);
 
         let write_res = with_small_copy_buffer(usize::try_from(len).unwrap_or(0), |bytes| {
-            source.read_to_end(bytes).map_err(|err| VfsError::Io {
-                message: format!("read source {}: {err}", item.source_os.display()),
-            })?;
+            let expected_len = usize::try_from(len).unwrap_or(0);
+            if expected_len > 0 {
+                // Single-syscall read when size is known, avoiding `read_to_end`'s
+                // extra EOF `ReadFile` call per file; fall back on concurrent shrink.
+                bytes.resize(expected_len, 0);
+                match source.read_exact(bytes) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
+                        drop(source);
+                        return Err(VfsError::FastCopyFallback {
+                            message: format!(
+                                "source {} shrank during read",
+                                item.source_os.display()
+                            ),
+                        });
+                    }
+                    Err(err) => {
+                        return Err(VfsError::Io {
+                            message: format!("read source {}: {err}", item.source_os.display()),
+                        });
+                    }
+                }
+            }
             drop(source);
+            let source_digest = verified.as_ref().map(|(digest_fn, _)| digest_fn(bytes));
             if let Some(h) = hasher.as_mut() {
                 h.update(bytes);
             }
             #[cfg(windows)]
-            let staged_open = helm_platform::create_staging_file(&staging);
+            let staged_open = if source_digest.is_some() {
+                helm_platform::create_staging_file_rw(&staging)
+            } else {
+                helm_platform::create_staging_file(&staging)
+            };
             #[cfg(not(windows))]
-            let staged_open = fs::File::create_new(&staging);
+            let staged_open = if source_digest.is_some() {
+                fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .open(&staging)
+            } else {
+                fs::File::create_new(&staging)
+            };
             let mut staged = staged_open.map_err(|err| VfsError::Io {
                 message: format!(
                     "cannot stage a fast-copy for {}: {err}",
@@ -530,11 +635,60 @@ pub(crate) fn fast_copy_batch_siblings(
                 });
             }
             let mtime_pinned = mtime.is_some_and(|t| staged.set_modified(t).is_ok());
-            Ok((staged, bytes.len() as u64, mtime_pinned))
+            if let (Some(expected_digest), Some((digest_fn, _))) =
+                (source_digest, verified.as_ref())
+            {
+                let readback_res = with_verify_readback_buffer(bytes.len(), |readback| {
+                    staged
+                        .seek(SeekFrom::Start(0))
+                        .map_err(|err| VfsError::VerifyUnreadable {
+                            path: item.dest_vpath.display(),
+                            message: format!("seek staged copy: {err}"),
+                        })?;
+                    if !bytes.is_empty() {
+                        readback.resize(bytes.len(), 0);
+                        staged
+                            .read_exact(readback)
+                            .map_err(|err| VfsError::VerifyUnreadable {
+                                path: item.dest_vpath.display(),
+                                message: format!("readback staged copy: {err}"),
+                            })?;
+                    }
+                    // Verify no trailing bytes exist beyond `bytes.len()`.
+                    let mut extra = [0u8; 1];
+                    match staged.read(&mut extra) {
+                        Ok(0) => {}
+                        Ok(_) => {
+                            return Err(VfsError::VerifyMismatch {
+                                path: item.dest_vpath.display(),
+                            });
+                        }
+                        Err(err) => {
+                            return Err(VfsError::VerifyUnreadable {
+                                path: item.dest_vpath.display(),
+                                message: format!("verify staged eof: {err}"),
+                            });
+                        }
+                    }
+                    let actual_digest = digest_fn(readback);
+                    if actual_digest != expected_digest {
+                        return Err(VfsError::VerifyMismatch {
+                            path: item.dest_vpath.display(),
+                        });
+                    }
+                    Ok(())
+                });
+                if let Err(err) = readback_res {
+                    drop(staged);
+                    let _ = fs::remove_file(&staging);
+                    return Err(err);
+                }
+            }
+            Ok((staged, bytes.len() as u64, mtime_pinned, source_digest))
         });
 
         match write_res {
-            Ok((staged, copied, mtime_pinned)) => {
+            Ok((staged, copied, mtime_pinned, digest)) => {
                 // On Windows, when `mtime_pinned` is true we capture the full
                 // proof directly from the open handle after in-handle rename;
                 // otherwise capture the pre-close ID for the post-close fallback.
@@ -550,6 +704,7 @@ pub(crate) fn fast_copy_batch_siblings(
                     dest_vpath: item.dest_vpath,
                     staged,
                     copied,
+                    digest,
                     mtime_pinned,
                     hasher,
                     pre_close,
@@ -574,6 +729,32 @@ pub(crate) fn fast_copy_batch_siblings(
             let _ = fs::remove_file(&entry.staging);
         }
     };
+
+    // Durable verification checkpoint strictly BEFORE publishing any staged
+    // file. If checkpointing fails, abandon every staging file so nothing
+    // publishes without its journaled digest.
+    if let Some((_, before_publish)) = verified.as_mut() {
+        if interrupted() {
+            cleanup_remaining(staged_entries);
+            return outcomes;
+        }
+        let checkpoints: Vec<(usize, u64, [u8; 32])> = staged_entries
+            .iter()
+            .filter_map(|entry| entry.digest.map(|digest| (entry.idx, entry.copied, digest)))
+            .collect();
+        if let Err(err) = before_publish(&checkpoints) {
+            let first_idx = staged_entries[0].idx;
+            if stop_on_error {
+                outcomes[first_idx] = Some(Err(err));
+            } else {
+                for entry in &staged_entries {
+                    outcomes[entry.idx] = Some(Err(err.clone()));
+                }
+            }
+            cleanup_remaining(staged_entries);
+            return outcomes;
+        }
+    }
 
     // Phase B (ONE shared mutation lock + ONE root revalidation + ONE post-publish geometry check).
     let mut published: Vec<StagedEntry<'_>> = Vec::with_capacity(staged_entries.len());

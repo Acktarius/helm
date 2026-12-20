@@ -931,8 +931,15 @@ impl VfsProvider for MountedProvider {
             Vec<(VPath, &'a crate::provider::StagingTag)>,
         );
         let mut groups: Vec<DiscardGroup<'_>> = Vec::new();
+        let mut first_err: Option<VfsError> = None;
         for &(dest, tag) in items {
-            let (provider, relative) = self.route(dest)?;
+            let (provider, relative) = match self.route(dest) {
+                Ok(routed) => routed,
+                Err(err) => {
+                    first_err.get_or_insert(err);
+                    continue;
+                }
+            };
             if let Some((_, list)) = groups.iter_mut().find(|(p, _)| Arc::ptr_eq(p, &provider)) {
                 list.push((relative, tag));
             } else {
@@ -942,9 +949,14 @@ impl VfsProvider for MountedProvider {
         for (provider, list) in groups {
             let refs: Vec<(&VPath, &crate::provider::StagingTag)> =
                 list.iter().map(|(path, tag)| (path, *tag)).collect();
-            provider.discard_incomplete_batch(&refs)?;
+            if let Err(err) = provider.discard_incomplete_batch(&refs) {
+                first_err.get_or_insert(err);
+            }
         }
-        Ok(())
+        match first_err {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 
     fn fast_copy(
@@ -986,6 +998,16 @@ impl VfsProvider for MountedProvider {
         if items.is_empty() {
             return Some(Vec::new());
         }
+        // Single root-mount fast path: forward directly without per-item table
+        // locks or `VPath` strip/clone allocations.
+        let single_root = self.with_table(|table| {
+            (table.mounts.len() == 1 && table.mounts[0].at.segments().is_empty())
+                .then(|| Arc::clone(&table.mounts[0].provider))
+        });
+        if let Some(provider) = single_root {
+            let local = provider.local_provider_ref()?;
+            return local.copy_batch_from_local(local, items, opts, stop_on_error, interrupted);
+        }
         let first = items[0];
         let (src_provider, _) = self.route(first.source).ok()?;
         let (dst_provider, _) = self.route(first.dest).ok()?;
@@ -1012,6 +1034,70 @@ impl VfsProvider for MountedProvider {
             })
             .collect();
         dst_local.copy_batch_from_local(src_local, &routed_items, opts, stop_on_error, interrupted)
+    }
+
+    fn copy_batch_verified(
+        &self,
+        items: &[crate::provider::CopyBatchItem<'_>],
+        opts: crate::provider::CopyBatchOptions,
+        stop_on_error: bool,
+        interrupted: &dyn Fn() -> bool,
+        digest_bytes: &dyn Fn(&[u8]) -> [u8; 32],
+        before_publish: crate::provider::VerifiedCopyBeforePublish<'_>,
+    ) -> Option<Vec<Option<Result<crate::provider::FastCopyReport>>>> {
+        if items.is_empty() {
+            return Some(Vec::new());
+        }
+        let single_root = self.with_table(|table| {
+            (table.mounts.len() == 1 && table.mounts[0].at.segments().is_empty())
+                .then(|| Arc::clone(&table.mounts[0].provider))
+        });
+        if let Some(provider) = single_root {
+            let local = provider.local_provider_ref()?;
+            return local.copy_batch_from_local_verified(
+                local,
+                items,
+                opts,
+                stop_on_error,
+                interrupted,
+                digest_bytes,
+                before_publish,
+            );
+        }
+        let first = items[0];
+        let (src_provider, _) = self.route(first.source).ok()?;
+        let (dst_provider, _) = self.route(first.dest).ok()?;
+        let (src_local, dst_local) = (
+            src_provider.local_provider_ref()?,
+            dst_provider.local_provider_ref()?,
+        );
+        let mut routed_pairs: Vec<(VPath, VPath)> = Vec::with_capacity(items.len());
+        for item in items {
+            let (sp, sr) = self.route(item.source).ok()?;
+            let (dp, dr) = self.route(item.dest).ok()?;
+            if !Arc::ptr_eq(&sp, &src_provider) || !Arc::ptr_eq(&dp, &dst_provider) {
+                return None;
+            }
+            routed_pairs.push((sr, dr));
+        }
+        let routed_items: Vec<crate::provider::CopyBatchItem<'_>> = routed_pairs
+            .iter()
+            .zip(items)
+            .map(|((source, dest), orig)| crate::provider::CopyBatchItem {
+                source,
+                dest,
+                staging_tag: orig.staging_tag,
+            })
+            .collect();
+        dst_local.copy_batch_from_local_verified(
+            src_local,
+            &routed_items,
+            opts,
+            stop_on_error,
+            interrupted,
+            digest_bytes,
+            before_publish,
+        )
     }
 
     fn capture_mutation_proof(&self, path: &VPath) -> Result<crate::provider::MutationProof> {
@@ -1206,6 +1292,13 @@ impl VfsProvider for MountedProvider {
     ) -> Option<Vec<Option<Result<crate::provider::RenameBatchReport>>>> {
         if items.is_empty() {
             return Some(Vec::new());
+        }
+        let single_root = self.with_table(|table| {
+            (table.mounts.len() == 1 && table.mounts[0].at.segments().is_empty())
+                .then(|| Arc::clone(&table.mounts[0].provider))
+        });
+        if let Some(provider) = single_root {
+            return provider.rename_batch(items, opts, stop_on_error, interrupted);
         }
         let first = items[0];
         let (src_provider, _) = self.route(first.source).ok()?;

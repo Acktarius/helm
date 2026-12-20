@@ -44,9 +44,11 @@ pub struct ShellState {
     inner: Arc<Mutex<Inner>>,
     /// Direct handle to the attached operation engine so engine-only queries
     /// (`QueueSummary`, `QueueWindow`, `TransferDetail`, `FileOutcomeWindow`,
-    /// `Undo`, `JobErrors`) and controls (`PauseJob`, `ResumeJob`, `CancelJob`)
-    /// never wait behind the workspace mutex.
+    /// `Undo`, `JobErrors`, plus `Job`/`Jobs` when no create-and-edit is
+    /// pending) and controls (`PauseJob`, `ResumeJob`, `CancelJob`) never wait
+    /// behind the workspace mutex.
     engine: Option<Arc<helm_ops::Engine>>,
+    pending_create_edits_count: Arc<std::sync::atomic::AtomicUsize>,
     favorites_notifier: Arc<Mutex<Option<FavoritesNotifier>>>,
     #[cfg(feature = "e2e-testing")]
     listing_stall_fault: Option<crate::listing_stall_autorun::ListingStallFault>,
@@ -535,10 +537,12 @@ impl ShellState {
         }
 
         let engine = workspace.engine().cloned();
+        let pending_create_edits_count = workspace.pending_create_edits_count();
 
         Ok(Self {
             favorites_notifier: Arc::new(Mutex::new(None)),
             engine,
+            pending_create_edits_count,
             inner: Arc::new(Mutex::new(Inner {
                 favorite_health_notified: workspace.favorite_health_generation(),
                 workspace,
@@ -568,6 +572,14 @@ impl ShellState {
     /// workspace-independent queries and job controls.
     pub(crate) fn engine(&self) -> Option<Arc<helm_ops::Engine>> {
         self.engine.clone()
+    }
+
+    /// Whether any `file.create`-and-open job still needs workspace
+    /// reconciliation before `Query::Job` / `Query::Jobs` can bypass the lock.
+    pub(crate) fn has_pending_create_edits(&self) -> bool {
+        self.pending_create_edits_count
+            .load(std::sync::atomic::Ordering::Acquire)
+            > 0
     }
 
     #[cfg(feature = "e2e-testing")]

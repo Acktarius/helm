@@ -94,6 +94,7 @@ pub use connections::{
 pub use dispatch::{
     commands_snapshot, handle_command, handle_command_with_keymap, handle_query,
     normalize_binding_chord, to_api_event, try_engine_command, try_engine_query,
+    try_engine_query_with_create_edits,
 };
 pub(crate) use dynamic_resolution::resolve_dynamic_pick;
 pub use dynamic_resolution::{DynamicResolutionRequest, NoIoResolution};

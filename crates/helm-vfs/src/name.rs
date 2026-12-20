@@ -26,6 +26,12 @@ impl VfsName {
     }
 }
 
+impl From<Arc<OsStr>> for VfsName {
+    fn from(inner: Arc<OsStr>) -> Self {
+        Self { inner }
+    }
+}
+
 impl From<&OsStr> for VfsName {
     fn from(s: &OsStr) -> Self {
         Self {

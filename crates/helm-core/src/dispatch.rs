@@ -1431,7 +1431,31 @@ pub fn try_engine_command(
 /// locking [`Workspace`]. Returns `None` for queries that read or reconcile
 /// workspace state.
 pub fn try_engine_query(engine: &helm_ops::Engine, query: &Query) -> Option<Result<QueryResult>> {
+    try_engine_query_with_create_edits(engine, query, true)
+}
+
+/// Like [`try_engine_query`], and also serves `Query::Jobs` and `Query::Job`
+/// off the workspace lock whenever `has_pending_create_edits` is `false` (no
+/// `file.create`-and-open launches are waiting for post-completion reconcile).
+pub fn try_engine_query_with_create_edits(
+    engine: &helm_ops::Engine,
+    query: &Query,
+    has_pending_create_edits: bool,
+) -> Option<Result<QueryResult>> {
     match query {
+        Query::Jobs if !has_pending_create_edits => Some(Ok(QueryResult::Jobs(
+            engine
+                .jobs()
+                .iter()
+                .map(|summary| to_api_job_info(summary, engine))
+                .collect(),
+        ))),
+        Query::Job { job } if !has_pending_create_edits => Some(Ok(QueryResult::Job(
+            engine
+                .job(*job)
+                .as_ref()
+                .map(|summary| to_api_job_info(summary, engine)),
+        ))),
         Query::Undo => Some(Ok(QueryResult::Undo(crate::undo_wire::undo_info(engine)))),
         Query::QueueSummary => Some(Ok(QueryResult::QueueSummary(to_api_queue_summary(
             &engine.queue_summary(),

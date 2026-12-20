@@ -464,7 +464,11 @@ pub(crate) fn ask(state: &ShellState, query: Query) -> BridgeResult<QueryResult>
     // Fast path: engine-only queries answer directly off-workspace-lock so
     // queue/progress/undo polling never stalls behind workspace mutations.
     if let Some(engine) = state.engine() {
-        if let Some(result) = helm_core::try_engine_query(&engine, &query) {
+        if let Some(result) = helm_core::try_engine_query_with_create_edits(
+            &engine,
+            &query,
+            state.has_pending_create_edits(),
+        ) {
             return result.map_err(ApiError::from);
         }
     }
@@ -583,10 +587,36 @@ pub async fn dispatch_command(
 ) -> BridgeResult<Option<QueryResult>> {
     contain_panic(async move {
         let state = app.state::<ShellState>();
+        // Fast path: Pause/Resume/Cancel answer directly against the engine
+        // without queuing behind the workspace mutex or a blocking-pool hop.
+        if let Some(engine) = state.engine() {
+            if let Some(result) = helm_core::try_engine_command(&engine, &command) {
+                return result.map_err(ApiError::from);
+            }
+        }
         let may_change_theme = crate::window_theme::command_may_change_theme(&command);
-        let result = dispatch_async(&state, command).await;
+        let result = if matches!(command, Command::ConfirmTransfer { .. }) {
+            dispatch_async(&state, command).await
+        } else {
+            let app_for_blocking = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                dispatch(&app_for_blocking.state::<ShellState>(), command)
+            })
+            .await
+            .map_err(|error| ApiError {
+                kind: helm_api::ApiErrorKind::Ops,
+                target: None,
+                reason: format!("Command worker failed: {error}"),
+                action: Some("Try again.".into()),
+            })?
+        };
         if result.is_ok() && may_change_theme {
-            if let Some(theme) = current_theme(&state) {
+            let app_for_theme = app.clone();
+            if let Ok(Some(theme)) = tauri::async_runtime::spawn_blocking(move || {
+                current_theme(&app_for_theme.state::<ShellState>())
+            })
+            .await
+            {
                 crate::window_theme::sync_app(&app, theme);
             }
         }
@@ -685,7 +715,41 @@ pub(crate) async fn dispatch_async(
 /// Answer one [`Query`] against the workspace.
 #[tauri::command]
 pub async fn run_query(app: tauri::AppHandle, query: Query) -> BridgeResult<QueryResult> {
-    contain_panic(async move { ask_async(&app.state::<ShellState>(), query).await }).await
+    contain_panic(async move {
+        let state = app.state::<ShellState>();
+        if let Some(engine) = state.engine() {
+            if let Some(result) = helm_core::try_engine_query_with_create_edits(
+                &engine,
+                &query,
+                state.has_pending_create_edits(),
+            ) {
+                return result.map_err(ApiError::from);
+            }
+        }
+        if matches!(
+            query,
+            Query::LinkOptions
+                | Query::PrepareDroppedFavorite { .. }
+                | Query::ValidateTransfer { .. }
+                | Query::DeveloperStorage { .. }
+                | Query::ManagedScan { .. }
+                | Query::ManagedIntake { .. }
+        ) {
+            return ask_async(&state, query).await;
+        }
+        let app_for_blocking = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            ask(&app_for_blocking.state::<ShellState>(), query)
+        })
+        .await
+        .map_err(|error| ApiError {
+            kind: helm_api::ApiErrorKind::Ops,
+            target: None,
+            reason: format!("Query worker failed: {error}"),
+            action: Some("Try again.".into()),
+        })?
+    })
+    .await
 }
 
 /// Admit provider work under the short workspace lock before scheduling it.
