@@ -337,42 +337,59 @@ fn reg_read_dword(subkey: &str, value_name: &str) -> Option<u32> {
 /// Local fixed NTFS/ReFS Recycle Bin target for one drive letter.
 struct VolumeRecycleState {
     recycle_dir: PathBuf,
+    max_bytes: u64,
     remaining_quota: u64,
+    /// Whether `remaining_quota` reflects an exact `$Recycle.Bin` measurement
+    /// (true) or a provisional cold-start ceiling while the background scan runs.
+    exact: bool,
 }
+
+/// Items up to this size (and <= 1/16 of `MaxCapacity`) proceed immediately on
+/// a cold cache while a single background thread measures exact `$Recycle.Bin`
+/// usage, so deleting a handful of files never stalls for seconds behind a
+/// populated Recycle Bin.
+const PROVISIONAL_ITEM_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone)]
 struct CachedVolumeQuota {
-    recycle_dir: PathBuf,
     max_bytes: u64,
     used_bytes: u64,
-    sampled_at: Instant,
-    /// Last time a Helm recycle batch updated this drive's accounting. Keeps
-    /// active multi-batch recycle jobs from re-scanning tens of thousands of
-    /// `$I*` files mid-job when `VOLUME_QUOTA_TTL` elapses.
-    last_activity_at: Instant,
+    /// Bytes recycled by Helm while a background scan was in flight.
+    pending_added: u64,
+    /// `last_write_time` of `$Recycle.Bin\<SID>` matching `used_bytes`.
+    recycle_dir_mtime: Option<SystemTime>,
+    /// True once an exact `$Recycle.Bin` measurement completed.
+    exact: bool,
+    /// True while a background probe thread is measuring this drive.
+    probe_in_flight: bool,
 }
 
-/// How long an idle volume's Recycle Bin policy & usage estimate stays cached
-/// across batches (re-probed immediately if an item exceeds remaining quota).
-const VOLUME_QUOTA_TTL: Duration = Duration::from_secs(10);
-
-/// Consecutive batches within this gap keep reusing the operation's atomic
-/// quota accounting up to `ACTIVE_RECYCLE_MAX_AGE`.
-const ACTIVE_RECYCLE_IDLE_TTL: Duration = Duration::from_secs(2);
-const ACTIVE_RECYCLE_MAX_AGE: Duration = Duration::from_secs(120);
+struct VolumePolicy {
+    recycle_dir: PathBuf,
+    max_bytes: u64,
+    recycle_dir_mtime: Option<SystemTime>,
+}
 
 fn volume_quota_cache() -> &'static Mutex<HashMap<char, CachedVolumeQuota>> {
     static CACHE: OnceLock<Mutex<HashMap<char, CachedVolumeQuota>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn note_volume_recycled_bytes(drive: char, added: u64) {
+fn note_volume_recycled_bytes(drive: char, added: u64, recycle_dir: &Path) {
+    let new_mtime = fs::symlink_metadata(recycle_dir)
+        .ok()
+        .and_then(|m| m.modified().ok());
     let mut cache = volume_quota_cache()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(entry) = cache.get_mut(&drive) {
         entry.used_bytes = entry.used_bytes.saturating_add(added);
-        entry.last_activity_at = Instant::now();
+        if entry.probe_in_flight {
+            entry.pending_added = entry.pending_added.saturating_add(added);
+        }
+        if new_mtime.is_some() {
+            entry.recycle_dir_mtime = new_mtime;
+        }
     }
 }
 
@@ -380,11 +397,17 @@ fn note_volume_purged_bytes(recycle_dir: &Path, freed: u64) {
     let Some(drive) = extract_drive_root(recycle_dir) else {
         return;
     };
+    let new_mtime = fs::symlink_metadata(recycle_dir)
+        .ok()
+        .and_then(|m| m.modified().ok());
     let mut cache = volume_quota_cache()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(entry) = cache.get_mut(&drive) {
         entry.used_bytes = entry.used_bytes.saturating_sub(freed);
+        if new_mtime.is_some() {
+            entry.recycle_dir_mtime = new_mtime;
+        }
     }
 }
 
@@ -480,33 +503,7 @@ fn is_inside_recycle_bin(dos_path: &Path) -> bool {
     })
 }
 
-fn probe_volume_recycle(drive: char) -> Option<VolumeRecycleState> {
-    let now = Instant::now();
-    {
-        let cache = volume_quota_cache()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(cached) = cache.get(&drive) {
-            let since_sample = now.saturating_duration_since(cached.sampled_at);
-            let since_activity = now.saturating_duration_since(cached.last_activity_at);
-            let fresh = since_sample < VOLUME_QUOTA_TTL
-                || (since_activity < ACTIVE_RECYCLE_IDLE_TTL
-                    && since_sample < ACTIVE_RECYCLE_MAX_AGE);
-            if fresh {
-                let remaining = cached.max_bytes.saturating_sub(cached.used_bytes);
-                if remaining > 0 {
-                    return Some(VolumeRecycleState {
-                        recycle_dir: cached.recycle_dir.clone(),
-                        remaining_quota: remaining,
-                    });
-                }
-            }
-        }
-    }
-    probe_volume_recycle_fresh(drive)
-}
-
-fn probe_volume_recycle_fresh(drive: char) -> Option<VolumeRecycleState> {
+fn probe_volume_policy(drive: char) -> Option<VolumePolicy> {
     let sid = current_user_sid()?;
     let root_str = format!("{drive}:\\");
     let root_w = to_wide_nul_str(&root_str);
@@ -590,41 +587,159 @@ fn probe_volume_recycle_fresh(drive: char) -> Option<VolumeRecycleState> {
     // Require an already-initialized `$Recycle.Bin\<SID>` folder so Windows
     // always owns initial creation, ACLs, and `desktop.ini`.
     let recycle_dir = PathBuf::from(format!("{drive}:\\$Recycle.Bin\\{sid}"));
-    if !fs::symlink_metadata(&recycle_dir).is_ok_and(|m| m.is_dir()) {
+    let rb_meta = fs::symlink_metadata(&recycle_dir).ok()?;
+    if !rb_meta.is_dir() {
         return None;
     }
+    Some(VolumePolicy {
+        recycle_dir,
+        max_bytes,
+        recycle_dir_mtime: rb_meta.modified().ok(),
+    })
+}
 
-    // Measure current Recycle Bin usage directly via parallel `$I*` header
-    // reads, falling back to `SHQueryRecycleBinW` only if direct reading fails.
-    let current_bytes = match measure_recycle_bin_usage_fast(&recycle_dir) {
-        Some(bytes) => bytes,
-        None => {
-            let mut rb_info = SHQUERYRBINFO {
-                cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32,
-                i64Size: 0,
-                i64NumItems: 0,
-            };
-            // SAFETY: `root_w` is NUL-terminated UTF-16 and `rb_info.cbSize` is initialized.
-            if unsafe { SHQueryRecycleBinW(PCWSTR(root_w.as_ptr()), &mut rb_info) }.is_err() {
-                return None;
+fn measure_volume_recycle_bytes(drive: char, recycle_dir: &Path) -> Option<u64> {
+    if let Some(bytes) = measure_recycle_bin_usage_fast(recycle_dir) {
+        return Some(bytes);
+    }
+    let root_str = format!("{drive}:\\");
+    let root_w = to_wide_nul_str(&root_str);
+    let mut rb_info = SHQUERYRBINFO {
+        cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32,
+        i64Size: 0,
+        i64NumItems: 0,
+    };
+    // SAFETY: `root_w` is NUL-terminated UTF-16 and `rb_info.cbSize` is initialized.
+    if unsafe { SHQueryRecycleBinW(PCWSTR(root_w.as_ptr()), &mut rb_info) }.is_err() {
+        return None;
+    }
+    Some(u64::try_from(rb_info.i64Size).unwrap_or(u64::MAX))
+}
+
+fn spawn_background_quota_probe(drive: char, recycle_dir: PathBuf, max_bytes: u64) {
+    let _ = std::thread::Builder::new()
+        .name(format!("helm-rb-quota-{drive}"))
+        .spawn(move || {
+            let measured = measure_volume_recycle_bytes(drive, &recycle_dir);
+            let after_mtime = fs::symlink_metadata(&recycle_dir)
+                .ok()
+                .and_then(|m| m.modified().ok());
+            let mut cache = volume_quota_cache()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(bytes) = measured {
+                let pending_added = cache.get(&drive).map_or(0, |entry| entry.pending_added);
+                cache.insert(
+                    drive,
+                    CachedVolumeQuota {
+                        max_bytes,
+                        used_bytes: bytes.saturating_add(pending_added),
+                        pending_added: 0,
+                        recycle_dir_mtime: after_mtime,
+                        exact: true,
+                        probe_in_flight: false,
+                    },
+                );
+            } else if let Some(entry) = cache.get_mut(&drive) {
+                entry.probe_in_flight = false;
             }
-            u64::try_from(rb_info.i64Size).unwrap_or(u64::MAX)
+        });
+}
+
+/// Fast non-blocking volume check (< 0.2 ms): verifies Recycle Bin policy and
+/// directory presence synchronously, reuses the exact cached usage whenever
+/// `$Recycle.Bin\<SID>`'s modification time is unchanged, and starts a single
+/// background usage scan on cold start or external modification so deleting a
+/// few files never stalls behind a heavily populated Recycle Bin.
+fn probe_volume_recycle(drive: char) -> Option<VolumeRecycleState> {
+    let policy = probe_volume_policy(drive)?;
+    let mut spawn_bg = false;
+    let state = {
+        let mut cache = volume_quota_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(cached) = cache.get_mut(&drive) {
+            cached.max_bytes = policy.max_bytes;
+            let mtime_unchanged = policy.recycle_dir_mtime.is_some()
+                && cached.recycle_dir_mtime == policy.recycle_dir_mtime;
+            if cached.exact && mtime_unchanged {
+                let remaining = policy.max_bytes.saturating_sub(cached.used_bytes);
+                if remaining == 0 {
+                    return None;
+                }
+                return Some(VolumeRecycleState {
+                    recycle_dir: policy.recycle_dir,
+                    max_bytes: policy.max_bytes,
+                    remaining_quota: remaining,
+                    exact: true,
+                });
+            }
+            if !cached.probe_in_flight {
+                cached.probe_in_flight = true;
+                cached.pending_added = 0;
+                cached.exact = false;
+                cached.recycle_dir_mtime = policy.recycle_dir_mtime;
+                spawn_bg = true;
+            }
+            let remaining = policy.max_bytes.saturating_sub(cached.used_bytes);
+            VolumeRecycleState {
+                recycle_dir: policy.recycle_dir.clone(),
+                max_bytes: policy.max_bytes,
+                remaining_quota: if cached.exact {
+                    remaining
+                } else {
+                    policy.max_bytes
+                },
+                exact: false,
+            }
+        } else {
+            cache.insert(
+                drive,
+                CachedVolumeQuota {
+                    max_bytes: policy.max_bytes,
+                    used_bytes: 0,
+                    pending_added: 0,
+                    recycle_dir_mtime: policy.recycle_dir_mtime,
+                    exact: false,
+                    probe_in_flight: true,
+                },
+            );
+            spawn_bg = true;
+            VolumeRecycleState {
+                recycle_dir: policy.recycle_dir.clone(),
+                max_bytes: policy.max_bytes,
+                remaining_quota: policy.max_bytes,
+                exact: false,
+            }
         }
     };
-    let remaining_quota = max_bytes.saturating_sub(current_bytes);
+    if spawn_bg {
+        spawn_background_quota_probe(drive, policy.recycle_dir, policy.max_bytes);
+    }
+    Some(state)
+}
+
+fn probe_volume_recycle_fresh(drive: char) -> Option<VolumeRecycleState> {
+    let policy = probe_volume_policy(drive)?;
+    let current_bytes = measure_volume_recycle_bytes(drive, &policy.recycle_dir)?;
+    let after_mtime = fs::symlink_metadata(&policy.recycle_dir)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .or(policy.recycle_dir_mtime);
+    let remaining_quota = policy.max_bytes.saturating_sub(current_bytes);
     {
         let mut cache = volume_quota_cache()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let now = Instant::now();
         cache.insert(
             drive,
             CachedVolumeQuota {
-                recycle_dir: recycle_dir.clone(),
-                max_bytes,
+                max_bytes: policy.max_bytes,
                 used_bytes: current_bytes,
-                sampled_at: now,
-                last_activity_at: now,
+                pending_added: 0,
+                recycle_dir_mtime: after_mtime,
+                exact: true,
+                probe_in_flight: false,
             },
         );
     }
@@ -633,9 +748,15 @@ fn probe_volume_recycle_fresh(drive: char) -> Option<VolumeRecycleState> {
     }
 
     Some(VolumeRecycleState {
-        recycle_dir,
+        recycle_dir: policy.recycle_dir,
+        max_bytes: policy.max_bytes,
         remaining_quota,
+        exact: true,
     })
+}
+
+fn needs_exact_quota_check(item_size: u64, max_bytes: u64) -> bool {
+    item_size > PROVISIONAL_ITEM_MAX_BYTES || item_size > max_bytes / 16
 }
 
 /// Measure a real directory's recursive byte size using `BulkDirReader`,
@@ -954,8 +1075,14 @@ fn try_recycle_one(
         file_size
     };
 
-    if item_size > vol_state.remaining_quota {
-        // Re-probe fresh once in case items were purged externally since caching.
+    if item_size > vol_state.max_bytes {
+        return None;
+    }
+    if (!vol_state.exact && needs_exact_quota_check(item_size, vol_state.max_bytes))
+        || item_size > vol_state.remaining_quota
+    {
+        // Measure exact usage synchronously for large items on a cold cache or
+        // when remaining quota may have been freed externally.
         *vol_state = probe_volume_recycle_fresh(drive)?;
         if item_size > vol_state.remaining_quota {
             return None;
@@ -1056,7 +1183,7 @@ pub(super) fn try_fast_recycle(paths: &[PathBuf]) -> (Vec<Option<Outcome>>, Vec<
     let mut parent_cache: ParentAttrsCache = HashMap::new();
     let mut notified_rb_dirs: HashSet<PathBuf> = HashSet::new();
     let mut notified_src_parents: HashSet<PathBuf> = HashSet::new();
-    let mut recycled_bytes_by_drive: HashMap<char, u64> = HashMap::new();
+    let mut recycled_bytes_by_drive: HashMap<char, (u64, PathBuf)> = HashMap::new();
     let base_ticks = current_filetime_ticks();
     let use_parent_cache = paths.len() >= 16;
 
@@ -1068,7 +1195,10 @@ pub(super) fn try_fast_recycle(paths: &[PathBuf]) -> (Vec<Option<Outcome>>, Vec<
             use_parent_cache,
             base_ticks,
         ) {
-            *recycled_bytes_by_drive.entry(done.drive).or_insert(0) += done.item_size;
+            recycled_bytes_by_drive
+                .entry(done.drive)
+                .and_modify(|(total, _)| *total = total.saturating_add(done.item_size))
+                .or_insert((done.item_size, done.recycle_dir.clone()));
             notified_rb_dirs.insert(done.recycle_dir);
             if let Some(parent) = done.src_parent {
                 notified_src_parents.insert(parent);
@@ -1084,8 +1214,8 @@ pub(super) fn try_fast_recycle(paths: &[PathBuf]) -> (Vec<Option<Outcome>>, Vec<
             return_parent_attrs(parent, entry);
         }
     }
-    for (drive, added) in recycled_bytes_by_drive {
-        note_volume_recycled_bytes(drive, added);
+    for (drive, (added, recycle_dir)) in recycled_bytes_by_drive {
+        note_volume_recycled_bytes(drive, added, &recycle_dir);
     }
     for dir in &notified_rb_dirs {
         notify_shell_dir_updated(dir);
@@ -1606,5 +1736,21 @@ mod tests {
             recycle_extension(OsStr::new("a.thisextensioniswaytoolongfortrash")),
             OsString::new()
         );
+    }
+
+    #[test]
+    fn provisional_quota_gate_allows_small_items_and_checks_large_ones() {
+        let cap_50_gib = 50_u64 * 1024 * 1024 * 1024;
+        assert!(!needs_exact_quota_check(4096, cap_50_gib));
+        assert!(!needs_exact_quota_check(10 * 1024 * 1024, cap_50_gib));
+        assert!(needs_exact_quota_check(
+            PROVISIONAL_ITEM_MAX_BYTES + 1,
+            cap_50_gib
+        ));
+
+        // On a tiny 16 MiB Recycle Bin cap, even a 2 MiB file triggers exact check (> cap/16).
+        let cap_16_mib = 16_u64 * 1024 * 1024;
+        assert!(!needs_exact_quota_check(512 * 1024, cap_16_mib));
+        assert!(needs_exact_quota_check(2 * 1024 * 1024, cap_16_mib));
     }
 }
