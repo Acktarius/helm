@@ -941,7 +941,8 @@ use journal_redo::RedoChange;
 /// A journal whose version this build does not understand is refused rather
 /// than guessed at: acting on a half-understood record is how a recovery
 /// deletes the wrong file.
-const FORMAT_VERSION: u32 = ELEVATION_FORMAT_VERSION;
+const FORMAT_VERSION: u32 = DELETE_CHILDREN_FORMAT_VERSION;
+const DELETE_CHILDREN_FORMAT_VERSION: u32 = 19;
 const ELEVATION_FORMAT_VERSION: u32 = 18;
 const ARCHIVE_PASSWORD_FORMAT_VERSION: u32 = 17;
 const ARCHIVE_JOBS_FORMAT_VERSION: u32 = 16;
@@ -1664,6 +1665,19 @@ impl Record {
         )
     }
 
+    fn requires_delete_children_format(&self) -> bool {
+        matches!(
+            self,
+            Self::Submitted {
+                request: RequestRecord::DeleteChildren { .. } | RequestRecord::TrashChildren { .. },
+                ..
+            } | Self::Retired {
+                request: RequestRecord::DeleteChildren { .. } | RequestRecord::TrashChildren { .. },
+                ..
+            }
+        )
+    }
+
     fn requires_elevation_format(&self) -> bool {
         match self {
             Self::Elevation { .. }
@@ -1720,6 +1734,9 @@ impl Record {
     /// Minimum header format for this record in a compacted journal.
     /// Native path overlays in any payload additionally require format 6.
     fn compacted_format(&self) -> u32 {
+        if self.requires_delete_children_format() {
+            return DELETE_CHILDREN_FORMAT_VERSION;
+        }
         if self.requires_elevation_format() {
             return ELEVATION_FORMAT_VERSION;
         }
@@ -1860,7 +1877,12 @@ impl Record {
     fn compact_request(&self) -> Option<&RequestRecord> {
         match self {
             Self::Submitted { request, .. } | Self::Retired { request, .. }
-                if matches!(request, RequestRecord::TransferChildren { .. }) =>
+                if matches!(
+                    request,
+                    RequestRecord::TransferChildren { .. }
+                        | RequestRecord::DeleteChildren { .. }
+                        | RequestRecord::TrashChildren { .. }
+                ) =>
             {
                 Some(request)
             }
@@ -2091,8 +2113,17 @@ enum RequestRecord {
         targets: Vec<PathRecord>,
         recursive: bool,
     },
+    DeleteChildren {
+        parent: PathRecord,
+        names: PathRecord,
+        recursive: bool,
+    },
     Trash {
         targets: Vec<PathRecord>,
+    },
+    TrashChildren {
+        parent: PathRecord,
+        names: PathRecord,
     },
     TrashRestore {
         items: Vec<helm_platform::trash::TrashItemRef>,
@@ -2239,8 +2270,11 @@ impl RequestRecord {
     }
 
     fn valid_children(&self) -> bool {
-        let Self::TransferChildren { names, .. } = self else {
-            return true;
+        let names = match self {
+            Self::TransferChildren { names, .. }
+            | Self::DeleteChildren { names, .. }
+            | Self::TrashChildren { names, .. } => names,
+            _ => return true,
         };
         !names.segments.is_empty()
             && if names.native_segments.is_empty() {
@@ -2295,8 +2329,21 @@ impl RequestRecord {
                 targets: many(targets),
                 recursive: *recursive,
             },
+            JobRequest::DeleteChildren {
+                parent,
+                names,
+                recursive,
+            } => Self::DeleteChildren {
+                parent: PathRecord::of(parent),
+                names: PathRecord::of_names(names),
+                recursive: *recursive,
+            },
             JobRequest::Trash { targets } => Self::Trash {
                 targets: many(targets),
+            },
+            JobRequest::TrashChildren { parent, names } => Self::TrashChildren {
+                parent: PathRecord::of(parent),
+                names: PathRecord::of_names(names),
             },
             JobRequest::TrashRestore { items, destination } => Self::TrashRestore {
                 items: items.clone(),
@@ -2454,8 +2501,21 @@ impl RequestRecord {
                 targets: many(targets),
                 recursive: *recursive,
             },
+            Self::DeleteChildren {
+                parent,
+                names,
+                recursive,
+            } => JobRequest::DeleteChildren {
+                parent: parent.to_vpath(),
+                names: names.to_vpath().segments().to_vec().into(),
+                recursive: *recursive,
+            },
             Self::Trash { targets } => JobRequest::Trash {
                 targets: many(targets),
+            },
+            Self::TrashChildren { parent, names } => JobRequest::TrashChildren {
+                parent: parent.to_vpath(),
+                names: names.to_vpath().segments().to_vec().into(),
             },
             Self::TrashRestore { items, destination } => JobRequest::TrashRestore {
                 items: items.clone(),
@@ -2598,6 +2658,45 @@ impl RequestRecord {
                         parent: parent.clone(),
                         names: PathRecord::of_names(&first.into_iter().collect::<Vec<_>>()),
                         destination: destination.clone(),
+                    },
+                    names.segments.len() as u64,
+                )
+            }
+            Self::DeleteChildren {
+                parent,
+                names,
+                recursive,
+            } => {
+                let first = if names.native_segments.is_empty() {
+                    names
+                        .segments
+                        .first()
+                        .map(|name| helm_vfs::VfsName::from(name.as_str()))
+                } else {
+                    names.decoded.first().cloned()
+                };
+                (
+                    Self::DeleteChildren {
+                        parent: parent.clone(),
+                        names: PathRecord::of_names(&first.into_iter().collect::<Vec<_>>()),
+                        recursive: *recursive,
+                    },
+                    names.segments.len() as u64,
+                )
+            }
+            Self::TrashChildren { parent, names } => {
+                let first = if names.native_segments.is_empty() {
+                    names
+                        .segments
+                        .first()
+                        .map(|name| helm_vfs::VfsName::from(name.as_str()))
+                } else {
+                    names.decoded.first().cloned()
+                };
+                (
+                    Self::TrashChildren {
+                        parent: parent.clone(),
+                        names: PathRecord::of_names(&first.into_iter().collect::<Vec<_>>()),
                     },
                     names.segments.len() as u64,
                 )
@@ -2761,6 +2860,9 @@ impl RequestRecord {
             } => all(sources) && destination.exact,
             Self::Unpack(request) => all(&request.sources) && request.destination.exact,
             Self::TestArchive { sources } => all(sources),
+            Self::DeleteChildren { parent, names, .. } | Self::TrashChildren { parent, names } => {
+                parent.exact && names.exact
+            }
             Self::Delete { targets, .. }
             | Self::Trash { targets }
             | Self::ChangeAttributes { targets, .. } => all(targets),
@@ -2860,12 +2962,22 @@ impl Serialize for RequestRef<'_> {
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
         #[derive(Serialize)]
-        enum Transfer<'a> {
+        #[allow(clippy::enum_variant_names)]
+        enum Compact<'a> {
             TransferChildren {
                 operation: helm_api::TransferOperation,
                 parent: NativeNamesRef<'a>,
                 names: NativeNamesRef<'a>,
                 destination: NativeNamesRef<'a>,
+            },
+            DeleteChildren {
+                parent: NativeNamesRef<'a>,
+                names: NativeNamesRef<'a>,
+                recursive: bool,
+            },
+            TrashChildren {
+                parent: NativeNamesRef<'a>,
+                names: NativeNamesRef<'a>,
             },
         }
         match self.0 {
@@ -2874,7 +2986,7 @@ impl Serialize for RequestRef<'_> {
                 parent,
                 names,
                 destination,
-            } => Transfer::TransferChildren {
+            } => Compact::TransferChildren {
                 operation: *operation,
                 parent: NativeNamesRef {
                     names: parent.segments(),
@@ -2883,6 +2995,25 @@ impl Serialize for RequestRef<'_> {
                 destination: NativeNamesRef {
                     names: destination.segments(),
                 },
+            }
+            .serialize(serializer),
+            JobRequest::DeleteChildren {
+                parent,
+                names,
+                recursive,
+            } => Compact::DeleteChildren {
+                parent: NativeNamesRef {
+                    names: parent.segments(),
+                },
+                names: NativeNamesRef { names },
+                recursive: *recursive,
+            }
+            .serialize(serializer),
+            JobRequest::TrashChildren { parent, names } => Compact::TrashChildren {
+                parent: NativeNamesRef {
+                    names: parent.segments(),
+                },
+                names: NativeNamesRef { names },
             }
             .serialize(serializer),
             request => RequestRecord::of(request).serialize(serializer),
@@ -3058,6 +3189,14 @@ impl Journal {
                     .map(|name| name.as_os_str().len() + 3)
                     .sum::<usize>()
             }
+            JobRequest::DeleteChildren { parent, names, .. }
+            | JobRequest::TrashChildren { parent, names } => {
+                384 + names
+                    .iter()
+                    .chain(parent.segments())
+                    .map(|name| name.as_os_str().len() + 3)
+                    .sum::<usize>()
+            }
             _ => 128,
         };
         let mut line = Vec::with_capacity(capacity);
@@ -3077,6 +3216,11 @@ impl Journal {
             message: format!("cannot encode a journal record: {error}"),
         })?;
         let required_format = if matches!(
+            spec.request,
+            JobRequest::DeleteChildren { .. } | JobRequest::TrashChildren { .. }
+        ) {
+            DELETE_CHILDREN_FORMAT_VERSION
+        } else if matches!(
             spec.request,
             JobRequest::TrashRestore { .. } | JobRequest::TrashPurge { .. }
         ) {
@@ -3502,6 +3646,11 @@ impl Journal {
     /// [`Self::finished`] — write several records then sync once so a
     /// multi-thousand-item plan does not pay one fsync per line.
     fn write_record(&mut self, record: &Record) -> Result<()> {
+        if self.format < DELETE_CHILDREN_FORMAT_VERSION && record.requires_delete_children_format()
+        {
+            self.write_record(&Record::Version(DELETE_CHILDREN_FORMAT_VERSION))?;
+            self.format = DELETE_CHILDREN_FORMAT_VERSION;
+        }
         if self.format < TRASH_INVENTORY_FORMAT_VERSION && record.requires_trash_inventory_format()
         {
             self.write_record(&Record::Version(TRASH_INVENTORY_FORMAT_VERSION))?;
@@ -4894,9 +5043,16 @@ fn read_records_through(path: &Path, limit: Option<u64>, max_format: u32) -> Res
                 }
             };
             if let Some(request) = record.compact_request() {
-                if observed_format < CHILDREN_FORMAT_VERSION || !request.valid_children() {
+                let min_format = if record.requires_delete_children_format() {
+                    DELETE_CHILDREN_FORMAT_VERSION
+                } else {
+                    CHILDREN_FORMAT_VERSION
+                };
+                if observed_format < min_format || !request.valid_children() {
                     return Err(OpsError::Journal {
-                        message: "compact transfer requires format 7 and nonempty native child names without path components".into(),
+                        message: format!(
+                            "compact request requires format {min_format} and nonempty native child names without path components"
+                        ),
                     });
                 }
             }
@@ -4974,6 +5130,16 @@ fn read_records_through(path: &Path, limit: Option<u64>, max_format: u32) -> Res
             return Err(OpsError::Journal {
                 message: format!(
                     "queue journal at {} contains a trash inventory item without its required payload",
+                    path.display()
+                ),
+            });
+        }
+        if format_version < DELETE_CHILDREN_FORMAT_VERSION
+            && record.requires_delete_children_format()
+        {
+            return Err(OpsError::Journal {
+                message: format!(
+                    "queue journal at {} contains a compact delete/trash request before format {DELETE_CHILDREN_FORMAT_VERSION} transition",
                     path.display()
                 ),
             });
@@ -8243,5 +8409,93 @@ mod transfer_journal {
         assert_eq!(remaining[0].2, "tag-1");
         assert_eq!(remaining[1].0, 7);
         assert_eq!(remaining[1].2, "tag-7");
+    }
+
+    #[test]
+    fn delete_and_trash_children_round_trip_compact_and_require_format_19() {
+        let dir = tempfile::tempdir().expect("queue directory");
+        let path = dir.path().join("queue");
+        let mut journal = Journal::open(&path).expect("journal");
+
+        let parent = VPath::parse("/bulk").expect("parent");
+        let names: std::sync::Arc<[helm_vfs::VfsName]> = vec![
+            helm_vfs::VfsName::from("a.txt"),
+            helm_vfs::VfsName::from("b.txt"),
+        ]
+        .into();
+
+        let del_spec = JobSpec::new(
+            JobRequest::DeleteChildren {
+                parent: parent.clone(),
+                names: names.clone(),
+                recursive: true,
+            },
+            ConflictPolicy::Fail,
+        );
+        let trash_spec = JobSpec::new(
+            JobRequest::TrashChildren {
+                parent: parent.clone(),
+                names: names.clone(),
+            },
+            ConflictPolicy::Fail,
+        );
+
+        let prepared_del = Journal::prepare_submission(JobId::new(1), &del_spec).expect("prepare");
+        assert_eq!(prepared_del.required_format, DELETE_CHILDREN_FORMAT_VERSION);
+        let prepared_trash =
+            Journal::prepare_submission(JobId::new(2), &trash_spec).expect("prepare");
+        assert_eq!(
+            prepared_trash.required_format,
+            DELETE_CHILDREN_FORMAT_VERSION
+        );
+
+        journal
+            .submit_prepared(prepared_del)
+            .expect("submit delete children");
+        journal
+            .submit_prepared(prepared_trash)
+            .expect("submit trash children");
+
+        let recovered = replay(&path).expect("replay format 19");
+        assert_eq!(recovered.jobs.len(), 2);
+        assert_eq!(recovered.jobs[0].request, del_spec.request);
+        assert_eq!(recovered.jobs[1].request, trash_spec.request);
+
+        // Compaction trims both retired requests to one representative leaf and original count.
+        journal
+            .terminal(JobId::new(1), JobState::Completed, None)
+            .expect("settle 1");
+        journal
+            .terminal(JobId::new(2), JobState::Completed, None)
+            .expect("settle 2");
+        assert!(journal.compact().expect("compact"));
+        let compacted = replay(&path).expect("replay compacted");
+        assert_eq!(compacted.jobs.len(), 2);
+        assert!(matches!(
+            &compacted.jobs[0].request,
+            JobRequest::DeleteChildren { names, .. } if names.len() == 1
+        ));
+        assert!(matches!(
+            &compacted.jobs[1].request,
+            JobRequest::TrashChildren { names, .. } if names.len() == 1
+        ));
+
+        // Format < 19 must reject DeleteChildren / TrashChildren records.
+        let bad_path = dir.path().join("bad-queue");
+        let raw = format!(
+            "{{\"Version\":18}}\n{}",
+            String::from_utf8(
+                Journal::prepare_submission(JobId::new(3), &del_spec)
+                    .expect("prepare")
+                    .line
+            )
+            .expect("utf8")
+        );
+        std::fs::write(&bad_path, raw).expect("write bad journal");
+        let err = replay(&bad_path).expect_err("format 18 must reject DeleteChildren");
+        assert!(
+            err.to_string().contains("format 19"),
+            "unexpected error: {err}"
+        );
     }
 }

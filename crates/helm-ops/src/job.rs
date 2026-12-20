@@ -81,6 +81,13 @@ pub enum JobRequest {
         targets: Vec<VPath>,
         recursive: bool,
     },
+    /// Delete captured children of one directory. Names are shared with the
+    /// capture without materializing one full `VPath` per child at submit time.
+    DeleteChildren {
+        parent: VPath,
+        names: std::sync::Arc<[VfsName]>,
+        recursive: bool,
+    },
     /// Move each target into the OS trash / recycle facility.
     ///
     /// Thin: one plan item per listed target — the platform trash port takes
@@ -89,6 +96,12 @@ pub enum JobRequest {
     /// (archives) it falls back to [`helm_vfs::VfsProvider::delete`].
     Trash {
         targets: Vec<VPath>,
+    },
+    /// Move captured children of one directory into the OS trash without
+    /// materializing one full `VPath` per child at submit time.
+    TrashChildren {
+        parent: VPath,
+        names: std::sync::Arc<[VfsName]>,
     },
     /// Restore listed items from the OS trash through `helm-platform`'s trash port.
     ///
@@ -242,7 +255,9 @@ pub fn op_kind(request: &JobRequest) -> OpKind {
             ..
         } => OpKind::Move,
         JobRequest::Delete { .. }
+        | JobRequest::DeleteChildren { .. }
         | JobRequest::Trash { .. }
+        | JobRequest::TrashChildren { .. }
         | JobRequest::TrashRestore { .. }
         | JobRequest::TrashPurge { .. } => OpKind::DeleteAndTrash,
         JobRequest::Rename { .. } | JobRequest::MultiRename { .. } => OpKind::Rename,
@@ -295,8 +310,8 @@ impl JobRequest {
             } => "move",
             Self::Copy { .. } | Self::CopyTo { .. } => "copy",
             Self::Move { .. } | Self::MoveTo { .. } => "move",
-            Self::Delete { .. } => "delete",
-            Self::Trash { .. } => "trash",
+            Self::Delete { .. } | Self::DeleteChildren { .. } => "delete",
+            Self::Trash { .. } | Self::TrashChildren { .. } => "trash",
             Self::TrashRestore { .. } => "trash-restore",
             Self::ElevatedRetry(_) => "retry-elevated",
             Self::TrashPurge { .. } => "trash-purge",

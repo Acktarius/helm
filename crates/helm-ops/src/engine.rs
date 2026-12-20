@@ -1241,7 +1241,9 @@ fn record_estimated_items(record: &JobRecord) -> u64 {
         .max(record.items.len() as u64)
         .max(record.files_total);
     let hint = match &record.spec.request {
-        crate::JobRequest::TransferChildren { names, .. } => names.len() as u64,
+        crate::JobRequest::TransferChildren { names, .. }
+        | crate::JobRequest::DeleteChildren { names, .. }
+        | crate::JobRequest::TrashChildren { names, .. } => names.len() as u64,
         crate::JobRequest::Copy { sources, .. }
         | crate::JobRequest::Move { sources, .. }
         | crate::JobRequest::Pack { sources, .. }
@@ -1306,6 +1308,11 @@ fn match_record_targets(record: &JobRecord, matcher: &mut TargetMatcher<'_>) {
         | JobRequest::Rename { from, to } => {
             matcher.mark_entry(from);
             matcher.mark_entry(to);
+        }
+        JobRequest::DeleteChildren { parent, names, .. }
+        | JobRequest::TrashChildren { parent, names } => {
+            matcher.mark_dir(parent);
+            matcher.mark_child_segments(parent, names);
         }
         JobRequest::Delete { targets, .. }
         | JobRequest::Trash { targets }
@@ -1406,6 +1413,7 @@ fn match_record_folder_targets(record: &JobRecord, matcher: &mut TargetMatcher<'
         crate::JobRequest::Undo { .. }
             | crate::JobRequest::Redo { .. }
             | crate::JobRequest::Trash { .. }
+            | crate::JobRequest::TrashChildren { .. }
             | crate::JobRequest::TrashRestore { .. }
     ) {
         // These plans identify the affected paths without their entry kind.
@@ -2479,6 +2487,13 @@ fn request_route<'a, P: Default>(
                 representative_to,
             }
         }
+        JobRequest::DeleteChildren { parent, names, .. }
+        | JobRequest::TrashChildren { parent, names } => RouteSummary::Remove {
+            targets: SourceSummary {
+                count: names.len() as u64,
+                representative: display(parent, names.first()),
+            },
+        },
         JobRequest::Delete { targets, .. } => RouteSummary::Remove {
             targets: source_summary(targets),
         },
@@ -2692,7 +2707,9 @@ fn first_destination(request: &JobRequest) -> Option<VPath> {
             ..
         } => Some(dir.clone()),
         JobRequest::Delete { .. }
+        | JobRequest::DeleteChildren { .. }
         | JobRequest::Trash { .. }
+        | JobRequest::TrashChildren { .. }
         | JobRequest::TrashRestore {
             destination: crate::TrashRestoreDestination::OriginalPath,
             ..
@@ -2868,7 +2885,9 @@ fn work_unit(request: &JobRequest) -> WorkUnit {
         | JobRequest::PublishLocalFile { .. }
         | JobRequest::CombineFiles { .. } => WorkUnit::Bytes,
         JobRequest::Delete { .. }
+        | JobRequest::DeleteChildren { .. }
         | JobRequest::Trash { .. }
+        | JobRequest::TrashChildren { .. }
         | JobRequest::TrashRestore { .. }
         | JobRequest::TrashPurge { .. }
         | JobRequest::ElevatedRetry(_)
@@ -3502,10 +3521,12 @@ impl<'a> RetryPlan<'a> {
             }
             JobRequest::TransferChildren { operation, .. }
             | JobRequest::TransferPairs { op: operation, .. } => RetryKind::Transfer(*operation),
-            JobRequest::Delete { recursive, .. } => RetryKind::Delete {
-                recursive: *recursive,
-            },
-            JobRequest::Trash { .. } => RetryKind::Trash,
+            JobRequest::Delete { recursive, .. } | JobRequest::DeleteChildren { recursive, .. } => {
+                RetryKind::Delete {
+                    recursive: *recursive,
+                }
+            }
+            JobRequest::Trash { .. } | JobRequest::TrashChildren { .. } => RetryKind::Trash,
             JobRequest::ChangeAttributes {
                 recursive,
                 attributes,
@@ -4159,8 +4180,12 @@ fn undo_origin(request: &crate::JobRequest) -> Option<UndoOrigin> {
         } => Some(UndoOrigin::Move),
         crate::JobRequest::Copy { .. } | crate::JobRequest::CopyTo { .. } => Some(UndoOrigin::Copy),
         crate::JobRequest::Move { .. } | crate::JobRequest::MoveTo { .. } => Some(UndoOrigin::Move),
-        crate::JobRequest::Delete { .. } => Some(UndoOrigin::PermanentDelete),
-        crate::JobRequest::Trash { .. } => Some(UndoOrigin::Trash),
+        crate::JobRequest::Delete { .. } | crate::JobRequest::DeleteChildren { .. } => {
+            Some(UndoOrigin::PermanentDelete)
+        }
+        crate::JobRequest::Trash { .. } | crate::JobRequest::TrashChildren { .. } => {
+            Some(UndoOrigin::Trash)
+        }
         crate::JobRequest::TrashRestore { .. } => Some(UndoOrigin::TrashRestore),
         crate::JobRequest::ElevatedRetry(_) => Some(UndoOrigin::ElevatedRetry),
         crate::JobRequest::TrashPurge { .. } => Some(UndoOrigin::TrashPurge),
@@ -5665,11 +5690,19 @@ impl Engine {
     /// Prepare native projection and journal encoding on an off-lock caller.
     pub fn prepare_deferred_submission(&self, spec: JobSpec) -> Result<PreparedDeferredSubmission> {
         self.validate_transfer_options(&spec)?;
-        if let JobRequest::TransferChildren { parent, names, .. } = &spec.request {
+        if let JobRequest::TransferChildren { parent, names, .. }
+        | JobRequest::DeleteChildren { parent, names, .. }
+        | JobRequest::TrashChildren { parent, names } = &spec.request
+        {
             crate::plan::validate_transfer_children(&*self.shared.provider, parent, names)?;
         }
-        if !matches!(&spec.request, JobRequest::TransferChildren { names, .. } if !names.is_empty())
-            && !spec.request.has_exact_target()
+        if !matches!(
+            &spec.request,
+            JobRequest::TransferChildren { names, .. }
+                | JobRequest::DeleteChildren { names, .. }
+                | JobRequest::TrashChildren { names, .. }
+                if !names.is_empty()
+        ) && !spec.request.has_exact_target()
             && !matches!(
                 &spec.request,
                 JobRequest::Mkdir { .. } | JobRequest::MkdirAll { .. }
@@ -6991,6 +7024,34 @@ impl Engine {
                     destination,
                     ..
                 } => uses(destination) || sources.iter().any(overlaps),
+                JobRequest::DeleteChildren {
+                    parent,
+                    names,
+                    recursive,
+                } => {
+                    let p = parent.segments();
+                    let r = root.segments();
+                    if p.starts_with(r) {
+                        !names.is_empty()
+                    } else if *recursive && r.len() > p.len() && r.starts_with(p) {
+                        let child = &r[p.len()];
+                        names.iter().any(|name| name == child)
+                    } else {
+                        false
+                    }
+                }
+                JobRequest::TrashChildren { parent, names } => {
+                    let p = parent.segments();
+                    let r = root.segments();
+                    if p.starts_with(r) {
+                        !names.is_empty()
+                    } else if r.len() > p.len() && r.starts_with(p) {
+                        let child = &r[p.len()];
+                        names.iter().any(|name| name == child)
+                    } else {
+                        false
+                    }
+                }
                 JobRequest::Delete { targets, recursive }
                 | JobRequest::ChangeAttributes {
                     targets, recursive, ..
@@ -7089,6 +7150,7 @@ impl Engine {
             matches!(
                 record.spec.request,
                 JobRequest::Trash { .. }
+                    | JobRequest::TrashChildren { .. }
                     | JobRequest::TrashRestore { .. }
                     | JobRequest::TrashPurge { .. }
             )

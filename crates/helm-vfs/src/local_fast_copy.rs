@@ -452,6 +452,7 @@ pub(crate) fn fast_copy_batch_siblings(
         dest_vpath: &'a VPath,
         staged: fs::File,
         copied: u64,
+        mtime_pinned: bool,
         hasher: Option<blake3::Hasher>,
         pre_close: Option<crate::local_undo::PreCloseProofState>,
     }
@@ -474,7 +475,11 @@ pub(crate) fn fast_copy_batch_siblings(
                 continue;
             }
         }
-        let Ok(mut source) = fs::File::open(&item.source_os) else {
+        #[cfg(windows)]
+        let open_src = helm_platform::open_sequential_read(&item.source_os);
+        #[cfg(not(windows))]
+        let open_src = fs::File::open(&item.source_os);
+        let Ok(mut source) = open_src else {
             outcomes[idx] = Some(fallback_err("source open deferred to per-item path"));
             continue;
         };
@@ -507,7 +512,11 @@ pub(crate) fn fast_copy_batch_siblings(
             if let Some(h) = hasher.as_mut() {
                 h.update(bytes);
             }
-            let mut staged = fs::File::create_new(&staging).map_err(|err| VfsError::Io {
+            #[cfg(windows)]
+            let staged_open = helm_platform::create_staging_file(&staging);
+            #[cfg(not(windows))]
+            let staged_open = fs::File::create_new(&staging);
+            let mut staged = staged_open.map_err(|err| VfsError::Io {
                 message: format!(
                     "cannot stage a fast-copy for {}: {err}",
                     item.dest_vpath.display()
@@ -520,15 +529,16 @@ pub(crate) fn fast_copy_batch_siblings(
                     message: format!("write staged copy of {}: {err}", item.dest_vpath.display()),
                 });
             }
-            if let Some(mtime) = mtime {
-                let _ = staged.set_modified(mtime);
-            }
-            Ok((staged, bytes.len() as u64))
+            let mtime_pinned = mtime.is_some_and(|t| staged.set_modified(t).is_ok());
+            Ok((staged, bytes.len() as u64, mtime_pinned))
         });
 
         match write_res {
-            Ok((staged, copied)) => {
-                let pre_close = if strong_before {
+            Ok((staged, copied, mtime_pinned)) => {
+                // On Windows, when `mtime_pinned` is true we capture the full
+                // proof directly from the open handle after in-handle rename;
+                // otherwise capture the pre-close ID for the post-close fallback.
+                let pre_close = if strong_before && !(cfg!(windows) && mtime_pinned) {
                     crate::local_undo::pre_close_proof_state(&staged)
                 } else {
                     None
@@ -540,6 +550,7 @@ pub(crate) fn fast_copy_batch_siblings(
                     dest_vpath: item.dest_vpath,
                     staged,
                     copied,
+                    mtime_pinned,
                     hasher,
                     pre_close,
                 });
@@ -618,12 +629,54 @@ pub(crate) fn fast_copy_batch_siblings(
                 }
                 continue;
             }
-            match publish_unless_refused(
+            #[cfg(windows)]
+            let publish_res =
+                if opts.no_replace {
+                    match helm_platform::rename_open_handle_no_replace(&entry.staged, entry.dest_os)
+                    {
+                        Ok(()) => Ok(()),
+                        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                            Err(VfsError::AlreadyExists {
+                                path: entry.dest_vpath.display(),
+                            })
+                        }
+                        Err(err)
+                            if matches!(
+                                err.kind(),
+                                io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
+                            ) =>
+                        {
+                            publish_unless_refused(
+                                &entry.staging,
+                                entry.dest_os,
+                                entry.dest_vpath,
+                                opts.no_replace,
+                            )
+                        }
+                        Err(err) => Err(directory_occupant(entry.dest_os, entry.dest_vpath)
+                            .unwrap_or(VfsError::Io {
+                                message: format!(
+                                    "publishing {}: {err}",
+                                    entry.dest_vpath.display()
+                                ),
+                            })),
+                    }
+                } else {
+                    publish_unless_refused(
+                        &entry.staging,
+                        entry.dest_os,
+                        entry.dest_vpath,
+                        opts.no_replace,
+                    )
+                };
+            #[cfg(not(windows))]
+            let publish_res = publish_unless_refused(
                 &entry.staging,
                 entry.dest_os,
                 entry.dest_vpath,
                 opts.no_replace,
-            ) {
+            );
+            match publish_res {
                 Ok(()) => {
                     #[cfg(test)]
                     crate::local_write::record_publish_event(
@@ -645,23 +698,49 @@ pub(crate) fn fast_copy_batch_siblings(
         strong_before && bound_root.strong_path_supported(siblings[0].dest_vpath)
     };
 
-    // Phase C (off mutation lock): close handles and finalize proofs.
+    // Phase C (off mutation lock): capture proofs and close handles.
     for entry in published {
         let StagedEntry {
             idx,
             dest_os,
             staged,
             copied,
+            mtime_pinned,
             hasher,
             pre_close,
             ..
         } = entry;
-        drop(staged);
-        let proof = match (strong_after, hasher, pre_close) {
-            (true, Some(h), Some(pre)) => {
-                crate::local_undo::finish_streamed_file_proof(h, pre, copied, dest_os)
+        #[cfg(windows)]
+        let proof = if strong_after {
+            if let Some(h) = hasher {
+                if mtime_pinned {
+                    let direct = crate::local_undo::open_file_proof(h, &staged);
+                    drop(staged);
+                    direct
+                } else {
+                    drop(staged);
+                    pre_close.and_then(|pre| {
+                        crate::local_undo::finish_streamed_file_proof(h, pre, copied, dest_os)
+                    })
+                }
+            } else {
+                drop(staged);
+                None
             }
-            _ => None,
+        } else {
+            drop(staged);
+            None
+        };
+        #[cfg(not(windows))]
+        let proof = {
+            let _ = mtime_pinned;
+            drop(staged);
+            match (strong_after, hasher, pre_close) {
+                (true, Some(h), Some(pre)) => {
+                    crate::local_undo::finish_streamed_file_proof(h, pre, copied, dest_os)
+                }
+                _ => None,
+            }
         };
         outcomes[idx] = Some(Ok(FastCopyReport {
             bytes_copied: copied,
@@ -678,7 +757,11 @@ fn copy_one_direct_small(
     dest_os: &Path,
     dest_vpath: &VPath,
 ) -> Result<FastCopyReport> {
-    let Ok(mut source) = fs::File::open(source_os) else {
+    #[cfg(windows)]
+    let open_src = helm_platform::open_sequential_read(source_os);
+    #[cfg(not(windows))]
+    let open_src = fs::File::open(source_os);
+    let Ok(mut source) = open_src else {
         return Err(VfsError::FastCopyFallback {
             message: "source open deferred to per-item path".to_owned(),
         });
@@ -2075,6 +2158,89 @@ mod small_file_tests {
         assert_eq!(
             staging_leftovers(dir.path()),
             Vec::<std::path::PathBuf>::new()
+        );
+    }
+
+    #[test]
+    fn batch_copy_open_handle_rename_proof_matches_post_close_capture() {
+        let dir = tempdir().expect("tempdir");
+        let src_dir = dir.path().join("src");
+        let dst_dir = dir.path().join("dst");
+        fs::create_dir(&src_dir).expect("mkdir src");
+        fs::create_dir(&dst_dir).expect("mkdir dst");
+        fs::write(src_dir.join("a.bin"), payload(4096)).expect("write src");
+
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        let src = VPath::parse("/src/a.bin").expect("vpath");
+        let dst = VPath::parse("/dst/a.bin").expect("vpath");
+        let items = [crate::provider::CopyBatchItem {
+            source: &src,
+            dest: &dst,
+            staging_tag: None,
+        }];
+        let mut results = provider
+            .copy_batch(
+                &items,
+                CopyBatchOptions {
+                    no_replace: true,
+                    require_proof: true,
+                    direct_new_file: false,
+                },
+                false,
+                &|| false,
+            )
+            .expect("local provider supports copy_batch");
+        let report = results
+            .remove(0)
+            .expect("item executed")
+            .expect("copy succeeded");
+        let batch_proof = report.proof.expect("strong proof returned");
+        let recaptured = provider
+            .capture_mutation_proof(&dst)
+            .expect("recapture proof");
+        assert_eq!(
+            batch_proof, recaptured,
+            "in-handle proof captured after rename must match post-close recapture byte-for-byte"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn open_handle_rename_proof_survives_delayed_close_on_ntfs() {
+        let dir = tempdir().expect("tempdir");
+        let src_path = dir.path().join("src.bin");
+        let staging_path = dir.path().join(".helm.staging.delaytest");
+        let dst_path = dir.path().join("dst.bin");
+        let data = payload(4096);
+        fs::write(&src_path, &data).expect("write src");
+        let mtime = fs::metadata(&src_path)
+            .expect("meta")
+            .modified()
+            .expect("mtime");
+
+        let mut staged = helm_platform::create_staging_file(&staging_path).expect("create staging");
+        staged.write_all(&data).expect("write");
+        staged.set_modified(mtime).expect("set_modified");
+        helm_platform::rename_open_handle_no_replace(&staged, &dst_path)
+            .expect("rename open handle");
+
+        let mut hasher = crate::local_undo::file_proof_hasher();
+        hasher.update(&data);
+        let before_close =
+            crate::local_undo::open_file_proof(hasher, &staged).expect("open_file_proof");
+
+        // Wait past a Windows system-clock tick before closing to confirm
+        // `CloseHandle` does not mutate last_write_time or change_time.
+        std::thread::sleep(std::time::Duration::from_millis(35));
+        drop(staged);
+
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        let after_close = provider
+            .capture_mutation_proof(&VPath::parse("/dst.bin").expect("vpath"))
+            .expect("post-close capture");
+        assert_eq!(
+            before_close, after_close,
+            "CloseHandle after set_modified + FileRenameInfo must not alter proof fingerprint"
         );
     }
 }

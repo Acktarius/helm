@@ -301,6 +301,16 @@ pub(crate) fn pre_close_proof_state(file: &fs::File) -> Option<PreCloseProofStat
     }
 }
 
+/// Finish a streamed proof directly from an already-open handle whose content
+/// and timestamps are already finalized (zero extra open/close).
+pub(crate) fn open_file_proof(hasher: blake3::Hasher, file: &fs::File) -> Option<MutationProof> {
+    if !stable_identity_supported() {
+        return None;
+    }
+    let fingerprint = open_fingerprint(file).ok()??;
+    Some(proof_with_fingerprint(hasher, fingerprint))
+}
+
 /// Finish a streamed proof after `file` has been closed (Windows) or directly
 /// from `pre_close` (Unix).
 pub(crate) fn finish_streamed_file_proof(

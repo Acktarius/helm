@@ -298,6 +298,43 @@ fn scan_until_inner(
                 );
             }
         }
+        JobRequest::DeleteChildren {
+            parent,
+            names,
+            recursive,
+        } => {
+            validate_transfer_children(provider, parent, names)?;
+            let known_entries = if names.len() >= LISTING_BATCH_MIN {
+                list_by_name(provider, parent)
+            } else {
+                None
+            };
+            let parent_segs = parent.segments();
+            for name in names.iter() {
+                if stop() {
+                    break;
+                }
+                let mut segments = Vec::with_capacity(parent_segs.len() + 1);
+                segments.extend_from_slice(parent_segs);
+                segments.push(name.clone());
+                let target = VPath::from_segments(segments);
+                let known_meta = known_entries
+                    .as_ref()
+                    .and_then(|map| map.get(name.as_os_str()))
+                    .cloned();
+                scan_delete(
+                    provider,
+                    sync_provider,
+                    &target,
+                    known_meta,
+                    *recursive,
+                    stop,
+                    sync_stop,
+                    &mut items,
+                    &mut errors,
+                );
+            }
+        }
         JobRequest::Trash { targets } => {
             require_sources(targets)?;
             let mut known = KnownEntries::for_targets(targets);
@@ -307,6 +344,29 @@ fn scan_until_inner(
                 }
                 let known_meta = known.source(provider, target);
                 scan_trash(provider, target, known_meta, &mut items, &mut errors);
+            }
+        }
+        JobRequest::TrashChildren { parent, names } => {
+            validate_transfer_children(provider, parent, names)?;
+            let known_entries = if names.len() >= LISTING_BATCH_MIN {
+                list_by_name(provider, parent)
+            } else {
+                None
+            };
+            let parent_segs = parent.segments();
+            for name in names.iter() {
+                if stop() {
+                    break;
+                }
+                let mut segments = Vec::with_capacity(parent_segs.len() + 1);
+                segments.extend_from_slice(parent_segs);
+                segments.push(name.clone());
+                let target = VPath::from_segments(segments);
+                let known_meta = known_entries
+                    .as_ref()
+                    .and_then(|map| map.get(name.as_os_str()))
+                    .cloned();
+                scan_trash(provider, &target, known_meta, &mut items, &mut errors);
             }
         }
         JobRequest::TrashRestore {

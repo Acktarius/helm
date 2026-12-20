@@ -216,6 +216,30 @@ impl Workspace {
         Ok(())
     }
 
+    /// Batch variant of [`Self::refuse_git_revision_write`] for children of a
+    /// single `parent` folder. Checks `parent` once when no nested mounts exist.
+    pub(crate) fn refuse_git_revision_children(
+        &self,
+        parent: &VPath,
+        names: &[helm_vfs::VfsName],
+        op: &str,
+    ) -> Result<()> {
+        if names.is_empty() {
+            return Ok(());
+        }
+        if !self.mounts.has_nested_mounts(parent) {
+            return self.refuse_git_revision_write(parent, op);
+        }
+        let parent_segs = parent.segments();
+        for name in names {
+            let mut segments = Vec::with_capacity(parent_segs.len() + 1);
+            segments.extend_from_slice(parent_segs);
+            segments.push(name.clone());
+            self.refuse_git_revision_write(&VPath::from_segments(segments), op)?;
+        }
+        Ok(())
+    }
+
     /// Refuse any operation job that would mutate a read-only Git revision mount.
     pub(crate) fn refuse_git_revision_job(&self, request: &helm_ops::JobRequest) -> Result<()> {
         use helm_ops::JobRequest;
@@ -260,7 +284,13 @@ impl Workspace {
             JobRequest::Delete { targets, .. } => {
                 self.refuse_git_revision_writes(targets, "file.delete_permanent")
             }
+            JobRequest::DeleteChildren { parent, names, .. } => {
+                self.refuse_git_revision_children(parent, names, "file.delete_permanent")
+            }
             JobRequest::Trash { targets } => self.refuse_git_revision_writes(targets, "file.trash"),
+            JobRequest::TrashChildren { parent, names } => {
+                self.refuse_git_revision_children(parent, names, "file.trash")
+            }
             JobRequest::Rename { from, to } => {
                 self.refuse_git_revision_write(from, "file.rename")?;
                 self.refuse_git_revision_write(to, "file.rename")

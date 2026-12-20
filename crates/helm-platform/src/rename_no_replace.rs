@@ -179,6 +179,99 @@ pub(crate) fn final_windows_directory_path(
     }
 }
 
+/// Open an existing file for sequential reading with full share modes so bulk
+/// copies give NTFS cache-manager read-ahead hints without blocking concurrent
+/// readers/renames.
+#[cfg(windows)]
+pub fn open_sequential_read(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_FLAG_SEQUENTIAL_SCAN, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
+        .custom_flags(FILE_FLAG_SEQUENTIAL_SCAN.0)
+        .open(path)
+}
+
+/// Create a brand-new staging file with write, attribute-read, and `DELETE`
+/// access so the same handle can write bytes, preserve timestamps, read its
+/// identity, and publish itself atomically via
+/// [`rename_open_handle_no_replace`] without opening a second handle.
+#[cfg(windows)]
+pub fn create_staging_file(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use windows::Win32::Storage::FileSystem::{
+        DELETE, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE,
+    };
+
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .access_mode(FILE_GENERIC_WRITE.0 | FILE_READ_ATTRIBUTES.0 | DELETE.0)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
+        .open(path)
+}
+
+/// Atomically rename an already-open file handle (opened with `DELETE` access)
+/// to a vacant `destination` without replacing an existing entry.
+///
+/// Reuses a thread-local scratch buffer so bulk small-file publication performs
+/// zero heap allocations and avoids `MoveFileExW`'s extra open/close roundtrip.
+#[cfg(windows)]
+pub fn rename_open_handle_no_replace(source: &std::fs::File, destination: &Path) -> io::Result<()> {
+    use std::cell::RefCell;
+    use std::mem::{offset_of, size_of};
+    use std::os::windows::{ffi::OsStrExt as _, io::AsRawHandle as _};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FileRenameInfo, SetFileInformationByHandle, FILE_RENAME_INFO,
+    };
+
+    thread_local! {
+        static RENAME_SCRATCH: RefCell<(Vec<u16>, Vec<u64>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+    }
+
+    RENAME_SCRATCH.with(|scratch| {
+        let mut guard = scratch.borrow_mut();
+        let (name, buffer) = &mut *guard;
+        name.clear();
+        name.extend(destination.as_os_str().encode_wide());
+        let name_bytes = name.len() * size_of::<u16>();
+        name.push(0);
+        let buffer_bytes = (offset_of!(FILE_RENAME_INFO, FileName) + name.len() * size_of::<u16>())
+            .max(size_of::<FILE_RENAME_INFO>());
+        let words = buffer_bytes.div_ceil(size_of::<u64>());
+        buffer.clear();
+        buffer.resize(words, 0);
+        let rename = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+        // SAFETY: `buffer` is 8-byte aligned, zeroed (setting `ReplaceIfExists`
+        // to FALSE and `RootDirectory` to NULL), and sized to hold the complete
+        // `FILE_RENAME_INFO` plus NUL-terminated UTF-16 `FileName`. `source`
+        // stays live for the duration of the syscall.
+        unsafe {
+            (*rename).FileNameLength = u32::try_from(name_bytes)
+                .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+            std::ptr::copy_nonoverlapping(
+                name.as_ptr(),
+                std::ptr::addr_of_mut!((*rename).FileName).cast::<u16>(),
+                name.len(),
+            );
+            SetFileInformationByHandle(
+                HANDLE(source.as_raw_handle()),
+                FileRenameInfo,
+                rename.cast(),
+                u32::try_from(buffer_bytes)
+                    .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?,
+            )
+        }
+        .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))
+    })
+}
+
 #[cfg(windows)]
 pub(crate) fn set_windows_rename_name(
     source: &std::fs::File,

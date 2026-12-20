@@ -198,7 +198,10 @@ pub mod user_env;
 pub mod vcs_clients;
 
 #[cfg(windows)]
-pub use rename_no_replace::rename_checked_directory;
+pub use rename_no_replace::{
+    create_staging_file, open_sequential_read, rename_checked_directory,
+    rename_open_handle_no_replace,
+};
 pub use rename_no_replace::{
     rename as rename_no_replace, supported as rename_no_replace_supported,
 };

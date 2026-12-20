@@ -2044,7 +2044,7 @@ impl ListingSession {
         ids: &[EntryId],
         limit: usize,
     ) -> Option<Vec<VfsName>> {
-        self.names_within_epoch(expected_epoch, ids, limit, true)
+        self.names_within_epoch(expected_epoch, ids, limit, Some(true))
     }
 
     /// Resolve file names without converting them to display strings.
@@ -2055,7 +2055,19 @@ impl ListingSession {
     ) -> Option<Vec<VfsName>> {
         #[cfg(test)]
         self.run_view_resolve_interleave();
-        self.names_within_epoch(expected_epoch, ids, ids.len(), false)
+        self.names_within_epoch(expected_epoch, ids, ids.len(), Some(false))
+    }
+
+    /// Resolve all entry names (files and directories) without converting them
+    /// to display strings.
+    pub(crate) fn entry_names_within_epoch(
+        &self,
+        expected_epoch: u64,
+        ids: &[EntryId],
+    ) -> Option<Vec<VfsName>> {
+        #[cfg(test)]
+        self.run_view_resolve_interleave();
+        self.names_within_epoch(expected_epoch, ids, ids.len(), None)
     }
 
     fn names_within_epoch(
@@ -2063,7 +2075,7 @@ impl ListingSession {
         expected_epoch: u64,
         ids: &[EntryId],
         limit: usize,
-        directories: bool,
+        directories: Option<bool>,
     ) -> Option<Vec<VfsName>> {
         let table = lock_or_recover(&self.shared.table);
         if self.shared.enumeration_epoch.load(Ordering::SeqCst) != expected_epoch {
@@ -2074,7 +2086,7 @@ impl ListingSession {
                 .filter_map(|id| {
                     table
                         .get(*id)
-                        .filter(|row| row.is_dir() == directories)
+                        .filter(|row| directories.is_none_or(|want_dir| row.is_dir() == want_dir))
                         .and_then(|_| table.raw_name(*id).cloned())
                 })
                 .take(limit)

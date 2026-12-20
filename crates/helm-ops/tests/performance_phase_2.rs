@@ -455,3 +455,47 @@ fn local_copy_batch_step_copies_small_and_large_files_skips_collision_and_undoes
         vec![0x5Au8; 96 * 1024]
     );
 }
+
+#[test]
+fn delete_children_executes_deferred_and_removes_targets_cleanly() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let bulk = root.path().join("bulk");
+    std::fs::create_dir_all(&bulk).expect("bulk dir");
+    let mut names = Vec::new();
+    for i in 0..80usize {
+        let name = format!("f_{i:03}.txt");
+        std::fs::write(bulk.join(&name), format!("data-{i}")).expect("write");
+        names.push(helm_vfs::VfsName::from(name));
+    }
+    std::fs::write(bulk.join("keep.txt"), b"stay").expect("keep");
+
+    let local = Arc::new(helm_vfs::LocalProvider::new(root.path().to_path_buf()));
+    let provider: Arc<dyn VfsProvider + Send + Sync> = local.clone();
+    let journal_dir = tempfile::tempdir().expect("journal");
+    let engine = Engine::open_with_provider_identity(
+        provider,
+        helm_ops::ProviderIdentity::new(local.stable_undo_identity().expect("local identity")),
+        Journal::open(journal_dir.path().join("queue.jsonl")).expect("journal"),
+        |_| {},
+    )
+    .expect("engine");
+
+    let id = engine
+        .submit_deferred(JobSpec::new(
+            JobRequest::DeleteChildren {
+                parent: vp("/bulk"),
+                names: names.into(),
+                recursive: true,
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit DeleteChildren");
+    assert_eq!(engine.wait(id), Some(JobState::Completed));
+    for i in 0..80usize {
+        assert!(!bulk.join(format!("f_{i:03}.txt")).exists());
+    }
+    assert_eq!(
+        std::fs::read(bulk.join("keep.txt")).expect("keep remains"),
+        b"stay"
+    );
+}

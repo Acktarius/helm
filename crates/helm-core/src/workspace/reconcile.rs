@@ -689,7 +689,134 @@ impl Workspace {
         &self,
         request: &helm_ops::JobRequest,
     ) -> Option<PendingCapture> {
+        if let helm_ops::JobRequest::DeleteChildren { parent, names, .. }
+        | helm_ops::JobRequest::TrashChildren { parent, names } = request
+        {
+            return self.plan_children_removal_capture(parent, names);
+        }
         self.plan_operation_capture_inner(request, None)
+    }
+
+    /// Bounded capture for compact directory delete/trash requests: resolves
+    /// at most [`MAX_CAPTURED_SOURCES`] marked rows plus the cursor and any
+    /// matching pending-cut rows without materializing full `VPath`s or
+    /// 100k-entry `Row` vectors under the workspace lock.
+    fn plan_children_removal_capture(
+        &self,
+        parent: &VPath,
+        names: &[VfsName],
+    ) -> Option<PendingCapture> {
+        if names.is_empty() {
+            return None;
+        }
+        let tab = self.tab_showing(parent)?.file().ok()?;
+        let epoch = tab.enumeration_epoch();
+        let sorted = names
+            .windows(2)
+            .all(|w| w[0].as_os_str() <= w[1].as_os_str());
+        let name_matches = |row_name: &str| {
+            let needle = std::ffi::OsStr::new(row_name);
+            if sorted {
+                names
+                    .binary_search_by(|candidate| candidate.as_os_str().cmp(needle))
+                    .is_ok()
+            } else {
+                names
+                    .iter()
+                    .any(|candidate| candidate.as_os_str() == needle)
+            }
+        };
+        let prefix = parent.display();
+        let prefix = prefix.trim_end_matches('/');
+        let destination_for = |row_name: &str| format!("{prefix}/{row_name}");
+
+        let mut seen: HashSet<EntryId> = HashSet::new();
+        let mut sources = Vec::new();
+        if !tab.selection().is_empty() {
+            let cap_ids: Vec<EntryId> = tab
+                .selection()
+                .iter()
+                .copied()
+                .take(MAX_CAPTURED_SOURCES)
+                .collect();
+            let marked = tab.session().ids_and_rows_within_epoch(epoch, &cap_ids)?;
+            for (entry, row, stamp) in marked {
+                if !name_matches(&row.name) || !seen.insert(entry) {
+                    continue;
+                }
+                let destination = destination_for(&row.name);
+                sources.push(CapturedSource {
+                    entry,
+                    row,
+                    stamp,
+                    destination,
+                });
+            }
+        }
+
+        let cursor = tab.cursor_capture(&seen).and_then(|(entry, observed)| {
+            if !name_matches(&observed.row.name) {
+                return None;
+            }
+            let destination = destination_for(&observed.row.name);
+            Some(CapturedCursor {
+                object_identity: observed.object_identity,
+                entry,
+                row: observed.row,
+                stamp: observed.stamp,
+                index: observed.index,
+                ordered_before: observed.ordered_before,
+                destination,
+                renamed_to: None,
+            })
+        });
+
+        let (cut_offer, cut_sources) = self
+            .pending_cut
+            .as_ref()
+            .filter(|pending| pending.tab == tab.id() && pending.epoch == epoch)
+            .and_then(|pending| {
+                let ids: Vec<EntryId> = pending
+                    .entries
+                    .keys()
+                    .copied()
+                    .take(MAX_CAPTURED_SOURCES)
+                    .collect();
+                let rows = tab.session().ids_and_rows_within_epoch(epoch, &ids)?;
+                let mut matched = Vec::new();
+                for (entry, row, stamp) in rows {
+                    if pending.entries.get(&entry) != Some(&stamp) || !name_matches(&row.name) {
+                        continue;
+                    }
+                    let destination = destination_for(&row.name);
+                    matched.push(CapturedSource {
+                        entry,
+                        row,
+                        stamp,
+                        destination,
+                    });
+                }
+                (!matched.is_empty()).then_some((Some(pending.offer), matched))
+            })
+            .unwrap_or((None, Vec::new()));
+
+        if sources.is_empty() && cursor.is_none() && cut_sources.is_empty() {
+            return None;
+        }
+        Some(PendingCapture {
+            tab: tab.id(),
+            epoch,
+            selection_revision: tab.selection_revision(),
+            context_revision: tab.context_revision(),
+            cursor_index: tab.cursor_view_index(),
+            is_copy: false,
+            whole_selection: None,
+            sources,
+            cursor,
+            created: None,
+            cut_offer,
+            cut_sources,
+        })
     }
 
     /// The scoped directory transfer contains the whole chosen set. Retain
