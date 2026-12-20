@@ -679,6 +679,7 @@ pub struct App {
     left_scroll: PaneScroll,
     right_scroll: PaneScroll,
     live_frame_now: Option<i64>,
+    cached_live_theme: std::cell::Cell<Option<(i64, ThemeChoice)>>,
     /// Travel hint for the next reveal: cursor commands declare how the
     /// cursor moved (directional steps get context-row margins; page keys
     /// and absolute jumps keep bare visibility so a kept screen line is
@@ -937,6 +938,7 @@ impl App {
             left_scroll: PaneScroll::default(),
             right_scroll: PaneScroll::default(),
             live_frame_now: None,
+            cached_live_theme: std::cell::Cell::new(None),
             active_side: std::cell::Cell::new(PaneSide::Left),
             pending_travel: std::cell::Cell::new(None),
             page_rows: std::cell::Cell::new(1),
@@ -1059,7 +1061,20 @@ impl App {
     /// Apply terminal geometry immediately, before the next event refresh.
     pub fn handle_focus_gained(&self) {
         self.invalidate_pane_windows();
+        self.cached_live_theme.set(None);
         let _ = self.shell.dispatch_command(helm_api::Command::AppFocused);
+    }
+
+    /// Whether the UI currently shows live background work that warrants a
+    /// periodic fallback redraw even between discrete events.
+    pub fn has_live_activity(&self) -> bool {
+        self.queue_summary
+            .as_ref()
+            .is_some_and(|summary| summary.active_total > 0)
+            || !self.displayed_activity.is_empty()
+            || self.transfer_worker.is_some()
+            || self.comparison.is_some()
+            || self.search.is_some()
     }
 
     pub fn handle_resize(&mut self, width: u16, height: u16) {
@@ -1140,7 +1155,9 @@ impl App {
         let mut archive_test_changed = false;
         let mut saw_job = false;
         let mut saw_offscreen_job = false;
-        let mut saw_listing = false;
+        let mut saw_left_listing = false;
+        let mut saw_right_listing = false;
+        let mut saw_all_listings = false;
         let mut attempt_notice_changed = false;
         let mut project_changed = false;
         let mut comparison_changed = false;
@@ -1158,14 +1175,16 @@ impl App {
                         saw_offscreen_job = true;
                     }
                 }
-                ApiEvent::ListingInvalidated { .. }
-                | ApiEvent::ListingUpdated { .. }
-                | ApiEvent::FileColorsChanged { .. }
-                | ApiEvent::EnrichmentChanged { .. } => {
-                    saw_listing = true;
+                ApiEvent::ListingInvalidated { pane, .. }
+                | ApiEvent::ListingUpdated { pane, .. } => match pane {
+                    PaneSide::Left => saw_left_listing = true,
+                    PaneSide::Right => saw_right_listing = true,
+                },
+                ApiEvent::FileColorsChanged { .. } | ApiEvent::EnrichmentChanged { .. } => {
+                    saw_all_listings = true;
                 }
                 ApiEvent::GitMarkersChanged { tab, .. } => {
-                    saw_listing = true;
+                    saw_all_listings = true;
                     if let Some(editor) = &mut self.file_colors_settings {
                         editor.refresh_git_markers(&self.shell, tab);
                     }
@@ -1173,7 +1192,7 @@ impl App {
                 ApiEvent::LocationsChanged { .. } | ApiEvent::TrashUpdated { .. } => {
                     // Invalidation only; visible routes read their shared
                     // catalogue/discovery/trash facts in the following draw.
-                    saw_listing = true;
+                    saw_all_listings = true;
                 }
                 ApiEvent::ConnectionAttemptsChanged { .. } => {
                     // Invalidation-only, exactly like `LocationsChanged`: the
@@ -1184,7 +1203,7 @@ impl App {
                     }
                 }
                 ApiEvent::RecoveryChanged { .. } => {
-                    saw_listing = true;
+                    saw_all_listings = true;
                     // Invalidation-only (task 4.1, `workspace-network-recovery`):
                     // an Unavailable tab appeared/reclassified/reopened, a
                     // retry was stopped, or the restore report gained an
@@ -1217,13 +1236,14 @@ impl App {
                     // Invalidation only; visible panes re-query their bounded
                     // `ListWindow` on the next draw so Size cells and footers
                     // reflect the latest scan state.
-                    saw_listing = true;
+                    saw_all_listings = true;
                 }
                 ApiEvent::EditSessionsChanged { .. } => edit_changed = true,
                 // Invalidate the frame. Only trees in the next layout query rows.
-                ApiEvent::FolderTreeChanged { .. } => saw_listing = true,
+                ApiEvent::FolderTreeChanged { .. } => saw_all_listings = true,
             }
         }
+        let saw_listing = saw_all_listings || saw_left_listing || saw_right_listing;
         if dock_changed {
             self.refresh_dock_output();
         }
@@ -1233,8 +1253,15 @@ impl App {
         if comparison_changed {
             self.refresh_comparison();
         }
-        if saw_listing || saw_job {
+        if saw_all_listings {
             self.invalidate_pane_windows();
+        } else {
+            if saw_left_listing {
+                self.invalidate_pane_window(PaneSide::Left);
+            }
+            if saw_right_listing {
+                self.invalidate_pane_window(PaneSide::Right);
+            }
         }
         if project_changed {
             if let Err(error) = self.refresh_favorites_search() {
@@ -1270,15 +1297,23 @@ impl App {
                 self.queue_jobs =
                     self.query_queue_page(self.queue_page_offset, self.jobs_page_len())?;
             }
+            let mut job_settled = false;
             for job in jobs.keys().copied() {
                 match self.query_job(job)? {
                     Some(info) => {
+                        if info.state.is_terminal() {
+                            job_settled = true;
+                        }
                         self.job_cache.insert(job, info);
                     }
                     None => {
+                        job_settled = true;
                         self.job_cache.remove(&job);
                     }
                 }
+            }
+            if job_settled {
+                self.invalidate_pane_windows();
             }
             if let Some((visible, offset)) = self.sync_visible_job_errors() {
                 if jobs.contains_key(&visible) {
@@ -3646,6 +3681,7 @@ impl App {
         use crossterm::event::{KeyCode, KeyModifiers};
 
         self.invalidate_pane_windows();
+        self.cached_live_theme.set(None);
         self.command_dock.attached_status = None;
         if let Some(outcome) = self.handle_primary_prompt_key(event) {
             return outcome;
@@ -8569,6 +8605,17 @@ impl App {
     fn invalidate_pane_windows(&self) {
         self.left_scroll.cached.borrow_mut().take();
         self.right_scroll.cached.borrow_mut().take();
+    }
+
+    fn invalidate_pane_window(&self, side: PaneSide) {
+        match side {
+            PaneSide::Left => {
+                self.left_scroll.cached.borrow_mut().take();
+            }
+            PaneSide::Right => {
+                self.right_scroll.cached.borrow_mut().take();
+            }
+        }
     }
 
     pub fn render_live<B: ratatui::backend::Backend>(
@@ -13985,7 +14032,14 @@ impl App {
     }
 
     fn query_theme(&self) -> Result<ThemeChoice, ApiError> {
-        self.shell.with_workspace(|ws, reg, km| {
+        if let Some(now) = self.live_frame_now {
+            if let Some((fetched_at, choice)) = self.cached_live_theme.get() {
+                if now.saturating_sub(fetched_at) < 2 {
+                    return Ok(choice);
+                }
+            }
+        }
+        let choice = self.shell.with_workspace(|ws, reg, km| {
             match handle_query(Some(ws), reg, km, Query::Settings)? {
                 QueryResult::Settings(settings) => {
                     self.filename_search_mode.set(settings.keymap.quick_search);
@@ -13994,7 +14048,11 @@ impl App {
                 }
                 other => Err(api_internal(format!("expected Settings, got {other:?}"))),
             }
-        })
+        })?;
+        if let Some(now) = self.live_frame_now {
+            self.cached_live_theme.set(Some((now, choice)));
+        }
+        Ok(choice)
     }
 
     fn query_view(&self, offset: u64) -> Result<ViewResult, ApiError> {

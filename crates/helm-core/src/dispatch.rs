@@ -1406,6 +1406,95 @@ pub(crate) fn from_ops(err: helm_ops::OpsError) -> CoreError {
     }
 }
 
+/// Handle pure operation-engine commands (`PauseJob`, `ResumeJob`,
+/// `ResumeRecovered`, `CancelJob`) directly against `engine` without locking
+/// [`Workspace`]. Returns `None` for any command that touches workspace state.
+pub fn try_engine_command(
+    engine: &helm_ops::Engine,
+    command: &Command,
+) -> Option<Result<Option<QueryResult>>> {
+    match command {
+        Command::PauseJob { job } => Some(engine.pause(*job).map(|()| None).map_err(from_ops)),
+        Command::ResumeJob { job } => Some(engine.resume(*job).map(|()| None).map_err(from_ops)),
+        Command::ResumeRecovered { job } => Some(
+            engine
+                .resume_recovered_job(*job)
+                .map(|()| None)
+                .map_err(from_ops),
+        ),
+        Command::CancelJob { job } => Some(engine.cancel(*job).map(|()| None).map_err(from_ops)),
+        _ => None,
+    }
+}
+
+/// Answer pure operation-engine queries directly against `engine` without
+/// locking [`Workspace`]. Returns `None` for queries that read or reconcile
+/// workspace state.
+pub fn try_engine_query(engine: &helm_ops::Engine, query: &Query) -> Option<Result<QueryResult>> {
+    match query {
+        Query::Undo => Some(Ok(QueryResult::Undo(crate::undo_wire::undo_info(engine)))),
+        Query::QueueSummary => Some(Ok(QueryResult::QueueSummary(to_api_queue_summary(
+            &engine.queue_summary(),
+        )))),
+        Query::QueueWindow {
+            view,
+            offset,
+            len,
+            filter,
+        } => {
+            if *len > MAX_ROW_WINDOW_LEN {
+                return Some(Err(CoreError::WindowLenExceeded {
+                    requested: *len,
+                    max: MAX_ROW_WINDOW_LEN,
+                }));
+            }
+            let window =
+                engine.queue_window(to_ops_queue_view(*view), *offset, *len, filter.as_ref());
+            Some(Ok(QueryResult::QueueWindow(to_api_queue_window(
+                &window, engine,
+            ))))
+        }
+        Query::TransferDetail { job } => {
+            let observation = match engine.observation(*job) {
+                Some(obs) => obs,
+                None => return Some(Err(CoreError::UnknownJob(*job))),
+            };
+            Some(Ok(QueryResult::TransferDetail(to_api_observation(
+                &observation,
+                engine.archive_test_summary(*job),
+            ))))
+        }
+        Query::FileOutcomeWindow { job, offset, len } => {
+            if *len > MAX_ROW_WINDOW_LEN {
+                return Some(Err(CoreError::WindowLenExceeded {
+                    requested: *len,
+                    max: MAX_ROW_WINDOW_LEN,
+                }));
+            }
+            let window = match engine.file_outcomes(*job, *offset, *len) {
+                Some(window) => window,
+                None => return Some(Err(CoreError::UnknownJob(*job))),
+            };
+            Some(Ok(QueryResult::FileOutcomeWindow(
+                to_api_file_outcome_window(&window),
+            )))
+        }
+        Query::JobErrors { job, offset, len } => {
+            let window = match engine.failures(*job, *offset, *len) {
+                Some(window) => window,
+                None => return Some(Err(CoreError::Ops(format!("no such job: {job}")))),
+            };
+            Some(Ok(QueryResult::JobErrors(to_api_job_error_window(
+                &window, engine, *job, *offset,
+            ))))
+        }
+        Query::ElevationAudit { job, offset, len } => Some(
+            crate::elevation::audit(engine, *job, *offset, *len).map(QueryResult::ElevationAudit),
+        ),
+        _ => None,
+    }
+}
+
 /// Answer `q` against `workspace`/`registry`/`keymap` — the wire-facing
 /// boundary function; see [`handle_command`]'s doc comment for why this
 /// returns [`ApiError`] rather than [`CoreError`] and why
@@ -11988,5 +12077,60 @@ mod dispatch_tests {
             .expect("the file reset-all wrote must itself load cleanly");
         assert_eq!(reloaded.bindings().count(), 0);
         assert_eq!(reloaded.masked().count(), 0);
+    }
+
+    #[test]
+    fn engine_direct_dispatch_handles_engine_only_queries_and_commands() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let journal_dir = tempfile::tempdir().expect("journal directory");
+        let engine = helm_ops::Engine::open_with_provider_identity(
+            ws.vfs_provider(),
+            helm_ops::ProviderIdentity::new("fake:direct-dispatch"),
+            helm_ops::Journal::open(journal_dir.path().join("queue.jsonl")).expect("journal opens"),
+            ws.job_event_sink(),
+        )
+        .expect("engine opens");
+        ws.attach_engine(Arc::new(engine));
+        let engine = ws.engine().expect("workspace has engine");
+
+        assert!(matches!(
+            try_engine_query(engine, &Query::Undo),
+            Some(Ok(QueryResult::Undo(_)))
+        ));
+        assert!(matches!(
+            try_engine_query(engine, &Query::QueueSummary),
+            Some(Ok(QueryResult::QueueSummary(_)))
+        ));
+        assert!(matches!(
+            try_engine_query(
+                engine,
+                &Query::QueueWindow {
+                    view: helm_api::QueueView::Active,
+                    offset: 0,
+                    len: 20,
+                    filter: None,
+                }
+            ),
+            Some(Ok(QueryResult::QueueWindow(_)))
+        ));
+        assert!(
+            try_engine_query(engine, &Query::Workspace).is_none(),
+            "workspace queries must fall through to workspace lock"
+        );
+        assert!(
+            try_engine_command(
+                engine,
+                &Command::PauseJob {
+                    job: helm_api::JobId::new(999_999),
+                }
+            )
+            .is_some(),
+            "engine control commands must route directly to the engine"
+        );
+        assert!(
+            try_engine_command(engine, &Command::AppFocused).is_none(),
+            "workspace commands must fall through to workspace lock"
+        );
     }
 }

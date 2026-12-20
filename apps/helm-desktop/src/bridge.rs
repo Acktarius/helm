@@ -461,16 +461,25 @@ pub(crate) fn capture_drag(
 
 /// Answer one [`Query`] against the workspace.
 pub(crate) fn ask(state: &ShellState, query: Query) -> BridgeResult<QueryResult> {
-    let pick =
-        state.with_workspace(|ws, _, _| ws.prepare_pick_query(&query).map_err(ApiError::from))?;
-    if let Some(pick) = pick {
-        let outcome = pick.perform();
-        return state.with_workspace(|ws, registry, keymap| {
-            ws.finish_pick(Some(outcome), |ws| {
-                ask_in_workspace(ws, registry, keymap, query)
-            })
-            .map_err(ApiError::from)?
-        });
+    // Fast path: engine-only queries answer directly off-workspace-lock so
+    // queue/progress/undo polling never stalls behind workspace mutations.
+    if let Some(engine) = state.engine() {
+        if let Some(result) = helm_core::try_engine_query(&engine, &query) {
+            return result.map_err(ApiError::from);
+        }
+    }
+    if matches!(query, Query::ResolveTransferDestination { .. }) {
+        let pick = state
+            .with_workspace(|ws, _, _| ws.prepare_pick_query(&query).map_err(ApiError::from))?;
+        if let Some(pick) = pick {
+            let outcome = pick.perform();
+            return state.with_workspace(|ws, registry, keymap| {
+                ws.finish_pick(Some(outcome), |ws| {
+                    ask_in_workspace(ws, registry, keymap, query)
+                })
+                .map_err(ApiError::from)?
+            });
+        }
     }
     if matches!(query, Query::LinkOptions) {
         let inspect =
@@ -608,6 +617,13 @@ pub(crate) async fn dispatch_async(
     state: &ShellState,
     command: Command,
 ) -> BridgeResult<Option<QueryResult>> {
+    // Fast path: Pause/Resume/Cancel answer directly against the engine
+    // without queuing behind the global workspace mutex.
+    if let Some(engine) = state.engine() {
+        if let Some(result) = helm_core::try_engine_command(&engine, &command) {
+            return result.map_err(ApiError::from);
+        }
+    }
     if let Command::ConfirmTransfer {
         options,
         alias_expectation,

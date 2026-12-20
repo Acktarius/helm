@@ -92,6 +92,8 @@ fn run_loop(
     attached: &AttachedTerminal,
 ) -> io::Result<()> {
     let mut active_ticks: u8 = 0;
+    let mut dirty = true;
+    let mut last_draw = std::time::Instant::now();
     loop {
         let drained: Vec<_> = events
             .drain()
@@ -101,8 +103,17 @@ fn run_loop(
         if !drained.is_empty() {
             active_ticks = 8;
         }
-        app.handle_events(drained);
-        app.render_live(terminal)?;
+        if app.handle_events(drained) {
+            dirty = true;
+        }
+        // Always draw when state changed; during active background work also
+        // fall back to a 4 Hz cadence so timers/spinners stay fresh without
+        // burning 60 Hz full-frame workspace queries when idle.
+        if dirty || (app.has_live_activity() && last_draw.elapsed() >= Duration::from_millis(250)) {
+            app.render_live(terminal)?;
+            dirty = false;
+            last_draw = std::time::Instant::now();
+        }
 
         if app.should_quit {
             break;
@@ -126,9 +137,16 @@ fn run_loop(
                         terminal.clear()?;
                         app.report_attached_status(attached_terminal::describe_result(status));
                     }
+                    dirty = true;
                 }
-                Event::Resize(width, height) => app.handle_resize(width, height),
-                Event::FocusGained => app.handle_focus_gained(),
+                Event::Resize(width, height) => {
+                    app.handle_resize(width, height);
+                    dirty = true;
+                }
+                Event::FocusGained => {
+                    app.handle_focus_gained();
+                    dirty = true;
+                }
                 _ => {}
             }
         }

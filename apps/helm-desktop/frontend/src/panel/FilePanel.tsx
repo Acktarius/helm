@@ -1269,7 +1269,17 @@ export function FilePanel(props: FilePanelProps) {
       if (props.tab === requested) setCoreSelectionSummary(null);
     }
   });
-  createEffect(on(() => [props.tab, selectionRevision(), props.chromeIdentity] as const, () => {
+  let lastSummaryTab: number | undefined;
+  let lastSummaryRevision: number | undefined;
+  createEffect(on(() => [props.tab, selectionRevision(), props.chromeIdentity] as const, ([tab, rev]) => {
+    const selectionMoved = tab !== lastSummaryTab || rev !== lastSummaryRevision;
+    lastSummaryTab = tab;
+    lastSummaryRevision = rev;
+    // When nothing is selected in this pane, a listing-only chrome update
+    // cannot create selected rows — skip the round-trip SelectionSummary IPC.
+    if (!selectionMoved && coreSelectionSummary()?.selected_count === 0) {
+      return;
+    }
     refreshSelectionSummary();
   }));
   const selectionSummary = createMemo(() =>

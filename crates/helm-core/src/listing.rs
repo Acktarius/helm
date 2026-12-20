@@ -1490,6 +1490,12 @@ impl ListingTable {
         self.show_hidden
     }
 
+    /// Whether any lazily staged streaming entries are waiting to be flushed
+    /// into [`Self::view`].
+    pub(crate) fn pending_view_is_empty(&self) -> bool {
+        self.pending_view.is_empty()
+    }
+
     /// Set the hidden-entry visibility predicate and rebuild the view.
     ///
     /// A full [`Self::rebuild_view`] rather than a targeted splice: toggling

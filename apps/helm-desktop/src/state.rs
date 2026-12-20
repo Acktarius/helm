@@ -42,6 +42,11 @@ type FavoritesNotifier = Arc<dyn Fn() + Send + Sync>;
 /// Tauri's runtime, away from GTK; listing work runs on core workers.
 pub struct ShellState {
     inner: Arc<Mutex<Inner>>,
+    /// Direct handle to the attached operation engine so engine-only queries
+    /// (`QueueSummary`, `QueueWindow`, `TransferDetail`, `FileOutcomeWindow`,
+    /// `Undo`, `JobErrors`) and controls (`PauseJob`, `ResumeJob`, `CancelJob`)
+    /// never wait behind the workspace mutex.
+    engine: Option<Arc<helm_ops::Engine>>,
     favorites_notifier: Arc<Mutex<Option<FavoritesNotifier>>>,
     #[cfg(feature = "e2e-testing")]
     listing_stall_fault: Option<crate::listing_stall_autorun::ListingStallFault>,
@@ -529,8 +534,11 @@ impl ShellState {
             eprintln!("helm-desktop: recent folders: {reason}");
         }
 
+        let engine = workspace.engine().cloned();
+
         Ok(Self {
             favorites_notifier: Arc::new(Mutex::new(None)),
+            engine,
             inner: Arc::new(Mutex::new(Inner {
                 favorite_health_notified: workspace.favorite_health_generation(),
                 workspace,
@@ -554,6 +562,12 @@ impl ShellState {
             keymap_settings_store: settings_store,
             keymap_user_store: keymap_user_store_for_recompose,
         })
+    }
+
+    /// Direct handle to the attached operation engine, for lock-free
+    /// workspace-independent queries and job controls.
+    pub(crate) fn engine(&self) -> Option<Arc<helm_ops::Engine>> {
+        self.engine.clone()
     }
 
     #[cfg(feature = "e2e-testing")]

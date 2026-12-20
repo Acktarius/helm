@@ -188,6 +188,53 @@ describe("createQueueStore", () => {
     expect(askedErrors).toBe(false);
   });
 
+  it("onJobUpdated patches steady Running progress ticks without refetching Jobs, History, or Busy Undo", async () => {
+    let runningJob: JobInfo = {
+      ...job(11, "Running"),
+      generation: 1,
+      progress: { items_done: 10, items_total: 100, bytes_done: 100, bytes_total: 1000 },
+    };
+    const busyUndo: UndoInfo = {
+      state: "Busy",
+      source_job_id: 11,
+      operation_label: "copy",
+      disabled_reason: "Wait for file work to finish",
+    };
+    const runQuery = vi.fn(async (q: Query): Promise<QueryResult> => {
+      if (q === "Jobs") return { Jobs: [runningJob] };
+      if (q === "Undo") return { Undo: busyUndo };
+      if (typeof q === "object" && "Job" in q) return { Job: runningJob };
+      if (typeof q === "object" && "QueueWindow" in q) {
+        return {
+          QueueWindow: {
+            total: q.QueueWindow.view === "Active" ? 1 : 0,
+            jobs: q.QueueWindow.view === "Active" ? [runningJob] : [],
+            order_generation: 1,
+          },
+        };
+      }
+      throw new Error(`unexpected query ${JSON.stringify(q)}`);
+    });
+
+    const store = createQueueStore({ query: runQuery });
+    await store.refreshJobs();
+    await store.refreshUndo();
+    await store.refreshQueueWindow("Active", 0, 20);
+    runQuery.mockClear();
+
+    runningJob = {
+      ...runningJob,
+      generation: 2,
+      progress: { items_done: 55, items_total: 100, bytes_done: 550, bytes_total: 1000 },
+    };
+    await store.onJobUpdated(11);
+
+    expect(store.job(11)()?.progress.items_done).toBe(55);
+    expect(store.jobs()[0]?.progress.items_done).toBe(55);
+    expect(store.queueWindow("Active")()?.jobs[0]?.progress.items_done).toBe(55);
+    expect(runQuery.mock.calls).toEqual([[{ Job: { job: 11 } }]]);
+  });
+
   it("exposes panelOpen toggled by openPanel / closePanel", () => {
     const store = createQueueStore({
       query: async () => {

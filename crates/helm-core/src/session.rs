@@ -1764,6 +1764,26 @@ impl ListingSession {
             return Vec::new();
         }
         let table = lock_or_recover(&self.shared.table);
+        // When no filter is active and streaming is settled, every occupied
+        // visible entry is in `view` — avoid allocating a 100k-entry HashSet
+        // of view IDs on every selection summary query.
+        if table.filter().is_none() && table.pending_view_is_empty() {
+            let show_hidden = table.show_hidden();
+            return selected
+                .iter()
+                .copied()
+                .filter_map(|id| {
+                    let row = table.get(id)?;
+                    Some(crate::SelectionEntryInput {
+                        is_parent: false,
+                        in_view: show_hidden || !row.is_hidden(),
+                        is_dir: row.is_dir(),
+                        size: row.size(),
+                        size_known: row.size_cached(),
+                    })
+                })
+                .collect();
+        }
         let in_view: HashSet<EntryId> = table.view_ids().into_iter().collect();
         selected
             .iter()
@@ -8632,5 +8652,73 @@ mod cached_refresh_tests {
         assert!(!session.has_pending_rescan());
         let page = session.query_window(0, 10);
         assert!(page.rows.iter().any(|r| r.name == "old-folder"));
+    }
+
+    #[test]
+    fn unfiltered_selection_entry_inputs_matches_visibility_for_hidden_and_visible_rows() {
+        let (provider, shared, path) = fixture();
+        shared.complete.store(true, Ordering::SeqCst);
+        let erased: Arc<dyn VfsProvider + Send + Sync> = Arc::clone(&provider) as _;
+        let session = ListingSession {
+            shared: Arc::clone(&shared),
+            path,
+            provider: Arc::downgrade(&erased),
+            watch_active: false,
+        };
+        {
+            let mut table = lock_or_recover(&shared.table);
+            table.insert_batch(vec![
+                DirEntry {
+                    name: helm_vfs::VfsName::from("visible.txt"),
+                    metadata: helm_vfs::Metadata {
+                        attributes: Default::default(),
+                        object_identity: None,
+                        file_type: helm_vfs::FileType::File,
+                        is_hidden: false,
+                        size: 5,
+                        mtime: None,
+                        extras: None,
+                    },
+                },
+                DirEntry {
+                    name: helm_vfs::VfsName::from(".secret"),
+                    metadata: helm_vfs::Metadata {
+                        attributes: Default::default(),
+                        object_identity: None,
+                        file_type: helm_vfs::FileType::File,
+                        is_hidden: true,
+                        size: 6,
+                        mtime: None,
+                        extras: None,
+                    },
+                },
+            ]);
+            table.flush_pending_view();
+        }
+        session.set_show_hidden(true);
+        let (window, ids) = session.query_window_with_ids(0, 10, None);
+        let visible_id = ids[window
+            .rows
+            .iter()
+            .position(|r| r.name == "visible.txt")
+            .expect("visible row")];
+        let hidden_id = ids[window
+            .rows
+            .iter()
+            .position(|r| r.name == ".secret")
+            .expect("hidden row")];
+        let selected: HashSet<EntryId> = [visible_id, hidden_id].into_iter().collect();
+
+        // With show_hidden = true, both are in view.
+        let shown = session.selection_entry_inputs(&selected);
+        assert_eq!(shown.len(), 2);
+        assert!(shown.iter().all(|i| i.in_view));
+
+        // With show_hidden = false, only the non-hidden row is in view.
+        session.set_show_hidden(false);
+        let hidden_off = session.selection_entry_inputs(&selected);
+        assert_eq!(hidden_off.len(), 2);
+        assert_eq!(hidden_off.iter().filter(|i| i.in_view).count(), 1);
+        assert_eq!(hidden_off.iter().filter(|i| !i.in_view).count(), 1);
     }
 }

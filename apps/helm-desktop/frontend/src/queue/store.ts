@@ -620,48 +620,82 @@ export function createQueueStore(deps: {
   }
 
   async function onJobUpdated(jobId: number): Promise<void> {
-    const jobs = refreshJobs();
-    const addressedJob = refreshJob(jobId);
-    const tasks: Promise<unknown>[] = [jobs, addressedJob, refreshUndo()];
-    if (visibleErrors.has(jobId)) {
-      tasks.push(refreshJobErrors(jobId, errorsById()[jobId]?.offset));
-    }
-    if (panelOpen()) {
-      const active = activeWindow();
-      if (active !== undefined) {
-        tasks.push(refreshQueueWindow("Active", 0, Math.max(active.jobs.length, ACTIVE_PAGE_SIZE)));
+    const prevJob = jobById()[jobId] ?? jobs().find((entry) => entry.id === jobId);
+    const knownInList = jobs().some((entry) => entry.id === jobId);
+    const updated = await refreshJob(jobId);
+    const steadyRunningTick =
+      knownInList &&
+      prevJob != null &&
+      updated != null &&
+      prevJob.state === "Running" &&
+      updated.state === "Running" &&
+      prevJob.failure_count === updated.failure_count &&
+      prevJob.decisions == null &&
+      updated.decisions == null &&
+      prevJob.parked_failure == null &&
+      updated.parked_failure == null;
+
+    const tasks: Promise<unknown>[] = [];
+    if (steadyRunningTick) {
+      // Progress-only tick on an already-running job: patch in-memory lists
+      // directly instead of refetching all 1,000 History jobs or reloading
+      // History pages on every progress event.
+      setJobs((prev) => prev.map((entry) => (entry.id === jobId ? updated : entry)));
+      setActiveWindow((prev) =>
+        prev
+          ? {
+              ...prev,
+              jobs: prev.jobs.map((entry) => (entry.id === jobId ? updated : entry)),
+            }
+          : prev,
+      );
+      if (undo()?.state !== "Busy") {
+        tasks.push(refreshUndo());
       }
-      const history = historyWindow();
-      if (history !== undefined) {
-        tasks.push(reloadHistoryKeepingDepth());
+      if (panelOpen() && jobId in transferDetailById()) {
+        tasks.push(refreshTransferDetail(jobId));
       }
-      // Featured (closed band) plus already-cached observations for jobs
-      // actually in the loaded windows. A Details-only cache for a job that
-      // is neither featured nor in those windows stays idle — closing the
-      // dialog must not keep a hidden detail subscription alive.
-      const visibleIds = new Set<number>([
-        ...(queueSummary()?.featured ?? []),
-        ...(active?.jobs.map((job) => job.id) ?? []),
-        ...(history?.jobs.map((job) => job.id) ?? []),
-      ]);
-      for (const id of Object.keys(transferDetailById()).map(Number)) {
-        if (visibleIds.has(id)) {
-          tasks.push(refreshTransferDetail(id));
+    } else {
+      tasks.push(refreshJobs(), refreshUndo());
+      if (panelOpen()) {
+        const active = activeWindow();
+        if (active !== undefined) {
+          tasks.push(refreshQueueWindow("Active", 0, Math.max(active.jobs.length, ACTIVE_PAGE_SIZE)));
+        }
+        const history = historyWindow();
+        if (history !== undefined) {
+          tasks.push(reloadHistoryKeepingDepth());
+        }
+        // Featured (closed band) plus already-cached observations for jobs
+        // actually in the loaded windows. A Details-only cache for a job that
+        // is neither featured nor in those windows stays idle — closing the
+        // dialog must not keep a hidden detail subscription alive.
+        const visibleIds = new Set<number>([
+          ...(queueSummary()?.featured ?? []),
+          ...(active?.jobs.map((job) => job.id) ?? []),
+          ...(history?.jobs.map((job) => job.id) ?? []),
+        ]);
+        for (const id of Object.keys(transferDetailById()).map(Number)) {
+          if (visibleIds.has(id)) {
+            tasks.push(refreshTransferDetail(id));
+          }
         }
       }
     }
+    if (visibleErrors.has(jobId)) {
+      tasks.push(refreshJobErrors(jobId, errorsById()[jobId]?.offset));
+    }
     const details = detailsJobId();
     if (details === jobId) {
-      tasks.push(refreshTransferDetail(details));
+      if (!(steadyRunningTick && panelOpen() && jobId in transferDetailById())) {
+        tasks.push(refreshTransferDetail(details));
+      }
       const outcomes = fileOutcomeById()[details];
       if (outcomes !== undefined) {
         tasks.push(refreshFileOutcomeWindow(details, 0, Math.max(outcomes.rows.length, 1)));
       }
     }
     await Promise.all(tasks);
-    // Another overlapping refresh may have overwritten the shared cache with
-    // an older Running response. Keep this request's own terminal observation.
-    const updated = await addressedJob;
     if (updated != null && !isActiveJob(updated.state)) {
       // Read detail after observing terminal state so the report includes the last archive.
       await deps.onTerminalJob?.(updated, () => loadTransferDetail(jobId));
