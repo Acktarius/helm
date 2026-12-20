@@ -117,3 +117,43 @@ it.each(["Slow", "Stalled"] as const)("initial %s reading retains its distinct l
   expect(panel.host.querySelector(".panel__listing-count")?.textContent).toBe("1 entry read");
   expect(panel.host.querySelector(".panel__cancel")).not.toBeNull();
 });
+
+it("mid-stream initial-reading refreshes send zero-row probes, defer SelectionSummary, and fetch rows once on completion", async () => {
+  const listLens: number[] = [];
+  let summaryQueries = 0;
+  boundary.query.mockImplementation(async (q: Query): Promise<QueryResult> => {
+    if (typeof q !== "string" && "PaneChrome" in q) return { PaneChrome: chrome };
+    if (typeof q !== "string" && "SelectionSummary" in q) {
+      summaryQueries += 1;
+      return { SelectionSummary: { selected_count: 0, known_bytes: 0, unknown_size_count: 0, hidden_selected_count: 0, revision: 0 } };
+    }
+    if (typeof q !== "string" && "ListWindow" in q) {
+      listLens.push(q.ListWindow.len);
+      return { Window: q.ListWindow.len === 0 ? { ...current, rows: [] } : current };
+    }
+    return { Window: current };
+  });
+
+  const panel = mount(); await settle();
+  expect(summaryQueries).toBe(0);
+
+  // Mid-stream progress updates must use `len: 0` so core skips mid-stream sorting.
+  listLens.length = 0;
+  current = { ...current, generation: 2, initial_read_count: 50000, total: 50000, rows: [folder, file] };
+  await panel.advance();
+  expect(listLens).toEqual([0]);
+  expect(summaryQueries).toBe(0);
+  expect(panel.names()).toEqual([]);
+  expect(panel.host.querySelector(".panel__listing-count")?.textContent).toMatch(/50\D000 entries read/);
+
+  // Completion probe (`len: 0`) sees `initial_read_count == null`, immediately
+  // fetches the real viewport window (`len > 0`), publishes rows, and runs SelectionSummary once.
+  listLens.length = 0;
+  current = { ...current, complete: true, enumeration_phase: "Complete", initial_read_count: null, total: 2, generation: 3, rows: [folder, file] };
+  await panel.advance();
+  expect(listLens.length).toBe(2);
+  expect(listLens[0]).toBe(0);
+  expect(listLens[1]).toBeGreaterThan(0);
+  expect(panel.names()).toEqual(["folder", "000-file"]);
+  expect(summaryQueries).toBe(1);
+});

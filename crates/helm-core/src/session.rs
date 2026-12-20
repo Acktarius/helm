@@ -73,14 +73,25 @@ use crate::clock::{Clock, SystemClock};
 use crate::favorite_health::FavoriteFailureEvidence;
 pub(crate) type EnumerationTerminal = std::result::Result<(), FavoriteFailureEvidence>;
 use crate::error::{CoreError, Result};
-use crate::listing::{EntryId, ListingTable, SortDirection, SortKey};
+use crate::listing::{EntryId, ListingTable, PreparedEntry, SortDirection, SortKey};
 use crate::listing_deadline::{EnumerationPhase, ListingDeadlinePolicy};
 
-/// Entries pulled from the provider stream per lock acquisition: the worker
-/// fills a local buffer of up to this many entries, then lands the whole
-/// buffer in one [`ListingTable::insert_batch`] call — one view merge per
-/// batch, not per entry.
+/// Entries pulled from the provider stream per lock acquisition for the first
+/// batch (and for cached refreshes / test sinks): keeps small and slow
+/// directories prompt.
 const BATCH_SIZE: usize = 1024;
+
+/// Batch size once the first batch has landed and entries are still streaming
+/// steadily: cuts table-lock acquisitions on 100k+ folders by 8x while
+/// `BATCH_IDLE_FLUSH` / `MAX_BATCH_AGE` still keep slow providers responsive.
+const STREAMING_BATCH_SIZE: usize = 8192;
+
+/// Minimum spacing between intermediate `ListingUpdated` notifications during
+/// sustained initial streaming (after the first batch). Prevents flooding UI
+/// frontends with ~100 invalidations per 100k directory while still giving
+/// smooth live progress counts; completion, cancellation, and phase changes
+/// always emit immediately.
+const STREAMING_EMIT_INTERVAL: Duration = Duration::from_millis(75);
 
 /// How long a partially-filled batch waits through provider SILENCE before
 /// it is landed anyway (Task 7.1).
@@ -92,9 +103,9 @@ const MAX_BATCH_AGE: Duration = Duration::from_millis(32);
 
 /// Keep `PUMP_QUEUE_DEPTH` at `BATCH_SIZE * 4` for single-item streams, and
 /// bound pre-batched chunked streams via a fixed pool of `PUMP_CHUNK_TOKENS`
-/// reusable `Vec` buffers (~4,000 entries in flight, zero per-chunk heap churn).
+/// reusable `Vec` buffers (~8,000 entries in flight, zero per-chunk heap churn).
 const PUMP_QUEUE_DEPTH: usize = BATCH_SIZE * 4;
-const PUMP_CHUNK_TOKENS: usize = 8;
+const PUMP_CHUNK_TOKENS: usize = 16;
 
 /// How long the batching loop blocks waiting for the FIRST entry of a batch
 /// before re-checking [`Shared::cancel`]. Nothing is pending at that point,
@@ -3331,12 +3342,14 @@ fn batch_loop(
     started: Instant,
 ) {
     let mut buffer: Vec<DirEntry> = Vec::with_capacity(BATCH_SIZE);
+    let mut prepared_buf: Vec<PreparedEntry> = Vec::new();
     // `Some(instant)` once the current batch has its first entry — what
     // [`MAX_BATCH_AGE`] is measured from. Idleness needs no instant of its
     // own: "the provider went quiet" is precisely "the channel drained and
     // the timed receive below expired".
     let mut batch_opened: Option<Instant> = None;
     let mut first_batch_landed = false;
+    let mut last_emit: Option<Instant> = None;
     // (progress count, instant of last progress) — `apply_deadlines`
     // measures its thresholds from `.1`, reset whenever `.0` changes (Task
     // 2.7). Seeded at `started` so, before anything lands, thresholds are
@@ -3348,7 +3361,7 @@ fn batch_loop(
             // Land any partial buffer before exiting on cancel so
             // already-accepted rows survive a dropped session.
             if !buffer.is_empty() {
-                land_batch(shared, &mut buffer);
+                land_batch_with_emit(shared, &mut buffer, &mut prepared_buf, BatchEmit::Always);
             }
             return;
         }
@@ -3357,17 +3370,24 @@ fn batch_loop(
         // fire while entries have already arrived but not yet landed
         // (TestClock jumps / large BATCH_SIZE).
         if !first_batch_landed && !buffer.is_empty() {
-            land_batch(shared, &mut buffer);
+            land_batch_with_cadence(shared, &mut buffer, &mut prepared_buf, true, &mut last_emit);
             first_batch_landed = true;
             batch_opened = None;
         }
 
         if apply_deadlines(shared, clock, policy, &mut last_progress) {
             if !buffer.is_empty() {
-                land_batch(shared, &mut buffer);
+                land_batch_with_emit(shared, &mut buffer, &mut prepared_buf, BatchEmit::Always);
             }
             return;
         }
+
+        let batch_target =
+            if first_batch_landed && !shared.cached_refresh && shared.batch_sink.is_none() {
+                STREAMING_BATCH_SIZE
+            } else {
+                BATCH_SIZE
+            };
 
         // Fast path: drain everything already queued in a tight loop without
         // consulting `clock.now()` on every single entry. Check cancellation
@@ -3382,7 +3402,11 @@ fn batch_loop(
                         shared,
                         pump_item,
                         &mut buffer,
+                        &mut prepared_buf,
                         &mut batch_opened,
+                        batch_target,
+                        first_batch_landed,
+                        &mut last_emit,
                         recycle_tx,
                     );
                     if landed {
@@ -3401,7 +3425,7 @@ fn batch_loop(
                     if shared.phase() == EnumerationPhase::Failed {
                         return;
                     }
-                    finish(shared, &mut buffer);
+                    finish_with_scratch(shared, &mut buffer, &mut prepared_buf);
                     return;
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
@@ -3422,7 +3446,11 @@ fn batch_loop(
                     shared,
                     pump_item,
                     &mut buffer,
+                    &mut prepared_buf,
                     &mut batch_opened,
+                    batch_target,
+                    first_batch_landed,
+                    &mut last_emit,
                     recycle_tx,
                 );
                 if landed {
@@ -3431,7 +3459,14 @@ fn batch_loop(
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if !buffer.is_empty() {
-                    land_batch(shared, &mut buffer);
+                    let force_emit = !first_batch_landed;
+                    land_batch_with_cadence(
+                        shared,
+                        &mut buffer,
+                        &mut prepared_buf,
+                        force_emit,
+                        &mut last_emit,
+                    );
                     first_batch_landed = true;
                 }
                 batch_opened = None;
@@ -3440,28 +3475,56 @@ fn batch_loop(
                 if shared.phase() == EnumerationPhase::Failed {
                     return;
                 }
-                finish(shared, &mut buffer);
+                finish_with_scratch(shared, &mut buffer, &mut prepared_buf);
                 return;
             }
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn accept_pump_item(
     shared: &Arc<Shared>,
     pump_item: PumpItem,
     buffer: &mut Vec<DirEntry>,
+    prepared_buf: &mut Vec<PreparedEntry>,
     batch_opened: &mut Option<Instant>,
+    batch_target: usize,
+    first_batch_landed: bool,
+    last_emit: &mut Option<Instant>,
     recycle_tx: &SyncSender<Vec<helm_vfs::Result<DirEntry>>>,
 ) -> (bool, usize) {
     match pump_item {
-        PumpItem::One(item) => (accept(shared, item, buffer, batch_opened), 1),
+        PumpItem::One(item) => (
+            accept_with_cadence(
+                shared,
+                item,
+                buffer,
+                prepared_buf,
+                batch_opened,
+                batch_target,
+                first_batch_landed,
+                last_emit,
+            ),
+            1,
+        ),
         PumpItem::Chunk(mut chunk) => {
             let mut landed_any = false;
+            let mut first_landed = first_batch_landed;
             let count = chunk.len();
             for item in chunk.drain(..) {
-                if accept(shared, item, buffer, batch_opened) {
+                if accept_with_cadence(
+                    shared,
+                    item,
+                    buffer,
+                    prepared_buf,
+                    batch_opened,
+                    batch_target,
+                    first_landed,
+                    last_emit,
+                ) {
                     landed_any = true;
+                    first_landed = true;
                 }
             }
             let _ = recycle_tx.try_send(chunk);
@@ -3564,11 +3627,37 @@ fn apply_deadlines(
 ///
 /// Returns `true` when a batch was landed (so the caller can mark
 /// first-batch-landed).
+#[cfg(test)]
 fn accept(
     shared: &Arc<Shared>,
     item: helm_vfs::Result<DirEntry>,
     buffer: &mut Vec<DirEntry>,
     batch_opened: &mut Option<Instant>,
+) -> bool {
+    let mut ignored = None;
+    let mut scratch = Vec::new();
+    accept_with_cadence(
+        shared,
+        item,
+        buffer,
+        &mut scratch,
+        batch_opened,
+        BATCH_SIZE,
+        false,
+        &mut ignored,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn accept_with_cadence(
+    shared: &Arc<Shared>,
+    item: helm_vfs::Result<DirEntry>,
+    buffer: &mut Vec<DirEntry>,
+    prepared_buf: &mut Vec<PreparedEntry>,
+    batch_opened: &mut Option<Instant>,
+    batch_target: usize,
+    first_batch_landed: bool,
+    last_emit: &mut Option<Instant>,
 ) -> bool {
     // A cancelled listing publishes no later rows: an entry the provider
     // yields after cancellation is dropped (rows accepted before it still
@@ -3582,8 +3671,9 @@ fn accept(
                 *batch_opened = Some(Instant::now());
             }
             buffer.push(entry);
-            if buffer.len() >= BATCH_SIZE {
-                land_batch(shared, buffer);
+            if buffer.len() >= batch_target {
+                let force_emit = !first_batch_landed;
+                land_batch_with_cadence(shared, buffer, prepared_buf, force_emit, last_emit);
                 *batch_opened = None;
                 return true;
             }
@@ -3614,9 +3704,21 @@ fn accept(
 /// 2), not `Failed` alone: a stream disconnect noticed just after a cancel
 /// commits is exactly the "user pressed Cancel right as the enumeration
 /// finished" scenario, and it must not read back as `Complete`.
+#[cfg(test)]
 fn finish(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
+    let mut scratch = Vec::new();
+    finish_with_scratch(shared, buffer, &mut scratch);
+}
+
+fn finish_with_scratch(
+    shared: &Arc<Shared>,
+    buffer: &mut Vec<DirEntry>,
+    prepared_buf: &mut Vec<PreparedEntry>,
+) {
     if !buffer.is_empty() {
-        land_batch(shared, buffer);
+        // Stage the final tail without a redundant pre-completion emit; the
+        // completion transition immediately below emits the authoritative event.
+        land_batch_with_emit(shared, buffer, prepared_buf, BatchEmit::Suppress);
     }
     let replacement = lock_or_recover(&shared.refresh_entries).take();
     let mut table = lock_or_recover(&shared.table);
@@ -3668,40 +3770,117 @@ fn finish(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
 /// which buys back single-digit milliseconds at the cost of holding two
 /// copies of the view and a much larger correctness surface, so it is
 /// deliberately not done here.
+enum BatchEmit<'a> {
+    Always,
+    Cadenced(&'a mut Option<Instant>),
+    Suppress,
+}
+
+#[cfg(test)]
 fn land_batch(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
+    let mut scratch = Vec::new();
+    land_batch_with_emit(shared, buffer, &mut scratch, BatchEmit::Always);
+}
+
+fn land_batch_with_cadence(
+    shared: &Arc<Shared>,
+    buffer: &mut Vec<DirEntry>,
+    prepared_buf: &mut Vec<PreparedEntry>,
+    force_emit: bool,
+    last_emit: &mut Option<Instant>,
+) {
+    if force_emit {
+        land_batch_with_emit(shared, buffer, prepared_buf, BatchEmit::Always);
+        *last_emit = Some(Instant::now());
+    } else {
+        land_batch_with_emit(shared, buffer, prepared_buf, BatchEmit::Cadenced(last_emit));
+    }
+}
+
+fn land_batch_with_emit(
+    shared: &Arc<Shared>,
+    buffer: &mut Vec<DirEntry>,
+    prepared_buf: &mut Vec<PreparedEntry>,
+    emit: BatchEmit<'_>,
+) {
     if shared.cached_refresh {
         let mut replacement = lock_or_recover(&shared.refresh_entries);
         if let Some(entries) = replacement.as_mut() {
             entries.append(buffer);
             shared.progress.fetch_add(1, Ordering::SeqCst);
+            let mut phase_changed = false;
             if matches!(
                 shared.phase(),
                 EnumerationPhase::Slow | EnumerationPhase::Stalled
             ) {
                 shared.set_phase(EnumerationPhase::Streaming);
+                phase_changed = true;
             }
             drop(replacement);
-            shared.bump_and_emit();
+            let should_emit = match emit {
+                BatchEmit::Always => true,
+                BatchEmit::Suppress => phase_changed,
+                BatchEmit::Cadenced(last_emit) => {
+                    let due = phase_changed
+                        || last_emit.is_none_or(|prev| prev.elapsed() >= STREAMING_EMIT_INTERVAL);
+                    if due {
+                        *last_emit = Some(Instant::now());
+                    }
+                    due
+                }
+            };
+            if should_emit {
+                shared.bump_and_emit();
+            } else {
+                shared.bump_generation();
+            }
             return;
         }
+    }
+    if shared.batch_sink.is_none() {
+        // Compute casefolded display strings and encoded NameKeys off the table
+        // lock into a reused scratch Vec so concurrent UI queries never wait on
+        // per-entry key encoding and batches do not churn heap allocations.
+        prepared_buf.clear();
+        prepared_buf.reserve(buffer.len());
+        prepared_buf.extend(buffer.drain(..).map(PreparedEntry::from_dir_entry));
     }
     let mut table = lock_or_recover(&shared.table);
     if let Some(sink) = &shared.batch_sink {
         sink(buffer);
     } else {
-        table.stage_batch(buffer.drain(..));
+        table.stage_prepared_batch(prepared_buf.drain(..));
     }
     // This is the enumeration's progress signal (Task 2.7) — every landed
     // batch resets the indicator/stall thresholds in `apply_deadlines`.
     shared.progress.fetch_add(1, Ordering::SeqCst);
+    let mut phase_changed = false;
     if matches!(
         shared.phase(),
         EnumerationPhase::Slow | EnumerationPhase::Stalled
     ) {
         shared.set_phase(EnumerationPhase::Streaming);
         shared.notify_tree(TreeEnumerationUpdate::LoadingPhaseChanged);
+        phase_changed = true;
     }
-    shared.bump_and_emit_locked(&table);
+    let should_emit = match emit {
+        BatchEmit::Always => true,
+        BatchEmit::Suppress => phase_changed,
+        BatchEmit::Cadenced(last_emit) => {
+            let due = phase_changed
+                || shared.batch_sink.is_some()
+                || last_emit.is_none_or(|prev| prev.elapsed() >= STREAMING_EMIT_INTERVAL);
+            if due {
+                *last_emit = Some(Instant::now());
+            }
+            due
+        }
+    };
+    if should_emit {
+        shared.bump_and_emit_locked(&table);
+    } else {
+        shared.bump_generation();
+    }
 }
 
 /// Watch worker body (Task 4.5), spawned by
@@ -8732,5 +8911,51 @@ mod cached_refresh_tests {
         assert_eq!(hidden_off.len(), 2);
         assert_eq!(hidden_off.iter().filter(|i| i.in_view).count(), 1);
         assert_eq!(hidden_off.iter().filter(|i| !i.in_view).count(), 1);
+    }
+
+    #[test]
+    fn zero_row_progress_probe_does_not_flush_pending_view_and_large_stream_bounds_events() {
+        let mut builder = FakeVfs::builder().dir("/big");
+        for i in 0..20_000usize {
+            let name = format!("/big/item_{i:05}.dat");
+            builder = builder.file(&name, 4);
+        }
+        let vfs: Arc<dyn VfsProvider + Send + Sync> = Arc::new(builder.build());
+        let path = VPath::parse("/big").expect("valid path");
+        let session = ListingSession::open(vfs, path).expect("open listing");
+        let rx = session.events();
+
+        // Issue a zero-row probe while streaming; it must report counts without
+        // forcing an intermediate sort when `pending_view` is staged.
+        let _probe = session.query_window(0, 0);
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !session.is_complete() {
+            assert!(
+                Instant::now() < deadline,
+                "20k fake-vfs listing must complete"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        let events: Vec<ListingUpdated> = rx.try_iter().collect();
+        assert!(
+            !events.is_empty(),
+            "completion must emit at least one ListingUpdated"
+        );
+        assert_eq!(
+            events.last().map(|e| e.total),
+            Some(20_000),
+            "final ListingUpdated must report the complete total"
+        );
+        assert!(
+            events.len() <= 10,
+            "expected bounded cadenced streaming notifications for 20k entries, got {}",
+            events.len()
+        );
+        let page = session.query_window(0, 5);
+        assert!(page.complete);
+        assert_eq!(page.total, 20_000);
+        assert_eq!(page.rows[0].name, "item_00000.dat");
+        assert_eq!(page.rows[4].name, "item_00004.dat");
     }
 }

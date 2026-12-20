@@ -818,10 +818,16 @@ pub struct DirEntry {
     pub metadata: Metadata,
 }
 
+type ChunkFiller = Box<dyn FnMut(&mut Vec<Result<DirEntry>>) -> bool + Send>;
+
 enum StreamInner {
     Single(Box<dyn Iterator<Item = Result<DirEntry>> + Send>),
     Chunked {
         iter: Box<dyn Iterator<Item = Vec<Result<DirEntry>>> + Send>,
+        current: std::vec::IntoIter<Result<DirEntry>>,
+    },
+    ChunkFiller {
+        filler: ChunkFiller,
         current: std::vec::IntoIter<Result<DirEntry>>,
     },
 }
@@ -892,9 +898,26 @@ impl ListingStream {
         }
     }
 
+    /// Build a chunked stream that fills caller-supplied reusable buffers in
+    /// place, eliminating per-chunk `Vec` allocation churn on large listings.
+    pub fn from_chunk_filler<F>(filler: F) -> Self
+    where
+        F: FnMut(&mut Vec<Result<DirEntry>>) -> bool + Send + 'static,
+    {
+        Self {
+            inner: StreamInner::ChunkFiller {
+                filler: Box::new(filler),
+                current: Vec::new().into_iter(),
+            },
+        }
+    }
+
     /// Whether this stream yields pre-batched chunks from [`Self::next_chunk`].
     pub fn is_chunked(&self) -> bool {
-        matches!(self.inner, StreamInner::Chunked { .. })
+        matches!(
+            self.inner,
+            StreamInner::Chunked { .. } | StreamInner::ChunkFiller { .. }
+        )
     }
 
     /// Pull the next available chunk of items into `out` without issuing more
@@ -925,6 +948,13 @@ impl ListingStream {
                 }
                 false
             }
+            StreamInner::ChunkFiller { filler, current } => {
+                if current.len() > 0 {
+                    out.extend(current.by_ref());
+                    return true;
+                }
+                filler(out)
+            }
         }
     }
 }
@@ -940,6 +970,16 @@ impl Iterator for ListingStream {
                     return Some(item);
                 }
                 let next_chunk = iter.next()?;
+                *current = next_chunk.into_iter();
+            },
+            StreamInner::ChunkFiller { filler, current } => loop {
+                if let Some(item) = current.next() {
+                    return Some(item);
+                }
+                let mut next_chunk = Vec::new();
+                if !filler(&mut next_chunk) {
+                    return None;
+                }
                 *current = next_chunk.into_iter();
             },
         }
@@ -959,7 +999,9 @@ impl Iterator for ListingStream {
     fn size_hint(&self) -> (usize, Option<usize>) {
         match &self.inner {
             StreamInner::Single(iter) => iter.size_hint(),
-            StreamInner::Chunked { current, .. } => (current.len(), None),
+            StreamInner::Chunked { current, .. } | StreamInner::ChunkFiller { current, .. } => {
+                (current.len(), None)
+            }
         }
     }
 }

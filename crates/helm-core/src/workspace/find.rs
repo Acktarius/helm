@@ -296,6 +296,14 @@ impl Workspace {
         };
         let (mut window, ids) =
             file.query_window_with_colors(offset, len, pending, self.window_colors());
+        // Zero-row initial-reading probes (`len == 0` while enumerating) only
+        // report `initial_read_count` and phase; skip row-oriented decorations
+        // (timeline, usage, git/svn markers, enrichment) and their extra table
+        // lock acquisitions until rows are actually requested.
+        if len == 0 && window.initial_read_count.is_some() {
+            window.view_mode = self.pane_layout(found);
+            return Ok(window);
+        }
         if timeline {
             window.timeline = Some(super::timeline::groups(&window.rows, bounds.as_ref()));
         }

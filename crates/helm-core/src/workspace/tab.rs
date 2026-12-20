@@ -1134,16 +1134,22 @@ impl FileTab {
     }
 
     fn land_first_available(&mut self) -> bool {
-        let (id, epoch) = self.session.resolve_id_at(0);
-        if !self.has_parent && id.is_none() {
-            return false;
+        if self.has_parent {
+            // The pinned `..` parent row is independent of content order: avoid
+            // calling `resolve_id_at(0)`, which flushes and sorts staged entries
+            // mid-enumeration on the very first progress poll.
+            let epoch = self.session.enumeration_epoch();
+            self.adopt_epoch_of(epoch);
+            self.record_cursor(Some(TabCursor::Parent));
+            self.provisional_cursor = true;
+            return true;
         }
+        let (id, epoch) = self.session.resolve_id_at(0);
+        let Some(id) = id else {
+            return false;
+        };
         self.adopt_epoch_of(epoch);
-        self.record_cursor(if self.has_parent {
-            Some(TabCursor::Parent)
-        } else {
-            id.map(TabCursor::Entry)
-        });
+        self.record_cursor(Some(TabCursor::Entry(id)));
         self.provisional_cursor = true;
         true
     }

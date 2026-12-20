@@ -2841,9 +2841,9 @@ impl LocalProvider {
         {
             let _ = opts;
             let reader = open_bulk_reader(&dir).map_err(|err| map_io_error(&err, path))?;
-            Ok(ListingStream::from_chunks(windows_listing_chunk_source(
-                dir, reader, liveness,
-            )))
+            Ok(ListingStream::from_chunk_filler(
+                windows_listing_chunk_filler(dir, reader, liveness),
+            ))
         }
     }
 
@@ -4752,33 +4752,36 @@ fn windows_listing_source(
 #[cfg(windows)]
 fn is_listed_local_entry(ownership_dir: &Path, entry: &DirEntry) -> bool {
     let name = entry.name.as_os_str();
+    // Both `.helm-staging.*` and `.helm-undo-*` names start with `.`.
+    if name.as_encoded_bytes().first() != Some(&b'.') {
+        return true;
+    }
     !is_staging_name(name)
         && (!is_internal_name(name) || !is_owned_internal_path(&ownership_dir.join(name)))
 }
 
-/// Chunked Windows directory stream: each pull executes at most one
-/// `FileFullDirectoryInfo` kernel query via [`BulkDirReader::next_batch`],
-/// filters Helm-owned internal/staging names inline, and returns the entire
-/// batch as one `Vec<Result<DirEntry>>` so `ListingSession` transfers ~400–550
-/// entries per channel send instead of one entry per send.
+/// Chunked Windows directory stream filler: each pull executes at most one
+/// `FileFullDirectoryInfo` kernel query via [`BulkDirReader::next_batch_into`],
+/// filters Helm-owned internal/staging names inline, and fills the caller's
+/// recycled `Vec<Result<DirEntry>>` directly without intermediate vectors.
 #[cfg(windows)]
-fn windows_listing_chunk_source(
+fn windows_listing_chunk_filler(
     dir: PathBuf,
     mut reader: BulkDirReader,
     liveness: Arc<()>,
-) -> impl Iterator<Item = Vec<Result<DirEntry>>> {
-    let mut raw_batch: Vec<RawDirEntry> = Vec::with_capacity(512);
+) -> impl FnMut(&mut Vec<Result<DirEntry>>) -> bool {
     let mut fallback: Option<fs::ReadDir> = None;
     let mut first = true;
     let mut done = false;
-    std::iter::from_fn(move || {
+    move |out: &mut Vec<Result<DirEntry>>| {
         let _keep = &liveness;
         if done {
-            return None;
+            return false;
         }
         loop {
             if let Some(read_dir) = fallback.as_mut() {
-                let mut out = Vec::with_capacity(64);
+                let start = out.len();
+                out.reserve(64);
                 for item in read_dir.by_ref().take(64) {
                     let mapped = entry_result_from_fs(item);
                     if mapped
@@ -4788,14 +4791,17 @@ fn windows_listing_chunk_source(
                         out.push(mapped);
                     }
                 }
-                if out.is_empty() {
+                if out.len() == start {
                     done = true;
-                    return None;
+                    return false;
                 }
-                return Some(out);
+                return true;
             }
-            raw_batch.clear();
-            let batch_result = reader.next_batch(&mut raw_batch);
+            let start = out.len();
+            let batch_result = reader.next_batch_into(out, |raw| {
+                let entry = raw_dir_entry_to_dir_entry(&dir, raw);
+                is_listed_local_entry(&dir, &entry).then_some(Ok(entry))
+            });
             let queries = reader.queries();
             #[cfg(test)]
             windows_bulk_listing_tests::SMALL_BUFFER_QUERIES.with(|observed| {
@@ -4806,20 +4812,13 @@ fn windows_listing_chunk_source(
             match batch_result {
                 Ok(true) => {
                     first = false;
-                    let mut out = Vec::with_capacity(raw_batch.len());
-                    for raw in raw_batch.drain(..) {
-                        let entry = raw_dir_entry_to_dir_entry(&dir, raw);
-                        if is_listed_local_entry(&dir, &entry) {
-                            out.push(Ok(entry));
-                        }
-                    }
-                    if !out.is_empty() {
-                        return Some(out);
+                    if out.len() > start {
+                        return true;
                     }
                 }
                 Ok(false) => {
                     done = true;
-                    return None;
+                    return false;
                 }
                 Err(error) => {
                     let refused = std::mem::take(&mut first)
@@ -4833,16 +4832,18 @@ fn windows_listing_chunk_source(
                             }
                             Err(err) => {
                                 done = true;
-                                return Some(vec![entry_result_from_fs(Err(err))]);
+                                out.push(entry_result_from_fs(Err(err)));
+                                return true;
                             }
                         }
                     }
                     done = true;
-                    return Some(vec![entry_result_from_fs(Err(error))]);
+                    out.push(entry_result_from_fs(Err(error)));
+                    return true;
                 }
             }
         }
-    })
+    }
 }
 
 #[cfg(windows)]

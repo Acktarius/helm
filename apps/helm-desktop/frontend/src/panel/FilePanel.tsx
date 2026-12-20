@@ -722,6 +722,7 @@ export function FilePanel(props: FilePanelProps) {
       setFailure(null);
     },
     publishChrome: (tab, nextChrome) => projectionState.publishChrome(tab, nextChrome),
+    resolveFullWindow: (total) => windowFor(glideViewport(), total),
     fail: setFailure,
     recordRoundtrip,
   });
@@ -795,9 +796,11 @@ export function FilePanel(props: FilePanelProps) {
         // Shadowed on purpose: the trailing rerun must see where the view
         // is NOW, not where it was when the fetch was first requested.
         const viewport = glideViewport();
-        const request = direction == null
-          ? windowFor(viewport, listingTotal())
-          : pageWindowFor(viewport, listingTotal(), direction);
+        const request = initialReading() && window_() != null
+          ? { offset: 0, len: 0 }
+          : direction == null
+            ? windowFor(viewport, listingTotal())
+            : pageWindowFor(viewport, listingTotal(), direction);
         direction = undefined;
         await sortOrchestrator.fetchWindow(request);
         if (windowFetchQueued) {
@@ -1271,7 +1274,8 @@ export function FilePanel(props: FilePanelProps) {
   });
   let lastSummaryTab: number | undefined;
   let lastSummaryRevision: number | undefined;
-  createEffect(on(() => [props.tab, selectionRevision(), props.chromeIdentity] as const, ([tab, rev]) => {
+  createEffect(on(() => [props.tab, selectionRevision(), props.chromeIdentity, initialReading()] as const, ([tab, rev, , reading]) => {
+    if (reading) return;
     const selectionMoved = tab !== lastSummaryTab || rev !== lastSummaryRevision;
     lastSummaryTab = tab;
     lastSummaryRevision = rev;

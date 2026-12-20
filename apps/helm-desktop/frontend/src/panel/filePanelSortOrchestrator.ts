@@ -20,6 +20,8 @@ interface FilePanelSortOrchestratorOptions {
   window?: () => WindowResult | null;
   publish: (projection: PanelProjection, request: WindowRequest, chromeFresh: boolean) => void;
   publishChrome?: (tab: number, chrome: PaneChromeSnapshot) => boolean;
+  /** Resolve the full viewport window once a zero-row initial-reading probe finishes. */
+  resolveFullWindow?: (total: number) => WindowRequest;
   fail: (message: string) => void;
   recordRoundtrip?: (milliseconds: number) => void;
   now?: () => number;
@@ -144,6 +146,22 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
       try {
         let result = await fetchPanelWindow(options.queryCore, tab, request);
         let held = request;
+        // During initial folder reading the panel sends a zero-row probe (`len: 0`)
+        // so core can report `initial_read_count` without sorting or decorating
+        // rows the panel hides. As soon as that probe observes completion, fetch
+        // the real viewport window before publishing so rows land in one paint.
+        if (
+          held.len === 0
+          && result.window.initial_read_count == null
+          && seq === windowSequence
+          && options.resolveFullWindow != null
+        ) {
+          const total = viewLength(result.window, 0);
+          if (total > 0) {
+            held = options.resolveFullWindow(total);
+            result = await fetchPanelWindow(options.queryCore, tab, held);
+          }
+        }
         // A listing that shrank under the view (a delete in this folder)
         // answers a window that starts past its new last page. Publishing it
         // left the pane blank until the clamped scroll position fetched

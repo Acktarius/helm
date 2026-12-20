@@ -154,6 +154,18 @@ impl BulkDirReader {
     /// at most one directory query syscall. Returns `Ok(true)` if one or more
     /// entries were appended, or `Ok(false)` at end-of-directory.
     pub fn next_batch(&mut self, out: &mut Vec<RawDirEntry>) -> io::Result<bool> {
+        self.next_batch_into(out, Some)
+    }
+
+    /// Reads the next full kernel batch of directory entries, transforming and
+    /// filtering each record directly into `out` with at most one directory
+    /// query syscall and no intermediate `Vec<RawDirEntry>`. Returns `Ok(true)`
+    /// if one or more mapped items were appended, or `Ok(false)` at EOF.
+    pub fn next_batch_into<T>(
+        &mut self,
+        out: &mut Vec<T>,
+        mut map: impl FnMut(RawDirEntry) -> Option<T>,
+    ) -> io::Result<bool> {
         let initial_len = out.len();
         loop {
             match std::mem::replace(&mut self.position, Position::End) {
@@ -181,7 +193,7 @@ impl BulkDirReader {
                                 return Err(error);
                             }
                         };
-                        if let Some(entry) = entry {
+                        if let Some(entry) = entry.and_then(&mut map) {
                             out.push(entry);
                         }
                         if next == 0 {
@@ -280,7 +292,7 @@ fn parse_record(words: &[u64]) -> io::Result<(Option<RawDirEntry>, usize)> {
     }
     Ok((
         Some(RawDirEntry {
-            name: OsString::from_wide(name),
+            name: wide_to_os_string(name),
             attributes: header.FileAttributes,
             reparse_tag: if header.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
                 header.EaSize
@@ -292,6 +304,22 @@ fn parse_record(words: &[u64]) -> io::Result<(Option<RawDirEntry>, usize)> {
         }),
         next / 8,
     ))
+}
+
+/// Convert a UTF-16 Windows filename to [`OsString`], taking a single-pass
+/// ASCII fast path for the common case where every code unit is `< 0x80`.
+#[inline]
+fn wide_to_os_string(wide: &[u16]) -> OsString {
+    if wide.iter().all(|&unit| unit < 0x80) {
+        let mut bytes = Vec::with_capacity(wide.len());
+        bytes.extend(wide.iter().map(|&unit| unit as u8));
+        // SAFETY: Every code unit was verified `< 0x80` above, so `bytes` is
+        // valid ASCII (and therefore valid UTF-8).
+        let ascii = unsafe { String::from_utf8_unchecked(bytes) };
+        OsString::from(ascii)
+    } else {
+        OsString::from_wide(wide)
+    }
 }
 
 impl Iterator for BulkDirReader {
@@ -551,6 +579,48 @@ mod tests {
         assert_eq!(
             BulkDirReader::open(&path).err().unwrap().kind(),
             expected.kind()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn wide_to_os_string_matches_from_wide_for_ascii_unicode_and_unpaired_surrogate() {
+        let cases: &[&[u16]] = &[
+            &[],
+            &[
+                b'f' as u16,
+                b'i' as u16,
+                b'l' as u16,
+                b'e' as u16,
+                b'.' as u16,
+                b't' as u16,
+                b'x' as u16,
+                b't' as u16,
+            ],
+            &[0x0041, 0x00E9, 0x4E2D, 0x6587],
+            &[b'b' as u16, 0xD800, b'a' as u16],
+        ];
+        for wide in cases {
+            assert_eq!(wide_to_os_string(wide), OsString::from_wide(wide));
+        }
+    }
+
+    #[test]
+    fn next_batch_into_maps_and_filters_entries_in_place() -> io::Result<()> {
+        let dir = tempdir()?;
+        for name in ["keep_a.txt", "skip_b.txt", "keep_c.txt"] {
+            fs::write(dir.path().join(name), b"x")?;
+        }
+        let mut reader = BulkDirReader::open(dir.path())?;
+        let mut kept = Vec::new();
+        while reader.next_batch_into(&mut kept, |raw| {
+            let s = raw.name.to_string_lossy().into_owned();
+            s.starts_with("keep_").then_some(s)
+        })? {}
+        let kept_set: BTreeSet<_> = kept.into_iter().collect();
+        assert_eq!(
+            kept_set,
+            BTreeSet::from(["keep_a.txt".to_owned(), "keep_c.txt".to_owned()])
         );
         Ok(())
     }
