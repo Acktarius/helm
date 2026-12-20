@@ -102,6 +102,33 @@ export function shouldForwardQuickFilterKey(event: QuickFilterKeyLike): boolean 
   return event.ctrlKey || event.altKey || event.metaKey;
 }
 
+const KEEP_FILTER_FOCUS_NAV_KEYS = new Set([
+  "ArrowDown",
+  "ArrowUp",
+  "PageDown",
+  "PageUp",
+  "Insert",
+]);
+
+/**
+ * Whether a forwarded Quick Filter key should keep keyboard focus inside the
+ * filter input after moving or marking rows in the filtered list.
+ *
+ * Vertical list navigation (`ArrowUp`/`ArrowDown`/`PageUp`/`PageDown`, with or
+ * without `Shift` for range selection) and `Insert` let the user walk or mark
+ * filtered matches and keep typing or backspacing to narrow the filter further.
+ * Action and pane-leaving keys (`Enter`, `Tab`, `F1`–`F12`, `Shift+Delete`,
+ * `ContextMenu`, `Alt+Down`, `Ctrl+…`) hand focus to the list.
+ */
+export function shouldKeepQuickFilterFocus(event: QuickFilterKeyLike): boolean {
+  return (
+    KEEP_FILTER_FOCUS_NAV_KEYS.has(event.key) &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.metaKey
+  );
+}
+
 /** Build a bubbling synthetic KeyboardEvent preserving key/code/modifiers when
  *  forwarding a key from the Quick Filter input to the focused row scroller. */
 export function cloneForwardedKeyEvent(event: KeyboardEvent): KeyboardEvent {

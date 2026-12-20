@@ -50,7 +50,9 @@ import {
   createStatusController,
   filterMatchStatus,
   shouldForwardQuickFilterKey,
+  shouldKeepQuickFilterFocus,
 } from "./quickFilter";
+import { isRightAltPressed, quickFilterHeldRightAltChar } from "../keys/quickSearchInput";
 import { registerQuickFilter } from "./quickFilterFocus";
 import { registerPathEdit } from "./pathEditFocus";
 import { crumbMenuStep, fitHiddenCrumbs, isCrumbHidden } from "./breadcrumbFit";
@@ -552,6 +554,7 @@ export function FilePanel(props: FilePanelProps) {
 
   let scroller: HTMLDivElement | undefined;
   let filterInput: HTMLInputElement | undefined;
+  let forwardingFilterNav = false;
   const [scrollbarWidth, setScrollbarWidth] = createSignal(0);
   const syncScrollbarWidth = () => {
     if (scroller == null) return;
@@ -1616,6 +1619,17 @@ export function FilePanel(props: FilePanelProps) {
 
   async function handleFilterKey(event: KeyboardEvent) {
     if (event.isComposing) return;
+    const heldRightAltChar = quickFilterHeldRightAltChar(event, isRightAltPressed());
+    if (heldRightAltChar != null) {
+      claimPaneKey(event);
+      const input = event.currentTarget as HTMLInputElement;
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? input.value.length;
+      input.setRangeText(heldRightAltChar, start, end, "end");
+      projectionState.editDraft(input.value);
+      void applyFilter(input.value);
+      return;
+    }
     if (event.key === "Escape" && visibleFilterText(chrome(), draft()).length === 0) {
       // UX-13: Escape in an empty filter closes the bar and returns to rows.
       claimPaneKey(event);
@@ -1631,7 +1645,11 @@ export function FilePanel(props: FilePanelProps) {
     event.stopPropagation();
     const tab = props.tab;
     const source = window_()?.source_id;
-    const pattern = (event.currentTarget as HTMLInputElement).value;
+    const input = event.currentTarget as HTMLInputElement;
+    const pattern = input.value;
+    const caretStart = input.selectionStart;
+    const caretEnd = input.selectionEnd;
+    const keepFilterFocus = shouldKeepQuickFilterFocus(event);
     const outcome = await ensureFilterCommitted(pattern);
     if (
       outcome === "published" &&
@@ -1640,12 +1658,25 @@ export function FilePanel(props: FilePanelProps) {
       document.activeElement === filterInput &&
       scroller
     ) {
-      scroller.focus();
-      // Route navigation, activation (Enter), and file operations directly
-      // through the focused list's normal keymap handling so Quick Filter
-      // never blocks moving, opening, or acting on filtered entries.
-      if (document.activeElement === scroller) {
-        scroller.dispatchEvent(cloneForwardedKeyEvent(event));
+      forwardingFilterNav = keepFilterFocus;
+      try {
+        scroller.focus();
+        // Route navigation, activation (Enter), and file operations directly
+        // through the focused list's normal keymap handling so Quick Filter
+        // never blocks moving, opening, or acting on filtered entries.
+        if (document.activeElement === scroller) {
+          scroller.dispatchEvent(cloneForwardedKeyEvent(event));
+        }
+        // Keep focus in the filter box after moving/marking filtered rows so
+        // the user can keep typing or backspacing to narrow results further.
+        if (keepFilterFocus && filterInput && document.activeElement === scroller) {
+          filterInput.focus();
+          if (caretStart != null && caretEnd != null) {
+            filterInput.setSelectionRange(caretStart, caretEnd);
+          }
+        }
+      } finally {
+        forwardingFilterNav = false;
       }
     }
   }
@@ -2266,7 +2297,7 @@ export function FilePanel(props: FilePanelProps) {
             }}
             onKeyDown={(event) => void handleFilterKey(event)}
             onBlur={() => {
-              if (draft().length === 0) setFilterOpen(false);
+              if (!forwardingFilterNav && draft().length === 0) setFilterOpen(false);
             }}
           />
           <svg class="panel__filter-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">

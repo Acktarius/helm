@@ -102,7 +102,7 @@ import {
   type ConfirmDeleteRequest,
 } from "./keys/confirmDelete";
 import { claimsBrowserAccelerator, CommandKeyHold, routeKeyDown } from "./keys/keyboardRoute";
-import { applyFilenameSearchMode, filenameSearchInput, filenameSearchMode, quickFilterSeedInput } from "./keys/quickSearchInput";
+import { applyFilenameSearchMode, filenameSearchInput, filenameSearchMode, isRightAltPressed, quickFilterSeedInput, setRightAltPressed } from "./keys/quickSearchInput";
 import { routeFilenameSearch } from "./keys/filenameSearchRoute";
 import { previewSelectionCommand } from "./panel/selectionPreview";
 import { LinkPrompt } from "./keys/LinkPrompt";
@@ -6580,21 +6580,24 @@ function App(props: AppProps) {
       return;
     }
     const list = event.target instanceof HTMLElement && event.target.matches(".panel__scroller[data-source-id]") ? event.target : null;
-    if (isRightAltEvent(event)) rightAltDown = true;
-    else if (rightAltDown && !event.altKey && typeof event.getModifierState === "function" && !event.getModifierState("AltGraph")) rightAltDown = false;
+    if (isRightAltEvent(event)) setRightAltPressed(true);
+    else if (isRightAltPressed() && !event.altKey && typeof event.getModifierState === "function" && !event.getModifierState("AltGraph")) setRightAltPressed(false);
     const activation = pointerPaneAction;
     const clickRevision = pointerRevision;
     const clickedPane = activation && list?.dataset.pane === activation.scope.pane &&
       list.dataset.tab === String(activation.scope.tab) ? activation : undefined;
     const dockEntryAllowed = () => clickRevision === pointerRevision &&
       dockEntryCurrent(clickedPane?.scope) && !shouldSuppressChords(overlayChordState());
+    const rightAltDown = isRightAltPressed();
     const filterSeed = list ? quickFilterSeedInput(event, rightAltDown) : null;
     const listTarget = list ? { pane: list.dataset.pane as PaneSide, tab: Number(list.dataset.tab), source_id: Number(list.dataset.sourceId) } : null;
     // Right Alt / AltGraph has no chord syntax in core: open and focus Quick
     // Filter synchronously so the very next typed letter lands in the filter
     // box instead of racing an async chord-resolution IPC into Jump-to.
+    // Also handle Ctrl+Alt+Dead (AltGr dead-key digits on European layouts)
+    // synchronously because `isTextEntryKey` would otherwise drop `Dead`.
     const immediateRightAltFilter = filterSeed != null && listTarget != null &&
-      (rightAltDown || event.getModifierState?.("AltGraph") === true) &&
+      (rightAltDown || event.getModifierState?.("AltGraph") === true || (event.ctrlKey && event.altKey && event.key === "Dead")) &&
       resolver.sequence.length === 0 &&
       !shouldSuppressChords({ ...overlayChordState(), confirmDeleteOpen: confirmDeleteGate.pending() !== null });
     if (immediateRightAltFilter) {
@@ -6697,13 +6700,12 @@ function App(props: AppProps) {
     });
   }
 
-  let rightAltDown = false;
   function isRightAltEvent(event: KeyboardEvent): boolean {
     return event.code === "AltRight" || event.key === "AltGraph" || (event.key === "Alt" && event.location === 2);
   }
 
   function onKeyUp(event: KeyboardEvent) {
-    if (isRightAltEvent(event)) rightAltDown = false;
+    if (isRightAltEvent(event)) setRightAltPressed(false);
     resolver.release(event);
   }
 
@@ -6738,11 +6740,11 @@ function App(props: AppProps) {
       if (event.key === "Shift" || event.key === "Control") pointerDrag.modifiers(event.shiftKey, event.ctrlKey);
     };
     const blockBrowserCtrlAccelerators = (event: KeyboardEvent) => {
-      if (isRightAltEvent(event)) rightAltDown = true;
+      if (isRightAltEvent(event)) setRightAltPressed(true);
       if (event.ctrlKey && claimsBrowserAccelerator(event)) event.preventDefault();
     };
     const clearRightAltOnKeyUp = (event: KeyboardEvent) => {
-      if (isRightAltEvent(event)) rightAltDown = false;
+      if (isRightAltEvent(event)) setRightAltPressed(false);
     };
     const freezeKeyDuringShellMenu = (event: KeyboardEvent) => {
       if (!shellMenuActive()) return;
@@ -6803,7 +6805,7 @@ function App(props: AppProps) {
     // A partial chord should not survive the window losing focus: the user
     // has gone elsewhere and the next key belongs to whatever they do next.
     window.addEventListener("blur", () => {
-      rightAltDown = false;
+      setRightAltPressed(false);
       resolver.reset();
       setPending([]);
     });

@@ -3,6 +3,7 @@ import {
   createStatusController,
   filterMatchStatus,
   shouldForwardQuickFilterKey,
+  shouldKeepQuickFilterFocus,
   type QuickFilterKeyLike,
 } from "./quickFilter";
 import type { WindowResult } from "../generated/api";
@@ -81,6 +82,33 @@ describe("quick-filter key forwarding", () => {
       key("a", { isComposing: true }),
     ]) {
       expect(shouldForwardQuickFilterKey(ev), `${ev.key} should stay in input`).toBe(false);
+    }
+  });
+
+  it("keeps focus in Quick Filter for vertical row navigation and Insert, but hands focus to the list for actions", () => {
+    for (const ev of [
+      key("ArrowDown"),
+      key("ArrowUp"),
+      key("ArrowDown", { shiftKey: true }),
+      key("ArrowUp", { shiftKey: true }),
+      key("PageDown"),
+      key("PageUp"),
+      key("Insert"),
+    ]) {
+      expect(shouldKeepQuickFilterFocus(ev), `${ev.key} should keep filter focus`).toBe(true);
+    }
+    for (const ev of [
+      key("Enter"),
+      key("Tab"),
+      key("F3"),
+      key("F5"),
+      key("F8"),
+      key("ContextMenu"),
+      key("Delete", { shiftKey: true }),
+      key("ArrowDown", { altKey: true }),
+      key("ArrowDown", { ctrlKey: true }),
+    ]) {
+      expect(shouldKeepQuickFilterFocus(ev), `${ev.key} should move focus to list`).toBe(false);
     }
   });
 });

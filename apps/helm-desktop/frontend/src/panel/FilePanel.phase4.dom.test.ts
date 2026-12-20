@@ -69,15 +69,15 @@ it("phase4 retains an actionable parent row above the empty-folder hint", async 
 });
 
 it.each([
-  ["Enter", "Enter"],
-  ["ArrowDown", "Down"],
-  ["ArrowUp", "Up"],
-  ["PageDown", "PgDn"],
-  ["F3", "F3"],
-  ["F5", "F5"],
-  ["F8", "F8"],
-  ["Insert", "Insert"],
-])("phase4 %s from quick filter commits once, focuses results, and forwards %s", async (key, chord) => {
+  ["Enter", "Enter", false],
+  ["ArrowDown", "Down", true],
+  ["ArrowUp", "Up", true],
+  ["PageDown", "PgDn", true],
+  ["F3", "F3", false],
+  ["F5", "F5", false],
+  ["F8", "F8", false],
+  ["Insert", "Insert", true],
+])("phase4 %s from quick filter commits once and forwards %s (keeps filter focus: %s)", async (key, chord, keepsFilterFocus) => {
   current = { ...current, total: 2, rows: [parent, apple, beta] };
   const panel = mount(); await settle();
   const received: (string | null)[] = [];
@@ -99,13 +99,13 @@ it.each([
     window.removeEventListener("keydown", onKey);
   }
   expect(event.defaultPrevented).toBe(true);
-  expect(document.activeElement).toBe(panel.list());
+  expect(document.activeElement).toBe(keepsFilterFocus ? input : panel.list());
   expect(panel.host.querySelector(".row--cursor")?.getAttribute("aria-label")).toBe("beta.txt");
   expect(received).toEqual([chord]);
   expect(panel.send.mock.calls.filter(([command]) => typeof command === "object" && "SetFilter" in command)).toEqual([[{ SetFilter: { pattern: "beta" } }]]);
 });
 
-it.each([["Enter", "Enter"], ["ArrowDown", "Down"], ["ArrowUp", "Up"]])("Right Alt quick filter forwards the first %s to the focused results exactly once", async (key, chord) => {
+it.each([["Enter", "Enter", false], ["ArrowDown", "Down", true], ["ArrowUp", "Up", true]])("Right Alt quick filter forwards the first %s to the focused results exactly once", async (key, chord, keepsFilterFocus) => {
   current = { ...current, total: 2, rows: [parent, apple, beta] };
   const panel = mount(); await settle();
   const received: (string | null)[] = [];
@@ -125,8 +125,33 @@ it.each([["Enter", "Enter"], ["ArrowDown", "Down"], ["ArrowUp", "Up"]])("Right A
     window.removeEventListener("keydown", onKey);
   }
   expect(event.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(keepsFilterFocus ? panel.input() : panel.list());
   expect(received).toEqual([chord]);
   expect(panel.activate).not.toHaveBeenCalled();
+});
+
+it("keeps filter input focus and caret after ArrowDown so typing continues narrowing the filter", async () => {
+  current = { ...current, total: 2, rows: [parent, apple, beta] };
+  const panel = mount(); await settle();
+  focusQuickFilter("right", "b");
+  await settle();
+  const input = panel.input();
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+  await vi.advanceTimersByTimeAsync(200); await settle();
+  expect(document.activeElement).toBe(input);
+  expect(input.selectionStart).toBe(1);
+  // Typing further appends to the still-focused filter input.
+  input.value = "be";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await vi.advanceTimersByTimeAsync(200); await settle();
+  expect(chrome.filter).toBe("be");
+  // Holding AltGr while pressing a dead-key digit inserts the digit cleanly into the filter.
+  const deadDigit = new KeyboardEvent("keydown", { key: "Dead", code: "Digit9", ctrlKey: true, altKey: true, bubbles: true, cancelable: true });
+  input.dispatchEvent(deadDigit);
+  await vi.advanceTimersByTimeAsync(200); await settle();
+  expect(deadDigit.defaultPrevented).toBe(true);
+  expect(input.value).toBe("be9");
+  expect(chrome.filter).toBe("be9");
 });
 
 it("does not forward a quick-filter arrow if focus left the input during commit", async () => {
