@@ -346,3 +346,112 @@ fn cross_mount_local_copy_uses_fast_copy_and_remains_undoable() {
         vec![0xAB_u8; 128 * 1024]
     );
 }
+
+#[test]
+#[cfg(any(target_os = "linux", windows))]
+fn local_copy_batch_step_copies_small_and_large_files_skips_collision_and_undoes_cleanly() {
+    let root = tempfile::tempdir().expect("root");
+    let src = root.path().join("src");
+    let dst = root.path().join("dst");
+    std::fs::create_dir_all(&src).expect("src");
+    std::fs::create_dir_all(&dst).expect("dst");
+
+    let mut small_sources = Vec::new();
+    for i in 0..80 {
+        let name = format!("f_{i:03}.txt");
+        std::fs::write(src.join(&name), format!("payload-{i}")).expect("write small");
+        small_sources.push(vp(&format!("/src/{name}")));
+    }
+    std::fs::write(src.join("collide.txt"), b"incoming").expect("write collide src");
+    std::fs::write(dst.join("collide.txt"), b"original").expect("write collide dst");
+    small_sources.push(vp("/src/collide.txt"));
+
+    let local = Arc::new(LocalProvider::new(root.path().to_path_buf()));
+    let identity = ProviderIdentity::new(local.stable_undo_identity().expect("local identity"));
+    let queue = tempfile::tempdir().expect("queue");
+    let engine = Engine::open_with_provider_identity(
+        local as Arc<dyn VfsProvider + Send + Sync>,
+        identity,
+        Journal::open(queue.path().join("queue.jsonl")).expect("journal"),
+        |_| {},
+    )
+    .expect("engine");
+
+    // Job 1: 80 small files + 1 collision under Skip — every created file gets a
+    // valid strong proof via copy_batch_step and Undo removes all 80 cleanly.
+    let job = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: small_sources,
+                destination: vp("/dst"),
+            },
+            ConflictPolicy::Skip,
+        ))
+        .expect("submit copy");
+    assert_eq!(
+        engine.wait(job),
+        Some(JobState::CompletedWithErrors),
+        "skipped collision produces CompletedWithErrors with zero failures: {:?}",
+        engine.failures(job, 0, 10)
+    );
+    assert_eq!(engine.failures(job, 0, 10).expect("failures").total, 0);
+    assert_eq!(engine.job(job).expect("summary").skipped, 1);
+
+    for i in 0..80 {
+        let name = format!("f_{i:03}.txt");
+        assert_eq!(
+            std::fs::read_to_string(dst.join(&name)).expect("read copied"),
+            format!("payload-{i}")
+        );
+    }
+    assert_eq!(
+        std::fs::read(dst.join("collide.txt")).expect("read collide"),
+        b"original"
+    );
+
+    assert!(
+        matches!(engine.undo_status(), EngineUndoStatus::Ready(_)),
+        "unexpected undo status: {:?}",
+        engine.undo_status()
+    );
+    let undo = engine.submit_undo().expect("undo");
+    assert_eq!(engine.wait(undo), Some(JobState::Completed));
+    for i in 0..80 {
+        let name = format!("f_{i:03}.txt");
+        assert!(!dst.join(&name).exists(), "{name} should be undone");
+    }
+    assert_eq!(
+        std::fs::read(dst.join("collide.txt")).expect("skipped file intact"),
+        b"original"
+    );
+
+    // Job 2: mixed small files + >64 KiB large file under Ask — copy_batch_step
+    // handles small files in batch and falls back cleanly for the large file.
+    let dst2 = root.path().join("dst2");
+    std::fs::create_dir_all(&dst2).expect("dst2");
+    std::fs::write(src.join("large.bin"), vec![0x5Au8; 96 * 1024]).expect("write large");
+    let mut mixed_sources: Vec<VPath> =
+        (0..40).map(|i| vp(&format!("/src/f_{i:03}.txt"))).collect();
+    mixed_sources.push(vp("/src/large.bin"));
+    let job2 = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: mixed_sources,
+                destination: vp("/dst2"),
+            },
+            ConflictPolicy::Ask,
+        ))
+        .expect("submit mixed copy");
+    assert_eq!(engine.wait(job2), Some(JobState::Completed));
+    for i in 0..40 {
+        let name = format!("f_{i:03}.txt");
+        assert_eq!(
+            std::fs::read_to_string(dst2.join(&name)).expect("read copied"),
+            format!("payload-{i}")
+        );
+    }
+    assert_eq!(
+        std::fs::read(dst2.join("large.bin")).expect("read large"),
+        vec![0x5Au8; 96 * 1024]
+    );
+}

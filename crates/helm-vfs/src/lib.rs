@@ -46,16 +46,16 @@ pub use local::LocalProvider;
 pub use mount::{MountTable, MountedProvider};
 pub use name::VfsName;
 pub use provider::{
-    unsupported, Capabilities, CheckVerdict, CheckedWrite, CheckedWriteError, DeleteMode, DirEntry,
-    EntryAttributes, EntrySpecial, FastCopyMechanism, FastCopyOptions, FastCopyProgress,
-    FastCopyReport, FileType, GuardedBackupRestoreOutcome, GuardedDeleteOutcome,
-    GuardedRelocationOutcome, LinkCreated, LinkGuard, LinkKind, LinkTarget, ListOptions,
-    ListingStream, Metadata, MetadataExtras, MutationProof, ObjectIdentity, ProviderKind,
-    ProviderRecoveryOutcome, ProviderRecoveryRef, ProviderRecoveryStage, ReadCancellation,
-    ReadHandle, ReadSource, RenameOptions, RenamePublication, SetAttributesRequest, StagedCheck,
-    StagingTag, SyncDirectory, TargetKind, TryRecvResult, UndoBackupTag, VfsProvider, WatchEvent,
-    WatchEventKind, WatchGuard, WatchSender, WatchStream, WriteHandle, WriteOptions,
-    WritePublication, WriteSink, WATCH_CHANNEL_CAPACITY,
+    unsupported, Capabilities, CheckVerdict, CheckedWrite, CheckedWriteError, CopyBatchItem,
+    CopyBatchOptions, DeleteMode, DirEntry, EntryAttributes, EntrySpecial, FastCopyMechanism,
+    FastCopyOptions, FastCopyProgress, FastCopyReport, FileType, GuardedBackupRestoreOutcome,
+    GuardedDeleteOutcome, GuardedRelocationOutcome, LinkCreated, LinkGuard, LinkKind, LinkTarget,
+    ListOptions, ListingStream, Metadata, MetadataExtras, MutationProof, ObjectIdentity,
+    ProviderKind, ProviderRecoveryOutcome, ProviderRecoveryRef, ProviderRecoveryStage,
+    ReadCancellation, ReadHandle, ReadSource, RenameOptions, RenamePublication,
+    SetAttributesRequest, StagedCheck, StagingTag, SyncDirectory, TargetKind, TryRecvResult,
+    UndoBackupTag, VfsProvider, WatchEvent, WatchEventKind, WatchGuard, WatchSender, WatchStream,
+    WriteHandle, WriteOptions, WritePublication, WriteSink, WATCH_CHANNEL_CAPACITY,
 };
 pub use sftp::SftpProvider;
 pub use sftp_conn::{

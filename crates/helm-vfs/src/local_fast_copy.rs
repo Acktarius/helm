@@ -10,7 +10,7 @@ use std::fs;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::error::{Result, VfsError};
@@ -20,7 +20,10 @@ use crate::local_write::{
     directory_occupant, map_direct_create_err, prechecks_before_acting, publish_unless_refused,
     refuse_directory_destination, staging_basename, STAGING_PREFIX,
 };
-use crate::provider::{FastCopyMechanism, FastCopyOptions, FastCopyProgress, FastCopyReport};
+use crate::provider::{
+    CopyBatchOptions, FastCopyMechanism, FastCopyOptions, FastCopyProgress, FastCopyReport,
+    StagingTag,
+};
 use crate::vpath::VPath;
 
 /// Bytes per `copy_file_range` segment before a control/progress callback.
@@ -240,7 +243,7 @@ fn fast_copy_small_with_proof(
                 dest_vpath.display()
             ),
         })?;
-        if let Err(err) = staged.write_all(bytes).and_then(|()| staged.flush()) {
+        if let Err(err) = staged.write_all(bytes) {
             drop(staged);
             let _ = fs::remove_file(staging);
             return Err(VfsError::Io {
@@ -302,7 +305,7 @@ fn fast_copy_small_with_proof(
     // Finish proof observation outside the global mutation lock so all worker
     // threads close and verify published files concurrently.
     let proof = if strong_before && bound_root.strong_path_supported(dest_vpath) {
-        crate::local_undo::streamed_file_proof(hasher, staged, dest_os)
+        crate::local_undo::streamed_file_proof_with_len(hasher, staged, copied, dest_os)
     } else {
         drop(staged);
         None
@@ -312,6 +315,420 @@ fn fast_copy_small_with_proof(
         bytes_copied: copied,
         mechanism: FastCopyMechanism::ReadWrite,
         proof,
+    })
+}
+
+/// One resolved sibling file pair inside [`fast_copy_batch_siblings`].
+pub(crate) struct ResolvedCopySibling<'a> {
+    pub(crate) source_os: PathBuf,
+    pub(crate) dest_os: PathBuf,
+    pub(crate) dest_vpath: &'a VPath,
+    pub(crate) staging_tag: Option<&'a StagingTag>,
+}
+
+/// Amortized small-file copy for a slice of sibling files sharing one
+/// `(src_parent_os, dst_parent_os)` pair.
+///
+/// Validates the parent directory, local-drive eligibility, ancestor geometry
+/// (`strong_path_supported`), shared mutation lock, and `bound_root.revalidate`
+/// once per slice instead of once per file. Any individual item that exceeds
+/// [`SMALL_FILE_PROOF_MAX_BYTES`] or hits a non-regular source returns
+/// `Err(VfsError::FastCopyFallback { .. })` so the caller runs the standard
+/// single-item path for that item without aborting siblings.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fast_copy_batch_siblings(
+    src_parent_os: &Path,
+    dst_parent_os: &Path,
+    siblings: &[ResolvedCopySibling<'_>],
+    opts: CopyBatchOptions,
+    mutation_lock: &RootMutationLock,
+    bound_root: &BoundRoot,
+    stop_on_error: bool,
+    interrupted: &dyn Fn() -> bool,
+) -> Vec<Option<Result<FastCopyReport>>> {
+    let mut outcomes: Vec<Option<Result<FastCopyReport>>> = vec![None; siblings.len()];
+    if siblings.is_empty() {
+        return outcomes;
+    }
+
+    let fallback_err = |msg: &str| {
+        Err(VfsError::FastCopyFallback {
+            message: msg.to_owned(),
+        })
+    };
+
+    #[cfg(windows)]
+    if !helm_platform::native_copy::is_local_drive_path(src_parent_os)
+        || !helm_platform::native_copy::is_local_drive_path(dst_parent_os)
+    {
+        for slot in &mut outcomes {
+            *slot = Some(fallback_err(
+                "batched small-file copy requires local Windows drive paths",
+            ));
+        }
+        return outcomes;
+    }
+    #[cfg(not(windows))]
+    let _ = src_parent_os;
+
+    let prechecks = prechecks_before_acting(opts.no_replace);
+    if prechecks {
+        match fs::metadata(dst_parent_os) {
+            Ok(meta) if meta.is_dir() => {}
+            _ => {
+                // Let the single-item path type missing/non-directory parents identically.
+                for slot in &mut outcomes {
+                    *slot = Some(fallback_err("destination parent needs per-item validation"));
+                }
+                return outcomes;
+            }
+        }
+    }
+
+    // Fast-write direct_new_file mode: one shared mutation lock + one root
+    // revalidation for the entire sibling slice.
+    if opts.direct_new_file && opts.no_replace && !opts.require_proof {
+        let _guard = match acquire_shared_mutation_lock(mutation_lock) {
+            Ok(guard) => guard,
+            Err(err) => {
+                if stop_on_error {
+                    outcomes[0] = Some(Err(err));
+                } else {
+                    for slot in &mut outcomes {
+                        *slot = Some(Err(err.clone()));
+                    }
+                }
+                return outcomes;
+            }
+        };
+        if let Err(err) = bound_root.revalidate() {
+            if stop_on_error {
+                outcomes[0] = Some(Err(err));
+            } else {
+                for slot in &mut outcomes {
+                    *slot = Some(Err(err.clone()));
+                }
+            }
+            return outcomes;
+        }
+        for (idx, item) in siblings.iter().enumerate() {
+            if interrupted() {
+                break;
+            }
+            if is_owned_internal_path(&item.dest_os) {
+                outcomes[idx] = Some(Err(VfsError::InvalidInput {
+                    message: format!(
+                        "cannot publish {} over a private undo backup",
+                        item.dest_vpath.display()
+                    ),
+                }));
+                if stop_on_error {
+                    break;
+                }
+                continue;
+            }
+            let res = copy_one_direct_small(&item.source_os, &item.dest_os, item.dest_vpath);
+            let hard_fail =
+                matches!(&res, Err(err) if !matches!(err, VfsError::FastCopyFallback { .. }));
+            outcomes[idx] = Some(res);
+            if stop_on_error && hard_fail {
+                break;
+            }
+        }
+        return outcomes;
+    }
+
+    // Check ancestor geometry ONCE for the shared destination parent before staging.
+    let strong_before = if opts.require_proof {
+        bound_root.strong_path_supported(siblings[0].dest_vpath)
+    } else {
+        false
+    };
+
+    struct StagedEntry<'a> {
+        idx: usize,
+        staging: PathBuf,
+        dest_os: &'a Path,
+        dest_vpath: &'a VPath,
+        staged: fs::File,
+        copied: u64,
+        hasher: Option<blake3::Hasher>,
+        pre_close: Option<crate::local_undo::PreCloseProofState>,
+    }
+
+    let mut staged_entries: Vec<StagedEntry<'_>> = Vec::with_capacity(siblings.len());
+
+    // Phase A (off mutation lock): read small sources, hash inline, write staging files.
+    for (idx, item) in siblings.iter().enumerate() {
+        if interrupted() {
+            break;
+        }
+        if prechecks {
+            if let Err(err) =
+                refuse_directory_destination(&item.dest_os, item.dest_vpath, opts.no_replace)
+            {
+                outcomes[idx] = Some(Err(err));
+                if stop_on_error {
+                    break;
+                }
+                continue;
+            }
+        }
+        let Ok(mut source) = fs::File::open(&item.source_os) else {
+            outcomes[idx] = Some(fallback_err("source open deferred to per-item path"));
+            continue;
+        };
+        let Ok(meta) = source.metadata() else {
+            outcomes[idx] = Some(fallback_err("source metadata deferred to per-item path"));
+            continue;
+        };
+        if meta.is_dir() || !meta.is_file() {
+            outcomes[idx] = Some(fallback_err("non-regular source deferred to per-item path"));
+            continue;
+        }
+        let len = meta.len();
+        if len > SMALL_FILE_PROOF_MAX_BYTES {
+            outcomes[idx] = Some(fallback_err(
+                "file exceeds small-file batch limit; use single-item fast_copy/streaming",
+            ));
+            continue;
+        }
+        let mtime = meta.modified().ok();
+        let staging = dst_parent_os.join(staging_basename(item.staging_tag));
+        let mut hasher = opts
+            .require_proof
+            .then(crate::local_undo::file_proof_hasher);
+
+        let write_res = with_small_copy_buffer(usize::try_from(len).unwrap_or(0), |bytes| {
+            source.read_to_end(bytes).map_err(|err| VfsError::Io {
+                message: format!("read source {}: {err}", item.source_os.display()),
+            })?;
+            drop(source);
+            if let Some(h) = hasher.as_mut() {
+                h.update(bytes);
+            }
+            let mut staged = fs::File::create_new(&staging).map_err(|err| VfsError::Io {
+                message: format!(
+                    "cannot stage a fast-copy for {}: {err}",
+                    item.dest_vpath.display()
+                ),
+            })?;
+            if let Err(err) = staged.write_all(bytes) {
+                drop(staged);
+                let _ = fs::remove_file(&staging);
+                return Err(VfsError::Io {
+                    message: format!("write staged copy of {}: {err}", item.dest_vpath.display()),
+                });
+            }
+            if let Some(mtime) = mtime {
+                let _ = staged.set_modified(mtime);
+            }
+            Ok((staged, bytes.len() as u64))
+        });
+
+        match write_res {
+            Ok((staged, copied)) => {
+                let pre_close = if strong_before {
+                    crate::local_undo::pre_close_proof_state(&staged)
+                } else {
+                    None
+                };
+                staged_entries.push(StagedEntry {
+                    idx,
+                    staging,
+                    dest_os: &item.dest_os,
+                    dest_vpath: item.dest_vpath,
+                    staged,
+                    copied,
+                    hasher,
+                    pre_close,
+                });
+            }
+            Err(err) => {
+                outcomes[idx] = Some(Err(err));
+                if stop_on_error {
+                    break;
+                }
+            }
+        }
+    }
+
+    if staged_entries.is_empty() {
+        return outcomes;
+    }
+
+    let cleanup_remaining = |entries: Vec<StagedEntry<'_>>| {
+        for entry in entries {
+            drop(entry.staged);
+            let _ = fs::remove_file(&entry.staging);
+        }
+    };
+
+    // Phase B (ONE shared mutation lock + ONE root revalidation + ONE post-publish geometry check).
+    let mut published: Vec<StagedEntry<'_>> = Vec::with_capacity(staged_entries.len());
+    let strong_after = {
+        let _guard = match acquire_shared_mutation_lock(mutation_lock) {
+            Ok(guard) => guard,
+            Err(err) => {
+                let first_idx = staged_entries[0].idx;
+                if stop_on_error {
+                    outcomes[first_idx] = Some(Err(err));
+                } else {
+                    for entry in &staged_entries {
+                        outcomes[entry.idx] = Some(Err(err.clone()));
+                    }
+                }
+                cleanup_remaining(staged_entries);
+                return outcomes;
+            }
+        };
+        if let Err(err) = bound_root.revalidate() {
+            let first_idx = staged_entries[0].idx;
+            if stop_on_error {
+                outcomes[first_idx] = Some(Err(err));
+            } else {
+                for entry in &staged_entries {
+                    outcomes[entry.idx] = Some(Err(err.clone()));
+                }
+            }
+            cleanup_remaining(staged_entries);
+            return outcomes;
+        }
+
+        let mut iter = staged_entries.into_iter();
+        while let Some(entry) = iter.next() {
+            if interrupted() {
+                drop(entry.staged);
+                let _ = fs::remove_file(&entry.staging);
+                cleanup_remaining(iter.collect());
+                break;
+            }
+            if is_owned_internal_path(entry.dest_os) {
+                drop(entry.staged);
+                let _ = fs::remove_file(&entry.staging);
+                outcomes[entry.idx] = Some(Err(VfsError::InvalidInput {
+                    message: format!(
+                        "cannot publish {} over a private undo backup",
+                        entry.dest_vpath.display()
+                    ),
+                }));
+                if stop_on_error {
+                    cleanup_remaining(iter.collect());
+                    break;
+                }
+                continue;
+            }
+            match publish_unless_refused(
+                &entry.staging,
+                entry.dest_os,
+                entry.dest_vpath,
+                opts.no_replace,
+            ) {
+                Ok(()) => {
+                    #[cfg(test)]
+                    crate::local_write::record_publish_event(
+                        crate::local_write::PublishTestEvent::Rename,
+                    );
+                    published.push(entry);
+                }
+                Err(err) => {
+                    drop(entry.staged);
+                    let _ = fs::remove_file(&entry.staging);
+                    outcomes[entry.idx] = Some(Err(err));
+                    if stop_on_error {
+                        cleanup_remaining(iter.collect());
+                        break;
+                    }
+                }
+            }
+        }
+        strong_before && bound_root.strong_path_supported(siblings[0].dest_vpath)
+    };
+
+    // Phase C (off mutation lock): close handles and finalize proofs.
+    for entry in published {
+        let StagedEntry {
+            idx,
+            dest_os,
+            staged,
+            copied,
+            hasher,
+            pre_close,
+            ..
+        } = entry;
+        drop(staged);
+        let proof = match (strong_after, hasher, pre_close) {
+            (true, Some(h), Some(pre)) => {
+                crate::local_undo::finish_streamed_file_proof(h, pre, copied, dest_os)
+            }
+            _ => None,
+        };
+        outcomes[idx] = Some(Ok(FastCopyReport {
+            bytes_copied: copied,
+            mechanism: FastCopyMechanism::ReadWrite,
+            proof,
+        }));
+    }
+
+    outcomes
+}
+
+fn copy_one_direct_small(
+    source_os: &Path,
+    dest_os: &Path,
+    dest_vpath: &VPath,
+) -> Result<FastCopyReport> {
+    let Ok(mut source) = fs::File::open(source_os) else {
+        return Err(VfsError::FastCopyFallback {
+            message: "source open deferred to per-item path".to_owned(),
+        });
+    };
+    let Ok(meta) = source.metadata() else {
+        return Err(VfsError::FastCopyFallback {
+            message: "source metadata deferred to per-item path".to_owned(),
+        });
+    };
+    if meta.is_dir() || !meta.is_file() {
+        return Err(VfsError::FastCopyFallback {
+            message: "non-regular source deferred to per-item path".to_owned(),
+        });
+    }
+    let len = meta.len();
+    if len > SMALL_FILE_PROOF_MAX_BYTES {
+        return Err(VfsError::FastCopyFallback {
+            message: "file exceeds small-file batch limit".to_owned(),
+        });
+    }
+    let mtime = meta.modified().ok();
+    let copied = with_small_copy_buffer(usize::try_from(len).unwrap_or(0), |bytes| {
+        source.read_to_end(bytes).map_err(|err| VfsError::Io {
+            message: format!("read source {}: {err}", source_os.display()),
+        })?;
+        drop(source);
+        let mut dst = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dest_os)
+            .map_err(|err| map_direct_create_err(err, dest_os, dest_vpath))?;
+        if let Err(err) = dst.write_all(bytes) {
+            drop(dst);
+            let _ = fs::remove_file(dest_os);
+            return Err(VfsError::Io {
+                message: format!("write {}: {err}", dest_vpath.display()),
+            });
+        }
+        if let Some(mtime) = mtime {
+            let _ = dst.set_modified(mtime);
+        }
+        drop(dst);
+        Ok(bytes.len() as u64)
+    })?;
+    #[cfg(test)]
+    crate::local_write::record_publish_event(crate::local_write::PublishTestEvent::DirectComplete);
+    Ok(FastCopyReport {
+        bytes_copied: copied,
+        mechanism: FastCopyMechanism::ReadWrite,
+        proof: None,
     })
 }
 

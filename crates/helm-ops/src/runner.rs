@@ -471,6 +471,30 @@ pub(crate) fn published_mutation(
     }
 }
 
+/// Build an [`Executed::Done`] outcome for a no-replace file copy published by
+/// [`helm_vfs::VfsProvider::copy_batch`], matching [`published_mutation`].
+pub(crate) fn copy_batch_done(
+    target: &VPath,
+    bytes: u64,
+    proof: Option<MutationProof>,
+    fast_write: bool,
+) -> Executed {
+    let mutations = match proof {
+        Some(proof) => vec![ItemMutation::Created {
+            target: target.clone(),
+            proof,
+        }],
+        None => vec![ItemMutation::Irreversible {
+            reason: if fast_write {
+                FAST_WRITE_UNPROVEN_REASON.to_owned()
+            } else {
+                UNPROVEN_RESULT_REASON.to_owned()
+            },
+        }],
+    };
+    Executed::Done { bytes, mutations }
+}
+
 /// What happened to one item.
 #[derive(Debug)]
 pub enum Executed {

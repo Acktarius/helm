@@ -35,11 +35,11 @@ use crate::local_undo::{
 use crate::local_write::{is_staging_name, LocalReadSource, StagedFile};
 use crate::name::VfsName;
 use crate::provider::{
-    Capabilities, DeleteMode, DirEntry, EntryAttributes, FileType, GuardedBackupRestoreOutcome,
-    GuardedDeleteOutcome, GuardedRelocationOutcome, ListOptions, ListingStream, Metadata,
-    MutationProof, ReadHandle, RenameOptions, SetAttributesRequest, StagingTag, TargetKind,
-    UndoBackupTag, VfsProvider, WatchEvent, WatchEventKind, WatchSender, WatchStream, WriteHandle,
-    WriteOptions,
+    Capabilities, CopyBatchItem, CopyBatchOptions, DeleteMode, DirEntry, EntryAttributes,
+    FastCopyReport, FileType, GuardedBackupRestoreOutcome, GuardedDeleteOutcome,
+    GuardedRelocationOutcome, ListOptions, ListingStream, Metadata, MutationProof, ReadHandle,
+    RenameOptions, SetAttributesRequest, StagingTag, TargetKind, UndoBackupTag, VfsProvider,
+    WatchEvent, WatchEventKind, WatchSender, WatchStream, WriteHandle, WriteOptions,
 };
 use crate::vpath::VPath;
 
@@ -1463,6 +1463,166 @@ impl LocalProvider {
             opts,
             on_segment,
         )
+    }
+
+    /// Batched small-file copy from another [`LocalProvider`] (or `self`) into
+    /// `self`, amortizing root binding, parent resolution, ancestor geometry
+    /// validation, and the shared mutation lock across contiguous siblings.
+    pub(crate) fn copy_batch_from_local(
+        &self,
+        source_provider: &LocalProvider,
+        items: &[CopyBatchItem<'_>],
+        opts: CopyBatchOptions,
+        stop_on_error: bool,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Option<Vec<Option<Result<FastCopyReport>>>> {
+        if !self.capabilities().fast_copy || !source_provider.capabilities().fast_copy {
+            return None;
+        }
+        if items.is_empty() {
+            return Some(Vec::new());
+        }
+        let Ok(source_bound) = source_provider.bind_root() else {
+            return None;
+        };
+        let Ok(dest_bound) = self.bind_root() else {
+            return None;
+        };
+
+        let mut outcomes: Vec<Option<Result<FastCopyReport>>> = vec![None; items.len()];
+        let mut index = 0usize;
+        while index < items.len() {
+            if interrupted() {
+                break;
+            }
+            let first = items[index];
+            let (Some((_, src_parent_segs)), Some((_, dst_parent_segs))) = (
+                first.source.segments().split_last(),
+                first.dest.segments().split_last(),
+            ) else {
+                outcomes[index] = Some(Err(VfsError::FastCopyFallback {
+                    message: "root copy deferred to per-item path".to_owned(),
+                }));
+                index += 1;
+                continue;
+            };
+            let run_start = index;
+            index += 1;
+            while index < items.len() {
+                let next = items[index];
+                let same_parents = next
+                    .source
+                    .segments()
+                    .split_last()
+                    .is_some_and(|(_, segs)| segs == src_parent_segs)
+                    && next
+                        .dest
+                        .segments()
+                        .split_last()
+                        .is_some_and(|(_, segs)| segs == dst_parent_segs);
+                if same_parents {
+                    index += 1;
+                } else {
+                    break;
+                }
+            }
+
+            let src_parent_vpath = VPath::from_segments(src_parent_segs.to_vec());
+            let dst_parent_vpath = VPath::from_segments(dst_parent_segs.to_vec());
+            let (Ok(src_parent_os), Ok(dst_parent_os)) = (
+                source_bound.resolve(&src_parent_vpath),
+                dest_bound.resolve(&dst_parent_vpath),
+            ) else {
+                for slot in &mut outcomes[run_start..index] {
+                    *slot = Some(Err(VfsError::FastCopyFallback {
+                        message: "parent resolution deferred to per-item path".to_owned(),
+                    }));
+                }
+                continue;
+            };
+
+            let mut resolved_indices: Vec<usize> = Vec::with_capacity(index - run_start);
+            let mut siblings: Vec<crate::local_fast_copy::ResolvedCopySibling<'_>> =
+                Vec::with_capacity(index - run_start);
+
+            for (offset, item) in items[run_start..index].iter().enumerate() {
+                let abs_idx = run_start + offset;
+                let (Some((src_name, _)), Some((dst_name, _))) = (
+                    item.source.segments().split_last(),
+                    item.dest.segments().split_last(),
+                ) else {
+                    outcomes[abs_idx] = Some(Err(VfsError::FastCopyFallback {
+                        message: "missing leaf segment".to_owned(),
+                    }));
+                    continue;
+                };
+                let src_os = src_name.as_os_str();
+                let dst_os = dst_name.as_os_str();
+                if src_os == OsStr::new("..")
+                    || dst_os == OsStr::new("..")
+                    || is_staging_name(src_os)
+                    || is_staging_name(dst_os)
+                {
+                    outcomes[abs_idx] = Some(Err(VfsError::FastCopyFallback {
+                        message: "special filename deferred to per-item path".to_owned(),
+                    }));
+                    continue;
+                }
+                let src_joined = src_parent_os.join(src_os);
+                let dst_joined = dst_parent_os.join(dst_os);
+                if is_owned_internal_path(&src_joined) || is_owned_internal_path(&dst_joined) {
+                    outcomes[abs_idx] = Some(Err(VfsError::FastCopyFallback {
+                        message: "internal path deferred to per-item path".to_owned(),
+                    }));
+                    continue;
+                }
+                let (Ok(source_os), Ok(dest_os)) =
+                    (resolve_fs_path(src_joined), resolve_fs_path(dst_joined))
+                else {
+                    outcomes[abs_idx] = Some(Err(VfsError::FastCopyFallback {
+                        message: "path normalization deferred to per-item path".to_owned(),
+                    }));
+                    continue;
+                };
+                resolved_indices.push(abs_idx);
+                siblings.push(crate::local_fast_copy::ResolvedCopySibling {
+                    source_os,
+                    dest_os,
+                    dest_vpath: item.dest,
+                    staging_tag: item.staging_tag,
+                });
+            }
+
+            if siblings.is_empty() {
+                continue;
+            }
+
+            let run_outcomes = crate::local_fast_copy::fast_copy_batch_siblings(
+                &src_parent_os,
+                &dst_parent_os,
+                &siblings,
+                opts,
+                &self.mutation_lock,
+                &dest_bound,
+                stop_on_error,
+                interrupted,
+            );
+            let mut stopped = false;
+            for (abs_idx, outcome) in resolved_indices.into_iter().zip(run_outcomes) {
+                if outcome.is_none()
+                    || (stop_on_error
+                        && matches!(&outcome, Some(Err(err)) if !matches!(err, VfsError::FastCopyFallback { .. })))
+                {
+                    stopped = true;
+                }
+                outcomes[abs_idx] = outcome;
+            }
+            if stopped {
+                break;
+            }
+        }
+
+        Some(outcomes)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3215,6 +3375,16 @@ impl VfsProvider for LocalProvider {
             opts,
             on_segment,
         )
+    }
+
+    fn copy_batch(
+        &self,
+        items: &[CopyBatchItem<'_>],
+        opts: CopyBatchOptions,
+        stop_on_error: bool,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Option<Vec<Option<Result<FastCopyReport>>>> {
+        self.copy_batch_from_local(self, items, opts, stop_on_error, interrupted)
     }
 
     /// Removes any staging artefact left beside `dest` under `tag`.
@@ -6925,5 +7095,92 @@ mod windows_bulk_listing_tests {
         assert!(matches!(res[1], Some(Err(VfsError::NotADirectory { .. }))));
         assert!(!empty_dir.exists());
         assert!(sub.join("d.txt").exists());
+    }
+
+    #[test]
+    fn copy_batch_copies_siblings_with_matching_proofs_and_falls_back_for_large_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("src");
+        let dst = temp.path().join("dst");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+
+        fs::write(src.join("a.txt"), b"alpha").unwrap();
+        fs::write(src.join("b.txt"), b"beta").unwrap();
+        fs::write(src.join("big.bin"), vec![0xABu8; 80 * 1024]).unwrap();
+        fs::write(src.join("existing.txt"), b"new").unwrap();
+        fs::write(dst.join("existing.txt"), b"old").unwrap();
+
+        let provider = LocalProvider::new(temp.path().to_path_buf());
+        let s_a = VPath::parse("/src/a.txt").unwrap();
+        let d_a = VPath::parse("/dst/a.txt").unwrap();
+        let s_b = VPath::parse("/src/b.txt").unwrap();
+        let d_b = VPath::parse("/dst/b.txt").unwrap();
+        let s_big = VPath::parse("/src/big.bin").unwrap();
+        let d_big = VPath::parse("/dst/big.bin").unwrap();
+        let s_ex = VPath::parse("/src/existing.txt").unwrap();
+        let d_ex = VPath::parse("/dst/existing.txt").unwrap();
+
+        let items = [
+            CopyBatchItem {
+                source: &s_a,
+                dest: &d_a,
+                staging_tag: None,
+            },
+            CopyBatchItem {
+                source: &s_big,
+                dest: &d_big,
+                staging_tag: None,
+            },
+            CopyBatchItem {
+                source: &s_ex,
+                dest: &d_ex,
+                staging_tag: None,
+            },
+            CopyBatchItem {
+                source: &s_b,
+                dest: &d_b,
+                staging_tag: None,
+            },
+        ];
+
+        let results = provider
+            .copy_batch(
+                &items,
+                CopyBatchOptions {
+                    no_replace: true,
+                    require_proof: true,
+                    direct_new_file: false,
+                },
+                false,
+                &|| false,
+            )
+            .expect("LocalProvider supports copy_batch");
+
+        assert_eq!(results.len(), 4);
+        let r_a = results[0].as_ref().unwrap().as_ref().expect("a.txt copied");
+        assert_eq!(r_a.bytes_copied, 5);
+        assert_eq!(fs::read(dst.join("a.txt")).unwrap(), b"alpha");
+        if provider.capabilities().strong_mutation_proof {
+            let proof = r_a.proof.expect("strong proof returned for a.txt");
+            assert!(
+                provider.mutation_proof_matches(&d_a, &proof).unwrap(),
+                "batched copy proof must match capture/verify identically"
+            );
+        }
+
+        assert!(matches!(
+            results[1],
+            Some(Err(VfsError::FastCopyFallback { .. }))
+        ));
+        assert!(matches!(
+            results[2],
+            Some(Err(VfsError::AlreadyExists { .. }))
+        ));
+        assert_eq!(fs::read(dst.join("existing.txt")).unwrap(), b"old");
+
+        let r_b = results[3].as_ref().unwrap().as_ref().expect("b.txt copied");
+        assert_eq!(r_b.bytes_copied, 4);
+        assert_eq!(fs::read(dst.join("b.txt")).unwrap(), b"beta");
     }
 }

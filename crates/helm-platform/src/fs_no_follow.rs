@@ -227,6 +227,37 @@ pub fn node_identity(file: &File) -> io::Result<(u64, u128, u32)> {
     Ok((id.VolumeSerialNumber, file_id, basic.FileAttributes))
 }
 
+/// Minimal handle file identity (`(volume_serial, file_id)`) on Windows using
+/// a single `GetFileInformationByHandleEx(FileIdInfo)` call.
+#[cfg(windows)]
+pub fn file_id_only(file: &File) -> io::Result<(u64, u128)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
+    };
+
+    let mut id = FILE_ID_INFO::default();
+    // SAFETY: `file` owns a live handle; `id` matches `FileIdInfo`.
+    unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(file.as_raw_handle()),
+            FileIdInfo,
+            std::ptr::from_mut(&mut id).cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    }
+    .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))?;
+    let file_id = u128::from_le_bytes(id.FileId.Identifier);
+    if file_id == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this volume reports no file ID",
+        ));
+    }
+    Ok((id.VolumeSerialNumber, file_id))
+}
+
 /// Why a no-follow regular-file open was refused.
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {

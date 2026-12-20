@@ -948,6 +948,44 @@ impl VfsProvider for MountedProvider {
         from_provider.fast_copy(&from_relative, &to_relative, opts, on_segment)
     }
 
+    fn copy_batch(
+        &self,
+        items: &[crate::provider::CopyBatchItem<'_>],
+        opts: crate::provider::CopyBatchOptions,
+        stop_on_error: bool,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Option<Vec<Option<Result<crate::provider::FastCopyReport>>>> {
+        if items.is_empty() {
+            return Some(Vec::new());
+        }
+        let first = items[0];
+        let (src_provider, _) = self.route(first.source).ok()?;
+        let (dst_provider, _) = self.route(first.dest).ok()?;
+        let (src_local, dst_local) = (
+            src_provider.local_provider_ref()?,
+            dst_provider.local_provider_ref()?,
+        );
+        let mut routed_pairs: Vec<(VPath, VPath)> = Vec::with_capacity(items.len());
+        for item in items {
+            let (sp, sr) = self.route(item.source).ok()?;
+            let (dp, dr) = self.route(item.dest).ok()?;
+            if !Arc::ptr_eq(&sp, &src_provider) || !Arc::ptr_eq(&dp, &dst_provider) {
+                return None;
+            }
+            routed_pairs.push((sr, dr));
+        }
+        let routed_items: Vec<crate::provider::CopyBatchItem<'_>> = routed_pairs
+            .iter()
+            .zip(items)
+            .map(|((source, dest), orig)| crate::provider::CopyBatchItem {
+                source,
+                dest,
+                staging_tag: orig.staging_tag,
+            })
+            .collect();
+        dst_local.copy_batch_from_local(src_local, &routed_items, opts, stop_on_error, interrupted)
+    }
+
     fn capture_mutation_proof(&self, path: &VPath) -> Result<crate::provider::MutationProof> {
         let (provider, relative) =
             self.route_if_supported(path, "capture_mutation_proof", |caps| {

@@ -2909,6 +2909,8 @@ pub struct Journal {
     format: u32,
     /// Move `Started` records written since the last sync ([`Self::starting_move`]).
     unsynced_moves: usize,
+    /// `VerifiedCopy` checkpoints written since the last sync ([`Self::verified_copy`]).
+    unsynced_verified_copies: usize,
     /// The file's length after the last compaction (or at open): it must
     /// double past this before another is tried, so a journal whose live
     /// jobs are themselves large is not rewritten after every job.
@@ -3010,6 +3012,11 @@ const COMPACT_MIN_BYTES: u64 = if cfg!(test) {
 /// how many finished moves a crash can forget (each re-runs and reports its
 /// source gone).
 const MOVE_SYNC_EVERY: usize = 64;
+
+/// How many `VerifiedCopy` records are written before forcing a `sync_data`,
+/// avoiding 100k individual fsyncs on verified small-file copies while keeping
+/// power-loss replay bounded (process crashes still see every written record).
+const VERIFIED_COPY_SYNC_EVERY: usize = 64;
 
 impl std::fmt::Debug for Journal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -3248,6 +3255,7 @@ impl Journal {
             recovered: None,
             format: read.format_version.max(DEFERRED_FORMAT_VERSION),
             unsynced_moves: 0,
+            unsynced_verified_copies: 0,
             compacted_len: read.valid_bytes,
             compacting: false,
             retention: policy,
@@ -3531,6 +3539,7 @@ impl Journal {
     /// Force every record written so far onto the medium.
     fn sync(&mut self) -> Result<()> {
         self.unsynced_moves = 0;
+        self.unsynced_verified_copies = 0;
         self.file
             .sync_data()
             .map_err(|err| Self::io(&self.path, "sync", &err))
@@ -3732,7 +3741,7 @@ impl Journal {
         digest: [u8; 32],
         source_proof: Option<helm_vfs::MutationProof>,
     ) -> Result<()> {
-        self.append(&Record::VerifiedCopy {
+        self.write_record(&Record::VerifiedCopy {
             job: job.get(),
             index,
             copy: VerifiedCopy {
@@ -3741,7 +3750,12 @@ impl Journal {
                 digest,
                 source_proof,
             },
-        })
+        })?;
+        self.unsynced_verified_copies += 1;
+        if self.unsynced_verified_copies >= VERIFIED_COPY_SYNC_EVERY {
+            self.sync()?;
+        }
+        Ok(())
     }
 
     /// A plan is committed only after all Item records and Planned are synced.

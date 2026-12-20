@@ -274,6 +274,60 @@ pub(crate) fn file_proof_hasher() -> blake3::Hasher {
     hasher
 }
 
+/// Pre-close handle identity captured before dropping the writer on Windows,
+/// or the complete fingerprint on Unix where handle metadata is already final.
+#[cfg(windows)]
+pub(crate) type PreCloseProofState = (u64, u64);
+#[cfg(not(windows))]
+pub(crate) type PreCloseProofState = MetadataFingerprint;
+
+/// Capture the minimal pre-close identity from `file` before closing it.
+///
+/// On Windows this issues a single `FileIdInfo` call (skipping `FileBasicInfo`
+/// and `FileStandardInfo`); on Unix it reads the full open fingerprint.
+pub(crate) fn pre_close_proof_state(file: &fs::File) -> Option<PreCloseProofState> {
+    if !stable_identity_supported() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        let (vol_serial, file_id) = helm_platform::fs_no_follow::file_id_only(file).ok()?;
+        let inode = u64::try_from(file_id).ok()?;
+        Some((vol_serial, inode))
+    }
+    #[cfg(not(windows))]
+    {
+        open_fingerprint(file).ok()?
+    }
+}
+
+/// Finish a streamed proof after `file` has been closed (Windows) or directly
+/// from `pre_close` (Unix).
+pub(crate) fn finish_streamed_file_proof(
+    hasher: blake3::Hasher,
+    pre_close: PreCloseProofState,
+    written_len: u64,
+    published: &Path,
+) -> Option<MutationProof> {
+    #[cfg(windows)]
+    let fingerprint = {
+        let (written_dev, written_ino) = pre_close;
+        let current = observe_fingerprint(published).ok()??;
+        if (current.device, current.inode, current.length)
+            != (written_dev, written_ino, written_len)
+        {
+            return None;
+        }
+        current
+    };
+    #[cfg(not(windows))]
+    let fingerprint = {
+        let _ = (written_len, published);
+        pre_close
+    };
+    Some(proof_with_fingerprint(hasher, fingerprint))
+}
+
 /// Finish a proof whose content `hasher` streamed while `file` was written,
 /// after `file` was published at `published`.
 ///
@@ -291,24 +345,33 @@ pub(crate) fn streamed_file_proof(
     if !stable_identity_supported() {
         return None;
     }
-    let written = open_fingerprint(&file).ok()??;
     #[cfg(windows)]
-    let fingerprint = {
+    let (pre_close, written_len) = {
+        let written_len = file.metadata().ok()?.len();
+        let pre_close = pre_close_proof_state(&file)?;
         drop(file);
-        let current = observe(published).ok()?.fingerprint?;
-        if (current.device, current.inode, current.length)
-            != (written.device, written.inode, written.length)
-        {
-            return None;
-        }
-        current
+        (pre_close, written_len)
     };
     #[cfg(not(windows))]
-    let fingerprint = {
-        let _ = (file, published);
-        written
+    let (pre_close, written_len) = {
+        let pre_close = pre_close_proof_state(&file)?;
+        let _ = file;
+        (pre_close, 0)
     };
-    Some(proof_with_fingerprint(hasher, fingerprint))
+    finish_streamed_file_proof(hasher, pre_close, written_len, published)
+}
+
+/// Like [`streamed_file_proof`], when the caller already knows the exact
+/// `written_len` (eliminating an extra `file.metadata()` call on Windows).
+pub(crate) fn streamed_file_proof_with_len(
+    hasher: blake3::Hasher,
+    file: fs::File,
+    written_len: u64,
+    published: &Path,
+) -> Option<MutationProof> {
+    let pre_close = pre_close_proof_state(&file)?;
+    drop(file);
+    finish_streamed_file_proof(hasher, pre_close, written_len, published)
 }
 
 fn proof_with_fingerprint(
@@ -607,6 +670,18 @@ fn observe_node(real: &Path, follow: bool) -> std::io::Result<Observed> {
             fingerprint,
         })
     }
+}
+
+/// Read only the no-follow [`MetadataFingerprint`] of `real` on Windows,
+/// skipping the separate `file.metadata()` and `is_link_handle()` calls that
+/// [`observe`] performs for callers that also need `fs::Metadata` and link
+/// classification.
+#[cfg(windows)]
+fn observe_fingerprint(real: &Path) -> std::io::Result<Option<MetadataFingerprint>> {
+    let file = helm_platform::fs_no_follow::open_node(real, false)?;
+    Ok(helm_platform::fs_no_follow::node_info(&file)
+        .ok()
+        .and_then(node_fingerprint))
 }
 
 /// The fingerprint of an already-open file.

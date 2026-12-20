@@ -561,6 +561,22 @@ pub struct FastCopyOptions {
 
 /// Cumulative progress after one bounded segment of a [`VfsProvider::fast_copy`].
 ///
+/// One file pair inside a [`VfsProvider::copy_batch`] slice.
+#[derive(Debug, Clone, Copy)]
+pub struct CopyBatchItem<'a> {
+    pub source: &'a VPath,
+    pub dest: &'a VPath,
+    pub staging_tag: Option<&'a StagingTag>,
+}
+
+/// Options shared across every item in a [`VfsProvider::copy_batch`] slice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CopyBatchOptions {
+    pub no_replace: bool,
+    pub require_proof: bool,
+    pub direct_new_file: bool,
+}
+
 /// The engine checks pause/cancel between segments; this is the value handed
 /// to the `on_segment` callback so progress events keep their cadence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2500,6 +2516,28 @@ pub trait VfsProvider {
             }
         }
         outcomes
+    }
+
+    /// Copy a slice of small files in one amortized provider call, reusing
+    /// bound roots, parent path resolution, ancestor geometry checks, and the
+    /// shared mutation lock across contiguous siblings.
+    ///
+    /// Returns `None` when this provider does not implement batched small-file
+    /// copies (callers fall back to per-item `fast_copy` / streaming). When
+    /// `Some(outcomes)` is returned, it has length `items.len()` with
+    /// `Some(result)` for every attempted item and `None` for any item skipped
+    /// after `stop_on_error` or `interrupted()`. Individual items that exceed
+    /// the small-file budget or need streaming return
+    /// `Some(Err(VfsError::FastCopyFallback { .. }))` without aborting siblings.
+    fn copy_batch(
+        &self,
+        items: &[CopyBatchItem<'_>],
+        opts: CopyBatchOptions,
+        stop_on_error: bool,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Option<Vec<Option<Result<FastCopyReport>>>> {
+        let _ = (items, opts, stop_on_error, interrupted);
+        None
     }
 
     /// Move `from` to `to` within this provider, atomically.
