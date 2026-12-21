@@ -4214,20 +4214,10 @@ impl VfsProvider for LocalProvider {
 
     /// Move `from` to `to`, refusing an existing destination unless told.
     ///
-    /// # The check-then-rename window
-    ///
-    /// POSIX `rename(2)` silently replaces the destination and `MoveFileEx`
-    /// does too once `std` asks it to, so refusing has to be implemented on
-    /// top: this stats `to` and then renames. That is a check-then-act with a
-    /// window, and it is the *narrowest portable* one — Linux's
-    /// `RENAME_NOREPLACE` would close it but exists nowhere else, and adding
-    /// a `libc` dependency to close it on one platform while leaving it open
-    /// on the other two buys asymmetry rather than safety.
-    ///
-    /// The window is stated rather than papered over because the contract's
-    /// point stands regardless: the decision is made *inside* the provider, so
-    /// a caller never widens it further by doing its own `metadata`-then-
-    /// `rename` across an IPC boundary.
+    /// The refusal and the rename are one step: the platform's no-replace
+    /// rename, or `claim_then_rename` where the filesystem has none. Looking
+    /// first is not enough — `std`'s rename replaces files everywhere, and on
+    /// Windows even lets a directory replace a file (F54).
     fn rename(&self, from: &VPath, to: &VPath, opts: RenameOptions) -> Result<()> {
         if from.segments().is_empty() || to.segments().is_empty() {
             return Err(VfsError::InvalidInput {
@@ -4285,33 +4275,7 @@ impl VfsProvider for LocalProvider {
             return rename_resolved(&real_from, &real_to, from, to, opts);
         }
 
-        // Leaf file / symlink fast path under the shared lock: when overwrite
-        // is false, use the OS atomic no-replace rename directly in one
-        // syscall (avoiding a separate `symlink_metadata(&real_to)` stat).
-        if !opts.overwrite {
-            match helm_platform::rename_no_replace(&real_from, &real_to) {
-                Ok(()) => return Ok(()),
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                    return Err(VfsError::AlreadyExists { path: to.display() });
-                }
-                Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {
-                    return Err(VfsError::CrossDevice {
-                        from: from.display(),
-                        to: to.display(),
-                    });
-                }
-                Err(err) if err.kind() == io::ErrorKind::Unsupported => {
-                    // Fall through to check-then-rename on filesystems without
-                    // a native no-replace primitive.
-                }
-                Err(err) => {
-                    if fs::symlink_metadata(&real_to).is_ok_and(|meta| meta.is_dir()) {
-                        return Err(VfsError::AlreadyExists { path: to.display() });
-                    }
-                    return Err(map_io_error(&err, to));
-                }
-            }
-        }
+        // Leaf file or symlink, under the shared lock.
         rename_resolved(&real_from, &real_to, from, to, opts)
     }
 
@@ -5065,25 +5029,30 @@ fn rename_resolved(
     to: &VPath,
     opts: RenameOptions,
 ) -> Result<()> {
-    if let Ok(existing) = fs::symlink_metadata(real_to) {
+    let occupied_by_directory = || fs::symlink_metadata(real_to).is_ok_and(|meta| meta.is_dir());
+    let occupied = || VfsError::AlreadyExists { path: to.display() };
+    let renamed = if opts.overwrite {
         // A directory destination is never replaced, even with `overwrite`:
         // discarding a whole tree is not something a flag should buy.
-        if existing.is_dir() || !opts.overwrite {
-            return Err(VfsError::AlreadyExists { path: to.display() });
+        if occupied_by_directory() {
+            return Err(occupied());
         }
-    }
-    fs::rename(real_from, real_to).map_err(|err| {
+        fs::rename(real_from, real_to)
+    } else {
+        crate::local_write::rename_or_claim(real_from, real_to, helm_platform::rename_no_replace)
+    };
+    renamed.map_err(|err| match err.kind() {
+        io::ErrorKind::AlreadyExists if !opts.overwrite => occupied(),
         // `EXDEV` is the one rename failure that is not a failure: the
         // engine answers it by copying instead. Mapped here rather than
         // left as `Io` so that a caller can tell it apart from a
         // permission denial without matching on message text.
-        if err.kind() == io::ErrorKind::CrossesDevices {
-            return VfsError::CrossDevice {
-                from: from.display(),
-                to: to.display(),
-            };
-        }
-        map_io_error(&err, to)
+        io::ErrorKind::CrossesDevices => VfsError::CrossDevice {
+            from: from.display(),
+            to: to.display(),
+        },
+        _ if !opts.overwrite && occupied_by_directory() => occupied(),
+        _ => map_io_error(&err, to),
     })
 }
 

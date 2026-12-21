@@ -435,6 +435,33 @@ fn a_newcomer_after_a_known_collision_went_away_is_not_replaced() {
     assert_clean(&vfs);
 }
 
+/// F54: a packed archive does not replace a file that took its name while the
+/// members were being read.
+#[test]
+fn a_packed_archive_does_not_replace_a_newcomer() {
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/a.txt", MINE.to_vec())
+            .dir("/dst")
+            .build(),
+    );
+    let archive = vp("/dst/new.zip");
+    vfs.schedule(FaultRule::occupy(OpKind::Read, &archive, THEIRS).on_path(&vp("/a.txt")));
+    let engine = engine(&vfs);
+    let id = engine
+        .submit(JobSpec::new(
+            JobRequest::Pack {
+                sources: vec![vp("/a.txt")],
+                destination: archive,
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit");
+    assert_eq!(engine.wait(id), Some(JobState::CompletedWithErrors));
+    assert_eq!(read(&vfs, "/dst/new.zip"), THEIRS);
+    assert_clean(&vfs);
+}
+
 /// F54: a new empty file is published without replacing too.
 #[test]
 fn a_new_file_does_not_replace_a_newcomer() {

@@ -885,7 +885,7 @@ pub(crate) fn publish_rename(
 }
 
 /// `rename`, or [`claim_then_rename`] where the filesystem cannot do it.
-fn rename_or_claim(
+pub(crate) fn rename_or_claim(
     staging: &Path,
     dest: &Path,
     rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
@@ -905,7 +905,16 @@ fn rename_or_claim(
 /// as `AlreadyExists` and stays unchanged.
 ///
 /// A process killed between the two steps leaves the empty file behind.
+///
+/// A moved directory only looks first: on these systems renaming one never
+/// replaces a file, and replaces at most an empty directory.
 fn claim_then_rename(staging: &Path, dest: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(staging).is_ok_and(|meta| meta.is_dir()) {
+        if fs::symlink_metadata(dest).is_ok() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        return fs::rename(staging, dest);
+    }
     drop(
         fs::OpenOptions::new()
             .write(true)
@@ -1212,6 +1221,25 @@ mod no_replace_mapping_tests {
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&dest).expect("occupant"), b"mine");
         assert!(staging.exists(), "the caller removes the staged file");
+    }
+
+    /// F54: `fs::rename` lets a directory replace a file on Windows, so a move
+    /// must refuse in the rename itself, not by looking first.
+    #[test]
+    fn a_moved_directory_never_replaces_a_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let from = dir.path().join("folder");
+        let dest = dir.path().join("taken");
+        fs::create_dir(&from).expect("folder");
+        fs::write(&dest, b"theirs").expect("occupant");
+        for rename in [helm_platform::rename_no_replace, unsupported] {
+            let err = rename_or_claim(&from, &dest, rename).expect_err("occupied");
+            assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(&dest).expect("occupant"), b"theirs");
+            assert!(from.is_dir());
+        }
+        rename_or_claim(&from, &dir.path().join("free"), unsupported).expect("a free name");
+        assert!(dir.path().join("free").is_dir());
     }
 
     #[test]
