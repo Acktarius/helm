@@ -3420,7 +3420,7 @@ impl JobRecord {
                 None
             },
             parked_index: job.parked.as_ref().map(|(index, _)| *index),
-            once: None,
+            once: job.once,
             named_once: job.named_once,
             for_the_rest: job.for_the_rest,
             generation: 1,
@@ -14073,6 +14073,7 @@ mod samples_capacity_tests {
             failed_items: None,
             skipped: 0,
             for_the_rest: None,
+            once: None,
             named_once: None,
             parked: None,
             in_flight: Vec::new(),

@@ -1195,10 +1195,76 @@ fn decision_availability_collision_matrix_answers_actual_operation() {
     }
 }
 
+/// F56: an answer for one file, given while the job was paused, was lost when
+/// Helm closed, and the job asked the same question again.
+#[test]
+fn an_answer_for_one_file_survives_a_restart_and_answers_only_that_file() {
+    for (decision, first, beside) in [
+        (ConflictDecision::Skip, "old a", None),
+        (ConflictDecision::Overwrite, "new a", None),
+        (ConflictDecision::Rename, "old a", Some("new a")),
+    ] {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .file_with_content("/a", b"new a".to_vec())
+                .file_with_content("/b", b"new b".to_vec())
+                .dir("/out")
+                .file_with_content("/out/a", b"old a".to_vec())
+                .file_with_content("/out/b", b"old b".to_vec())
+                .build(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("queue.jsonl");
+        let id = {
+            let engine =
+                Engine::open(vfs.clone(), helm_ops::Journal::open(&path).unwrap(), |_| {}).unwrap();
+            seed_completed(&engine);
+            let id = engine
+                .submit(JobSpec::new(
+                    JobRequest::Copy {
+                        sources: vec![vp("/a"), vp("/b")],
+                        destination: vp("/out"),
+                    },
+                    ConflictPolicy::Ask,
+                ))
+                .unwrap();
+            assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+            engine.pause(id).unwrap();
+            engine.resolve_conflict(id, decision, false).unwrap();
+            assert_eq!(engine.wait(id), Some(JobState::Paused));
+            id
+        };
+        let mut journal = helm_ops::Journal::open(&path).unwrap();
+        assert!(journal.compact().unwrap());
+        let engine = Engine::open(vfs.clone(), journal, |_| {}).unwrap();
+        assert!(engine.job(id).unwrap().awaiting_resume);
+        assert_eq!(bytes(&vfs, "/out/a"), b"old a", "nothing runs by itself");
+
+        engine.resume_recovered_job(id).unwrap();
+        assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+        // The next question is about the other file, not the answered one.
+        let parked = engine.job(id).unwrap().parked_on.unwrap();
+        assert_eq!(parked.target, "/out/b", "{decision:?}");
+        assert_eq!(bytes(&vfs, "/out/a"), first.as_bytes(), "{decision:?}");
+        assert_eq!(bytes(&vfs, "/out/b"), b"old b", "{decision:?}");
+        match beside {
+            Some(content) => assert_eq!(bytes(&vfs, "/out/a (2)"), content.as_bytes()),
+            None => assert!(vfs.metadata(&vp("/out/a (2)")).is_err()),
+        }
+
+        // Asked about the second file and closed unanswered: still a question.
+        drop(engine);
+        let engine =
+            Engine::open(vfs.clone(), helm_ops::Journal::open(&path).unwrap(), |_| {}).unwrap();
+        let summary = engine.job(id).unwrap();
+        assert_eq!(summary.state, JobState::AwaitingDecision);
+        assert_eq!(summary.parked_on.unwrap().target, "/out/b");
+        assert_eq!(bytes(&vfs, "/out/b"), b"old b", "{decision:?}");
+    }
+}
+
 #[test]
 fn decision_availability_skipped_stage_dependency_survives_accepted_answer_reopen_compaction() {
-    // Ordinary one-shot Resolved replay predates this change and loses its
-    // choice; the measured separate baseline gap is recorded in the report.
     for mode in ["collision-skip-all", "failure-skip", "failure-skip-all"] {
         let vfs = cycle_fixture();
         if mode != "collision-skip-all" {

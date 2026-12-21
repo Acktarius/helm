@@ -4929,6 +4929,10 @@ pub struct RecoveredJob {
     pub skipped: u64,
     pub bytes_skipped: Option<u64>,
     pub for_the_rest: Option<ConflictDecision>,
+    /// The answer to one parked item that had not run it yet (F56): the item
+    /// the last [`Self::parked`] question was about. Forgotten as soon as the
+    /// item is known to have run; the engine drops it for a finished one.
+    pub(crate) once: Option<(usize, ConflictDecision)>,
     /// Named item still pending, run serially under Ask after explicit resume.
     pub named_once: Option<usize>,
     /// Durable question and exact plan index; absent in legacy journals.
@@ -5723,6 +5727,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                         skipped: 0,
                         bytes_skipped: Some(0),
                         for_the_rest: None,
+                        once: None,
                         named_once: None,
                         parked: None,
                         in_flight: Vec::new(),
@@ -5818,6 +5823,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                         skipped,
                         bytes_skipped: totals.bytes_skipped.or((skipped == 0).then_some(0)),
                         for_the_rest: None,
+                        once: None,
                         named_once: None,
                         parked: None,
                         in_flight: Vec::new(),
@@ -6007,6 +6013,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                         if let Some(state) = progress.get_mut(&job) {
                             state.remove_all_in_flight(index);
                             state.in_flight_items.remove(&index);
+                            entry.once = None;
                             state
                                 .effects
                                 .entry(index)
@@ -6279,6 +6286,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                             rebuilt.len(),
                         );
                         entry.items.splice(index..=index, rebuilt);
+                        entry.once = None;
                     }
                 }
             }
@@ -6289,10 +6297,14 @@ fn fold(records: Vec<Record>) -> Recovered {
             } => {
                 if let Some(entry) = jobs.get_mut(&job) {
                     entry.named_once = None;
-                    entry.parked = None;
+                    let parked = entry.parked.take();
                     entry.state = JobState::Queued;
                     if apply_to_all {
                         entry.for_the_rest = Some(decision);
+                    } else {
+                        // Journals from before `Parked` cannot say which item
+                        // was meant, so the question is asked again.
+                        entry.once = parked.map(|(index, _)| (index, decision));
                     }
                 }
             }
@@ -6354,6 +6366,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                                 },
                             },
                         ));
+                        entry.once = None;
                         entry.state = JobState::AwaitingDecision;
                     }
                 }

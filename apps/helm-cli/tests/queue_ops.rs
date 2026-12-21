@@ -799,31 +799,14 @@ fn recover_reports_an_unfinished_job_without_restarting_it() {
     // `--resume` is what actually restarts it, and it **waits** for what it
     // restarted (see `QueueSession::recover`: a `--resume` that returned early
     // let the process end, and `Engine::drop` then cancelled the very job
-    // recovery had just put back). The recovered job redoes the item it stopped
-    // on — an item-boundary checkpoint means exactly that, and the decision that
-    // unparked it the first time was in memory, not in the journal — so it meets
-    // the same collision again, which is a state only a *running* worker can
-    // reach. A job that stopped parked is not a clean outcome, so the wait ends
-    // in the same refusal `--wait` would give, naming the remedy.
-    let parked = session
-        .recover(true)
-        .expect_err("a resumed job that stops parked has not finished");
-    assert!(
-        parked.to_string().contains("queue resolve"),
-        "the refusal must name what settles it, got: {parked}"
-    );
+    // recovery had just put back). The Skip given before the restart still
+    // answers the first file, so nothing is asked twice (F56).
+    session.recover(true).expect("the resumed job must finish");
     assert_eq!(
         state(&mut session, job),
-        JobState::AwaitingDecision,
-        "and `--resume` must not have returned before the job it started got \
-         somewhere — this state is one only a running worker reaches"
+        JobState::CompletedWithErrors,
+        "`--resume` returns only once the job is over; a skip is reported"
     );
-    session
-        .resolve(job, ConflictDecision::Skip, true)
-        .expect("resolve");
-    until("the resumed job to finish", || {
-        state(&mut session, job).is_terminal()
-    });
     assert_eq!(
         read(&dir.path().join("dst/b.txt")),
         b"mine-b",

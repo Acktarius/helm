@@ -63,6 +63,10 @@ ADR-0004 keeps a socket between core and frontend possible; a prompt callback is
 - **WHEN** the frontend that submitted a parked job exits and a new one starts against the same queue
 - **THEN** the job is still parked and still resolvable
 
+#### Scenario: An answer given before a restart still counts
+- **WHEN** a paused job's parked collision is answered for that item only, and Helm restarts before the job continues
+- **THEN** the job stays queued until it is resumed, resuming applies the answer to that item without asking again, and the next collision parks as usual
+
 ### Requirement: Apply-to-all binds the remainder of the job
 A decision MAY be marked apply-to-all, which SHALL apply it to every subsequent
 collision in that job without further parking. It SHALL NOT apply to other jobs,
