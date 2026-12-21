@@ -715,6 +715,24 @@ A copy between local folders MUST carry the source's last-write time and, on Win
 - **WHEN** a read-only file is moved to another local drive
 - **THEN** the job completes with the file only at the destination, still read-only
 
+#### Scenario: A download keeps the server's date
+- **WHEN** a file is copied from a server that reports its modified time to a local folder
+- **THEN** the local copy has that modified time
+
+### Requirement: An internal error settles its job
+A panic while a job runs MUST NOT leave the job running. The job MUST be reported as failed with a reason, and the next queued job MUST start. No final record is written, so the job is offered for resuming after a restart.
+
+#### Scenario: The queue goes on after a panic
+- **WHEN** a storage provider panics while a job calls it and another job is waiting
+- **THEN** the first job is reported as failed and the second one runs
+
+### Requirement: Progress counts each byte once
+The bytes a job reports as done MUST NOT count an attempt that is repeated from the start: a copy made again after its publication was refused, or an item that stopped for a question or a pause.
+
+#### Scenario: A copy made twice
+- **WHEN** a file appears at the destination during a copy and the copy is made again to replace it
+- **THEN** the bytes done equal the size of the file, not twice that
+
 ### Requirement: Cancellable delete scan and linear watch/trash scaling
 Recursive delete planning MUST observe its stop/cancel predicate during traversal. Watch-patch batches over large listings MUST resolve names in O(k + n) rather than O(k * n). Linux Trash receipt discovery MUST index before/after inventories once per group rather than scanning per item.
 

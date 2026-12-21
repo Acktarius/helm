@@ -6475,7 +6475,7 @@ impl Engine {
         });
         if elevated {
             let shared = self.shared.clone();
-            thread::spawn(move || elevated::run(shared, id));
+            spawn_job(shared, id, elevated::run);
         } else {
             self.start_ready();
         }
@@ -8296,7 +8296,7 @@ impl Engine {
         }
 
         let shared = Arc::clone(&self.shared);
-        thread::spawn(move || run_job(shared, id));
+        spawn_job(shared, id, run_job);
     }
 }
 
@@ -8849,6 +8849,32 @@ impl JobExecutionCache {
 }
 
 /// One job's worker.
+/// Run a job on its own thread. A panic there fails the job: left "Running",
+/// it would never settle and would hold its place in the queue for ever (F8).
+/// The journal gets no final record, so the next start offers to resume it.
+fn spawn_job(shared: Arc<Shared>, id: u64, run: fn(Arc<Shared>, u64)) {
+    thread::spawn(move || {
+        let job = std::panic::AssertUnwindSafe(|| run(Arc::clone(&shared), id));
+        if std::panic::catch_unwind(job).is_ok() {
+            return;
+        }
+        let unsettled = lock(&shared.jobs)
+            .get(&id)
+            .is_some_and(|record| record.state == JobState::Running);
+        if unsettled {
+            fail_job(
+                &shared,
+                id,
+                &OpsError::Vfs(VfsError::Other {
+                    message: "Helm hit an internal error and stopped this job".to_owned(),
+                }),
+            );
+        } else {
+            start_next(&shared);
+        }
+    });
+}
+
 fn run_job(shared: Arc<Shared>, id: u64) {
     if let Some(question) = archive_password::require_create_password(&shared, id) {
         if let Err(error) = archive_password::park(&shared, id, question, 0) {
@@ -9690,7 +9716,9 @@ fn run_item(
             let delta = {
                 let mut last = lock(&announced);
                 let delta = bytes.saturating_sub(*last);
-                *last = bytes;
+                // A second copy after a refused publish starts at zero again;
+                // count only what goes past the first one (F2).
+                *last = bytes.max(*last);
                 delta
             };
             let event = {
@@ -10392,6 +10420,11 @@ fn checkpoint_item(
         )
     {
         record.named_once = None;
+    }
+    if matches!(outcome, Executed::Parked(_) | Executed::Interrupted) {
+        // It runs again from its first byte, so these bytes will be counted
+        // then (F2).
+        record.progress.bytes_done = record.progress.bytes_done.saturating_sub(announced_bytes);
     }
     match outcome {
         Executed::Done {
@@ -13590,7 +13623,7 @@ fn start_next(shared: &Arc<Shared>) -> bool {
         id
     };
     let shared = Arc::clone(shared);
-    thread::spawn(move || run_job(shared, id));
+    spawn_job(shared, id, run_job);
     true
 }
 

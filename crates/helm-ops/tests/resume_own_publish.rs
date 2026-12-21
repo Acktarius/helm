@@ -446,6 +446,83 @@ fn batch_items_published_before_the_kill_resume_cleanly_under_overwrite() {
     resumes_like_an_uninterrupted_run(KillPoint::Batch, ConflictPolicy::Overwrite);
 }
 
+/// F24: a kill between a move's rename and its completion record. The source
+/// is gone and the target occupied by the moved file itself, which no policy
+/// may treat as a collision.
+#[test]
+fn a_file_or_folder_moved_before_the_kill_resumes_cleanly_under_every_policy() {
+    for policy in [
+        ConflictPolicy::Fail,
+        ConflictPolicy::Ask,
+        ConflictPolicy::Skip,
+        ConflictPolicy::Rename,
+        ConflictPolicy::Overwrite,
+    ] {
+        for moved in ["/src/f1.txt", "/src/folder"] {
+            let vfs = medium(1);
+            vfs.mkdir(&vp("/src/folder")).expect("folder");
+            let dir = TempDir::new().expect("tempdir");
+            let (full, journal) = (dir.path().join("full"), dir.path().join("queue"));
+            let engine = open_engine(Arc::clone(&vfs) as Arc<_>, &full);
+            let request = JobRequest::Move {
+                sources: vec![source(0), vp(moved)],
+                destination: vp("/dst"),
+            };
+            let id = engine
+                .submit(JobSpec::new(request, policy))
+                .expect("submit");
+            assert_eq!(engine.wait(id), Some(JobState::Completed));
+            drop(engine);
+            let started = read_journal(&full, job()).serial_started;
+            let (line, _) = started.iter().find(|(_, index)| *index == 1).expect("ran");
+            write_prefix(&full, &journal, line + 1);
+            let after = tree(&*vfs, &vp("/"));
+
+            let engine = open_engine(Arc::clone(&vfs) as Arc<_>, &journal);
+            engine.resume_recovered();
+            let state = engine.wait(job());
+            let summary = engine.job(job()).expect("job");
+            let what = format!("{moved} under {policy:?}: {summary:?}");
+            assert_eq!(state, Some(JobState::Completed), "{what}");
+            assert_eq!((summary.skipped, summary.failure_count), (0, 0), "{what}");
+            assert_eq!(summary.progress.items_done, 2, "{what}");
+            assert_eq!(tree(&*vfs, &vp("/")), after, "{what}");
+        }
+    }
+}
+
+/// A source someone else removed is not a finished move: the file at the
+/// target is a different one, so the item must not be reported as moved.
+#[test]
+fn a_vanished_source_is_not_mistaken_for_a_finished_move() {
+    let vfs = medium(1);
+    let dir = TempDir::new().expect("tempdir");
+    let (full, journal) = (dir.path().join("full"), dir.path().join("queue"));
+    let engine = open_engine(Arc::clone(&vfs) as Arc<_>, &full);
+    let request = JobRequest::Move {
+        sources: vec![source(0)],
+        destination: vp("/dst"),
+    };
+    let id = engine
+        .submit(JobSpec::new(request, ConflictPolicy::Fail))
+        .expect("submit");
+    assert_eq!(engine.wait(id), Some(JobState::Completed));
+    drop(engine);
+    let started = read_journal(&full, job()).serial_started;
+    write_prefix(&full, &journal, started[0].0 + 1);
+    vfs.delete(&target(0), DeleteMode::Single).expect("remove");
+    let mut other = vfs
+        .write(&target(0), WriteOptions::default())
+        .expect("another file");
+    other.write_all(b"not the moved file").expect("write");
+    other.finish().expect("finish");
+
+    let engine = open_engine(Arc::clone(&vfs) as Arc<_>, &journal);
+    engine.resume_recovered();
+    engine.wait(job());
+    assert_eq!(engine.job(job()).expect("job").failure_count, 1);
+}
+
 /// On a medium that cannot refuse replacement, a recovered item still looks at
 /// what is there and recognises its own publication.
 #[test]

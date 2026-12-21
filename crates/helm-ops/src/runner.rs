@@ -754,7 +754,7 @@ fn execute_item_inner(
                 }),
             }
         }
-        if let Some(done) = already_removed(item, ctx) {
+        if let Some(done) = already_removed(item, ctx).or_else(|| already_moved(item, ctx)) {
             return done;
         }
     }
@@ -942,6 +942,44 @@ pub(crate) fn already_removed(item: &PlanItem, ctx: &ItemContext<'_>) -> Option<
         }),
         _ => None,
     }
+}
+
+/// Recognise a move that finished just before the process was killed: the
+/// source is gone and its target holds an entry of the planned size (F24).
+/// Run again, the policy would treat Helm's own result as a collision.
+///
+/// Undo is unavailable, as for a recognised copy: the entry is almost
+/// certainly the moved one, but nothing recorded proves it.
+fn already_moved(item: &PlanItem, ctx: &ItemContext<'_>) -> Option<Executed> {
+    let source = item.source()?;
+    if item.action() != ItemAction::MoveEntry
+        || !matches!(
+            ctx.provider.metadata(source),
+            Err(VfsError::NotFound { .. })
+        )
+    {
+        return None;
+    }
+    let moved = ctx.provider.metadata(item.target()).ok()?;
+    let fits = match moved.file_type {
+        // A folder has no size to go by: one that was there all along is not
+        // the moved one.
+        FileType::Dir => item.collision().is_none(),
+        FileType::File => !item.is_directory_step() && moved.size == item.bytes(),
+        FileType::Symlink { .. } => !item.is_directory_step(),
+    };
+    if !fits {
+        return None;
+    }
+    Some(Executed::Done {
+        bytes: item.bytes(),
+        mutations: vec![ItemMutation::Irreversible {
+            reason: format!(
+                "{} was already moved before the job was interrupted; undo leaves it in place",
+                item.target().display()
+            ),
+        }],
+    })
 }
 
 /// Pack every member into one archive and publish atomically at the shared target.

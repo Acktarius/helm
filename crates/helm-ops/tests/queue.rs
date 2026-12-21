@@ -54,6 +54,48 @@ fn engine(vfs: &Arc<FakeVfs>) -> (Engine, Recorder) {
     (engine, recorder)
 }
 
+/// A medium with a bug in one call.
+struct PanicsOnDelete(Arc<FakeVfs>);
+
+impl VfsProvider for PanicsOnDelete {
+    fn capabilities(&self) -> helm_vfs::Capabilities {
+        self.0.capabilities()
+    }
+
+    fn metadata(&self, path: &VPath) -> Result<helm_vfs::Metadata, VfsError> {
+        self.0.metadata(path)
+    }
+
+    fn metadata_no_follow(&self, path: &VPath) -> Result<helm_vfs::Metadata, VfsError> {
+        self.0.metadata_no_follow(path)
+    }
+
+    fn delete(&self, path: &VPath, mode: helm_vfs::DeleteMode) -> Result<(), VfsError> {
+        assert!(*path != vp("/src/f0.bin"), "simulated provider bug");
+        self.0.delete(path, mode)
+    }
+}
+
+/// F8: the job used to stay "Running" for ever, and the queue with it.
+#[test]
+fn a_panic_while_running_a_job_fails_it_and_lets_the_next_one_run() {
+    let vfs = ten_files();
+    let engine = Engine::new(Arc::new(PanicsOnDelete(Arc::clone(&vfs))), |_| {});
+    let jobs = ["/src/f0.bin", "/src/f1.bin"].map(|path| {
+        let request = JobRequest::Delete {
+            targets: vec![vp(path)],
+            recursive: false,
+        };
+        let spec = JobSpec::new(request, ConflictPolicy::Fail);
+        engine.submit(spec).expect("submit")
+    });
+    assert_eq!(engine.wait(jobs[0]), Some(JobState::Failed));
+    assert_eq!(engine.wait(jobs[1]), Some(JobState::Completed));
+    let failures = engine.failures(jobs[0], 0, 10).expect("failures").failures;
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(vfs.metadata(&vp("/src/f0.bin")).is_ok());
+}
+
 fn copy_all(dst: &str) -> JobRequest {
     JobRequest::Copy {
         sources: (0..10).map(|n| vp(&format!("/src/f{n}.bin"))).collect(),

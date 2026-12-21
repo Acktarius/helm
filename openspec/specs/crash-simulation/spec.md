@@ -65,6 +65,11 @@ This is `ARCHITECTURE.md` §8.1's crash-safety simulation, in the spirit of dete
 - **WHEN** the engine is killed after an item's destination is published and before its completion is recorded, serially and inside a parallel batch, and the job is resumed under each conflict policy
 - **THEN** the resumed job reaches the same final state as an uninterrupted run, with no renamed duplicate, no conflict question, no extra skip and no failure caused by its own output
 
+#### Scenario: A move that finished before the kill is not repeated
+- **WHEN** the engine is killed after a same-volume move renamed its item and before its completion is recorded, and the job is resumed under any conflict policy
+- **THEN** the item counts as done when its source is gone and its target holds an entry of the planned size, no policy is applied to it, and undo leaves it in place
+- **AND** a target of another size is not taken for the moved file
+
 ### Requirement: Simulated crashes do not unwind
 An engine-level crash simulation SHALL terminate without running destructors, so that `Drop`-based cleanup does not execute.
 

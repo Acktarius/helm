@@ -174,6 +174,41 @@ fn under_overwrite_the_newcomer_is_replaced() {
     assert_clean(&vfs);
 }
 
+/// F2: the bytes of a refused publish were counted, and then the second copy's
+/// as well, so progress went past the size of the job.
+#[test]
+fn a_copy_made_twice_counts_its_bytes_once() {
+    let size = 3 * helm_ops::PROGRESS_STEP;
+    for policy in [
+        ConflictPolicy::Overwrite,
+        ConflictPolicy::Rename,
+        ConflictPolicy::Ask,
+    ] {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .file_with_content("/a.txt", vec![7; size as usize])
+                .dir("/dst")
+                .build(),
+        );
+        vfs.schedule(
+            FaultRule::occupy(OpKind::Read, &vp("/dst/a.txt"), THEIRS).on_path(&vp("/a.txt")),
+        );
+        let engine = engine(&vfs);
+        let id = submit(&engine, &vfs, policy);
+        if engine.wait(id) == Some(JobState::AwaitingDecision) {
+            let done = engine.job(id).expect("job").progress.bytes_done;
+            assert_eq!(done, 0, "nothing has been copied while it waits");
+            engine
+                .resolve_conflict(id, ConflictDecision::Overwrite, false)
+                .expect("resolve");
+        }
+        assert_eq!(engine.wait(id), Some(JobState::Completed));
+        let progress = engine.job(id).expect("job").progress;
+        assert_eq!(progress.bytes_done, size, "{policy:?}");
+        assert_eq!(progress.bytes_total, size, "{policy:?}");
+    }
+}
+
 #[test]
 fn under_rename_the_copy_lands_beside_the_newcomer() {
     let vfs = occupied_during_the_copy();
