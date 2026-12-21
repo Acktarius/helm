@@ -124,6 +124,11 @@ const ALLOWED: &[(&str, &str)] = &[
     // `helm-cli hotlist import|export`: builds the platform mount table for
     // an isolated `Workspace`; the interchange commands decide what is read.
     ("hotlist.rs::open", HANDS_ON),
+    // `IdleEmptyProvider`, the empty folder behind a pane the command never
+    // queries: this and its other trait methods below (`delete`, `kind`, `list`,
+    // `metadata`, `mkdir`, `read`, `rename`, `watch`, `write`) answer from
+    // constants. None reaches a disk.
+    ("lib.rs::capabilities", HANDS_ON),
     // Slice 7 regression test: starts the embedded SFTP provider and hands
     // it to the real staged CLI workspace-open path. Production still
     // reaches the provider only through Workspace.
@@ -137,6 +142,12 @@ const ALLOWED: &[(&str, &str)] = &[
         "lib.rs::credential_fixture_records_presence_without_ever_writing_the_secret",
         CALLS,
     ),
+    // `IdleEmptyProvider`; see `capabilities`.
+    ("lib.rs::delete", CALLS),
+    // `IdleEmptyProvider`; see `capabilities`.
+    ("lib.rs::kind", HANDS_ON),
+    // `IdleEmptyProvider`; see `capabilities`.
+    ("lib.rs::list", CALLS),
     // Names `VfsProvider` in its signature: `bench` measures the listing
     // engine's raw cost against a bare `ListingSession`, deliberately below
     // dispatch, and this is the frame that hands it over (`dev-fixtures`
@@ -145,6 +156,10 @@ const ALLOWED: &[(&str, &str)] = &[
     // `dev-fixtures` `bench --check` Git-listing sample: builds the local
     // `MountTable` and hands it to `Workspace` to time listing with Git on.
     ("lib.rs::measure_git_listing", HANDS_ON),
+    // `IdleEmptyProvider`; see `capabilities`.
+    ("lib.rs::metadata", HANDS_ON),
+    // `IdleEmptyProvider`; see `capabilities`.
+    ("lib.rs::mkdir", HANDS_ON),
     // Engine construction asks the mounted provider for its real, stable undo
     // identity. This is ownership metadata for the journal hand-off, not a
     // file operation; an unavailable identity keeps undo fail-closed.
@@ -163,6 +178,13 @@ const ALLOWED: &[(&str, &str)] = &[
     // `dev-fixtures` hung-list product loop: FakeVfs + FaultRule::hang mounted
     // under `/` so listing deadlines can be proven without a real NAS.
     ("lib.rs::open_workspace_pair_with_hang_list", HANDS_ON),
+    // Builds the `MountTable` for a one-folder command (real mounts plus
+    // `IdleEmptyProvider`) and hands it to the `Workspace`.
+    ("lib.rs::open_workspace_single_pane_with_drives", HANDS_ON),
+    // `IdleEmptyProvider`; see `capabilities`.
+    ("lib.rs::read", CALLS),
+    // `IdleEmptyProvider`; see `capabilities`.
+    ("lib.rs::rename", CALLS),
     // `bench`'s path resolution, split from `resolve_write_target` because
     // `bench` lists an existing tree rather than creating anything
     // (`dev-fixtures` only).
@@ -190,9 +212,16 @@ const ALLOWED: &[(&str, &str)] = &[
     // engine has a vocabulary for; see `--- the operation queue ---` in
     // src/lib.rs.
     ("lib.rs::run_write", CALLS),
+    // `IdleEmptyProvider`; see `capabilities`.
+    ("lib.rs::watch", CALLS),
     // Absolute VPath for the wire (drive segment included), verified against
     // the mount table so the engine's `MountedProvider` can route it.
     ("lib.rs::wire_path", HANDS_ON),
+    // `IdleEmptyProvider`; see `capabilities`.
+    ("lib.rs::write", CALLS),
+    // The copy/move/delete benchmark hands a local mount to the engine; it
+    // creates its own fixtures through std::fs.
+    ("ops_matrix_bench.rs::measure_with_sizes", HANDS_ON),
     // `helm-cli project-places list`: hands the local provider to core's
     // read-only `discover_project`, the same discovery the pane query runs.
     // No file operation; nothing is written.
@@ -224,6 +253,9 @@ const ALLOWED: &[(&str, &str)] = &[
     // The trash inventory benchmark mounts a FakeVfs in its Workspace and
     // exercises the seeded trash through commands and queries.
     ("trash_inventory_bench.rs::measure", HANDS_ON),
+    // `plan.provider` here is a version-control provider (its name is printed),
+    // not a file one. No `VfsProvider` is built or touched.
+    ("vcs_cli.rs::run_vcs", CALLS),
     // `soak watch-storm`'s up-front watcher probe: calls `provider.watch(path)`
     // itself, before `ListingSession::open_with_watch` exists to swallow the
     // same failure as a graceful no-op — see this module's doc comment

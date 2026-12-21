@@ -371,8 +371,7 @@ fn workspace_git_badges_arrive_after_listing_and_follow_git_refresh() {
             .then_some(launches)
     });
     let commands = [
-        "rev-parse --show-toplevel",
-        "rev-parse --absolute-git-dir",
+        "rev-parse --show-toplevel --absolute-git-dir",
         "status --porcelain=v2",
     ];
     assert_eq!(launches.len(), commands.len(), "{launches:?}");

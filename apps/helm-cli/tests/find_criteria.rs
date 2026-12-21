@@ -136,7 +136,8 @@ fn one_shot_find_flags_reach_core_and_come_back_in_the_submitted_query() {
         query["modified"],
         serde_json::json!({ "kind": "within", "amount": 30, "unit": "days" })
     );
-    assert_eq!(query["scope"], "current_pane");
+    // An explicit `--root` is a custom scope; no pane is involved.
+    assert_eq!(query["scope"], "custom");
     let roots = query["roots"].as_array().expect("roots");
     assert_eq!(roots.len(), 1, "{query}");
     let leaf = dir

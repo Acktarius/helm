@@ -434,7 +434,7 @@ impl Trashed {
         {
             assert!(matches!(
                 outcome,
-                helm_platform::trash::TrashMoveOutcome::MovedWithoutReceipt { .. }
+                helm_platform::trash::TrashMoveOutcome::Restorable(_)
             ));
             let recycled = windows_recycled_path(original.parent().unwrap(), &identity);
             let result = Self {

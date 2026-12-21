@@ -6656,14 +6656,16 @@ mod tests {
             max_workers: Some(0),
             ..ListOptions::default()
         };
-        let mut listed = 0;
-        for item in provider
+        let stream = provider
             .list_with_liveness(&vp("/"), &opts, Arc::clone(&liveness))
-            .expect("list root")
-        {
+            .expect("list root");
+        // Windows' chunk filler keeps the token in the stream itself.
+        let held = if cfg!(windows) { 2 } else { 1 };
+        let mut listed = 0;
+        for item in stream {
             item.expect("entry");
             listed += 1;
-            assert_eq!(Arc::strong_count(&liveness), 1, "no thread may hold it");
+            assert_eq!(Arc::strong_count(&liveness), held, "no thread may hold it");
         }
         assert_eq!(listed, 1600);
     }
