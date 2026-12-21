@@ -313,6 +313,154 @@ fn derive_combine_stem(path: &VPath) -> Option<String> {
     parse_combine_part(path).map(|(stem, _)| stem)
 }
 
+fn delete_permanent(
+    ws: &mut Workspace,
+    confirmed: bool,
+    capture: Option<&helm_api::ChosenScope>,
+) -> Result<()> {
+    let targets = ws.chosen_targets_captured(capture)?;
+    targets.refuse_git_revision_writes(ws, "file.delete_permanent")?;
+    if !confirmed && ws.confirm_permanent_delete_required() {
+        return Err(CoreError::ConfirmationRequired {
+            target: targets.confirmation_target(),
+            subject: ConfirmationSubject::PermanentDelete,
+        });
+    }
+    let request = match targets {
+        ChosenTargets::Children { parent, names } => helm_ops::JobRequest::DeleteChildren {
+            parent,
+            names,
+            recursive: true,
+        },
+        ChosenTargets::Paths(targets) => helm_ops::JobRequest::Delete {
+            targets,
+            recursive: true,
+        },
+    };
+    ws.submit_job(request)
+}
+
+fn delete_to_trash(
+    ws: &mut Workspace,
+    confirmed: bool,
+    capture: Option<&helm_api::ChosenScope>,
+) -> Result<()> {
+    let targets = ws.chosen_targets_captured(capture)?;
+    targets.refuse_git_revision_writes(ws, "file.trash")?;
+    if !confirmed {
+        let provider = ws.vfs_provider();
+        let mounts = ws.mounted_provider();
+        let permanent_target: Option<String> = match &targets {
+            ChosenTargets::Children { parent, names } => {
+                if !mounts.has_nested_mounts(parent) {
+                    match provider.to_os_path(parent) {
+                        Ok(_) => None,
+                        Err(VfsError::Unsupported { .. }) => {
+                            Some(confirmation_target_children(parent, names))
+                        }
+                        Err(_) => {
+                            let parent_segs = parent.segments();
+                            let subset: Vec<VPath> = names
+                                .iter()
+                                .filter_map(|name| {
+                                    let mut segs = Vec::with_capacity(parent_segs.len() + 1);
+                                    segs.extend_from_slice(parent_segs);
+                                    segs.push(name.clone());
+                                    let path = VPath::from_segments(segs);
+                                    matches!(
+                                        provider.to_os_path(&path),
+                                        Err(VfsError::Unsupported { .. })
+                                    )
+                                    .then_some(path)
+                                })
+                                .collect();
+                            (!subset.is_empty()).then(|| confirmation_target(&subset))
+                        }
+                    }
+                } else {
+                    let parent_segs = parent.segments();
+                    let subset: Vec<VPath> = names
+                        .iter()
+                        .filter_map(|name| {
+                            let mut segs = Vec::with_capacity(parent_segs.len() + 1);
+                            segs.extend_from_slice(parent_segs);
+                            segs.push(name.clone());
+                            let path = VPath::from_segments(segs);
+                            matches!(
+                                provider.to_os_path(&path),
+                                Err(VfsError::Unsupported { .. })
+                            )
+                            .then_some(path)
+                        })
+                        .collect();
+                    (!subset.is_empty()).then(|| confirmation_target(&subset))
+                }
+            }
+            ChosenTargets::Paths(paths) => {
+                let single_mount_parent = paths.first().and_then(|first| {
+                    let (_, parent_segs) = first.segments().split_last()?;
+                    paths[1..]
+                        .iter()
+                        .all(|p| {
+                            p.segments()
+                                .split_last()
+                                .is_some_and(|(_, segs)| segs == parent_segs)
+                        })
+                        .then(|| VPath::from_segments(parent_segs.to_vec()))
+                        .filter(|parent| !mounts.has_nested_mounts(parent))
+                });
+                if let Some(parent) = single_mount_parent {
+                    match provider.to_os_path(&parent) {
+                        Ok(_) => None,
+                        Err(VfsError::Unsupported { .. }) => Some(confirmation_target(paths)),
+                        Err(_) => {
+                            let subset: Vec<VPath> = paths
+                                .iter()
+                                .filter(|target| {
+                                    matches!(
+                                        provider.to_os_path(target),
+                                        Err(VfsError::Unsupported { .. })
+                                    )
+                                })
+                                .cloned()
+                                .collect();
+                            (!subset.is_empty()).then(|| confirmation_target(&subset))
+                        }
+                    }
+                } else {
+                    let subset: Vec<VPath> = paths
+                        .iter()
+                        .filter(|target| {
+                            matches!(
+                                provider.to_os_path(target),
+                                Err(VfsError::Unsupported { .. })
+                            )
+                        })
+                        .cloned()
+                        .collect();
+                    (!subset.is_empty()).then(|| confirmation_target(&subset))
+                }
+            }
+        };
+        let setting_on = ws.confirm_trash_required();
+        if let Some(subject) =
+            trash_confirmation_with_target(targets.len(), permanent_target, setting_on)
+        {
+            return Err(CoreError::ConfirmationRequired {
+                target: targets.confirmation_target(),
+                subject,
+            });
+        }
+    }
+    let request = match targets {
+        ChosenTargets::Children { parent, names } => {
+            helm_ops::JobRequest::TrashChildren { parent, names }
+        }
+        ChosenTargets::Paths(targets) => helm_ops::JobRequest::Trash { targets },
+    };
+    ws.submit_job(request)
+}
+
 /// Reorder multi-selected combine parts by numeric part index when every
 /// selected path is a canonical split part of the same stem in the same
 /// directory, so `.999` always precedes `.1000` instead of inheriting
@@ -457,26 +605,7 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                 })?;
                 return Ok(());
             }
-            let targets = ws.chosen_targets_captured(args.capture.as_ref())?;
-            targets.refuse_git_revision_writes(ws, "file.delete_permanent")?;
-            if !args.confirmed && ws.confirm_permanent_delete_required() {
-                return Err(CoreError::ConfirmationRequired {
-                    target: targets.confirmation_target(),
-                    subject: ConfirmationSubject::PermanentDelete,
-                });
-            }
-            let request = match targets {
-                ChosenTargets::Children { parent, names } => helm_ops::JobRequest::DeleteChildren {
-                    parent,
-                    names,
-                    recursive: true,
-                },
-                ChosenTargets::Paths(targets) => helm_ops::JobRequest::Delete {
-                    targets,
-                    recursive: true,
-                },
-            };
-            ws.submit_job(request)
+            ws.confirmable_delete(args.confirmed, args.capture, delete_permanent)
         },
     )?;
     // confirm-trash-delete task 1.4 (os-trash spec, "Independently of the
@@ -505,123 +634,7 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                 })?;
                 return Ok(());
             }
-            let targets = ws.chosen_targets_captured(args.capture.as_ref())?;
-            targets.refuse_git_revision_writes(ws, "file.trash")?;
-            if !args.confirmed {
-                let provider = ws.vfs_provider();
-                let mounts = ws.mounted_provider();
-                let permanent_target: Option<String> = match &targets {
-                    ChosenTargets::Children { parent, names } => {
-                        if !mounts.has_nested_mounts(parent) {
-                            match provider.to_os_path(parent) {
-                                Ok(_) => None,
-                                Err(VfsError::Unsupported { .. }) => {
-                                    Some(confirmation_target_children(parent, names))
-                                }
-                                Err(_) => {
-                                    let parent_segs = parent.segments();
-                                    let subset: Vec<VPath> = names
-                                        .iter()
-                                        .filter_map(|name| {
-                                            let mut segs =
-                                                Vec::with_capacity(parent_segs.len() + 1);
-                                            segs.extend_from_slice(parent_segs);
-                                            segs.push(name.clone());
-                                            let path = VPath::from_segments(segs);
-                                            matches!(
-                                                provider.to_os_path(&path),
-                                                Err(VfsError::Unsupported { .. })
-                                            )
-                                            .then_some(path)
-                                        })
-                                        .collect();
-                                    (!subset.is_empty()).then(|| confirmation_target(&subset))
-                                }
-                            }
-                        } else {
-                            let parent_segs = parent.segments();
-                            let subset: Vec<VPath> = names
-                                .iter()
-                                .filter_map(|name| {
-                                    let mut segs = Vec::with_capacity(parent_segs.len() + 1);
-                                    segs.extend_from_slice(parent_segs);
-                                    segs.push(name.clone());
-                                    let path = VPath::from_segments(segs);
-                                    matches!(
-                                        provider.to_os_path(&path),
-                                        Err(VfsError::Unsupported { .. })
-                                    )
-                                    .then_some(path)
-                                })
-                                .collect();
-                            (!subset.is_empty()).then(|| confirmation_target(&subset))
-                        }
-                    }
-                    ChosenTargets::Paths(paths) => {
-                        let single_mount_parent = paths.first().and_then(|first| {
-                            let (_, parent_segs) = first.segments().split_last()?;
-                            paths[1..]
-                                .iter()
-                                .all(|p| {
-                                    p.segments()
-                                        .split_last()
-                                        .is_some_and(|(_, segs)| segs == parent_segs)
-                                })
-                                .then(|| VPath::from_segments(parent_segs.to_vec()))
-                                .filter(|parent| !mounts.has_nested_mounts(parent))
-                        });
-                        if let Some(parent) = single_mount_parent {
-                            match provider.to_os_path(&parent) {
-                                Ok(_) => None,
-                                Err(VfsError::Unsupported { .. }) => {
-                                    Some(confirmation_target(paths))
-                                }
-                                Err(_) => {
-                                    let subset: Vec<VPath> = paths
-                                        .iter()
-                                        .filter(|target| {
-                                            matches!(
-                                                provider.to_os_path(target),
-                                                Err(VfsError::Unsupported { .. })
-                                            )
-                                        })
-                                        .cloned()
-                                        .collect();
-                                    (!subset.is_empty()).then(|| confirmation_target(&subset))
-                                }
-                            }
-                        } else {
-                            let subset: Vec<VPath> = paths
-                                .iter()
-                                .filter(|target| {
-                                    matches!(
-                                        provider.to_os_path(target),
-                                        Err(VfsError::Unsupported { .. })
-                                    )
-                                })
-                                .cloned()
-                                .collect();
-                            (!subset.is_empty()).then(|| confirmation_target(&subset))
-                        }
-                    }
-                };
-                let setting_on = ws.confirm_trash_required();
-                if let Some(subject) =
-                    trash_confirmation_with_target(targets.len(), permanent_target, setting_on)
-                {
-                    return Err(CoreError::ConfirmationRequired {
-                        target: targets.confirmation_target(),
-                        subject,
-                    });
-                }
-            }
-            let request = match targets {
-                ChosenTargets::Children { parent, names } => {
-                    helm_ops::JobRequest::TrashChildren { parent, names }
-                }
-                ChosenTargets::Paths(targets) => helm_ops::JobRequest::Trash { targets },
-            };
-            ws.submit_job(request)
+            ws.confirmable_delete(args.confirmed, args.capture, delete_to_trash)
         },
     )?;
     registry.attach_handler::<RenameArgs, _>(
@@ -2057,6 +2070,30 @@ fn validate_quick_search_open(ws: &Workspace) -> Result<()> {
 // ------------------------------------------ turning panes into file lists ---
 
 impl Workspace {
+    /// Run a delete that core may refuse for want of confirmation.
+    ///
+    /// A refusal names files and the answer comes back later, so what was
+    /// chosen is captured BEFORE the names are read and remembered. A
+    /// confirmation without a capture of its own then means exactly that:
+    /// if the listing, the marks or the cursor's row changed since, it is
+    /// refused instead of acting on whatever is chosen now (F118). With no
+    /// refusal to answer, `confirmed` acts on the current choice.
+    fn confirmable_delete(
+        &mut self,
+        confirmed: bool,
+        capture: Option<helm_api::ChosenScope>,
+        delete: fn(&mut Self, bool, Option<&helm_api::ChosenScope>) -> Result<()>,
+    ) -> Result<()> {
+        let refused = self.refused_delete.take();
+        let capture = capture.or(refused.filter(|_| confirmed));
+        let named = capture.clone().or_else(|| self.capture_chosen_scope().ok());
+        let result = delete(self, confirmed, capture.as_ref());
+        if matches!(result, Err(CoreError::ConfirmationRequired { .. })) {
+            self.refused_delete = named;
+        }
+        result
+    }
+
     /// The paths a file operation should act on: a live context row, the
     /// marked entries, or the entry under the cursor.
     ///
@@ -2139,7 +2176,7 @@ impl Workspace {
             let (generation, epoch, cursor_token) = file.session().capture_chosen_identity(
                 file.enumeration_epoch(),
                 file.cursor(),
-                !file.action_selection().is_empty(),
+                file.action_selection(),
             )?;
             helm_api::ChosenSource::Directory {
                 source_id: file.session().source_id(),
@@ -4796,8 +4833,81 @@ mod tests {
     // ------------------------------- F60: superseded enumeration ids ---
 
     #[test]
-    fn safety_dialog_uncaptured_delete_never_reaches_a_replacement_file() {
-        safety_dialog_late_watch(false, Some("b.txt"));
+    fn safety_dialog_plain_confirmation_only_covers_what_the_refusal_named() {
+        for replacement in [None, Some("a.txt"), Some("b.txt")] {
+            safety_dialog_late_watch(false, replacement);
+        }
+    }
+
+    /// A mark on a file that is already gone neither blocks a file command
+    /// nor counts as chosen.
+    #[test]
+    fn safety_dialog_marks_on_vanished_files_do_not_block_or_redirect_a_delete() {
+        for (marked, target) in [(&["a", "gone"][..], "/a/a"), (&["gone"][..], "/a/keep")] {
+            for captured in [false, true] {
+                let vfs = Arc::new(
+                    FakeVfs::builder()
+                        .dir("/a")
+                        .file("/a/a", 1)
+                        .file("/a/gone", 1)
+                        .file("/a/keep", 1)
+                        .build(),
+                );
+                let script = vfs.watch_script(&vp("/a"));
+                let mut ws =
+                    Workspace::new(mounts_shared(&vfs), vp("/a"), vp("/a")).expect("workspace");
+                wait_complete(ws.active_tab().file().expect("file").session());
+                let registry = build_registry().expect("registry");
+                let engine = Arc::new(helm_ops::Engine::new(vfs.clone(), ws.job_event_sink()));
+                ws.attach_engine(engine.clone());
+                for name in marked {
+                    cursor_to_name(&mut ws, name);
+                    registry
+                        .dispatch(&mut ws, "select.toggle", serde_json::Value::Null)
+                        .expect("mark");
+                }
+                cursor_to_name(&mut ws, "keep");
+                vfs.delete(&vp("/a/gone"), helm_vfs::DeleteMode::Single)
+                    .expect("delete outside Helm");
+                script.emit(helm_vfs::WatchEvent {
+                    path: vp("/a/gone"),
+                    kind: helm_vfs::WatchEventKind::Deleted,
+                });
+                until("removal", || {
+                    ws.active_tab()
+                        .file()
+                        .expect("file")
+                        .session()
+                        .view_ids()
+                        .len()
+                        == 2
+                });
+
+                ws.prepare_transfer(helm_api::TransferOperation::Copy)
+                    .expect("copy is not blocked either");
+                let mut args = json!({});
+                if captured {
+                    args["capture"] = json!(safety_capture_query(&mut ws, &registry));
+                }
+                let error = registry
+                    .dispatch(&mut ws, "file.delete_permanent", args.clone())
+                    .expect_err("confirmation");
+                assert!(
+                    matches!(error, CoreError::ConfirmationRequired { target: ref named, .. } if named == target),
+                    "{error:?}"
+                );
+                args["confirmed"] = json!(true);
+                registry
+                    .dispatch(&mut ws, "file.delete_permanent", args)
+                    .expect("confirmed");
+                until("delete completes", || {
+                    engine.jobs().iter().all(|j| j.state.is_terminal())
+                });
+                for path in ["/a/a", "/a/keep"] {
+                    assert_eq!(vfs.metadata(&vp(path)).is_err(), path == target, "{path}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -4918,26 +5028,22 @@ mod tests {
             );
         });
         let result = registry.dispatch(&mut ws, "file.delete_permanent", args);
-        if captured {
-            assert!(
-                matches!(
-                    result,
-                    Err(CoreError::CursorGenerationMismatch { .. })
-                        | Err(CoreError::ContextScopeStale)
-                ),
-                "captured command must refuse at the table boundary: {result:?}"
-            );
-        } else {
-            result.expect("legacy current-selection dispatch");
-        }
+        assert!(
+            matches!(
+                result,
+                Err(CoreError::CursorGenerationMismatch { .. }) | Err(CoreError::ContextScopeStale)
+            ),
+            "the confirmation must refuse at the table boundary: {result:?}"
+        );
         assert!(fired.load(Ordering::SeqCst));
-        assert_eq!(engine.jobs().len(), usize::from(!captured));
-        until("delete completes", || {
-            engine.jobs().iter().all(|j| j.state.is_terminal())
-        });
-        // Without a capture, a vanished mark leaves the row under the cursor
-        // as the target. A command that sends the capture is refused instead.
-        assert_eq!(vfs.metadata(&vp("/a/keep.txt")).is_ok(), captured);
+        assert!(engine.jobs().is_empty());
+        assert_eq!(
+            vfs.read(&vp("/a/keep.txt"))
+                .expect("keep")
+                .read_to_end()
+                .expect("bytes"),
+            b"keep"
+        );
         if let Some(replacement) = replacement {
             assert_eq!(
                 vfs.read(&vp(&format!("/a/{replacement}")))

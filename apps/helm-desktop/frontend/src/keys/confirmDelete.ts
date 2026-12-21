@@ -20,9 +20,10 @@
  *
  * # Why acceptance re-issues the same command id
  *
- * The row menu attaches a core capture to both attempts. Chords still pass
- * only `confirmed` on acceptance and rely on the witnesses below to refuse
- * when the chosen set may have changed.
+ * The row menu attaches a core capture to both attempts. Chords pass only
+ * `confirmed`: core remembers what its refusal named and refuses the
+ * confirmation when that changed (F118). The witnesses below catch the common
+ * cases earlier, with a clearer message.
  *
  * # What is actually guarded, and what is not
  *
@@ -191,8 +192,8 @@ export function confirmationRequiredReason(err: unknown): string | null {
 /**
  * Args for the confirmed re-dispatch.
  *
- * This compatibility helper omits optional capture and retains historical
- * current-selection targeting. Captured clients retain the plain scope from
+ * No capture is needed: core applies a plain confirmation only to what its
+ * last refusal named. Captured clients retain the scope from
  * Query::ChosenScope through both unconfirmed and confirmed dispatch instead.
  */
 export function confirmedDeleteArgs(): { confirmed: true } {

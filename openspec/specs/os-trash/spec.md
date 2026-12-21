@@ -82,6 +82,13 @@ SHALL be deleted. A call carrying explicit confirmation SHALL proceed. With
 the setting off, an unconfirmed call SHALL proceed as it did before this
 change.
 
+A confirmation that follows such a refusal and carries no capture of its own
+SHALL apply only to what that refusal named: when the listing, the marks or
+the cursor's row changed in between, it SHALL be refused and nothing SHALL be
+deleted. This holds for `file.delete_permanent` and `file.trash` alike, and
+for either one confirming the other's refusal. A mark on a file that no longer
+exists SHALL neither count as chosen nor block the call.
+
 The policy lives in core rather than in each frontend so that one guarantee
 has one implementation and stays drivable headless; a confirmation that exists
 only in a GUI dialog is not a guarantee the CLI or the TUI can honour.
@@ -99,6 +106,14 @@ only in a GUI dialog is not a guarantee the CLI or the TUI can honour.
   confirmation
 - **THEN** the target is permanently deleted through the same queued job path
   as before
+
+#### Scenario: The marked file vanishes before the confirmation arrives
+
+- **WHEN** a permanent delete of the only marked file is refused for
+  confirmation, that file is then removed outside Helm, and the delete is
+  confirmed
+- **THEN** the confirmation is refused, and the file under the cursor still
+  exists
 
 #### Scenario: Disabling the setting restores unprompted deletion
 

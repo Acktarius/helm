@@ -1910,19 +1910,20 @@ impl ListingSession {
 
     /// Read bounded listing ownership and, for cursor fallback only, its
     /// object token while holding the listing-table lock. No selection IDs
-    /// or row payloads leave this observation.
+    /// or row payloads leave this observation. Marks on files that are gone
+    /// choose nothing, so the cursor is what a user sees as chosen then.
     pub(crate) fn capture_chosen_identity(
         &self,
         expected_epoch: u64,
         cursor: Option<EntryId>,
-        selected: bool,
+        marks: &HashSet<EntryId>,
     ) -> Result<(u64, u64, Option<String>)> {
         let table = lock_or_recover(&self.shared.table);
         let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
         if epoch != expected_epoch {
             return Err(CoreError::ContextScopeStale);
         }
-        let token = if selected {
+        let token = if marks.iter().any(|id| table.get(*id).is_some()) {
             None
         } else {
             let id = cursor
@@ -1993,10 +1994,16 @@ impl ListingSession {
         if cursor_token.is_some() {
             return Err(CoreError::ContextScopeStale);
         }
-        ids.iter()
-            .map(|id| table.chosen_entry(*id).map(|entry| project(entry, *id)))
-            .collect::<Option<Vec<_>>>()
-            .ok_or(CoreError::ContextScopeStale)
+        // The generation is the captured one, so a mark without a row was
+        // already dead then and was never part of what the user chose.
+        let chosen: Vec<T> = ids
+            .iter()
+            .filter_map(|id| table.chosen_entry(*id).map(|entry| project(entry, *id)))
+            .collect();
+        if chosen.is_empty() {
+            return Err(CoreError::ContextScopeStale);
+        }
+        Ok(chosen)
     }
 
     /// A transfer may outlive a view generation, but never a recycled chosen

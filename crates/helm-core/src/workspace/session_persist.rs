@@ -503,6 +503,7 @@ impl Workspace {
             pending_cursor_continuity: std::collections::HashMap::new(),
             closed_tabs: std::collections::VecDeque::new(),
             pending_cut: None,
+            refused_delete: None,
             next_cut_offer: 0,
             last_reconciliations: Default::default(),
             recovery_generation: 0,

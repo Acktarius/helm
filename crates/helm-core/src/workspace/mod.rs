@@ -739,6 +739,8 @@ pub struct Workspace {
     /// is one value, not one per tab, its rows are hidden the moment the tab
     /// they name is gone, and [`helm_api::TabId`]s are never reused.
     pending_cut: Option<interchange::PendingCut>,
+    /// What the last refused delete named; see [`Self::confirmable_delete`].
+    refused_delete: Option<helm_api::ChosenScope>,
     /// Identity counter behind [`Self::pending_cut`], so a job captured
     /// against an older offer can never settle or consume a newer one.
     next_cut_offer: u64,
@@ -1181,6 +1183,7 @@ impl Workspace {
             pending_cursor_continuity: HashMap::new(),
             closed_tabs: std::collections::VecDeque::new(),
             pending_cut: None,
+            refused_delete: None,
             next_cut_offer: 0,
             last_reconciliations: Default::default(),
             recovery_generation: 0,
