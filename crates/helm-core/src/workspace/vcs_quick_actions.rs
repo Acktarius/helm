@@ -51,9 +51,15 @@ fn is_unc_os_path(path: &Path) -> bool {
     }
 }
 
+#[derive(Default)]
+struct VcsAncestryState {
+    entries: HashMap<TabId, (VPath, VcsAncestry, bool)>,
+    tab_gen: HashMap<TabId, u64>,
+    in_flight_unc: HashMap<TabId, (u64, VPath)>,
+}
+
 pub(super) struct VcsAncestryCache {
-    entries: Arc<Mutex<HashMap<TabId, (VPath, VcsAncestry)>>>,
-    in_flight_unc: Arc<Mutex<std::collections::HashSet<(TabId, VPath)>>>,
+    state: Arc<Mutex<VcsAncestryState>>,
     probes: Arc<AtomicU64>,
     enabled: AtomicBool,
 }
@@ -61,8 +67,7 @@ pub(super) struct VcsAncestryCache {
 impl Default for VcsAncestryCache {
     fn default() -> Self {
         Self {
-            entries: Arc::new(Mutex::new(HashMap::new())),
-            in_flight_unc: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            state: Arc::new(Mutex::new(VcsAncestryState::default())),
             probes: Arc::new(AtomicU64::new(0)),
             enabled: AtomicBool::new(true),
         }
@@ -72,8 +77,7 @@ impl Default for VcsAncestryCache {
 impl VcsAncestryCache {
     pub(super) fn with_enabled(enabled: bool) -> Self {
         Self {
-            entries: Arc::new(Mutex::new(HashMap::new())),
-            in_flight_unc: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            state: Arc::new(Mutex::new(VcsAncestryState::default())),
             probes: Arc::new(AtomicU64::new(0)),
             enabled: AtomicBool::new(enabled),
         }
@@ -83,13 +87,63 @@ impl VcsAncestryCache {
         self.probes.load(Ordering::Relaxed)
     }
 
+    /// Mark a tab's cached ancestry stale for re-probing (e.g. on window focus
+    /// or manual refresh) while retaining the last known answer for the same
+    /// path so UNC/WSL quick-action buttons do not flicker away mid-probe.
+    pub(super) fn refresh_tab(&self, tab: TabId) {
+        if let Ok(mut guard) = self.state.lock() {
+            let next = guard
+                .tab_gen
+                .get(&tab)
+                .copied()
+                .unwrap_or(0)
+                .wrapping_add(1);
+            guard.tab_gen.insert(tab, next);
+            guard.in_flight_unc.remove(&tab);
+            if let Some(entry) = guard.entries.get_mut(&tab) {
+                entry.2 = true;
+            }
+        }
+    }
+
+    /// Drop all state for a closed tab so any in-flight background probe can
+    /// never repopulate it.
     pub(super) fn forget_tab(&self, tab: TabId) {
-        if let Ok(mut guard) = self.entries.lock() {
-            guard.remove(&tab);
+        if let Ok(mut guard) = self.state.lock() {
+            guard.tab_gen.remove(&tab);
+            guard.entries.remove(&tab);
+            guard.in_flight_unc.remove(&tab);
         }
-        if let Ok(mut guard) = self.in_flight_unc.lock() {
-            guard.retain(|(id, _)| *id != tab);
+    }
+
+    /// Generation-checked publication for an async UNC probe. Returns `true`
+    /// only when the probe was still current AND changed the cached ancestry.
+    fn finish_async_unc(
+        state: &Mutex<VcsAncestryState>,
+        tab_id: TabId,
+        expected_gen: u64,
+        probe_path: VPath,
+        found: VcsAncestry,
+    ) -> bool {
+        let Ok(mut guard) = state.lock() else {
+            return false;
+        };
+        if guard.tab_gen.get(&tab_id) != Some(&expected_gen) {
+            return false;
         }
+        if guard.in_flight_unc.get(&tab_id) != Some(&(expected_gen, probe_path.clone())) {
+            return false;
+        }
+        guard.in_flight_unc.remove(&tab_id);
+        let prev = guard
+            .entries
+            .get(&tab_id)
+            .filter(|(p, _, _)| *p == probe_path)
+            .map(|(_, a, _)| a.clone())
+            .unwrap_or_default();
+        let changed = prev != found;
+        guard.entries.insert(tab_id, (probe_path, found, false));
+        changed
     }
 
     pub(super) fn enabled(&self) -> bool {
@@ -292,59 +346,116 @@ impl Workspace {
     }
 
     fn cached_tab_vcs_ancestry(&self, tab_id: TabId, path: &VPath) -> VcsAncestry {
-        if let Ok(guard) = self.vcs_ancestry_cache.entries.lock() {
-            if let Some((cached_path, cached_ancestry)) = guard.get(&tab_id) {
+        let mut stale_previous: Option<VcsAncestry> = None;
+        if let Ok(guard) = self.vcs_ancestry_cache.state.lock() {
+            if let Some((cached_path, cached_ancestry, stale)) = guard.entries.get(&tab_id) {
                 if cached_path == path {
-                    return cached_ancestry.clone();
+                    if !*stale {
+                        return cached_ancestry.clone();
+                    }
+                    stale_previous = Some(cached_ancestry.clone());
                 }
             }
         }
-        let ancestry =
-            if self.mounts.provider_kind_at(path).ok() == Some(helm_vfs::ProviderKind::Local) {
-                match self.mounts.project_os_path(path) {
-                    Ok(os_path) if os_path.is_absolute() => {
-                        if is_unc_os_path(&os_path) {
-                            // Never perform synchronous network metadata stats
-                            // under the workspace lock: probe full depth on a
-                            // background thread and populate the cache once done.
-                            let should_spawn = self
-                                .vcs_ancestry_cache
-                                .in_flight_unc
+        let ancestry = if self.mounts.provider_kind_at(path).ok()
+            == Some(helm_vfs::ProviderKind::Local)
+        {
+            match self.mounts.project_os_path(path) {
+                Ok(os_path) if os_path.is_absolute() => {
+                    if is_unc_os_path(&os_path) {
+                        // Never perform synchronous network metadata stats
+                        // under the workspace lock: probe full depth on a
+                        // background thread with generation-checked
+                        // publication, keeping any last-known answer for
+                        // this path until the probe completes and notifying
+                        // the workspace bus when availability changes.
+                        let spawn_gen =
+                            self.vcs_ancestry_cache
+                                .state
                                 .lock()
-                                .map(|mut pending| pending.insert((tab_id, path.clone())))
-                                .unwrap_or(false);
-                            if should_spawn {
-                                let entries = Arc::clone(&self.vcs_ancestry_cache.entries);
-                                let in_flight = Arc::clone(&self.vcs_ancestry_cache.in_flight_unc);
-                                let probes = Arc::clone(&self.vcs_ancestry_cache.probes);
-                                let probe_path = path.clone();
-                                let _ = std::thread::Builder::new()
-                                    .name("helm-vcs-unc-ancestry".to_owned())
-                                    .spawn(move || {
-                                        probes.fetch_add(1, Ordering::Relaxed);
-                                        let found = helm_vcs::detect_ancestry(&os_path);
-                                        if let Ok(mut guard) = entries.lock() {
-                                            guard.insert(tab_id, (probe_path.clone(), found));
-                                        }
-                                        if let Ok(mut pending) = in_flight.lock() {
-                                            pending.remove(&(tab_id, probe_path));
-                                        }
-                                    });
+                                .ok()
+                                .and_then(|mut guard| {
+                                    let current_gen =
+                                        guard.tab_gen.get(&tab_id).copied().unwrap_or(0);
+                                    if guard.in_flight_unc.get(&tab_id)
+                                        == Some(&(current_gen, path.clone()))
+                                    {
+                                        return None;
+                                    }
+                                    let next_gen = current_gen.wrapping_add(1);
+                                    guard.tab_gen.insert(tab_id, next_gen);
+                                    guard.in_flight_unc.insert(tab_id, (next_gen, path.clone()));
+                                    Some(next_gen)
+                                });
+                        if let Some(expected_gen) = spawn_gen {
+                            let state = Arc::clone(&self.vcs_ancestry_cache.state);
+                            let probes = Arc::clone(&self.vcs_ancestry_cache.probes);
+                            let probe_path = path.clone();
+                            let notify_side =
+                                if self.left.tabs().iter().any(|tab| tab.id() == tab_id) {
+                                    crate::command::PaneSide::Left
+                                } else {
+                                    crate::command::PaneSide::Right
+                                };
+                            let bus = self.bus.global_sender();
+                            let spawned = std::thread::Builder::new()
+                                .name("helm-vcs-unc-ancestry".to_owned())
+                                .spawn(move || {
+                                    probes.fetch_add(1, Ordering::Relaxed);
+                                    let found = helm_vcs::detect_ancestry(&os_path);
+                                    if VcsAncestryCache::finish_async_unc(
+                                        &state,
+                                        tab_id,
+                                        expected_gen,
+                                        probe_path,
+                                        found,
+                                    ) {
+                                        let _ = bus.send(super::events::TaggedEvent::Listing {
+                                            side: notify_side,
+                                            tab: tab_id,
+                                            event: super::events::WorkspaceEvent::Listing(
+                                                crate::session::ListingUpdated {
+                                                    generation: 0,
+                                                    total: 0,
+                                                },
+                                            ),
+                                        });
+                                    }
+                                });
+                            if spawned.is_err() {
+                                if let Ok(mut guard) = self.vcs_ancestry_cache.state.lock() {
+                                    if guard.in_flight_unc.get(&tab_id)
+                                        == Some(&(expected_gen, path.clone()))
+                                    {
+                                        guard.in_flight_unc.remove(&tab_id);
+                                    }
+                                }
                             }
-                            return VcsAncestry::default();
                         }
-                        self.vcs_ancestry_cache
-                            .probes
-                            .fetch_add(1, Ordering::Relaxed);
-                        helm_vcs::detect_ancestry(&os_path)
+                        return stale_previous.unwrap_or_default();
                     }
-                    _ => VcsAncestry::default(),
+                    self.vcs_ancestry_cache
+                        .probes
+                        .fetch_add(1, Ordering::Relaxed);
+                    helm_vcs::detect_ancestry(&os_path)
                 }
-            } else {
-                VcsAncestry::default()
-            };
-        if let Ok(mut guard) = self.vcs_ancestry_cache.entries.lock() {
-            guard.insert(tab_id, (path.clone(), ancestry.clone()));
+                _ => VcsAncestry::default(),
+            }
+        } else {
+            VcsAncestry::default()
+        };
+        if let Ok(mut guard) = self.vcs_ancestry_cache.state.lock() {
+            let next_gen = guard
+                .tab_gen
+                .get(&tab_id)
+                .copied()
+                .unwrap_or(0)
+                .wrapping_add(1);
+            guard.tab_gen.insert(tab_id, next_gen);
+            guard.in_flight_unc.remove(&tab_id);
+            guard
+                .entries
+                .insert(tab_id, (path.clone(), ancestry.clone(), false));
         }
         ancestry
     }
@@ -1229,5 +1340,71 @@ mod tests {
         };
         assert!(!snap.left.tabs[0].git_quick_actions_available);
         assert!(!snap.left.tabs[0].svn_quick_actions_available);
+    }
+
+    #[test]
+    fn async_unc_ancestry_checks_generation_retains_on_refresh_and_rejects_forgotten_tabs() {
+        use super::{VcsAncestry, VcsAncestryCache};
+        use helm_api::TabId;
+
+        let cache = VcsAncestryCache::default();
+        let tab = TabId::new(42);
+        let path = VPath::parse("/share/repo").expect("vpath");
+        let git_found = VcsAncestry {
+            git_root: Some(PathBuf::from(r"\\server\share\repo")),
+            svn_root: None,
+        };
+
+        // Simulate starting probe gen 1.
+        {
+            let mut guard = cache.state.lock().unwrap();
+            guard.tab_gen.insert(tab, 1);
+            guard.in_flight_unc.insert(tab, (1, path.clone()));
+        }
+        // Current gen publishes and reports changed = true.
+        assert!(VcsAncestryCache::finish_async_unc(
+            &cache.state,
+            tab,
+            1,
+            path.clone(),
+            git_found.clone(),
+        ));
+
+        // `refresh_tab` bumps generation and marks stale while keeping the last known value.
+        cache.refresh_tab(tab);
+        {
+            let guard = cache.state.lock().unwrap();
+            let (p, a, stale) = guard.entries.get(&tab).expect("retained across refresh");
+            assert_eq!(p, &path);
+            assert_eq!(a, &git_found);
+            assert!(*stale);
+        }
+        // A stale probe from gen 1 cannot overwrite after refresh.
+        assert!(!VcsAncestryCache::finish_async_unc(
+            &cache.state,
+            tab,
+            1,
+            path.clone(),
+            VcsAncestry::default(),
+        ));
+
+        // `forget_tab` removes the closed tab and blocks late workers from repopulating it.
+        {
+            let mut guard = cache.state.lock().unwrap();
+            let g = guard.tab_gen.get(&tab).copied().unwrap_or(0) + 1;
+            guard.tab_gen.insert(tab, g);
+            guard.in_flight_unc.insert(tab, (g, path.clone()));
+            let stale_g = g;
+            drop(guard);
+            cache.forget_tab(tab);
+            assert!(!VcsAncestryCache::finish_async_unc(
+                &cache.state,
+                tab,
+                stale_g,
+                path,
+                git_found,
+            ));
+            assert!(!cache.state.lock().unwrap().entries.contains_key(&tab));
+        }
     }
 }

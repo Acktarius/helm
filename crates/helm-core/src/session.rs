@@ -3532,8 +3532,22 @@ fn accept_pump_item(
             if count == 0 {
                 // An empty filtered chunk (e.g. `dirs_only` over a batch of
                 // ordinary files) still proves the provider is actively
-                // scanning, so record progress for stall/slow deadlines.
+                // scanning, so record progress and clear any Slow/Stalled phase.
                 shared.progress.fetch_add(1, Ordering::SeqCst);
+                if matches!(
+                    shared.phase(),
+                    EnumerationPhase::Slow | EnumerationPhase::Stalled
+                ) {
+                    let table = lock_or_recover(&shared.table);
+                    if matches!(
+                        shared.phase(),
+                        EnumerationPhase::Slow | EnumerationPhase::Stalled
+                    ) {
+                        shared.set_phase(EnumerationPhase::Streaming);
+                        shared.notify_tree(TreeEnumerationUpdate::LoadingPhaseChanged);
+                        shared.bump_and_emit_locked(&table);
+                    }
+                }
             } else if shared.batch_sink.is_none() && !shared.cached_refresh {
                 // Direct chunk-to-PreparedEntry path: encode NameKey and
                 // casefolded names incrementally per kernel chunk (overlapping

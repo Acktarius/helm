@@ -102,36 +102,6 @@ pub fn detect_ancestry(path: &Path) -> VcsAncestry {
     }
 }
 
-/// Probe both Git and SVN ancestor roots up to `max_depth` ancestor levels
-/// (used for UNC/network shares so repo quick actions still work without
-/// climbing arbitrarily deep across slow shares).
-pub fn detect_ancestry_bounded(path: &Path, max_depth: usize) -> VcsAncestry {
-    let dir = starting_directory(path);
-    let inside_git = path
-        .components()
-        .any(|c| component_matches_metadata_dir(c.as_os_str(), ".git"));
-    let inside_svn = path
-        .components()
-        .any(|c| component_matches_metadata_dir(c.as_os_str(), ".svn"));
-    let mut git_root = None;
-    let mut svn_root = None;
-    for ancestor in dir.ancestors().take(max_depth) {
-        if !inside_git
-            && git_root.is_none()
-            && std::fs::symlink_metadata(ancestor.join(".git")).is_ok()
-        {
-            git_root = Some(ancestor.to_path_buf());
-        }
-        if !inside_svn && svn_root.is_none() && ancestor.join(".svn").join("wc.db").is_file() {
-            svn_root = Some(ancestor.to_path_buf());
-        }
-        if (inside_git || git_root.is_some()) && (inside_svn || svn_root.is_some()) {
-            break;
-        }
-    }
-    VcsAncestry { git_root, svn_root }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

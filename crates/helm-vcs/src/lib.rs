@@ -549,8 +549,7 @@ pub mod revision;
 mod scans;
 pub mod worktrees;
 pub use ancestry::{
-    detect_ancestry, detect_ancestry_bounded, git_ancestor_root, svn_ancestor_root, VcsAncestry,
-    VcsRootKind,
+    detect_ancestry, git_ancestor_root, svn_ancestor_root, VcsAncestry, VcsRootKind,
 };
 pub use ignore::IgnoreCache;
 pub use ignore_query::IgnoreQuery;

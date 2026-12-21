@@ -167,7 +167,7 @@ impl Workspace {
             .filter_map(|side| self.column(side).active().file().ok().map(|file| file.id()))
             .collect();
         for &tab in &tabs {
-            self.vcs_ancestry_cache.forget_tab(tab);
+            self.vcs_ancestry_cache.refresh_tab(tab);
         }
         self.git_changes.markers.rescan_tabs(tabs);
         if self.git_enabled() {

@@ -1,6 +1,6 @@
 //! Create an archive and publish it only after encoding succeeds.
 
-use std::io::{BufWriter, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 
 use zip::write::SimpleFileOptions;
 use zip::{AesMode, CompressionMethod, ZipWriter};
@@ -175,15 +175,21 @@ pub fn pack_and_publish_with_options(
         }
         ArchiveKind::Zip => {
             check_interrupt(interrupt)?;
+            let (mut spooled, total) =
+                encode_zip_spooled(provider, inputs, interrupt, progress, options.encryption)?;
+            check_interrupt(interrupt)?;
             let mut writer = provider.write(destination, options.write)?;
-            let total = stream_zip(
-                provider,
-                inputs,
-                &mut writer,
-                interrupt,
-                progress,
-                options.encryption,
-            )?;
+            let mut copy_buf = [0u8; 64 * 1024];
+            loop {
+                check_interrupt(interrupt)?;
+                let n = spooled.read(&mut copy_buf).map_err(|err| VfsError::Io {
+                    message: format!("zip readback: {err}"),
+                })?;
+                if n == 0 {
+                    break;
+                }
+                writer.write_all(&copy_buf[..n])?;
+            }
             (writer, total)
         }
         ArchiveKind::SevenZ => {
@@ -262,75 +268,66 @@ pub(super) fn check_interrupt(interrupt: &dyn Fn() -> bool) -> Result<()> {
     Ok(())
 }
 
-struct StagedZipWrite<'a>(&'a mut crate::WriteHandle);
+/// RAM cap for [`tempfile::spooled_tempfile`] during seekable ZIP encoding:
+/// small archives stay in memory with zero temp-file I/O, while multi-gigabyte
+/// packs spill to an OS-unlinked temp file instead of retaining the archive in
+/// RAM — while still writing standard seekable local headers (no GP bit 3 data
+/// descriptor on `Stored` entries, keeping forward-only readers compatible).
+const ZIP_SPOOL_RAM_LIMIT: usize = 4 * 1024 * 1024;
 
-impl Write for StagedZipWrite<'_> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .write_all(buf)
-            .map(|()| buf.len())
-            .map_err(|err| std::io::Error::other(err.to_string()))
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Stream a ZIP archive directly into the provider's staged [`WriteHandle`] using
-/// data descriptors (`ZipWriter::new_stream`), avoiding both an archive-sized
-/// in-memory `Vec<u8>` buffer and a second output copy pass.
-fn stream_zip(
+fn encode_zip_spooled(
     provider: &dyn VfsProvider,
     inputs: &[PackInput<'_>],
-    sink: &mut crate::WriteHandle,
     interrupt: &dyn Fn() -> bool,
     progress: Option<&(dyn Fn(u64) + Sync)>,
     encryption: Option<PackEncryption<'_>>,
-) -> Result<u64> {
-    let buffered = BufWriter::with_capacity(64 * 1024, StagedZipWrite(sink));
-    let mut writer = ZipWriter::new_stream(buffered);
-    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-    let opts = match encryption {
-        Some(encryption) => {
-            opts.with_aes_encryption(AesMode::Aes256, encryption.password.expose_secret())
-        }
-        None => opts,
-    };
+) -> Result<(tempfile::SpooledTempFile, u64)> {
+    let mut spooled = tempfile::spooled_tempfile(ZIP_SPOOL_RAM_LIMIT);
     let mut total: u64 = 0;
-    let mut buf = [0u8; 64 * 1024];
-    for input in inputs {
-        check_interrupt(interrupt)?;
-        let mut reader = provider.read(input.source)?;
-        writer
-            .start_file(input.member_name, opts)
-            .map_err(|err| VfsError::Io {
-                message: format!("zip member {}: {err}", input.member_name),
-            })?;
-        loop {
-            check_interrupt(interrupt)?;
-            let n = reader.read(&mut buf)?;
-            if n == 0 {
-                break;
+    {
+        let mut writer = ZipWriter::new(&mut spooled);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        let opts = match encryption {
+            Some(encryption) => {
+                opts.with_aes_encryption(AesMode::Aes256, encryption.password.expose_secret())
             }
-            writer.write_all(&buf[..n]).map_err(|err| VfsError::Io {
-                message: format!("zip member {}: {err}", input.member_name),
-            })?;
-            total = total.saturating_add(n as u64);
-            if let Some(cb) = progress {
-                cb(total);
+            None => opts,
+        };
+        let mut buf = [0u8; 64 * 1024];
+        for input in inputs {
+            check_interrupt(interrupt)?;
+            let mut reader = provider.read(input.source)?;
+            writer
+                .start_file(input.member_name, opts)
+                .map_err(|err| VfsError::Io {
+                    message: format!("zip member {}: {err}", input.member_name),
+                })?;
+            loop {
+                check_interrupt(interrupt)?;
+                let n = reader.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                writer.write_all(&buf[..n]).map_err(|err| VfsError::Io {
+                    message: format!("zip member {}: {err}", input.member_name),
+                })?;
+                total = total.saturating_add(n as u64);
+                if let Some(cb) = progress {
+                    cb(total);
+                }
             }
         }
+        check_interrupt(interrupt)?;
+        writer.finish().map_err(|err| VfsError::Io {
+            message: format!("zip finish: {err}"),
+        })?;
     }
-    check_interrupt(interrupt)?;
-    let stream_writer = writer.finish().map_err(|err| VfsError::Io {
-        message: format!("zip finish: {err}"),
-    })?;
-    let mut buffered = stream_writer.into_inner();
-    buffered.flush().map_err(|err| VfsError::Io {
-        message: format!("zip flush: {err}"),
-    })?;
-    Ok(total)
+    spooled
+        .seek(SeekFrom::Start(0))
+        .map_err(|err| VfsError::Io {
+            message: format!("zip rewind: {err}"),
+        })?;
+    Ok((spooled, total))
 }
 
 #[cfg(test)]
@@ -368,5 +365,41 @@ mod tests {
         assert_eq!(pack_kind_from_name("x.zip"), Some(ArchiveKind::Zip));
         assert_eq!(pack_kind_from_name("x.7z"), Some(ArchiveKind::SevenZ));
         assert_eq!(pack_kind_from_name("x.rar"), None);
+    }
+
+    #[test]
+    fn packed_plain_zip_uses_stored_method_without_data_descriptor_flag() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("hello.txt"), b"hello zip world").unwrap();
+        let provider = crate::LocalProvider::new(dir.path().to_path_buf());
+        let src = vp("/hello.txt");
+        let dst = vp("/out.zip");
+        pack_and_publish(
+            &provider,
+            &[PackInput {
+                member_name: "hello.txt",
+                source: &src,
+            }],
+            &dst,
+            ArchiveKind::Zip,
+            &|| false,
+            None,
+            WriteOptions::default(),
+        )
+        .expect("pack zip");
+
+        let bytes = std::fs::read(dir.path().join("out.zip")).unwrap();
+        // Local file header signature `PK\x03\x04`.
+        assert_eq!(&bytes[0..4], b"PK\x03\x04");
+        let gp_flag = u16::from_le_bytes([bytes[6], bytes[7]]);
+        let method = u16::from_le_bytes([bytes[8], bytes[9]]);
+        let uncompressed_len = u32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]);
+        assert_eq!(method, 0, "expected Stored (0) compression method");
+        assert_eq!(
+            gp_flag & 0x0008,
+            0,
+            "Stored ZIP entry must not set data descriptor bit 3 (breaks forward-only readers)"
+        );
+        assert_eq!(uncompressed_len, b"hello zip world".len() as u32);
     }
 }

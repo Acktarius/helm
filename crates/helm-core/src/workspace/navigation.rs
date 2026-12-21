@@ -903,7 +903,7 @@ impl Workspace {
         let file = self.column(side).active().file()?;
         let (tab, target) = (file.id(), file.path().clone());
         self.navigate_tab(side, index, target, HistoryMode::Refresh)?;
-        self.vcs_ancestry_cache.forget_tab(tab);
+        self.vcs_ancestry_cache.refresh_tab(tab);
         self.git_changes.markers.rescan_tabs([tab]);
         Ok(())
     }

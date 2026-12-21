@@ -1109,22 +1109,30 @@ fn scan_multi_rename(
     errors: &mut Vec<ScanError>,
 ) {
     let participants: HashSet<&VPath> = pairs.iter().map(|(from, _)| from).collect();
-    // Only batch-list a parent directory when at least 4 pairs touch that
-    // parent, preventing scattered selections from materializing dozens of
-    // huge unrelated directory maps, and key caches by native `VPath` (never
-    // lossy `display()`).
-    const MULTI_RENAME_PARENT_BATCH_MIN: usize = 4;
+    // Only batch-list a parent directory when at least `LISTING_BATCH_MIN` (64)
+    // nontrivial pairs touch that parent, counting each distinct parent once
+    // per pair so small multi-renames never trigger full directory listings,
+    // and key caches by native `VPath` (never lossy `display()`).
     let mut parent_density: HashMap<VPath, usize> = HashMap::new();
     for (from, to) in pairs {
-        if let Some((_, parent_segs)) = from.segments().split_last() {
-            *parent_density
-                .entry(VPath::from_segments(parent_segs.to_vec()))
-                .or_insert(0) += 1;
+        if from == to {
+            continue;
         }
-        if let Some((_, parent_segs)) = to.segments().split_last() {
-            *parent_density
-                .entry(VPath::from_segments(parent_segs.to_vec()))
-                .or_insert(0) += 1;
+        let from_parent = from
+            .segments()
+            .split_last()
+            .map(|(_, segs)| VPath::from_segments(segs.to_vec()));
+        let to_parent = to
+            .segments()
+            .split_last()
+            .map(|(_, segs)| VPath::from_segments(segs.to_vec()));
+        if let Some(ref fp) = from_parent {
+            *parent_density.entry(fp.clone()).or_insert(0) += 1;
+        }
+        if let Some(tp) = to_parent {
+            if from_parent.as_ref() != Some(&tp) {
+                *parent_density.entry(tp).or_insert(0) += 1;
+            }
         }
     }
     type ParentListingCache = Option<(bool, HashMap<OsString, helm_vfs::Metadata>)>;
@@ -1132,7 +1140,7 @@ fn scan_multi_rename(
     let mut lookup_batched = |path: &VPath| -> Option<Option<helm_vfs::Metadata>> {
         let (name, parent_segs) = path.segments().split_last()?;
         let parent = VPath::from_segments(parent_segs.to_vec());
-        if parent_density.get(&parent).copied().unwrap_or(0) < MULTI_RENAME_PARENT_BATCH_MIN {
+        if parent_density.get(&parent).copied().unwrap_or(0) < LISTING_BATCH_MIN {
             return None;
         }
         let entry = parent_listings.entry(parent.clone()).or_insert_with(|| {
