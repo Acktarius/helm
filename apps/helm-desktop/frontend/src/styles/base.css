@@ -10160,6 +10160,17 @@ button.find-overlay__inline:hover,
   width: 340px;
 }
 
+/* A label beside it does not fit a small or enlarged window (F88). */
+@media (max-width: 48rem) {
+  .appearance-choice:has(> .appearance-segmented--wide) {
+    flex-wrap: wrap;
+  }
+
+  .appearance-segmented--wide {
+    max-width: 100%;
+  }
+}
+
 .appearance-segmented--colors {
   width: auto;
   min-width: 340px;
