@@ -298,11 +298,31 @@ fn ux_d4_large_move_keeps_cursor_continuity_outside_the_mark_capture_cap() {
             .contains(&cursor),
         "the cursor's source must be outside the retained mark cap"
     );
-    assert_eq!(
-        reports[0].cursor_outcome,
-        helm_core::CursorReconciliation::Waiting,
-        "the moved cursor still owes a landing when its watch removal has not arrived"
+    // A settled bulk job rescans its folder in the background, so the cursor's
+    // row may or may not be gone yet. Either way the cursor was captured.
+    assert!(
+        matches!(
+            reports[0].cursor_outcome,
+            helm_core::CursorReconciliation::Waiting
+                | helm_core::CursorReconciliation::EmptyListing
+        ),
+        "the moved cursor must be captured: {:?}",
+        reports[0].cursor_outcome
     );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        ws.reconcile_completed_operations();
+        let file = ws.column(PaneSide::Left).active().file().expect("file");
+        if file.cursor().is_none() {
+            assert!(file.session().view_ids().is_empty());
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the cursor must leave the moved row"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 #[test]
 fn named_api_answer_uses_displayed_generation_and_reparks_occupied_name() {

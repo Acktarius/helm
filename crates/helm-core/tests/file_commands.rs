@@ -437,8 +437,8 @@ const READ_ONLY_FILE_COMMANDS: &[&str] = &[
     // provider — which is why it belongs here rather than in
     // [`NATIVE_EXPORT_FILE_COMMANDS`].
     "file.copy_names",
-    // UI entry points for the Properties / Open With dialogs. They open no
-    // dialog themselves (that is the shell's) and do the bounded
+    // UI entry points for the Properties / Open With dialogs and the system
+    // context menu. They open no dialog themselves (that is the shell's) and do the bounded
     // metadata/application work nowhere (that is `Command::PrepareFileTool`) —
     // what they own is the command-registry spec's "UI entry commands SHALL
     // validate applicable core context before presenting a handoff": they
@@ -447,6 +447,7 @@ const READ_ONLY_FILE_COMMANDS: &[&str] = &[
     // registered id" list.
     "file.properties",
     "file.open_with",
+    "file.system_menu",
 ];
 
 /// The `file.*` commands that are read-only in exactly the same sense as
@@ -1951,8 +1952,8 @@ fn no_read_only_file_command_lacks_an_implementation() {
                     "and must name the directory those basenames are relative to"
                 );
             }
-            "file.properties" | "file.open_with" => {
-                // These two answer with no value — the shell opens the dialog
+            "file.properties" | "file.open_with" | "file.system_menu" => {
+                // These answer with no value — the shell opens the dialog
                 // and then addresses `Command::PrepareFileTool` itself. What
                 // they produce is a DECISION about core context: the chosen set
                 // the handoff will export exists. Asserted as that same

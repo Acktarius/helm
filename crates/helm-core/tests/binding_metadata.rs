@@ -26,7 +26,7 @@ fn workspace() -> Workspace {
 }
 
 #[test]
-fn commands_publish_only_the_favorite_binding_schema() {
+fn commands_publish_only_the_id_binding_schemas() {
     let registry = build_registry().expect("registry");
     let keymap = default_keymap().expect("keymap");
     let result =
@@ -37,7 +37,7 @@ fn commands_publish_only_the_favorite_binding_schema() {
     let values = serde_json::to_value(commands).expect("wire metadata");
     for command in values.as_array().expect("array") {
         let schema = &command["binding_args_schema"];
-        if command["id"] == "hotlist.go" {
+        if command["id"] == "hotlist.go" || command["id"] == "user_command.run" {
             assert_eq!(schema["required"], json!(["id"]));
             assert_eq!(schema["additionalProperties"], false);
             assert_eq!(
@@ -216,7 +216,7 @@ fn binding_validator_refuses_unsafe_captures_and_preserves_null_rules() {
             "{}",
             meta.id
         );
-        if meta.id.as_str() != "hotlist.go" {
+        if !["hotlist.go", "user_command.run"].contains(&meta.id.as_str()) {
             assert!(
                 registry
                     .validate_binding_args(meta.id.as_str(), &json!({"id":"stable"}))
