@@ -2882,11 +2882,20 @@ impl LocalProvider {
         // directory reads none of its entries.
         #[cfg(not(windows))]
         {
+            let dirs_only = opts.dirs_only;
             let read_dir = fs::read_dir(&dir).map_err(|err| map_io_error(&err, path))?;
             let map = entry_result_from_fs;
             let ownership_dir = dir;
             let listed = move |item: &Result<DirEntry>| {
                 item.as_ref().map_or(true, |entry| {
+                    if dirs_only
+                        && !matches!(
+                            entry.metadata.file_type,
+                            FileType::Dir | FileType::Symlink { .. }
+                        )
+                    {
+                        return false;
+                    }
                     let name = entry.name.as_os_str();
                     !is_staging_name(name)
                         && (!is_internal_name(name)
@@ -2907,10 +2916,10 @@ impl LocalProvider {
         }
         #[cfg(windows)]
         {
-            let _ = opts;
+            let dirs_only = opts.dirs_only;
             let reader = open_bulk_reader(&dir).map_err(|err| map_io_error(&err, path))?;
             Ok(ListingStream::from_chunk_filler(
-                windows_listing_chunk_filler(dir, reader, liveness),
+                windows_listing_chunk_filler(dir, reader, liveness, dirs_only),
             ))
         }
     }
@@ -3484,6 +3493,88 @@ impl VfsProvider for LocalProvider {
     /// [`Self::resolve`], which refuses staging names — so a caller cannot
     /// reach an artefact by naming one directly, only by naming the
     /// destination it belongs to.
+    fn summarize_dir(
+        &self,
+        path: &VPath,
+        check_volume: bool,
+        root_dev: Option<u64>,
+    ) -> Option<Result<crate::provider::DirSummary>> {
+        #[cfg(windows)]
+        {
+            if check_volume && root_dev.is_some() {
+                return None;
+            }
+            let dir = match self.resolve(path) {
+                Ok(dir) => dir,
+                Err(err) => return Some(Err(err)),
+            };
+            let mut reader = match open_bulk_reader(&dir) {
+                Ok(reader) => reader,
+                Err(err) => return Some(Err(map_io_error(&err, path))),
+            };
+            const NAME_SURROGATE: u32 = 0x2000_0000;
+            let mut own_bytes = 0u64;
+            let mut child_dirs = Vec::new();
+            let mut excluded = Vec::new();
+            let visit_res = reader.for_each_raw(|view| {
+                // Only dotfiles can match Helm's `.helm-staging.*` / `.helm-undo-*`
+                // internal prefixes; ordinary files skip filename allocation entirely.
+                let is_dot = view.name_wide.first() == Some(&(b'.' as u16));
+                let is_reparse_link = view.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                    && view.reparse_tag & NAME_SURROGATE != 0;
+                let is_dir = view.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+
+                if !is_dot && !is_dir && !is_reparse_link {
+                    own_bytes = own_bytes.saturating_add(view.size);
+                    return;
+                }
+                let raw = view.to_raw_entry();
+                let name_os = &*raw.name;
+                if is_dot
+                    && (is_staging_name(name_os)
+                        || (is_internal_name(name_os)
+                            && is_owned_internal_path(&dir.join(name_os))))
+                {
+                    return;
+                }
+                if is_reparse_link {
+                    if matches!(
+                        symlink_type(&dir.join(name_os)),
+                        FileType::Symlink {
+                            target: Some(TargetKind::Dir) | None
+                        }
+                    ) {
+                        excluded.push(VfsName::from(raw.name));
+                    }
+                } else if is_dir {
+                    child_dirs.push(VfsName::from(raw.name));
+                } else {
+                    own_bytes = own_bytes.saturating_add(raw.size);
+                }
+            });
+            match visit_res {
+                Ok(()) => Some(Ok(crate::provider::DirSummary {
+                    own_bytes,
+                    child_dirs,
+                    excluded,
+                    read_error: false,
+                })),
+                Err(err) if reader.queries() == 1 && is_bulk_query_unsupported(&err) => None,
+                Err(_) => Some(Ok(crate::provider::DirSummary {
+                    own_bytes,
+                    child_dirs,
+                    excluded,
+                    read_error: true,
+                })),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, check_volume, root_dev);
+            None
+        }
+    }
+
     fn discard_incomplete(&self, dest: &VPath, tag: &StagingTag) -> Result<()> {
         let _guard = self.lock_mutations_shared()?;
         let real = self.resolve(dest)?;
@@ -5194,7 +5285,9 @@ fn windows_listing_chunk_filler(
     dir: PathBuf,
     mut reader: BulkDirReader,
     liveness: Arc<()>,
+    dirs_only: bool,
 ) -> impl FnMut(&mut Vec<Result<DirEntry>>) -> bool {
+    const NAME_SURROGATE: u32 = 0x2000_0000;
     let mut fallback: Option<fs::ReadDir> = None;
     let mut first = true;
     let mut done = false;
@@ -5209,10 +5302,14 @@ fn windows_listing_chunk_filler(
                 out.reserve(64);
                 for item in read_dir.by_ref().take(64) {
                     let mapped = entry_result_from_fs(item);
-                    if mapped
-                        .as_ref()
-                        .map_or(true, |entry| is_listed_local_entry(&dir, entry))
-                    {
+                    if mapped.as_ref().map_or(true, |entry| {
+                        (!dirs_only
+                            || matches!(
+                                entry.metadata.file_type,
+                                FileType::Dir | FileType::Symlink { .. }
+                            ))
+                            && is_listed_local_entry(&dir, entry)
+                    }) {
                         out.push(mapped);
                     }
                 }
@@ -5223,8 +5320,15 @@ fn windows_listing_chunk_filler(
                 return true;
             }
             let start = out.len();
-            let batch_result = reader.next_batch_into(out, |raw| {
-                let entry = raw_dir_entry_to_dir_entry(&dir, raw);
+            let batch_result = reader.next_batch_raw_into(out, |view| {
+                if dirs_only
+                    && (view.attributes & FILE_ATTRIBUTE_DIRECTORY == 0)
+                    && !(view.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                        && view.reparse_tag & NAME_SURROGATE != 0)
+                {
+                    return None;
+                }
+                let entry = raw_dir_entry_to_dir_entry(&dir, view.to_raw_entry());
                 is_listed_local_entry(&dir, &entry).then_some(Ok(entry))
             });
             let queries = reader.queries();

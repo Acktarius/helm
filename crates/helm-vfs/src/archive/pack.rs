@@ -258,21 +258,7 @@ fn encode_seekable(
     if kind == ArchiveKind::SevenZ {
         return encode_sevenz(provider, inputs, interrupt, progress);
     }
-    let mut members: Vec<(String, Vec<u8>)> = Vec::with_capacity(inputs.len());
-    let mut total: u64 = 0;
-    for input in inputs {
-        check_interrupt(interrupt)?;
-        let bytes = read_all(provider, input.source)?;
-        total = total.saturating_add(bytes.len() as u64);
-        members.push((input.member_name.to_owned(), bytes));
-        if let Some(sink) = progress {
-            sink(total);
-        }
-    }
-
-    check_interrupt(interrupt)?;
-    let blob = encode_zip(&members, encryption)?;
-    Ok((blob, total))
+    encode_zip_streaming(provider, inputs, interrupt, progress, encryption)
 }
 
 pub(super) fn check_interrupt(interrupt: &dyn Fn() -> bool) -> Result<()> {
@@ -284,25 +270,15 @@ pub(super) fn check_interrupt(interrupt: &dyn Fn() -> bool) -> Result<()> {
     Ok(())
 }
 
-fn read_all(provider: &dyn VfsProvider, path: &VPath) -> Result<Vec<u8>> {
-    let mut reader = provider.read(path)?;
-    let mut bytes = Vec::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = reader.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        bytes.extend_from_slice(&buf[..n]);
-    }
-    Ok(bytes)
-}
-
-fn encode_zip(
-    members: &[(String, Vec<u8>)],
+fn encode_zip_streaming(
+    provider: &dyn VfsProvider,
+    inputs: &[PackInput<'_>],
+    interrupt: &dyn Fn() -> bool,
+    progress: Option<&(dyn Fn(u64) + Sync)>,
     encryption: Option<PackEncryption<'_>>,
-) -> Result<Vec<u8>> {
+) -> Result<(Vec<u8>, u64)> {
     let mut out = Cursor::new(Vec::new());
+    let mut total: u64 = 0;
     {
         let mut writer = ZipWriter::new(&mut out);
         let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
@@ -312,21 +288,36 @@ fn encode_zip(
             }
             None => opts,
         };
-        for (name, bytes) in members {
+        let mut buf = [0u8; 64 * 1024];
+        for input in inputs {
+            check_interrupt(interrupt)?;
+            let mut reader = provider.read(input.source)?;
             writer
-                .start_file(name.as_str(), opts)
+                .start_file(input.member_name, opts)
                 .map_err(|err| VfsError::Io {
-                    message: format!("zip member {name}: {err}"),
+                    message: format!("zip member {}: {err}", input.member_name),
                 })?;
-            writer.write_all(bytes).map_err(|err| VfsError::Io {
-                message: format!("zip member {name}: {err}"),
-            })?;
+            loop {
+                check_interrupt(interrupt)?;
+                let n = reader.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                writer.write_all(&buf[..n]).map_err(|err| VfsError::Io {
+                    message: format!("zip member {}: {err}", input.member_name),
+                })?;
+                total = total.saturating_add(n as u64);
+                if let Some(sink) = progress {
+                    sink(total);
+                }
+            }
         }
+        check_interrupt(interrupt)?;
         writer.finish().map_err(|err| VfsError::Io {
             message: format!("zip finish: {err}"),
         })?;
     }
-    Ok(out.into_inner())
+    Ok((out.into_inner(), total))
 }
 
 #[cfg(test)]

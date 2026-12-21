@@ -429,6 +429,7 @@ impl GitMarkers {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn window(
         &mut self,
         tab: TabId,
@@ -437,6 +438,7 @@ impl GitMarkers {
         names: &[Option<VfsName>],
         git: bool,
         svn: bool,
+        listing_complete: bool,
     ) -> PaneWindows {
         let worker = match self.worker() {
             Ok(worker) => worker,
@@ -458,6 +460,43 @@ impl GitMarkers {
         let entry =
             if let Some((_, entry)) = current.and_then(|index| cache.directories.remove(index)) {
                 entry
+            } else if !listing_complete {
+                // While the folder is still streaming its initial directory
+                // enumeration, serve any already-cached provisional parent scan
+                // immediately, or report Pending without spawning competing
+                // `git.exe` discovery/status walks against the active listing.
+                if let Some(provisional) = cache.provisional_directory(&path, git, svn) {
+                    match provisional {
+                        Directory::Worktree { root, path, .. }
+                            if !matches!(cache.scans.state(&root), ScanState::Pending) =>
+                        {
+                            return (
+                                Some(Box::new(scan_window(
+                                    cache.scans.state(&root),
+                                    &path,
+                                    rows,
+                                    names,
+                                ))),
+                                None,
+                            );
+                        }
+                        Directory::Svn { root, path }
+                            if !matches!(cache.svn_scans.state(&root), ScanState::Pending) =>
+                        {
+                            return (
+                                None,
+                                Some(Box::new(svn_window(
+                                    cache.svn_scans.state(&root),
+                                    &path,
+                                    rows,
+                                    names,
+                                ))),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                return empty_pane_window(git, GitScanState::Pending, None, rows.len());
             } else {
                 cache.discovery_ticket += 1;
                 let ticket = cache.discovery_ticket;
@@ -519,7 +558,9 @@ impl GitMarkers {
             }
             Directory::OutsideWorktree => return (None, None),
             Directory::Svn { root, path } => {
-                cache.svn_scans.request(&root, false);
+                if listing_complete {
+                    cache.svn_scans.request(&root, false);
+                }
                 return (
                     None,
                     Some(Box::new(svn_window(
@@ -534,7 +575,9 @@ impl GitMarkers {
                 return empty_pane_window(git, GitScanState::Unavailable, Some(reason), rows.len());
             }
             Directory::Worktree { root, path, .. } => {
-                cache.scans.request(&root, false);
+                if listing_complete {
+                    cache.scans.request(&root, false);
+                }
                 let generation = cache.scans.successful_generation(&root);
                 let mut window = scan_window(cache.scans.state(&root), &path, rows, names);
                 if generation != 0 {
@@ -893,39 +936,46 @@ fn discover(
         let svn_root = svn
             .then(|| path.ancestors().find(|p| p.join(".svn/wc.db").is_file()))
             .flatten();
-        let git_root = if git {
-            helm_vcs::discover_optional(&path, cancel)
+        let git_discovered = if git {
+            helm_vcs::discover_optional_with_git_dir(&path, cancel)
         } else {
             Ok(None)
         };
         if let Some(root) = svn_root {
-            if !matches!(&git_root, Ok(Some(g)) if g.starts_with(root)) {
+            if !matches!(&git_discovered, Ok(Some((g, _))) if g.starts_with(root)) {
                 // Scope SVN pane scans to the displayed folder rather than the
                 // working-copy root so deep folders inside large monorepo
                 // checkouts don't scan unrelated projects and time out.
-                return Ok((Some((PaneVcs::Svn, path.clone())), path));
+                return Ok((Some((PaneVcs::Svn, path.clone(), None)), path));
             }
         }
-        git_root.map(|root| (root.map(|root| (PaneVcs::Git, root)), path))
+        git_discovered.map(|found| {
+            (
+                found.map(|(root, git_dir)| (PaneVcs::Git, root, git_dir)),
+                path,
+            )
+        })
     });
-    let git_dir = if let Ok((Some((PaneVcs::Git, root)), _)) = &result {
-        let known = shared
-            .lock()
-            .directories
-            .iter()
-            .find_map(|(_, entry)| match entry {
-                Directory::Worktree {
-                    root: known_root,
-                    git_dir,
-                    ..
-                } if known_root == root => Some(git_dir.clone()),
-                _ => None,
-            });
-        known.unwrap_or_else(|| helm_vcs::git_dir(root, cancel).ok())
+    let git_dir = if let Ok((Some((PaneVcs::Git, root, discovered_git_dir)), _)) = &result {
+        discovered_git_dir.clone().or_else(|| {
+            let known = shared
+                .lock()
+                .directories
+                .iter()
+                .find_map(|(_, entry)| match entry {
+                    Directory::Worktree {
+                        root: known_root,
+                        git_dir,
+                        ..
+                    } if known_root == root => Some(git_dir.clone()),
+                    _ => None,
+                });
+            known.unwrap_or_else(|| helm_vcs::git_dir(root, cancel).ok())
+        })
     } else {
         None
     };
-    if let (Ok((Some((PaneVcs::Git, root)), _)), Some(git_dir)) = (&result, &git_dir) {
+    if let (Ok((Some((PaneVcs::Git, root, _)), _)), Some(git_dir)) = (&result, &git_dir) {
         let visible_in_pane = {
             let cache = shared.lock();
             cache
@@ -945,7 +995,7 @@ fn discover(
         return;
     }
     let (entry, settled) = match result {
-        Ok((Some((PaneVcs::Git, root)), path)) => {
+        Ok((Some((PaneVcs::Git, root, _)), path)) => {
             cache.scans.request(&root, false);
             let settled = !matches!(cache.scans.state(&root), ScanState::Pending);
             (
@@ -957,7 +1007,7 @@ fn discover(
                 settled,
             )
         }
-        Ok((Some((PaneVcs::Svn, root)), path)) => {
+        Ok((Some((PaneVcs::Svn, root, _)), path)) => {
             cache.svn_scans.request(&root, false);
             let settled = !matches!(cache.svn_scans.state(&root), ScanState::Pending);
             (Directory::Svn { root, path }, settled)

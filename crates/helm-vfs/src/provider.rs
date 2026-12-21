@@ -246,6 +246,22 @@ pub struct ListOptions {
     pub max_workers: Option<usize>,
     /// Cancel this caller while it waits on a shared archive index.
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Advisory hint that the caller only consumes directories and directory
+    /// symlinks (e.g. folder tree). Providers may skip ordinary files before
+    /// allocating filenames; callers must still filter non-directory entries
+    /// from providers that ignore this hint.
+    pub dirs_only: bool,
+}
+
+/// Lightweight single-directory summary returned by [`VfsProvider::summarize_dir`],
+/// letting space-usage walks sum ordinary file bytes without allocating file
+/// names or full `DirEntry` values.
+#[derive(Debug, Clone)]
+pub struct DirSummary {
+    pub own_bytes: u64,
+    pub child_dirs: Vec<crate::name::VfsName>,
+    pub excluded: Vec<crate::name::VfsName>,
+    pub read_error: bool,
 }
 
 /// A caller-chosen label for whatever a provider stages during one write.
@@ -1764,6 +1780,13 @@ impl WatchStream {
         event
     }
 
+    /// Detach the cancellation guard from this stream so the caller can drop
+    /// it independently (e.g. on session drop) to disconnect the watch channel
+    /// immediately without waiting for the worker's idle timeout.
+    pub fn take_guard(&mut self) -> Option<WatchGuard> {
+        self._guard.take()
+    }
+
     /// Non-blocking receive: never blocks, even while the stream is alive
     /// and no event is pending.
     pub fn try_recv(&self) -> TryRecvResult {
@@ -2754,15 +2777,38 @@ pub trait VfsProvider {
         None
     }
 
+    /// Lightweight single-directory summary for space-usage walks: sums
+    /// regular file sizes without allocating per-file names and returns only
+    /// child directory / excluded symlink names. Providers that do not
+    /// implement a specialized summary return `None` and callers fall back to
+    /// [`Self::list`].
+    fn summarize_dir(
+        &self,
+        path: &VPath,
+        check_volume: bool,
+        root_dev: Option<u64>,
+    ) -> Option<Result<DirSummary>> {
+        let _ = (path, check_volume, root_dev);
+        None
+    }
+
     /// Discard staging artefacts for a batch of `(dest, tag)` pairs.
     ///
     /// Providers that scan a parent directory may override this to enumerate
     /// each distinct parent once instead of once per tag.
     fn discard_incomplete_batch(&self, items: &[(&VPath, &StagingTag)]) -> Result<()> {
+        let mut first_err: Option<VfsError> = None;
         for (dest, tag) in items {
-            self.discard_incomplete(dest, tag)?;
+            if let Err(err) = self.discard_incomplete(dest, tag) {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
         }
-        Ok(())
+        match first_err {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 
     /// Move `from` to vacant `to` only when `from` still has `identity`.

@@ -11759,7 +11759,10 @@ fn copy_batch_step(
                 lock(&fatal).get_or_insert(err);
             };
             loop {
-                if halt.load(Ordering::SeqCst) || control.state() != ControlState::Run {
+                if halt.load(Ordering::SeqCst)
+                    || control.state() != ControlState::Run
+                    || control.is_rate_limited()
+                {
                     break;
                 }
                 let slice_idx = next_slice.fetch_add(1, Ordering::Relaxed);
@@ -11794,6 +11797,11 @@ fn copy_batch_step(
 
                 // Execute amortized VFS copy_batch (or copy_batch_verified when
                 // verification is enabled) with ZERO engine locks held.
+                let batch_interrupted = || {
+                    halt.load(Ordering::SeqCst)
+                        || control.interrupted()
+                        || control.is_rate_limited()
+                };
                 let raw_results = if !batch_items.is_empty() {
                     if verify {
                         let digest_bytes = |bytes: &[u8]| {
@@ -11811,18 +11819,23 @@ fn copy_batch_step(
                                     Some((plan_index, item.target(), bytes, digest))
                                 })
                                 .collect();
-                            journal_write(&shared, |journal| {
+                            if let Err(err) = journal_write(&shared, |journal| {
                                 journal.verified_copy_batch(JobId::new(id), &journal_entries)
-                            })
-                            .map_err(|err| VfsError::Other {
-                                message: err.to_string(),
-                            })
+                            }) {
+                                let msg = err.to_string();
+                                // Preserve the fatal journal error and halt so
+                                // affected items are never silently retried
+                                // after a partial journal write.
+                                fail(err);
+                                return Err(VfsError::Other { message: msg });
+                            }
+                            Ok(())
                         };
                         shared.provider.copy_batch_verified(
                             &batch_items,
                             batch_opts,
                             false,
-                            &|| halt.load(Ordering::SeqCst) || control.interrupted(),
+                            &batch_interrupted,
                             &digest_bytes,
                             &mut before_publish,
                         )
@@ -11832,7 +11845,7 @@ fn copy_batch_step(
                             batch_opts,
                             // Let `copy_batch_step` decide stop-on-error/Ask fallback per item.
                             false,
-                            &|| halt.load(Ordering::SeqCst) || control.interrupted(),
+                            &batch_interrupted,
                         )
                     }
                 } else {
@@ -11880,10 +11893,37 @@ fn copy_batch_step(
                                         completed.push((pos, index, Executed::Skipped, 0, true));
                                     }
                                 }
+                                Err(
+                                    err @ (VfsError::VerifyMismatch { .. }
+                                    | VfsError::VerifyUnreadable { .. }),
+                                ) => {
+                                    // Never silently retry a verification failure
+                                    // through `run_item`; report it directly with
+                                    // the atomic staging-abandoned proof.
+                                    if !slice_stopped
+                                        && !halt.load(Ordering::SeqCst)
+                                        && control.state() == ControlState::Run
+                                    {
+                                        completed.push((
+                                            pos,
+                                            index,
+                                            Executed::RetryableFailed {
+                                                error: err,
+                                                proof: crate::RetryProof::AtomicStagingAbandoned,
+                                            },
+                                            0,
+                                            true,
+                                        ));
+                                        if stop_on_error {
+                                            slice_stopped = true;
+                                        }
+                                    }
+                                }
                                 Err(_) => {
                                     if slice_stopped
                                         || halt.load(Ordering::SeqCst)
                                         || control.state() != ControlState::Run
+                                        || control.is_rate_limited()
                                     {
                                         slice_stopped = true;
                                         continue;

@@ -1109,13 +1109,42 @@ fn scan_multi_rename(
     errors: &mut Vec<ScanError>,
 ) {
     let participants: HashSet<&VPath> = pairs.iter().map(|(from, _)| from).collect();
-
+    let batched = pairs.len() >= LISTING_BATCH_MIN;
+    type ParentListingCache = Option<(bool, HashMap<OsString, helm_vfs::Metadata>)>;
+    let mut parent_listings: HashMap<String, ParentListingCache> = HashMap::new();
+    let mut lookup_batched = |path: &VPath| -> Option<Option<helm_vfs::Metadata>> {
+        if !batched {
+            return None;
+        }
+        let (name, parent_segs) = path.segments().split_last()?;
+        let parent = VPath::from_segments(parent_segs.to_vec());
+        let entry = parent_listings.entry(parent.display()).or_insert_with(|| {
+            let listed = list_by_name(provider, &parent)?;
+            let ci = provider.case_insensitive_names(&parent);
+            let map = if ci {
+                listed
+                    .into_iter()
+                    .map(|(k, v)| (normalize_collision_key(k.as_os_str(), true), v))
+                    .collect()
+            } else {
+                listed
+            };
+            Some((ci, map))
+        });
+        let (ci, map) = entry.as_ref()?;
+        let key = normalize_collision_key(name.as_os_str(), *ci);
+        Some(map.get(&key).cloned())
+    };
     let mut workable: Vec<(usize, VPath, VPath, u64)> = Vec::new();
     for (index, (from, to)) in pairs.iter().enumerate() {
         if from == to {
             continue;
         }
-        match provider.metadata(from) {
+        let meta = match lookup_batched(from) {
+            Some(Some(meta)) => Ok(meta),
+            _ => provider.metadata(from),
+        };
+        match meta {
             Ok(meta) => workable.push((index, from.clone(), to.clone(), meta.size)),
             Err(error) => errors.push(ScanError {
                 path: from.clone(),
@@ -1123,6 +1152,18 @@ fn scan_multi_rename(
             }),
         }
     }
+
+    let mut probe_collision = |target: &VPath| -> Option<Collision> {
+        if let Some(meta_opt) = lookup_batched(target) {
+            return meta_opt.map(|meta| Collision {
+                existing: meta.file_type,
+                size: meta.size,
+                incoming: None,
+                observed: None,
+            });
+        }
+        look_for_collision(provider, target)
+    };
 
     let needs_temps = workable
         .iter()
@@ -1142,7 +1183,7 @@ fn scan_multi_rename(
                 continue;
             };
             let mut item = PlanItem::move_entry(from.clone(), temp.clone(), *size);
-            if let Some(collision) = look_for_collision(provider, &temp) {
+            if let Some(collision) = probe_collision(&temp) {
                 item = item.with_collision(collision);
             }
             items.push(item);
@@ -1151,7 +1192,7 @@ fn scan_multi_rename(
         for (temp, to, size) in parked {
             let mut item = PlanItem::move_entry(temp, to.clone(), size);
             if !participants.contains(&to) {
-                if let Some(collision) = look_for_collision(provider, &to) {
+                if let Some(collision) = probe_collision(&to) {
                     item = item.with_collision(collision);
                 }
             }
@@ -1160,7 +1201,7 @@ fn scan_multi_rename(
     } else {
         for (_, from, to, size) in workable {
             let mut item = PlanItem::move_entry(from, to.clone(), size);
-            if let Some(collision) = look_for_collision(provider, &to) {
+            if let Some(collision) = probe_collision(&to) {
                 item = item.with_collision(collision);
             }
             items.push(item);
@@ -1476,6 +1517,7 @@ const LISTING_BATCH_MIN: usize = 64;
 /// removed since still gets an exact answer or its real error.
 struct KnownEntries {
     batched: bool,
+    destination_case_insensitive: bool,
     destination: Option<HashMap<OsString, Collision>>,
     source_parents: HashMap<String, Option<HashMap<OsString, helm_vfs::Metadata>>>,
 }
@@ -1484,6 +1526,7 @@ impl KnownEntries {
     fn for_targets(targets: &[VPath]) -> Self {
         Self {
             batched: targets.len() >= LISTING_BATCH_MIN,
+            destination_case_insensitive: false,
             destination: None,
             source_parents: HashMap::new(),
         }
@@ -1491,18 +1534,21 @@ impl KnownEntries {
 
     fn for_sources(provider: &dyn VfsProvider, sources: &[VPath], destination: &VPath) -> Self {
         let batched = sources.len() >= LISTING_BATCH_MIN;
+        let destination_case_insensitive = batched && provider.case_insensitive_names(destination);
         let destination = if batched {
             list_by_name(provider, destination).map(|entries| {
                 entries
                     .into_iter()
                     .map(|(name, meta)| {
+                        let key =
+                            normalize_collision_key(name.as_os_str(), destination_case_insensitive);
                         let collision = Collision {
                             existing: meta.file_type,
                             size: meta.size,
                             incoming: None,
                             observed: None,
                         };
-                        (name, collision)
+                        (key, collision)
                     })
                     .collect()
             })
@@ -1511,6 +1557,7 @@ impl KnownEntries {
         };
         Self {
             batched,
+            destination_case_insensitive,
             destination,
             source_parents: HashMap::new(),
         }
@@ -1520,7 +1567,8 @@ impl KnownEntries {
     fn destination(&self, target: &VPath) -> Option<Option<Collision>> {
         let listing = self.destination.as_ref()?;
         let name = target.segments().last()?;
-        Some(listing.get(name.as_os_str()).cloned())
+        let key = normalize_collision_key(name.as_os_str(), self.destination_case_insensitive);
+        Some(listing.get(&key).cloned())
     }
 
     /// The source's metadata from its parent's listing, when batched.

@@ -169,28 +169,49 @@ impl GitIgnoreSearch {
         &self,
         worktree: &Path,
         relative: &Path,
-        listing: ListingStream,
+        mut listing: ListingStream,
         cancel: &AtomicBool,
     ) -> io::Result<(ListingStream, u64)> {
-        let entries: Vec<_> = listing
-            .take_while(|_| !cancel.load(Ordering::Acquire))
-            .collect();
-        let children: Vec<_> = entries
-            .iter()
-            .filter_map(|entry| {
-                entry
-                    .as_ref()
-                    .ok()
-                    .map(|entry| relative.join(entry.name.as_os_str()))
-            })
-            .collect();
-        let paths: Vec<_> = children.iter().map(PathBuf::as_path).collect();
-        let decisions = self.check(worktree, &paths, cancel)?;
-        let skipped = decisions.iter().filter(|&&ignored| ignored).count() as u64;
-        let mut decisions = decisions.into_iter();
-        let visible = entries
-            .into_iter()
-            .filter(move |entry| entry.is_err() || decisions.next() != Some(true));
-        Ok((ListingStream::from_iter(visible), skipped))
+        const BATCH_SIZE: usize = 256;
+        let mut visible = Vec::new();
+        let mut skipped = 0u64;
+        let mut batch_entries = Vec::with_capacity(BATCH_SIZE);
+        let mut batch_children = Vec::with_capacity(BATCH_SIZE);
+
+        loop {
+            batch_entries.clear();
+            batch_children.clear();
+            for item in listing.by_ref() {
+                if cancel.load(Ordering::Acquire) {
+                    break;
+                }
+                if let Ok(entry) = &item {
+                    batch_children.push(relative.join(entry.name.as_os_str()));
+                }
+                batch_entries.push(item);
+                if batch_entries.len() >= BATCH_SIZE {
+                    break;
+                }
+            }
+            if batch_entries.is_empty() {
+                break;
+            }
+            let paths: Vec<&Path> = batch_children.iter().map(PathBuf::as_path).collect();
+            let decisions = self.check(worktree, &paths, cancel)?;
+            let mut decisions = decisions.into_iter();
+            for entry in batch_entries.drain(..) {
+                if entry.is_err() {
+                    visible.push(entry);
+                } else if decisions.next() == Some(true) {
+                    skipped += 1;
+                } else {
+                    visible.push(entry);
+                }
+            }
+            if cancel.load(Ordering::Acquire) {
+                break;
+            }
+        }
+        Ok((ListingStream::from_results(visible), skipped))
     }
 }

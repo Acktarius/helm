@@ -185,7 +185,7 @@ fn ignored_markers_stay_visible_during_recheck_and_unchanged_recheck_does_not_no
     // Querying the window right after gen2 must keep the previous Ignored marker
     // visible while re-checking, rather than dropping it to None (which flickers).
     let win = markers
-        .window(tab, path.clone(), &rows, &names, true, false)
+        .window(tab, path.clone(), &rows, &names, true, false, true)
         .0
         .expect("git window");
     assert_eq!(win.markers, vec![Some(GitMarker::Ignored), None]);
@@ -267,7 +267,15 @@ fn uncached_subfolder_reuses_cached_repo_status_while_discovery_runs() {
     let names = vec![Some(VfsName::from("file.rs"))];
     // Enter an uncached subfolder: should immediately report Current + branch + marker
     // rather than Pending while background discovery verifies the folder.
-    let (git, svn) = markers.window(tab, visible_root.join("sub"), &rows, &names, true, false);
+    let (git, svn) = markers.window(
+        tab,
+        visible_root.join("sub"),
+        &rows,
+        &names,
+        true,
+        false,
+        true,
+    );
     assert!(svn.is_none());
     let git = git.expect("provisional git window");
     assert_eq!(git.state, GitScanState::Current);

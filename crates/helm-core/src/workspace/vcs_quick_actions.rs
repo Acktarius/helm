@@ -296,11 +296,18 @@ impl Workspace {
         let ancestry =
             if self.mounts.provider_kind_at(path).ok() == Some(helm_vfs::ProviderKind::Local) {
                 match self.mounts.project_os_path(path) {
-                    Ok(os_path) if os_path.is_absolute() && !is_unc_os_path(&os_path) => {
+                    Ok(os_path) if os_path.is_absolute() => {
                         self.vcs_ancestry_cache
                             .probes
                             .fetch_add(1, Ordering::Relaxed);
-                        helm_vcs::detect_ancestry(&os_path)
+                        // On Windows UNC/WSL shares, cap the ancestor walk to 4
+                        // levels so repos on shares still show VCS quick actions
+                        // without climbing arbitrarily deep across slow shares.
+                        if is_unc_os_path(&os_path) {
+                            helm_vcs::detect_ancestry_bounded(&os_path, 4)
+                        } else {
+                            helm_vcs::detect_ancestry(&os_path)
+                        }
                     }
                     _ => VcsAncestry::default(),
                 }

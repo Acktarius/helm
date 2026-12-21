@@ -327,7 +327,12 @@ impl CoalescedFlusher {
             let mut inner = lock(&self.inner);
             for (folder, names) in &clears {
                 if let Some(pending) = inner.pending_sizes.get_mut(folder) {
-                    pending.retain(|(name, _, _)| !names.iter().any(|c| c == name));
+                    if names.len() > 4 {
+                        let clear_set: std::collections::HashSet<&VfsName> = names.iter().collect();
+                        pending.retain(|(name, _, _)| !clear_set.contains(name));
+                    } else {
+                        pending.retain(|(name, _, _)| !names.iter().any(|c| c == name));
+                    }
                     if pending.is_empty() {
                         inner.pending_sizes.remove(folder);
                     }
@@ -526,7 +531,10 @@ pub(crate) struct UsageScan {
     #[allow(dead_code)] // Used for subtree rescans in task 2.4.
     root_provider: VPath,
     check_cross_volume: bool,
-    root_dev: Mutex<Option<Option<u64>>>,
+    root_dev: std::sync::OnceLock<Option<u64>>,
+    /// Flipped to `true` once [`Self::rescan_subtree`] tombstones any record;
+    /// while `false`, `is_aborted_for` skips locking `tree` four times per dir.
+    has_subtree_rescan: AtomicBool,
     tree: Mutex<UsageTree>,
     queue: Mutex<WorkQueue>,
     queue_cv: Condvar,
@@ -582,7 +590,8 @@ impl UsageScan {
             root_logical: root_logical.clone(),
             root_provider,
             check_cross_volume,
-            root_dev: Mutex::new(None),
+            root_dev: std::sync::OnceLock::new(),
+            has_subtree_rescan: AtomicBool::new(false),
             tree: Mutex::new(UsageTree::new(root_logical, max_dir_records)),
             queue: Mutex::new(initial_queue),
             queue_cv: Condvar::new(),
@@ -905,6 +914,7 @@ impl UsageScan {
                 let Some(new_gen) = tree.begin_subtree_rescan(target_id) else {
                     return false;
                 };
+                self.has_subtree_rescan.store(true, Ordering::Release);
                 self.cancel.store(false, Ordering::SeqCst);
                 (target_id, new_gen, clears)
             };
@@ -1179,22 +1189,23 @@ impl UsageScan {
     }
 
     fn is_aborted_for(&self, dir_id: DirId, generation: u64) -> bool {
-        self.is_cancelled() || !lock(&self.tree).is_valid_work(dir_id, generation)
+        if self.is_cancelled() {
+            return true;
+        }
+        if !self.has_subtree_rescan.load(Ordering::Acquire) {
+            return false;
+        }
+        !lock(&self.tree).is_valid_work(dir_id, generation)
     }
 
     fn probe_root_dev(&self, provider_path: &VPath) -> Option<u64> {
-        if let Some(cached) = *lock(&self.root_dev) {
-            return cached;
-        }
-        let sampled = self
-            .provider
-            .metadata(provider_path)
-            .ok()
-            .and_then(|m| m.object_identity)
-            .map(|id| id.0[0]);
-        let mut slot = lock(&self.root_dev);
-        *slot = Some(sampled);
-        sampled
+        *self.root_dev.get_or_init(|| {
+            self.provider
+                .metadata(provider_path)
+                .ok()
+                .and_then(|m| m.object_identity)
+                .map(|id| id.0[0])
+        })
     }
 
     fn list_directory_once(
@@ -1206,6 +1217,23 @@ impl UsageScan {
     ) -> Option<(u64, Vec<VfsName>, Vec<VfsName>, bool)> {
         if self.is_aborted_for(dir_id, generation) {
             return None;
+        }
+        if let Some(summary_res) =
+            self.provider
+                .summarize_dir(provider_path, self.check_cross_volume, root_dev)
+        {
+            if self.is_aborted_for(dir_id, generation) {
+                return None;
+            }
+            return match summary_res {
+                Ok(summary) => Some((
+                    summary.own_bytes,
+                    summary.child_dirs,
+                    summary.excluded,
+                    summary.read_error,
+                )),
+                Err(_) => Some((0, Vec::new(), Vec::new(), true)),
+            };
         }
         let stream = match list_for_usage(self.provider.as_ref(), provider_path) {
             Ok(s) => s,
@@ -1273,7 +1301,7 @@ impl UsageScan {
                 let root_dev = if dir_id == ROOT_DIR {
                     self.probe_root_dev(&provider_path)
                 } else {
-                    lock(&self.root_dev).flatten()
+                    self.root_dev.get().copied().flatten()
                 };
                 if !lock(&self.tree).mark_scanning(dir_id, generation) {
                     self.complete_in_flight(Vec::new());
@@ -1329,7 +1357,7 @@ impl UsageScan {
                     self.complete_in_flight(Vec::new());
                     return;
                 }
-                let root_dev = lock(&self.root_dev).flatten();
+                let root_dev = self.root_dev.get().copied().flatten();
                 let Some((own_bytes, child_dirs, _excluded, read_error)) =
                     self.list_directory_once(owner_id, &provider_path, generation, root_dev)
                 else {

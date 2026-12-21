@@ -32,6 +32,7 @@ import type { AddressedOutcome, CoreCommandGateway } from "../coreCommandGateway
 import { recordRoundtrip, registerPanel } from "../instrument";
 import type { ColumnWidths, FileSource, ProviderKind, PaneViewMode, PaneSide, Row, SelectionSummary, VcsBadgePosition, WindowResult, WorkspaceSnapshot } from "../generated/api";
 import { createFilePanelSortOrchestrator } from "./filePanelSortOrchestrator";
+import { paneChromeIdentity } from "../refreshClass";
 import { closeFindResults, fetchPanelWindow } from "./paneChromeController";
 import { FindResultsStrip, findResultsHeading, matchCount } from "./FindResultsStrip";
 import { FedHitLocation, FedHitName } from "./FedHitName";
@@ -854,14 +855,16 @@ export function FilePanel(props: FilePanelProps) {
   const chromeIdentity = createMemo(() => props.chromeIdentity);
   createEffect(on(chromeIdentity, (identity) => {
     // Skip duplicate full projection when the already-published chrome for this
-    // tab matches the incoming Workspace chromeIdentity (e.g. right after an
-    // addressed pane-chrome action or Enter navigation source-transition).
+    // tab matches the incoming Workspace chromeIdentity AND no older sequenced
+    // fetch is still in flight (prevents A->B->A from letting B's in-flight
+    // fetch overwrite A).
     const current = chrome();
     if (
       current != null
       && owningTab() === props.tab
       && current.listing_kind !== "find_results"
-      && `${current.path}\u0000${current.listing_kind ?? ""}\u0000${current.sort_key}\u0000${current.sort_direction}` === identity
+      && sortOrchestrator.isSettled()
+      && paneChromeIdentity(current, 0) === identity
     ) {
       return;
     }

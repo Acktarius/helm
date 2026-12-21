@@ -122,6 +122,8 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
 
   return {
     dispose(): void { alive = false; sequence += 1; windowSequence += 1; settleCapacityThrough(capacitySequence); },
+    /** True when the latest sequenced full projection has already settled. */
+    isSettled(): boolean { return settledSequence === sequence; },
     /** Initial/tab load: one chrome/window pair. */
     async initial(request: WindowRequest): Promise<void> {
       const seq = ++sequence;

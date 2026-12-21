@@ -364,10 +364,21 @@ pub(crate) fn discard_staged_parent_batch(
         .map(|(vpath, tag)| (tag.as_str(), *vpath))
         .collect();
     let tag_header = format!("{STAGING_PREFIX}{TAG_MARKER}");
+    let mut first_err: Option<VfsError> = None;
     for entry in entries {
         let entry = match entry {
             Ok(entry) => entry,
-            Err(_) => continue,
+            Err(err) => {
+                if first_err.is_none() {
+                    first_err = Some(VfsError::Io {
+                        message: format!(
+                            "cannot scan {} for incomplete writes: {err}",
+                            parent.display()
+                        ),
+                    });
+                }
+                continue;
+            }
         };
         let file_name = entry.file_name();
         let bytes = file_name.as_encoded_bytes();
@@ -395,16 +406,21 @@ pub(crate) fn discard_staged_parent_batch(
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
-                return Err(VfsError::Io {
-                    message: format!(
-                        "cannot discard the incomplete write to {}: {err}",
-                        dest_vpath.display()
-                    ),
-                })
+                if first_err.is_none() {
+                    first_err = Some(VfsError::Io {
+                        message: format!(
+                            "cannot discard the incomplete write to {}: {err}",
+                            dest_vpath.display()
+                        ),
+                    });
+                }
             }
         }
     }
-    Ok(())
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 /// Byte-wise prefix test, for the same reason [`is_staging_name`] is byte-wise:

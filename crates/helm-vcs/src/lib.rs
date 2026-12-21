@@ -68,6 +68,48 @@ fn has_git_ancestor(directory: &Path) -> bool {
     false
 }
 
+/// Discover both the worktree root and absolute `.git` directory in one
+/// `git rev-parse` invocation, saving a subprocess spawn on Windows.
+pub fn discover_optional_with_git_dir(
+    directory: &Path,
+    cancel: &AtomicBool,
+) -> io::Result<Option<(PathBuf, Option<PathBuf>)>> {
+    if !has_git_ancestor(directory) {
+        return Ok(None);
+    }
+    match git(
+        directory,
+        &["rev-parse", "--show-toplevel", "--absolute-git-dir"],
+        cancel,
+    ) {
+        Ok(output) => {
+            let mut lines = output
+                .split(|&b| b == b'\n')
+                .filter(|line| !line.is_empty());
+            let top_raw = lines.next().ok_or_else(invalid_record)?;
+            #[cfg(windows)]
+            let top_raw = top_raw.strip_suffix(b"\r").unwrap_or(top_raw);
+            let root = std::fs::canonicalize(path(top_raw)?)?;
+            let git_dir = lines.next().and_then(|raw| {
+                #[cfg(windows)]
+                let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+                path(raw).ok().and_then(|p| std::fs::canonicalize(p).ok())
+            });
+            Ok(Some((root, git_dir)))
+        }
+        Err(error)
+            if error.kind() == io::ErrorKind::Other && {
+                let reason = error.to_string();
+                reason.starts_with("fatal: not a git repository")
+                    || reason.starts_with("fatal: this operation must be run in a work tree")
+            } =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// Discover a worktree while distinguishing an ordinary directory from a
 /// failure that the pane needs to report.
 pub fn discover_optional(directory: &Path, cancel: &AtomicBool) -> io::Result<Option<PathBuf>> {
@@ -491,7 +533,8 @@ pub mod revision;
 mod scans;
 pub mod worktrees;
 pub use ancestry::{
-    detect_ancestry, git_ancestor_root, svn_ancestor_root, VcsAncestry, VcsRootKind,
+    detect_ancestry, detect_ancestry_bounded, git_ancestor_root, svn_ancestor_root, VcsAncestry,
+    VcsRootKind,
 };
 pub use ignore::IgnoreCache;
 pub use ignore_query::IgnoreQuery;

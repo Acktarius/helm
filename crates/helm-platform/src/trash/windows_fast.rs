@@ -1252,9 +1252,21 @@ pub(super) fn try_fast_recycle(paths: &[PathBuf]) -> (Vec<Option<Outcome>>, Vec<
     let mut notified_src_parents: HashSet<PathBuf> = HashSet::new();
     let mut recycled_bytes_by_drive: HashMap<char, (u64, PathBuf)> = HashMap::new();
     let base_ticks = current_filetime_ticks();
-    let use_parent_cache = paths.len() >= 16;
+    // Enable parent-directory listing cache per parent only when at least 4
+    // items share that parent, so scattered search-result selections don't
+    // scan a huge directory just to stat 1–3 files.
+    let mut parent_counts: HashMap<&Path, usize> = HashMap::new();
+    for p in paths {
+        if let Some(parent) = p.parent() {
+            *parent_counts.entry(parent).or_insert(0) += 1;
+        }
+    }
 
     for (idx, requested_path) in paths.iter().enumerate() {
+        let use_parent_cache = requested_path
+            .parent()
+            .and_then(|parent| parent_counts.get(parent).copied())
+            .is_some_and(|count| count >= 4);
         if let Some(done) = try_recycle_one(
             requested_path,
             &mut volume_states,

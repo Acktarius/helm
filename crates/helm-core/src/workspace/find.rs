@@ -319,7 +319,11 @@ impl Workspace {
                 .ok()
                 .and_then(|(provider, relative)| provider.to_os_path(&relative).ok());
             if let Some(directory) = directory {
-                let names = file.session().window_native_names(window.generation, &ids);
+                let names = if window.rows.is_empty() {
+                    Vec::new()
+                } else {
+                    file.session().window_native_names(window.generation, &ids)
+                };
                 (window.git, window.svn) = self.git_changes.markers.window(
                     tab,
                     directory,
@@ -327,6 +331,7 @@ impl Workspace {
                     &names,
                     self.git_changes.enabled,
                     self.git_changes.svn_panes,
+                    window.complete,
                 );
             } else {
                 self.git_changes.markers.forget_tab(tab);

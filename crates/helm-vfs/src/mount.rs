@@ -304,6 +304,40 @@ fn is_segment_prefix(prefix: &[crate::name::VfsName], segments: &[crate::name::V
     prefix.len() <= segments.len() && prefix == &segments[..prefix.len()]
 }
 
+/// If `path` resolves to a mount in `table` whose provider is `provider` AND no
+/// deeper nested mount exists beneath that mount point (and no native UNC
+/// override applies when prefix is empty), return the mount point's segment
+/// slice so sibling paths can be prefix-stripped directly without re-scanning
+/// `table.mounts`.
+fn leaf_mount_prefix<'a>(
+    table: &'a MountTable,
+    path: &VPath,
+    provider: &Arc<dyn VfsProvider + Send + Sync>,
+) -> Option<&'a [crate::name::VfsName]> {
+    let best = table.best_mount(path)?;
+    if !Arc::ptr_eq(&best.provider, provider) {
+        return None;
+    }
+    let prefix = best.at.segments();
+    #[cfg(windows)]
+    if prefix.is_empty() && table.native_unc.is_some() {
+        return None;
+    }
+    let has_child = table.mounts.iter().any(|other| {
+        other.at.segments().len() > prefix.len() && is_segment_prefix(prefix, other.at.segments())
+    });
+    (!has_child).then_some(prefix)
+}
+
+fn strip_mount_prefix(path: &VPath, prefix: &[crate::name::VfsName]) -> Option<VPath> {
+    let segs = path.segments();
+    if is_segment_prefix(prefix, segs) {
+        Some(VPath::from_segments(segs[prefix.len()..].to_vec()))
+    } else {
+        None
+    }
+}
+
 fn encode_vpath(path: &VPath) -> Vec<u8> {
     let mut encoded = Vec::new();
     for segment in path.segments() {
@@ -656,6 +690,51 @@ impl MountedProvider {
         }
         Ok((provider, relative))
     }
+
+    #[allow(clippy::type_complexity)]
+    fn route_pair_batch<'a>(
+        &self,
+        mut pairs: impl Iterator<Item = (&'a VPath, &'a VPath)>,
+        len: usize,
+    ) -> Option<(
+        Arc<dyn VfsProvider + Send + Sync>,
+        Arc<dyn VfsProvider + Send + Sync>,
+        Vec<(VPath, VPath)>,
+    )> {
+        self.with_table(|table| {
+            let (first_src, first_dst) = pairs.next()?;
+            let (src_provider, first_src_rel) = table.resolve(first_src).ok()?;
+            let (dst_provider, first_dst_rel) = table.resolve(first_dst).ok()?;
+            let src_leaf_prefix = leaf_mount_prefix(table, first_src, &src_provider);
+            let dst_leaf_prefix = leaf_mount_prefix(table, first_dst, &dst_provider);
+            let mut routed = Vec::with_capacity(len);
+            routed.push((first_src_rel, first_dst_rel));
+            for (src, dst) in pairs {
+                let sr = match src_leaf_prefix {
+                    Some(prefix) => strip_mount_prefix(src, prefix)?,
+                    None => {
+                        let (sp, sr) = table.resolve(src).ok()?;
+                        if !Arc::ptr_eq(&sp, &src_provider) {
+                            return None;
+                        }
+                        sr
+                    }
+                };
+                let dr = match dst_leaf_prefix {
+                    Some(prefix) => strip_mount_prefix(dst, prefix)?,
+                    None => {
+                        let (dp, dr) = table.resolve(dst).ok()?;
+                        if !Arc::ptr_eq(&dp, &dst_provider) {
+                            return None;
+                        }
+                        dr
+                    }
+                };
+                routed.push((sr, dr));
+            }
+            Some((src_provider, dst_provider, routed))
+        })
+    }
 }
 
 impl VfsProvider for MountedProvider {
@@ -988,6 +1067,19 @@ impl VfsProvider for MountedProvider {
         from_provider.fast_copy(&from_relative, &to_relative, opts, on_segment)
     }
 
+    fn summarize_dir(
+        &self,
+        path: &VPath,
+        check_volume: bool,
+        root_dev: Option<u64>,
+    ) -> Option<Result<crate::provider::DirSummary>> {
+        let (provider, relative) = match self.route(path) {
+            Ok(routed) => routed,
+            Err(err) => return Some(Err(err)),
+        };
+        provider.summarize_dir(&relative, check_volume, root_dev)
+    }
+
     fn copy_batch(
         &self,
         items: &[crate::provider::CopyBatchItem<'_>],
@@ -1008,22 +1100,14 @@ impl VfsProvider for MountedProvider {
             let local = provider.local_provider_ref()?;
             return local.copy_batch_from_local(local, items, opts, stop_on_error, interrupted);
         }
-        let first = items[0];
-        let (src_provider, _) = self.route(first.source).ok()?;
-        let (dst_provider, _) = self.route(first.dest).ok()?;
+        let (src_provider, dst_provider, routed_pairs) = self.route_pair_batch(
+            items.iter().map(|item| (item.source, item.dest)),
+            items.len(),
+        )?;
         let (src_local, dst_local) = (
             src_provider.local_provider_ref()?,
             dst_provider.local_provider_ref()?,
         );
-        let mut routed_pairs: Vec<(VPath, VPath)> = Vec::with_capacity(items.len());
-        for item in items {
-            let (sp, sr) = self.route(item.source).ok()?;
-            let (dp, dr) = self.route(item.dest).ok()?;
-            if !Arc::ptr_eq(&sp, &src_provider) || !Arc::ptr_eq(&dp, &dst_provider) {
-                return None;
-            }
-            routed_pairs.push((sr, dr));
-        }
         let routed_items: Vec<crate::provider::CopyBatchItem<'_>> = routed_pairs
             .iter()
             .zip(items)
@@ -1064,22 +1148,14 @@ impl VfsProvider for MountedProvider {
                 before_publish,
             );
         }
-        let first = items[0];
-        let (src_provider, _) = self.route(first.source).ok()?;
-        let (dst_provider, _) = self.route(first.dest).ok()?;
+        let (src_provider, dst_provider, routed_pairs) = self.route_pair_batch(
+            items.iter().map(|item| (item.source, item.dest)),
+            items.len(),
+        )?;
         let (src_local, dst_local) = (
             src_provider.local_provider_ref()?,
             dst_provider.local_provider_ref()?,
         );
-        let mut routed_pairs: Vec<(VPath, VPath)> = Vec::with_capacity(items.len());
-        for item in items {
-            let (sp, sr) = self.route(item.source).ok()?;
-            let (dp, dr) = self.route(item.dest).ok()?;
-            if !Arc::ptr_eq(&sp, &src_provider) || !Arc::ptr_eq(&dp, &dst_provider) {
-                return None;
-            }
-            routed_pairs.push((sr, dr));
-        }
         let routed_items: Vec<crate::provider::CopyBatchItem<'_>> = routed_pairs
             .iter()
             .zip(items)
@@ -1209,46 +1285,86 @@ impl VfsProvider for MountedProvider {
         stop_on_error: bool,
         interrupted: &dyn Fn() -> bool,
     ) -> Vec<Option<Result<()>>> {
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        // Single root-mount fast path avoids per-item table locks and VPath copies.
+        let single_root = self.with_table(|table| {
+            (table.mounts.len() == 1 && table.mounts[0].at.segments().is_empty())
+                .then(|| Arc::clone(&table.mounts[0].provider))
+        });
+        if let Some(provider) = single_root {
+            return provider.delete_batch(paths, mode, stop_on_error, interrupted);
+        }
+        // Resolve contiguous provider runs under one mount-table lock instead of
+        // acquiring the lock per path.
+        enum DeleteRun {
+            Provider(Arc<dyn VfsProvider + Send + Sync>, Vec<VPath>),
+            Err(VfsError),
+        }
+        let runs: Vec<DeleteRun> = self.with_table(|table| {
+            let mut out: Vec<DeleteRun> = Vec::new();
+            let mut index = 0usize;
+            while index < paths.len() {
+                match table.resolve(paths[index]) {
+                    Ok((first_provider, first_rel)) => {
+                        let leaf_prefix = leaf_mount_prefix(table, paths[index], &first_provider);
+                        let mut relatives = vec![first_rel];
+                        index += 1;
+                        while index < paths.len() {
+                            if let Some(prefix) = leaf_prefix {
+                                if let Some(rel) = strip_mount_prefix(paths[index], prefix) {
+                                    relatives.push(rel);
+                                    index += 1;
+                                    continue;
+                                }
+                                break;
+                            }
+                            match table.resolve(paths[index]) {
+                                Ok((provider, rel)) if Arc::ptr_eq(&provider, &first_provider) => {
+                                    relatives.push(rel);
+                                    index += 1;
+                                }
+                                _ => break,
+                            }
+                        }
+                        out.push(DeleteRun::Provider(first_provider, relatives));
+                    }
+                    Err(err) => {
+                        out.push(DeleteRun::Err(err));
+                        index += 1;
+                    }
+                }
+            }
+            out
+        });
         let mut outcomes = Vec::with_capacity(paths.len());
-        let mut index = 0usize;
-        while index < paths.len() {
+        for run in runs {
             if interrupted() {
                 outcomes.resize_with(paths.len(), || None);
                 break;
             }
-            let (first_provider, first_rel) = match self.route(paths[index]) {
-                Ok(routed) => routed,
-                Err(err) => {
+            match run {
+                DeleteRun::Err(err) => {
                     outcomes.push(Some(Err(err)));
                     if stop_on_error {
                         outcomes.resize_with(paths.len(), || None);
                         break;
                     }
-                    index += 1;
-                    continue;
                 }
-            };
-            let mut relatives = vec![first_rel];
-            index += 1;
-            while index < paths.len() {
-                match self.route(paths[index]) {
-                    Ok((provider, rel)) if Arc::ptr_eq(&provider, &first_provider) => {
-                        relatives.push(rel);
-                        index += 1;
+                DeleteRun::Provider(provider, relatives) => {
+                    let rel_refs: Vec<&VPath> = relatives.iter().collect();
+                    let batch_outcomes =
+                        provider.delete_batch(&rel_refs, mode, stop_on_error, interrupted);
+                    let stopped = batch_outcomes.iter().any(|o| {
+                        o.is_none() || (stop_on_error && o.as_ref().is_some_and(Result::is_err))
+                    });
+                    outcomes.extend(batch_outcomes);
+                    if stopped {
+                        outcomes.resize_with(paths.len(), || None);
+                        break;
                     }
-                    _ => break,
                 }
-            }
-            let rel_refs: Vec<&VPath> = relatives.iter().collect();
-            let batch_outcomes =
-                first_provider.delete_batch(&rel_refs, mode, stop_on_error, interrupted);
-            let stopped = batch_outcomes
-                .iter()
-                .any(|o| o.is_none() || (stop_on_error && o.as_ref().is_some_and(Result::is_err)));
-            outcomes.extend(batch_outcomes);
-            if stopped {
-                outcomes.resize_with(paths.len(), || None);
-                break;
             }
         }
         outcomes
@@ -1300,20 +1416,12 @@ impl VfsProvider for MountedProvider {
         if let Some(provider) = single_root {
             return provider.rename_batch(items, opts, stop_on_error, interrupted);
         }
-        let first = items[0];
-        let (src_provider, _) = self.route(first.source).ok()?;
-        let (dst_provider, _) = self.route(first.dest).ok()?;
+        let (src_provider, dst_provider, routed_pairs) = self.route_pair_batch(
+            items.iter().map(|item| (item.source, item.dest)),
+            items.len(),
+        )?;
         if !Arc::ptr_eq(&src_provider, &dst_provider) {
             return None;
-        }
-        let mut routed_pairs: Vec<(VPath, VPath)> = Vec::with_capacity(items.len());
-        for item in items {
-            let (sp, sr) = self.route(item.source).ok()?;
-            let (dp, dr) = self.route(item.dest).ok()?;
-            if !Arc::ptr_eq(&sp, &src_provider) || !Arc::ptr_eq(&dp, &src_provider) {
-                return None;
-            }
-            routed_pairs.push((sr, dr));
         }
         let routed_items: Vec<crate::provider::RenameBatchItem<'_>> = routed_pairs
             .iter()

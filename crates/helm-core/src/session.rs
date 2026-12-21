@@ -692,6 +692,10 @@ struct Shared {
     coarse_watch: AtomicBool,
     /// Whether any watch event arrived while [`Self::coarse_watch`] was active.
     coarse_watch_dirty: AtomicBool,
+    /// Detached watch guard held until [`ListingSession::drop`] so closing or
+    /// navigating away tears down the OS watcher and wakes `recv_timeout`
+    /// immediately instead of waiting for the 100 ms idle timeout.
+    watch_guard: Mutex<Option<helm_vfs::WatchGuard>>,
 
     /// Test-only receipt count for synchronizing stepped-clock watch tests
     /// with work accepted by the background worker. Compiled out of product
@@ -1004,6 +1008,7 @@ fn new_shared_with_sink(
         watch_observer: Mutex::new(None),
         coarse_watch: AtomicBool::new(false),
         coarse_watch_dirty: AtomicBool::new(false),
+        watch_guard: Mutex::new(None),
         #[cfg(test)]
         test_watch_events_received: std::sync::atomic::AtomicUsize::new(0),
         #[cfg(test)]
@@ -1306,7 +1311,10 @@ impl ListingSession {
 
         let mut watch_active = false;
         if provider.capabilities().watch {
-            if let Ok(watch_stream) = provider.watch(&path) {
+            if let Ok(mut watch_stream) = provider.watch(&path) {
+                if let Some(guard) = watch_stream.take_guard() {
+                    *lock_or_recover(&shared.watch_guard) = Some(guard);
+                }
                 // F77 diagnosis: clone the stream's diag (depth, peak)
                 // counters into `shared` BEFORE the stream itself is moved
                 // into the worker thread below — `ListingSession::diag_sizes`
@@ -3209,6 +3217,7 @@ impl Drop for ListingSession {
             Err(FavoriteFailureEvidence::Cancelled),
         ));
         self.shared.cancel.store(true, Ordering::SeqCst);
+        let _ = lock_or_recover(&self.shared.watch_guard).take();
         self.shared.discard_refresh_entries();
     }
 }
@@ -3249,6 +3258,7 @@ fn enumerate_worker(
         } else {
             let options = ListOptions {
                 cancel: Some(Arc::clone(&list_shared.cancel)),
+                dirs_only: is_tree,
                 ..ListOptions::default()
             };
             let listing = if is_tree {
@@ -3364,7 +3374,7 @@ fn batch_loop(
         if shared.cancel.load(Ordering::SeqCst) {
             // Land any partial buffer before exiting on cancel so
             // already-accepted rows survive a dropped session.
-            if !buffer.is_empty() {
+            if !buffer.is_empty() || !prepared_buf.is_empty() {
                 land_batch_with_emit(shared, &mut buffer, &mut prepared_buf, BatchEmit::Always);
             }
             return;
@@ -3373,14 +3383,14 @@ fn batch_loop(
         // Land any buffered rows before the deadline check so it cannot
         // fire while entries have already arrived but not yet landed
         // (TestClock jumps / large BATCH_SIZE).
-        if !first_batch_landed && !buffer.is_empty() {
+        if !first_batch_landed && (!buffer.is_empty() || !prepared_buf.is_empty()) {
             land_batch_with_cadence(shared, &mut buffer, &mut prepared_buf, true, &mut last_emit);
             first_batch_landed = true;
             batch_opened = None;
         }
 
         if apply_deadlines(shared, clock, policy, &mut last_progress) {
-            if !buffer.is_empty() {
+            if !buffer.is_empty() || !prepared_buf.is_empty() {
                 land_batch_with_emit(shared, &mut buffer, &mut prepared_buf, BatchEmit::Always);
             }
             return;
@@ -3462,7 +3472,7 @@ fn batch_loop(
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                if !buffer.is_empty() {
+                if !buffer.is_empty() || !prepared_buf.is_empty() {
                     let force_emit = !first_batch_landed;
                     land_batch_with_cadence(
                         shared,
@@ -3516,19 +3526,59 @@ fn accept_pump_item(
             let mut landed_any = false;
             let mut first_landed = first_batch_landed;
             let count = chunk.len();
-            for item in chunk.drain(..) {
-                if accept_with_cadence(
-                    shared,
-                    item,
-                    buffer,
-                    prepared_buf,
-                    batch_opened,
-                    batch_target,
-                    first_landed,
-                    last_emit,
-                ) {
-                    landed_any = true;
-                    first_landed = true;
+            if shared.batch_sink.is_none() && !shared.cached_refresh {
+                // Direct chunk-to-PreparedEntry path: encode NameKey and
+                // casefolded names incrementally per kernel chunk (overlapping
+                // CPU work with the pump thread's next directory syscall and
+                // avoiding the intermediate 100k-entry `Vec<DirEntry>` buffer).
+                prepared_buf.reserve(count);
+                for item in chunk.drain(..) {
+                    if shared.cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    match item {
+                        Ok(entry) => {
+                            if prepared_buf.is_empty() {
+                                *batch_opened = Some(Instant::now());
+                            }
+                            prepared_buf.push(PreparedEntry::from_dir_entry(entry));
+                            if prepared_buf.len() >= batch_target {
+                                let force_emit = !first_landed;
+                                land_batch_with_cadence(
+                                    shared,
+                                    buffer,
+                                    prepared_buf,
+                                    force_emit,
+                                    last_emit,
+                                );
+                                *batch_opened = None;
+                                landed_any = true;
+                                first_landed = true;
+                            }
+                        }
+                        Err(err) => {
+                            let error = CoreError::from(err);
+                            let mut errors = lock_or_recover(&shared.errors);
+                            errors.initial_partial = true;
+                            errors.record(error);
+                        }
+                    }
+                }
+            } else {
+                for item in chunk.drain(..) {
+                    if accept_with_cadence(
+                        shared,
+                        item,
+                        buffer,
+                        prepared_buf,
+                        batch_opened,
+                        batch_target,
+                        first_landed,
+                        last_emit,
+                    ) {
+                        landed_any = true;
+                        first_landed = true;
+                    }
                 }
             }
             let _ = recycle_tx.try_send(chunk);
@@ -3719,7 +3769,7 @@ fn finish_with_scratch(
     buffer: &mut Vec<DirEntry>,
     prepared_buf: &mut Vec<PreparedEntry>,
 ) {
-    if !buffer.is_empty() {
+    if !buffer.is_empty() || !prepared_buf.is_empty() {
         // Stage the final tail without a redundant pre-completion emit; the
         // completion transition immediately below emits the authoritative event.
         land_batch_with_emit(shared, buffer, prepared_buf, BatchEmit::Suppress);
@@ -3841,11 +3891,10 @@ fn land_batch_with_emit(
             return;
         }
     }
-    if shared.batch_sink.is_none() {
+    if shared.batch_sink.is_none() && !buffer.is_empty() {
         // Compute casefolded display strings and encoded NameKeys off the table
         // lock into a reused scratch Vec so concurrent UI queries never wait on
         // per-entry key encoding and batches do not churn heap allocations.
-        prepared_buf.clear();
         prepared_buf.reserve(buffer.len());
         prepared_buf.extend(buffer.drain(..).map(PreparedEntry::from_dir_entry));
     }

@@ -7008,10 +7008,13 @@ function App(props: AppProps) {
     });
 
     // Trailing debounced Workspace refresh for known-tab listing invalidations:
-    // coalesces 150+ streaming batches into one trailing refresh so rescan
-    // flags (`restore_previous_available`, VCS quick actions, tab totals)
-    // always converge without flooding the workspace lock during bursts.
+    // coalesces 150+ streaming batches into one trailing refresh 250 ms after
+    // the last event, with a 1000 ms max-wait backstop so continuous churn still
+    // refreshes periodically without flooding the workspace lock.
     let listingWorkspaceTimer: ReturnType<typeof setTimeout> | undefined;
+    let listingWorkspaceBurstStart: number | undefined;
+    const LISTING_WORKSPACE_DEBOUNCE_MS = 250;
+    const LISTING_WORKSPACE_MAX_WAIT_MS = 1000;
     onCleanup(() => {
       if (listingWorkspaceTimer !== undefined) clearTimeout(listingWorkspaceTimer);
     });
@@ -7036,7 +7039,7 @@ function App(props: AppProps) {
         void quickViewController?.refreshMissing();
       }
       // Refresh immediately if this tab isn't in the snapshot yet; otherwise
-      // coalesce bursts into one trailing refresh 250 ms after the last event.
+      // coalesce bursts into one trailing refresh (250 ms idle, 1000 ms max-wait).
       const currentWs = workspace.error == null ? workspace() : undefined;
       const tabKnown = currentWs != null
         && (currentWs.left.tabs.some((t) => t.tab === tab)
@@ -7046,13 +7049,32 @@ function App(props: AppProps) {
           clearTimeout(listingWorkspaceTimer);
           listingWorkspaceTimer = undefined;
         }
+        listingWorkspaceBurstStart = undefined;
         requestListingWorkspaceRefresh();
       } else {
-        if (listingWorkspaceTimer !== undefined) clearTimeout(listingWorkspaceTimer);
-        listingWorkspaceTimer = setTimeout(() => {
-          listingWorkspaceTimer = undefined;
+        const now = Date.now();
+        if (listingWorkspaceBurstStart === undefined) {
+          listingWorkspaceBurstStart = now;
+        }
+        if (now - listingWorkspaceBurstStart >= LISTING_WORKSPACE_MAX_WAIT_MS) {
+          if (listingWorkspaceTimer !== undefined) {
+            clearTimeout(listingWorkspaceTimer);
+            listingWorkspaceTimer = undefined;
+          }
+          listingWorkspaceBurstStart = undefined;
           requestListingWorkspaceRefresh();
-        }, 250);
+        } else {
+          if (listingWorkspaceTimer !== undefined) clearTimeout(listingWorkspaceTimer);
+          const remaining = Math.min(
+            LISTING_WORKSPACE_DEBOUNCE_MS,
+            LISTING_WORKSPACE_MAX_WAIT_MS - (now - listingWorkspaceBurstStart),
+          );
+          listingWorkspaceTimer = setTimeout(() => {
+            listingWorkspaceTimer = undefined;
+            listingWorkspaceBurstStart = undefined;
+            requestListingWorkspaceRefresh();
+          }, remaining);
+        }
       }
     }, (tab) => {
       recordEvent();

@@ -576,116 +576,128 @@ fn fast_copy_batch_siblings_inner(
             .require_proof
             .then(crate::local_undo::file_proof_hasher);
 
-        let write_res = with_small_copy_buffer(usize::try_from(len).unwrap_or(0), |bytes| {
-            let expected_len = usize::try_from(len).unwrap_or(0);
-            if expected_len > 0 {
-                // Single-syscall read when size is known, avoiding `read_to_end`'s
-                // extra EOF `ReadFile` call per file; fall back on concurrent shrink.
-                bytes.resize(expected_len, 0);
-                match source.read_exact(bytes) {
-                    Ok(()) => {}
-                    Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
-                        drop(source);
-                        return Err(VfsError::FastCopyFallback {
-                            message: format!(
-                                "source {} shrank during read",
-                                item.source_os.display()
-                            ),
-                        });
-                    }
-                    Err(err) => {
-                        return Err(VfsError::Io {
-                            message: format!("read source {}: {err}", item.source_os.display()),
-                        });
+        let write_res = with_small_copy_buffer(
+            usize::try_from(len).unwrap_or(0).saturating_add(1),
+            |bytes| {
+                let expected_len = usize::try_from(len).unwrap_or(0);
+                // Read up to `expected_len + 1` bytes (even for 0-byte metadata)
+                // so concurrent growth or readable virtual pseudo-files never
+                // silently truncate; fall back to streaming on size mismatch.
+                let probe_cap = expected_len.saturating_add(1);
+                bytes.resize(probe_cap, 0);
+                let mut total_read = 0usize;
+                while total_read < probe_cap {
+                    match source.read(&mut bytes[total_read..probe_cap]) {
+                        Ok(0) => break,
+                        Ok(n) => total_read += n,
+                        Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(err) => {
+                            return Err(VfsError::Io {
+                                message: format!("read source {}: {err}", item.source_os.display()),
+                            });
+                        }
                     }
                 }
-            }
-            drop(source);
-            let source_digest = verified.as_ref().map(|(digest_fn, _)| digest_fn(bytes));
-            if let Some(h) = hasher.as_mut() {
-                h.update(bytes);
-            }
-            #[cfg(windows)]
-            let staged_open = if source_digest.is_some() {
-                helm_platform::create_staging_file_rw(&staging)
-            } else {
-                helm_platform::create_staging_file(&staging)
-            };
-            #[cfg(not(windows))]
-            let staged_open = if source_digest.is_some() {
-                fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create_new(true)
-                    .open(&staging)
-            } else {
-                fs::File::create_new(&staging)
-            };
-            let mut staged = staged_open.map_err(|err| VfsError::Io {
-                message: format!(
-                    "cannot stage a fast-copy for {}: {err}",
-                    item.dest_vpath.display()
-                ),
-            })?;
-            if let Err(err) = staged.write_all(bytes) {
-                drop(staged);
-                let _ = fs::remove_file(&staging);
-                return Err(VfsError::Io {
-                    message: format!("write staged copy of {}: {err}", item.dest_vpath.display()),
-                });
-            }
-            let mtime_pinned = mtime.is_some_and(|t| staged.set_modified(t).is_ok());
-            if let (Some(expected_digest), Some((digest_fn, _))) =
-                (source_digest, verified.as_ref())
-            {
-                let readback_res = with_verify_readback_buffer(bytes.len(), |readback| {
-                    staged
-                        .seek(SeekFrom::Start(0))
-                        .map_err(|err| VfsError::VerifyUnreadable {
-                            path: item.dest_vpath.display(),
-                            message: format!("seek staged copy: {err}"),
-                        })?;
-                    if !bytes.is_empty() {
-                        readback.resize(bytes.len(), 0);
-                        staged
-                            .read_exact(readback)
-                            .map_err(|err| VfsError::VerifyUnreadable {
+                if total_read != expected_len {
+                    drop(source);
+                    return Err(VfsError::FastCopyFallback {
+                        message: format!(
+                            "source {} size changed during read (expected {expected_len}, read {total_read})",
+                            item.source_os.display()
+                        ),
+                    });
+                }
+                bytes.truncate(total_read);
+                drop(source);
+                let source_digest = verified.as_ref().map(|(digest_fn, _)| digest_fn(bytes));
+                if let Some(h) = hasher.as_mut() {
+                    h.update(bytes);
+                }
+                #[cfg(windows)]
+                let staged_open = if source_digest.is_some() {
+                    helm_platform::create_staging_file_rw(&staging)
+                } else {
+                    helm_platform::create_staging_file(&staging)
+                };
+                #[cfg(not(windows))]
+                let staged_open = if source_digest.is_some() {
+                    fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .create_new(true)
+                        .open(&staging)
+                } else {
+                    fs::File::create_new(&staging)
+                };
+                let mut staged = staged_open.map_err(|err| VfsError::Io {
+                    message: format!(
+                        "cannot stage a fast-copy for {}: {err}",
+                        item.dest_vpath.display()
+                    ),
+                })?;
+                if let Err(err) = staged.write_all(bytes) {
+                    drop(staged);
+                    let _ = fs::remove_file(&staging);
+                    return Err(VfsError::Io {
+                        message: format!(
+                            "write staged copy of {}: {err}",
+                            item.dest_vpath.display()
+                        ),
+                    });
+                }
+                let mtime_pinned = mtime.is_some_and(|t| staged.set_modified(t).is_ok());
+                if let (Some(expected_digest), Some((digest_fn, _))) =
+                    (source_digest, verified.as_ref())
+                {
+                    let readback_res = with_verify_readback_buffer(bytes.len(), |readback| {
+                        staged.seek(SeekFrom::Start(0)).map_err(|err| {
+                            VfsError::VerifyUnreadable {
                                 path: item.dest_vpath.display(),
-                                message: format!("readback staged copy: {err}"),
+                                message: format!("seek staged copy: {err}"),
+                            }
+                        })?;
+                        if !bytes.is_empty() {
+                            readback.resize(bytes.len(), 0);
+                            staged.read_exact(readback).map_err(|err| {
+                                VfsError::VerifyUnreadable {
+                                    path: item.dest_vpath.display(),
+                                    message: format!("readback staged copy: {err}"),
+                                }
                             })?;
-                    }
-                    // Verify no trailing bytes exist beyond `bytes.len()`.
-                    let mut extra = [0u8; 1];
-                    match staged.read(&mut extra) {
-                        Ok(0) => {}
-                        Ok(_) => {
+                        }
+                        // Verify no trailing bytes exist beyond `bytes.len()`.
+                        let mut extra = [0u8; 1];
+                        match staged.read(&mut extra) {
+                            Ok(0) => {}
+                            Ok(_) => {
+                                return Err(VfsError::VerifyMismatch {
+                                    path: item.dest_vpath.display(),
+                                });
+                            }
+                            Err(err) => {
+                                return Err(VfsError::VerifyUnreadable {
+                                    path: item.dest_vpath.display(),
+                                    message: format!("verify staged eof: {err}"),
+                                });
+                            }
+                        }
+                        let actual_digest = digest_fn(readback);
+                        if actual_digest != expected_digest {
                             return Err(VfsError::VerifyMismatch {
                                 path: item.dest_vpath.display(),
                             });
                         }
-                        Err(err) => {
-                            return Err(VfsError::VerifyUnreadable {
-                                path: item.dest_vpath.display(),
-                                message: format!("verify staged eof: {err}"),
-                            });
-                        }
+                        Ok(())
+                    });
+                    if let Err(err) = readback_res {
+                        drop(staged);
+                        let _ = fs::remove_file(&staging);
+                        return Err(err);
                     }
-                    let actual_digest = digest_fn(readback);
-                    if actual_digest != expected_digest {
-                        return Err(VfsError::VerifyMismatch {
-                            path: item.dest_vpath.display(),
-                        });
-                    }
-                    Ok(())
-                });
-                if let Err(err) = readback_res {
-                    drop(staged);
-                    let _ = fs::remove_file(&staging);
-                    return Err(err);
                 }
-            }
-            Ok((staged, bytes.len() as u64, mtime_pinned, source_digest))
-        });
+                Ok((staged, bytes.len() as u64, mtime_pinned, source_digest))
+            },
+        );
 
         match write_res {
             Ok((staged, copied, mtime_pinned, digest)) => {

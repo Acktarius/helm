@@ -225,6 +225,10 @@ impl Control {
         }
     }
 
+    pub(crate) fn is_rate_limited(&self) -> bool {
+        self.0.limited.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn interrupted(&self) -> bool {
         !matches!(self.state(), ControlState::Run)
     }

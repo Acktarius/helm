@@ -2105,6 +2105,8 @@ impl ListingTable {
         if names.is_empty() {
             return 0;
         }
+        let name_set: Option<std::collections::HashSet<&VfsName>> =
+            (names.len() > 4).then(|| names.iter().collect());
         let mut cleared = 0usize;
         for (i, (raw, occupied)) in self
             .columns
@@ -2120,7 +2122,10 @@ impl ListingTable {
                     .size_state
                     .get(i)
                     .is_some_and(|&state| state != SizeState::Unknown)
-                && names.iter().any(|target| target == raw)
+                && match &name_set {
+                    Some(set) => set.contains(raw),
+                    None => names.iter().any(|target| target == raw),
+                }
             {
                 if let Some(state) = self.columns.size_state.get_mut(i) {
                     *state = SizeState::Unknown;
@@ -2129,7 +2134,11 @@ impl ListingTable {
             }
         }
         if cleared > 0 {
-            self.rebuild_view();
+            if self.display_order().0 == SortKey::Size {
+                self.rebuild_view();
+            } else {
+                self.invalidate_sections();
+            }
         }
         cleared
     }

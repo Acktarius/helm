@@ -61,6 +61,32 @@ use windows::Win32::{
     },
 };
 
+/// Zero-allocation borrowed view of one native `FILE_FULL_DIR_INFO` record,
+/// letting callers inspect attributes, size, and the raw UTF-16 filename before
+/// paying for `Arc<OsStr>` conversion.
+#[derive(Debug, Clone, Copy)]
+pub struct RawRecordView<'a> {
+    pub name_wide: &'a [u16],
+    pub attributes: u32,
+    pub reparse_tag: u32,
+    pub size: u64,
+    pub last_write: i64,
+}
+
+impl RawRecordView<'_> {
+    /// Materialize this record into an owned [`RawDirEntry`].
+    #[inline]
+    pub fn to_raw_entry(&self) -> RawDirEntry {
+        RawDirEntry {
+            name: wide_to_arc_os_str(self.name_wide),
+            attributes: self.attributes,
+            reparse_tag: self.reparse_tag,
+            size: self.size,
+            last_write: self.last_write,
+        }
+    }
+}
+
 /// Metadata returned by the directory query itself.
 #[derive(Debug)]
 pub struct RawDirEntry {
@@ -169,6 +195,16 @@ impl BulkDirReader {
         out: &mut Vec<T>,
         mut map: impl FnMut(RawDirEntry) -> Option<T>,
     ) -> io::Result<bool> {
+        self.next_batch_raw_into(out, |view| map(view.to_raw_entry()))
+    }
+
+    /// Reads the next full kernel batch of directory records, exposing each
+    /// borrowed [`RawRecordView`] before any filename allocation occurs.
+    pub fn next_batch_raw_into<T>(
+        &mut self,
+        out: &mut Vec<T>,
+        mut map: impl FnMut(RawRecordView<'_>) -> Option<T>,
+    ) -> io::Result<bool> {
         let initial_len = out.len();
         loop {
             match std::mem::replace(&mut self.position, Position::End) {
@@ -189,7 +225,7 @@ impl BulkDirReader {
                 },
                 Position::Record(mut offset) => {
                     loop {
-                        let (entry, next) = match parse_record(&self.buffer[offset..]) {
+                        let (entry, next) = match parse_record_raw(&self.buffer[offset..]) {
                             Ok(record) => record,
                             Err(error) => {
                                 self.release_buffer();
@@ -209,6 +245,47 @@ impl BulkDirReader {
                         return Ok(true);
                     }
                 }
+            }
+        }
+    }
+
+    /// Visit every remaining record in the directory with zero filename heap
+    /// allocations unless the callback explicitly calls [`RawRecordView::to_raw_entry`].
+    pub fn for_each_raw(&mut self, mut visit: impl FnMut(RawRecordView<'_>)) -> io::Result<()> {
+        loop {
+            match std::mem::replace(&mut self.position, Position::End) {
+                Position::End => {
+                    self.release_buffer();
+                    return Ok(());
+                }
+                Position::Query => match self.query() {
+                    Ok(Position::End) => {
+                        self.release_buffer();
+                        return Ok(());
+                    }
+                    Ok(position) => self.position = position,
+                    Err(error) => {
+                        self.release_buffer();
+                        return Err(error);
+                    }
+                },
+                Position::Record(mut offset) => loop {
+                    let (entry, next) = match parse_record_raw(&self.buffer[offset..]) {
+                        Ok(record) => record,
+                        Err(error) => {
+                            self.release_buffer();
+                            return Err(error);
+                        }
+                    };
+                    if let Some(entry) = entry {
+                        visit(entry);
+                    }
+                    if next == 0 {
+                        self.position = Position::Query;
+                        break;
+                    }
+                    offset += next;
+                },
             }
         }
     }
@@ -252,9 +329,9 @@ fn invalid_record() -> io::Error {
     )
 }
 
-/// Returns an entry (or `None` for `.` / `..`) and the distance in words to
-/// its successor (zero at batch end).
-fn parse_record(words: &[u64]) -> io::Result<(Option<RawDirEntry>, usize)> {
+/// Returns a borrowed record view (or `None` for `.` / `..`) and the distance
+/// in words to its successor (zero at batch end).
+fn parse_record_raw(words: &[u64]) -> io::Result<(Option<RawRecordView<'_>>, usize)> {
     let bytes = size_of_val(words);
     if bytes < size_of::<FILE_FULL_DIR_INFO>() {
         return Err(invalid_record());
@@ -294,8 +371,8 @@ fn parse_record(words: &[u64]) -> io::Result<(Option<RawDirEntry>, usize)> {
         return Ok((None, next / 8));
     }
     Ok((
-        Some(RawDirEntry {
-            name: wide_to_arc_os_str(name),
+        Some(RawRecordView {
+            name_wide: name,
             attributes: header.FileAttributes,
             reparse_tag: if header.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
                 header.EaSize
@@ -307,6 +384,13 @@ fn parse_record(words: &[u64]) -> io::Result<(Option<RawDirEntry>, usize)> {
         }),
         next / 8,
     ))
+}
+
+/// Returns an entry (or `None` for `.` / `..`) and the distance in words to
+/// its successor (zero at batch end).
+fn parse_record(words: &[u64]) -> io::Result<(Option<RawDirEntry>, usize)> {
+    let (view, next) = parse_record_raw(words)?;
+    Ok((view.map(|v| v.to_raw_entry()), next))
 }
 
 /// Convert a UTF-16 Windows filename directly into `Arc<OsStr>`, using a
