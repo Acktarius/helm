@@ -30,6 +30,7 @@ mod fault_matrix;
 mod file_outcome_bytes;
 mod history_lifecycle;
 mod history_retention;
+mod hostile_remote_names;
 mod independence;
 mod journal;
 mod journal_batch;

@@ -407,3 +407,155 @@ fn a_destination_past_the_legacy_windows_path_limit_is_writable_and_readable() {
         payload.len() as u64
     );
 }
+
+/// Names an untrusted remote listing can carry that are not one filename
+/// here: joined to a folder they walk out of it, or replace it outright.
+/// Each one, if honoured, lands inside `outer` — never outside the test's own
+/// temporary directory.
+fn names_that_are_really_paths(outer: &std::path::Path) -> Vec<std::ffi::OsString> {
+    let mut names = vec![
+        "../escaped.txt".into(),
+        "sub/escaped.txt".into(),
+        "escaped.txt/".into(),
+        outer.join("escaped.txt").into_os_string(),
+    ];
+    if cfg!(windows) {
+        names.push(r"..\escaped.txt".into());
+        names.push(r"sub\escaped.txt".into());
+        names.push(r"escaped.txt\".into());
+    }
+    names
+}
+
+/// F55: a segment is one name, and the provider holds it to that. The caller
+/// cannot be relied on to: a folder copied from an SFTP server carries
+/// whatever names that server chose to list.
+#[test]
+fn f55_a_name_that_is_really_a_path_is_refused_and_writes_nothing() {
+    let outer = tempfile::tempdir().expect("temporary directory");
+    // A verbatim root folds `..` while joining and a plain one does not, so
+    // the two escape by different routes.
+    let plain = outer.path().join("root");
+    std::fs::create_dir_all(plain.join("sub")).expect("root");
+    std::fs::write(plain.join("source.txt"), b"source").expect("source");
+    let verbatim = std::fs::canonicalize(&plain).expect("canonical root");
+    let source = VPath::parse("/source.txt").expect("path");
+    let before = tree(outer.path());
+
+    for root in [plain, verbatim] {
+        let provider = LocalProvider::new(root);
+        for name in names_that_are_really_paths(outer.path()) {
+            let path = VPath::from_segments(vec![VfsName::from(name.clone())]);
+            let refused = |op: &str, result: Result<(), helm_vfs::VfsError>| {
+                assert!(
+                    matches!(result, Err(helm_vfs::VfsError::InvalidInput { .. })),
+                    "{op} {name:?}: {result:?}"
+                );
+                assert_eq!(tree(outer.path()), before, "{op} {name:?}");
+            };
+            refused("resolve", provider.to_os_path(&path).map(drop));
+            refused(
+                "write",
+                provider
+                    .write(&path, WriteOptions::default())
+                    .and_then(|mut handle| {
+                        handle.write_all(b"escaped")?;
+                        handle.finish().map(drop)
+                    }),
+            );
+            refused("mkdir", provider.mkdir(&path));
+            refused(
+                "rename",
+                provider.rename(&source, &path, RenameOptions::default()),
+            );
+        }
+    }
+}
+
+/// F55 for the batch entry points, which join the leaf name themselves
+/// instead of going through the shared resolver.
+#[test]
+fn f55_batches_do_not_follow_a_name_that_is_really_a_path() {
+    let outer = tempfile::tempdir().expect("temporary directory");
+    let root = outer.path().join("root");
+    std::fs::create_dir_all(root.join("sub")).expect("root");
+    std::fs::write(root.join("source.txt"), b"source").expect("source");
+    std::fs::write(root.join("sub").join("escaped.txt"), b"keep").expect("bystander");
+    std::fs::write(outer.path().join("escaped.txt"), b"keep").expect("bystander");
+    let provider = LocalProvider::new(root);
+    let source = VPath::parse("/source.txt").expect("path");
+    let before = tree(outer.path());
+
+    let mut names = names_that_are_really_paths(outer.path());
+    // Same shapes, aimed at a name nothing occupies yet.
+    names.push(outer.path().join("fresh.txt").into_os_string());
+    names.push("sub/fresh.txt".into());
+    for name in names {
+        let path = VPath::from_segments(vec![VfsName::from(name.clone())]);
+        let deleted = provider.delete_batch(&[&path], DeleteMode::Single, false, &|| false);
+        assert!(
+            matches!(
+                deleted.as_slice(),
+                [Some(Err(helm_vfs::VfsError::InvalidInput { .. }))]
+            ),
+            "delete {name:?}: {deleted:?}"
+        );
+        assert_eq!(tree(outer.path()), before, "delete {name:?}");
+
+        // A batch hands anything unusual back to the per-item path, which
+        // refuses it; what matters here is that it did not act on it.
+        let renamed = provider.rename_batch(
+            &[helm_vfs::RenameBatchItem {
+                source: &source,
+                dest: &path,
+            }],
+            helm_vfs::RenameBatchOptions {
+                no_replace: true,
+                ..Default::default()
+            },
+            false,
+            &|| false,
+        );
+        assert!(
+            !matches!(renamed.as_deref(), Some([Some(Ok(_))])),
+            "rename {name:?}"
+        );
+        assert_eq!(tree(outer.path()), before, "rename {name:?}");
+
+        let copied = provider.copy_batch(
+            &[helm_vfs::CopyBatchItem {
+                source: &source,
+                dest: &path,
+                staging_tag: None,
+            }],
+            helm_vfs::CopyBatchOptions {
+                no_replace: true,
+                ..Default::default()
+            },
+            false,
+            &|| false,
+        );
+        assert!(
+            !matches!(copied.as_deref(), Some([Some(Ok(_))])),
+            "copy {name:?}"
+        );
+        assert_eq!(tree(outer.path()), before, "copy {name:?}");
+    }
+}
+
+/// Every path under `dir`, sorted — what a refused operation must not change.
+fn tree(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in std::fs::read_dir(next).expect("read directory") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                pending.push(path.clone());
+            }
+            found.push(path);
+        }
+    }
+    found.sort();
+    found
+}

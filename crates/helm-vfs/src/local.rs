@@ -109,13 +109,11 @@ pub(crate) fn valid_windows_component(name: &OsStr) -> bool {
 /// [`VfsProvider`] backed by a real directory tree rooted at `root`.
 ///
 /// Every [`VPath`] is resolved relative to `root`:
-/// `resolve(vpath) = root.join(seg_0).join(seg_1)...`. `VPath` segments never
-/// contain path separators (see [`VfsName`]), so ordinary traversal through
-/// this API cannot escape `root` by construction. A defensive check still
-/// rejects any segment that is literally `".."` — `VPath::parse` does not
-/// collapse dot segments, so `VPath::parse("/a/../b")` yields the literal
-/// segments `["a", "..", "b"]` — with a typed [`VfsError`] rather than
-/// silently joining it into the resolved path.
+/// `resolve(vpath) = root.join(seg_0).join(seg_1)...`. A segment is not
+/// guaranteed to be one filename: a remote listing can name an entry
+/// `C:\x` or `../x`, and `VPath::parse("/a/../b")` keeps the literal
+/// segments `["a", "..", "b"]`. [`check_segment`] refuses those with a typed
+/// [`VfsError`] before they are joined, so no segment can leave `root`.
 pub struct LocalProvider {
     sync_prefix: Option<VPath>,
     root: PathBuf,
@@ -1600,8 +1598,8 @@ impl LocalProvider {
                 };
                 let src_os = src_name.as_os_str();
                 let dst_os = dst_name.as_os_str();
-                if src_os == OsStr::new("..")
-                    || dst_os == OsStr::new("..")
+                if check_segment(src_os, item.source).is_err()
+                    || check_segment(dst_os, item.dest).is_err()
                     || is_staging_name(src_os)
                     || is_staging_name(dst_os)
                 {
@@ -2954,14 +2952,43 @@ fn sync_relative<'a>(
     }
 }
 
+/// True when `segment` is exactly one path component on this OS, so joining
+/// it to a directory names an entry of that directory. A separator, a drive
+/// prefix or a root would instead walk elsewhere or replace the base path
+/// (F55). `.` stays allowed: it goes nowhere, and typed paths contain it.
+fn is_one_component(segment: &OsStr) -> bool {
+    use std::path::Component;
+    let mut components = Path::new(segment).components();
+    matches!(
+        components.next(),
+        Some(first @ (Component::Normal(_) | Component::CurDir)) if first.as_os_str() == segment
+    ) && components.next().is_none()
+}
+
+/// Refuse a segment that would not name an entry of the directory it is
+/// joined to. `path` is the whole path, for the message.
+fn check_segment(segment: &OsStr, path: &VPath) -> Result<()> {
+    if segment == OsStr::new("..") {
+        return Err(VfsError::Other {
+            message: format!("path traversal segment '..' rejected in {}", path.display()),
+        });
+    }
+    if !is_one_component(segment) {
+        return Err(VfsError::InvalidInput {
+            message: format!(
+                "{:?} is not a usable file name here, so {} was refused",
+                segment.to_string_lossy(),
+                path.display()
+            ),
+        });
+    }
+    Ok(())
+}
+
 fn resolve_from_root(root: &Path, path: &VPath) -> Result<PathBuf> {
     let mut real = root.to_path_buf();
     for segment in path.segments() {
-        if segment.as_os_str() == OsStr::new("..") {
-            return Err(VfsError::Other {
-                message: format!("path traversal segment '..' rejected in {}", path.display()),
-            });
-        }
+        check_segment(segment.as_os_str(), path)?;
         if is_staging_name(segment.as_os_str()) {
             return Err(VfsError::NotFound {
                 path: path.display(),
@@ -4121,14 +4148,7 @@ impl VfsProvider for LocalProvider {
                         });
                     };
                     let leaf_os = leaf.as_os_str();
-                    if leaf_os == OsStr::new("..") {
-                        return Err(VfsError::Other {
-                            message: format!(
-                                "path traversal segment '..' rejected in {}",
-                                path.display()
-                            ),
-                        });
-                    }
+                    check_segment(leaf_os, path)?;
                     if is_staging_name(leaf_os) {
                         return Err(VfsError::NotFound {
                             path: path.display(),
@@ -4436,8 +4456,8 @@ impl VfsProvider for LocalProvider {
                 };
                 let src_os = src_name.as_os_str();
                 let dst_os = dst_name.as_os_str();
-                if src_os == OsStr::new("..")
-                    || dst_os == OsStr::new("..")
+                if check_segment(src_os, item.source).is_err()
+                    || check_segment(dst_os, item.dest).is_err()
                     || is_staging_name(src_os)
                     || is_staging_name(dst_os)
                 {
