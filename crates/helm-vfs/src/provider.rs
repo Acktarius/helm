@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
+use helm_platform::file_attrs::FileFacts;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Maximum number of watch events buffered in a [`WatchStream`] channel.
@@ -1077,6 +1078,11 @@ pub trait WriteSink: Send {
     /// mid-file and asked to publish anyway.
     fn write_chunk(&mut self, buf: &[u8]) -> Result<usize>;
 
+    /// Give the staged file its source's modified time and flags, after the
+    /// last byte and before publication. Best effort: a sink that cannot does
+    /// nothing, as a copy without them is still a copy.
+    fn carry_file_facts(&mut self, _facts: FileFacts) {}
+
     /// Publish every byte accepted so far, atomically, at the destination.
     ///
     /// On success the destination is observable with exactly those bytes. On
@@ -1159,6 +1165,12 @@ pub trait ReadSource: Send {
     fn mutation_proof(&mut self) -> Option<MutationProof> {
         None
     }
+
+    /// The modified time and flags a copy of this file should carry, where the
+    /// open source can say.
+    fn file_facts(&self) -> Option<FileFacts> {
+        None
+    }
 }
 
 /// A cancellation check that may run on an archive indexing worker.
@@ -1219,6 +1231,11 @@ impl ReadHandle {
         self.source.mutation_proof()
     }
 
+    /// See [`ReadSource::file_facts`].
+    pub fn file_facts(&self) -> Option<FileFacts> {
+        self.source.file_facts()
+    }
+
     /// Drain the handle to end of stream.
     ///
     /// Convenience for tests and small files; the streaming [`Self::read`] is
@@ -1252,6 +1269,10 @@ impl ReadSource for ReadHandle {
 
     fn mutation_proof(&mut self) -> Option<MutationProof> {
         ReadHandle::mutation_proof(self)
+    }
+
+    fn file_facts(&self) -> Option<FileFacts> {
+        ReadHandle::file_facts(self)
     }
 }
 
@@ -1357,6 +1378,11 @@ impl WriteHandle {
             rest = &rest[accepted..];
         }
         Ok(())
+    }
+
+    /// See [`WriteSink::carry_file_facts`].
+    pub fn carry_file_facts(&mut self, facts: FileFacts) {
+        self.sink.carry_file_facts(facts);
     }
 
     /// Publish the accepted bytes atomically at the destination.

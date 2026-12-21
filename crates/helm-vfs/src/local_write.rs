@@ -45,6 +45,8 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use helm_platform::file_attrs::FileFacts;
+
 use crate::error::{Result, VfsError};
 use crate::local::{acquire_shared_mutation_lock, BoundRoot, MutationLock};
 use crate::local_undo::is_owned_internal_path;
@@ -492,6 +494,10 @@ impl ReadSource for LocalReadSource {
     fn mutation_proof(&mut self) -> Option<crate::MutationProof> {
         self.proof.take()?.finish(&self.file, self.offset)
     }
+
+    fn file_facts(&self) -> Option<FileFacts> {
+        self.file.metadata().ok().map(|meta| FileFacts::of(&meta))
+    }
 }
 
 /// Accepts bytes into a staging file and publishes it by rename.
@@ -605,6 +611,12 @@ impl WriteSink for StagedFile {
             record_proof_hashed(accepted);
         }
         Ok(accepted)
+    }
+
+    fn carry_file_facts(&mut self, facts: FileFacts) {
+        if let Some(file) = &self.file {
+            let _ = facts.apply(file);
+        }
     }
 
     fn finish(&mut self) -> Result<()> {
@@ -820,6 +832,12 @@ impl WriteSink for DirectFile {
         file.write(buf).map_err(|err| VfsError::Io {
             message: format!("write {}: {err}", self.dest_vpath.display()),
         })
+    }
+
+    fn carry_file_facts(&mut self, facts: FileFacts) {
+        if let Some(file) = &self.file {
+            let _ = facts.apply(file);
+        }
     }
 
     fn finish(&mut self) -> Result<()> {

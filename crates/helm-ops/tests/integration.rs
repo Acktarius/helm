@@ -13,6 +13,7 @@ mod backup_cleanup;
 mod change_attributes;
 mod collision_facts;
 mod conflicts;
+mod copy_keeps_dates_and_flags;
 mod copy_path_negotiation;
 mod crash;
 mod crash_batch;

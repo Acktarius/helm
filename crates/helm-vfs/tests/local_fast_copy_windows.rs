@@ -1,9 +1,8 @@
 //! `LocalProvider` fast copy on Windows runs `CopyFileExW` into the staged
 //! artefact (design D2 of `copy-engine-throughput`).
 //!
-//! What only the native mechanism produces is what these tests look for: the
-//! source's last-write time and read-only attribute arrive on the copy
-//! (`CopyFileExW` carries both; a byte stream carries neither). Around that,
+//! The source's last-write time and read-only attribute must arrive on the
+//! copy, as `CopyFileExW` and every other local path carry them. Around that,
 //! the staged-then-publish contract must hold exactly as it did for the stream
 //! copy it replaces: segment-cadence progress, a cancel that leaves neither a
 //! staging file nor a destination, a no-replace refusal that removes its

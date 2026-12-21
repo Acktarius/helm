@@ -43,6 +43,39 @@ pub struct WindowsAttrs {
     pub archive: bool,
 }
 
+/// What a copy carries besides the bytes: the modified time and, on Windows,
+/// the read-only, hidden and system flags, as the platform's own copy does.
+#[derive(Debug, Clone, Copy)]
+pub struct FileFacts {
+    modified: Option<std::time::SystemTime>,
+    #[cfg(windows)]
+    flags: u32,
+}
+
+impl FileFacts {
+    pub fn of(source: &std::fs::Metadata) -> Self {
+        Self {
+            modified: source.modified().ok(),
+            #[cfg(windows)]
+            flags: windows_impl::carried_flags(source),
+        }
+    }
+
+    /// Set them on the open copy. Works through the handle, so the copy may
+    /// still be written and renamed through it once it is read-only. Flags are
+    /// best effort (some drives refuse them); the result is the time's.
+    pub fn apply(self, copy: &std::fs::File) -> io::Result<()> {
+        #[cfg(windows)]
+        if self.flags != 0 {
+            let _ = windows_impl::set_open_flags(copy, self.flags);
+        }
+        match self.modified {
+            Some(modified) => copy.set_modified(modified),
+            None => Err(io::ErrorKind::Unsupported.into()),
+        }
+    }
+}
+
 /// Validate that any supplied Unix epoch timestamps can be represented by the
 /// current platform before performing any mutation.
 pub fn validate_times(atime: Option<i64>, mtime: Option<i64>) -> io::Result<()> {
@@ -197,14 +230,38 @@ mod windows_impl {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{
-        GetFileAttributesW, SetFileAttributesW, SetFileTime, FILE_ATTRIBUTE_ARCHIVE,
-        FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
-        FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
-        INVALID_FILE_ATTRIBUTES,
+        FileBasicInfo, GetFileAttributesW, SetFileAttributesW, SetFileInformationByHandle,
+        SetFileTime, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
+        FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM, FILE_BASIC_INFO, FILE_FLAGS_AND_ATTRIBUTES,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, INVALID_FILE_ATTRIBUTES,
     };
 
     use super::{unix_secs_to_filetime, WindowsAttrs, WindowsAttrsPatch};
+
+    pub(super) fn carried_flags(source: &std::fs::Metadata) -> u32 {
+        use std::os::windows::fs::MetadataExt as _;
+        source.file_attributes()
+            & (FILE_ATTRIBUTE_READONLY.0 | FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0)
+    }
+
+    pub(super) fn set_open_flags(file: &std::fs::File, flags: u32) -> io::Result<()> {
+        // Zero times mean "leave unchanged". A new file is due for archiving.
+        let info = FILE_BASIC_INFO {
+            FileAttributes: flags | FILE_ATTRIBUTE_ARCHIVE.0,
+            ..Default::default()
+        };
+        // SAFETY: the handle is open and `info` matches `FileBasicInfo`.
+        unsafe {
+            SetFileInformationByHandle(
+                HANDLE(file.as_raw_handle()),
+                FileBasicInfo,
+                std::ptr::from_ref(&info).cast(),
+                std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+            )
+        }
+        .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))
+    }
 
     fn encode_wide_path(path: &Path) -> io::Result<Vec<u16>> {
         let mut units: Vec<u16> = path.as_os_str().encode_wide().collect();

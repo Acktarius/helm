@@ -703,6 +703,18 @@ When a local copy requests a strong mutation proof and falls within the small-fi
 - **THEN** `fast_copy` succeeds with `Some(MutationProof)` matching the destination content
 - **AND** the published file preserves the source's last-write time and remains undoable
 
+### Requirement: Local copies carry the modified time and Windows flags
+A copy between local folders MUST carry the source's last-write time and, on Windows, its read-only, hidden and system flags, whichever way the bytes travel: one file or a parallel batch, small or large, plain, verified, throttled or part of a move to another drive. Flags are best effort where the destination drive refuses them. After its copy succeeds, a move to another drive MUST remove a read-only source rather than leave it in both places; if that removal still fails, the source keeps its read-only flag. A plain permanent delete of a read-only file stays refused.
+
+#### Scenario: A verified copy matches a plain one
+- **WHEN** a job with verification copies plain, read-only and hidden files of any size between two local folders
+- **THEN** each copy has its source's last-write time and flags
+- **AND** undo removes every copy, read-only ones included
+
+#### Scenario: A read-only file moves to another drive
+- **WHEN** a read-only file is moved to another local drive
+- **THEN** the job completes with the file only at the destination, still read-only
+
 ### Requirement: Cancellable delete scan and linear watch/trash scaling
 Recursive delete planning MUST observe its stop/cancel predicate during traversal. Watch-patch batches over large listings MUST resolve names in O(k + n) rather than O(k * n). Linux Trash receipt discovery MUST index before/after inventories once per group rather than scanning per item.
 

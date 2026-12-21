@@ -773,14 +773,7 @@ fn execute_item_inner(
             execute_copy(item, ctx, recovered_in_flight && verify.is_none(), verify)
         }
         ItemAction::MoveEntry => execute_move(item, ctx, verify),
-        ItemAction::Remove | ItemAction::RemoveEmptySourceDir => match ctx.provider.delete(
-            item.target(),
-            if item.is_directory_step() || item.action() == ItemAction::RemoveEmptySourceDir {
-                DeleteMode::EmptyDirectory
-            } else {
-                DeleteMode::Single
-            },
-        ) {
+        ItemAction::Remove | ItemAction::RemoveEmptySourceDir => match remove_entry(item, ctx) {
             Ok(()) => Executed::Done {
                 bytes: item.bytes(),
                 mutations: if item.is_guarded() {
@@ -1911,6 +1904,40 @@ fn free_name_beside(provider: &dyn VfsProvider, target: &VPath) -> Option<VPath>
 /// How far the rename policy counts before giving up and reporting instead.
 const MAX_RENAME_ATTEMPTS: u32 = 1000;
 
+fn remove_entry(item: &PlanItem, ctx: &ItemContext<'_>) -> Result<(), VfsError> {
+    let target = item.target();
+    if item.is_directory_step() || item.action() == ItemAction::RemoveEmptySourceDir {
+        return ctx.provider.delete(target, DeleteMode::EmptyDirectory);
+    }
+    let refused = match ctx.provider.delete(target, DeleteMode::Single) {
+        Err(error @ VfsError::AccessDenied { .. }) if item.is_guarded() => error,
+        outcome => return outcome,
+    };
+    // The source of a move, already copied. A rename moves a read-only file
+    // without asking, so moving it to another drive must not stop here and
+    // leave it in both places. A plain delete of one is still refused.
+    let read_only = |read_only| helm_vfs::SetAttributesRequest {
+        read_only: Some(read_only),
+        ..Default::default()
+    };
+    let is_read_only = ctx.provider.metadata(target).is_ok_and(|found| {
+        found.file_type == FileType::File && found.attributes.readonly == Some(true)
+    });
+    if !is_read_only
+        || ctx
+            .provider
+            .set_attributes(target, &read_only(false))
+            .is_err()
+    {
+        return Err(refused);
+    }
+    ctx.provider
+        .delete(target, DeleteMode::Single)
+        .inspect_err(|_| {
+            let _ = ctx.provider.set_attributes(target, &read_only(true));
+        })
+}
+
 fn replace_file_with_directory(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
     if let Err(error) = ctx.provider.delete(item.target(), DeleteMode::Single) {
         return Executed::Failed(error);
@@ -2871,6 +2898,9 @@ fn copy_bytes_generic(
                 sink(moved);
             }
         }
+    }
+    if let Some(facts) = reader.file_facts() {
+        writer.carry_file_facts(facts);
     }
     // Dropping `writer` on any `?` above abandons the staged content, leaving
     // the destination exactly as it was — the guarantee `WriteHandle` enforces

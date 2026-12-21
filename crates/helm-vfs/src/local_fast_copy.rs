@@ -11,7 +11,8 @@ use std::fs;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+
+use helm_platform::file_attrs::FileFacts;
 
 use crate::error::{Result, VfsError};
 use crate::local::{acquire_shared_mutation_lock, BoundRoot, RootMutationLock};
@@ -243,7 +244,7 @@ fn fast_copy_small_with_proof(
                 .to_owned(),
         });
     }
-    let mtime = meta.modified().ok();
+    let facts = FileFacts::of(&meta);
 
     let mut hasher = crate::local_undo::file_proof_hasher();
     let (staged, copied) = with_small_copy_buffer(usize::try_from(len).unwrap_or(0), |bytes| {
@@ -266,9 +267,7 @@ fn fast_copy_small_with_proof(
                 message: format!("write staged copy of {}: {err}", dest_vpath.display()),
             });
         }
-        if let Some(mtime) = mtime {
-            let _ = staged.set_modified(mtime);
-        }
+        let _ = facts.apply(&staged);
         Ok((staged, bytes.len() as u64))
     })?;
 
@@ -570,7 +569,7 @@ fn fast_copy_batch_siblings_inner(
             ));
             continue;
         }
-        let mtime = meta.modified().ok();
+        let facts = FileFacts::of(&meta);
         let staging = dst_parent_os.join(staging_basename(item.staging_tag));
         let mut hasher = opts
             .require_proof
@@ -645,7 +644,7 @@ fn fast_copy_batch_siblings_inner(
                         ),
                     });
                 }
-                let mtime_pinned = mtime.is_some_and(|t| staged.set_modified(t).is_ok());
+                let mtime_pinned = facts.apply(&staged).is_ok();
                 if let (Some(expected_digest), Some((digest_fn, _))) =
                     (source_digest, verified.as_ref())
                 {
@@ -975,7 +974,7 @@ fn copy_one_direct_small(
             message: "file exceeds small-file batch limit".to_owned(),
         });
     }
-    let mtime = meta.modified().ok();
+    let facts = FileFacts::of(&meta);
     let copied = with_small_copy_buffer(usize::try_from(len).unwrap_or(0), |bytes| {
         source.read_to_end(bytes).map_err(|err| VfsError::Io {
             message: format!("read source {}: {err}", source_os.display()),
@@ -993,9 +992,7 @@ fn copy_one_direct_small(
                 message: format!("write {}: {err}", dest_vpath.display()),
             });
         }
-        if let Some(mtime) = mtime {
-            let _ = dst.set_modified(mtime);
-        }
+        let _ = facts.apply(&dst);
         drop(dst);
         Ok(bytes.len() as u64)
     })?;
@@ -1073,7 +1070,7 @@ fn windows_fast_copy_direct(
         }
         let len = meta.len();
         if len <= SMALL_FILE_READ_WRITE_MAX_BYTES {
-            let mtime = meta.modified().ok();
+            let facts = FileFacts::of(&meta);
             let copied = with_small_copy_buffer(usize::try_from(len).unwrap_or(0), |bytes| {
                 source.read_to_end(bytes).map_err(|err| VfsError::Io {
                     message: format!("read source {}: {err}", source_os.display()),
@@ -1091,9 +1088,7 @@ fn windows_fast_copy_direct(
                         message: format!("write {}: {err}", dest_vpath.display()),
                     });
                 }
-                if let Some(mtime) = mtime {
-                    let _ = dst.set_modified(mtime);
-                }
+                let _ = facts.apply(&dst);
                 drop(dst);
                 Ok(bytes.len() as u64)
             })?;
@@ -1725,9 +1720,9 @@ fn windows_fast_copy(
         })?;
         let len = meta.len();
         if len <= SMALL_FILE_READ_WRITE_MAX_BYTES {
-            let mtime = meta.modified().ok();
+            let facts = FileFacts::of(&meta);
             return windows_read_write(
-                source, len, mtime, source_os, staging, dest_vpath, on_segment,
+                source, len, facts, source_os, staging, dest_vpath, on_segment,
             );
         }
     }
@@ -1782,13 +1777,13 @@ fn windows_fast_copy(
 /// `create_new`, like `CopyFileExW`'s fail-if-exists: a staging-name
 /// collision is an error, never an overwrite. The file is closed before the
 /// one progress tick, so a cancel there leaves the caller a closed staging
-/// file to remove. Neither attributes nor the last-write time are carried
-/// (a streamed copy carries neither either; F3), and there is no fsync (D1).
+/// file to remove. The last-write time and flags are carried as `CopyFileExW`
+/// carries them (F3), and there is no fsync (D1).
 #[cfg(windows)]
 fn windows_read_write(
     mut source: fs::File,
     len: u64,
-    mtime: Option<SystemTime>,
+    facts: FileFacts,
     source_os: &Path,
     staging: &Path,
     dest_vpath: &VPath,
@@ -1812,9 +1807,7 @@ fn windows_read_write(
         staged.write_all(bytes).map_err(|err| VfsError::Io {
             message: format!("write staged copy of {}: {err}", dest_vpath.display()),
         })?;
-        if let Some(mtime) = mtime {
-            let _ = staged.set_modified(mtime);
-        }
+        let _ = facts.apply(&staged);
         drop(staged);
         Ok(bytes.len() as u64)
     })?;
