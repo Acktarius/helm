@@ -4,6 +4,8 @@ mod ftp;
 mod tests;
 mod webdav;
 
+use helm_platform::file_attrs::FileFacts;
+
 use crate::{
     Capabilities, DeleteMode, DirEntry, FileType, ListOptions, ListingStream, Metadata,
     ProviderKind, ReadHandle, ReadSource, RenameOptions, Result, VPath, VfsError, VfsProvider,
@@ -217,6 +219,10 @@ impl ReadSource for Download {
                 }
             }
         }
+    }
+
+    fn file_facts(&self) -> Option<FileFacts> {
+        FileFacts::modified_at(self.info.mtime?)
     }
 }
 

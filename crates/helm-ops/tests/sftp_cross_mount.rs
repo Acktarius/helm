@@ -93,6 +93,12 @@ fn sftp_to_local_copy_settles_with_matching_bytes() {
     let local = tempfile::tempdir().expect("local tempdir");
     let server = FixtureServer::start(&[("payload.bin", FixtureNode::File(MARKER))]);
     let vfs = cross_mount(local.path(), &server);
+    let dated = helm_vfs::SetAttributesRequest {
+        mtime: Some(1_000_000_000),
+        ..Default::default()
+    };
+    vfs.set_attributes(&vp("/remote/payload.bin"), &dated)
+        .expect("date the file on the server");
     let engine = Engine::new(Arc::clone(&vfs), |_| {});
 
     let id = engine
@@ -120,6 +126,8 @@ fn sftp_to_local_copy_settles_with_matching_bytes() {
         MARKER,
         "destination bytes must match the SFTP source fixture"
     );
+    let copied = vfs.metadata(&vp("/local/payload.bin")).expect("metadata");
+    assert_eq!(copied.mtime, dated.mtime, "a download keeps the date (F3)");
 }
 
 /// Engine Local→SFTP copy survives a fixture disconnect that lands mid-transfer.

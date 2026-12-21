@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use helm_platform::file_attrs::FileFacts;
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::{OpenFlags, StatusCode};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
@@ -377,7 +378,7 @@ impl VfsProvider for SftpProvider {
         }
         let remote = self.remote_path(path)?;
         let display = path.display();
-        let file = self.conn.run_with_reconnect(|| {
+        let (file, modified) = self.conn.run_with_reconnect(|| {
             self.conn.runtime().block_on(async {
                 let guard = self.conn.lock().await?;
                 let state = SftpConnection::session_ref(&guard)?;
@@ -391,10 +392,13 @@ impl VfsProvider for SftpProvider {
                         path: path.display(),
                     });
                 }
+                // A link's own date says nothing about the file behind it.
+                let modified = attrs.mtime.filter(|_| !attrs.is_symlink());
                 state
                     .sftp
                     .open(&remote)
                     .await
+                    .map(|file| (file, modified.map(i64::from)))
                     .map_err(|err| Self::map_sftp_err(err, path))
             })
         })?;
@@ -405,6 +409,7 @@ impl VfsProvider for SftpProvider {
             remote_path: remote,
             path_display: display,
             offset: 0,
+            modified,
         })))
     }
 
@@ -1071,6 +1076,8 @@ struct SftpReadSource {
     remote_path: String,
     path_display: String,
     offset: u64,
+    /// Unix seconds, as the server reported it when the file was opened.
+    modified: Option<i64>,
 }
 
 impl SftpReadSource {
@@ -1132,6 +1139,10 @@ impl ReadSource for SftpReadSource {
             }
             Err(err) => Err(err),
         }
+    }
+
+    fn file_facts(&self) -> Option<FileFacts> {
+        FileFacts::modified_at(self.modified?)
     }
 }
 
@@ -1427,6 +1438,7 @@ impl WriteSink for SftpWriteSink {
             remote_path: self.staging_remote.clone(),
             path_display: self.path_display.clone(),
             offset: 0,
+            modified: None,
         };
         let verdict = check(&mut reader);
         let close = self.conn.runtime().block_on(await_io(

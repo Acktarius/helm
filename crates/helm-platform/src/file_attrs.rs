@@ -61,6 +61,19 @@ impl FileFacts {
         }
     }
 
+    /// A source that reports only a time, in Unix seconds: a file on a server.
+    /// Zero is what servers send when they do not know, not a date in 1970.
+    pub fn modified_at(unix_seconds: i64) -> Option<Self> {
+        let since_epoch = u64::try_from(unix_seconds).ok().filter(|&s| s != 0)?;
+        let modified =
+            std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(since_epoch))?;
+        Some(Self {
+            modified: Some(modified),
+            #[cfg(windows)]
+            flags: 0,
+        })
+    }
+
     /// Set them on the open copy. Works through the handle, so the copy may
     /// still be written and renamed through it once it is read-only. Flags are
     /// best effort (some drives refuse them); the result is the time's.
