@@ -1468,7 +1468,9 @@ mod tests {
 
     #[test]
     fn app_focused_reprobes_settled_tab_and_emits_listing_event_without_workspace_query() {
-        use crate::workspace::TaggedEvent;
+        use super::super::events::test_support::{poll_for_tagged_event, POLL_TICK, POLL_WITHIN};
+        use crate::session::ListingUpdated;
+        use crate::workspace::{TaggedEvent, WorkspaceEvent};
 
         let dir = tempfile::tempdir().expect("tempdir");
         let work = dir.path().join("work");
@@ -1495,9 +1497,9 @@ mod tests {
         let active_tab = snap.left.tabs[0].tab;
         assert!(!snap.left.tabs[0].git_quick_actions_available);
 
-        // Subscribe to workspace events and drain any prior enumeration events.
+        // Subscribe before triggering `AppFocused` so the bus delivers the
+        // synthetic VCS availability notification to this subscriber.
         let sub = ws.subscribe();
-        while sub.try_recv().is_some() {}
 
         // Simulate `git init` externally, then `AppFocused` with NO follow-up Query::Workspace.
         fs::create_dir_all(work.join(".git")).expect(".git");
@@ -1508,15 +1510,22 @@ mod tests {
             "AppFocused must immediately re-probe settled active tabs"
         );
 
-        let mut saw_listing_for_tab = false;
-        while let Some(ev) = sub.try_recv() {
-            if matches!(ev, TaggedEvent::Listing { tab, .. } if tab == active_tab) {
-                saw_listing_for_tab = true;
-            }
-        }
+        let notified = poll_for_tagged_event(&sub, POLL_WITHIN, POLL_TICK, |ev| {
+            matches!(
+                ev,
+                TaggedEvent::Listing {
+                    tab,
+                    event: WorkspaceEvent::Listing(ListingUpdated {
+                        generation: 0,
+                        total: 0,
+                    }),
+                    ..
+                } if *tab == active_tab
+            )
+        });
         assert!(
-            saw_listing_for_tab,
-            "AppFocused must notify the workspace bus when VCS quick-action availability changes"
+            notified.is_some(),
+            "AppFocused must notify the workspace bus with a synthetic listing event when VCS quick-action availability changes"
         );
 
         // Next workspace snapshot reflects the newly discovered Git repo without another probe.
