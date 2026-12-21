@@ -206,16 +206,33 @@ impl BulkDirReader {
         mut map: impl FnMut(RawRecordView<'_>) -> Option<T>,
     ) -> io::Result<bool> {
         let initial_len = out.len();
+        while self.next_kernel_batch_raw_into(out, &mut map)? {
+            if out.len() > initial_len {
+                return Ok(true);
+            }
+        }
+        Ok(out.len() > initial_len)
+    }
+
+    /// Executes at most one kernel directory query, mapping each record through
+    /// `map` into `out`. Returns `Ok(true)` when a kernel batch was processed
+    /// (even if `map` filtered out every record, so callers can observe
+    /// cancellation and record progress) and `Ok(false)` at EOF.
+    pub fn next_kernel_batch_raw_into<T>(
+        &mut self,
+        out: &mut Vec<T>,
+        mut map: impl FnMut(RawRecordView<'_>) -> Option<T>,
+    ) -> io::Result<bool> {
         loop {
             match std::mem::replace(&mut self.position, Position::End) {
                 Position::End => {
                     self.release_buffer();
-                    return Ok(out.len() > initial_len);
+                    return Ok(false);
                 }
                 Position::Query => match self.query() {
                     Ok(Position::End) => {
                         self.release_buffer();
-                        return Ok(out.len() > initial_len);
+                        return Ok(false);
                     }
                     Ok(position) => self.position = position,
                     Err(error) => {
@@ -241,9 +258,7 @@ impl BulkDirReader {
                         }
                         offset += next;
                     }
-                    if out.len() > initial_len {
-                        return Ok(true);
-                    }
+                    return Ok(true);
                 }
             }
         }
@@ -251,17 +266,34 @@ impl BulkDirReader {
 
     /// Visit every remaining record in the directory with zero filename heap
     /// allocations unless the callback explicitly calls [`RawRecordView::to_raw_entry`].
-    pub fn for_each_raw(&mut self, mut visit: impl FnMut(RawRecordView<'_>)) -> io::Result<()> {
+    pub fn for_each_raw(&mut self, visit: impl FnMut(RawRecordView<'_>)) -> io::Result<()> {
+        let never_cancel = std::sync::atomic::AtomicBool::new(false);
+        self.for_each_raw_cancellable(&never_cancel, visit)
+            .map(|_| ())
+    }
+
+    /// Like [`Self::for_each_raw`], checking `cancel` between every kernel
+    /// directory batch so large or slow folders abort promptly. Returns
+    /// `Ok(true)` when finished normally, or `Ok(false)` when cancelled.
+    pub fn for_each_raw_cancellable(
+        &mut self,
+        cancel: &std::sync::atomic::AtomicBool,
+        mut visit: impl FnMut(RawRecordView<'_>),
+    ) -> io::Result<bool> {
         loop {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                self.release_buffer();
+                return Ok(false);
+            }
             match std::mem::replace(&mut self.position, Position::End) {
                 Position::End => {
                     self.release_buffer();
-                    return Ok(());
+                    return Ok(true);
                 }
                 Position::Query => match self.query() {
                     Ok(Position::End) => {
                         self.release_buffer();
-                        return Ok(());
+                        return Ok(true);
                     }
                     Ok(position) => self.position = position,
                     Err(error) => {

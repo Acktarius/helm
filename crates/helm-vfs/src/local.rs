@@ -3498,6 +3498,7 @@ impl VfsProvider for LocalProvider {
         path: &VPath,
         check_volume: bool,
         root_dev: Option<u64>,
+        cancel: &std::sync::atomic::AtomicBool,
     ) -> Option<Result<crate::provider::DirSummary>> {
         #[cfg(windows)]
         {
@@ -3516,7 +3517,7 @@ impl VfsProvider for LocalProvider {
             let mut own_bytes = 0u64;
             let mut child_dirs = Vec::new();
             let mut excluded = Vec::new();
-            let visit_res = reader.for_each_raw(|view| {
+            let visit_res = reader.for_each_raw_cancellable(cancel, |view| {
                 // Only dotfiles can match Helm's `.helm-staging.*` / `.helm-undo-*`
                 // internal prefixes; ordinary files skip filename allocation entirely.
                 let is_dot = view.name_wide.first() == Some(&(b'.' as u16));
@@ -3553,11 +3554,14 @@ impl VfsProvider for LocalProvider {
                 }
             });
             match visit_res {
-                Ok(()) => Some(Ok(crate::provider::DirSummary {
+                Ok(true) => Some(Ok(crate::provider::DirSummary {
                     own_bytes,
                     child_dirs,
                     excluded,
                     read_error: false,
+                })),
+                Ok(false) => Some(Err(VfsError::Other {
+                    message: "directory summary cancelled".to_owned(),
                 })),
                 Err(err) if reader.queries() == 1 && is_bulk_query_unsupported(&err) => None,
                 Err(_) => Some(Ok(crate::provider::DirSummary {
@@ -3570,7 +3574,7 @@ impl VfsProvider for LocalProvider {
         }
         #[cfg(not(windows))]
         {
-            let _ = (path, check_volume, root_dev);
+            let _ = (path, check_volume, root_dev, cancel);
             None
         }
     }
@@ -5300,7 +5304,9 @@ fn windows_listing_chunk_filler(
             if let Some(read_dir) = fallback.as_mut() {
                 let start = out.len();
                 out.reserve(64);
+                let mut read_any = false;
                 for item in read_dir.by_ref().take(64) {
+                    read_any = true;
                     let mapped = entry_result_from_fs(item);
                     if mapped.as_ref().map_or(true, |entry| {
                         (!dirs_only
@@ -5313,24 +5319,36 @@ fn windows_listing_chunk_filler(
                         out.push(mapped);
                     }
                 }
-                if out.len() == start {
+                if !read_any {
                     done = true;
                     return false;
                 }
-                return true;
+                // Under `dirs_only`, yield even an empty filtered chunk so the
+                // pump/batch loop observes cancellation and updates progress on
+                // file-heavy folders.
+                if out.len() > start || dirs_only {
+                    return true;
+                }
+                continue;
             }
             let start = out.len();
-            let batch_result = reader.next_batch_raw_into(out, |view| {
-                if dirs_only
-                    && (view.attributes & FILE_ATTRIBUTE_DIRECTORY == 0)
-                    && !(view.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-                        && view.reparse_tag & NAME_SURROGATE != 0)
-                {
-                    return None;
-                }
-                let entry = raw_dir_entry_to_dir_entry(&dir, view.to_raw_entry());
-                is_listed_local_entry(&dir, &entry).then_some(Ok(entry))
-            });
+            let batch_result = if dirs_only {
+                reader.next_kernel_batch_raw_into(out, |view| {
+                    if (view.attributes & FILE_ATTRIBUTE_DIRECTORY == 0)
+                        && !(view.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                            && view.reparse_tag & NAME_SURROGATE != 0)
+                    {
+                        return None;
+                    }
+                    let entry = raw_dir_entry_to_dir_entry(&dir, view.to_raw_entry());
+                    is_listed_local_entry(&dir, &entry).then_some(Ok(entry))
+                })
+            } else {
+                reader.next_batch_raw_into(out, |view| {
+                    let entry = raw_dir_entry_to_dir_entry(&dir, view.to_raw_entry());
+                    is_listed_local_entry(&dir, &entry).then_some(Ok(entry))
+                })
+            };
             let queries = reader.queries();
             #[cfg(test)]
             windows_bulk_listing_tests::SMALL_BUFFER_QUERIES.with(|observed| {
@@ -5341,7 +5359,7 @@ fn windows_listing_chunk_filler(
             match batch_result {
                 Ok(true) => {
                     first = false;
-                    if out.len() > start {
+                    if out.len() > start || dirs_only {
                         return true;
                     }
                 }
@@ -7798,5 +7816,47 @@ mod windows_bulk_listing_tests {
         assert!(results[3].as_ref().unwrap().is_ok());
         assert!(!src.join("b.txt").exists());
         assert_eq!(fs::read(dst.join("b.txt")).unwrap(), b"beta");
+    }
+
+    #[test]
+    fn dirs_only_and_summarize_dir_match_list_and_preserve_cancellation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for i in 0..80 {
+            fs::write(dir.path().join(format!("file_{i:03}.txt")), b"12345").unwrap();
+        }
+        fs::write(dir.path().join(".dotfile"), b"77").unwrap();
+        fs::write(dir.path().join(".helm-staging.tag-abc.tmp"), b"999999").unwrap();
+        fs::create_dir(dir.path().join("z_dir")).unwrap();
+
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        let dirs_only_entries: Vec<_> = provider
+            .list(
+                &VPath::root(),
+                ListOptions {
+                    dirs_only: true,
+                    ..ListOptions::default()
+                },
+            )
+            .expect("dirs_only list")
+            .collect::<Result<Vec<_>>>()
+            .expect("dirs_only ok");
+        assert_eq!(dirs_only_entries.len(), 1);
+        assert_eq!(dirs_only_entries[0].name.display(), "z_dir");
+
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        if let Some(summary) = provider.summarize_dir(&VPath::root(), false, None, &cancel) {
+            let summary = summary.expect("summarize_dir ok");
+            // 80 files * 5 bytes + .dotfile (2 bytes); staging file excluded.
+            assert_eq!(summary.own_bytes, 80 * 5 + 2);
+            assert_eq!(summary.child_dirs.len(), 1);
+            assert_eq!(summary.child_dirs[0].display(), "z_dir");
+            assert!(!summary.read_error);
+        }
+
+        // Pre-cancelled summarize_dir must abort without returning Ok.
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        if let Some(summary) = provider.summarize_dir(&VPath::root(), false, None, &cancelled) {
+            assert!(summary.is_err(), "cancelled summarize_dir should abort");
+        }
     }
 }

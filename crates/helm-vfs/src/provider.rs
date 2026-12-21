@@ -3,8 +3,6 @@
 use std::path::PathBuf;
 #[cfg(feature = "soak-diag")]
 use std::sync::atomic::AtomicI64;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -1485,6 +1483,69 @@ impl std::fmt::Debug for TryRecvResult {
     }
 }
 
+struct WatchQueue {
+    buf: std::collections::VecDeque<Result<WatchEvent>>,
+    capacity: usize,
+    sender_count: usize,
+    overflow: bool,
+    terminated: bool,
+    woken: bool,
+    stream_closed: bool,
+}
+
+struct WatchChannel {
+    state: std::sync::Mutex<WatchQueue>,
+    cv: std::sync::Condvar,
+}
+
+impl WatchChannel {
+    fn new(capacity: usize) -> Arc<Self> {
+        Arc::new(Self {
+            state: std::sync::Mutex::new(WatchQueue {
+                buf: std::collections::VecDeque::new(),
+                capacity: capacity.max(1),
+                sender_count: 1,
+                overflow: false,
+                terminated: false,
+                woken: false,
+                stream_closed: false,
+            }),
+            cv: std::sync::Condvar::new(),
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, WatchQueue> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Non-blocking wakeup handle for a [`WatchStream`].
+///
+/// Calling [`Self::wake`] interrupts an active [`WatchStream::recv_timeout`]
+/// immediately without blocking on or dropping the stream's [`WatchGuard`].
+#[derive(Clone)]
+pub struct WatchWake {
+    channel: Arc<WatchChannel>,
+}
+
+impl std::fmt::Debug for WatchWake {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WatchWake").finish_non_exhaustive()
+    }
+}
+
+impl WatchWake {
+    /// Wake any thread currently waiting in [`WatchStream::recv_timeout`].
+    pub fn wake(&self) {
+        let mut q = self.channel.lock();
+        q.woken = true;
+        drop(q);
+        self.channel.cv.notify_all();
+    }
+}
+
 /// Producer handle used to emit [`WatchEvent`]s into a paired [`WatchStream`].
 ///
 /// Cloneable: hand copies to however many producer tasks/threads need to
@@ -1494,13 +1555,8 @@ impl std::fmt::Debug for TryRecvResult {
 /// Sends never block the producer: a full buffer drops the event and marks
 /// overflow so the consumer recovers via [`WatchEventKind::Rescan`] (see
 /// [`WATCH_CHANNEL_CAPACITY`]).
-#[derive(Clone)]
 pub struct WatchSender {
-    tx: SyncSender<Result<WatchEvent>>,
-    /// Set when a send finds the bounded buffer full — the paired stream
-    /// surfaces a synthetic `Rescan` on the next receive (after draining
-    /// any stale backlog). Shared with [`WatchStream`].
-    overflow: Arc<AtomicBool>,
+    channel: Arc<WatchChannel>,
     /// F77 diagnosis: shared (depth, peak) counters for the paired
     /// [`WatchStream`]'s internal channel — see that struct's `diag_*`
     /// methods. `#[cfg(feature = "soak-diag")]` only: no field, no atomic
@@ -1509,6 +1565,35 @@ pub struct WatchSender {
     diag_depth: Arc<AtomicI64>,
     #[cfg(feature = "soak-diag")]
     diag_peak: Arc<AtomicI64>,
+}
+
+impl Clone for WatchSender {
+    fn clone(&self) -> Self {
+        {
+            let mut q = self.channel.lock();
+            q.sender_count = q.sender_count.saturating_add(1);
+        }
+        Self {
+            channel: Arc::clone(&self.channel),
+            #[cfg(feature = "soak-diag")]
+            diag_depth: Arc::clone(&self.diag_depth),
+            #[cfg(feature = "soak-diag")]
+            diag_peak: Arc::clone(&self.diag_peak),
+        }
+    }
+}
+
+impl Drop for WatchSender {
+    fn drop(&mut self) {
+        let notify = {
+            let mut q = self.channel.lock();
+            q.sender_count = q.sender_count.saturating_sub(1);
+            q.sender_count == 0
+        };
+        if notify {
+            self.channel.cv.notify_all();
+        }
+    }
 }
 
 impl std::fmt::Debug for WatchSender {
@@ -1524,24 +1609,24 @@ impl WatchSender {
     /// an overflow flag is set so the consumer recovers with a `Rescan`
     /// rather than retaining unbounded backlog (F77).
     pub fn send(&self, event: Result<WatchEvent>) {
-        match self.tx.try_send(event) {
-            Ok(()) => {
-                // F77 diagnosis: only counts events that actually landed in the
-                // channel (a closed/full receiver drops the event, so it never
-                // occupies the buffer this counter measures).
-                #[cfg(feature = "soak-diag")]
-                {
-                    let depth = self.diag_depth.fetch_add(1, Ordering::Relaxed) + 1;
-                    self.diag_peak.fetch_max(depth, Ordering::Relaxed);
-                }
-            }
-            Err(TrySendError::Full(_)) => {
-                self.overflow.store(true, Ordering::Release);
-            }
-            Err(TrySendError::Disconnected(_)) => {
-                // Nobody is watching anymore; dropping is correct.
-            }
+        let mut q = self.channel.lock();
+        if q.stream_closed {
+            return;
         }
+        if q.buf.len() >= q.capacity {
+            q.overflow = true;
+            drop(q);
+            self.channel.cv.notify_one();
+            return;
+        }
+        q.buf.push_back(event);
+        #[cfg(feature = "soak-diag")]
+        {
+            let depth = self.diag_depth.fetch_add(1, Ordering::Relaxed) + 1;
+            self.diag_peak.fetch_max(depth, Ordering::Relaxed);
+        }
+        drop(q);
+        self.channel.cv.notify_one();
     }
 }
 
@@ -1553,7 +1638,7 @@ impl WatchSender {
 /// cleanup action (e.g. tearing down a `notify` watcher/thread) that runs
 /// exactly once, when the guard is dropped.
 pub struct WatchGuard {
-    terminated: Arc<AtomicBool>,
+    channel: Arc<WatchChannel>,
     cleanup: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -1576,7 +1661,11 @@ impl Drop for WatchGuard {
     fn drop(&mut self) {
         // Signal termination first: the stream must observe it regardless
         // of whether cleanup runs synchronously or panics.
-        self.terminated.store(true, Ordering::Release);
+        {
+            let mut q = self.channel.lock();
+            q.terminated = true;
+        }
+        self.channel.cv.notify_all();
         if let Some(cleanup) = self.cleanup.take() {
             cleanup();
         }
@@ -1591,10 +1680,7 @@ impl Drop for WatchGuard {
 /// the producer outruns the consumer, overflow collapses to a synthetic
 /// [`WatchEventKind::Rescan`] rather than growing memory with event count.
 pub struct WatchStream {
-    rx: Receiver<Result<WatchEvent>>,
-    terminated: Arc<AtomicBool>,
-    /// Shared with every [`WatchSender`]: set on `try_send` Full.
-    overflow: Arc<AtomicBool>,
+    channel: Arc<WatchChannel>,
     /// Optional guard folded into the stream's own lifetime (see
     /// [`Self::with_guard`]). Never read, only held: its `Drop` impl is the
     /// entire point.
@@ -1606,6 +1692,14 @@ pub struct WatchStream {
     diag_depth: Arc<AtomicI64>,
     #[cfg(feature = "soak-diag")]
     diag_peak: Arc<AtomicI64>,
+}
+
+impl Drop for WatchStream {
+    fn drop(&mut self) {
+        let mut q = self.channel.lock();
+        q.stream_closed = true;
+        q.buf.clear();
+    }
 }
 
 impl std::fmt::Debug for WatchStream {
@@ -1628,16 +1722,11 @@ impl WatchStream {
     /// truncated by the production cap, and by tests that need a tiny
     /// capacity to exercise overflow without sending thousands of events.
     pub fn channel_with_capacity(capacity: usize) -> (Self, WatchSender, WatchGuard) {
-        let capacity = capacity.max(1);
-        let (tx, rx) = mpsc::sync_channel(capacity);
-        let terminated = Arc::new(AtomicBool::new(false));
-        let overflow = Arc::new(AtomicBool::new(false));
+        let channel = WatchChannel::new(capacity);
         #[cfg(feature = "soak-diag")]
         let (diag_depth, diag_peak) = (Arc::new(AtomicI64::new(0)), Arc::new(AtomicI64::new(0)));
         let stream = Self {
-            rx,
-            terminated: Arc::clone(&terminated),
-            overflow: Arc::clone(&overflow),
+            channel: Arc::clone(&channel),
             _guard: None,
             #[cfg(feature = "soak-diag")]
             diag_depth: Arc::clone(&diag_depth),
@@ -1645,18 +1734,26 @@ impl WatchStream {
             diag_peak: Arc::clone(&diag_peak),
         };
         let sender = WatchSender {
-            tx,
-            overflow,
+            channel: Arc::clone(&channel),
             #[cfg(feature = "soak-diag")]
             diag_depth,
             #[cfg(feature = "soak-diag")]
             diag_peak,
         };
         let guard = WatchGuard {
-            terminated,
+            channel,
             cleanup: None,
         };
         (stream, sender, guard)
+    }
+
+    /// Non-blocking wakeup handle for interrupting [`Self::recv_timeout`]
+    /// from another thread without keeping the channel open or dropping
+    /// [`WatchGuard`] synchronously.
+    pub fn wake_handle(&self) -> WatchWake {
+        WatchWake {
+            channel: Arc::clone(&self.channel),
+        }
     }
 
     /// F77 diagnosis: current number of events sitting in this stream's
@@ -1722,115 +1819,93 @@ impl WatchStream {
         stream
     }
 
-    /// If overflow was signaled, drain any stale backlog and return a
-    /// synthetic `Rescan`. Returns `None` when no overflow is pending.
-    fn take_overflow_rescan(&self) -> Option<Result<WatchEvent>> {
-        if !self.overflow.swap(false, Ordering::AcqRel) {
-            return None;
+    /// Pop one item from the locked queue (preferring overflow Rescan over
+    /// buffered events), returning `None` when no event is currently ready.
+    fn pop_locked(&self, q: &mut WatchQueue) -> Option<Result<WatchEvent>> {
+        if q.overflow {
+            q.overflow = false;
+            let dropped = q.buf.len();
+            q.buf.clear();
+            for _ in 0..dropped {
+                self.diag_note_dequeue();
+            }
+            return Some(Ok(WatchEvent {
+                path: VPath::root(),
+                kind: WatchEventKind::Rescan,
+            }));
         }
-        // Rescan supersedes everything already buffered — discard it so
-        // memory returns to empty and the consumer does not apply stale
-        // per-path patches after (or before) the rescan.
-        while self.rx.try_recv().is_ok() {
-            self.diag_note_dequeue();
-        }
-        Some(Ok(WatchEvent {
-            path: VPath::root(),
-            kind: WatchEventKind::Rescan,
-        }))
+        let event = q.buf.pop_front()?;
+        self.diag_note_dequeue();
+        Some(event)
     }
 
     /// Blocking receive: the next event, or `None` once the stream has
     /// terminated (guard dropped / producer gone).
-    ///
-    /// Overflow recovery (`Rescan`) is preferred over buffered events when
-    /// the overflow flag is set. Otherwise buffered events are delivered in
-    /// order; termination is only observed once the buffer is drained, so it
-    /// never discards already-sent events (unless overflow discarded them).
     pub fn recv(&self) -> Option<Result<WatchEvent>> {
-        if let Some(rescan) = self.take_overflow_rescan() {
-            return Some(rescan);
-        }
-        match self.rx.try_recv() {
-            Ok(event) => {
-                self.diag_note_dequeue();
+        let mut q = self.channel.lock();
+        loop {
+            if let Some(event) = self.pop_locked(&mut q) {
                 return Some(event);
             }
-            Err(TryRecvError::Disconnected) => return None,
-            Err(TryRecvError::Empty) => {}
-        }
-        if self.terminated.load(Ordering::Acquire) {
-            // A late overflow set after the last drain still surfaces Rescan
-            // before we declare termination — only if something was lost.
-            if let Some(rescan) = self.take_overflow_rescan() {
-                return Some(rescan);
+            if q.terminated || q.sender_count == 0 {
+                return None;
             }
-            return None;
+            q = self
+                .channel
+                .cv
+                .wait(q)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
-        let event = self.rx.recv().ok();
-        if event.is_some() {
-            self.diag_note_dequeue();
-        }
-        // Producer may have overflowed while we blocked; prefer Rescan if so.
-        if self.overflow.load(Ordering::Acquire) {
-            // Put back? We already took an event. Deliver it; next recv sees
-            // overflow. Keeping order of one event then Rescan is fine.
-            return event;
-        }
-        event
-    }
-
-    /// Detach the cancellation guard from this stream so the caller can drop
-    /// it independently (e.g. on session drop) to disconnect the watch channel
-    /// immediately without waiting for the worker's idle timeout.
-    pub fn take_guard(&mut self) -> Option<WatchGuard> {
-        self._guard.take()
     }
 
     /// Non-blocking receive: never blocks, even while the stream is alive
     /// and no event is pending.
     pub fn try_recv(&self) -> TryRecvResult {
-        if let Some(rescan) = self.take_overflow_rescan() {
-            return TryRecvResult::Event(rescan);
+        let mut q = self.channel.lock();
+        if let Some(event) = self.pop_locked(&mut q) {
+            return TryRecvResult::Event(event);
         }
-        match self.rx.try_recv() {
-            Ok(event) => {
-                self.diag_note_dequeue();
-                TryRecvResult::Event(event)
-            }
-            Err(TryRecvError::Disconnected) => TryRecvResult::Terminated,
-            Err(TryRecvError::Empty) => {
-                if let Some(rescan) = self.take_overflow_rescan() {
-                    TryRecvResult::Event(rescan)
-                } else if self.terminated.load(Ordering::Acquire) {
-                    TryRecvResult::Terminated
-                } else {
-                    TryRecvResult::Empty
-                }
-            }
+        if q.terminated || q.sender_count == 0 {
+            TryRecvResult::Terminated
+        } else {
+            TryRecvResult::Empty
         }
     }
 
     /// Wait up to `timeout` for the next event, waking immediately when an
-    /// event arrives or the stream terminates.
+    /// event arrives, the stream terminates, or [`WatchWake::wake`] is called.
     pub fn recv_timeout(&self, timeout: std::time::Duration) -> TryRecvResult {
-        if let Some(rescan) = self.take_overflow_rescan() {
-            return TryRecvResult::Event(rescan);
-        }
-        match self.rx.recv_timeout(timeout) {
-            Ok(event) => {
-                self.diag_note_dequeue();
-                TryRecvResult::Event(event)
+        let deadline = std::time::Instant::now() + timeout;
+        let mut q = self.channel.lock();
+        loop {
+            if let Some(event) = self.pop_locked(&mut q) {
+                return TryRecvResult::Event(event);
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => TryRecvResult::Terminated,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                if let Some(rescan) = self.take_overflow_rescan() {
-                    TryRecvResult::Event(rescan)
-                } else if self.terminated.load(Ordering::Acquire) {
-                    TryRecvResult::Terminated
-                } else {
-                    TryRecvResult::Empty
+            if q.terminated || q.sender_count == 0 {
+                return TryRecvResult::Terminated;
+            }
+            if q.woken {
+                q.woken = false;
+                return TryRecvResult::Empty;
+            }
+            let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                return TryRecvResult::Empty;
+            };
+            let (guard, wait_res) = self
+                .channel
+                .cv
+                .wait_timeout(q, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            q = guard;
+            if wait_res.timed_out() {
+                if let Some(event) = self.pop_locked(&mut q) {
+                    return TryRecvResult::Event(event);
                 }
+                if q.terminated || q.sender_count == 0 {
+                    return TryRecvResult::Terminated;
+                }
+                q.woken = false;
+                return TryRecvResult::Empty;
             }
         }
     }
@@ -2787,8 +2862,9 @@ pub trait VfsProvider {
         path: &VPath,
         check_volume: bool,
         root_dev: Option<u64>,
+        cancel: &std::sync::atomic::AtomicBool,
     ) -> Option<Result<DirSummary>> {
-        let _ = (path, check_volume, root_dev);
+        let _ = (path, check_volume, root_dev, cancel);
         None
     }
 
@@ -3687,5 +3763,27 @@ mod staging_tag_tests {
         let path = VPath::parse("/anything").expect("valid path");
         let tag = StagingTag::new("t").expect("valid tag");
         assert!(NeverStages.discard_incomplete(&path, &tag).is_ok());
+    }
+
+    #[test]
+    fn watch_wake_interrupts_recv_timeout_without_dropping_guard_or_preventing_disconnect() {
+        let (stream, sender, _guard) = WatchStream::channel();
+        let wake = stream.wake_handle();
+        let handle = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let res = stream.recv_timeout(std::time::Duration::from_secs(5));
+            (res, started.elapsed(), stream)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        wake.wake();
+        let (res, elapsed, stream) = handle.join().expect("watch waiter joined");
+        assert!(matches!(res, TryRecvResult::Empty));
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "wake should interrupt recv_timeout promptly, took {elapsed:?}"
+        );
+        // Dropping sender must still terminate even while `wake` is alive.
+        drop(sender);
+        assert!(matches!(stream.try_recv(), TryRecvResult::Terminated));
     }
 }

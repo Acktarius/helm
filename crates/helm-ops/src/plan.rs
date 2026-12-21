@@ -1109,16 +1109,33 @@ fn scan_multi_rename(
     errors: &mut Vec<ScanError>,
 ) {
     let participants: HashSet<&VPath> = pairs.iter().map(|(from, _)| from).collect();
-    let batched = pairs.len() >= LISTING_BATCH_MIN;
-    type ParentListingCache = Option<(bool, HashMap<OsString, helm_vfs::Metadata>)>;
-    let mut parent_listings: HashMap<String, ParentListingCache> = HashMap::new();
-    let mut lookup_batched = |path: &VPath| -> Option<Option<helm_vfs::Metadata>> {
-        if !batched {
-            return None;
+    // Only batch-list a parent directory when at least 4 pairs touch that
+    // parent, preventing scattered selections from materializing dozens of
+    // huge unrelated directory maps, and key caches by native `VPath` (never
+    // lossy `display()`).
+    const MULTI_RENAME_PARENT_BATCH_MIN: usize = 4;
+    let mut parent_density: HashMap<VPath, usize> = HashMap::new();
+    for (from, to) in pairs {
+        if let Some((_, parent_segs)) = from.segments().split_last() {
+            *parent_density
+                .entry(VPath::from_segments(parent_segs.to_vec()))
+                .or_insert(0) += 1;
         }
+        if let Some((_, parent_segs)) = to.segments().split_last() {
+            *parent_density
+                .entry(VPath::from_segments(parent_segs.to_vec()))
+                .or_insert(0) += 1;
+        }
+    }
+    type ParentListingCache = Option<(bool, HashMap<OsString, helm_vfs::Metadata>)>;
+    let mut parent_listings: HashMap<VPath, ParentListingCache> = HashMap::new();
+    let mut lookup_batched = |path: &VPath| -> Option<Option<helm_vfs::Metadata>> {
         let (name, parent_segs) = path.segments().split_last()?;
         let parent = VPath::from_segments(parent_segs.to_vec());
-        let entry = parent_listings.entry(parent.display()).or_insert_with(|| {
+        if parent_density.get(&parent).copied().unwrap_or(0) < MULTI_RENAME_PARENT_BATCH_MIN {
+            return None;
+        }
+        let entry = parent_listings.entry(parent.clone()).or_insert_with(|| {
             let listed = list_by_name(provider, &parent)?;
             let ci = provider.case_insensitive_names(&parent);
             let map = if ci {
@@ -1519,7 +1536,7 @@ struct KnownEntries {
     batched: bool,
     destination_case_insensitive: bool,
     destination: Option<HashMap<OsString, Collision>>,
-    source_parents: HashMap<String, Option<HashMap<OsString, helm_vfs::Metadata>>>,
+    source_parents: HashMap<VPath, Option<HashMap<OsString, helm_vfs::Metadata>>>,
 }
 
 impl KnownEntries {
@@ -1579,7 +1596,7 @@ impl KnownEntries {
         let (name, parent) = source.segments().split_last()?;
         let parent = VPath::from_segments(parent.to_vec());
         self.source_parents
-            .entry(parent.display())
+            .entry(parent.clone())
             .or_insert_with(|| list_by_name(provider, &parent))
             .as_ref()?
             .get(name.as_os_str())

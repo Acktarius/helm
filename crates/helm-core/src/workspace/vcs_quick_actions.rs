@@ -52,16 +52,18 @@ fn is_unc_os_path(path: &Path) -> bool {
 }
 
 pub(super) struct VcsAncestryCache {
-    entries: Mutex<HashMap<TabId, (VPath, VcsAncestry)>>,
-    probes: AtomicU64,
+    entries: Arc<Mutex<HashMap<TabId, (VPath, VcsAncestry)>>>,
+    in_flight_unc: Arc<Mutex<std::collections::HashSet<(TabId, VPath)>>>,
+    probes: Arc<AtomicU64>,
     enabled: AtomicBool,
 }
 
 impl Default for VcsAncestryCache {
     fn default() -> Self {
         Self {
-            entries: Mutex::new(HashMap::new()),
-            probes: AtomicU64::new(0),
+            entries: Arc::new(Mutex::new(HashMap::new())),
+            in_flight_unc: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            probes: Arc::new(AtomicU64::new(0)),
             enabled: AtomicBool::new(true),
         }
     }
@@ -70,8 +72,9 @@ impl Default for VcsAncestryCache {
 impl VcsAncestryCache {
     pub(super) fn with_enabled(enabled: bool) -> Self {
         Self {
-            entries: Mutex::new(HashMap::new()),
-            probes: AtomicU64::new(0),
+            entries: Arc::new(Mutex::new(HashMap::new())),
+            in_flight_unc: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            probes: Arc::new(AtomicU64::new(0)),
             enabled: AtomicBool::new(enabled),
         }
     }
@@ -83,6 +86,9 @@ impl VcsAncestryCache {
     pub(super) fn forget_tab(&self, tab: TabId) {
         if let Ok(mut guard) = self.entries.lock() {
             guard.remove(&tab);
+        }
+        if let Ok(mut guard) = self.in_flight_unc.lock() {
+            guard.retain(|(id, _)| *id != tab);
         }
     }
 
@@ -297,17 +303,40 @@ impl Workspace {
             if self.mounts.provider_kind_at(path).ok() == Some(helm_vfs::ProviderKind::Local) {
                 match self.mounts.project_os_path(path) {
                     Ok(os_path) if os_path.is_absolute() => {
+                        if is_unc_os_path(&os_path) {
+                            // Never perform synchronous network metadata stats
+                            // under the workspace lock: probe full depth on a
+                            // background thread and populate the cache once done.
+                            let should_spawn = self
+                                .vcs_ancestry_cache
+                                .in_flight_unc
+                                .lock()
+                                .map(|mut pending| pending.insert((tab_id, path.clone())))
+                                .unwrap_or(false);
+                            if should_spawn {
+                                let entries = Arc::clone(&self.vcs_ancestry_cache.entries);
+                                let in_flight = Arc::clone(&self.vcs_ancestry_cache.in_flight_unc);
+                                let probes = Arc::clone(&self.vcs_ancestry_cache.probes);
+                                let probe_path = path.clone();
+                                let _ = std::thread::Builder::new()
+                                    .name("helm-vcs-unc-ancestry".to_owned())
+                                    .spawn(move || {
+                                        probes.fetch_add(1, Ordering::Relaxed);
+                                        let found = helm_vcs::detect_ancestry(&os_path);
+                                        if let Ok(mut guard) = entries.lock() {
+                                            guard.insert(tab_id, (probe_path.clone(), found));
+                                        }
+                                        if let Ok(mut pending) = in_flight.lock() {
+                                            pending.remove(&(tab_id, probe_path));
+                                        }
+                                    });
+                            }
+                            return VcsAncestry::default();
+                        }
                         self.vcs_ancestry_cache
                             .probes
                             .fetch_add(1, Ordering::Relaxed);
-                        // On Windows UNC/WSL shares, cap the ancestor walk to 4
-                        // levels so repos on shares still show VCS quick actions
-                        // without climbing arbitrarily deep across slow shares.
-                        if is_unc_os_path(&os_path) {
-                            helm_vcs::detect_ancestry_bounded(&os_path, 4)
-                        } else {
-                            helm_vcs::detect_ancestry(&os_path)
-                        }
+                        helm_vcs::detect_ancestry(&os_path)
                     }
                     _ => VcsAncestry::default(),
                 }

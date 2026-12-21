@@ -1072,12 +1072,13 @@ impl VfsProvider for MountedProvider {
         path: &VPath,
         check_volume: bool,
         root_dev: Option<u64>,
+        cancel: &std::sync::atomic::AtomicBool,
     ) -> Option<Result<crate::provider::DirSummary>> {
         let (provider, relative) = match self.route(path) {
             Ok(routed) => routed,
             Err(err) => return Some(Err(err)),
         };
-        provider.summarize_dir(&relative, check_volume, root_dev)
+        provider.summarize_dir(&relative, check_volume, root_dev, cancel)
     }
 
     fn copy_batch(
@@ -1165,7 +1166,7 @@ impl VfsProvider for MountedProvider {
                 staging_tag: orig.staging_tag,
             })
             .collect();
-        dst_local.copy_batch_from_local_verified(
+        let mut outcomes = dst_local.copy_batch_from_local_verified(
             src_local,
             &routed_items,
             opts,
@@ -1173,7 +1174,23 @@ impl VfsProvider for MountedProvider {
             interrupted,
             digest_bytes,
             before_publish,
-        )
+        )?;
+        // Remap mount-relative verification error paths back to the full
+        // logical destination path so journal recovery matches typed failures.
+        for (slot, orig) in outcomes.iter_mut().zip(items) {
+            if let Some(Err(err)) = slot {
+                match err {
+                    VfsError::VerifyMismatch { path } => {
+                        *path = orig.dest.display();
+                    }
+                    VfsError::VerifyUnreadable { path, .. } => {
+                        *path = orig.dest.display();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some(outcomes)
     }
 
     fn capture_mutation_proof(&self, path: &VPath) -> Result<crate::provider::MutationProof> {

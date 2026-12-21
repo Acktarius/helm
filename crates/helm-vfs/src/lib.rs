@@ -55,8 +55,8 @@ pub use provider::{
     ProviderRecoveryStage, ReadCancellation, ReadHandle, ReadSource, RenameBatchItem,
     RenameBatchOptions, RenameBatchReport, RenameOptions, RenamePublication, SetAttributesRequest,
     StagedCheck, StagingTag, SyncDirectory, TargetKind, TryRecvResult, UndoBackupTag, VfsProvider,
-    WatchEvent, WatchEventKind, WatchGuard, WatchSender, WatchStream, WriteHandle, WriteOptions,
-    WritePublication, WriteSink, WATCH_CHANNEL_CAPACITY,
+    WatchEvent, WatchEventKind, WatchGuard, WatchSender, WatchStream, WatchWake, WriteHandle,
+    WriteOptions, WritePublication, WriteSink, WATCH_CHANNEL_CAPACITY,
 };
 pub use sftp::SftpProvider;
 pub use sftp_conn::{

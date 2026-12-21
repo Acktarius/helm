@@ -692,10 +692,10 @@ struct Shared {
     coarse_watch: AtomicBool,
     /// Whether any watch event arrived while [`Self::coarse_watch`] was active.
     coarse_watch_dirty: AtomicBool,
-    /// Detached watch guard held until [`ListingSession::drop`] so closing or
-    /// navigating away tears down the OS watcher and wakes `recv_timeout`
-    /// immediately instead of waiting for the 100 ms idle timeout.
-    watch_guard: Mutex<Option<helm_vfs::WatchGuard>>,
+    /// Non-blocking wakeup handle for the watch worker so [`ListingSession::drop`]
+    /// and [`ListingSession::cancel_enumeration`] wake `recv_timeout` at once
+    /// while leaving [`helm_vfs::WatchGuard`] cleanup on the detached worker thread.
+    watch_wake: Mutex<Option<helm_vfs::WatchWake>>,
 
     /// Test-only receipt count for synchronizing stepped-clock watch tests
     /// with work accepted by the background worker. Compiled out of product
@@ -1008,7 +1008,7 @@ fn new_shared_with_sink(
         watch_observer: Mutex::new(None),
         coarse_watch: AtomicBool::new(false),
         coarse_watch_dirty: AtomicBool::new(false),
-        watch_guard: Mutex::new(None),
+        watch_wake: Mutex::new(None),
         #[cfg(test)]
         test_watch_events_received: std::sync::atomic::AtomicUsize::new(0),
         #[cfg(test)]
@@ -1311,10 +1311,8 @@ impl ListingSession {
 
         let mut watch_active = false;
         if provider.capabilities().watch {
-            if let Ok(mut watch_stream) = provider.watch(&path) {
-                if let Some(guard) = watch_stream.take_guard() {
-                    *lock_or_recover(&shared.watch_guard) = Some(guard);
-                }
+            if let Ok(watch_stream) = provider.watch(&path) {
+                *lock_or_recover(&shared.watch_wake) = Some(watch_stream.wake_handle());
                 // F77 diagnosis: clone the stream's diag (depth, peak)
                 // counters into `shared` BEFORE the stream itself is moved
                 // into the worker thread below — `ListingSession::diag_sizes`
@@ -3183,6 +3181,9 @@ impl ListingSession {
             return;
         }
         self.shared.cancel.store(true, Ordering::SeqCst);
+        if let Some(wake) = lock_or_recover(&self.shared.watch_wake).as_ref() {
+            wake.wake();
+        }
         self.shared.set_phase(EnumerationPhase::Cancelled);
         let _ = self.shared.initial_outcome.set((
             self.enumeration_epoch(),
@@ -3217,7 +3218,9 @@ impl Drop for ListingSession {
             Err(FavoriteFailureEvidence::Cancelled),
         ));
         self.shared.cancel.store(true, Ordering::SeqCst);
-        let _ = lock_or_recover(&self.shared.watch_guard).take();
+        if let Some(wake) = lock_or_recover(&self.shared.watch_wake).take() {
+            wake.wake();
+        }
         self.shared.discard_refresh_entries();
     }
 }
@@ -3526,7 +3529,12 @@ fn accept_pump_item(
             let mut landed_any = false;
             let mut first_landed = first_batch_landed;
             let count = chunk.len();
-            if shared.batch_sink.is_none() && !shared.cached_refresh {
+            if count == 0 {
+                // An empty filtered chunk (e.g. `dirs_only` over a batch of
+                // ordinary files) still proves the provider is actively
+                // scanning, so record progress for stall/slow deadlines.
+                shared.progress.fetch_add(1, Ordering::SeqCst);
+            } else if shared.batch_sink.is_none() && !shared.cached_refresh {
                 // Direct chunk-to-PreparedEntry path: encode NameKey and
                 // casefolded names incrementally per kernel chunk (overlapping
                 // CPU work with the pump thread's next directory syscall and

@@ -1218,10 +1218,12 @@ impl UsageScan {
         if self.is_aborted_for(dir_id, generation) {
             return None;
         }
-        if let Some(summary_res) =
-            self.provider
-                .summarize_dir(provider_path, self.check_cross_volume, root_dev)
-        {
+        if let Some(summary_res) = self.provider.summarize_dir(
+            provider_path,
+            self.check_cross_volume,
+            root_dev,
+            &self.cancel,
+        ) {
             if self.is_aborted_for(dir_id, generation) {
                 return None;
             }

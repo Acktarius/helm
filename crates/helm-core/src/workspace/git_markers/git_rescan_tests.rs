@@ -289,3 +289,41 @@ fn uncached_subfolder_reuses_cached_repo_status_while_discovery_runs() {
         })]
     );
 }
+
+#[test]
+fn streaming_listing_defers_git_discovery_until_complete_then_triggers_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tab = TabId::new(9);
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let mut markers = GitMarkers::new(tx);
+    let rows = Vec::new();
+    let names = Vec::new();
+
+    // While the listing is still streaming (`listing_complete = false`), no
+    // discovery work is queued and the pane reports Pending cleanly.
+    let (git, svn) = markers.window(
+        tab,
+        dir.path().to_path_buf(),
+        &rows,
+        &names,
+        true,
+        false,
+        false,
+    );
+    assert!(svn.is_none());
+    assert_eq!(git.expect("pending window").state, GitScanState::Pending);
+    assert_eq!(markers.shared.lock().discovery_ticket, 0);
+
+    // Once the listing completes (`listing_complete = true`), discovery is queued.
+    let (git, _) = markers.window(
+        tab,
+        dir.path().to_path_buf(),
+        &rows,
+        &names,
+        true,
+        false,
+        true,
+    );
+    assert!(git.is_some());
+    assert_eq!(markers.shared.lock().discovery_ticket, 1);
+}

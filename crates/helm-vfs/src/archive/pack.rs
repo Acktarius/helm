@@ -1,6 +1,6 @@
 //! Create an archive and publish it only after encoding succeeds.
 
-use std::io::{Cursor, Write};
+use std::io::{BufWriter, Write};
 
 use zip::write::SimpleFileOptions;
 use zip::{AesMode, CompressionMethod, ZipWriter};
@@ -173,15 +173,21 @@ pub fn pack_and_publish_with_options(
             let total = stream_tar(provider, inputs, kind, &mut writer, interrupt, progress)?;
             (writer, total)
         }
-        ArchiveKind::Zip | ArchiveKind::SevenZ => {
-            let (blob, total) = encode_seekable(
+        ArchiveKind::Zip => {
+            check_interrupt(interrupt)?;
+            let mut writer = provider.write(destination, options.write)?;
+            let total = stream_zip(
                 provider,
                 inputs,
-                kind,
+                &mut writer,
                 interrupt,
                 progress,
                 options.encryption,
             )?;
+            (writer, total)
+        }
+        ArchiveKind::SevenZ => {
+            let (blob, total) = encode_sevenz(provider, inputs, interrupt, progress)?;
             check_interrupt(interrupt)?;
             let mut writer = provider.write(destination, options.write)?;
             for chunk in blob.chunks(64 * 1024) {
@@ -247,20 +253,6 @@ fn unsupported_pack(kind: ArchiveKind) -> VfsError {
     }
 }
 
-fn encode_seekable(
-    provider: &dyn VfsProvider,
-    inputs: &[PackInput<'_>],
-    kind: ArchiveKind,
-    interrupt: &dyn Fn() -> bool,
-    progress: Option<&(dyn Fn(u64) + Sync)>,
-    encryption: Option<PackEncryption<'_>>,
-) -> Result<(Vec<u8>, u64)> {
-    if kind == ArchiveKind::SevenZ {
-        return encode_sevenz(provider, inputs, interrupt, progress);
-    }
-    encode_zip_streaming(provider, inputs, interrupt, progress, encryption)
-}
-
 pub(super) fn check_interrupt(interrupt: &dyn Fn() -> bool) -> Result<()> {
     if interrupt() {
         return Err(VfsError::Other {
@@ -270,54 +262,75 @@ pub(super) fn check_interrupt(interrupt: &dyn Fn() -> bool) -> Result<()> {
     Ok(())
 }
 
-fn encode_zip_streaming(
+struct StagedZipWrite<'a>(&'a mut crate::WriteHandle);
+
+impl Write for StagedZipWrite<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .write_all(buf)
+            .map(|()| buf.len())
+            .map_err(|err| std::io::Error::other(err.to_string()))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Stream a ZIP archive directly into the provider's staged [`WriteHandle`] using
+/// data descriptors (`ZipWriter::new_stream`), avoiding both an archive-sized
+/// in-memory `Vec<u8>` buffer and a second output copy pass.
+fn stream_zip(
     provider: &dyn VfsProvider,
     inputs: &[PackInput<'_>],
+    sink: &mut crate::WriteHandle,
     interrupt: &dyn Fn() -> bool,
     progress: Option<&(dyn Fn(u64) + Sync)>,
     encryption: Option<PackEncryption<'_>>,
-) -> Result<(Vec<u8>, u64)> {
-    let mut out = Cursor::new(Vec::new());
+) -> Result<u64> {
+    let buffered = BufWriter::with_capacity(64 * 1024, StagedZipWrite(sink));
+    let mut writer = ZipWriter::new_stream(buffered);
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let opts = match encryption {
+        Some(encryption) => {
+            opts.with_aes_encryption(AesMode::Aes256, encryption.password.expose_secret())
+        }
+        None => opts,
+    };
     let mut total: u64 = 0;
-    {
-        let mut writer = ZipWriter::new(&mut out);
-        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-        let opts = match encryption {
-            Some(encryption) => {
-                opts.with_aes_encryption(AesMode::Aes256, encryption.password.expose_secret())
-            }
-            None => opts,
-        };
-        let mut buf = [0u8; 64 * 1024];
-        for input in inputs {
+    let mut buf = [0u8; 64 * 1024];
+    for input in inputs {
+        check_interrupt(interrupt)?;
+        let mut reader = provider.read(input.source)?;
+        writer
+            .start_file(input.member_name, opts)
+            .map_err(|err| VfsError::Io {
+                message: format!("zip member {}: {err}", input.member_name),
+            })?;
+        loop {
             check_interrupt(interrupt)?;
-            let mut reader = provider.read(input.source)?;
-            writer
-                .start_file(input.member_name, opts)
-                .map_err(|err| VfsError::Io {
-                    message: format!("zip member {}: {err}", input.member_name),
-                })?;
-            loop {
-                check_interrupt(interrupt)?;
-                let n = reader.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                writer.write_all(&buf[..n]).map_err(|err| VfsError::Io {
-                    message: format!("zip member {}: {err}", input.member_name),
-                })?;
-                total = total.saturating_add(n as u64);
-                if let Some(sink) = progress {
-                    sink(total);
-                }
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            writer.write_all(&buf[..n]).map_err(|err| VfsError::Io {
+                message: format!("zip member {}: {err}", input.member_name),
+            })?;
+            total = total.saturating_add(n as u64);
+            if let Some(cb) = progress {
+                cb(total);
             }
         }
-        check_interrupt(interrupt)?;
-        writer.finish().map_err(|err| VfsError::Io {
-            message: format!("zip finish: {err}"),
-        })?;
     }
-    Ok((out.into_inner(), total))
+    check_interrupt(interrupt)?;
+    let stream_writer = writer.finish().map_err(|err| VfsError::Io {
+        message: format!("zip finish: {err}"),
+    })?;
+    let mut buffered = stream_writer.into_inner();
+    buffered.flush().map_err(|err| VfsError::Io {
+        message: format!("zip flush: {err}"),
+    })?;
+    Ok(total)
 }
 
 #[cfg(test)]

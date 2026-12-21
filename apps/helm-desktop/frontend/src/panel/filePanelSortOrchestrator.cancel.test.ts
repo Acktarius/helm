@@ -60,4 +60,31 @@ describe("filePanelSortOrchestrator.cancel", () => {
     ]);
     expect(published).toEqual({ tab: 2, window: cancelledWindow });
   });
+
+  it("reports isSettled() as false while a fetch is in flight and true once it settles", async () => {
+    let resolveChrome!: (value: QueryResult) => void;
+    const deferredQueryCore = async (query: Query): Promise<QueryResult> => {
+      if (typeof query !== "string" && "PaneChrome" in query) {
+        return new Promise((resolve) => { resolveChrome = resolve; });
+      }
+      return { Window: cancelledWindow };
+    };
+    const gateway = new CoreCommandGateway(async () => null);
+    const orchestrator = createFilePanelSortOrchestrator({
+      queryCore: deferredQueryCore,
+      commandGateway: gateway,
+      pane: () => "right",
+      tab: () => 2,
+      refreshWorkspace: async () => workspace,
+      publish: () => {},
+      fail: () => {},
+    });
+
+    expect(orchestrator.isSettled()).toBe(true);
+    const pending = orchestrator.fetch({ offset: 0, len: 50 });
+    expect(orchestrator.isSettled()).toBe(false);
+    resolveChrome({ PaneChrome: chrome });
+    await pending;
+    expect(orchestrator.isSettled()).toBe(true);
+  });
 });

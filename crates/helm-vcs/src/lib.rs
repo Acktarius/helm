@@ -70,6 +70,10 @@ fn has_git_ancestor(directory: &Path) -> bool {
 
 /// Discover both the worktree root and absolute `.git` directory in one
 /// `git rev-parse` invocation, saving a subprocess spawn on Windows.
+///
+/// Falls back to independent single-value `rev-parse` calls when the combined
+/// output does not have exactly two lines (for example a legal Unix repository
+/// path containing a literal newline).
 pub fn discover_optional_with_git_dir(
     directory: &Path,
     cancel: &AtomicBool,
@@ -83,18 +87,30 @@ pub fn discover_optional_with_git_dir(
         cancel,
     ) {
         Ok(output) => {
-            let mut lines = output
-                .split(|&b| b == b'\n')
-                .filter(|line| !line.is_empty());
-            let top_raw = lines.next().ok_or_else(invalid_record)?;
-            #[cfg(windows)]
-            let top_raw = top_raw.strip_suffix(b"\r").unwrap_or(top_raw);
-            let root = std::fs::canonicalize(path(top_raw)?)?;
-            let git_dir = lines.next().and_then(|raw| {
+            let trimmed = output.strip_suffix(b"\n").ok_or_else(invalid_record)?;
+            let lines: Vec<&[u8]> = trimmed.split(|&b| b == b'\n').collect();
+            if lines.len() == 2 {
                 #[cfg(windows)]
-                let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
-                path(raw).ok().and_then(|p| std::fs::canonicalize(p).ok())
-            });
+                let top_raw = lines[0].strip_suffix(b"\r").unwrap_or(lines[0]);
+                #[cfg(not(windows))]
+                let top_raw = lines[0];
+                #[cfg(windows)]
+                let git_raw = lines[1].strip_suffix(b"\r").unwrap_or(lines[1]);
+                #[cfg(not(windows))]
+                let git_raw = lines[1];
+                if let Ok(root) = path(top_raw).and_then(std::fs::canonicalize) {
+                    let git_dir = path(git_raw)
+                        .ok()
+                        .and_then(|p| std::fs::canonicalize(p).ok());
+                    return Ok(Some((root, git_dir)));
+                }
+            }
+            // Ambiguous multi-line output (e.g. a legal Unix path containing
+            // `\n`): fall back to unambiguous single-output invocations.
+            let Some(root) = discover_optional(directory, cancel)? else {
+                return Ok(None);
+            };
+            let git_dir = git_dir(&root, cancel).ok();
             Ok(Some((root, git_dir)))
         }
         Err(error)

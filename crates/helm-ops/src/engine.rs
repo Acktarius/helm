@@ -11897,26 +11897,23 @@ fn copy_batch_step(
                                     err @ (VfsError::VerifyMismatch { .. }
                                     | VfsError::VerifyUnreadable { .. }),
                                 ) => {
-                                    // Never silently retry a verification failure
-                                    // through `run_item`; report it directly with
-                                    // the atomic staging-abandoned proof.
-                                    if !slice_stopped
-                                        && !halt.load(Ordering::SeqCst)
-                                        && control.state() == ControlState::Run
-                                    {
-                                        completed.push((
-                                            pos,
-                                            index,
-                                            Executed::RetryableFailed {
-                                                error: err,
-                                                proof: crate::RetryProof::AtomicStagingAbandoned,
-                                            },
-                                            0,
-                                            true,
-                                        ));
-                                        if stop_on_error {
-                                            slice_stopped = true;
-                                        }
+                                    // Always preserve every returned verification
+                                    // failure (even if an earlier sibling stopped
+                                    // the slice, halted, or paused) so no genuine
+                                    // verification failure is ever dropped or
+                                    // silently retried under Ask/Resume.
+                                    completed.push((
+                                        pos,
+                                        index,
+                                        Executed::RetryableFailed {
+                                            error: err,
+                                            proof: crate::RetryProof::AtomicStagingAbandoned,
+                                        },
+                                        0,
+                                        true,
+                                    ));
+                                    if stop_on_error {
+                                        slice_stopped = true;
                                     }
                                 }
                                 Err(_) => {

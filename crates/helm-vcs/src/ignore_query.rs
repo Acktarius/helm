@@ -64,7 +64,8 @@ impl IgnoreQuery {
                 .name("helm-git-ignore".into())
                 .spawn(move || {
                     for (paths, progress, reply) in receive {
-                        let result = exchange_batch(&mut stdin, &mut stdout, &paths, &progress);
+                        let result =
+                            exchange_batch_pipelined(&mut stdin, &mut stdout, &paths, &progress);
                         let failed = result.is_err();
                         if reply.send(result).is_err() || failed {
                             break;
@@ -193,6 +194,53 @@ fn encode_path(path: &Path) -> io::Result<Vec<u8>> {
         return Err(invalid());
     }
     Ok(encoded)
+}
+
+/// Pipeline a batch of pathnames across `stdin` and `stdout` concurrently
+/// using a scoped writer thread so large batches never deadlock on full OS
+/// pipes and avoid per-path flush/context-switch latency.
+fn exchange_batch_pipelined(
+    stdin: &mut (impl Write + Send),
+    stdout: &mut impl BufRead,
+    paths: &[Vec<u8>],
+    progress: &AtomicU64,
+) -> io::Result<Vec<bool>> {
+    if paths.len() <= 1 {
+        return exchange_batch(stdin, stdout, paths, progress);
+    }
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(move || -> io::Result<()> {
+            let mut buffered = io::BufWriter::with_capacity(16 * 1024, stdin);
+            for path in paths {
+                buffered.write_all(path)?;
+                buffered.write_all(&[0])?;
+            }
+            buffered.flush()
+        });
+
+        let mut decisions = Vec::with_capacity(paths.len());
+        let mut field = Vec::new();
+        let read_res: io::Result<()> = (|| {
+            for path in paths {
+                read_field(stdout, &mut field)?; // source
+                read_field(stdout, &mut field)?; // line number
+                read_field(stdout, &mut field)?; // pattern
+                let ignored = field.len() > 1 && field[0] != b'!';
+                read_field(stdout, &mut field)?; // echoed path
+                if field.strip_suffix(&[0]) != Some(path.as_slice()) {
+                    return Err(invalid_reply());
+                }
+                decisions.push(ignored);
+                progress.fetch_add(1, Ordering::Release);
+            }
+            Ok(())
+        })();
+
+        let write_res = writer.join().unwrap_or_else(|_| Err(invalid_reply()));
+        read_res?;
+        write_res?;
+        Ok(decisions)
+    })
 }
 
 pub(super) fn exchange_batch(

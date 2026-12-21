@@ -110,14 +110,15 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
     request: WindowRequest,
     projection: PanelProjection,
     chromeFresh = true,
-  ) => {
-    if (!current(seq, tab) || projection.tab !== options.tab()) return;
+  ): boolean => {
+    if (!current(seq, tab) || projection.tab !== options.tab()) return false;
     settledSequence = seq;
     if (chromeFresh) windowSequence += 1;
     options.publish(projection, request, chromeFresh);
-    if (!chromeFresh) return;
+    if (!chromeFresh) return true;
     publishedSequence = seq;
     startCapacityRefresh();
+    return true;
   };
 
   return {
@@ -206,12 +207,13 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
       const seq = ++sequence;
       const tab = options.tab();
       try {
-        const outcome = await sortPaneByHeader(options.commandGateway, {
+        await sortPaneByHeader(options.commandGateway, {
           pane: options.pane(), tab, refreshWorkspace: options.refreshWorkspace,
           refetch: () => fetchPanelProjection(options.queryCore, tab, request),
-          publish: (projection) => publish(seq, tab, request, projection),
+          publish: (projection) => {
+            if (publish(seq, tab, request, projection)) options.onAddressedPublished?.();
+          },
         }, key);
-        if (outcome === "published") options.onAddressedPublished?.();
       } catch (error) { fail(seq, tab, error); }
     },
 
