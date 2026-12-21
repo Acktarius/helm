@@ -1802,14 +1802,15 @@ mod tests {
         });
 
         let deadline = Instant::now() + Duration::from_secs(15);
-        while !ready_file.exists() && Instant::now() < deadline {
+        // The file is there, empty or locked, a moment before its content.
+        let child_pid: u32 = loop {
+            let written = fs::read_to_string(&ready_file).unwrap_or_default();
+            if let Ok(pid) = written.trim().parse() {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "child should write ready pid");
             std::thread::sleep(Duration::from_millis(25));
-        }
-        let child_pid: u32 = fs::read_to_string(&ready_file)
-            .expect("child should write ready pid")
-            .trim()
-            .parse()
-            .expect("numeric pid");
+        };
         assert!(process_alive(child_pid));
 
         let handled = native::trigger_console_ctrl_for_test(CTRL_C_EVENT);
