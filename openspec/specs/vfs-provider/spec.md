@@ -69,6 +69,10 @@ The write-side methods SHALL carry **normative semantics** on the trait — atom
 - **WHEN** many paths are resolved in succession against the platform-local mount table
 - **THEN** no per-resolution filesystem existence probing of candidate drive roots occurs
 
+#### Scenario: Errors name the full path
+- **WHEN** a provider mounted at `/C` reports that `/work/a.txt` does not exist
+- **THEN** the mounted facade reports `/C/work/a.txt`, the path the caller asked for
+
 ### Requirement: Metadata carries file type and hidden flag
 `Metadata` SHALL expose a `FileType` distinguishing `File`, `Dir`, and `Symlink` (with optional target kind, representing broken links), plus `size`, `mtime`, and `is_hidden`. `Metadata` SHALL also expose `attributes` with three tri-state flags, `readonly`, `system` and `executable`, each known-true, known-false or unknown. A provider SHALL fill an attribute only from data its listing or metadata call already obtained: the Windows directory record's attribute bits (read-only, system), the Unix mode from the `lstat` the local provider already performs (read-only when no write bit is set; executable for files with any execute bit), and SFTP permissions when the server returns them. A provider MUST NOT add a system call, request or file open to learn an attribute. Attributes a provider cannot learn this way SHALL be unknown.
 

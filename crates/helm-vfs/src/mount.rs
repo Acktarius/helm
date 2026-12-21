@@ -400,6 +400,44 @@ fn intersect_capabilities(
     }
 }
 
+/// A provider names paths from its own root. Put back the part the mount took
+/// off, or `/C/work/a.txt` is reported as `/work/a.txt` (F46).
+///
+/// `routed` pairs each path as the provider saw it with the full one.
+fn full_path_error(mut error: VfsError, routed: &[(&VPath, &VPath)]) -> VfsError {
+    let full = |named: &str| {
+        routed.iter().find_map(|(relative, logical)| {
+            let relative = relative.display();
+            let rest = named.strip_prefix(relative.trim_end_matches('/'))?;
+            let ends_there = rest.is_empty() || rest.starts_with('/') || rest.starts_with(": ");
+            ends_there.then(|| match rest {
+                "/" => logical.display(),
+                _ => logical.display().trim_end_matches('/').to_owned() + rest,
+            })
+        })
+    };
+    match &mut error {
+        VfsError::NotFound { path: named }
+        | VfsError::AccessDenied { path: named }
+        | VfsError::AlreadyExists { path: named }
+        | VfsError::DirectoryNotEmpty { path: named }
+        | VfsError::NotADirectory { path: named }
+        | VfsError::IsADirectory { path: named }
+        | VfsError::NotRegularFile { path: named }
+        | VfsError::LinkRefused { path: named }
+        | VfsError::Unavailable { path: named, .. }
+        // These two put the path first: `/work/a.txt: the disk is full`.
+        | VfsError::Io { message: named }
+        | VfsError::InvalidInput { message: named } => {
+            if let Some(full) = full(named) {
+                *named = full;
+            }
+        }
+        _ => {}
+    }
+    error
+}
+
 /// Only strict-operation errors are rebased; ordinary routing keeps its contract.
 fn strict_error_at(mut error: VfsError, logical: &VPath) -> VfsError {
     match &mut error {
@@ -943,17 +981,23 @@ impl VfsProvider for MountedProvider {
         opts: crate::provider::ListOptions,
     ) -> Result<crate::provider::ListingStream> {
         let (provider, relative) = self.route(path)?;
-        provider.list(&relative, opts)
+        provider
+            .list(&relative, opts)
+            .map_err(|error| full_path_error(error, &[(&relative, path)]))
     }
 
     fn metadata(&self, path: &VPath) -> Result<crate::provider::Metadata> {
         let (provider, relative) = self.route(path)?;
-        provider.metadata(&relative)
+        provider
+            .metadata(&relative)
+            .map_err(|error| full_path_error(error, &[(&relative, path)]))
     }
 
     fn observe_identity(&self, path: &VPath) -> Result<Option<crate::ObjectIdentity>> {
         let (provider, relative) = self.route(path)?;
-        provider.observe_identity(&relative)
+        provider
+            .observe_identity(&relative)
+            .map_err(|error| full_path_error(error, &[(&relative, path)]))
     }
 
     fn metadata_no_follow(&self, path: &VPath) -> Result<crate::provider::Metadata> {
@@ -972,7 +1016,9 @@ impl VfsProvider for MountedProvider {
 
     fn read(&self, path: &VPath) -> Result<crate::provider::ReadHandle> {
         let (provider, relative) = self.route(path)?;
-        provider.read(&relative)
+        provider
+            .read(&relative)
+            .map_err(|error| full_path_error(error, &[(&relative, path)]))
     }
 
     fn read_cancellable(
@@ -981,7 +1027,9 @@ impl VfsProvider for MountedProvider {
         cancel: crate::ReadCancellation,
     ) -> Result<crate::ReadHandle> {
         let (provider, relative) = self.route(path)?;
-        provider.read_cancellable(&relative, cancel)
+        provider
+            .read_cancellable(&relative, cancel)
+            .map_err(|error| full_path_error(error, &[(&relative, path)]))
     }
 
     fn write(
@@ -990,7 +1038,9 @@ impl VfsProvider for MountedProvider {
         opts: crate::provider::WriteOptions,
     ) -> Result<crate::provider::WriteHandle> {
         let (provider, relative) = self.route(path)?;
-        provider.write(&relative, opts)
+        provider
+            .write(&relative, opts)
+            .map_err(|error| full_path_error(error, &[(&relative, path)]))
     }
 
     fn discard_incomplete(&self, dest: &VPath, tag: &crate::provider::StagingTag) -> Result<()> {
@@ -1047,24 +1097,24 @@ impl VfsProvider for MountedProvider {
     ) -> Result<crate::provider::FastCopyReport> {
         let (from_provider, from_relative) = self.route(source)?;
         let (to_provider, to_relative) = self.route(dest)?;
+        let full =
+            |error| full_path_error(error, &[(&from_relative, source), (&to_relative, dest)]);
         if !Arc::ptr_eq(&from_provider, &to_provider) {
             if let (Some(src_local), Some(dst_local)) = (
                 from_provider.local_provider_ref(),
                 to_provider.local_provider_ref(),
             ) {
-                return dst_local.fast_copy_from_local(
-                    src_local,
-                    &from_relative,
-                    &to_relative,
-                    opts,
-                    on_segment,
-                );
+                return dst_local
+                    .fast_copy_from_local(src_local, &from_relative, &to_relative, opts, on_segment)
+                    .map_err(full);
             }
             // Non-local cross-mount is not a native fast copy; fail closed so
             // the engine falls back to the generic path.
             return crate::provider::unsupported("fast_copy");
         }
-        from_provider.fast_copy(&from_relative, &to_relative, opts, on_segment)
+        from_provider
+            .fast_copy(&from_relative, &to_relative, opts, on_segment)
+            .map_err(full)
     }
 
     fn summarize_dir(
@@ -1287,12 +1337,16 @@ impl VfsProvider for MountedProvider {
 
     fn mkdir(&self, path: &VPath) -> Result<()> {
         let (provider, relative) = self.route(path)?;
-        provider.mkdir(&relative)
+        provider
+            .mkdir(&relative)
+            .map_err(|error| full_path_error(error, &[(&relative, path)]))
     }
 
     fn delete(&self, path: &VPath, mode: crate::provider::DeleteMode) -> Result<()> {
         let (provider, relative) = self.route(path)?;
-        provider.delete(&relative, mode)
+        provider
+            .delete(&relative, mode)
+            .map_err(|error| full_path_error(error, &[(&relative, path)]))
     }
 
     fn delete_batch(
@@ -1396,7 +1450,9 @@ impl VfsProvider for MountedProvider {
                 to: to.display(),
             });
         }
-        from_provider.rename(&from_relative, &to_relative, opts)
+        from_provider
+            .rename(&from_relative, &to_relative, opts)
+            .map_err(|error| full_path_error(error, &[(&from_relative, from), (&to_relative, to)]))
     }
 
     fn rename_with_undo_facts(
@@ -1413,7 +1469,9 @@ impl VfsProvider for MountedProvider {
                 to: to.display(),
             });
         }
-        from_provider.rename_with_undo_facts(&from_relative, &to_relative, opts)
+        from_provider
+            .rename_with_undo_facts(&from_relative, &to_relative, opts)
+            .map_err(|error| full_path_error(error, &[(&from_relative, from), (&to_relative, to)]))
     }
 
     fn rename_batch(
@@ -1511,7 +1569,9 @@ impl VfsProvider for MountedProvider {
 
     fn watch(&self, path: &VPath) -> Result<crate::provider::WatchStream> {
         let (provider, relative) = self.route(path)?;
-        provider.watch(&relative)
+        provider
+            .watch(&relative)
+            .map_err(|error| full_path_error(error, &[(&relative, path)]))
     }
 
     fn set_attributes(
@@ -1520,7 +1580,9 @@ impl VfsProvider for MountedProvider {
         req: &crate::provider::SetAttributesRequest,
     ) -> Result<()> {
         let (provider, relative) = self.route(path)?;
-        provider.set_attributes(&relative, req)
+        provider
+            .set_attributes(&relative, req)
+            .map_err(|error| full_path_error(error, &[(&relative, path)]))
     }
 
     fn project_os_path(&self, path: &VPath) -> Result<std::path::PathBuf> {
@@ -1537,7 +1599,48 @@ impl VfsProvider for MountedProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::Capabilities;
+    use crate::provider::{Capabilities, RenameOptions};
+
+    /// F46: `/C/work/a.txt` was reported as `/work/a.txt`.
+    #[test]
+    fn errors_name_the_path_with_its_mount() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vp = |path: &str| VPath::parse(path).expect("path");
+        let mut table = MountTable::new();
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        table.mount(vp("/C"), Arc::new(provider));
+        let mounted = MountedProvider::new(table);
+        let not_found = |path: &str| VfsError::NotFound { path: path.into() };
+
+        let gone = vp("/C/work/a.txt");
+        assert_eq!(
+            mounted.metadata(&gone),
+            Err(not_found("/C/work/a.txt")),
+            "one path"
+        );
+        let renamed = mounted.rename(&gone, &vp("/C/b.txt"), RenameOptions::default());
+        assert_eq!(renamed, Err(not_found("/C/work/a.txt")), "two paths");
+        mounted.mkdir(&vp("/C/b")).expect("mkdir");
+        assert_eq!(
+            mounted.mkdir(&vp("/C/b")),
+            Err(VfsError::AlreadyExists {
+                path: "/C/b".into()
+            })
+        );
+
+        let (root, at) = (vp("/"), vp("/C"));
+        let rebased = |error| full_path_error(error, &[(&root, &at)]);
+        assert_eq!(rebased(not_found("/")), not_found("/C"), "the mount itself");
+        assert_eq!(rebased(not_found("/x")), not_found("/C/x"), "a child");
+        let (file, at) = (vp("/ab"), vp("/C/ab"));
+        let rebased = |error| full_path_error(error, &[(&file, &at)]);
+        assert_eq!(rebased(not_found("/abc")), not_found("/abc"), "unrelated");
+        let io = |message: &str| VfsError::Io {
+            message: message.into(),
+        };
+        assert_eq!(rebased(io("/ab: disk full")), io("/C/ab: disk full"));
+        assert_eq!(rebased(io("disk full")), io("disk full"));
+    }
 
     #[test]
     fn phase3_transfer_scope_follows_routes_without_metadata_io() {
