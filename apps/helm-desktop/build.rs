@@ -87,17 +87,20 @@ fn sync_playwright_capability() {
     let path = Path::new(PLAYWRIGHT_CAPABILITY);
     let e2e = std::env::var_os("CARGO_FEATURE_E2E_TESTING").is_some();
     if e2e {
-        if let Err(err) = fs::write(
-            path,
-            r#"{
+        let capability = r#"{
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "playwright-e2e",
   "description": "Playwright bridge pw_result IPC — generated for e2e-testing builds only",
   "windows": ["main"],
   "permissions": ["playwright:default"]
 }
-"#,
-        ) {
+"#;
+        // Cargo watches this folder: writing the same text again would rebuild
+        // the shell every time (F60).
+        if fs::read_to_string(path).is_ok_and(|current| current == capability) {
+            return;
+        }
+        if let Err(err) = fs::write(path, capability) {
             println!("cargo:warning=could not write {PLAYWRIGHT_CAPABILITY}: {err}");
         }
     } else if path.exists() {
