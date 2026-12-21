@@ -262,7 +262,7 @@ Helm SHALL allow the Windows shell to request elevation for a Recycle Bin operat
 
 The port SHALL also return a status for each source: complete, partial, timed out, unreadable or not checked. It SHALL support cancellation between batches. OS-specific identity MUST stay inside `helm-platform`.
 
-- **Windows:** the shell Recycle Bin folder for the current user. Original location, deletion date and size come from the shell's recycle properties.
+- **Windows:** the current user's Recycle Bin folder on every local NTFS or ReFS volume, read directly from disk, newest deletion first. Original location, deletion date and size come from each item's `$I` record. The port SHALL list through the shell instead when items may exist where a direct read cannot see them: a known folder redirected to a share, a Recycle Bin on another file system, or a bin folder that cannot be read. Both ways SHALL report the same items with the same keys and fields. A record that cannot be read SHALL be counted as malformed.
 - **Linux:** the freedesktop Trash specification. The sources are the home trash, plus `$topdir/.Trash/$uid` (only when that `.Trash` is a sticky, non-symlink directory) and `$topdir/.Trash-$uid` on each local or removable mount in the cached drive list. Each source has its own deadline. Network mounts SHALL be reported as not checked.
 - **macOS:** the port SHALL report the inventory as unsupported, with a reason, and SHALL NOT read `~/.Trash`.
 

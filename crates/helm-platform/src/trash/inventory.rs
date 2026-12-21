@@ -376,6 +376,7 @@ pub enum TrashInventoryOutcome {
 /// Production uses [`super::OsTrash`]; tests use [`super::FakeTrash`].
 pub trait TrashInventory: Send + Sync {
     /// Enumerate trash items in batches, checking `cancel` between batches.
+    /// Batches come roughly newest deletion first where that is cheap to know.
     fn enumerate(
         &self,
         options: &TrashEnumerateOptions,

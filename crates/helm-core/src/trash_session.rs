@@ -38,6 +38,9 @@ pub(crate) struct CapturedTrashSelection {
     pub all_missing_original_path: bool,
 }
 
+/// Rows a first load collects before it shows them and reads on.
+const FIRST_ROWS: u64 = 2048;
+
 #[derive(Debug)]
 struct RetentionEntry {
     item: TrashInventoryItem,
@@ -106,6 +109,13 @@ impl BoundedTrashRetention {
                 }
             }
         }
+    }
+
+    fn snapshot(&self) -> Vec<TrashInventoryItem> {
+        self.heap
+            .iter()
+            .map(|Reverse(entry)| entry.item.clone())
+            .collect()
     }
 
     fn finish(self) -> (Vec<TrashInventoryItem>, u64, bool) {
@@ -314,8 +324,35 @@ impl TrashSession {
             .name(format!("helm-trash-enum-{}", tab.get()))
             .spawn(move || {
                 let mut retention = BoundedTrashRetention::new(MAX_TRASH_RETAINED_ROWS);
+                let mut first_rows_due = true;
                 let mut on_batch = |batch: Vec<TrashInventoryItem>| {
                     retention.push_batch(batch);
+                    if !first_rows_due || retention.total_seen < FIRST_ROWS {
+                        return;
+                    }
+                    first_rows_due = false;
+                    let generation = {
+                        let mut inner = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+                        // A refresh keeps its complete old rows until the end.
+                        if inner.active_run_id != run_id
+                            || !inner.items.is_empty()
+                            || worker_cancel.load(AtomicOrdering::Acquire)
+                            || !route_still_live(&route_liveness, expected_route_gen)
+                        {
+                            return;
+                        }
+                        // `loading` stays set, and a restored cursor stays put
+                        // until the full inventory says whether it still exists.
+                        inner.total_seen = retention.total_seen;
+                        inner.set_items(retention.snapshot());
+                        inner.inventory_generation = inner.inventory_generation.wrapping_add(1);
+                        inner.inventory_generation
+                    };
+                    let _ = event_tx.send(TaggedEvent::TrashUpdated {
+                        side,
+                        tab,
+                        generation,
+                    });
                 };
                 let result = match trash.inventory() {
                     Some(inventory) => inventory.enumerate(&options, &worker_cancel, &mut on_batch),
@@ -793,7 +830,7 @@ impl TrashSession {
     }
 
     /// Resolve every retained item for `trash.empty`, refusing if the inventory
-    /// is unsupported, stale, truncated, or empty.
+    /// is unsupported, still loading, stale, truncated, or empty.
     pub(crate) fn resolve_all_for_empty(
         &self,
         pane: PaneSide,
@@ -803,6 +840,10 @@ impl TrashSession {
         let inner = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
         ensure_supported(&inner.support)?;
         ensure_capture_matches(&inner, pane, tab, capture)?;
+        // Rows shown during a load are not the whole Trash yet.
+        if inner.loading {
+            return Err(CoreError::StaleInventory);
+        }
         if inner.truncated {
             return Err(CoreError::InventoryTruncated {
                 retained: inner.items.len(),

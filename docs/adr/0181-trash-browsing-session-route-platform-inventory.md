@@ -119,3 +119,13 @@ macOS provides no supported programmatic restore API for Finder Trash.
   `openspec/specs/command-registry/spec.md`, `openspec/specs/workspace-session/spec.md`,
   `openspec/specs/fake-vfs-harness/spec.md`
 - Benchmarks: `docs/benchmarks.md` (`helm-cli bench trash-inventory`)
+
+## Amendment (2026-12-21): Windows inventory is read from disk
+
+Decision 2 listed the Recycle Bin through the Windows shell. On a 66,000-item
+bin the shell needs about 18 s before it returns its first item, whatever Helm
+does afterwards. Helm now reads each volume's `$Recycle.Bin\<SID>` folder and
+`$I` records itself, which gave identical items, keys and fields on that bin in
+under 5 s, with the newest rows on screen in under 1 s. The shell remains the
+fallback wherever a direct read could miss items (redirected known folders,
+other file systems, unreadable bin folders). Restore and purge are unchanged.

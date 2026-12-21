@@ -27,20 +27,23 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{FILETIME, MAX_PATH};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, FILETIME, MAX_PATH};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD,
-    REG_VALUE_TYPE,
+    RegCloseKey, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
+    KEY_READ, REG_DWORD, REG_VALUE_TYPE,
 };
 use windows::Win32::UI::Shell::{
     SHChangeNotify, SHQueryRecycleBinW, SHCNE_UPDATEDIR, SHCNF_PATHW, SHQUERYRBINFO,
 };
-use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, LocalFree, ERROR_NOT_READY, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
 use windows_sys::Win32::Storage::FileSystem::{
-    GetDriveTypeW, GetVolumeInformationW, GetVolumeNameForVolumeMountPointW,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetDriveTypeW, GetVolumeInformationW,
+    GetVolumeNameForVolumeMountPointW, GetVolumePathNamesForVolumeNameW, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -60,6 +63,10 @@ use super::{
 
 const FILETIME_UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
 const DRIVE_FIXED: u32 = 3;
+const DRIVE_CDROM: u32 = 5;
+const FVE_E_LOCKED_VOLUME: u32 = 0x8031_0000;
+/// Records one worker reads before it reports them.
+const READ_CHUNK: usize = 256;
 const DOLLAR_I_VERSION_1: u64 = 1;
 const DOLLAR_I_VERSION_2: u64 = 2;
 const DOLLAR_I_V1_MIN_LEN: usize = 544;
@@ -190,9 +197,6 @@ pub(super) fn parse_dollar_i_bytes(bytes: &[u8]) -> Option<DollarIMeta> {
 /// [`TrashInventoryItem`] compatible with shell enumeration.
 pub(super) fn read_recycle_item_from_disk(r_parsing_name: &OsStr) -> Option<TrashInventoryItem> {
     let r_path = Path::new(r_parsing_name);
-    let i_path = companion_i_path(r_path)?;
-    let bytes = fs::read(&i_path).ok()?;
-    let meta = parse_dollar_i_bytes(&bytes)?;
     let r_meta = fs::symlink_metadata(r_path).ok()?;
     let kind = if r_meta.file_type().is_symlink() {
         TrashItemKind::Symlink
@@ -201,8 +205,24 @@ pub(super) fn read_recycle_item_from_disk(r_parsing_name: &OsStr) -> Option<Tras
     } else {
         TrashItemKind::File
     };
+    read_recycle_record(r_path, kind)
+}
+
+/// The row for an `$R` item whose kind is already known, from its `$I` record.
+fn read_recycle_record(r_path: &Path, kind: TrashItemKind) -> Option<TrashInventoryItem> {
+    // A record is some 100-600 bytes: one read, without asking for the size.
+    let mut record = [0u8; 4096];
+    let mut file = File::open(companion_i_path(r_path)?).ok()?;
+    let len = file.read(&mut record).ok()?;
+    let meta = if len < record.len() {
+        parse_dollar_i_bytes(&record[..len])?
+    } else {
+        let mut long = record.to_vec();
+        file.read_to_end(&mut long).ok()?;
+        parse_dollar_i_bytes(&long)?
+    };
     Some(TrashInventoryItem {
-        key: encode_windows_key(r_parsing_name),
+        key: encode_windows_key(r_path.as_os_str()),
         native_name: meta.native_name,
         original_path: Some(meta.original_path),
         deleted_at_secs: meta.deleted_at_secs,
@@ -211,6 +231,248 @@ pub(super) fn read_recycle_item_from_disk(r_parsing_name: &OsStr) -> Option<Tras
         kind,
         source_id: RECYCLE_SOURCE_ID.to_string(),
         source_label: RECYCLE_SOURCE_LABEL.to_string(),
+    })
+}
+
+/// Every Recycle Bin folder of the current user, or `None` when some deleted
+/// items may live where only the shell can find them: a redirected known folder
+/// (its bin sits on the share) or a volume that is not NTFS/ReFS.
+fn recycle_dirs() -> Option<Vec<PathBuf>> {
+    let sid = current_user_sid()?;
+    if has_redirected_folder_bins()? {
+        return None;
+    }
+    let mut dirs = Vec::new();
+    for root in local_volume_roots()? {
+        let root_w = to_wide_nul(root.as_os_str());
+        // SAFETY: `root_w` is NUL-terminated UTF-16.
+        if unsafe { GetDriveTypeW(root_w.as_ptr()) } == DRIVE_CDROM {
+            continue;
+        }
+        // Canonical for the spelling on disk (`$RECYCLE.BIN` on some volumes),
+        // which the shell uses in the names that become item keys.
+        match fs::canonicalize(root.join("$Recycle.Bin")) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            // An empty card reader or a locked volume holds nothing readable.
+            Err(error)
+                if matches!(
+                    error.raw_os_error().map(|code| code as u32),
+                    Some(ERROR_NOT_READY | FVE_E_LOCKED_VOLUME)
+                ) =>
+            {
+                continue
+            }
+            Err(_) => return None,
+            Ok(_) if !is_ntfs_or_refs(&root_w) => return None,
+            Ok(bin) => dirs.push(root.join(bin.file_name()?).join(sid)),
+        }
+    }
+    Some(dirs)
+}
+
+/// Whether Windows keeps a bin for a known folder moved to a network share.
+fn has_redirected_folder_bins() -> Option<bool> {
+    let key_w = to_wide_nul_str(
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\KnownFolder",
+    );
+    let mut hkey = HKEY::default();
+    // SAFETY: NUL-terminated UTF-16 subkey; `hkey` closed below.
+    let opened = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key_w.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        )
+    };
+    if opened == ERROR_FILE_NOT_FOUND {
+        return Some(false);
+    }
+    if opened.is_err() {
+        return None;
+    }
+    let mut subkeys = 0u32;
+    // SAFETY: `hkey` is open and `subkeys` outlives the call.
+    let queried = unsafe {
+        RegQueryInfoKeyW(
+            hkey,
+            None,
+            None,
+            None,
+            Some(&mut subkeys),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+    };
+    // SAFETY: closes the key opened above.
+    let _ = unsafe { RegCloseKey(hkey) };
+    queried.is_ok().then_some(subkeys != 0)
+}
+
+/// One mount path per local volume, a drive letter when it has one. Network
+/// and `subst` drives are not volumes, so nothing is listed twice.
+fn local_volume_roots() -> Option<Vec<PathBuf>> {
+    struct FindGuard(windows_sys::Win32::Foundation::HANDLE);
+    impl Drop for FindGuard {
+        fn drop(&mut self) {
+            // SAFETY: closes the valid handle returned by `FindFirstVolumeW`.
+            unsafe { FindVolumeClose(self.0) };
+        }
+    }
+    let mut volume = [0u16; MAX_PATH as usize];
+    // SAFETY: the buffer length matches `volume.len()`.
+    let find = unsafe { FindFirstVolumeW(volume.as_mut_ptr(), volume.len() as u32) };
+    if find == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let find = FindGuard(find);
+    let mut roots = Vec::new();
+    loop {
+        let mut paths = vec![0u16; 4096];
+        let mut needed = 0u32;
+        // SAFETY: `volume` is NUL-terminated; the length matches `paths`.
+        if unsafe {
+            GetVolumePathNamesForVolumeNameW(
+                volume.as_ptr(),
+                paths.as_mut_ptr(),
+                paths.len() as u32,
+                &mut needed,
+            )
+        } == 0
+        {
+            return None;
+        }
+        let mounts: Vec<PathBuf> = paths
+            .split(|&unit| unit == 0)
+            .take_while(|path| !path.is_empty())
+            .map(|path| PathBuf::from(OsString::from_wide(path)))
+            .collect();
+        let letter = mounts.iter().position(|path| path.as_os_str().len() == 3);
+        // A volume mounted nowhere (EFI, recovery) cannot be recycled from.
+        roots.extend(mounts.into_iter().nth(letter.unwrap_or(0)));
+        // SAFETY: `find.0` is open; the buffer length matches `volume.len()`.
+        if unsafe { FindNextVolumeW(find.0, volume.as_mut_ptr(), volume.len() as u32) } == 0 {
+            let done =
+                io::Error::last_os_error().raw_os_error() == Some(ERROR_NO_MORE_FILES as i32);
+            return done.then_some(roots);
+        }
+    }
+}
+
+pub(super) struct DirectListing {
+    pub(super) malformed: u64,
+    pub(super) cancelled: bool,
+}
+
+/// List the Recycle Bin from disk. `None` means nothing was reported and the
+/// caller must ask the shell, which is complete but needs ~18 s before its
+/// first item on a 66,000-item bin.
+pub(super) fn list_recycle_bin(
+    cancel: &AtomicBool,
+    on_batch: &mut dyn FnMut(Vec<TrashInventoryItem>),
+) -> Option<DirectListing> {
+    list_recycle_dirs(&recycle_dirs()?, cancel, on_batch)
+}
+
+fn list_recycle_dirs(
+    dirs: &[PathBuf],
+    cancel: &AtomicBool,
+    on_batch: &mut dyn FnMut(Vec<TrashInventoryItem>),
+) -> Option<DirectListing> {
+    // An item is a `$R*` entry; its `$I*` record is looked up below. A `$I*`
+    // left without its `$R*` is not an item, to the shell either.
+    let mut found: Vec<(PathBuf, TrashItemKind, i64)> = Vec::new();
+    for dir in dirs {
+        let mut reader = match crate::dir_enum::BulkDirReader::open(dir) {
+            Ok(reader) => reader,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        let first = found.len();
+        // Name after `$I` -> when the record was written, i.e. the deletion.
+        let mut deleted: HashMap<Vec<u16>, i64> = HashMap::new();
+        reader
+            .for_each_raw_cancellable(cancel, |entry| {
+                const NAME_SURROGATE: u32 = 0x2000_0000;
+                let [dollar, letter, id @ ..] = entry.name_wide else {
+                    return;
+                };
+                if *dollar != u16::from(b'$') || id.is_empty() {
+                    return;
+                }
+                match u8::try_from(*letter) {
+                    Ok(b'I' | b'i') => {
+                        deleted.insert(id.to_vec(), entry.last_write);
+                    }
+                    Ok(b'R' | b'r') => {
+                        let kind = if entry.reparse_tag & NAME_SURROGATE != 0 {
+                            TrashItemKind::Symlink
+                        } else if entry.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                            TrashItemKind::Directory
+                        } else {
+                            TrashItemKind::File
+                        };
+                        found.push((dir.join(OsString::from_wide(entry.name_wide)), kind, 0));
+                    }
+                    _ => {}
+                }
+            })
+            .ok()?;
+        for (path, _, when) in &mut found[first..] {
+            let name = path.file_name().unwrap_or_default().encode_wide().skip(2);
+            *when = deleted
+                .get(&name.collect::<Vec<u16>>())
+                .copied()
+                .unwrap_or(0);
+        }
+    }
+    // Newest first: a caller can show the first batches while the rest is read.
+    found.sort_unstable_by_key(|(_, _, when)| std::cmp::Reverse(*when));
+
+    let cursor = std::sync::atomic::AtomicUsize::new(0);
+    let malformed = AtomicU64::new(0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        for _ in 0..found.len().div_ceil(READ_CHUNK).min(8) {
+            let tx = tx.clone();
+            let (found, cursor, malformed) = (&found, &cursor, &malformed);
+            scope.spawn(move || {
+                while !cancel.load(Ordering::Relaxed) {
+                    let start = cursor.fetch_add(READ_CHUNK, Ordering::Relaxed);
+                    let Some(rest) = found.get(start..).filter(|rest| !rest.is_empty()) else {
+                        break;
+                    };
+                    let mut batch = Vec::with_capacity(READ_CHUNK);
+                    for (path, kind, _) in rest.iter().take(READ_CHUNK) {
+                        match read_recycle_record(path, *kind) {
+                            Some(row) => batch.push(row),
+                            // Restored or purged since the folder was read.
+                            None if fs::symlink_metadata(path).is_err() => {}
+                            None => {
+                                malformed.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                    if tx.send(batch).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        for batch in rx {
+            on_batch(batch);
+        }
+    });
+    Some(DirectListing {
+        malformed: malformed.into_inner(),
+        cancelled: cancel.load(Ordering::Relaxed),
     })
 }
 
@@ -506,20 +768,9 @@ fn is_inside_recycle_bin(dos_path: &Path) -> bool {
     })
 }
 
-fn probe_volume_policy(drive: char) -> Option<VolumePolicy> {
-    let sid = current_user_sid()?;
-    let root_str = format!("{drive}:\\");
-    let root_w = to_wide_nul_str(&root_str);
-
-    // Must be a local fixed drive.
-    // SAFETY: `root_w` is NUL-terminated UTF-16.
-    if unsafe { GetDriveTypeW(root_w.as_ptr()) } != DRIVE_FIXED {
-        return None;
-    }
-
-    // Must be NTFS or ReFS.
+fn is_ntfs_or_refs(root_w: &[u16]) -> bool {
     let mut fs_name = [0u16; 64];
-    // SAFETY: output buffer length matches `fs_name.len()`.
+    // SAFETY: callers pass a NUL-terminated root; the buffer length matches.
     if unsafe {
         GetVolumeInformationW(
             root_w.as_ptr(),
@@ -533,14 +784,28 @@ fn probe_volume_policy(drive: char) -> Option<VolumePolicy> {
         )
     } == 0
     {
-        return None;
+        return false;
     }
     let fs_len = fs_name
         .iter()
         .position(|&c| c == 0)
         .unwrap_or(fs_name.len());
     let fs_str = String::from_utf16_lossy(&fs_name[..fs_len]);
-    if !fs_str.eq_ignore_ascii_case("NTFS") && !fs_str.eq_ignore_ascii_case("ReFS") {
+    fs_str.eq_ignore_ascii_case("NTFS") || fs_str.eq_ignore_ascii_case("ReFS")
+}
+
+fn probe_volume_policy(drive: char) -> Option<VolumePolicy> {
+    let sid = current_user_sid()?;
+    let root_str = format!("{drive}:\\");
+    let root_w = to_wide_nul_str(&root_str);
+
+    // Must be a local fixed drive.
+    // SAFETY: `root_w` is NUL-terminated UTF-16.
+    if unsafe { GetDriveTypeW(root_w.as_ptr()) } != DRIVE_FIXED {
+        return None;
+    }
+
+    if !is_ntfs_or_refs(&root_w) {
         return None;
     }
 
@@ -1742,6 +2007,57 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bin_folder_lists_whole_items_and_counts_unreadable_records() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let at = |name: &str| dir.path().join(name);
+        // More than one read chunk, so several workers take part.
+        for i in 0..600 {
+            let original = format!(r"S:\gone\file {i}.txt");
+            let record = encode_dollar_i_v2(OsStr::new(&original), i, 134_421_860_545_460_000);
+            fs::write(at(&format!("$I{i:06}.txt")), record).expect("record");
+            fs::write(at(&format!("$R{i:06}.txt")), b"x").expect("payload");
+        }
+        let folder = encode_dollar_i_v2(OsStr::new(r"S:\gone\folder"), 9, 134_421_860_545_460_000);
+        fs::write(at("$IFOLDER"), &folder).expect("folder record");
+        fs::create_dir(at("$RFOLDER")).expect("folder");
+        // The most recent deletion, whatever order the folder lists it in.
+        File::options()
+            .write(true)
+            .open(at("$IFOLDER"))
+            .and_then(|file| file.set_modified(SystemTime::now() + Duration::from_secs(3600)))
+            .expect("newest record");
+        fs::write(at("$IORPHAN"), &folder).expect("record without an item");
+        fs::write(at("$IBROKEN"), b"short").expect("unreadable record");
+        fs::write(at("$RBROKEN"), b"x").expect("its payload");
+        fs::write(at("$RALONE"), b"x").expect("payload without a record");
+        fs::write(at("desktop.ini"), b"x").expect("desktop.ini");
+
+        let dirs = [dir.path().to_path_buf(), at("not there")];
+        let mut rows = Vec::new();
+        let mut newest_leads = false;
+        let listing = list_recycle_dirs(&dirs, &AtomicBool::new(false), &mut |batch| {
+            newest_leads |= batch[0].kind == TrashItemKind::Directory;
+            rows.extend(batch);
+        })
+        .expect("listed");
+        assert!(newest_leads, "the newest deletion is read first");
+        assert!(!listing.cancelled);
+        assert_eq!(listing.malformed, 2, "broken record and missing record");
+        assert_eq!(rows.len(), 601);
+        let keys: HashSet<_> = rows.iter().map(|row| row.key.clone()).collect();
+        assert_eq!(keys.len(), 601, "each item once");
+        for row in &rows {
+            let name = super::super::decode_windows_key(&row.key).expect("key");
+            assert_eq!(read_recycle_item_from_disk(&name).as_ref(), Some(row));
+        }
+        let folders = rows.iter().filter(|r| r.kind == TrashItemKind::Directory);
+        assert_eq!(folders.count(), 1);
+
+        let stopped = list_recycle_dirs(&dirs, &AtomicBool::new(true), &mut |_| {});
+        assert!(stopped.expect("listed").cancelled);
+    }
 
     #[test]
     fn dollar_i_v2_round_trips_ascii_and_unicode_paths() {

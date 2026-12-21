@@ -23,6 +23,12 @@ TBD - created by archiving change trash-browse-and-restore. Update Purpose after
 ### Requirement: The trash inventory is bounded and kept off the listing path
 Core SHALL enumerate the trash only when a Trash route opens, when it is refreshed explicitly, or after a Helm trash, restore or purge job settles. Enumeration SHALL run off the workspace lock and SHALL reconcile by session generation. A result that arrives after the user has left the route MUST NOT replace another route. Core SHALL hold at most 100,000 rows. When there are more items, it SHALL retain the most recently deleted ones and report `truncated` together with the total number seen. Windows SHALL default to 64 rows, SHALL allow at most 256, and SHALL answer length 0 with the count only. An oversized request SHALL return a typed bound error. Ordinary File listings, Locations queries and pane chrome MUST NOT read trash directories or the Recycle Bin.
 
+When a Trash route first loads a large trash, core SHALL show the first rows it has read while it reads the rest, with the window still reporting `loading`. Emptying the trash SHALL be refused until loading has finished. A refresh SHALL keep the previous rows until it has finished.
+
+#### Scenario: A large trash shows its newest rows early
+- **WHEN** a trash of 5,000 items is opened and 3,000 have been read
+- **THEN** the window holds those rows and reports `loading`, `trash.empty` is refused, and the full 5,000 follow under a new generation
+
 #### Scenario: Ordinary listing performs no trash I/O
 - **WHEN** a File route is listed and the Locations switcher is opened against an instrumented FakeTrash
 - **THEN** the fake records zero inventory reads

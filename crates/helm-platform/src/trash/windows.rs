@@ -323,6 +323,9 @@ pub(super) fn enumerate_windows(
     cancel: &AtomicBool,
     on_batch: &mut dyn FnMut(Vec<TrashInventoryItem>),
 ) -> std::result::Result<TrashEnumerationOutcome, TrashError> {
+    if let Some(listing) = fast::list_recycle_bin(cancel, on_batch) {
+        return Ok(recycle_outcome(listing.malformed, listing.cancelled, None));
+    }
     let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<TrashInventoryItem>>(4);
     let worker_res = std::thread::scope(|scope| {
         let handle = std::thread::Builder::new()
@@ -610,17 +613,8 @@ fn enumerate_in_apartment(
 ) -> Result<TrashEnumerationOutcome> {
     let _apartment = init_sta()?;
     if cancel.load(Ordering::Relaxed) {
-        return Ok(TrashEnumerationOutcome::Supported {
-            sources: vec![TrashSourceStatus {
-                id: RECYCLE_SOURCE_ID.to_string(),
-                label: RECYCLE_SOURCE_LABEL.to_string(),
-                state: TrashSourceState::Partial,
-                detail: Some("enumeration cancelled".to_string()),
-                orphan_info_count: 0,
-                malformed_count: 0,
-            }],
-            cancelled: true,
-        });
+        let detail = Some("enumeration cancelled".to_string());
+        return Ok(recycle_outcome(0, true, detail));
     }
 
     let enum_items = open_recycle_bin_enum()?;
@@ -657,22 +651,29 @@ fn enumerate_in_apartment(
         }
     }
 
-    let state = if cancelled {
-        TrashSourceState::Partial
-    } else {
-        TrashSourceState::Complete
-    };
-    Ok(TrashEnumerationOutcome::Supported {
+    Ok(recycle_outcome(malformed_count, cancelled, None))
+}
+
+fn recycle_outcome(
+    malformed_count: u64,
+    cancelled: bool,
+    detail: Option<String>,
+) -> TrashEnumerationOutcome {
+    TrashEnumerationOutcome::Supported {
         sources: vec![TrashSourceStatus {
             id: RECYCLE_SOURCE_ID.to_string(),
             label: RECYCLE_SOURCE_LABEL.to_string(),
-            state,
-            detail: None,
+            state: if cancelled {
+                TrashSourceState::Partial
+            } else {
+                TrashSourceState::Complete
+            },
+            detail,
             orphan_info_count: 0,
             malformed_count,
         }],
         cancelled,
-    })
+    }
 }
 
 fn find_recycle_shell_item_by_parsing_name(
@@ -1768,20 +1769,39 @@ mod tests {
         );
     }
 
-    /// The parallel `$I` reader must report exactly what the shell reports.
-    /// Read-only: compares the first items of whatever the user's bin holds.
+    /// The direct listing must hold exactly the shell's items, and rows read
+    /// from disk must equal the shell's own. Read-only, on the user's real bin.
     #[test]
     #[ignore = "reads the real Windows Recycle Bin"]
     fn recycle_rows_read_from_disk_equal_the_shell_rows() {
         let _apartment = init_sta().expect("apartment");
+        let started = std::time::Instant::now();
+        let mut direct = HashMap::new();
+        let listing = fast::list_recycle_bin(&AtomicBool::new(false), &mut |batch| {
+            direct.extend(batch.into_iter().map(|row| (row.key.clone(), row)));
+        })
+        .expect("this machine's bins can be read directly");
+        eprintln!("direct: {} items in {:?}", direct.len(), started.elapsed());
+        assert_eq!(listing.malformed, 0);
+
         let enum_items = open_recycle_bin_enum().expect("open bin");
-        for _ in 0..16 {
+        let mut listed = 0;
+        for batch in 0.. {
             let mut raw: [Option<IShellItem>; ENUM_BATCH_SIZE] = std::array::from_fn(|_| None);
             let mut fetched = 0;
             unsafe { enum_items.Next(&mut raw, Some(&mut fetched)) }.expect("next");
             let items: Vec<IShellItem> = raw.into_iter().flatten().collect();
             if items.is_empty() {
                 break;
+            }
+            listed += items.len();
+            if batch >= 16 {
+                // Every item, but the slow full comparison only for the first.
+                assert!(read_recycle_batch(&items)
+                    .iter()
+                    .flatten()
+                    .all(|row| direct.get(&row.key) == Some(row)));
+                continue;
             }
             let shell: Vec<_> = items
                 .iter()
@@ -1792,6 +1812,11 @@ mod tests {
                 read_recycle_batch(&items) == shell,
                 "disk and shell rows differ"
             );
+            assert!(shell
+                .iter()
+                .flatten()
+                .all(|row| direct.get(&row.key) == Some(row)));
         }
+        assert_eq!(direct.len(), listed);
     }
 }

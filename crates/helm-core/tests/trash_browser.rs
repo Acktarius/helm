@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
@@ -21,7 +22,11 @@ use helm_core::{
 };
 use helm_ops::Engine;
 use helm_platform::opener::FakeOpener;
-use helm_platform::trash::{FakeSeedItem, FakeTrash, TrashSourceState, TrashSourceStatus};
+use helm_platform::trash::{
+    FakeSeedItem, FakeTrash, Trash, TrashEnumerateOptions, TrashEnumerationOutcome, TrashError,
+    TrashInventory, TrashInventoryItem, TrashItemKey, TrashItemKind, TrashMoveOutcome,
+    TrashSourceState, TrashSourceStatus,
+};
 use helm_testkit::{hostile_lossy_alias_pair, FakeVfs, InjectedRestoreFault, TrashFixture};
 use helm_vfs::{MountTable, VPath};
 use serde_json::json;
@@ -369,6 +374,112 @@ fn late_enumeration_after_leaving_trash_route_does_not_hijack_new_route() {
         late_trash_events.is_empty(),
         "late enumeration must not publish TrashUpdated after leaving the route"
     );
+}
+
+/// Reports `first` rows, waits to be released, then reports `rest` rows.
+struct TwoStepTrash {
+    first: usize,
+    rest: usize,
+    release: Mutex<mpsc::Receiver<()>>,
+}
+
+impl TrashInventory for TwoStepTrash {
+    fn enumerate(
+        &self,
+        _options: &TrashEnumerateOptions,
+        _cancel: &AtomicBool,
+        on_batch: &mut dyn FnMut(Vec<TrashInventoryItem>),
+    ) -> Result<TrashEnumerationOutcome, TrashError> {
+        // Newest first, as the platform reports a large bin.
+        let rows = |range: std::ops::Range<usize>| {
+            range
+                .map(|i| TrashInventoryItem {
+                    key: TrashItemKey::from_raw(format!("v1:fake:{i:08}")),
+                    native_name: format!("item-{i}").into(),
+                    original_path: None,
+                    deleted_at_secs: Some(1_800_000_000 - i as i64),
+                    raw_deleted_at: None,
+                    size_bytes: None,
+                    kind: TrashItemKind::File,
+                    source_id: "fake".to_owned(),
+                    source_label: "Fake".to_owned(),
+                })
+                .collect()
+        };
+        on_batch(rows(0..self.first));
+        let _ = self
+            .release
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(30));
+        on_batch(rows(self.first..self.first + self.rest));
+        Ok(TrashEnumerationOutcome::Supported {
+            sources: Vec::new(),
+            cancelled: false,
+        })
+    }
+}
+
+impl Trash for TwoStepTrash {
+    fn move_to_trash(&self, _path: &Path) -> Result<TrashMoveOutcome, TrashError> {
+        panic!("this test never trashes")
+    }
+
+    fn inventory(&self) -> Option<&dyn TrashInventory> {
+        Some(self)
+    }
+}
+
+#[test]
+fn a_large_trash_shows_its_newest_rows_while_it_is_still_loading() {
+    let vfs = FakeVfs::builder().dir("/home").dir("/right").build();
+    let mut ws = fake_vfs_workspace(vfs, "/home", "/right");
+    let (release, wait) = mpsc::channel();
+    ws.set_trash(Arc::new(TwoStepTrash {
+        first: 3_000,
+        rest: 2_000,
+        release: Mutex::new(wait),
+    }));
+    ws.open_trash(TrashOpenArgs {
+        pane: Some(PaneSide::Left),
+    })
+    .expect("open trash");
+    let tab = TabId::new(ws.column(PaneSide::Left).active().id().get());
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let early = loop {
+        let window = query_trash(&mut ws, PaneSide::Left, tab, 0, 5).expect("window");
+        if window.total != 0 {
+            break window;
+        }
+        assert!(std::time::Instant::now() < deadline, "no early rows");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(early.loading, "the rest is still being read");
+    assert_eq!(early.total, 3_000);
+    assert_eq!(early.rows[0].name, "item-0");
+
+    // A partly read Trash must not be emptied as if it were the whole.
+    let refused = ws
+        .trash_empty_job(TrashEmptyArgs {
+            capture: capture_of(&early),
+            confirmed: true,
+        })
+        .expect_err("empty while loading");
+    assert!(matches!(refused, helm_core::CoreError::StaleInventory));
+
+    release.send(()).expect("release");
+    assert!(ws
+        .wait_trash_ready(
+            ws.column(PaneSide::Left).active().id(),
+            Duration::from_secs(20)
+        )
+        .expect("trash tab"));
+    let full = query_trash(&mut ws, PaneSide::Left, tab, 0, 5).expect("window");
+    assert!(!full.loading);
+    assert_eq!(full.total, 5_000);
+    assert_eq!(full.rows, early.rows, "the rows on screen do not move");
+    assert_ne!(full.generation, early.generation);
 }
 
 #[test]
