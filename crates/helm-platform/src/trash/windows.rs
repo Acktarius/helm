@@ -498,6 +498,41 @@ fn open_recycle_bin_enum() -> Result<IEnumShellItems> {
     unsafe { bin.BindToHandler(None, &BHID_EnumItems) }
 }
 
+/// Rows for one shell batch. Each `$I` record holds everything the shell would
+/// report, so they are read in parallel; asking the shell for five properties
+/// per item took over a minute on a 66,000-item bin. An item whose record
+/// cannot be read is still asked of the shell.
+fn read_recycle_batch(items: &[IShellItem]) -> Vec<Option<TrashInventoryItem>> {
+    let names: Vec<Option<OsString>> = items
+        .iter()
+        .map(|item| {
+            unsafe { item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) }
+                .ok()
+                .map(|raw| CoTaskPwstr(raw).to_os_string())
+        })
+        .collect();
+    let from_disk = |names: &[Option<OsString>]| -> Vec<Option<TrashInventoryItem>> {
+        names
+            .iter()
+            .map(|name| fast::read_recycle_item_from_disk(name.as_deref()?))
+            .collect()
+    };
+    let rows: Vec<_> = std::thread::scope(|scope| {
+        let workers: Vec<_> = names
+            .chunks(ENUM_BATCH_SIZE / 8)
+            .map(|chunk| (chunk.len(), scope.spawn(|| from_disk(chunk))))
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|(len, worker)| worker.join().unwrap_or_else(|_| vec![None; len]))
+            .collect()
+    });
+    rows.into_iter()
+        .zip(items)
+        .map(|(row, item)| row.or_else(|| read_recycle_shell_item(item).map(|(_, row)| row)))
+        .collect()
+}
+
 fn read_recycle_shell_item(item: &IShellItem) -> Option<(OsString, TrashInventoryItem)> {
     let parsing_raw = unsafe { item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) }.ok()?;
     let parsing_name = CoTaskPwstr(parsing_raw).to_os_string();
@@ -608,14 +643,14 @@ fn enumerate_in_apartment(
         if fetched == 0 {
             break;
         }
-        let mut batch = Vec::with_capacity(fetched as usize);
-        for shell_item in raw_items.into_iter().take(fetched as usize).flatten() {
-            if let Some((_, row)) = read_recycle_shell_item(&shell_item) {
-                batch.push(row);
-            } else {
-                malformed_count += 1;
-            }
-        }
+        let shell_items: Vec<IShellItem> = raw_items
+            .into_iter()
+            .take(fetched as usize)
+            .flatten()
+            .collect();
+        let rows = read_recycle_batch(&shell_items);
+        let batch: Vec<TrashInventoryItem> = rows.into_iter().flatten().collect();
+        malformed_count += (shell_items.len() - batch.len()) as u64;
         if !batch.is_empty() && tx.send(batch).is_err() {
             cancelled = true;
             break;
@@ -1731,5 +1766,32 @@ mod tests {
             !inv3.items.iter().any(|item| item.key == found2.key),
             "purged item must no longer appear in Recycle Bin"
         );
+    }
+
+    /// The parallel `$I` reader must report exactly what the shell reports.
+    /// Read-only: compares the first items of whatever the user's bin holds.
+    #[test]
+    #[ignore = "reads the real Windows Recycle Bin"]
+    fn recycle_rows_read_from_disk_equal_the_shell_rows() {
+        let _apartment = init_sta().expect("apartment");
+        let enum_items = open_recycle_bin_enum().expect("open bin");
+        for _ in 0..16 {
+            let mut raw: [Option<IShellItem>; ENUM_BATCH_SIZE] = std::array::from_fn(|_| None);
+            let mut fetched = 0;
+            unsafe { enum_items.Next(&mut raw, Some(&mut fetched)) }.expect("next");
+            let items: Vec<IShellItem> = raw.into_iter().flatten().collect();
+            if items.is_empty() {
+                break;
+            }
+            let shell: Vec<_> = items
+                .iter()
+                .map(|item| read_recycle_shell_item(item).map(|(_, row)| row))
+                .collect();
+            // `assert!`, not `assert_eq!`: a failure must not print the user's file names.
+            assert!(
+                read_recycle_batch(&items) == shell,
+                "disk and shell rows differ"
+            );
+        }
     }
 }

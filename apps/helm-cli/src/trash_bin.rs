@@ -20,7 +20,7 @@ use serde::Serialize;
 
 use super::{wire_path, CliError, QueueArgs, QueueSession};
 
-const TRASH_READY_TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const TRASH_READY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Sort column accepted by `helm-cli trash-bin list --sort`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

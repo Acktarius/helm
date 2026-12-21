@@ -9085,7 +9085,7 @@ pub fn run_workspace_with_queue(
             Directive::WaitTrash { pane } => {
                 let tab = ws.column(pane).active().id();
                 let ready = ws
-                    .wait_trash_ready(tab, SESSION_COMPLETE_TIMEOUT)
+                    .wait_trash_ready(tab, trash_bin::TRASH_READY_TIMEOUT)
                     .map_err(CliError::Core)?;
                 if !ready {
                     return Err(CliError::Msg(
