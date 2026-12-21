@@ -20,7 +20,7 @@ use helm_ops::{
 };
 use helm_platform::trash::FakeTrash;
 use helm_testkit::{FakeVfs, FaultRule, OpKind};
-use helm_vfs::{FileType, LocalProvider, VPath, VfsError, VfsProvider};
+use helm_vfs::{DeleteMode, FileType, LocalProvider, VPath, VfsError, VfsProvider};
 
 const MINE: &[u8] = b"mine-a";
 const THEIRS: &[u8] = b"theirs, written after planning";
@@ -356,10 +356,10 @@ fn a_directory_at_a_plan_free_target_meets_the_policy_on_the_local_provider() {
     assert!(dir.path().join("a copy").is_dir());
 }
 
-/// Where the medium has no no-replace primitive the runner falls back to
-/// today's check-first path for that item rather than failing it.
+/// Where the medium cannot refuse replacement the item fails and publishes
+/// nothing: looking first and then replacing would lose a newcomer (F54).
 #[test]
-fn an_unsupported_no_replace_publish_falls_back_to_check_first() {
+fn an_unsupported_no_replace_publish_fails_the_item() {
     let vfs = Arc::new(
         FakeVfs::builder()
             .file_with_content("/a.txt", MINE.to_vec())
@@ -373,16 +373,89 @@ fn an_unsupported_no_replace_publish_falls_back_to_check_first() {
     let engine = engine(&vfs);
 
     let id = submit(&engine, &vfs, ConflictPolicy::Fail);
-    assert_eq!(engine.wait(id), Some(JobState::Completed));
+    assert_eq!(engine.wait(id), Some(JobState::CompletedWithErrors));
 
-    assert_eq!(read(&vfs, "/dst/a.txt"), MINE);
+    let failures = engine.failures(id, 0, 10).expect("failures");
+    assert!(
+        failures.failures[0].error.is_no_replace_unsupported(),
+        "{:?}",
+        failures.failures[0].error
+    );
+    assert!(missing(&vfs, "/dst/a.txt"));
     assert_clean(&vfs);
 }
 
-/// The fallback is the whole check-first path: an entry that appeared after
-/// planning is still found and still refused under Fail.
+/// `/dst/a.txt` is there when the job is planned, and `newcomer` appears the
+/// moment the copy opens its source: after the runner's look at the occupant.
+fn known_collision_then(newcomer: &str) -> Arc<FakeVfs> {
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/a.txt", MINE.to_vec())
+            .dir("/dst")
+            .file_with_content("/dst/a.txt", b"there all along".to_vec())
+            .build(),
+    );
+    vfs.schedule(FaultRule::occupy(OpKind::Read, &vp(newcomer), THEIRS).on_path(&vp("/a.txt")));
+    vfs
+}
+
+/// F54: Rename for a collision known at planning published its alternative
+/// name with replacement, losing whatever took that name during the copy.
 #[test]
-fn the_check_first_fallback_still_refuses_an_occupant_under_fail() {
+fn a_known_collisions_rename_alternative_does_not_replace_a_newcomer() {
+    let vfs = known_collision_then("/dst/a (2).txt");
+    let engine = engine(&vfs);
+    let id = engine
+        .submit(JobSpec::new(copy_a(), ConflictPolicy::Rename))
+        .expect("submit");
+    assert_eq!(engine.wait(id), Some(JobState::CompletedWithErrors));
+    assert_eq!(read(&vfs, "/dst/a (2).txt"), THEIRS);
+    assert_eq!(read(&vfs, "/dst/a.txt"), b"there all along");
+    assert_clean(&vfs);
+}
+
+/// F54: a planned collision whose occupant is gone when the item runs is a
+/// free destination, and a newcomer there meets the policy like any other.
+#[test]
+fn a_newcomer_after_a_known_collision_went_away_is_not_replaced() {
+    let vfs = known_collision_then("/dst/a.txt");
+    let plan = scan(&*vfs, &JobSpec::new(copy_a(), ConflictPolicy::Fail)).expect("plan");
+    assert!(plan.items()[0].collision().is_some());
+    vfs.delete(&vp("/dst/a.txt"), DeleteMode::Single)
+        .expect("the occupant goes away");
+
+    let trash = FakeTrash::new();
+    let ctx = context(&*vfs, &trash, ConflictPolicy::Fail, false);
+    let done = execute(&plan.items()[0], &ctx);
+    assert!(
+        matches!(&done, Executed::Failed(VfsError::AlreadyExists { .. })),
+        "{done:?}"
+    );
+    assert_eq!(read(&vfs, "/dst/a.txt"), THEIRS);
+    assert_clean(&vfs);
+}
+
+/// F54: a new empty file is published without replacing too.
+#[test]
+fn a_new_file_does_not_replace_a_newcomer() {
+    let vfs = Arc::new(FakeVfs::builder().dir("/dst").build());
+    let target = vp("/dst/new.txt");
+    vfs.schedule(FaultRule::occupy(OpKind::Write, &target, THEIRS).on_path(&target));
+    let engine = engine(&vfs);
+    let id = engine
+        .submit(JobSpec::new(
+            JobRequest::CreateFile { path: target },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit");
+    assert_eq!(engine.wait(id), Some(JobState::CompletedWithErrors));
+    assert_eq!(read(&vfs, "/dst/new.txt"), THEIRS);
+    assert_clean(&vfs);
+}
+
+/// An occupant on such a medium is still found, and still refused under Fail.
+#[test]
+fn an_unsupported_publish_still_reports_an_occupant_under_fail() {
     let vfs = occupied_during_the_copy();
     vfs.schedule(
         FaultRule::fail(OpKind::NoReplacePublish, VfsError::no_replace_unsupported())

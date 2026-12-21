@@ -296,13 +296,11 @@ impl VfsError {
     /// The typed signal for a no-replace publication the medium cannot
     /// perform: [`Self::Unsupported`] with `op == "no_replace_publish"`.
     ///
-    /// Some filesystems have no primitive that refuses replacement — macOS
-    /// network volumes that reject `RENAME_EXCL`, Linux filesystems without
-    /// `RENAME_NOREPLACE` *and* without hard links. A write or fast copy that
-    /// requested [`no_replace`](crate::WriteOptions::no_replace) there
-    /// publishes nothing, removes its staged artefact, and returns this, so
-    /// the caller can look at the destination itself and publish with the
-    /// replacing default instead of failing the item.
+    /// A write or fast copy that requested
+    /// [`no_replace`](crate::WriteOptions::no_replace) on such a medium
+    /// publishes nothing, removes its staged artefact, and returns this. The
+    /// caller must not answer by looking at the destination and publishing
+    /// with the replacing default: whatever arrives in between would be lost.
     pub fn no_replace_unsupported() -> Self {
         Self::Unsupported {
             op: NO_REPLACE_PUBLISH_OP,

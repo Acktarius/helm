@@ -1077,9 +1077,8 @@ fn execute_pack_members_inner(
                 staging_tag: ctx.staging_tag.clone(),
                 // The archive's proof becomes its undo fact (`published_mutation`).
                 require_proof: true,
-                // Naming an archive grants no overwrite permission, including
-                // when an occupant arrives after encoding began.
-                no_replace: items[0].has_named_target() && !overwrite,
+                // An occupant that arrives after encoding began is refused.
+                no_replace: !overwrite,
                 direct_new_file: false,
             },
         },
@@ -1284,7 +1283,7 @@ fn execute_create_file(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
     } else {
         false
     };
-    match publish_empty_file(ctx, &target, item.has_named_target() && !overwrite) {
+    match publish_empty_file(ctx, &target, !overwrite) {
         Ok(proof) => {
             if let Err(err) = record_backup_published(ctx, stashed) {
                 return Executed::Failed(err);
@@ -1331,8 +1330,8 @@ fn publish_empty_file(
             staging_tag: ctx.staging_tag.clone(),
             // The empty file's proof becomes its undo fact.
             require_proof: !ctx.fast_write,
-            // A supplied name grants no replacement permission. Explicit
-            // Overwrite retains its normal stashed/replacing publication.
+            // Only an Overwrite answer grants replacement; an entry that
+            // arrives after the look is refused.
             no_replace,
             direct_new_file: ctx.fast_write && no_replace,
         },
@@ -2062,11 +2061,12 @@ fn execute_ensure_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
 
 /// Copy one file.
 ///
-/// Two paths, chosen by what planning saw:
+/// Publication never replaces anything unless the policy, or an answer, said
+/// Overwrite for an occupant that was looked at. Two ways to meet one:
 ///
-/// - **Planned collision** (`item.collision()` is `Some`): check first, as
-///   always — read the occupant, resolve the policy, then copy (replacing
-///   only when the policy said so).
+/// - **Planned collision** (`item.collision()` is `Some`): read the occupant
+///   first and resolve the policy. If it has gone since planning, the item is
+///   simply free, as below.
 /// - **Planned free** (the common case): copy straight away with a
 ///   no-replace publish, without stat-ing the destination first. Only if the
 ///   publication is refused because something now sits there does the runner
@@ -2077,6 +2077,9 @@ fn execute_ensure_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
 ///   publish: the refused staged copy is gone, and collisions are rare enough
 ///   that a second copy is cheaper than keeping staged work alive across a
 ///   decision.
+///
+/// A medium that cannot refuse replacement fails the item (F54): looking first
+/// and then replacing would lose whatever arrived while the bytes were flowing.
 ///
 /// Every `CopyFile` item reaches this through [`execute`] — planned copies
 /// and the copy half of a cross-device move's expansion alike.
@@ -2096,22 +2099,21 @@ fn execute_copy(
         });
     };
     if let Some(target) = verify.and_then(|hooks| hooks.retry_target) {
-        return publish_alternative(ctx, source, target.clone(), true, false, verify);
+        return publish_alternative(ctx, source, target.clone(), verify);
     }
     let target = item.target();
-    // Unreachable for a recovered item today — the journal records no
-    // planning-time collision, so a recovered item always starts on the
-    // no-replace path below — but the flag is passed on rather than assumed
-    // away.
+    let settle = |found: Collision| {
+        if recovered_in_flight {
+            if let Some(done) = recognise_own_publication(ctx, source, target, &found) {
+                return done;
+            }
+        }
+        settle_collision(ctx, source, target, found, verify)
+    };
     if item.collision().is_some() {
-        return copy_checking_first(
-            ctx,
-            source,
-            target,
-            recovered_in_flight,
-            item.has_named_target(),
-            verify,
-        );
+        if let Some(found) = occupant(ctx.provider, target) {
+            return settle(found);
+        }
     }
 
     let mut retried = false;
@@ -2124,37 +2126,20 @@ fn execute_copy(
                 }
             }
             Err(err) if is_interrupt(&err.error) => return Executed::Interrupted,
-            // The medium cannot refuse replacement: fall back to looking
-            // first, for this item, rather than failing it.
-            Err(err) if err.error.is_no_replace_unsupported() => {
-                if item.has_named_target() {
-                    // A name never authorizes check-then-replace. Preserve
-                    // an explicit later answer about an observed occupant;
-                    // otherwise report the provider's atomic-publish refusal.
-                    return match occupant(ctx.provider, target) {
-                        Some(found) if ctx.policy != ConflictPolicy::Rename => {
-                            settle_collision(ctx, source, target, found, true, false, verify)
-                        }
-                        _ => Executed::Failed(err.error),
-                    };
-                }
-                return copy_checking_first(
-                    ctx,
-                    source,
-                    target,
-                    recovered_in_flight,
-                    false,
-                    verify,
-                );
-            }
             Err(err) => err,
         };
         // "Occupied" arrives as `AlreadyExists` from the publish — or, for a
         // directory, as `IsADirectory` from a streaming write that refuses it
         // at open. Either way the occupant's metadata decides, exactly as a
-        // planned collision's would.
+        // planned collision's would. A medium that cannot refuse replacement
+        // says nothing about an occupant, so look: one that is there still
+        // gets the policy, and a free name fails with the provider's refusal.
         let refused_as_occupied = matches!(refusal.error, VfsError::AlreadyExists { .. });
-        if !refused_as_occupied && !matches!(refusal.error, VfsError::IsADirectory { .. }) {
+        let unsupported = refusal.error.is_no_replace_unsupported();
+        if !refused_as_occupied
+            && !unsupported
+            && !matches!(refusal.error, VfsError::IsADirectory { .. })
+        {
             return if refusal.proof == crate::RetryProof::Unknown {
                 Executed::Failed(refusal.error)
             } else {
@@ -2165,65 +2150,18 @@ fn execute_copy(
             };
         }
         match occupant(ctx.provider, target) {
-            Some(found) if refused_as_occupied || matches!(found.existing, FileType::Dir) => {
-                if recovered_in_flight {
-                    if let Some(done) = recognise_own_publication(ctx, source, target, &found) {
-                        return done;
-                    }
-                }
-                return settle_collision(
-                    ctx,
-                    source,
-                    target,
-                    found,
-                    true,
-                    !item.has_named_target(),
-                    verify,
-                );
+            Some(found)
+                if refused_as_occupied
+                    || unsupported
+                    || matches!(found.existing, FileType::Dir) =>
+            {
+                return settle(found)
             }
             // Refused, but nothing is there any more: whatever was in the way
             // left between the refusal and the look. Try again, once.
             None if refused_as_occupied && !retried => retried = true,
             _ => return Executed::Failed(refusal.error),
         }
-    }
-}
-
-/// The check-first copy: read the occupant, resolve, then copy.
-fn copy_checking_first(
-    ctx: &ItemContext<'_>,
-    source: &VPath,
-    target: &VPath,
-    recovered_in_flight: bool,
-    strict_no_replace: bool,
-    verify: VerificationSink<'_>,
-) -> Executed {
-    match occupant(ctx.provider, target) {
-        Some(found) => {
-            if recovered_in_flight {
-                if let Some(done) = recognise_own_publication(ctx, source, target, &found) {
-                    return done;
-                }
-            }
-            settle_collision(
-                ctx,
-                source,
-                target,
-                found,
-                strict_no_replace,
-                !strict_no_replace,
-                verify,
-            )
-        }
-        None => publish_copy(
-            ctx,
-            source,
-            target,
-            false,
-            strict_no_replace,
-            !strict_no_replace,
-            verify,
-        ),
     }
 }
 
@@ -2435,42 +2373,24 @@ fn same_content(ctx: &ItemContext<'_>, a: &VPath, b: &VPath) -> Result<Option<u6
 
 /// Apply the policy to an occupied `target`, then copy as it decided.
 ///
-/// `beside_no_replace`: publish a Rename policy's alternative name with
-/// no-replace, as the publish-time path does for every free destination —
-/// the alternative was free when [`free_name_beside`] looked, which is no
+/// A Rename policy's alternative name is published with no-replace like any
+/// free destination: it was free when [`free_name_beside`] looked, which is no
 /// more than a planning-time answer.
 fn settle_collision(
     ctx: &ItemContext<'_>,
     source: &VPath,
     target: &VPath,
     found: Collision,
-    beside_no_replace: bool,
-    allow_no_replace_fallback: bool,
     verify: VerificationSink<'_>,
 ) -> Executed {
     match resolve(ctx, target, found, Some(source)) {
-        Resolution::Proceed => publish_copy(
-            ctx,
-            source,
-            target,
-            true,
-            false,
-            allow_no_replace_fallback,
-            verify,
-        ),
+        Resolution::Proceed => publish_copy(ctx, source, target, true, verify),
         Resolution::Skip => Executed::Skipped,
         Resolution::Park(found) => Executed::Parked(found),
         Resolution::Refuse => Executed::ConflictFailed(VfsError::AlreadyExists {
             path: target.display(),
         }),
-        Resolution::Beside(alternative) => publish_alternative(
-            ctx,
-            source,
-            alternative,
-            beside_no_replace,
-            allow_no_replace_fallback,
-            verify,
-        ),
+        Resolution::Beside(alternative) => publish_alternative(ctx, source, alternative, verify),
     }
 }
 
@@ -2478,8 +2398,6 @@ fn publish_alternative(
     ctx: &ItemContext<'_>,
     source: &VPath,
     target: VPath,
-    no_replace: bool,
-    allow_no_replace_fallback: bool,
     verify: VerificationSink<'_>,
 ) -> Executed {
     if let Some(hooks) = verify {
@@ -2487,15 +2405,7 @@ fn publish_alternative(
             return Executed::Failed(error);
         }
     }
-    match publish_copy(
-        ctx,
-        source,
-        &target,
-        false,
-        no_replace || verify.is_some(),
-        allow_no_replace_fallback && verify.is_none(),
-        verify,
-    ) {
+    match publish_copy(ctx, source, &target, false, verify) {
         Executed::RetryableFailed { error, proof }
             if matches!(
                 error,
@@ -2514,17 +2424,12 @@ fn publish_alternative(
 }
 
 /// Copy `source` to `target`, stashing the occupant first when `overwrite`.
-///
-/// Legacy copies may fall back to check-first publication where the medium
-/// cannot refuse replacement. Supplied destinations and their descendants
-/// forbid that fallback; a later explicit Overwrite still grants replacement.
+/// Without `overwrite` the publication refuses to replace anything.
 fn publish_copy(
     ctx: &ItemContext<'_>,
     source: &VPath,
     target: &VPath,
     overwrite: bool,
-    no_replace: bool,
-    allow_no_replace_fallback: bool,
     verify: VerificationSink<'_>,
 ) -> Executed {
     let mut stashed = if overwrite && verify.is_none() {
@@ -2542,18 +2447,7 @@ fn publish_copy(
         }
         Ok(())
     };
-    let copied =
-        match copy_bytes_evidenced(ctx, source, target, no_replace, verify, &mut before_publish) {
-            Err(err)
-                if no_replace
-                    && allow_no_replace_fallback
-                    && err.error.is_no_replace_unsupported() =>
-            {
-                copy_bytes_evidenced(ctx, source, target, false, verify, before_publish)
-            }
-            copied => copied,
-        };
-    match copied {
+    match copy_bytes_evidenced(ctx, source, target, !overwrite, verify, &mut before_publish) {
         Ok((bytes, proof)) => {
             if let Err(err) = record_backup_published(ctx, stashed) {
                 return rollback_published_overwrite(ctx, target, stashed, proof.as_ref(), err);

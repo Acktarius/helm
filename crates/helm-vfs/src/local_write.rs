@@ -867,8 +867,9 @@ pub(crate) fn publish_unless_refused(
 /// `MOVEFILE_REPLACE_EXISTING`, `renameat2(RENAME_NOREPLACE)`,
 /// `renamex_np(RENAME_EXCL)`), so the vacancy check and the publication are a
 /// single step and an entry created while the bytes were flowing is reported
-/// as [`VfsError::AlreadyExists`] rather than replaced. The caller removes the
-/// staged file on error.
+/// as [`VfsError::AlreadyExists`] rather than replaced. A filesystem without
+/// such a rename gets [`claim_then_rename`]. The caller removes the staged
+/// file on error.
 pub(crate) fn publish_rename(
     staging: &Path,
     dest: &Path,
@@ -876,20 +877,55 @@ pub(crate) fn publish_rename(
     no_replace: bool,
 ) -> Result<()> {
     let renamed = if no_replace {
-        helm_platform::rename_no_replace(staging, dest)
+        rename_or_claim(staging, dest, helm_platform::rename_no_replace)
     } else {
         fs::rename(staging, dest)
     };
     renamed.map_err(|err| publish_error(&err, no_replace, dest_vpath))
 }
 
+/// `rename`, or [`claim_then_rename`] where the filesystem cannot do it.
+fn rename_or_claim(
+    staging: &Path,
+    dest: &Path,
+    rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    match rename(staging, dest) {
+        Err(err) if err.kind() == io::ErrorKind::Unsupported => claim_then_rename(staging, dest),
+        renamed => renamed,
+    }
+}
+
+/// Publish without replacing where no rename can refuse an occupied name:
+/// macOS network volumes that reject `RENAME_EXCL`, Linux filesystems with
+/// neither `RENAME_NOREPLACE` nor hard links (F54).
+///
+/// Creating a file exclusively works everywhere, so take the name with an
+/// empty file first, then rename over that. An entry already there is refused
+/// as `AlreadyExists` and stays unchanged.
+///
+/// A process killed between the two steps leaves the empty file behind.
+fn claim_then_rename(staging: &Path, dest: &Path) -> io::Result<()> {
+    drop(
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dest)?,
+    );
+    fs::rename(staging, dest).inspect_err(|_| {
+        // Still our empty claim, not something written since.
+        if fs::symlink_metadata(dest).is_ok_and(|meta| meta.is_file() && meta.len() == 0) {
+            let _ = fs::remove_file(dest);
+        }
+    })
+}
+
 /// Type a failed publishing rename.
 ///
 /// Under no-replace, an occupied destination is [`VfsError::AlreadyExists`],
-/// and a filesystem with no primitive that refuses replacement (the platform
-/// layer reports [`io::ErrorKind::Unsupported`]) is
-/// [`VfsError::no_replace_unsupported`] — a signal the caller answers by
-/// checking the destination itself, never by matching message text.
+/// and a filesystem that cannot refuse replacement in any way (still
+/// [`io::ErrorKind::Unsupported`] after [`claim_then_rename`]) is
+/// [`VfsError::no_replace_unsupported`].
 fn publish_error(err: &io::Error, no_replace: bool, dest_vpath: &VPath) -> VfsError {
     match err.kind() {
         io::ErrorKind::AlreadyExists if no_replace => VfsError::AlreadyExists {
@@ -1155,6 +1191,35 @@ mod no_replace_mapping_tests {
 
     fn dest() -> VPath {
         VPath::parse("/claimed.bin").expect("vpath")
+    }
+
+    fn unsupported(_: &Path, _: &Path) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    #[test]
+    fn without_a_no_replace_rename_a_free_name_is_claimed_and_an_occupied_one_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let staging = dir.path().join("staged");
+        let dest = dir.path().join("final");
+        fs::write(&staging, b"mine").expect("stage");
+        rename_or_claim(&staging, &dest, unsupported).expect("a free name publishes");
+        assert_eq!(fs::read(&dest).expect("published"), b"mine");
+        assert!(!staging.exists());
+
+        fs::write(&staging, b"second").expect("stage again");
+        let err = rename_or_claim(&staging, &dest, unsupported).expect_err("occupied");
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&dest).expect("occupant"), b"mine");
+        assert!(staging.exists(), "the caller removes the staged file");
+    }
+
+    #[test]
+    fn a_claim_whose_rename_fails_is_withdrawn() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dest = dir.path().join("final");
+        claim_then_rename(&dir.path().join("no-such-staging"), &dest).expect_err("nothing staged");
+        assert!(!dest.exists(), "no empty file is left at the name");
     }
 
     #[test]

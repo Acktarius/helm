@@ -79,7 +79,7 @@ On Windows the local provider SHALL handle paths exceeding 260 characters (exten
 - **THEN** the write-side flags it reports true are exactly those the conformance suite passes
 
 ### Requirement: Publish is atomic on a real filesystem
-`LocalProvider` SHALL make a destination observable only when its content is complete, by writing to a temporary on the **same filesystem** as the destination and renaming into place. A temporary left by an abandoned write MUST NOT be observable as an ordinary entry at the destination's name. When the caller requested no-replace, the rename SHALL NOT replace an existing entry, using the platform's no-replace rename where one exists. File data SHALL NOT be forced to stable storage before the rename; the streaming path and every fast-copy mechanism behave alike in this.
+`LocalProvider` SHALL make a destination observable only when its content is complete, by writing to a temporary on the **same filesystem** as the destination and renaming into place. A temporary left by an abandoned write MUST NOT be observable as an ordinary entry at the destination's name. When the caller requested no-replace, the rename SHALL NOT replace an existing entry, using the platform's no-replace rename where one exists. On a filesystem without one, the provider SHALL first take the name by exclusively creating an empty file, which fails when an entry is already there, and then rename over that empty file; if that rename fails, the empty file is removed. File data SHALL NOT be forced to stable storage before the rename; the streaming path and every fast-copy mechanism behave alike in this.
 
 Choosing the temporary's location is precisely why this obligation belongs to the provider: a rename is only atomic within a filesystem, and only the provider knows where the destination actually lives.
 
@@ -94,6 +94,10 @@ Choosing the temporary's location is precisely why this obligation belongs to th
 #### Scenario: An occupied destination is reported at publish
 - **WHEN** a write that requested no-replace completes after a file appeared at its destination
 - **THEN** the provider reports the occupied outcome, the existing file keeps its content, and the temporary is gone
+
+#### Scenario: A filesystem without a no-replace rename still refuses an occupied name
+- **WHEN** a no-replace write completes on a filesystem whose rename cannot refuse replacement
+- **THEN** a free name receives the content, and an occupied one is reported with the existing file unchanged
 
 ### Requirement: Hostile filenames are written, not only listed
 Every write-side operation SHALL be exercised against the hostile-filename fixture library, honouring its per-OS applicability flags. Creating such a name is a distinct problem from listing one: a name that enumerates correctly may be uncreatable, may be silently normalised, or may collide with an existing entry on a case-insensitive filesystem.

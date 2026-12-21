@@ -453,11 +453,19 @@ When an item parks for a conflict decision, fails under a stop-on-error policy, 
 - **THEN** that item's backup is taken and its new content published, every other item completes normally, and the undo receipt restores the occupant for that item only
 
 ### Requirement: A destination occupied at publication follows the conflict policy
-When an item's destination was free when the job was planned but is occupied when the item publishes, the engine SHALL apply the job's conflict policy at that moment — failing, skipping, parking for a decision, or replacing — exactly as it would have for a collision found at planning time, and SHALL NOT replace the occupant unless the policy says so.
+When an item's destination was free when the job was planned but is occupied when the item publishes, the engine SHALL apply the job's conflict policy at that moment — failing, skipping, parking for a decision, or replacing — exactly as it would have for a collision found at planning time, and SHALL NOT replace the occupant unless the policy says so. No item that publishes a file SHALL replace an entry it did not find when it looked: this covers an alternative name chosen by the Rename policy, a planned collision whose occupant has since gone, a new empty file, a packed archive, and a split or combined file. Where the provider reports that it cannot refuse replacement, the engine SHALL NOT look first and then publish with replacement; the item fails, unless the policy settles an entry already there.
 
 #### Scenario: A file created during the job is not overwritten under Fail
 - **WHEN** a copy under the Fail policy reaches an item whose destination another process created after planning
 - **THEN** the item fails naming the collision and the other process's file is unchanged
+
+#### Scenario: A Rename alternative taken during the copy is not overwritten
+- **WHEN** a copy under the Rename policy chose an alternative name for a collision known at planning, and another process creates a file at that name before the copy publishes
+- **THEN** the item fails naming the collision and both existing files are unchanged
+
+#### Scenario: A medium that cannot refuse replacement publishes nothing
+- **WHEN** the provider reports that it cannot refuse replacement and the destination is free
+- **THEN** the item fails with that report and nothing is published at the destination
 
 #### Scenario: A publish-time collision under Ask parks the job
 - **WHEN** a copy under the Ask policy reaches an item whose destination became occupied after planning

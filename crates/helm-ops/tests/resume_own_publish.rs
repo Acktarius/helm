@@ -446,12 +446,10 @@ fn batch_items_published_before_the_kill_resume_cleanly_under_overwrite() {
     resumes_like_an_uninterrupted_run(KillPoint::Batch, ConflictPolicy::Overwrite);
 }
 
-/// Can an in-flight item reach the check-first path? Recovered items carry no
-/// planning-time collision (the journal never recorded one), so only through
-/// the fallback a medium without a no-replace publish takes. It recognises
-/// its own publication there too.
+/// On a medium that cannot refuse replacement, a recovered item still looks at
+/// what is there and recognises its own publication.
 #[test]
-fn the_check_first_fallback_recognises_its_own_publication() {
+fn an_unsupported_no_replace_publish_recognises_its_own_publication() {
     let killed = kill(KillPoint::Serial, ConflictPolicy::Fail);
     let before = proof(&killed.vfs, 2);
     killed.vfs.schedule(
@@ -474,8 +472,7 @@ fn the_check_first_fallback_recognises_its_own_publication() {
             .fault_reports()
             .iter()
             .any(|report| report.calls_seen > 0),
-        "the no-replace publish was refused as unsupported, so the item took \
-         the check-first path"
+        "the no-replace publish was refused as unsupported"
     );
 }
 

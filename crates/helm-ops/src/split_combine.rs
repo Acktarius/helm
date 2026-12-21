@@ -549,28 +549,16 @@ fn open_writer(
     ctx: &ItemContext<'_>,
     target: &VPath,
     no_replace: bool,
-    allow_no_replace_fallback: bool,
 ) -> std::result::Result<helm_vfs::WriteHandle, VfsError> {
-    let opts = WriteOptions {
-        staging_tag: ctx.staging_tag.clone(),
-        require_proof: true,
-        no_replace,
-        direct_new_file: false,
-    };
-    match ctx.provider.write(target, opts) {
-        Err(err) if no_replace && allow_no_replace_fallback && err.is_no_replace_unsupported() => {
-            ctx.provider.write(
-                target,
-                WriteOptions {
-                    staging_tag: ctx.staging_tag.clone(),
-                    require_proof: true,
-                    no_replace: false,
-                    direct_new_file: false,
-                },
-            )
-        }
-        other => other,
-    }
+    ctx.provider.write(
+        target,
+        WriteOptions {
+            staging_tag: ctx.staging_tag.clone(),
+            require_proof: true,
+            no_replace,
+            direct_new_file: false,
+        },
+    )
 }
 
 fn atomic_proof_for(ctx: &ItemContext<'_>, item: &PlanItem, target: &VPath) -> crate::RetryProof {
@@ -957,7 +945,7 @@ pub(crate) fn execute_split_part(
         false
     };
 
-    let mut writer = match open_writer(ctx, &target, !overwrite, !item.has_named_target()) {
+    let mut writer = match open_writer(ctx, &target, !overwrite) {
         Ok(writer) => writer,
         Err(err @ VfsError::AlreadyExists { .. }) if recovered_in_flight && !stashed => {
             if let Some(found) = occupant(ctx.provider, &target) {
@@ -1338,7 +1326,7 @@ pub(crate) fn execute_split_manifest(
         false
     };
 
-    let mut writer = match open_writer(ctx, &target, !overwrite, !item.has_named_target()) {
+    let mut writer = match open_writer(ctx, &target, !overwrite) {
         Ok(writer) => writer,
         Err(err @ VfsError::AlreadyExists { .. }) if recovered_in_flight && !stashed => {
             if let Some(found) = occupant(ctx.provider, &target) {
@@ -1620,7 +1608,7 @@ pub(crate) fn execute_combine_files(
         false
     };
 
-    let mut writer = match open_writer(ctx, &target, !overwrite, !item.has_named_target()) {
+    let mut writer = match open_writer(ctx, &target, !overwrite) {
         Ok(writer) => writer,
         Err(err @ VfsError::AlreadyExists { .. }) if recovered_in_flight && !stashed => {
             if let Some(found) = occupant(ctx.provider, &target) {
