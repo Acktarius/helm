@@ -343,7 +343,7 @@ fn row_from(row_ref: crate::listing::RowRef<'_>) -> Row {
 ///    same-name, same-size, same-second replacement apart from the object it
 ///    replaced, so it decides whenever it is present.
 /// 2. **The slot's insert stamp**, when the provider reports no identity. A
-///    freed slot is recycled by the next insert and every insert takes a fresh
+///    freed slot is taken back by a same-name insert and every insert takes a fresh
 ///    stamp (`crate::listing::ListingTable::next_stamp`), so a replacement
 ///    lands on a different token — `workspace::reconcile` reaches for the same
 ///    evidence for the same reason.
@@ -423,9 +423,9 @@ pub struct ListingUpdated {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DiagSizes {
     /// The listing table's own id/row bookkeeping — see
-    /// [`crate::listing::ListingTableDiagSizes`]. Recycles freed slots
-    /// (`free_list`), so this is expected to track *live* state, not
-    /// cumulative event count.
+    /// [`crate::listing::ListingTableDiagSizes`]. Slots of removed entries are
+    /// reused by name and capped (`release_retired`), so this is expected to
+    /// track *live* state plus that cap, not cumulative event count.
     pub table: crate::listing::ListingTableDiagSizes,
     /// Running count of stream/metadata errors recorded on this session
     /// ([`ErrorLog::count`]) — unbounded in principle (a `u64` counter, no
@@ -1042,7 +1042,7 @@ pub(crate) struct CursorCapture {
     /// The row the cursor named, and the insert stamp of the slot it named it
     /// through. Both are re-read at reconciliation and both must still match:
     /// the row is the cheap gate, the **stamp is what decides**, because a
-    /// freed slot is recycled by the very next insert and the row that lands
+    /// freed slot is taken back by a new file of the same name and the row that lands
     /// in it can compare exactly equal (see [`crate::ListingTable::slot_stamp`]).
     pub(crate) row: Row,
     pub(crate) stamp: u64,
@@ -1056,7 +1056,7 @@ pub(crate) struct CursorCapture {
     /// ended up at the raw former index.
     ///
     /// The stamp is here for the same reason it is on the cursor's own row: a
-    /// freed slot is recycled by the very next insert, so an id that still
+    /// freed slot is taken back by a new file of the same name, so an id that still
     /// resolves may name a different object, and counting it as a survivor
     /// would leave the former position too low.
     ///
@@ -4250,6 +4250,7 @@ fn apply_watch_batch(
 
     {
         let mut table = lock_or_recover(&shared.table);
+        let slots_before = table.slot_count();
         // A folder whose computed size is current and whose re-stat changed
         // nothing listed keeps its row as is (UX-04).
         upserts.retain(|entry| !table.refresh_attributes_preserving_computed_dir_size(entry));
@@ -4264,10 +4265,22 @@ fn apply_watch_batch(
         } else {
             table.apply_patch_batch(removals, upserts);
         }
+        release_retired_slots(shared, &mut table, slots_before);
         if shared.folder_rows_revision.load(Ordering::Relaxed) != 0 {
             shared.advance_folder_rows();
         }
         shared.bump_and_emit_locked(&table);
+    }
+}
+
+/// Keep a long-open, busy folder's table bounded: when a change had to add
+/// slots while too many retired ones pile up, free those and start a new
+/// enumeration epoch, so every id held from before is refused instead of
+/// naming another file. Tabs then drop their marks and find the cursor again
+/// by name. A change that only removes entries never does this.
+fn release_retired_slots(shared: &Shared, table: &mut ListingTable, slots_before: usize) {
+    if table.slot_count() > slots_before && table.release_retired() {
+        shared.enumeration_epoch.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -4378,7 +4391,9 @@ fn rescan(shared: &Arc<Shared>, provider: &(dyn VfsProvider + Send + Sync), watc
     match fresh {
         Ok(entries) => {
             let mut table = lock_or_recover(&shared.table);
+            let slots_before = table.slot_count();
             table.reconcile(entries);
+            release_retired_slots(shared, &mut table, slots_before);
             shared.advance_folder_rows();
             shared.bump_and_emit_locked(&table);
         }
@@ -6098,7 +6113,7 @@ mod tests {
             {
                 let mut table = lock_or_recover(&session.shared.table);
                 table.remove_by_name_sorted(&VfsName::from("old.txt"));
-                assert_eq!(table.insert_sorted(file_entry("replacement.txt")), old);
+                assert_eq!(table.insert_sorted(file_entry("old.txt")), old);
             }
             assert_eq!(capture.names(), vec![None, Some("keep.txt".into())]);
             let capture = session.capture_names_within_epoch(epoch, &ids);
@@ -6110,6 +6125,52 @@ mod tests {
                     .fetch_add(1, Ordering::SeqCst);
             }
             assert_eq!(capture.names(), vec![None, None]);
+        }
+
+        #[test]
+        fn many_retired_slots_are_released_under_a_new_epoch_only_when_a_file_is_added() {
+            let vfs = FakeVfs::builder().dir("/").file("/new.txt", 1).build();
+            let vfs = Arc::new(vfs);
+            let session = ListingSession::open(vfs.clone(), root()).expect("open");
+            assert!(wait_for(|| session.is_complete(), POLL_TIMEOUT));
+            let gone = crate::listing::RETIRED_SLOT_LIMIT + 1;
+            let names = || (0..gone).map(|i| format!("gone-{i}"));
+            {
+                let mut table = lock_or_recover(&session.shared.table);
+                table.remove_by_name(&VfsName::from("new.txt"));
+                table.apply_patch_batch([], names().map(|name| file_entry(&name)));
+                table.apply_patch_batch(names().map(|name| VfsName::from(name.as_str())), []);
+            }
+            let epoch = session.enumeration_epoch();
+            let at = |name: &str| {
+                let mut path = root();
+                path.push(VfsName::from(name));
+                path
+            };
+            let event = |name: &str, kind| WatchEvent {
+                path: at(name),
+                kind,
+            };
+            let apply =
+                |event| apply_watch_batch(&session.shared, vfs.as_ref(), &root(), vec![event]);
+
+            apply(event("gone-0", WatchEventKind::Deleted));
+            apply(event("new.txt", WatchEventKind::Created));
+            assert_eq!(session.enumeration_epoch(), epoch, "nothing new was added");
+
+            vfs.write(&at("second.txt"), helm_vfs::WriteOptions::default())
+                .expect("write")
+                .finish()
+                .expect("publish");
+            apply(event("second.txt", WatchEventKind::Created));
+            assert_eq!(session.enumeration_epoch(), epoch + 1);
+            let slots = lock_or_recover(&session.shared.table).slot_count();
+            lock_or_recover(&session.shared.table).insert_sorted(file_entry("third.txt"));
+            assert_eq!(
+                lock_or_recover(&session.shared.table).slot_count(),
+                slots,
+                "released slots serve any name"
+            );
         }
 
         #[test]

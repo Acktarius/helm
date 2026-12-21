@@ -150,7 +150,11 @@ mod pending_cut_identity_tests {
             .expect("file fixture")
             .session()
             .resolve_basenames(&[replacement]);
-        assert_eq!(old_ids, new_ids, "fixture must recycle the staged slot");
+        assert_eq!(
+            old_ids == new_ids,
+            replacement == "a",
+            "only the same name takes the staged slot back"
+        );
         assert_eq!(
             epoch, new_epoch,
             "fixture must stay in the same enumeration"

@@ -66,6 +66,16 @@ incidents generalise into.
   occur against a live tab at all, which made the first fix **dead code that read as protection** —
   worse than no protection, and worth naming as a failure mode in its own right.
 
+## Amendment (2026-12-21): an id keeps to one file name within an epoch
+
+A watch patch used to hand a removed entry's slot to the next new entry, whatever its name. No
+epoch moved, so a mark on the removed file reappeared on the new one, and a batch of more than 64
+events could swap ids between files that both still existed. The epoch check cannot see either.
+
+A removed entry's slot is now reused only for the same name. To keep a busy folder bounded, the
+session frees all such slots once more than 65,536 are held and an entry needs a new one, and moves
+the epoch under the same lock; holders then reconcile exactly as described above.
+
 ## References
 
 - Archive: `openspec/changes/archive/2026-07-26-phase-2a-core-ui-state/`

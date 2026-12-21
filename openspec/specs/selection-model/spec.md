@@ -16,6 +16,10 @@ Each tab SHALL own a selection as a set of `EntryId`s. Because `EntryId`s are st
 - **WHEN** entries are selected and a filter is applied that hides some of them
 - **THEN** the hidden entries remain in the selection set and reappear as selected when the filter is cleared
 
+#### Scenario: A new file does not inherit a removed file's mark
+- **WHEN** a marked file is removed and a file with a different name is then created in the same folder
+- **THEN** the new file is not selected
+
 ### Requirement: Insert toggles selection and advances the cursor
 The selection command bound to `Insert` SHALL toggle the selection state of the entry under the cursor and then move the cursor to the next entry in the active view. At the last entry the cursor MUST stay in place after toggling.
 

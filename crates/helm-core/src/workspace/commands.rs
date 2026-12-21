@@ -4796,7 +4796,7 @@ mod tests {
     // ------------------------------- F60: superseded enumeration ids ---
 
     #[test]
-    fn safety_dialog_legacy_late_watch_retarget_diagnostic() {
+    fn safety_dialog_uncaptured_delete_never_reaches_a_replacement_file() {
         safety_dialog_late_watch(false, Some("b.txt"));
     }
 
@@ -4900,7 +4900,11 @@ mod tests {
             until("create batch", || session.query_window(0, 2).total == 2);
             let after = session.query_window_with_ids(0, 2, None).0;
             let (new_ids, new_epoch) = session.resolve_basenames(&[replacement]);
-            assert_eq!(new_ids, old_ids, "actual recycled slot");
+            assert_eq!(
+                new_ids == old_ids,
+                replacement == "a.txt",
+                "only the same name takes the id back"
+            );
             assert_eq!(new_epoch, epoch, "same enumeration");
             assert_ne!(after.generation, before.generation);
             assert_ne!(
@@ -4931,35 +4935,24 @@ mod tests {
         until("delete completes", || {
             engine.jobs().iter().all(|j| j.state.is_terminal())
         });
-        assert_eq!(
-            vfs.read(&vp("/a/keep.txt"))
-                .expect("keep")
-                .read_to_end()
-                .expect("bytes"),
-            b"keep"
-        );
-        if captured {
-            if let Some(replacement) = replacement {
-                assert_eq!(
-                    vfs.read(&vp(&format!("/a/{replacement}")))
-                        .expect("replacement survives")
-                        .read_to_end()
-                        .expect("bytes"),
-                    b"new"
-                );
-            } else {
-                assert_eq!(
-                    vfs.read(&vp("/donor"))
-                        .expect("donor")
-                        .read_to_end()
-                        .expect("bytes"),
-                    b"new"
-                );
-            }
+        // Without a capture, a vanished mark leaves the row under the cursor
+        // as the target. A command that sends the capture is refused instead.
+        assert_eq!(vfs.metadata(&vp("/a/keep.txt")).is_ok(), captured);
+        if let Some(replacement) = replacement {
+            assert_eq!(
+                vfs.read(&vp(&format!("/a/{replacement}")))
+                    .expect("replacement survives")
+                    .read_to_end()
+                    .expect("bytes"),
+                b"new"
+            );
         } else {
-            assert!(
-                vfs.metadata(&vp("/a/b.txt")).is_err(),
-                "legacy call intentionally resolves the current selected slot"
+            assert_eq!(
+                vfs.read(&vp("/donor"))
+                    .expect("donor")
+                    .read_to_end()
+                    .expect("bytes"),
+                b"new"
             );
         }
     }

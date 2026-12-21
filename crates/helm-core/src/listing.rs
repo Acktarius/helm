@@ -51,9 +51,9 @@ use crate::name_filter::NameMatcher;
 /// Stable identifier for one entry in a [`ListingTable`].
 ///
 /// Wraps a `u32` index into the table's parallel column vectors. Ids are
-/// never reused while the entry they name is alive; a freed slot is only
-/// recycled by a later [`ListingTable::insert`], which is why removing or
-/// inserting *other* entries never changes a surviving entry's id.
+/// never reused while the entry they name is alive, and within one enumeration
+/// epoch a removed entry's id only ever returns for an entry of the same name.
+/// Removing or inserting *other* entries never changes a surviving entry's id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EntryId(u32);
 
@@ -482,6 +482,10 @@ impl PartialEq for RebuildCounter {
 #[cfg(test)]
 impl Eq for RebuildCounter {}
 
+/// Retired slots a table keeps before [`ListingTable::release_retired`] frees
+/// them: some 15 MB at most, and far more churn than one open folder usually sees.
+pub(crate) const RETIRED_SLOT_LIMIT: usize = 65_536;
+
 /// In-memory listing table: columnar storage keyed by stable [`EntryId`]s,
 /// plus one maintained view, ordered by the active [`SortKey`]/
 /// [`SortDirection`], for windowed reads.
@@ -494,6 +498,10 @@ impl Eq for RebuildCounter {}
 ///   `columns.occupied`.
 /// - `free_list` holds recycled slot indices available for reuse by the next
 ///   `insert`; a slot never appears in both `free_list` and as `occupied`.
+/// - A removed entry's slot goes to `retired_by_name`, not `free_list`: only a
+///   new entry with that same name may take it, so a held id never comes to
+///   name another file. [`ListingTable::release_retired`] is the one place
+///   retired slots become free for any name.
 /// - `filtered` is `Some` iff a filter is active (`filter_state.is_some()`
 ///   iff `filtered.is_some()`); when present it is always a subsequence of
 ///   `view` (same relative order, entries removed).
@@ -509,6 +517,8 @@ pub struct ListingTable {
     columns: Columns,
     /// Recycled slot indices, popped by `insert` before extending the columns.
     free_list: Vec<u32>,
+    /// Slots of removed entries by the name they last held. See invariants.
+    retired_by_name: HashMap<VfsName, u32>,
     live_count: usize,
     /// One maintained view (sort/filter, Task 4.2+ is a `rebuild_view`-shaped
     /// extension), ordered per `sort`.
@@ -536,8 +546,8 @@ pub struct ListingTable {
     show_hidden: bool,
     /// Monotonic source for [`Columns::stamps`], bumped once per insert.
     ///
-    /// An [`EntryId`] is a bare slot index, and this type's own contract is
-    /// that "a freed slot is only recycled by a later insert" — so an id that
+    /// An [`EntryId`] is a bare slot index, and a new entry takes back the slot
+    /// of a removed one with the same name — so an id that
     /// still resolves is NOT proof that it names the same object it did
     /// before. Nothing about the row settles that either: a replacement of
     /// equal size written at the same second-granularity mtime (`cp -p`,
@@ -572,7 +582,7 @@ pub struct ListingTableDiagSizes {
     /// lifetime only — see [`ListingTable::enumerate`]/`rescan` in
     /// `session.rs`).
     pub slot_count: usize,
-    /// Recycled slot indices awaiting reuse by the next insert.
+    /// Vacant slots: free for any name, or retired until their name returns.
     pub free_list_len: usize,
     pub view_len: usize,
     /// `None` when no filter is active.
@@ -606,6 +616,7 @@ impl ListingTable {
         Self {
             columns: Columns::default(),
             free_list: Vec::new(),
+            retired_by_name: HashMap::new(),
             live_count: 0,
             view: Vec::new(),
             pending_view: Vec::new(),
@@ -1035,8 +1046,8 @@ impl ListingTable {
 
     /// Remove the live entry named `name` (exact `VfsName` match), if any.
     ///
-    /// Never changes the [`EntryId`] of any other live entry; the freed slot
-    /// is only reused by a later [`Self::insert`].
+    /// Never changes the [`EntryId`] of any other live entry; the slot is
+    /// retired until an entry with the same name returns.
     pub fn remove_by_name(&mut self, name: &VfsName) -> Option<EntryId> {
         let idx = self
             .columns
@@ -1863,8 +1874,11 @@ impl ListingTable {
                     }
                 }
                 Some(id) => {
+                    let name = entry.name.clone();
                     self.push_entry(entry);
                     self.remove_at(id);
+                    // The old object's id must not come back under this name.
+                    self.retired_by_name.remove(&name);
                     needs_rebuild = true;
                 }
                 None => {
@@ -2227,7 +2241,11 @@ impl ListingTable {
         let stamp = self.next_stamp;
         self.next_stamp = self.next_stamp.wrapping_add(1);
 
-        let (idx, recycled) = if let Some(slot) = self.free_list.pop() {
+        let reusable = self
+            .retired_by_name
+            .remove(&name)
+            .or_else(|| self.free_list.pop());
+        let (idx, recycled) = if let Some(slot) = reusable {
             let i = slot as usize;
             self.overwrite_slot(
                 i, name, display, casefolded, key, size, size_state, mtime, flags,
@@ -2322,7 +2340,29 @@ impl ListingTable {
         }
     }
 
-    /// Mark slot `id` free. Returns `false` if it was already free/out of
+    /// Slots ever allocated, live or not.
+    pub(crate) fn slot_count(&self) -> usize {
+        self.columns.occupied.len()
+    }
+
+    /// Once more than [`RETIRED_SLOT_LIMIT`] slots are retired, free every
+    /// vacant slot for any name and return `true`. Ids held from before may
+    /// then come to name other files, so the caller must move the enumeration
+    /// epoch under the same table lock.
+    pub(crate) fn release_retired(&mut self) -> bool {
+        let vacant = self.slot_count() - self.live_count;
+        if vacant.saturating_sub(self.free_list.len()) <= RETIRED_SLOT_LIMIT {
+            return false;
+        }
+        self.retired_by_name = HashMap::new();
+        self.free_list = (0u32..)
+            .zip(&self.columns.occupied)
+            .filter_map(|(slot, occupied)| (!occupied).then_some(slot))
+            .collect();
+        true
+    }
+
+    /// Retire slot `id`. Returns `false` if it was already free/out of
     /// range. Does not rebuild the view — callers do that once, after any
     /// other bookkeeping.
     fn remove_at(&mut self, id: EntryId) -> bool {
@@ -2332,7 +2372,9 @@ impl ListingTable {
                 *occupied = false;
                 self.columns.content_identities.remove(&id);
                 self.columns.entry_kinds.remove(&id);
-                self.free_list.push(idx as u32);
+                if let Some(name) = self.columns.raw_names.get(idx) {
+                    self.retired_by_name.insert(name.clone(), idx as u32);
+                }
                 self.live_count = self.live_count.saturating_sub(1);
                 true
             }
@@ -2383,7 +2425,8 @@ impl ListingTable {
             .iter()
             .map(|n| n.display().len())
             .sum();
-        let free_list_bytes = self.free_list.len() * std::mem::size_of::<u32>();
+        let free_list_bytes = self.free_list.len() * std::mem::size_of::<u32>()
+            + self.retired_by_name.capacity() * std::mem::size_of::<(VfsName, u32)>();
         let view_bytes = self.view.len() * std::mem::size_of::<EntryId>();
         let filtered_bytes = self
             .filtered
@@ -2392,7 +2435,7 @@ impl ListingTable {
         ListingTableDiagSizes {
             live_count: self.live_count,
             slot_count,
-            free_list_len: self.free_list.len(),
+            free_list_len: slot_count - self.live_count,
             view_len: self.view.len(),
             filtered_len: self.filtered.as_ref().map(Vec::len),
             approx_bytes: fixed_width_bytes
@@ -3996,7 +4039,7 @@ mod tests {
         );
     }
 
-    /// `remove_at` is the one place that hands a slot back to `free_list`,
+    /// `remove_at` is the one place that retires a slot,
     /// and its documented contract is that a slot which is already free (or
     /// out of range) is refused — otherwise the same index would be pushed
     /// onto `free_list` twice and `insert` would later hand out one live
@@ -4012,17 +4055,17 @@ mod tests {
         let mut table = ListingTable::from_rows(Vec::new());
         let id = table.insert(dir_entry("a", 0, false, false));
 
+        let retired = HashMap::from([(VfsName::from("a"), id.0)]);
         assert!(table.remove_at(id), "the first removal must take the slot");
-        assert_eq!(table.free_list, vec![id.0]);
+        assert_eq!(table.retired_by_name, retired);
 
         assert!(
             !table.remove_at(id),
             "removing an already-free slot must be refused"
         );
         assert_eq!(
-            table.free_list,
-            vec![id.0],
-            "a refused removal must not push the slot onto free_list again"
+            table.retired_by_name, retired,
+            "a refused removal must not retire the slot again"
         );
         assert_eq!(table.live_count, 0);
 
@@ -4030,7 +4073,41 @@ mod tests {
             !table.remove_at(EntryId(99)),
             "an out-of-range id must be refused"
         );
-        assert_eq!(table.free_list, vec![id.0]);
+        assert_eq!(table.retired_by_name, retired);
+    }
+
+    /// Marks and the cursor are held by id, so an id must keep naming one file
+    /// when a big watch batch rewrites several files at once.
+    #[test]
+    fn a_batch_that_rewrites_files_keeps_each_id_on_its_own_file() {
+        let names = ["a", "b", "c"];
+        let files = || names.map(|name| dir_entry(name, 1, false, false));
+        let mut table = ListingTable::from_rows(Vec::new());
+        let ids = files().map(|entry| table.insert(entry));
+
+        table.apply_patch_batch([], files());
+
+        let after = names.map(|name| {
+            table
+                .columns
+                .raw_names
+                .iter()
+                .position(|n| *n == VfsName::from(name))
+        });
+        assert_eq!(after, ids.map(|id| Some(id.index())));
+    }
+
+    #[test]
+    fn a_removed_id_goes_only_to_the_same_name_until_retired_slots_are_released() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        let old = table.insert(dir_entry("old", 1, false, false));
+        table.remove_by_name(&VfsName::from("old"));
+        assert_ne!(table.insert(dir_entry("other", 1, false, false)), old);
+        assert!(
+            !table.release_retired(),
+            "one retired slot is under the limit"
+        );
+        assert_eq!(table.insert(dir_entry("old", 1, false, false)), old);
     }
 
     /// F77 diagnosis (group 1, task 1.1): `diag_sizes` must move when
@@ -4070,7 +4147,7 @@ mod tests {
         );
         assert_eq!(
             after_remove.free_list_len, 1,
-            "the freed slot must be on the free list, ready for reuse"
+            "the removed entry's slot must be vacant, ready for its name"
         );
 
         // The key boundedness property this whole diagnosis exists to
@@ -4078,7 +4155,7 @@ mod tests {
         // is what makes the table itself bounded by live state under
         // sustained churn, unlike whatever structure F77 measures as
         // actually leaking.
-        let c = table.insert(dir_entry("c.txt", 0, false, false));
+        let c = table.insert(dir_entry("a.txt", 0, false, false));
         let after_recycle = table.diag_sizes();
         assert_eq!(
             after_recycle.slot_count, 2,
@@ -5900,7 +5977,7 @@ mod tests {
             for name in ["b", "d", "f", "h"] {
                 table.insert(dir_entry(name, 0, false, false));
             }
-            // Frees slots 1 and 2, which the next pushes will recycle.
+            // Retires slots 1 and 2; the new `d` takes slot 1 back.
             table.remove_by_name(&VfsName::from("d"));
             table.remove_by_name(&VfsName::from("f"));
 
@@ -6270,6 +6347,9 @@ mod tests {
             let freed = table
                 .remove_by_name(&VfsName::from(spilled.as_str()))
                 .expect("the long-named entry must be removable by name");
+            // As after `release_retired`: only then can another name take it.
+            let retired = table.retired_by_name.drain().map(|(_, slot)| slot);
+            table.free_list.extend(retired);
             let reused = table.insert(dir_entry("alpha", 0, true, false));
             assert_eq!(reused, freed, "the freed slot must be the one reused");
 

@@ -2305,12 +2305,11 @@ fn a_rescan_between_submission_and_completion_keeps_the_capture_usable() {
     assert_ne!(cursor, removed, "the cursor leaves the moved row");
 }
 
-/// Fresh verified identity, not a resolvable id: an `EntryId` whose slot was
-/// freed by the removal and recycled by the next insert still resolves — to a
-/// completely different object. Treating "it still resolves" as "the row is
-/// still there" would silently leave the cursor on that stranger.
+/// A new file that appears right after the cursor's row is removed must not
+/// take over the cursor's `EntryId`: the cursor would silently sit on that
+/// stranger instead of landing on the survivor at the former position.
 #[test]
-fn a_recycled_entry_id_is_not_mistaken_for_the_row_the_cursor_was_on() {
+fn a_new_file_does_not_take_over_the_cursor_of_a_removed_row() {
     let all = ["a.txt", "b.txt", "c.txt", "z.txt"];
     let stranger = "zzz.txt";
     let vfs = tree(&all);
@@ -2329,9 +2328,8 @@ fn a_recycled_entry_id_is_not_mistaken_for_the_row_the_cursor_was_on() {
     // No poll yet: the removal lands first, freeing the cursor's slot.
     wire.watch_removed(&script, &removed);
 
-    // An unrelated rename, reported as a `Created` while that freed slot is
-    // the only one in the table's free list — so the new object recycles the
-    // exact `EntryId` the cursor still holds.
+    // An unrelated rename, reported as a `Created` while the removed row's
+    // slot is the only vacant one in the table.
     let rename = wire.submit(
         JobSubmission::Rename {
             from: rp(&source(&renamed)),
@@ -2343,18 +2341,16 @@ fn a_recycled_entry_id_is_not_mistaken_for_the_row_the_cursor_was_on() {
     wire.watch_created(&script, stranger);
     wire.watch_removed(&script, &renamed);
     assert_eq!(
-        wire.cursor_name().as_deref(),
-        Some(stranger),
-        "the fixture only proves anything while the cursor's id really has \
-         been recycled onto a different object"
+        wire.cursor_name(),
+        None,
+        "the removed row's id must not name the new file"
     );
 
     let window = wire.poll();
     assert_eq!(
         wire.cursor_name().as_deref(),
         Some(survivor.as_str()),
-        "a recycled id is not the row the cursor was on — the survivor at the \
-         former position is"
+        "the cursor lands on the survivor at the former position"
     );
     assert_eq!(window.cursor_index, Some(wire.index_of(&survivor)));
 }

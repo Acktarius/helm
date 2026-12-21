@@ -717,3 +717,63 @@ fn confirmation_uses_raw_captured_source_and_write_time_collision_authority() {
         );
     }
 }
+
+#[test]
+fn a_new_file_never_inherits_the_mark_of_a_deleted_one() {
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/out")
+            .dir("/src")
+            .file("/src/a", 1)
+            .file("/src/b", 1)
+            .build(),
+    );
+    let script = vfs.watch_script(&path("/src"));
+    let mut mounts = MountTable::new();
+    mounts.mount(VPath::root(), vfs.clone());
+    let mut ws = Workspace::new(mounts, path("/src"), path("/out")).expect("workspace");
+    let names = |ws: &mut Workspace| -> Vec<String> {
+        let file = ws.column(PaneSide::Left).active().file().expect("file");
+        file.query_window(0, 10)
+            .rows
+            .iter()
+            .map(|r| r.name.clone())
+            .filter(|name| name != "..")
+            .collect()
+    };
+    let wait_for = |ws: &mut Workspace, expected: &[&str]| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while names(ws) != expected {
+            assert!(std::time::Instant::now() < deadline, "{:?}", names(ws));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    wait_for(&mut ws, &["a", "b"]);
+    ws.select_all().expect("marks");
+
+    // Another program deletes `b`, and later creates `c`.
+    vfs.delete(&path("/src/b"), helm_vfs::DeleteMode::Single)
+        .expect("delete");
+    script.emit(helm_vfs::WatchEvent {
+        path: path("/src/b"),
+        kind: helm_vfs::WatchEventKind::Deleted,
+    });
+    wait_for(&mut ws, &["a"]);
+    let mut c = vfs
+        .write(&path("/src/c"), helm_vfs::WriteOptions::default())
+        .expect("write");
+    c.write_all(b"new").expect("bytes");
+    c.finish().expect("publish");
+    script.emit(helm_vfs::WatchEvent {
+        path: path("/src/c"),
+        kind: helm_vfs::WatchEventKind::Created,
+    });
+    wait_for(&mut ws, &["a", "c"]);
+
+    let tab = ws.column(PaneSide::Left).active().id();
+    let summary = query(&mut ws, json!({"SelectionSummary":{"tab":tab.get()}}));
+    assert_eq!(
+        summary["SelectionSummary"]["selected_count"], 1,
+        "only `a` was ever marked"
+    );
+}
