@@ -35,11 +35,15 @@ const WIDTH: usize = 4;
 
 // ------------------------------------------------------------- fixture ---
 
-/// `/src/tree`: loose files, a nested subdirectory pair, a directory wider
-/// than one batch, one file over the batch size limit, and — through the
-/// pre-existing `/dst/tree/a2.txt` — one copy with a collision known at
-/// planning.
+/// `/src/tree`: loose files, a nested subdirectory pair, a wide directory,
+/// one file over the batch size limit, and — through the pre-existing
+/// `/dst/tree/a2.txt` — one copy with a collision known at planning.
 fn nested_tree(width: usize) -> Arc<FakeVfs> {
+    nested_tree_with_wide_dir(width, 260)
+}
+
+/// [`nested_tree`] with `wide_files` files in its wide directory.
+fn nested_tree_with_wide_dir(width: usize, wide_files: usize) -> Arc<FakeVfs> {
     let mut builder = FakeVfs::builder()
         .dir("/src")
         .dir("/src/tree")
@@ -53,7 +57,7 @@ fn nested_tree(width: usize) -> Arc<FakeVfs> {
     files.extend((0..6).map(|n| format!("/src/tree/a{n}.txt")));
     files.extend((0..5).map(|n| format!("/src/tree/sub/b{n}.txt")));
     files.extend((0..3).map(|n| format!("/src/tree/sub/deep/c{n}.txt")));
-    files.extend((0..260).map(|n| format!("/src/tree/wide/w{n:03}.txt")));
+    files.extend((0..wide_files).map(|n| format!("/src/tree/wide/w{n:04}.txt")));
     for file in &files {
         builder = builder.file_with_content(file, content(file));
     }
@@ -314,7 +318,8 @@ fn a_parallel_delete_removes_each_directory_only_after_every_file_inside_it() {
 /// batch's items, and a `Finished` for every item of the job.
 #[test]
 fn each_batch_journals_one_started_batch_record_and_every_item_finishes_once() {
-    let parallel = run(nested_tree(WIDTH), &copy_tree());
+    let wider_than_a_batch = nested_tree_with_wide_dir(WIDTH, BATCH_ITEM_CAP + 10);
+    let parallel = run(wider_than_a_batch, &copy_tree());
     assert_eq!(parallel.state, Some(JobState::Completed));
 
     let expected = expected_batches(&parallel.plan);

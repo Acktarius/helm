@@ -163,10 +163,11 @@ fn hold(vfs: &FakeVfs, path: &VPath) -> HangGate {
     gate
 }
 
-/// A batch that stopped with items 1 and 3 finished — out of order — and 2
-/// and 4 not, whose queue is then reopened by a new engine and resumed: the
-/// recovered effects (items 0, 1, 3) and the resumed ones (2, 4) make one
-/// receipt in item order, and undo reverses it leaf-first.
+/// A batch that stopped with its first and third items finished — out of
+/// order — four interrupted and the rest never started, whose queue is then
+/// reopened by a new engine and resumed: the recovered effects and the
+/// resumed ones make one receipt in item order, and undo reverses it
+/// leaf-first.
 #[test]
 fn undo_after_a_resumed_batch_reverses_leaf_first_in_item_order() {
     let oracle = width_one_oracle();
@@ -176,17 +177,18 @@ fn undo_after_a_resumed_batch_reverses_leaf_first_in_item_order() {
         .into_iter()
         .next()
         .expect("the tree has a batch");
-    assert_eq!(
-        batch.len(),
-        5,
-        "the fixture's first batch is its five loose files"
+    assert!(
+        batch.len() > WIDTH + 2,
+        "some items must still be waiting when the job pauses"
     );
-    let [a, b, c, d, e] = [batch[0], batch[1], batch[2], batch[3], batch[4]];
+    let [a, b, c, d, e, f] = [0, 1, 2, 3, 4, 5].map(|n| batch[n]);
     let gate_a = hold(&vfs, plan[a].target());
     let gate_b = hold(&vfs, plan[b].target());
     let gate_d = hold(&vfs, plan[d].target());
     // `e` is taken by the worker `c` frees; held so it cannot finish either.
     let gate_e = hold(&vfs, plan[e].target());
+    // Likewise `f`, by the worker `a` frees.
+    let gate_f = hold(&vfs, plan[f].target());
     let dir = TempDir::new().expect("tempdir");
     let journal = dir.path().join("q.jsonl");
     let id = {
@@ -196,20 +198,26 @@ fn undo_after_a_resumed_batch_reverses_leaf_first_in_item_order() {
         for gate in [&gate_a, &gate_b, &gate_d] {
             assert!(gate.wait_until_waiting(1, WAIT));
         }
-        // `c` finishes first, then `a`; `b`, `d` and `e` are still held.
+        // `c` finishes first, then `a`; `b`, `d`, `e` and `f` are still held.
         assert!(eventually(WAIT, || items_done(&engine, id) == before + 1));
         assert!(gate_e.wait_until_waiting(1, WAIT));
         gate_a.release();
         assert!(eventually(WAIT, || items_done(&engine, id) == before + 2));
+        assert!(gate_f.wait_until_waiting(1, WAIT));
         engine.pause(id).expect("pause");
-        for gate in [&gate_b, &gate_d, &gate_e] {
+        for gate in [&gate_b, &gate_d, &gate_e, &gate_f] {
             gate.release();
         }
         assert_eq!(engine.wait(id), Some(JobState::Paused));
         id
     };
-    assert_stopped_batch(&journal, id, &batch, &[c, a], &[b, d, e]);
-    for n in [b, d, e] {
+    let unfinished: Vec<usize> = batch
+        .iter()
+        .copied()
+        .filter(|n| ![a, c].contains(n))
+        .collect();
+    assert_stopped_batch(&journal, id, &batch, &[c, a], &unfinished);
+    for n in unfinished {
         assert!(
             vfs.metadata(plan[n].target()).is_err(),
             "item {n} is unfinished"

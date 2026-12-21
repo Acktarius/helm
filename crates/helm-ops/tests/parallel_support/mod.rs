@@ -22,8 +22,10 @@ use helm_vfs::{FileType, ListOptions, VPath, VfsProvider};
 
 /// Largest copy the engine may run inside a batch (design D6).
 pub const BATCH_COPY_LIMIT: u64 = 16 * 1024 * 1024;
-/// Most items one batch takes (Phase 2: raised from 64 to 256).
-pub const BATCH_ITEM_CAP: usize = 256;
+/// Most items one copy, move or delete batch takes.
+pub const BATCH_ITEM_CAP: usize = 4096;
+/// Most directories one creation batch takes.
+pub const ENSURE_DIR_BATCH_CAP: usize = 1024;
 
 pub fn vp(path: &str) -> VPath {
     VPath::parse(path).expect("valid test path")
@@ -74,8 +76,8 @@ fn paths_overlap(a: &VPath, b: &VPath) -> bool {
 
 /// The batches a width > 1 run of `items` must journal, in order: every
 /// maximal homogeneous run of eligible items (with non-nested path checks for
-/// directories and moves), split at [`BATCH_ITEM_CAP`], keeping pieces of two
-/// or more (a lone eligible item runs serially).
+/// directories and moves), split at the kind's cap, keeping pieces of two or
+/// more (a lone eligible item runs serially).
 pub fn expected_batches(items: &[PlanItem]) -> Vec<Vec<usize>> {
     let mut batches = Vec::new();
     let mut index = 0;
@@ -84,9 +86,13 @@ pub fn expected_batches(items: &[PlanItem]) -> Vec<Vec<usize>> {
             index += 1;
             continue;
         };
+        let cap = match kind {
+            TestBatchKind::EnsureDir => ENSURE_DIR_BATCH_CAP,
+            _ => BATCH_ITEM_CAP,
+        };
         let mut run = Vec::new();
         let mut touched: Vec<&VPath> = Vec::new();
-        while index < items.len() && run.len() < BATCH_ITEM_CAP {
+        while index < items.len() && run.len() < cap {
             let item = &items[index];
             if test_batch_kind(item) != Some(kind) {
                 break;

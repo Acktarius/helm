@@ -1,6 +1,6 @@
 //! F75: copy path negotiation (fast vs generic vs silent fallback).
 
-#![allow(clippy::expect_used, clippy::unwrap_used)]
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use std::sync::{Arc, Mutex};
 
@@ -299,11 +299,26 @@ fn force_generic_flag_uses_generic_even_when_fast_advertised() {
     );
 }
 
+/// A small file's undo proof comes from the native path itself.
+#[test]
+#[cfg(any(target_os = "linux", windows))]
+fn proof_required_small_local_copy_proves_itself_on_the_native_path() {
+    assert_proof_required_copy(64 * 1024, CopyPathKind::Fast);
+}
+
+/// One byte more and the native path cannot prove it: the copy must switch to
+/// the proof-producing stream before anything is published.
 #[test]
 #[cfg(any(target_os = "linux", windows))]
 fn proof_required_local_copy_negotiates_generic_streaming_before_publication() {
+    assert_proof_required_copy(64 * 1024 + 1, CopyPathKind::FallbackAfterFast);
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn assert_proof_required_copy(len: usize, expected: CopyPathKind) {
     let dir = tempfile::tempdir().expect("tempdir");
-    std::fs::write(dir.path().join("a.bin"), b"proof-producing stream").expect("source");
+    let bytes = vec![b'p'; len];
+    std::fs::write(dir.path().join("a.bin"), &bytes).expect("source");
     let provider = LocalProvider::new(dir.path().to_path_buf());
     let trash = FakeTrash::default();
     let kinds = Mutex::new(Vec::new());
@@ -322,22 +337,29 @@ fn proof_required_local_copy_negotiates_generic_streaming_before_publication() {
         trash: &trash,
     };
 
-    let outcome = execute(&PlanItem::copy_file(vp("/a.bin"), vp("/b.bin"), 22), &ctx);
+    let outcome = execute(
+        &PlanItem::copy_file(vp("/a.bin"), vp("/b.bin"), len as u64),
+        &ctx,
+    );
 
     let Executed::Done { mutations, .. } = outcome else {
         panic!("proof-producing copy must complete");
     };
     assert_eq!(
         kinds.lock().expect("copy kinds").as_slice(),
-        &[CopyPathKind::FallbackAfterFast],
-        "local fast copy must negotiate fallback before the generic writer publishes"
+        &[expected],
+        "{len} bytes"
     );
     assert!(
         matches!(
             mutations.as_slice(),
             [helm_ops::ItemMutation::Created { .. }]
         ),
-        "generic publication must return the strong proof used by undo"
+        "either path must return the strong proof used by undo"
+    );
+    assert_eq!(
+        std::fs::read(dir.path().join("b.bin")).expect("destination"),
+        bytes
     );
 }
 
