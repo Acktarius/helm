@@ -162,13 +162,20 @@ fn refused(reason: impl Into<String>) -> CoreError {
 
 impl Workspace {
     pub(crate) fn app_focused(&mut self) {
-        let tabs: Vec<_> = [PaneSide::Left, PaneSide::Right]
+        let active_tabs: Vec<_> = [PaneSide::Left, PaneSide::Right]
             .into_iter()
-            .filter_map(|side| self.column(side).active().file().ok().map(|file| file.id()))
+            .filter_map(|side| {
+                self.column(side)
+                    .active()
+                    .file()
+                    .ok()
+                    .map(|file| (side, file.id(), file.path().clone()))
+            })
             .collect();
-        for &tab in &tabs {
-            self.vcs_ancestry_cache.refresh_tab(tab);
+        for (side, tab, path) in &active_tabs {
+            self.refresh_tab_vcs_ancestry(*side, *tab, path);
         }
+        let tabs: Vec<_> = active_tabs.into_iter().map(|(_, tab, _)| tab).collect();
         self.git_changes.markers.rescan_tabs(tabs);
         if self.git_enabled() {
             let _ = self.refresh_git_changes();

@@ -90,8 +90,17 @@ impl VcsAncestryCache {
     /// Mark a tab's cached ancestry stale for re-probing (e.g. on window focus
     /// or manual refresh) while retaining the last known answer for the same
     /// path so UNC/WSL quick-action buttons do not flicker away mid-probe.
-    pub(super) fn refresh_tab(&self, tab: TabId) {
+    ///
+    /// If a background UNC probe for `(tab, path)` is already in flight, keeps
+    /// that probe alive instead of stranding it or piling up duplicate threads
+    /// on slow shares, and returns `true`.
+    pub(super) fn refresh_tab(&self, tab: TabId, path: &VPath) -> bool {
         if let Ok(mut guard) = self.state.lock() {
+            if let Some((_, in_flight_path)) = guard.in_flight_unc.get(&tab) {
+                if in_flight_path == path {
+                    return true;
+                }
+            }
             let next = guard
                 .tab_gen
                 .get(&tab)
@@ -104,6 +113,7 @@ impl VcsAncestryCache {
                 entry.2 = true;
             }
         }
+        false
     }
 
     /// Drop all state for a closed tab so any in-flight background probe can
@@ -315,6 +325,50 @@ impl Workspace {
             svn_client_installed,
             git_unavailable_reason,
             svn_unavailable_reason,
+        }
+    }
+
+    /// Refresh a tab's VCS ancestry after focus or explicit refresh without
+    /// waiting for a follow-up `Query::Workspace`. Keeps an already in-flight
+    /// UNC probe for the same `(tab, path)` alive, otherwise starts a fresh
+    /// background probe (UNC) or synchronous re-probe (local) and notifies the
+    /// workspace bus when availability changes.
+    pub(crate) fn refresh_tab_vcs_ancestry(
+        &self,
+        side: crate::command::PaneSide,
+        tab: TabId,
+        path: &VPath,
+    ) {
+        if self.vcs_ancestry_cache.refresh_tab(tab, path) {
+            return;
+        }
+        if !self.vcs_quick_actions_enabled() {
+            return;
+        }
+        let prev = self.vcs_ancestry_cache.state.lock().ok().and_then(|guard| {
+            guard
+                .entries
+                .get(&tab)
+                .filter(|(p, _, _)| p == path)
+                .map(|(_, a, _)| a.clone())
+        });
+        let next = self.cached_tab_vcs_ancestry(tab, path);
+        if let Some(prev) = prev {
+            if prev != next {
+                let _ = self
+                    .bus
+                    .global_sender()
+                    .send(super::events::TaggedEvent::Listing {
+                        side,
+                        tab,
+                        event: super::events::WorkspaceEvent::Listing(
+                            crate::session::ListingUpdated {
+                                generation: 0,
+                                total: 0,
+                            },
+                        ),
+                    });
+            }
         }
     }
 
@@ -1361,7 +1415,10 @@ mod tests {
             guard.tab_gen.insert(tab, 1);
             guard.in_flight_unc.insert(tab, (1, path.clone()));
         }
-        // Current gen publishes and reports changed = true.
+        // Refocusing while a probe for the SAME `(tab, path)` is already in
+        // flight preserves that probe instead of stranding it.
+        assert!(cache.refresh_tab(tab, &path));
+        // Current gen still publishes and reports changed = true.
         assert!(VcsAncestryCache::finish_async_unc(
             &cache.state,
             tab,
@@ -1370,8 +1427,9 @@ mod tests {
             git_found.clone(),
         ));
 
-        // `refresh_tab` bumps generation and marks stale while keeping the last known value.
-        cache.refresh_tab(tab);
+        // Once settled, `refresh_tab` bumps generation and marks stale while
+        // keeping the last known value so menus don't flicker mid-probe.
+        assert!(!cache.refresh_tab(tab, &path));
         {
             let guard = cache.state.lock().unwrap();
             let (p, a, stale) = guard.entries.get(&tab).expect("retained across refresh");
@@ -1406,5 +1464,70 @@ mod tests {
             ));
             assert!(!cache.state.lock().unwrap().entries.contains_key(&tab));
         }
+    }
+
+    #[test]
+    fn app_focused_reprobes_settled_tab_and_emits_listing_event_without_workspace_query() {
+        use crate::workspace::TaggedEvent;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = dir.path().join("work");
+        fs::create_dir_all(&work).expect("work");
+
+        let mut ws = local_workspace_at(dir.path(), Some(dir.path()));
+        ws.set_vcs_client_probe(Arc::new(FakeVcsClientProbe::with_clients(
+            Some(fake_git_exe()),
+            Some(fake_svn_exe()),
+        )));
+        ws.navigate(ws.active_side(), VPath::from_segments(vec!["work".into()]))
+            .expect("nav work");
+
+        let registry = build_registry().expect("registry");
+        let keymap = default_keymap().expect("keymap");
+
+        // Initial snapshot settles the cache as "no repo".
+        let QueryResult::Workspace(snap) =
+            handle_query(Some(&mut ws), &registry, &keymap, Query::Workspace)
+                .expect("workspace query")
+        else {
+            panic!("expected Workspace snapshot");
+        };
+        let active_tab = snap.left.tabs[0].tab;
+        assert!(!snap.left.tabs[0].git_quick_actions_available);
+
+        // Subscribe to workspace events and drain any prior enumeration events.
+        let sub = ws.subscribe();
+        while sub.try_recv().is_some() {}
+
+        // Simulate `git init` externally, then `AppFocused` with NO follow-up Query::Workspace.
+        fs::create_dir_all(work.join(".git")).expect(".git");
+        let probes_before = ws.vcs_ancestry_probe_count();
+        ws.app_focused();
+        assert!(
+            ws.vcs_ancestry_probe_count() > probes_before,
+            "AppFocused must immediately re-probe settled active tabs"
+        );
+
+        let mut saw_listing_for_tab = false;
+        while let Some(ev) = sub.try_recv() {
+            if matches!(ev, TaggedEvent::Listing { tab, .. } if tab == active_tab) {
+                saw_listing_for_tab = true;
+            }
+        }
+        assert!(
+            saw_listing_for_tab,
+            "AppFocused must notify the workspace bus when VCS quick-action availability changes"
+        );
+
+        // Next workspace snapshot reflects the newly discovered Git repo without another probe.
+        let probes_after_focus = ws.vcs_ancestry_probe_count();
+        let QueryResult::Workspace(snap) =
+            handle_query(Some(&mut ws), &registry, &keymap, Query::Workspace)
+                .expect("workspace query")
+        else {
+            panic!("expected Workspace snapshot");
+        };
+        assert!(snap.left.tabs[0].git_quick_actions_available);
+        assert_eq!(ws.vcs_ancestry_probe_count(), probes_after_focus);
     }
 }
