@@ -531,7 +531,16 @@ impl App {
     }
 
     pub(super) fn draw_multi_rename(&mut self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
-        self.refresh_multi_rename_view();
+        // Keys refresh the preview themselves, so a frame has to ask again only
+        // while core is still filling it in: with many files it costs ~100 ms.
+        if self.multi_rename.as_ref().is_some_and(|screen| {
+            screen
+                .preview
+                .as_ref()
+                .is_none_or(|preview| preview.metadata_pending)
+        }) {
+            self.refresh_multi_rename_view();
+        }
         frame.render_widget(Clear, area);
         if area.width < 40 || area.height < 14 {
             frame.render_widget(
