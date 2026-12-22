@@ -136,6 +136,20 @@ running. After restarting Ubuntu, verify `nproc` reports `4` and `free -m` shows
 approximately 6 GB RAM / 1 GB swap. Do not claim the limits are active merely
 because the file exists. See Microsoft's [WSL configuration reference](https://learn.microsoft.com/en-us/windows/wsl/wsl-config).
 
+When Linux verification was requested and the limits are active, run it from Git
+Bash on the current working tree, uncommitted changes included:
+
+```bash
+scripts/check-linux.sh                    # helm-platform, helm-vfs, helm-ops tests, then Clippy
+scripts/check-linux.sh helm-ops folders_  # only matching tests of one crate, no Clippy
+```
+
+It refuses to start while WSL sees every processor, builds with two workers and
+stops a hung run after 45 minutes. Its copy and build output stay in
+`~/.cache/helm-linux-check` inside WSL, so only the first run compiles
+everything; delete that folder to get the space back. Do not compile on Windows
+at the same time.
+
 These safeguards follow the 2026-11-05 host investigation: overlapping Helm test
 and Clippy commands in WSL traced to the Codex app server inside T3 Code, working
 on `favorite-dynamic-targets`. WSL exposed all twelve CPUs, while Windows CPU
