@@ -303,6 +303,7 @@ pub(crate) fn pre_close_proof_state(file: &fs::File) -> Option<PreCloseProofStat
 
 /// Finish a streamed proof directly from an already-open handle whose content
 /// and timestamps are already finalized (zero extra open/close).
+#[cfg(windows)]
 pub(crate) fn open_file_proof(hasher: blake3::Hasher, file: &fs::File) -> Option<MutationProof> {
     if !stable_identity_supported() {
         return None;
@@ -522,7 +523,7 @@ impl EntryState {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct MetadataFingerprint {
+pub(crate) struct MetadataFingerprint {
     device: u64,
     inode: u64,
     mode: u32,
@@ -1370,7 +1371,9 @@ fn cleanup_entry_path(root: &Path, relative: &[Vec<u8>]) -> Result<PathBuf> {
             });
         }
         let wide: Vec<u16> = segment
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
             .collect();
         path.push(std::ffi::OsString::from_wide(&wide));

@@ -5015,7 +5015,7 @@ impl Shared {
             let was_terminal = record.order_group == ActiveGroup::Terminal;
             let now_terminal = group == ActiveGroup::Terminal;
             if !was_terminal && now_terminal {
-                let _ = self.active_non_terminal.fetch_update(
+                let _ = self.active_non_terminal.try_update(
                     Ordering::Relaxed,
                     Ordering::Relaxed,
                     |n| Some(n.saturating_sub(1)),
@@ -7837,7 +7837,7 @@ impl Engine {
                     .store(true, Ordering::Release);
                 let dropped_rows = removed.file_outcome_rows.len() as u64;
                 if dropped_rows > 0 {
-                    let _ = self.shared.total_outcome_rows.fetch_update(
+                    let _ = self.shared.total_outcome_rows.try_update(
                         Ordering::Relaxed,
                         Ordering::Relaxed,
                         |current| Some(current.saturating_sub(dropped_rows)),
@@ -7975,7 +7975,7 @@ impl Engine {
                 }
             }
             if dropped_rows > 0 {
-                let _ = self.shared.total_outcome_rows.fetch_update(
+                let _ = self.shared.total_outcome_rows.try_update(
                     Ordering::Relaxed,
                     Ordering::Relaxed,
                     |current| Some(current.saturating_sub(dropped_rows)),

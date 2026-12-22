@@ -517,7 +517,9 @@ mod tests {
         let utf16 = encode_path_list(&paths, ListFileEncoding::Utf16LeBom);
         assert!(utf16.starts_with(&[0xFF, 0xFE]), "UTF-16LE BOM required");
         let units: Vec<u16> = utf16[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         let decoded = String::from_utf16(&units).expect("valid utf16");
@@ -620,7 +622,9 @@ mod tests {
         );
         assert_eq!(&encoded[..2], &[0xFF, 0xFE]);
         let decoded_units: Vec<u16> = encoded[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         let expected: Vec<u16> = raw_units

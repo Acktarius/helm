@@ -786,7 +786,7 @@ fn classify_linux_mount(mount_point: &str, fs_type: &str) -> VolumeKind {
 /// become [`DriveEntry`] values (root = mount point, label = display path,
 /// kind from [`classify_linux_mount`]). Duplicate mount points keep the first.
 /// Sysfs facts are blank here; the Linux probe passes [`read_linux_block_media`].
-#[cfg(any(target_os = "linux", test))]
+#[cfg(test)]
 fn linux_drives_from_proc_mounts(contents: &str) -> Vec<DriveEntry> {
     linux_drives_from_proc_mounts_with(contents, |_| LinuxBlockMedia {
         device_removable: None,

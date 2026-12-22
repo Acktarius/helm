@@ -4448,7 +4448,7 @@ impl Journal {
     }
 
     /// Durably checkpoint one inverse item before the next guard can run.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn finished_reverse(&mut self, job: JobId, index: usize, done: bool) -> Result<()> {
         self.finished_reverse_realized(job, index, done, Default::default())
     }

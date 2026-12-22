@@ -63,8 +63,10 @@ impl Reply<'_> {
             return Err(IndexError::InvalidOutput("missing QUERY2W path terminator"));
         }
         let path: Vec<u16> = path
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .as_chunks()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
             .collect();
         if path.contains(&0) || !is_absolute(&path) {
             return Err(IndexError::InvalidOutput("invalid absolute QUERY2W path"));

@@ -229,6 +229,7 @@ pub(super) fn attributes(file: &File, a: &Attributes) -> Result<()> {
         return Err(changed("Windows attributes"));
     }
     if a.mtime.is_some() || a.atime.is_some() {
+        #[allow(clippy::useless_conversion)] // `tv_sec` is 32-bit on some targets.
         let time = |v: Option<i64>| -> Result<timespec> {
             Ok(timespec {
                 tv_sec: v

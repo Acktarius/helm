@@ -622,6 +622,7 @@ fn crash_error(after_invoke: bool, detail: impl Into<String>) -> ShellMenuError 
 }
 
 #[cfg(test)]
+#[cfg(windows)]
 mod tests {
     use super::*;
 

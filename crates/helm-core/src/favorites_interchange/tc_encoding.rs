@@ -156,9 +156,11 @@ fn decode_utf16(bytes: &[u8]) -> Result<DirMenu, FavoritesInterchangeError> {
     // Check source bytes before allocating code units or decoded UTF-8 strings.
     let mut line_start = 0;
     for line_end in bytes
-        .chunks_exact(2)
+        .as_chunks()
+        .0
+        .iter()
         .enumerate()
-        .filter_map(|(index, pair)| (pair == [b'\n', 0]).then_some(index * 2))
+        .filter_map(|(index, pair)| (*pair == [b'\n', 0]).then_some(index * 2))
         .chain(std::iter::once(bytes.len()))
     {
         let line = &bytes[line_start..line_end];
@@ -169,8 +171,10 @@ fn decode_utf16(bytes: &[u8]) -> Result<DirMenu, FavoritesInterchangeError> {
         line_start = line_end + 2;
     }
     let units = bytes
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .as_chunks()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
         .collect::<Vec<_>>();
     let mut menu = new_menu();
     let mut in_section = false;

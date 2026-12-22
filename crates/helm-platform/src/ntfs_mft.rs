@@ -6,6 +6,7 @@
 //! elevation so callers fall back transparently to the parallel directory
 //! walker.
 
+#[cfg(any(windows, test))]
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -195,6 +196,7 @@ where
     ))
 }
 
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AncestorState {
     Visiting,
@@ -204,6 +206,7 @@ enum AncestorState {
 
 /// Pure, cycle-safe resolver mapping matched MFT records to paths relative to
 /// `root_ref`, honoring an optional `max_depth` (`0` = direct children of root).
+#[cfg(any(windows, test))]
 fn resolve_subtree_matches(
     root_ref: u64,
     dirs: &HashMap<u64, (u64, OsString)>,
@@ -255,6 +258,7 @@ fn resolve_subtree_matches(
     out
 }
 
+#[cfg(any(windows, test))]
 fn resolve_dir_depth(
     dir_ref: u64,
     root_ref: u64,

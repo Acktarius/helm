@@ -161,7 +161,7 @@ fn parser(delimiter: u8) -> Reader {
 
 fn sniff_delimiter(prefix: &[u8], eof: bool, default: u8) -> u8 {
     let mut best = (delimiter_score(prefix, eof, default), default);
-    for delimiter in [b',', b'\t', b';']
+    for delimiter in (*b",\t;")
         .into_iter()
         .filter(|&delimiter| delimiter != default)
     {

@@ -142,7 +142,7 @@ pub(super) fn parse_dollar_i_bytes(bytes: &[u8]) -> Option<DollarIMeta> {
                 return None;
             }
             let mut units = Vec::with_capacity(char_count);
-            for chunk in bytes[DOLLAR_I_V2_HEADER_LEN..end].chunks_exact(2) {
+            for chunk in bytes[DOLLAR_I_V2_HEADER_LEN..end].as_chunks::<2>().0 {
                 let unit = u16::from_le_bytes([chunk[0], chunk[1]]);
                 if unit == 0 {
                     break;
@@ -156,7 +156,7 @@ pub(super) fn parse_dollar_i_bytes(bytes: &[u8]) -> Option<DollarIMeta> {
                 return None;
             }
             let mut units = Vec::with_capacity(260);
-            for chunk in bytes[24..DOLLAR_I_V1_MIN_LEN].chunks_exact(2) {
+            for chunk in bytes[24..DOLLAR_I_V1_MIN_LEN].as_chunks::<2>().0 {
                 let unit = u16::from_le_bytes([chunk[0], chunk[1]]);
                 if unit == 0 {
                     break;

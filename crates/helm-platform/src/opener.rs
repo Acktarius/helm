@@ -248,7 +248,7 @@ impl SystemOpener for OsSystemOpener {
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(target_os = "windows")]
 fn windows_smb_unc_from_argv(argv: &[String]) -> Option<&str> {
     if argv.len() == 2 && argv[0].eq_ignore_ascii_case("explorer.exe") && argv[1].starts_with(r"\\")
     {

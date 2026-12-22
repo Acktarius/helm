@@ -25,9 +25,11 @@ use tauri::{AppHandle, Manager, Runtime, Theme, WebviewWindow};
 
 /// Win32 `DWMWA_COLOR_DEFAULT` sentinel: restore OS-chosen caption/text/border
 /// colors when the user returns to `System` theme.
+#[cfg(any(windows, test))]
 pub(crate) const DWM_COLOR_DEFAULT: u32 = 0xFFFF_FFFF;
 
 /// Win32 `COLORREF` (`0x00BBGGRR`) values for the Windows 11 DWM titlebar.
+#[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WindowsCaptionColors {
     pub caption: u32,
@@ -36,6 +38,7 @@ pub(crate) struct WindowsCaptionColors {
 }
 
 /// Pack 8-bit sRGB channels into a Win32 `COLORREF` (`0x00BBGGRR`).
+#[cfg(any(windows, test))]
 pub(crate) const fn colorref(r: u8, g: u8, b: u8) -> u32 {
     ((b as u32) << 16) | ((g as u32) << 8) | (r as u32)
 }
@@ -56,6 +59,7 @@ pub(crate) const fn native_theme(theme: ThemeChoice) -> Option<Theme> {
 /// - `Light` (Daylight): `--surface-chrome` `#f9fafb`, `--text-primary` `#21293b`, `--border-subtle` `#dbe1e7`
 /// - `NightHelm`: `--surface-chrome` `#0a141d`, `--text-primary` `#f0f3f6`, `--border-subtle` `#222b35`
 /// - `System`: `DWMWA_COLOR_DEFAULT` so Windows paints its own theme color
+#[cfg(any(windows, test))]
 pub(crate) const fn windows_caption_colors(theme: ThemeChoice) -> WindowsCaptionColors {
     match theme {
         ThemeChoice::System => WindowsCaptionColors {

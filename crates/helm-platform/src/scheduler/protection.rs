@@ -8,8 +8,10 @@ pub(super) fn decode_xml(raw: &[u8]) -> String {
         let data = raw.strip_prefix(&[0xff, 0xfe]).unwrap_or(raw);
         return String::from_utf16_lossy(
             &data
-                .chunks_exact(2)
-                .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                .as_chunks()
+                .0
+                .iter()
+                .map(|pair| u16::from_le_bytes(*pair))
                 .collect::<Vec<_>>(),
         );
     }

@@ -6,7 +6,7 @@ use crate::shell::ShellGrammar;
 
 use super::TerminalCommand;
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 pub(super) fn invocation(program: &Path, cwd: &Path, request: &TerminalCommand) -> Option<Command> {
     invocation_with_env(program, cwd, request, &BTreeMap::new())
 }
@@ -445,7 +445,9 @@ mod attached_tests {
         assert_eq!(args[..2], ["-NoProfile", "-EncodedCommand"]);
         let decoded = STANDARD.decode(args[2]).unwrap();
         let units: Vec<_> = decoded
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
             .collect();
         assert_eq!(String::from_utf16(&units).unwrap(), request.line);
@@ -471,7 +473,9 @@ mod attached_tests {
         let encoded = args.last().unwrap();
         let decoded = STANDARD.decode(encoded).unwrap();
         let units: Vec<_> = decoded
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
             .collect();
         let script = String::from_utf16(&units).unwrap();
@@ -496,7 +500,9 @@ mod attached_tests {
         let run_args: Vec<_> = run_cmd.get_args().map(|a| a.to_str().unwrap()).collect();
         let decoded = STANDARD.decode(run_args.last().unwrap()).unwrap();
         let units: Vec<_> = decoded
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
             .collect();
         let run_script = String::from_utf16(&units).unwrap();

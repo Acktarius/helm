@@ -78,12 +78,11 @@ fn decode(mut bytes: Vec<u8>, encoding: DiffEncoding) -> Result<String, DiffBina
             String::from_utf8(bytes).map_err(|_| binary)
         }
         DiffEncoding::Utf16Le | DiffEncoding::Utf16Be => {
-            let units = bytes[2..].chunks_exact(2);
-            if !units.remainder().is_empty() {
+            let (units, rest) = bytes[2..].as_chunks();
+            if !rest.is_empty() {
                 return Err(binary);
             }
-            char::decode_utf16(units.map(|pair| {
-                let pair = [pair[0], pair[1]];
+            char::decode_utf16(units.iter().map(|&pair| {
                 if encoding == DiffEncoding::Utf16Le {
                     u16::from_le_bytes(pair)
                 } else {

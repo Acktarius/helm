@@ -88,6 +88,7 @@ pub fn os_trash_open_target() -> Option<OsTrashOpenTarget> {
 }
 
 const MAX_UNAVAILABLE_REASON_BYTES: usize = 256;
+#[cfg(any(windows, test))]
 const WINDOWS_TRASH_UNDO_UNAVAILABLE: &str =
     "Undo is unavailable here; restore this item from Trash in Helm or from the Recycle Bin";
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
@@ -1323,7 +1324,7 @@ mod tests {
         .expect_err("same path and new ID must not substitute for the held inode");
 
         assert!(
-            reason.contains("kernel identity"),
+            reason.contains(LINUX_TRASH_UNDO_RECOVERY_HINT),
             "reason must explain the safe downgrade: {reason}"
         );
     }
@@ -1467,7 +1468,7 @@ mod tests {
         )
         .expect_err("zero new exact items must not be guessed");
         assert!(
-            missing.contains("held kernel identity"),
+            missing.contains(LINUX_TRASH_UNDO_RECOVERY_HINT),
             "unexpected reason: {missing}"
         );
 
@@ -1480,7 +1481,7 @@ mod tests {
         )
         .expect_err("multiple new exact items must not be guessed");
         assert!(
-            ambiguous.contains("multiple new candidates"),
+            ambiguous.contains(LINUX_TRASH_UNDO_RECOVERY_HINT),
             "unexpected reason: {ambiguous}"
         );
 
@@ -1493,7 +1494,7 @@ mod tests {
         )
         .expect_err("failed pre-list must never use the post-list alone");
         assert!(
-            before_failed.contains("before moving"),
+            before_failed.contains("pre-list refused"),
             "unexpected reason: {before_failed}"
         );
 
@@ -1506,7 +1507,7 @@ mod tests {
         )
         .expect_err("failed post-list must be non-restorable");
         assert!(
-            after_failed.contains("after moving"),
+            after_failed.contains("post-list refused"),
             "unexpected reason: {after_failed}"
         );
 
@@ -1519,7 +1520,7 @@ mod tests {
         )
         .expect_err("failed identity capture must never use inventory alone");
         assert!(
-            identity_failed.contains("source kernel identity"),
+            identity_failed.contains("O_PATH open refused"),
             "unexpected reason: {identity_failed}"
         );
 

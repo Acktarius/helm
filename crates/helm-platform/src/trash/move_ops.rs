@@ -307,7 +307,7 @@ fn discover_native_receipt_from_candidates(
     Ok(NativeTrashReceipt::from_item(platform, candidate))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", test))]
 pub(super) fn discover_native_receipt(
     original_path: &Path,
     platform: NativeTrashPlatform,

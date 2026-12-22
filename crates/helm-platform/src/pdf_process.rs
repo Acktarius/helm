@@ -48,6 +48,7 @@ fn run_command(
             .map_err(|_| PdfProcessError::IsolationUnavailable)?,
     );
     // On Windows the child waits for its request header before checking the job.
+    #[allow(clippy::let_unit_value)] // A real guard on Windows only.
     let _limit = os::limit_child(&child.0).map_err(|_| PdfProcessError::IsolationUnavailable)?;
     let mut input = child
         .0

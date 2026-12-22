@@ -157,6 +157,7 @@ impl NativeTrashReceipt {
         self.original_parent.join(&self.name)
     }
 
+    #[cfg(test)]
     pub(super) fn matches_item(&self, item: &trash::TrashItem) -> bool {
         self.id == item.id
             && self.name == item.name
@@ -673,6 +674,7 @@ pub(super) fn no_replace_destination_occupied(err: &std::io::Error) -> bool {
 
 #[cfg(target_os = "linux")]
 pub(super) struct FreedesktopTrashPaths {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) info: PathBuf,
     pub(super) data: PathBuf,
 }
@@ -759,7 +761,7 @@ pub(super) fn validate_native_receipt_with_policy(
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", test))]
 pub(super) fn select_native_restore_item(
     receipt: &NativeTrashReceipt,
     inventory: &[trash::TrashItem],
@@ -783,7 +785,7 @@ pub(super) fn select_native_restore_item(
     Ok(item.clone())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", test))]
 pub(super) fn restore_selected_native_item_with<BeforePublish, RemoveInfo>(
     item: &trash::TrashItem,
     original_path: &Path,
@@ -955,7 +957,7 @@ fn extract_windows_receipt(
     Ok(win)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", test))]
 pub(super) fn map_native_restore_error(path: &Path, err: trash::Error) -> TrashRestoreError {
     let path_display = path.display().to_string();
     match err {

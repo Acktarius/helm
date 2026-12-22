@@ -364,7 +364,7 @@ fn parse_notify_buffer(bytes: &[u8], emit: &impl Fn(DirWatchEvent)) {
 
         let name_slice = &bytes[name_start..name_end];
         let mut units = Vec::with_capacity(name_byte_len / 2);
-        for chunk in name_slice.chunks_exact(2) {
+        for chunk in name_slice.as_chunks::<2>().0 {
             units.push(u16::from_le_bytes([chunk[0], chunk[1]]));
         }
         // Non-recursive watch entries must be direct child filenames.

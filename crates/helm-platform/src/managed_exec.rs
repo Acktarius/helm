@@ -634,7 +634,7 @@ mod native {
             if state.refcount == 0 {
                 // SAFETY: valid `sigaction` struct initialized with an empty mask.
                 let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-                action.sa_sigaction = forward_signal as usize;
+                action.sa_sigaction = forward_signal as *const () as usize;
                 action.sa_flags = 0;
                 unsafe { libc::sigemptyset(&mut action.sa_mask) };
 
@@ -805,10 +805,7 @@ mod native {
             if err.raw_os_error() == Some(libc::EINTR) {
                 continue;
             }
-            return matches!(
-                err.raw_os_error(),
-                Some(libc::EAGAIN) | Some(libc::EWOULDBLOCK)
-            );
+            return err.kind() == io::ErrorKind::WouldBlock;
         }
     }
 
@@ -1576,6 +1573,11 @@ mod tests {
             .trim()
             .parse()
             .expect("numeric pid");
+        // Windows counts a stopped process out of the job just before it is gone.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while process_alive(child_pid) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert!(
             !process_alive(child_pid),
             "leftover child {child_pid} must be stopped when managed exec ends"
@@ -1900,10 +1902,11 @@ mod tests {
             dir.path().to_string_lossy().into(),
         );
         let program = OsString::from("/bin/sh");
+        // One digit only: dash reads `exec 10>&-` as a command and exits.
         let args = vec![
             OsString::from("-c"),
             OsString::from(
-                "setsid /bin/sh -c 'for fd in 3 4 5 6 7 8 9 10 11 12 13 14 15; do eval \"exec ${fd}>&-\" 2>/dev/null || true; done; exec sleep 60' </dev/null >/dev/null 2>&1 & printf '%s' \"$!\" > \"$HELM_ESCAPED_PID_FILE\"; exit 0",
+                "setsid /bin/sh -c 'for fd in 3 4 5 6 7 8 9; do eval \"exec ${fd}>&-\" 2>/dev/null || true; done; : > \"$HELM_ESCAPED_PID_FILE.ready\"; exec sleep 60' </dev/null >/dev/null 2>&1 & printf '%s' \"$!\" > \"$HELM_ESCAPED_PID_FILE\"; i=0; while [ ! -e \"$HELM_ESCAPED_PID_FILE.ready\" ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i+1)); done; exit 0",
             ),
         ];
         let request = ExecRequest {
@@ -1913,6 +1916,8 @@ mod tests {
             cwd: None,
             session_dir: dir.path(),
         };
+        // The parent leaves only once the child has its own session, or the
+        // cleanup of the group would still reach it.
         let outcome = OsManagedExecRunner.run(&request).expect("setsid run");
         let escaped_pid: u32 = fs::read_to_string(&pid_file)
             .expect("escaped pid")

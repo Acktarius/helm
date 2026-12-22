@@ -67,6 +67,7 @@ pub struct FixtureServer {
     clients: Arc<ClientRegistry>,
     /// Simulated POSIX mode bits on non-Unix hosts (where OS permissions do
     /// not carry full POSIX `0o7777` mode bits).
+    #[cfg_attr(unix, allow(dead_code))]
     posix_modes: Arc<StdMutex<HashMap<PathBuf, u32>>>,
     /// Signals the accept loop to stop permanently — see [`Self::stop_accepting`].
     stop_accept: Arc<tokio::sync::Notify>,
@@ -552,6 +553,7 @@ struct FsSftp {
     next_id: AtomicU16,
     files: HashMap<String, fs::File>,
     dirs: HashMap<String, DirHandle>,
+    #[cfg_attr(unix, allow(dead_code))]
     posix_modes: Arc<StdMutex<HashMap<PathBuf, u32>>>,
 }
 

@@ -33,6 +33,7 @@ impl VcsClientKind {
         }
     }
 
+    #[cfg(windows)]
     fn executable_name(self) -> &'static str {
         match self {
             Self::TortoiseGit => "TortoiseGitProc.exe",

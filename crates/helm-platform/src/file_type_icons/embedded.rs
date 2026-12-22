@@ -1384,7 +1384,7 @@ mod tests {
                     icon.format
                 );
                 assert!(
-                    icon.data.chunks_exact(4).any(|px| px[3] > 0),
+                    icon.data.as_chunks::<4>().0.iter().any(|px| px[3] > 0),
                     "extracted Windows executable icon must have visible non-transparent pixels"
                 );
             }

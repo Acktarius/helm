@@ -122,9 +122,9 @@ pub(super) fn hex_decode(text: &str) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for chunk in bytes.chunks_exact(2) {
-        let hi = hex_nibble(chunk[0])?;
-        let lo = hex_nibble(chunk[1])?;
+    for &[hi, lo] in bytes.as_chunks().0 {
+        let hi = hex_nibble(hi)?;
+        let lo = hex_nibble(lo)?;
         out.push((hi << 4) | lo);
     }
     Some(out)
@@ -698,6 +698,7 @@ pub(super) mod native {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn enumerate_single_source_for_test(
         id: &str,
         label: &str,

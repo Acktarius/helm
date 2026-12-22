@@ -8,7 +8,6 @@
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, VecDeque};
-use std::ffi::OsString;
 
 use helm_vfs::{VPath, VfsName, WatchEvent, WatchEventKind};
 
@@ -1334,6 +1333,7 @@ fn decode_name(wide: bool, bytes: &[u8]) -> VfsName {
     }
     #[cfg(windows)]
     {
+        use std::ffi::OsString;
         use std::os::windows::ffi::OsStringExt;
         if !wide {
             if let Ok(s) = std::str::from_utf8(bytes) {
@@ -1341,8 +1341,10 @@ fn decode_name(wide: bool, bytes: &[u8]) -> VfsName {
             }
         }
         let units: Vec<u16> = bytes
-            .chunks_exact(2)
-            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+            .as_chunks()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
             .collect();
         VfsName::from(OsString::from_wide(&units))
     }

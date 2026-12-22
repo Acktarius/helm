@@ -596,8 +596,10 @@ mod tests {
             bytes[..4].copy_from_slice(&next.to_ne_bytes());
             bytes[name_len..name_len + 4].copy_from_slice(&name_bytes.to_ne_bytes());
             let words: Vec<_> = bytes
-                .chunks_exact(8)
-                .map(|chunk| u64::from_ne_bytes(chunk.try_into().unwrap()))
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|chunk| u64::from_ne_bytes(*chunk))
                 .collect();
             assert_eq!(
                 parse_record(&words).unwrap_err().kind(),
@@ -675,8 +677,10 @@ mod tests {
             bytes[len..len + 4].copy_from_slice(&2_u32.to_ne_bytes());
             bytes[name..name + 2].copy_from_slice(&u16::from(b'x').to_ne_bytes());
             let words: Vec<_> = bytes
-                .chunks_exact(8)
-                .map(|chunk| u64::from_ne_bytes(chunk.try_into().unwrap()))
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|chunk| u64::from_ne_bytes(*chunk))
                 .collect();
             let result = parse_record(&words);
             match expected {
