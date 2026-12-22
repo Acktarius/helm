@@ -195,6 +195,7 @@ fn show_target_unbind_masks_terminal_variants_and_reserved_prefix_audits_survive
         "Enter",
         "Tab",
         "F2",
+        "Shift+F10",
         "Ctrl+K",
         "Ctrl+K, Ctrl+T, Ctrl+M",
     ] {

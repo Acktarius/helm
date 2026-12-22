@@ -59,6 +59,8 @@ pub(crate) fn audit_sequence(sequence: &[Chord]) -> Result<()> {
                                 || (modifiers.shift && matches!(ch, 'V' | 'Z')))))
             }
             Key::Function(2) => true,
+            // Opens the actions of a selected suggestion or project folder.
+            Key::Function(10) => modifiers.shift && !modifiers.ctrl && !modifiers.alt,
             _ => false,
         };
         if reserved {
