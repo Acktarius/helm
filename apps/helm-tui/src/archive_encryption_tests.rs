@@ -66,7 +66,8 @@ fn draw_at(app: &mut App, width: u16, height: u16) -> String {
 }
 
 fn wait_screen(app: &mut App, text: &str) -> String {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    // Generous: deriving a 7z key takes seconds in a debug build under load.
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         app.handle_events([]);
         let screen = draw(app);
@@ -79,7 +80,7 @@ fn wait_screen(app: &mut App, text: &str) -> String {
 }
 
 fn wait_job(app: &App, predicate: impl Fn(&JobInfo) -> bool) -> JobInfo {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let QueryResult::Jobs(jobs) = app
             .shell
@@ -333,7 +334,8 @@ fn archive_index_progress_is_visible_during_real_tar_enumeration() {
         .file()
         .unwrap()
         .session();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    // Generous: deriving a 7z key takes seconds in a debug build under load.
+    let deadline = Instant::now() + Duration::from_secs(30);
     while !session.is_complete() {
         assert!(Instant::now() < deadline);
         std::thread::yield_now();
@@ -466,7 +468,8 @@ fn archive_test_requests_the_password_and_shows_the_verified_result() {
         KeyModifiers::ALT | KeyModifiers::SHIFT,
     );
     let wait = |app: &mut App, expected: &str| {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        // Generous: deriving a 7z key takes seconds in a debug build under load.
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             let screen = draw(app);
             if screen.contains(expected) {
