@@ -82,7 +82,7 @@ An empty, relative (other than `~`-prefixed), over-long or malformed pattern, or
 - **THEN** the visit is excluded, while the stored identity of any other record keeps its original spelling
 
 ### Requirement: Ranking uses a decayed visit count with deterministic ties
-Days SHALL be UTC calendar days from an injectable wall-clock source. For a record with visit value `v` and last visit `d`, with `t` as today and `H` as a half-life of 7 days (chosen by the scripted sweep, see the gate requirement), `age = max(0, t − d)` in days and `score = v × 2^(−age / H)`. Recording a visit SHALL set `v` to `min(10000, v × 2^(−age / H) + 1)` and `d` to `t`; a new record SHALL start at `v = 1`. With this rule the score equals the sum of `2^(−(t − visit day) / H)` over past visits, so no visit log is needed. A `last_visit` later than today SHALL be treated as age 0. Records SHALL rank by score descending, then later `last_visit`, then higher `v`, then ascending lossless path order.
+Days SHALL be UTC calendar days from an injectable wall-clock source. For a record with visit value `v` and last visit `d`, with `t` as today and `H` as a half-life of 7 days (chosen by the scripted sweep, see the gate requirement), `age = max(0, t − d)` in days and `score = v × 2^(−age / H)`. Recording a visit SHALL set `v` to `min(10000, v × 2^(−age / H) + 1)` and `d` to `t`; a new record SHALL start at `v = 1`. With this rule the score equals the sum of `2^(−(t − visit day) / H)` over past visits, so no visit log is needed. A `last_visit` later than today SHALL be treated as age 0. Records SHALL rank by score descending, then later `last_visit`, then higher `v`, then a fixed order over the exact path. That last order compares each folder name by length before its text, so `echo` comes before `alpha`.
 
 #### Scenario: Recent regular use outranks stale heavy use
 - **WHEN** folder A had 40 visits ending 120 days ago and folder B had 3 visits this week
@@ -102,7 +102,7 @@ Days SHALL be UTC calendar days from an injectable wall-clock source. For a reco
 
 #### Scenario: Ties are deterministic
 - **WHEN** two records have equal scores, equal last visits and equal visit values
-- **THEN** they rank by ascending lossless path order in every query and process
+- **THEN** they rank in the same fixed order over the exact path in every query and process
 
 ### Requirement: Decay-based pruning keeps the store bounded
 Every store write and every load SHALL drop records whose score is below 0.05; with the 7-day half-life, a folder visited once expires after 31 days without visits. When recording would leave more than 500 records, the store SHALL evict the lowest-ranked record under the ranking order, including the candidate itself. A saturated store therefore keeps folders used more than a one-off visit, and does not admit a new folder whose score is lower than every retained record. Pruning SHALL be deterministic for identical inputs and days.
