@@ -141,7 +141,7 @@ try {
   }
 
   // A separately truncated extension must still read as part of the filename.
-  for (const mode of ["compact", "tiles", "usage", "timeline"]) {
+  for (const mode of ["compact", "tiles", "usage", "sectioned"]) {
     const gap = await page.evaluate((mode) => {
       document.querySelector(".panel").className = `pane panel panel--${mode}`;
       const cell = document.querySelector(".row__name-cell");

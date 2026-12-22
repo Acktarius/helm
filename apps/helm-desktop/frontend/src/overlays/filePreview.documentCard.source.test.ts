@@ -40,7 +40,7 @@ describe("document card presentation (source audit)", () => {
 
 describe("number syntax segment (source audit)", () => {
   it("maps the number span kind to its own CSS class, same shape as keyword/comment/string", () => {
-    expect(compact(component)).toContain(
+    expect(compact(controller)).toContain(
       '"file-preview__seg--number":segment.kind==="number"',
     );
   });

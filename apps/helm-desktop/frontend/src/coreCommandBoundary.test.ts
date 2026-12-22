@@ -56,6 +56,7 @@ describe("mandatory TypeScript-AST CoreCommandGateway boundary", () => {
     expect(inventory.gatewayReferences).toContainEqual(expect.objectContaining({ file: "main.tsx", imported: "coreCommands", local: "coreCommands" }));
     expect(inventory.gatewayCalls.filter(({ imported }) => imported === "addressed")).toEqual([
       expect.objectContaining({ file: "panel/filePanelSortOrchestrator.ts", local: "options.commandGateway.addressed" }),
+      expect.objectContaining({ file: "panel/filePanelSortOrchestrator.ts", local: "options.commandGateway.addressed" }),
       expect.objectContaining({ file: "panel/paneChromeController.ts", local: "gateway.addressed" }),
       expect.objectContaining({ file: "panel/paneChromeController.ts", local: "gateway.addressed" }),
       expect.objectContaining({ file: "panel/paneChromeController.ts", local: "gateway.addressed" }),

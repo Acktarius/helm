@@ -102,10 +102,11 @@ it("connects real shell queue and clipboard completion to the shared pane refres
 it("keeps its terminal observation when an older Running response overwrites the cache", async () => {
   const firstJob = deferred<QueryResult>();
   const secondJob = deferred<QueryResult>();
-  const firstUndo = deferred<QueryResult>();
-  const secondUndo = deferred<QueryResult>();
+  const terminalUndo = deferred<QueryResult>();
+  const earlierUndo = deferred<QueryResult>();
   const jobReplies = [firstJob, secondJob];
-  const undoReplies = [firstUndo, secondUndo];
+  // The terminal answer arrives first, so its call also asks for Undo first.
+  const undoReplies = [terminalUndo, earlierUndo];
   const refresh = vi.fn();
   const queue = createQueueStore({
     query: async (q: Query): Promise<QueryResult> => {
@@ -124,10 +125,10 @@ it("keeps its terminal observation when an older Running response overwrites the
   firstJob.resolve({ Job: job("Running") });
   await flush();
   const undo: QueryResult = { Undo: { state: "Empty", disabled_reason: "empty" } };
-  firstUndo.resolve(undo);
+  earlierUndo.resolve(undo);
   await earlier;
   expect(refresh).not.toHaveBeenCalled(); // Earlier call observed only Running.
-  secondUndo.resolve(undo);
+  terminalUndo.resolve(undo);
   await terminal;
   expect(refresh).toHaveBeenCalledTimes(1);
 });

@@ -62,7 +62,7 @@ it("5.5 refreshes only chrome on local/external invalidation and unregisters on 
   saved = { kind: "saved", id: "own-save", name: "Own save", other_count: 0, other_names: [] };
   boundary.listeners.forEach(run => run()); await settle();
   expect(panel.entrance().textContent).toContain("Own save");
-  expect(queries).toEqual([{ PaneChrome: { tab: 3 } }]);
+  expect(queries).toEqual([{ PaneChrome: { tab: 3 } }, { SelectionSummary: { tab: 3 } }]);
   saved = { kind: "unavailable", diagnostic: "Repair favorites" };
   boundary.listeners.forEach(run => run()); await settle();
   expect(panel.entrance().getAttribute("aria-label")).toContain("saved state unavailable");

@@ -65,7 +65,7 @@ describe("transfer details — overlay coordination", () => {
 
   it("footer actions are real buttons so Tab reaches them and Enter activates", () => {
     expect(details).toMatch(/type="button"[\s\S]*Cancel operation/);
-    expect(details).toContain(">Close<");
+    expect(details).toMatch(/type="button"[^>]*onClick=\{\(\) => requestClose\(\)\}>\{isTerminal\(\) \? "Close" : "Hide"\}/);
     expect(details).toContain('data-action="cancel"');
   });
 });

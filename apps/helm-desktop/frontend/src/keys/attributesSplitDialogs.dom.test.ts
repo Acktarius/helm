@@ -107,10 +107,10 @@ describe("queue presentation for RouteSummary::Modify and new verbs", () => {
       "Changing attributes 4 items",
     );
     expect(operationTitle(sampleJob("split-file"), transferObservation(1, "/w/big.bin", "/w/out"))).toBe(
-      "Splitting 1 file to out",
+      "Splitting to out",
     );
     expect(operationTitle(sampleJob("combine-files"), transferObservation(3, "/w/big.bin.001", "/w/out/big.bin"))).toBe(
-      "Combining 3 files to big.bin",
+      "Combining to big.bin",
     );
   });
 

@@ -20,6 +20,8 @@ function fileRowHoverSelectors(source: string): string[] {
 
 describe("file row hover styles", () => {
   it("paints hover only on unselected rows so the keyboard target stays put", () => {
-    expect(fileRowHoverSelectors(cssSource)).toEqual([".row:hover:not(.row--selected)"]);
+    expect(fileRowHoverSelectors(cssSource)).toEqual([
+      ':root:not([data-row-hover="off"]) .row:hover:not(.row--selected):not(.row--cursor)',
+    ]);
   });
 });

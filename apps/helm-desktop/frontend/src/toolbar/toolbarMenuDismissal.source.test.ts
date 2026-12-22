@@ -54,7 +54,7 @@ describe("the toolbar Settings menu dismisses and returns focus", () => {
       "closeMenu must drop the document listener — it is the one path every close takes",
     ).toMatch(/removeEventListener\("pointerdown", onDocumentPointerDown, true\)/);
     expect(component).toMatch(/onCleanup\(\(\) => document\.removeEventListener\(/);
-    expect(component).toContain('import { createEffect, createSignal, onCleanup, Show } from "solid-js"');
+    expect(component).toMatch(/import \{[^}]*\bonCleanup\b[^}]*\} from "solid-js"/);
   });
 
   it("returns focus to the trigger when the menu closes by keyboard or by choosing an item", () => {
