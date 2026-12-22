@@ -8,7 +8,7 @@ use helm_api::{FindIndexFreshness, FindResult, FindRoot, FindSource, Query, Quer
 use helm_core::{handle_query, Workspace};
 use helm_platform::drives::DriveCache;
 
-use crate::{canonicalize_to_vpath, open_workspace_pair_with_drives, CliError};
+use crate::{canonicalize_to_vpath, exact_text, open_workspace_pair_with_drives, CliError};
 
 #[derive(Debug, Default, Args)]
 pub struct FindOutput {
@@ -67,7 +67,7 @@ pub(crate) fn run_status(
         .iter()
         .map(|path| {
             Ok(FindRoot {
-                path: canonicalize_to_vpath(path)?.display(),
+                path: exact_text(&canonicalize_to_vpath(path)?)?,
                 remote: None,
             })
         })

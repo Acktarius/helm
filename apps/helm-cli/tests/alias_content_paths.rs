@@ -303,12 +303,11 @@ fn alias_content_paths_native_base_and_rest_are_real_file_identity() {
         .arg(native_base.join(&name))
         .output()
         .unwrap();
-    // Existing view.open takes a display-string path. F4 must preserve parity
-    // with the native absolute argument, including this pre-existing refusal.
+    // Both forms refuse a name that a command argument cannot carry (F78).
     assert!(!output.status.success());
     assert_eq!(output.status.code(), absolute.status.code());
     assert_eq!(output.stderr, absolute.stderr);
-    assert!(String::from_utf8_lossy(&output.stderr).contains("path not found"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not valid Unicode"));
     assert!(output.stdout.is_empty());
     let destination = dir.path().join("copied");
     fs::create_dir(&destination).unwrap();
@@ -338,7 +337,7 @@ fn alias_content_paths_native_base_and_rest_are_real_file_identity() {
     assert!(!output.status.success());
     assert_eq!(output.status.code(), absolute.status.code());
     assert_eq!(output.stderr, absolute.stderr);
-    assert!(String::from_utf8_lossy(&output.stderr).contains("path not found"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not valid Unicode"));
     assert!(fs::read_dir(&destination).unwrap().next().is_none());
 }
 

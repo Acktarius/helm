@@ -3518,6 +3518,33 @@ fn canonicalize_to_vpath(os_path: &Path) -> Result<VPath, CliError> {
     VPath::from_os_path(&canonical).map_err(|e| CliError::Path(e.to_string()))
 }
 
+/// `path` as the text a command argument carries, refused unless it is exact.
+///
+/// `VPath::display` replaces what is not valid Unicode, and the result can be
+/// the name of a different file (F78).
+fn exact_text(path: &VPath) -> Result<String, CliError> {
+    let exact = |name: &VfsName| name.as_os_str().to_str().is_some();
+    if path.segments().iter().all(exact) {
+        Ok(path.display())
+    } else {
+        Err(not_unicode(&path.display()))
+    }
+}
+
+/// [`exact_text`] for a plain OS name or path.
+fn exact_os_text(text: &std::ffi::OsStr) -> Result<String, CliError> {
+    text.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| not_unicode(&text.to_string_lossy()))
+}
+
+fn not_unicode(shown: &str) -> CliError {
+    CliError::Path(format!(
+        "{shown}: a name in this path is not valid Unicode, so this command could \
+         pick a different file. Rename it first."
+    ))
+}
+
 /// Resolve `os_path` to its [`VfsProvider`] and mount-relative [`VPath`] via
 /// the platform [`MountTable`] — [`canonicalize_to_vpath`] plus
 /// [`MountTable::resolve`]. The one remaining caller is `bench` (Task 6.4,
@@ -4991,11 +5018,12 @@ fn run_find_with_output(
     if roots.len() > 1 {
         let mut wire_roots = Vec::with_capacity(roots.len());
         for root in roots {
-            wire_roots.push(serde_json::json!({ "path": canonicalize_to_vpath(root)?.display() }));
+            wire_roots
+                .push(serde_json::json!({ "path": exact_text(&canonicalize_to_vpath(root)?)? }));
         }
         args["roots"] = serde_json::Value::Array(wire_roots);
     } else {
-        args["root"] = serde_json::Value::String(first_vpath.display());
+        args["root"] = serde_json::Value::String(exact_text(&first_vpath)?);
     }
     criteria.apply(&mut args)?;
     if let Some(content) = content {
@@ -5167,7 +5195,7 @@ fn run_view_with_options(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let (mut ws, ctx, _tab_id) = open_workspace_at(parent)?;
-    let mut args = serde_json::json!({ "path": file_vpath.display() });
+    let mut args = serde_json::json!({ "path": exact_text(&file_vpath)? });
     if let Some(wire) = cli_view_mode_wire(mode) {
         args["mode"] = serde_json::Value::String(wire.into());
     }
@@ -5351,7 +5379,7 @@ pub fn run_edit_with_editor(path: &Path, editor: Option<&str>) -> Result<(), Cli
         .unwrap_or_else(|| Path::new("."));
     let (mut ws, ctx, _tab_id) = open_workspace_at(parent)?;
     let mut payload = serde_json::Map::new();
-    payload.insert("path".into(), serde_json::json!(file_vpath.display()));
+    payload.insert("path".into(), serde_json::json!(exact_text(&file_vpath)?));
     if let Some(cmd) = editor.filter(|s| !s.trim().is_empty()) {
         payload.insert("editor".into(), serde_json::json!(cmd));
     }
@@ -5531,10 +5559,8 @@ pub fn run_multi_rename(
         }
         let name = canonical
             .file_name()
-            .ok_or_else(|| CliError::Msg(format!("{}: has no file name", path.display())))?
-            .to_string_lossy()
-            .into_owned();
-        basenames.push(name);
+            .ok_or_else(|| CliError::Msg(format!("{}: has no file name", path.display())))?;
+        basenames.push(exact_os_text(name)?);
     }
     let Some(parent) = parent else {
         return Err(CliError::Msg(
@@ -13777,9 +13803,8 @@ fn run_links(
 /// Absolute in VPath space (Windows drive segment included), because that is
 /// the frame [`MountedProvider`] and a [`Workspace`]'s pane paths share —
 /// mount-relative paths would look up `/Users/…` with no drive mount to
-/// match. Lossy for a path segment that is not UTF-8, which is a property of
-/// the wire itself rather than of this function: `VPathRepr` is a `String`,
-/// so a non-UTF-8 name cannot cross it faithfully in any frontend.
+/// match. `VPathRepr` is a `String`, so a segment that is not valid Unicode
+/// cannot cross it faithfully and is refused ([`exact_text`]).
 fn wire_path(os_path: &Path) -> Result<VPathRepr, CliError> {
     let absolute = match std::fs::canonicalize(os_path) {
         Ok(canonical) => {
@@ -13810,7 +13835,7 @@ fn wire_path(os_path: &Path) -> Result<VPathRepr, CliError> {
     MountTable::platform_local()
         .resolve(&absolute)
         .map_err(|e| CliError::Path(e.to_string()))?;
-    Ok(VPathRepr::from(absolute.display()))
+    Ok(VPathRepr::from(exact_text(&absolute)?))
 }
 
 /// [`wire_path`] for a list, failing on the first path that cannot be

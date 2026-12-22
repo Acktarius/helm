@@ -100,6 +100,7 @@ mod managed_schedule;
 mod managed_unified_root;
 mod managed_view;
 mod multi_rename;
+mod native_name_refusal;
 mod network_share_controls;
 mod open_system;
 mod overwrite_older;

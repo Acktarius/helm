@@ -103,12 +103,12 @@ pub(super) fn run_vcs(action: VcsAction) -> Result<(), CliError> {
                 let cwd = std::env::current_dir().map_err(|err| {
                     CliError::Msg(format!("cannot read current directory: {err}"))
                 })?;
-                vec![cwd.to_string_lossy().into_owned()]
+                vec![crate::exact_os_text(cwd.as_os_str())?]
             } else {
                 paths
-                    .into_iter()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .collect()
+                    .iter()
+                    .map(|path| crate::exact_os_text(path.as_os_str()))
+                    .collect::<Result<_, _>>()?
             };
 
             let cmd = Command::RunVcsQuickAction(Box::new(VcsQuickActionRequest {
