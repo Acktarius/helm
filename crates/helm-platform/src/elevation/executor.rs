@@ -216,6 +216,10 @@ fn copy(source: &Source, dst: &Destination, proceed: &mut impl FnMut(u64) -> boo
                 return Err(Outcome::NotAttempted);
             }
         }
+        // Keep what an ordinary copy keeps (F128). The date comes last,
+        // because every write above moves it.
+        os::carry(&input, &stage, &mut || proceed(done))?;
+        stage.set_modified(input.metadata()?.modified()?)?;
         stage.sync_all()?;
         if !proceed(done) {
             return Err(Outcome::NotAttempted);
@@ -237,7 +241,7 @@ fn copy(source: &Source, dst: &Destination, proceed: &mut impl FnMut(u64) -> boo
             dst.replace.is_some(),
         )
     })();
-    if result.is_err() && !unnamed && os::remove(&target.parent, &name, &stage, false).is_err() {
+    if result.is_err() && !unnamed && os::discard(&target.parent, &name, &stage).is_err() {
         return Err(Outcome::Failed {
             reason: format!(
                 "Staging file remains at {}",

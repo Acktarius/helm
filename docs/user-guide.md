@@ -1425,7 +1425,9 @@ offer off in Settings → General → **Offer to retry with administrator rights
    cancel while the prompt is open, the helper exits without starting work.
 
 Look in the linked job for the result of each action. **Done** means it
-succeeded. **Changed** means the file or folder no longer matches the review.
+succeeded. A copied file keeps its date and its permissions or attributes. On
+Linux the copy never lets anyone but its owner write to it.
+**Changed** means the file or folder no longer matches the review.
 **Still denied** means even the administrator could not make the change.
 Helm won’t take ownership or change permissions to get around that refusal.
 Check both paths after **Unknown**, which can follow an interruption.

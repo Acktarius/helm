@@ -12,6 +12,7 @@ use windows_sys::{
         Foundation::*,
         Storage::FileSystem::*,
         System::{
+            SystemServices::FILE_NAMED_STREAMS,
             WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABLE},
             IO::IO_STATUS_BLOCK,
         },
@@ -240,6 +241,160 @@ pub(super) fn attributes(file: &File, a: &Attributes) -> Result<()> {
         return Err(io::Error::last_os_error().into());
     }
     Ok(())
+}
+
+/// Carry the named streams and the attributes to a new copy. The streams
+/// include the mark that a file came from the internet.
+pub(super) fn carry(input: &File, stage: &File, proceed: &mut impl FnMut() -> bool) -> Result<()> {
+    if has_named_streams(input)? && has_named_streams(stage)? {
+        for name in stream_names(input)? {
+            let mut from = stream(input, &name, false)?;
+            let mut to = stream(stage, &name, true)?;
+            let mut buffer = vec![0; 128 * 1024];
+            loop {
+                let n = from.read(&mut buffer)?;
+                if n == 0 {
+                    break;
+                }
+                to.write_all(&buffer[..n])?;
+                if !proceed() {
+                    return Err(Outcome::NotAttempted);
+                }
+            }
+        }
+    }
+    Ok(stage.set_permissions(input.metadata()?.permissions())?)
+}
+
+/// Windows refuses to delete a read-only file, so clear that first.
+pub(super) fn discard(parent: &File, name: &str, stage: &File) -> Result<()> {
+    let writable = Attributes {
+        read_only: Some(false),
+        ..Attributes::default()
+    };
+    attributes(stage, &writable)?;
+    remove(parent, name, stage, false)
+}
+
+fn has_named_streams(file: &File) -> Result<bool> {
+    let mut flags = 0;
+    // SAFETY: the handle is live, flags is writable and every other output is optional.
+    if unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut flags,
+            std::ptr::null_mut(),
+            0,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(flags & FILE_NAMED_STREAMS != 0)
+}
+
+/// Every stream except the unnamed one, as `:name:$DATA`.
+fn stream_names(file: &File) -> Result<Vec<Vec<u16>>> {
+    let mut buffer = vec![0u64; 8 * 1024];
+    loop {
+        let bytes = buffer.len() * 8;
+        // SAFETY: the buffer is aligned for FILE_STREAM_INFO and its size is exact.
+        if unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileStreamInfo,
+                buffer.as_mut_ptr().cast(),
+                bytes as u32,
+            )
+        } != 0
+        {
+            break;
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error().map(|code| code as u32) {
+            Some(ERROR_HANDLE_EOF) => return Ok(Vec::new()),
+            Some(ERROR_MORE_DATA) if bytes < 16 * 1024 * 1024 => {
+                buffer = vec![0; buffer.len() * 2];
+            }
+            _ => return Err(error.into()),
+        }
+    }
+    let mut names = Vec::new();
+    let mut offset = 0;
+    loop {
+        // SAFETY: the kernel wrote a chain of records inside the buffer. Each
+        // offset is the previous record's own link, and the name is counted.
+        let (next, name) = unsafe {
+            let record = buffer
+                .as_ptr()
+                .cast::<u8>()
+                .add(offset)
+                .cast::<FILE_STREAM_INFO>();
+            let name = std::slice::from_raw_parts(
+                std::ptr::addr_of!((*record).StreamName).cast::<u16>(),
+                (*record).StreamNameLength as usize / 2,
+            );
+            ((*record).NextEntryOffset as usize, name.to_vec())
+        };
+        if !name.starts_with(&[u16::from(b':'); 2]) {
+            names.push(name);
+        }
+        if next == 0 {
+            return Ok(names);
+        }
+        offset += next;
+    }
+}
+
+/// Open one stream of an already verified file, never by path.
+fn stream(file: &File, name: &[u16], create: bool) -> Result<File> {
+    if name.first() != Some(&u16::from(b':')) {
+        return Err(changed("stream name"));
+    }
+    let mut name = name.to_vec();
+    let len = u16::try_from(name.len() * 2).map_err(|_| changed("name length"))?;
+    let leaf = UNICODE_STRING {
+        Length: len,
+        MaximumLength: len,
+        Buffer: name.as_mut_ptr(),
+    };
+    let attrs = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: file.as_raw_handle(),
+        ObjectName: &leaf,
+        Attributes: OBJ_CASE_INSENSITIVE,
+        ..Default::default()
+    };
+    let (rights, disposition) = if create {
+        (FILE_WRITE_DATA, nt::FILE_CREATE)
+    } else {
+        (FILE_READ_DATA, nt::FILE_OPEN)
+    };
+    let mut raw = std::ptr::null_mut();
+    let mut ios = IO_STATUS_BLOCK::default();
+    // SAFETY: the file, name and object attributes outlive this synchronous
+    // open. The returned handle is transferred to File only on success.
+    status(unsafe {
+        nt::NtCreateFile(
+            &mut raw,
+            rights | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            &attrs,
+            &mut ios,
+            std::ptr::null(),
+            FILE_ATTRIBUTE_NORMAL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            disposition,
+            nt::FILE_NON_DIRECTORY_FILE | nt::FILE_SYNCHRONOUS_IO_NONALERT,
+            std::ptr::null(),
+            0,
+        )
+    })?;
+    // SAFETY: NtCreateFile returned a new owned handle above.
+    Ok(unsafe { File::from_raw_handle(raw) })
 }
 
 pub(super) fn protect_replacement(parent: &File, file: &File) -> Result<()> {

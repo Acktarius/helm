@@ -119,6 +119,87 @@ mod executor {
         assert_eq!(fs::read(root.join("out")).unwrap(), vec![2; 512 * 1024]);
         assert_eq!(fs::read_dir(root).unwrap().count(), 2);
     }
+    /// F128: a copy made as administrator keeps what an ordinary copy keeps.
+    #[test]
+    fn a_copy_keeps_the_date_and_marks_and_an_abort_at_any_point_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let src = root.join("in");
+        let out = root.join("out");
+        fs::write(&src, "body").unwrap();
+        #[cfg(windows)]
+        let mark = "[ZoneTransfer]\r\nZoneId=3\r\n";
+        #[cfg(windows)]
+        {
+            fs::write(root.join("in:Zone.Identifier"), mark).unwrap();
+            fs::write(root.join("in:large"), vec![7; 300 * 1024]).unwrap();
+        }
+        let date = std::time::UNIX_EPOCH + std::time::Duration::new(1_000_000_000, 123_456_700);
+        let file = fs::File::options().write(true).open(&src).unwrap();
+        file.set_modified(date).unwrap();
+        drop(file);
+        #[cfg(windows)]
+        assert!(std::process::Command::new("attrib")
+            .args(["+R", "+H", "+S", "-A"])
+            .arg(&src)
+            .status()
+            .unwrap()
+            .success());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&src, fs::Permissions::from_mode(0o4576)).unwrap();
+        }
+
+        let mut stop_at = 1;
+        loop {
+            // An aborted attempt moves the folder's date, so review again.
+            let action = copy(root).unwrap();
+            let mut calls = 0;
+            let outcome = execute(&action, |_| {
+                calls += 1;
+                calls < stop_at
+            });
+            if outcome == Outcome::Done {
+                break;
+            }
+            assert_eq!(outcome, Outcome::NotAttempted, "stopped at {stop_at}");
+            assert_eq!(fs::read_dir(root).unwrap().count(), 1, "at {stop_at}");
+            stop_at += 1;
+        }
+        assert!(stop_at > 3);
+
+        let meta = fs::metadata(&out).unwrap();
+        assert_eq!(fs::read(&out).unwrap(), b"body");
+        assert_eq!(meta.modified().unwrap(), date);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            // Read-only, hidden and system.
+            assert_eq!(meta.file_attributes() & 0x7, 0x7);
+            assert_eq!(
+                fs::read_to_string(root.join("out:Zone.Identifier")).unwrap(),
+                mark
+            );
+            assert_eq!(
+                fs::read(root.join("out:large")).unwrap(),
+                vec![7; 300 * 1024]
+            );
+            for path in [&src, &out] {
+                std::process::Command::new("attrib")
+                    .args(["-R", "-H", "-S"])
+                    .arg(path)
+                    .status()
+                    .unwrap();
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Never set-user-ID, and never writable by group or others.
+            assert_eq!(meta.permissions().mode() & 0o7777, 0o554);
+        }
+    }
     #[test]
     fn changed_source_unexpected_target_and_hard_link_are_refused() {
         let dir = tempfile::tempdir().unwrap();

@@ -72,7 +72,15 @@ Helm SHALL pass the BLAKE3 digest of the manifest on the helper's command line a
 - **THEN** Helm refuses the connection and no action is performed
 
 ### Requirement: The helper refuses changed paths and link redirection
-Before each action the helper SHALL resolve every path from the volume root with no-follow, handle-relative opens, SHALL refuse any symbolic link, junction, mount point or other reparse point anywhere on the path including the leaf (`LinkOnPath`), SHALL re-check the manifest's identity fingerprints on the opened handles (`Changed` on mismatch), and SHALL perform the mutation relative to the verified parent handle. It SHALL create destinations with no-replace semantics and replace only an existing destination whose exact fingerprint is in the manifest and whose original conflict decision was overwrite (`DestinationOccupied` otherwise). It SHALL refuse attribute changes and replacement of regular files with more than one hard link (`MultipleHardLinks`). File copies SHALL be staged in the verified destination parent and published atomically.
+Before each action the helper SHALL resolve every path from the volume root with no-follow, handle-relative opens, SHALL refuse any symbolic link, junction, mount point or other reparse point anywhere on the path including the leaf (`LinkOnPath`), SHALL re-check the manifest's identity fingerprints on the opened handles (`Changed` on mismatch), and SHALL perform the mutation relative to the verified parent handle. It SHALL create destinations with no-replace semantics and replace only an existing destination whose exact fingerprint is in the manifest and whose original conflict decision was overwrite (`DestinationOccupied` otherwise). It SHALL refuse attribute changes and replacement of regular files with more than one hard link (`MultipleHardLinks`). File copies SHALL be staged in the verified destination parent and published atomically. Before publication a copy SHALL carry the source's modification time and, on Windows, its attributes and named streams when both volumes support them. On Linux it SHALL carry the permission bits without set-user-ID, set-group-ID, sticky, group-write or other-write.
+
+#### Scenario: An elevated copy keeps the date and marks
+- **WHEN** the helper copies a read-only file with an old modification time that Windows marked as downloaded from the internet
+- **THEN** the copy has the same modification time, is read-only and carries the same mark
+
+#### Scenario: An elevated copy never becomes writable by others
+- **WHEN** the helper copies a Linux file whose permissions let everyone write to it
+- **THEN** the copy can be written only by its owner
 
 #### Scenario: A folder swapped for a link is refused
 - **WHEN** after the manifest is built the destination folder is replaced by a symbolic link or junction to a system folder

@@ -250,6 +250,22 @@ pub(super) fn attributes(file: &File, a: &Attributes) -> Result<()> {
     Ok(())
 }
 
+/// Carry the permission bits to a new copy. Group and others never gain
+/// write access: the copy may belong to root, and a source on a volume
+/// without permissions reads as writable by everyone.
+pub(super) fn carry(input: &File, stage: &File, _: &mut impl FnMut() -> bool) -> Result<()> {
+    let mode = input.metadata()?.mode() & 0o755;
+    // SAFETY: the change is on the open descriptor of the new copy.
+    match checked(unsafe { fchmod(stage.as_raw_fd(), mode) }) {
+        // The destination volume has no permissions to keep.
+        Err(Outcome::StillDenied) => Ok(()),
+        other => other,
+    }
+}
+pub(super) fn discard(parent: &File, name: &str, stage: &File) -> Result<()> {
+    remove(parent, name, stage, false)
+}
+
 pub(super) fn untrusted(parent: &File) -> Result<bool> {
     let meta = parent.metadata()?;
     // acl(5), "Correspondence between ACL entries and file permission
