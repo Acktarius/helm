@@ -699,7 +699,12 @@ fn flush_files_under(dir: &Path) -> Result<(), CliError> {
     entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
         let path = entry.path();
-        let file_type = entry.file_type()?;
+        let file_type = entry.file_type().map_err(|e| {
+            CliError::Msg(format!(
+                "cannot inspect fixture entry {} to flush it: {e}",
+                path.display()
+            ))
+        })?;
         if file_type.is_dir() {
             flush_files_under(&path)?;
         } else if file_type.is_file() {
@@ -963,13 +968,13 @@ const WINDOWS_LARGE_FILE_REASON: &str = "large-file ratios informational on wind
 /// and reported with the same budgets but are informational there. The
 /// whole-forest ratio gates under both policies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LargeFilePolicy {
+pub(super) enum LargeFilePolicy {
     Gated,
     InformationalOnWindows,
 }
 
 impl LargeFilePolicy {
-    fn for_host() -> Self {
+    pub(super) fn for_host() -> Self {
         if cfg!(windows) {
             Self::InformationalOnWindows
         } else {
@@ -977,7 +982,7 @@ impl LargeFilePolicy {
         }
     }
 
-    fn gates(self, metric: &ScenarioMetric) -> bool {
+    pub(super) fn gates(self, metric: &ScenarioMetric) -> bool {
         match self {
             Self::Gated => true,
             Self::InformationalOnWindows => !metric.name.starts_with(LARGE_FILE_METRIC_PREFIX),

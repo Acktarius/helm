@@ -222,6 +222,15 @@ impl ScenarioMetric {
     }
 }
 
+/// The metrics that fail a run: over budget, and not only informational here.
+fn violations(metrics: &[ScenarioMetric], multiplier: f64) -> Vec<&ScenarioMetric> {
+    let policy = copy_tree::LargeFilePolicy::for_host();
+    metrics
+        .iter()
+        .filter(|metric| policy.gates(metric) && metric.exceeds_budget(multiplier))
+        .collect()
+}
+
 /// Per-run knobs every [`Scenario::run`] receives, independent of profile
 /// (which is passed separately — see the trait's doc comment for why).
 pub struct ScenarioContext {
@@ -462,11 +471,7 @@ fn finish_single(
             if !check {
                 return Ok(());
             }
-            let violations: Vec<&ScenarioMetric> = run
-                .metrics
-                .iter()
-                .filter(|m| m.exceeds_budget(multiplier))
-                .collect();
+            let violations = violations(&run.metrics, multiplier);
             for v in &violations {
                 eprintln!("{}", v.violation_line(multiplier));
             }
@@ -686,7 +691,7 @@ fn run_all(args: SoakArgs) -> Result<(), CliError> {
                 statuses.push(AllEntryStatus::Skipped);
             }
             ScenarioOutcome::Fail => {
-                for m in run.metrics.iter().filter(|m| m.exceeds_budget(multiplier)) {
+                for m in violations(&run.metrics, multiplier) {
                     eprintln!("{}", m.violation_line(multiplier));
                 }
                 summary.push(format!("{id}: FAIL"));
@@ -758,6 +763,19 @@ mod tests {
     #[test]
     fn at_least_metric_below_strict_budget_exceeds() {
         assert!(metric_at_least(0.5, 0.95).exceeds_budget(1.0));
+    }
+
+    /// F16: a failing run must not name a ratio that cannot fail it.
+    #[test]
+    fn a_large_file_ratio_is_a_violation_only_where_it_gates() {
+        let mut large = metric_at_least(0.5, 0.95);
+        large.name = "copy-tree-large-file-throughput-ratio".to_owned();
+        let whole = metric_at_least(0.5, 0.8);
+        let expected = if cfg!(windows) { 1 } else { 2 };
+        let metrics = [whole, large];
+        let found = violations(&metrics, 1.0);
+        assert_eq!(found.len(), expected);
+        assert_eq!(found[0], &metrics[0]);
     }
 
     /// `AtLeast` at or above the strict budget must NOT violate it — the

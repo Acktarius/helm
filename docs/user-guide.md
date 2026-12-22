@@ -1202,7 +1202,7 @@ Set** to step a pane through them, or set the default for new panes under
 | --- | ---- |
 | Standard | Nothing: Name, Ext, Size and Modified |
 | Media | **Dimensions** of local images (and the capture date as a tooltip, when the file has one). Filled in shortly after the rows appear, for the rows you can see |
-| Permissions | **Attributes**: `r` read-only, `h` hidden, `s` system, `x` executable, `l` link, `-` when not set. Taken from the listing, so it costs nothing |
+| Permissions | **Attributes**: `r` read-only, `h` hidden, `s` system, `x` executable, `l` link, `-` when not set. Taken from the listing, so it costs nothing. If the system can't say whether an entry is hidden, `h` stays `-` |
 | Git | Nothing extra yet. The Git status column and branch appear in every set once Git status is on (`vcs.git`); choosing this set does not turn Git status on |
 
 In the terminal the extra column is the last one in the row; in the CLI,

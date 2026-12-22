@@ -449,7 +449,8 @@ fn spawn_child(root: &Path, allowed: &[String]) -> ChildGuard {
         .env(ROLE, root)
         .env(ALLOW, allowed.join("|"))
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        // A child that fails says why, instead of only timing out here.
+        .stderr(Stdio::inherit())
         .spawn()
         .expect("spawn the child engine");
     ChildGuard(Some(child))

@@ -172,7 +172,7 @@ fn micro_copy_tree_passes_and_report_names_the_native_baseline_tool() {
 /// metric, so a dropped or fudged number is caught, not just a missing
 /// substring.
 #[test]
-fn aggregate_ratio_is_recorded_below_budget_but_never_fails_the_run() {
+fn the_multiplier_loosens_the_gated_whole_forest_ratio() {
     let dir = tempfile::tempdir().expect("tempdir must succeed");
     let report_path = dir.path().join("report.jsonl");
 
