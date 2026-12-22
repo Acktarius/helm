@@ -1,7 +1,7 @@
 # file-interchange Specification
 
 ## Purpose
-TBD - created by archiving change desktop-file-tools. Update Purpose after archive.
+Define how files move between Helm and other applications through the system clipboard and drag and drop, without losing or duplicating the originals.
 
 ## Requirements
 

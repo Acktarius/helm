@@ -3,6 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-08-02
 - **Area**: helm-core / helm-cli / Phase 6 find-files
+- **Amended**: 2026-12-22 — what `find.feed_to_listbox` does, and the UI follow-up
 - **Related**: openspec/changes/phase-6-find-files/, ADR-0002, ADR-0007, ADR-0033,
   MVP-PLAN Phase 6 slice 6a
 
@@ -37,6 +38,17 @@ building a project-wide index. ListingSession assumes a single-directory
   feed-to-listbox selects hits whose parent equals the active pane path.
 - **Ship CLI/core now; defer heavy UI chrome** (desktop/TUI results panel) to
   post-MVP. P2 path: `helm-cli find` + workspace `exec find.*` / `query find`.
+
+## Amendment (2026-12-22): feeding shows the results, it does not select
+
+`find.feed_to_listbox` no longer selects hits in the pane's folder. It puts the
+active tab into find-results mode: a flat list of every hit of the live find
+session, from any folder, in the order they were found. The tab's own listing
+stays alive underneath, and any navigation leaves the results. This removes the
+"incomplete across many parents" limit listed under Consequences.
+
+The desktop and terminal find windows have shipped since, so "defer heavy UI
+chrome" no longer describes the product. The other decisions stand.
 
 ## Alternatives considered
 
