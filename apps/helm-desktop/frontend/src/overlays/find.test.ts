@@ -969,40 +969,13 @@ describe("jump / feedToListbox / dismissFind", () => {
     expect(commands).toEqual([{ Execute: { id: "find.feed_to_listbox" } }]);
   });
 
-  it("dismissFind with cancel=true executes find.cancel then clears and focuses", async () => {
-    const executed: string[] = [];
-    let cleared = false;
-    let focused = false;
-    await dismissFind({
-      execute: async (id) => {
-        executed.push(id);
-      },
-      clearOpen: () => {
-        cleared = true;
-      },
-      focusPane: () => {
-        focused = true;
-      },
-      cancel: true,
+  it("dismissFind hides the dialog, then returns focus", () => {
+    const steps: string[] = [];
+    dismissFind({
+      clearOpen: () => steps.push("clear"),
+      focusPane: () => steps.push("focus"),
     });
-    expect(executed).toEqual(["find.cancel"]);
-    expect(cleared).toBe(true);
-    expect(focused).toBe(true);
-  });
-
-  it("dismissFind with cancel=false skips find.cancel (reopen/resume path)", async () => {
-    const executed: string[] = [];
-    await dismissFind({
-      execute: async (id) => {
-        executed.push(id);
-      },
-      clearOpen: () => {},
-      focusPane: () => {},
-      cancel: false,
-    });
-    expect(executed).toEqual([]);
-    // Discriminating: must not have cancelled.
-    expect(executed).not.toContain("find.cancel");
+    expect(steps).toEqual(["clear", "focus"]);
   });
 });
 

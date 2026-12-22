@@ -94,7 +94,7 @@ it("Find remains progressive even before its first complete window", async () =>
   chrome = { ...chrome, listing_kind: "find_results" };
   current = { ...current, initial_read_count: null };
   const panel = mount(); await settle();
-  expect(panel.names()).toEqual(["000-file"]);
+  expect(Array.from(panel.host.querySelectorAll(".row__hit-name"), node => node.textContent)).toEqual(["000-file"]);
   expect(panel.host.querySelector(".panel__listing-count")).toBeNull();
 });
 

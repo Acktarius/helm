@@ -2681,7 +2681,11 @@ export function FilePanel(props: FilePanelProps) {
                               text instead of growing the row. */}
                           <Show
                             when={renamingThisRow(entry().index, entry().row)}
-                            fallback={<span class="row__name">{fileNameParts(entry().row).stem}</span>}
+                            fallback={
+                              <Show when={fedHitRoots() == null}>
+                                <span class="row__name">{fileNameParts(entry().row).stem}</span>
+                              </Show>
+                            }
                           >
                             <input
                               class="row__rename row__rename-input"
@@ -2733,10 +2737,9 @@ export function FilePanel(props: FilePanelProps) {
                           <Show when={layout() !== "details" && !renamingThisRow(entry().index, entry().row) && fileNameParts(entry().row).extension}>
                             {(extension) => <span class="row__tile-extension">.{extension()}</span>}
                           </Show>
-                          {/* A fed row names the hit's file; the plain full-path
-                              name above gives way to it (`.row--hit`) and the
-                              folder goes in the Location cell. An open rename
-                              editor always wins. */}
+                          {/* A fed row names the hit's file instead of the plain
+                              full-path name above, and the folder goes in the
+                              Location cell. An open rename editor always wins. */}
                           <Show when={fedHitRoots() != null && !renamingThisRow(entry().index, entry().row)}>
                             <FedHitName path={entry().row.name} />
                             <Show when={matchPosition(entry().row.match_line, entry().row.match_column)}>

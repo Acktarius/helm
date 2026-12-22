@@ -109,7 +109,7 @@ describe("inline rename editor placement", () => {
     expect(markup).toContain("row__rename");
     // The name text is reachable only as the predicate's fallback, so a row
     // that is not the captured one cannot render the editor.
-    const fallback = panel.indexOf('fallback={<span class="row__name"');
+    const fallback = panel.search(/fallback=\{\s*<Show when=\{fedHitRoots\(\) == null\}>\s*<span class="row__name"/);
     expect(fallback, "the plain name must be the Show fallback").toBeGreaterThan(-1);
     // The rename input is the first `<input` after that fallback.
     expect(panel.indexOf("<input", fallback)).toBeGreaterThan(fallback);

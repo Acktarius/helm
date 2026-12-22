@@ -172,10 +172,9 @@ describe("FilePanel renders fed rows with it", () => {
     expect(roots).toMatch(/\?\.root(?!s)/);
   });
 
-  it("marks fed rows so the plain full-path name gives way to it, and keeps the full path as the row title", () => {
+  it("leaves the plain full-path name out of fed rows, and keeps the full path as the row title", () => {
     expect(panel).toMatch(/"row--hit": fedHitRoots\(\) != null/);
     expect(panel).toContain("title={entry().row.name}");
-    const css = stripCssComments(baseCss);
-    expect(css).toMatch(/\.row--hit \.row__name\s*\{[^}]*display:\s*none/);
+    expect(panel).toMatch(/<Show when=\{fedHitRoots\(\) == null\}>\s*<span class="row__name">/);
   });
 });

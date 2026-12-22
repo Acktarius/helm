@@ -3751,25 +3751,8 @@ export function returnFindFocus(
   fallback();
 }
 
-/**
- * Esc path: cancel a running find (best-effort), clear the shell open signal,
- * return focus to the active pane rows. Close-without-cancel (reopen/resume)
- * skips this and only clears the open signal + stops polling.
- */
-export async function dismissFind(deps: {
-  execute: FindExecuteFn;
-  clearOpen: () => void;
-  focusPane: () => void;
-  /** When true (Esc), dispatch `find.cancel`. Close button may pass false. */
-  cancel: boolean;
-}): Promise<void> {
-  if (deps.cancel) {
-    try {
-      await deps.execute("find.cancel");
-    } catch {
-      // UI is still dismissed; core may already have no session.
-    }
-  }
+/** Hide the dialog and return focus to the pane. A running search goes on. */
+export function dismissFind(deps: { clearOpen: () => void; focusPane: () => void }): void {
   deps.clearOpen();
   deps.focusPane();
 }

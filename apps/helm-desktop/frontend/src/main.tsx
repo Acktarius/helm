@@ -5616,8 +5616,7 @@ function App(props: AppProps) {
    * keeps rendering the pre-jump/pre-feed projection.
    */
   function closeFindOverlay(refreshPanes = false, returnFocus: HTMLElement | null = null) {
-    void dismissFind({
-      execute,
+    dismissFind({
       clearOpen: () => {
         setFindOpen(false);
         findController.hide();
@@ -5625,7 +5624,6 @@ function App(props: AppProps) {
       // Back to whatever opened Find (toolbar button, pane rows); the active
       // pane when that element is gone or after jump/feed moved the panes.
       focusPane: () => returnFindFocus(returnFocus, () => focusPaneRows(resolveActiveSide())),
-      cancel: false,
     });
     if (refreshPanes) {
       void refetch();

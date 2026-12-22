@@ -2679,10 +2679,6 @@ img.row__icon {
    instead of the core row's full path cut off from the right; its folder is
    in the Location column (UX-10). The name truncates in the middle and keeps
    its extension (as the Find dialog's rows do). */
-.row--hit .row__name {
-  display: none;
-}
-
 .row__hit {
   display: flex;
   align-items: baseline;
