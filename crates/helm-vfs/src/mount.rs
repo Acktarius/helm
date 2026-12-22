@@ -405,6 +405,48 @@ fn intersect_capabilities(
 ///
 /// `routed` pairs each path as the provider saw it with the full one.
 fn full_path_error(mut error: VfsError, routed: &[(&VPath, &VPath)]) -> VfsError {
+    name_full_path(&mut error, routed);
+    error
+}
+
+/// [`full_path_error`] for each failed item of a batch. `routed` gives an
+/// item's paths in the order of `outcomes`.
+fn full_path_errors<'a, T>(
+    outcomes: &mut [Option<Result<T>>],
+    routed: impl Iterator<Item = [(&'a VPath, &'a VPath); 2]>,
+) {
+    for (outcome, routed) in outcomes.iter_mut().zip(routed) {
+        if let Some(Err(error)) = outcome {
+            name_full_path(error, &routed);
+        }
+    }
+}
+
+/// The mounts an open handle was routed through, innermost first, so an error
+/// it raises later still names the full path (F122).
+#[derive(Default)]
+pub(crate) struct RoutedPaths(Vec<(VPath, VPath)>);
+
+impl RoutedPaths {
+    pub(crate) fn push(&mut self, relative: VPath, logical: &VPath) {
+        if &relative != logical {
+            self.0.push((relative, logical.clone()));
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn error(&self, mut error: VfsError) -> VfsError {
+        for (relative, logical) in &self.0 {
+            name_full_path(&mut error, &[(relative, logical)]);
+        }
+        error
+    }
+}
+
+fn name_full_path(error: &mut VfsError, routed: &[(&VPath, &VPath)]) {
     let full = |named: &str| {
         routed.iter().find_map(|(relative, logical)| {
             let relative = relative.display();
@@ -416,7 +458,7 @@ fn full_path_error(mut error: VfsError, routed: &[(&VPath, &VPath)]) -> VfsError
             })
         })
     };
-    match &mut error {
+    match error {
         VfsError::NotFound { path: named }
         | VfsError::AccessDenied { path: named }
         | VfsError::AlreadyExists { path: named }
@@ -435,7 +477,6 @@ fn full_path_error(mut error: VfsError, routed: &[(&VPath, &VPath)]) -> VfsError
         }
         _ => {}
     }
-    error
 }
 
 /// Only strict-operation errors are rebased; ordinary routing keeps its contract.
@@ -981,9 +1022,10 @@ impl VfsProvider for MountedProvider {
         opts: crate::provider::ListOptions,
     ) -> Result<crate::provider::ListingStream> {
         let (provider, relative) = self.route(path)?;
-        provider
-            .list(&relative, opts)
-            .map_err(|error| full_path_error(error, &[(&relative, path)]))
+        match provider.list(&relative, opts) {
+            Ok(stream) => Ok(stream.routed_as(relative, path)),
+            Err(error) => Err(full_path_error(error, &[(&relative, path)])),
+        }
     }
 
     fn metadata(&self, path: &VPath) -> Result<crate::provider::Metadata> {
@@ -1016,9 +1058,10 @@ impl VfsProvider for MountedProvider {
 
     fn read(&self, path: &VPath) -> Result<crate::provider::ReadHandle> {
         let (provider, relative) = self.route(path)?;
-        provider
-            .read(&relative)
-            .map_err(|error| full_path_error(error, &[(&relative, path)]))
+        match provider.read(&relative) {
+            Ok(handle) => Ok(handle.routed_as(relative, path)),
+            Err(error) => Err(full_path_error(error, &[(&relative, path)])),
+        }
     }
 
     fn read_cancellable(
@@ -1027,9 +1070,10 @@ impl VfsProvider for MountedProvider {
         cancel: crate::ReadCancellation,
     ) -> Result<crate::ReadHandle> {
         let (provider, relative) = self.route(path)?;
-        provider
-            .read_cancellable(&relative, cancel)
-            .map_err(|error| full_path_error(error, &[(&relative, path)]))
+        match provider.read_cancellable(&relative, cancel) {
+            Ok(handle) => Ok(handle.routed_as(relative, path)),
+            Err(error) => Err(full_path_error(error, &[(&relative, path)])),
+        }
     }
 
     fn write(
@@ -1038,9 +1082,10 @@ impl VfsProvider for MountedProvider {
         opts: crate::provider::WriteOptions,
     ) -> Result<crate::provider::WriteHandle> {
         let (provider, relative) = self.route(path)?;
-        provider
-            .write(&relative, opts)
-            .map_err(|error| full_path_error(error, &[(&relative, path)]))
+        match provider.write(&relative, opts) {
+            Ok(handle) => Ok(handle.routed_as(relative, path)),
+            Err(error) => Err(full_path_error(error, &[(&relative, path)])),
+        }
     }
 
     fn discard_incomplete(&self, dest: &VPath, tag: &crate::provider::StagingTag) -> Result<()> {
@@ -1168,7 +1213,21 @@ impl VfsProvider for MountedProvider {
                 staging_tag: orig.staging_tag,
             })
             .collect();
-        dst_local.copy_batch_from_local(src_local, &routed_items, opts, stop_on_error, interrupted)
+        let mut outcomes = dst_local.copy_batch_from_local(
+            src_local,
+            &routed_items,
+            opts,
+            stop_on_error,
+            interrupted,
+        )?;
+        full_path_errors(
+            &mut outcomes,
+            routed_items
+                .iter()
+                .zip(items)
+                .map(|(routed, orig)| [(routed.source, orig.source), (routed.dest, orig.dest)]),
+        );
+        Some(outcomes)
     }
 
     fn copy_batch_verified(
@@ -1225,6 +1284,13 @@ impl VfsProvider for MountedProvider {
             digest_bytes,
             before_publish,
         )?;
+        full_path_errors(
+            &mut outcomes,
+            routed_items
+                .iter()
+                .zip(items)
+                .map(|(routed, orig)| [(routed.source, orig.source), (routed.dest, orig.dest)]),
+        );
         // Remap mount-relative verification error paths back to the full
         // logical destination path so journal recovery matches typed failures.
         for (slot, orig) in outcomes.iter_mut().zip(items) {
@@ -1425,8 +1491,17 @@ impl VfsProvider for MountedProvider {
                 }
                 DeleteRun::Provider(provider, relatives) => {
                     let rel_refs: Vec<&VPath> = relatives.iter().collect();
-                    let batch_outcomes =
+                    let mut batch_outcomes =
                         provider.delete_batch(&rel_refs, mode, stop_on_error, interrupted);
+                    // Every earlier run answered for each of its paths, so the
+                    // outcomes so far say where this run starts.
+                    full_path_errors(
+                        &mut batch_outcomes,
+                        relatives
+                            .iter()
+                            .zip(&paths[outcomes.len()..])
+                            .map(|(relative, path)| [(relative, *path); 2]),
+                    );
                     let stopped = batch_outcomes.iter().any(|o| {
                         o.is_none() || (stop_on_error && o.as_ref().is_some_and(Result::is_err))
                     });
@@ -1502,7 +1577,16 @@ impl VfsProvider for MountedProvider {
             .iter()
             .map(|(source, dest)| crate::provider::RenameBatchItem { source, dest })
             .collect();
-        src_provider.rename_batch(&routed_items, opts, stop_on_error, interrupted)
+        let mut outcomes =
+            src_provider.rename_batch(&routed_items, opts, stop_on_error, interrupted)?;
+        full_path_errors(
+            &mut outcomes,
+            routed_items
+                .iter()
+                .zip(items)
+                .map(|(routed, orig)| [(routed.source, orig.source), (routed.dest, orig.dest)]),
+        );
+        Some(outcomes)
     }
 
     fn relocate_if_identity_matches(
@@ -1599,7 +1683,7 @@ impl VfsProvider for MountedProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{Capabilities, RenameOptions};
+    use crate::provider::{Capabilities, ProviderKind, RenameOptions};
 
     /// F46: `/C/work/a.txt` was reported as `/work/a.txt`.
     #[test]
@@ -1640,6 +1724,131 @@ mod tests {
         };
         assert_eq!(rebased(io("/ab: disk full")), io("/C/ab: disk full"));
         assert_eq!(rebased(io("disk full")), io("disk full"));
+    }
+
+    /// F122: the same for errors raised after the call that opened the handle,
+    /// and for each item of a batch.
+    #[test]
+    fn late_and_batch_errors_name_the_path_with_its_mount() {
+        use crate::provider::{
+            DirEntry, ListOptions, ListingStream, ReadHandle, ReadSource, WriteHandle,
+            WriteOptions, WriteSink,
+        };
+
+        fn denied(path: &VPath) -> VfsError {
+            VfsError::AccessDenied {
+                path: path.display(),
+            }
+        }
+        struct Broken(VPath);
+        impl ReadSource for Broken {
+            fn read_chunk(&mut self, _: &mut [u8]) -> Result<usize> {
+                Err(denied(&self.0))
+            }
+        }
+        impl WriteSink for Broken {
+            fn write_chunk(&mut self, buf: &[u8]) -> Result<usize> {
+                match buf {
+                    b"ok" => Ok(buf.len()),
+                    _ => Err(denied(&self.0)),
+                }
+            }
+            fn finish(&mut self) -> Result<()> {
+                Err(denied(&self.0))
+            }
+            fn abandon(&mut self) {}
+        }
+        /// Opens everything and fails afterwards.
+        struct Late;
+        impl VfsProvider for Late {
+            fn kind(&self) -> ProviderKind {
+                ProviderKind::Virtual
+            }
+            fn capabilities(&self) -> Capabilities {
+                Capabilities::default()
+            }
+            fn list(&self, path: &VPath, opts: ListOptions) -> Result<ListingStream> {
+                let _ = opts;
+                let error = denied(path);
+                Ok(match path.display().as_str() {
+                    "/chunks" => ListingStream::from_chunks(std::iter::once(vec![Err(error)])),
+                    _ => ListingStream::from_results(vec![Err(error)]),
+                })
+            }
+            fn metadata(&self, path: &VPath) -> Result<crate::provider::Metadata> {
+                Err(denied(path))
+            }
+            fn read(&self, path: &VPath) -> Result<ReadHandle> {
+                Ok(ReadHandle::new(Box::new(Broken(path.clone()))))
+            }
+            fn write(&self, path: &VPath, _: WriteOptions) -> Result<WriteHandle> {
+                Ok(WriteHandle::new(Box::new(Broken(path.clone()))))
+            }
+            fn delete(&self, path: &VPath, _: crate::provider::DeleteMode) -> Result<()> {
+                Err(denied(path))
+            }
+        }
+
+        // One mount inside another: each takes its own part off the path.
+        let inner = MountedProvider::new(MountTable::new());
+        inner.mount(vp("/in"), Arc::new(Late));
+        let mounted = MountedProvider::new(MountTable::new());
+        mounted.mount(vp("/C"), Arc::new(inner));
+        let file = vp("/C/in/a.txt");
+
+        let mut read = mounted.read(&file).expect("open");
+        assert_eq!(read.read(&mut [0; 4]), Err(denied(&file)));
+        let open = || mounted.write(&file, WriteOptions::default()).expect("open");
+        assert_eq!(open().write(b"no"), Err(denied(&file)));
+        let mut write = open();
+        write.write(b"ok").expect("staged");
+        assert_eq!(write.finish(), Err(denied(&file)));
+
+        for folder in ["/C/in/one", "/C/in/chunks"] {
+            let folder = vp(folder);
+            let list = || mounted.list(&folder, ListOptions::default()).expect("open");
+            assert_eq!(list().next(), Some(Err(denied(&folder))));
+            let mut chunk: Vec<Result<DirEntry>> = Vec::new();
+            assert!(list().next_chunk(&mut chunk));
+            assert_eq!(chunk, [Err(denied(&folder))]);
+        }
+
+        let nowhere = vp("/nowhere");
+        let paths = [&file, &nowhere, &file];
+        let deleted =
+            mounted.delete_batch(&paths, crate::provider::DeleteMode::Single, false, &|| {
+                false
+            });
+        assert_eq!(deleted[0], Some(Err(denied(&file))));
+        assert!(matches!(deleted[1], Some(Err(VfsError::NoMount { .. }))));
+        assert_eq!(deleted[2], Some(Err(denied(&file))));
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let local = MountedProvider::new(MountTable::new());
+        let disk = LocalProvider::new(dir.path().to_path_buf());
+        local.mount(vp("/C"), Arc::new(disk));
+        for name in ["a.txt", "taken.txt"] {
+            std::fs::write(dir.path().join(name), name).expect("write");
+        }
+        let copied = local
+            .copy_batch(
+                &[crate::provider::CopyBatchItem {
+                    source: &vp("/C/a.txt"),
+                    dest: &vp("/C/taken.txt"),
+                    staging_tag: None,
+                }],
+                crate::provider::CopyBatchOptions {
+                    no_replace: true,
+                    ..Default::default()
+                },
+                false,
+                &|| false,
+            )
+            .expect("local batch");
+        assert!(
+            matches!(&copied[0], Some(Err(VfsError::AlreadyExists { path })) if path == "/C/taken.txt"),
+            "{copied:?}"
+        );
     }
 
     #[test]

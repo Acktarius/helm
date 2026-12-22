@@ -880,6 +880,7 @@ enum StreamInner {
 /// Phase 0 backs this with an in-memory iterator. True async streaming lands later.
 pub struct ListingStream {
     inner: StreamInner,
+    routed: crate::mount::RoutedPaths,
 }
 
 impl std::fmt::Debug for ListingStream {
@@ -889,9 +890,17 @@ impl std::fmt::Debug for ListingStream {
 }
 
 impl ListingStream {
+    /// Let errors raised from here on name `logical`, the full path a mount
+    /// shortened to `relative` for this provider.
+    pub(crate) fn routed_as(mut self, relative: VPath, logical: &VPath) -> Self {
+        self.routed.push(relative, logical);
+        self
+    }
+
     /// Build a stream from an already-materialized entry list.
     pub fn from_entries(entries: Vec<DirEntry>) -> Self {
         Self {
+            routed: Default::default(),
             inner: StreamInner::Single(Box::new(entries.into_iter().map(Ok))),
         }
     }
@@ -899,6 +908,7 @@ impl ListingStream {
     /// Build a stream from precomputed fallible results.
     pub fn from_results(results: Vec<Result<DirEntry>>) -> Self {
         Self {
+            routed: Default::default(),
             inner: StreamInner::Single(Box::new(results.into_iter())),
         }
     }
@@ -920,6 +930,7 @@ impl ListingStream {
         I: Iterator<Item = Result<DirEntry>> + Send + 'static,
     {
         Self {
+            routed: Default::default(),
             inner: StreamInner::Single(Box::new(iter)),
         }
     }
@@ -934,6 +945,7 @@ impl ListingStream {
         I: Iterator<Item = Vec<Result<DirEntry>>> + Send + 'static,
     {
         Self {
+            routed: Default::default(),
             inner: StreamInner::Chunked {
                 iter: Box::new(iter),
                 current: Vec::new().into_iter(),
@@ -948,6 +960,7 @@ impl ListingStream {
         F: FnMut(&mut Vec<Result<DirEntry>>) -> bool + Send + 'static,
     {
         Self {
+            routed: Default::default(),
             inner: StreamInner::ChunkFiller {
                 filler: Box::new(filler),
                 current: Vec::new().into_iter(),
@@ -966,6 +979,19 @@ impl ListingStream {
     /// Pull the next available chunk of items into `out` without issuing more
     /// than one underlying batch step. Returns `false` once the stream ends.
     pub fn next_chunk(&mut self, out: &mut Vec<Result<DirEntry>>) -> bool {
+        let start = out.len();
+        let more = self.pull_chunk(out);
+        if !self.routed.is_empty() {
+            for item in &mut out[start..] {
+                if let Err(error) = item {
+                    *error = self.routed.error(error.clone());
+                }
+            }
+        }
+        more
+    }
+
+    fn pull_chunk(&mut self, out: &mut Vec<Result<DirEntry>>) -> bool {
         match &mut self.inner {
             StreamInner::Single(iter) => match iter.next() {
                 Some(item) => {
@@ -1006,18 +1032,18 @@ impl Iterator for ListingStream {
     type Item = Result<DirEntry>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        match &mut self.inner {
+        let item = match &mut self.inner {
             StreamInner::Single(iter) => iter.next(),
             StreamInner::Chunked { iter, current } => loop {
                 if let Some(item) = current.next() {
-                    return Some(item);
+                    break Some(item);
                 }
                 let next_chunk = iter.next()?;
                 *current = next_chunk.into_iter();
             },
             StreamInner::ChunkFiller { filler, current } => loop {
                 if let Some(item) = current.next() {
-                    return Some(item);
+                    break Some(item);
                 }
                 let mut next_chunk = Vec::new();
                 if !filler(&mut next_chunk) {
@@ -1025,7 +1051,8 @@ impl Iterator for ListingStream {
                 }
                 *current = next_chunk.into_iter();
             },
-        }
+        };
+        item.map(|item| item.map_err(|error| self.routed.error(error)))
     }
 
     /// Forwarded from the wrapped iterator rather than left at `Iterator`'s
@@ -1186,6 +1213,7 @@ pub type ReadCancellation = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 /// synchronous and the engine owns threading). Nothing consumed the old name.
 pub struct ReadHandle {
     source: Box<dyn ReadSource>,
+    routed: crate::mount::RoutedPaths,
 }
 
 impl std::fmt::Debug for ReadHandle {
@@ -1197,14 +1225,27 @@ impl std::fmt::Debug for ReadHandle {
 impl ReadHandle {
     /// Wrap a provider-supplied [`ReadSource`].
     pub fn new(source: Box<dyn ReadSource>) -> Self {
-        Self { source }
+        Self {
+            source,
+            routed: Default::default(),
+        }
+    }
+
+    /// Let errors raised from here on name `logical`, the full path a mount
+    /// shortened to `relative` for this provider.
+    pub(crate) fn routed_as(mut self, relative: VPath, logical: &VPath) -> Self {
+        self.routed.push(relative, logical);
+        self
     }
 
     /// Read the next chunk into `buf`, returning how many bytes were read.
     /// `Ok(0)` means end of stream.
     pub fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
         let capacity = buf.len();
-        let read = self.source.read_chunk(buf)?;
+        let read = self
+            .source
+            .read_chunk(buf)
+            .map_err(|error| self.routed.error(error))?;
         if read > capacity {
             return Err(VfsError::Other {
                 message: format!(
@@ -1288,6 +1329,7 @@ impl ReadSource for ReadHandle {
 /// Renamed from Phase 0's `AsyncWriteHandle`; see [`ReadHandle`] for why.
 pub struct WriteHandle {
     sink: Box<dyn WriteSink>,
+    routed: crate::mount::RoutedPaths,
     /// True once [`Self::finish`] published successfully, which is the only
     /// case in which `Drop` must NOT abandon.
     published: bool,
@@ -1312,9 +1354,17 @@ impl WriteHandle {
     pub fn new(sink: Box<dyn WriteSink>) -> Self {
         Self {
             sink,
+            routed: Default::default(),
             published: false,
             poisoned: false,
         }
+    }
+
+    /// Let errors raised from here on name `logical`, the full path a mount
+    /// shortened to `relative` for this provider.
+    pub(crate) fn routed_as(mut self, relative: VPath, logical: &VPath) -> Self {
+        self.routed.push(relative, logical);
+        self
     }
 
     /// The error a poisoned handle answers [`Self::finish`] with.
@@ -1351,7 +1401,7 @@ impl WriteHandle {
             Ok(accepted) => accepted,
             Err(err) => {
                 self.poisoned = true;
-                return Err(err);
+                return Err(self.routed.error(err));
             }
         };
         if accepted == 0 || accepted > buf.len() {
@@ -1415,7 +1465,7 @@ impl WriteHandle {
         }
         let published = self.sink.finish_with_proof();
         self.published = published.is_ok();
-        published
+        published.map_err(|error| self.routed.error(error))
     }
 
     /// Read the staged bytes in chunks and publish only after a match.
@@ -1445,7 +1495,7 @@ impl WriteHandle {
         match self
             .sink
             .check_staged(&mut check)
-            .map_err(CheckedWriteError::Readback)?
+            .map_err(|error| CheckedWriteError::Readback(self.routed.error(error)))?
         {
             CheckVerdict::Match => {
                 before_publish().map_err(CheckedWriteError::Publication)?;
