@@ -12,11 +12,52 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(super) struct ResolutionState {
     pub(super) terminal: VecDeque<Terminal>,
-    pub(super) latest: HashMap<String, u64>,
+    pub(super) latest: Generations,
     next_id: u64,
     finishing: Vec<Finished>,
     #[cfg(feature = "test-support")]
     started: u64,
+}
+/// The newest generation each intent used. Clients name intents freely, often
+/// one per action, so only the most recent ones are kept (F101).
+#[derive(Default)]
+pub(crate) struct Generations {
+    newest: HashMap<String, u64>,
+    /// Least recently used first.
+    order: VecDeque<String>,
+}
+impl Generations {
+    /// Far above the work that can still answer: `MAX_PENDING` running and
+    /// `MAX_RETAINED` finished entries.
+    const MAX: usize = 1024;
+
+    pub(crate) fn get(&self, intent: &str) -> Option<&u64> {
+        self.newest.get(intent)
+    }
+    pub(crate) fn contains_key(&self, intent: &str) -> bool {
+        self.newest.contains_key(intent)
+    }
+    pub(crate) fn remove(&mut self, intent: &str) {
+        if self.newest.remove(intent).is_some() {
+            self.order.retain(|known| known != intent);
+        }
+    }
+    /// Record `generation` as the newest of `intent`. Forgets the least
+    /// recently used intent above the limit, never one with running work.
+    pub(super) fn insert(&mut self, intent: &str, generation: u64, running: &[Pending]) {
+        self.remove(intent);
+        self.newest.insert(intent.into(), generation);
+        self.order.push_back(intent.into());
+        while self.order.len() > Self::MAX {
+            let idle = |known: &String| !running.iter().any(|p| &p.intent == known);
+            let Some(oldest) = self.order.iter().position(idle) else {
+                return;
+            };
+            if let Some(forgotten) = self.order.remove(oldest) {
+                self.newest.remove(&forgotten);
+            }
+        }
+    }
 }
 type DynamicTerminal = (
     DynamicResolveArgs,
@@ -293,10 +334,11 @@ impl Workspace {
         let parsed = match parsed {
             Ok(parsed) => parsed,
             Err(error) => {
-                self.folder_work
-                    .resolutions
-                    .latest
-                    .insert(args.intent.clone(), args.generation);
+                self.folder_work.resolutions.latest.insert(
+                    &args.intent,
+                    args.generation,
+                    &self.folder_work.pending,
+                );
                 set_error(&mut observation, error, Status::Complete);
                 self.folder_work
                     .resolutions
@@ -451,10 +493,11 @@ impl Workspace {
             failure,
             worker,
         };
-        self.folder_work
-            .resolutions
-            .latest
-            .insert(args.intent.clone(), args.generation);
+        self.folder_work.resolutions.latest.insert(
+            &args.intent,
+            args.generation,
+            &self.folder_work.pending,
+        );
         #[cfg(feature = "test-support")]
         {
             self.folder_work.resolutions.started += 1;
@@ -729,5 +772,36 @@ impl Workspace {
             return Err(CoreError::FolderTargetStale);
         }
         Ok((capture.clone(), destination.target.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// F101: one intent per action must not grow the workspace for ever.
+    #[test]
+    fn generations_forget_old_intents_but_never_running_or_recent_ones() {
+        let running = [Pending {
+            intent: "running".into(),
+            generation: 7,
+            cancel: Default::default(),
+            action: Action::Prepared {
+                finished: Default::default(),
+                group: None,
+            },
+        }];
+        let mut generations = Generations::default();
+        generations.insert("running", 7, &running);
+        for n in 0..5000 {
+            generations.insert(&format!("one-shot-{n}"), 1, &running);
+            generations.insert("reused", n, &running);
+        }
+        assert_eq!(generations.newest.len(), Generations::MAX);
+        assert_eq!(generations.order.len(), Generations::MAX);
+        assert_eq!(generations.get("running"), Some(&7));
+        assert_eq!(generations.get("reused"), Some(&4999));
+        assert_eq!(generations.get("one-shot-4999"), Some(&1));
+        assert!(!generations.contains_key("one-shot-0"));
     }
 }

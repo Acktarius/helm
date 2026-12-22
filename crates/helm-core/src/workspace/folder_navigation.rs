@@ -79,7 +79,7 @@ pub(super) struct FolderWork {
     dynamic_arrivals:
         std::collections::HashMap<String, (Option<helm_api::FavoriteRecord>, u64, FolderOpenArgs)>,
     activation_ready: VecDeque<(helm_api::DynamicTargetResolution, Option<CoreError>)>,
-    pub(super) prepared_latest: std::collections::HashMap<String, u64>,
+    pub(super) prepared_latest: dynamic::Generations,
     opens: VecDeque<(FolderOpenArgs, FolderOpenResult, Option<CoreError>)>,
     completions: VecDeque<FolderCompletionWindow>,
     /// Arrival view presets of pending favorite intents, applied to the
@@ -306,7 +306,7 @@ impl Workspace {
         });
         self.folder_work
             .prepared_latest
-            .insert(intent.into(), generation);
+            .insert(intent, generation, &self.folder_work.pending);
         Ok((cancel, finished))
     }
     pub(super) fn retire_prepared_activations(&mut self) {
