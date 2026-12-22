@@ -448,9 +448,12 @@ pub(crate) fn consult(
         let mut tree = lock_or_recover(tree);
         for (occupant, content) in occupants {
             // A refused occupant (no parent, a directory in the way) is a
-            // fixture mistake the test's own assertions on the occupant
-            // surface; the call under test still proceeds.
-            let _ = tree.occupy(&occupant, content);
+            // mistake in the test: going on would test something else (F4).
+            if let Err(error) = tree.occupy(&occupant, content) {
+                return Err(VfsError::Other {
+                    message: format!("FaultRule::occupy could not create its file: {error}"),
+                });
+            }
         }
     }
     match outcome {

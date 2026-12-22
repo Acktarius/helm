@@ -648,6 +648,51 @@ fn quick_menu_thousand_cached_favorites_and_picks_do_no_io_or_lifecycle_work() {
     );
 }
 
+/// F71: the cap cuts the menu in its displayed order, so it can end inside a
+/// later group and leave the last one out.
+#[test]
+fn quick_menu_cap_keeps_the_displayed_order_across_groups() {
+    let (mut workspace, _vfs) = fixture();
+    workspace.hotlist.group = ["b", "a"]
+        .map(|id| FavoriteGroup {
+            id: id.into(),
+            name: format!("Group {id}"),
+        })
+        .into();
+    workspace.hotlist.favorite = vec![
+        record("a", "/a", Some("a"), None),
+        record("b0", "/b0", Some("b"), None),
+        record("b1", "/b1", Some("b"), None),
+    ];
+    for n in 0..11 {
+        let (id, path) = (format!("plain{n}"), format!("/plain{n}"));
+        workspace
+            .hotlist
+            .favorite
+            .push(record(&id, &path, None, None));
+    }
+    let context = workspace.capture_folder_context(Some(PaneSide::Left));
+    let keymap = crate::Keymap::from_bindings([].into(), Default::default());
+    let capped = menu(&mut workspace, &context, &keymap);
+
+    let mut expected: Vec<_> = (0..11).map(|n| format!("plain{n}")).collect();
+    expected.push("b0".into());
+    let shown: Vec<_> = favorite_rows(&capped)
+        .iter()
+        .map(|row| row["id"].as_str().expect("id").to_owned())
+        .collect();
+    assert_eq!(shown, expected);
+    let names: Vec<_> = capped["sections"]
+        .as_array()
+        .expect("sections")
+        .iter()
+        .filter(|section| section["kind"] == "group")
+        .map(|section| section["name"].as_str().expect("name"))
+        .collect();
+    assert_eq!(names, ["Group b"]);
+    assert_eq!(capped["favorites_omitted"], 2);
+}
+
 #[test]
 fn quick_menu_group_order_counts_recents_and_live_bindings_are_cached() {
     let (mut workspace, vfs) = fixture();
