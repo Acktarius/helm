@@ -64,7 +64,7 @@ fn serve(mut r: impl Read, mut w: impl Write, digest: &str, user: &str) -> io::R
     let mut parents = std::collections::HashMap::<Fingerprint, Fingerprint>::new();
     for (i, mut action) in manifest.review.actions.into_iter().enumerate() {
         let parent = match &mut action {
-            Action::CreateDirectory { destination }
+            Action::CreateDirectory { destination, .. }
             | Action::CopyFile { destination, .. }
             | Action::Rename { destination, .. } => {
                 let original = destination.parent.clone();
@@ -258,6 +258,7 @@ fn two_destinations_in_one_reviewed_parent() {
                 parent: parent.clone(),
                 replace: None,
             },
+            mode: None,
         })
         .collect();
     let manifest = Review {
@@ -315,7 +316,10 @@ fn cancel_receives_failed_staging_cleanup() {
     let manifest = Review {
         user: "test".into(),
         origin: 2,
-        actions: vec![Action::CreateDirectory { destination }],
+        actions: vec![Action::CreateDirectory {
+            destination,
+            mode: None,
+        }],
     }
     .launch(3, now())
     .unwrap();

@@ -277,9 +277,15 @@ pub(super) fn untrusted(parent: &File) -> Result<bool> {
 // Never reopen a fresh name for chown when someone else can replace it.
 // Use a short-lived thread with the parent's filesystem credentials so
 // mkdirat creates with the right owner in a single syscall.
-pub(super) fn mkdir(target: &Entry) -> Result<()> {
+//
+// As for a copied file, group and others never gain write access. The
+// owner always keeps full access, or the folder could not be filled.
+pub(super) fn mkdir(target: &Entry, mode: u32) -> Result<()> {
+    let mode = mode & 0o755 | 0o700;
     if !untrusted(&target.parent)? {
-        return target.open(Access::CreateDirectory).map(drop);
+        let folder = target.open(Access::CreateDirectory)?;
+        // SAFETY: the change is on the open descriptor of the new folder.
+        return checked(unsafe { fchmod(folder.as_raw_fd(), mode) });
     }
     let name = leaf(&target.name)?;
     let parent = target.parent.try_clone()?;
@@ -296,7 +302,7 @@ pub(super) fn mkdir(target: &Entry) -> Result<()> {
                 {
                     return Err(Outcome::StillDenied);
                 }
-                checked(mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700))
+                checked(mkdirat(parent.as_raw_fd(), name.as_ptr(), mode))
             }
         })?
         .join()

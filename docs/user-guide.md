@@ -1428,7 +1428,7 @@ offer off in Settings → General → **Offer to retry with administrator rights
 
 Look in the linked job for the result of each action. **Done** means it
 succeeded. A copied file keeps its date and its permissions or attributes. On
-Linux the copy never lets anyone but its owner write to it.
+Linux only the owner can write to a file or folder made this way.
 **Changed** means the file or folder no longer matches the review.
 **Still denied** means even the administrator could not make the change.
 Helm won’t take ownership or change permissions to get around that refusal.

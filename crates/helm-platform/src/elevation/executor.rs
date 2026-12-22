@@ -142,12 +142,15 @@ pub fn execute(action: &Action, mut proceed: impl FnMut(u64) -> bool) -> Outcome
 }
 fn run(action: &Action, proceed: &mut impl FnMut(u64) -> bool) -> Result<()> {
     match action {
-        Action::CreateDirectory { destination } => {
+        Action::CreateDirectory { destination, mode } => {
             let target = Entry::destination(destination)?;
             #[cfg(windows)]
-            target.open(Access::CreateDirectory)?;
+            {
+                let _ = mode;
+                target.open(Access::CreateDirectory)?;
+            }
             #[cfg(target_os = "linux")]
-            os::mkdir(&target)?;
+            os::mkdir(&target, mode.unwrap_or(0o755))?;
             Ok(())
         }
         Action::CopyFile {

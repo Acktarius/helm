@@ -10601,6 +10601,15 @@ expression: rendered
               "properties": {
                 "destination": {
                   "$ref": "#/definitions/ElevationDestination"
+                },
+                "mode": {
+                  "description": "Permission bits of the folder this one copies. Linux only.",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint32",
+                  "minimum": 0.0
                 }
               },
               "additionalProperties": false

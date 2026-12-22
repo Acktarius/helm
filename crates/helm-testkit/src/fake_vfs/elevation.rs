@@ -121,7 +121,7 @@ impl FakeElevationPort {
                     )
                 }
             }
-            Action::CreateDirectory { destination } => {
+            Action::CreateDirectory { destination, .. } => {
                 let dst = self.probe(&destination.path, OpKind::Mkdir)?;
                 tree = lock_or_recover(&self.vfs.tree);
                 target(&tree, &dst, destination)?;

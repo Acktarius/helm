@@ -90,6 +90,9 @@ pub struct ElevationAttributes {
 pub enum ElevationAction {
     CreateDirectory {
         destination: ElevationDestination,
+        /// Permission bits of the folder this one copies. Linux only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<u32>,
     },
     CopyFile {
         source: ElevationSource,

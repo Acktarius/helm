@@ -224,6 +224,7 @@ impl FailureEvidence {
             Unsupported => return Err(UnsupportedOperation),
             CreateDirectory => Action::CreateDirectory {
                 destination: destination()?,
+                mode: self.attributes.as_ref().and_then(|a| a.posix_mode),
             },
             CopyFile | Rename => {
                 let source =
@@ -268,5 +269,48 @@ impl FailureEvidence {
                 }
             }
         })
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod tests {
+    use super::*;
+    use helm_platform::elevation::Channel;
+
+    /// Only looks at paths, with the port's own read-only inspection.
+    struct Port;
+    impl ElevationPort for Port {
+        fn requester(&self) -> Result<String, Unavailable> {
+            Err(Unavailable::HelperMissing)
+        }
+        fn launch(&self, _: &Manifest, _: &mut dyn Channel) -> Consent {
+            Consent::Cancelled
+        }
+    }
+
+    /// F129: the copied folder's permissions reach the reviewed request.
+    #[test]
+    fn a_refused_folder_copy_asks_for_the_same_permissions() {
+        let target = std::env::temp_dir().join("helm-f129-never-created");
+        for posix_mode in [None, Some(0o750)] {
+            let evidence = FailureEvidence {
+                access_denied: true,
+                local: true,
+                stage: FailureStage::CreateDirectory,
+                proof: RetryProof::BeforeMutation,
+                source: None,
+                target: target.to_str().map(str::to_owned),
+                conflict: ConflictPolicy::Fail,
+                attributes: Some(Attributes {
+                    posix_mode,
+                    ..Attributes::default()
+                }),
+            };
+            let action = evidence.action(&Port).unwrap();
+            assert!(
+                matches!(action, Action::CreateDirectory { mode, .. } if mode == posix_mode),
+                "{action:?}"
+            );
+        }
     }
 }

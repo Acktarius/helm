@@ -54,6 +54,9 @@ pub struct Attributes {
 pub enum Action {
     CreateDirectory {
         destination: Destination,
+        /// Permission bits of the folder this one copies. Linux only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<u32>,
     },
     CopyFile {
         source: Source,
@@ -265,7 +268,9 @@ impl Write for Limited<'_> {
 impl Action {
     fn valid(&self) -> bool {
         let (src, dst) = match self {
-            Self::CreateDirectory { destination } if destination.replace.is_none() => {
+            Self::CreateDirectory { destination, mode }
+                if destination.replace.is_none() && mode.is_none_or(|m| m <= 0o777) =>
+            {
                 (None, Some(destination))
             }
             Self::CopyFile {

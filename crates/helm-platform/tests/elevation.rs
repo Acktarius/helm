@@ -19,6 +19,7 @@ fn plan() -> Review {
                 parent,
                 replace: None,
             },
+            mode: None,
         }],
     }
 }
@@ -38,7 +39,7 @@ proptest! {
         prop_assert_eq!(decoded.review.digest().unwrap(), second.review.digest().unwrap());
         prop_assert_ne!(first.digest().unwrap(), second.digest().unwrap());
         prop_assert_eq!(decoded,first);
-        let Action::CreateDirectory{destination}=&mut review.actions[0] else {unreachable!()};
+        let Action::CreateDirectory{destination,..}=&mut review.actions[0] else {unreachable!()};
         destination.parent.modified+=1;
         prop_assert_ne!(review.digest().unwrap(),second.review.digest().unwrap());
     }
@@ -60,7 +61,7 @@ fn rejects_empty_oversized_and_unsafe_input_before_transport() {
         "/tmp/../x",
         "/a\0b",
     ] {
-        let Action::CreateDirectory { destination } = &mut review.actions[0] else {
+        let Action::CreateDirectory { destination, .. } = &mut review.actions[0] else {
             unreachable!()
         };
         destination.path = bad.into();
@@ -290,6 +291,33 @@ fn helper_refuses_tampering_expiry_replay_and_another_user() {
     );
 }
 
+/// F129: a folder made as administrator can be opened by the user.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_folder_keeps_the_copied_permissions_and_is_never_writable_by_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    for (name, mode, expected) in [
+        ("new", None, 0o755),
+        ("private", Some(0o700), 0o700),
+        ("open", Some(0o777), 0o755),
+        ("locked", Some(0o050), 0o750),
+    ] {
+        let path = temp.path().join(name);
+        let action = Action::CreateDirectory {
+            destination: Destination {
+                path: path.clone(),
+                parent: fingerprint(temp.path()).unwrap(),
+                replace: None,
+            },
+            mode,
+        };
+        assert_eq!(execute(&action, |_| true), Outcome::Done);
+        let actual = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(actual & 0o7777, expected, "{name}");
+    }
+}
+
 #[test]
 #[cfg(any(windows, target_os = "linux"))]
 fn installation_rejects_missing_and_writable_helpers() {
@@ -338,7 +366,10 @@ fn linux_new_entries_inherit_the_destination_owner_and_group() {
             replace: None,
         };
         let action = if folder {
-            Action::CreateDirectory { destination }
+            Action::CreateDirectory {
+                destination,
+                mode: None,
+            }
         } else {
             Action::CopyFile {
                 source: Source {

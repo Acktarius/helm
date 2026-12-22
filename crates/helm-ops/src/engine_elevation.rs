@@ -491,7 +491,7 @@ impl ElevationAudit {
                 let path = match action {
                     CopyFile { destination, .. }
                     | Rename { destination, .. }
-                    | CreateDirectory { destination } => &destination.path,
+                    | CreateDirectory { destination, .. } => &destination.path,
                     RemoveFile { source }
                     | RemoveEmptyDirectory { source }
                     | SetAttributes { source, .. } => &source.path,

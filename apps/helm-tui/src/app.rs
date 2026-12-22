@@ -34187,7 +34187,7 @@ fn elevation_action(action: &helm_api::ElevationAction) -> String {
     // The helper supplies native paths. Quote them and make controls visible.
     let path = |value: &str| format!("{value:?}");
     match action {
-        CreateDirectory { destination } => format!("Create folder {}", path(&destination.path)),
+        CreateDirectory { destination, .. } => format!("Create folder {}", path(&destination.path)),
         RemoveFile { source } => format!("Delete {}", path(&source.path)),
         RemoveEmptyDirectory { source } => format!("Remove empty folder {}", path(&source.path)),
         SetAttributes { source, attributes } => {
