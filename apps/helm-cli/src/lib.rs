@@ -983,6 +983,16 @@ pub struct CliRenameRules {
 }
 
 impl CliRenameRules {
+    /// Whether no rule flag was given (or only ones that change nothing).
+    fn is_default(&self) -> bool {
+        #[derive(Parser)]
+        struct NoFlags {
+            #[command(flatten)]
+            rules: CliRenameRules,
+        }
+        self.to_json() == NoFlags::parse_from(["helm-cli"]).rules.to_json()
+    }
+
     fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "mask": self.mask,
@@ -2764,7 +2774,24 @@ fn run_main_inner() -> Result<i32, CliError> {
             names_file,
             presets,
         } => match presets {
-            Some(command) => run_multi_rename_presets(command, store),
+            Some(command) => {
+                // Only `--store` applies to `presets`. Clap accepts the other
+                // arguments before the subcommand; dropping them silently would
+                // save a preset without the rules the user typed (F112).
+                // Clap also lists the subcommand itself as a path.
+                if paths.iter().any(|path| path.as_os_str() != "presets")
+                    || preset.is_some()
+                    || names_file.is_some()
+                    || !rules.is_default()
+                {
+                    return Err(CliError::Msg(
+                        "only --store can come before `presets`; put rule flags after \
+                         `presets save NAME`"
+                            .to_owned(),
+                    ));
+                }
+                run_multi_rename_presets(command, store)
+            }
             None => run_multi_rename(
                 &paths,
                 MultiRenameSource::from_flags(rules.to_json(), preset, names_file.as_deref())?,
@@ -5682,8 +5709,8 @@ fn run_multi_rename_presets(
     store: Option<PathBuf>,
 ) -> Result<(), CliError> {
     let settings = settings_store_from_flag(store)?;
-    let cwd = std::env::current_dir().map_err(|e| CliError::Path(format!("current dir: {e}")))?;
-    let (mut ws, ctx, _tab_id) = open_workspace_at_with_settings(&cwd, Some(&settings))?;
+    // No pane is shown, so no folder is listed.
+    let (mut ws, ctx) = open_workspace_for_find(Some(&settings))?;
     let mut dispatch = |id: &str, args: serde_json::Value| {
         handle_command(
             &mut ws,

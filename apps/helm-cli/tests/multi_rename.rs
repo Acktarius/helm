@@ -215,6 +215,18 @@ fn preset_round_trip() {
         fs::read(files.path().join("be_04.log")).expect("renamed beta"),
         b"beta\xffbody"
     );
+    // F112: these used to be ignored, so `save` kept a preset without its rules.
+    for ignored in [
+        ["--mask=x_[N]", "presets", "save", "lost-rules"].as_slice(),
+        &["--preset", "short-numbered", "presets", "list"],
+        &["a.txt", "presets", "list"],
+    ] {
+        let output = cli().args(ignored).output().expect("run misplaced flag");
+        assert!(!output.status.success(), "{ignored:?} was accepted");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--store"));
+    }
+    assert!(!run_preset(&["list"]).contains("lost-rules"));
+
     run_preset(&["delete", "short-numbered"]);
     assert!(!run_preset(&["list"]).contains("short-numbered"));
 }
