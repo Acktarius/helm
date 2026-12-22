@@ -3135,15 +3135,13 @@ img.row__icon {
   color: var(--text-primary);
 }
 
-.pane[data-active="false"] .row--selected .row__name {
-  color: var(--text-primary);
-}
-
+/* Not --text-secondary: too faint on this fill in Night (F47). */
+.pane[data-active="false"] .row--selected .row__name,
 .pane[data-active="false"] .row--selected .row__extension,
 .pane[data-active="false"] .row--selected .row__size,
 .pane[data-active="false"] .row--selected .row__modified,
 .pane[data-active="false"] .row--selected .row__icon {
-  color: var(--text-secondary);
+  color: var(--text-primary);
 }
 
 .row--cursor {

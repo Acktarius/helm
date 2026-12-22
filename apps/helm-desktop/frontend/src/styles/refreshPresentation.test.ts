@@ -233,6 +233,17 @@ describe("the type scale the reference measures", () => {
 });
 
 describe("the listing row", () => {
+  // F47: `--text-secondary` on that fill is 3.01:1 in Night. The pair used here
+  // is held to 4.5:1 in every theme by `scripts/check-contrast.mjs`.
+  it("keeps every column of a selected row readable in the inactive pane", () => {
+    for (const cell of ["name", "extension", "size", "modified", "icon"]) {
+      expect(
+        styleOf(`.pane[data-active="false"] .row--selected .row__${cell}`).color,
+        cell,
+      ).toBe("var(--text-primary)");
+    }
+  });
+
   const row = styleOf(".row");
 
   it("draws every name in the primary text role — the icon carries the type", () => {
