@@ -223,18 +223,38 @@ fn under_rename_the_copy_lands_beside_the_newcomer() {
 }
 
 /// The alternative name Rename picks is published with no-replace too: an
-/// entry that takes that name after it was chosen is not replaced either.
+/// entry that takes that name after it was chosen is not replaced either. The
+/// copy goes on to the next free name (F5).
 #[test]
-fn a_rename_alternative_taken_before_publication_is_not_replaced_either() {
+fn a_rename_alternative_taken_before_publication_moves_on_to_the_next_name() {
+    let vfs = alternatives_taken_during_the_copy(&[2]);
+    let engine = engine(&vfs);
+
+    let id = submit(&engine, &vfs, ConflictPolicy::Rename);
+    assert_eq!(engine.wait(id), Some(JobState::Completed));
+
+    assert_eq!(read(&vfs, "/dst/a.txt"), THEIRS);
+    assert_eq!(read(&vfs, "/dst/a (2).txt"), b"also theirs");
+    assert_eq!(read(&vfs, "/dst/a (3).txt"), MINE);
+    assert_clean(&vfs);
+}
+
+/// `/dst/a (n).txt` is taken by another writer just as the copy opens it.
+fn alternatives_taken_during_the_copy(taken: &[u32]) -> Arc<FakeVfs> {
     let vfs = occupied_during_the_copy();
-    vfs.schedule(
-        FaultRule::occupy(
-            OpKind::Write,
-            &vp("/dst/a (2).txt"),
-            b"also theirs".to_vec(),
-        )
-        .on_path(&vp("/dst/a (2).txt")),
-    );
+    for n in taken {
+        let name = vp(&format!("/dst/a ({n}).txt"));
+        vfs.schedule(
+            FaultRule::occupy(OpKind::Write, &name, b"also theirs".to_vec()).on_path(&name),
+        );
+    }
+    vfs
+}
+
+/// Names that keep being taken end in a reported failure, not an endless copy.
+#[test]
+fn rename_gives_up_when_every_new_name_is_taken() {
+    let vfs = alternatives_taken_during_the_copy(&[2, 3, 4]);
     let engine = engine(&vfs);
 
     let id = submit(&engine, &vfs, ConflictPolicy::Rename);
@@ -247,7 +267,10 @@ fn a_rename_alternative_taken_before_publication_is_not_replaced_either() {
         failures.failures[0].error
     );
     assert_eq!(read(&vfs, "/dst/a.txt"), THEIRS);
-    assert_eq!(read(&vfs, "/dst/a (2).txt"), b"also theirs");
+    for n in 2..=4 {
+        assert_eq!(read(&vfs, &format!("/dst/a ({n}).txt")), b"also theirs");
+    }
+    assert!(missing(&vfs, "/dst/a (5).txt"));
     assert_clean(&vfs);
 }
 
@@ -443,8 +466,9 @@ fn a_known_collisions_rename_alternative_does_not_replace_a_newcomer() {
     let id = engine
         .submit(JobSpec::new(copy_a(), ConflictPolicy::Rename))
         .expect("submit");
-    assert_eq!(engine.wait(id), Some(JobState::CompletedWithErrors));
+    assert_eq!(engine.wait(id), Some(JobState::Completed));
     assert_eq!(read(&vfs, "/dst/a (2).txt"), THEIRS);
+    assert_eq!(read(&vfs, "/dst/a (3).txt"), MINE);
     assert_eq!(read(&vfs, "/dst/a.txt"), b"there all along");
     assert_clean(&vfs);
 }

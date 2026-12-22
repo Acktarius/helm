@@ -461,7 +461,7 @@ When an item's destination was free when the job was planned but is occupied whe
 
 #### Scenario: A Rename alternative taken during the copy is not overwritten
 - **WHEN** a copy under the Rename policy chose an alternative name for a collision known at planning, and another process creates a file at that name before the copy publishes
-- **THEN** the item fails naming the collision and both existing files are unchanged
+- **THEN** both existing files are unchanged and the item is copied to the next free alternative name, or fails naming the collision when the new names keep being taken
 
 #### Scenario: A medium that cannot refuse replacement publishes nothing
 - **WHEN** the provider reports that it cannot refuse replacement and the destination is free

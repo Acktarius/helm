@@ -2455,9 +2455,27 @@ fn settle_collision(
         Resolution::Refuse => Executed::ConflictFailed(VfsError::AlreadyExists {
             path: target.display(),
         }),
-        Resolution::Beside(alternative) => publish_alternative(ctx, source, alternative, verify),
+        Resolution::Beside(alternative) => {
+            let mut outcome = publish_alternative(ctx, source, alternative, verify);
+            // Another writer took that name while the bytes were flowing: the
+            // next free one serves the policy just as well (F5).
+            for _ in 1..MAX_ALTERNATIVE_COPIES {
+                if !matches!(outcome, Executed::Failed(VfsError::AlreadyExists { .. })) {
+                    break;
+                }
+                let Some(next) = free_name_beside(ctx.provider, target) else {
+                    break;
+                };
+                outcome = publish_alternative(ctx, source, next, verify);
+            }
+            outcome
+        }
     }
 }
+
+/// How often one item is copied again because its new name was taken meanwhile.
+/// Each try copies the whole file, so this gives up soon.
+const MAX_ALTERNATIVE_COPIES: u32 = 3;
 
 fn publish_alternative(
     ctx: &ItemContext<'_>,
