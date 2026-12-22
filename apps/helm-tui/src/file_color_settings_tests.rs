@@ -168,9 +168,11 @@ fn file_color_settings_preview_dims_an_ignored_file_like_the_pane() {
     let ignored = git_changes::pane_git_marker(helm_api::GitMarker::Ignored);
     let pane_color = loop {
         let buffer = screen_buffer(&mut app);
+        // One pane only: both show this folder, and their marks arrive apart.
         let row = buffer.content().chunks(120).find_map(|cells| {
+            let cells = &cells[..60];
             let text: String = cells.iter().map(|cell| cell.symbol()).collect();
-            let start = text.find("backup.zip")?;
+            let start = text[..text.find("backup.zip")?].chars().count();
             text.split_whitespace()
                 .any(|token| token == ignored)
                 .then(|| cells[start].fg)
