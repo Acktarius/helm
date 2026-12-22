@@ -1400,7 +1400,7 @@ struct WatcherHandle {
     #[cfg(windows)]
     _watcher: WindowsDirWatcher,
     #[cfg(not(windows))]
-    _watcher: notify::RecommendedWatcher,
+    _watcher: Box<dyn Watcher + Send>,
     /// Declared last on purpose — see the struct docs.
     _liveness: LiveToken,
 }
@@ -4620,13 +4620,16 @@ impl VfsProvider for LocalProvider {
         #[cfg(not(windows))]
         let watcher = {
             let callback_dir = resolved_dir.clone();
-            let mut watcher =
-                notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+            let mut watcher = new_dir_watcher(
+                &resolved_dir,
+                sends_no_change_notices(&resolved_dir),
+                move |result: notify::Result<notify::Event>| {
                     handle_notify_event(&sender, &base, &callback_dir, result);
-                })
-                .map_err(|err| VfsError::Io {
-                    message: format!("failed to create watcher for {}: {err}", path.display()),
-                })?;
+                },
+            )
+            .map_err(|err| VfsError::Io {
+                message: format!("failed to create watcher for {}: {err}", path.display()),
+            })?;
 
             watcher
                 .watch(&resolved_dir, RecursiveMode::NonRecursive)
@@ -4782,6 +4785,58 @@ impl VfsProvider for LocalProvider {
         }
         Ok(relative)
     }
+}
+
+/// Whether `dir` is on a volume that never reports changes. The 9p volumes
+/// that carry Windows drives into WSL accept a watch and stay silent (F52).
+#[cfg(target_os = "linux")]
+fn sends_no_change_notices(dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: statfs is a plain C output structure, valid when zeroed.
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: the path is NUL terminated and the output buffer is live.
+    let found = unsafe { libc::statfs(path.as_ptr(), &mut stat) } == 0;
+    // The width of `f_type` differs between targets.
+    found && stat.f_type as u32 == 0x0102_1997
+}
+#[cfg(not(any(windows, target_os = "linux")))]
+fn sends_no_change_notices(_: &Path) -> bool {
+    false
+}
+
+/// The system's own watcher, or one that looks at the folder every two seconds.
+// ponytail: each look reads every entry's date, so a huge folder on such a
+// volume costs a steady trickle of reads, and a change that leaves the date
+// the same or older is missed until the next refresh.
+#[cfg(not(windows))]
+fn new_dir_watcher(
+    dir: &Path,
+    look_regularly: bool,
+    mut on_event: impl FnMut(notify::Result<notify::Event>) + Send + 'static,
+) -> notify::Result<Box<dyn Watcher + Send>> {
+    if !look_regularly {
+        return Ok(Box::new(notify::recommended_watcher(on_event)?));
+    }
+    // Links are not followed: a broken one would report an error every time.
+    let config = notify::Config::default()
+        .with_poll_interval(std::time::Duration::from_secs(2))
+        .with_follow_symlinks(false);
+    // The folder's own date moves with every change inside it. The entry is
+    // reported too, and a report for the folder would relist all of it.
+    let dir = dir.to_path_buf();
+    let watcher = notify::PollWatcher::new(
+        move |event: notify::Result<notify::Event>| {
+            if !matches!(&event, Ok(event) if event.kind.is_modify() && event.paths == [dir.clone()])
+            {
+                on_event(event);
+            }
+        },
+        config,
+    )?;
+    Ok(Box::new(watcher))
 }
 
 /// Map one raw `notify` callback invocation to zero or more [`WatchEvent`]s,
@@ -6984,6 +7039,39 @@ mod watch_tests {
         if matches!(event.kind, WatchEventKind::Created) {
             assert_eq!(event.path, vp("/created.txt"));
         }
+    }
+
+    /// F52: a volume without change notices is looked at regularly, and each
+    /// change names its entry instead of asking for a whole new listing.
+    #[cfg(not(windows))]
+    #[test]
+    fn looking_regularly_reports_each_changed_entry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical");
+        std::os::unix::fs::symlink("missing", root.join("broken")).expect("symlink");
+        let (stream, sender, _guard) = WatchStream::channel();
+        let watched = root.clone();
+        let mut watcher = new_dir_watcher(&root, true, move |event| {
+            handle_notify_event(&sender, &vp("/"), &watched, event);
+        })
+        .expect("watcher");
+        watcher
+            .watch(&root, RecursiveMode::NonRecursive)
+            .expect("watch");
+
+        let file = root.join("file");
+        let next = || recv_until(&stream, Duration::from_secs(8), |_| true).expect("an event");
+        fs::write(&file, "one").expect("write");
+        assert_eq!(next().kind, WatchEventKind::Created);
+        let later = std::time::SystemTime::now() + Duration::from_secs(60);
+        let open = fs::File::options().write(true).open(&file).expect("open");
+        open.set_modified(later).expect("date");
+        drop(open);
+        let changed = next();
+        assert_eq!(changed.kind, WatchEventKind::Modified);
+        assert_eq!(changed.path, vp("/file"));
+        fs::remove_file(&file).expect("remove");
+        assert_eq!(next().kind, WatchEventKind::Deleted);
     }
 
     /// Spec scenario "Watch cancellation releases resources": dropping the

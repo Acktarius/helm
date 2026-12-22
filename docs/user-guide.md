@@ -81,6 +81,8 @@ without changing focus. **Ctrl+Left** / **Ctrl+Right** open the directory under
 the cursor in the other pane. **Alt+F1** / **Alt+F2** open the locations / drive
 menu for the left / right pane. Each tab keeps the sort order you choose as you navigate between
 folders. **Ctrl+R** refreshes the active pane and keeps its current sort order.
+Changes made by other programs appear on their own. On Windows drives inside WSL
+(`/mnt/c`) that can take a few seconds, because Helm has to look for them there.
 **Ctrl+D** opens Favorites & folders (Total Commander's directory hotlist).
 Search saved places, recent folders, open
 tabs and saved servers, or enter a folder path. On a saved favorite, **F2** renames it and
