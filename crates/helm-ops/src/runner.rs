@@ -2911,6 +2911,13 @@ fn copy_bytes_generic(
     let mut source_hash = verify.map(|_| Sha256Hasher::new());
     let mut moved: u64 = 0;
     let mut announced: u64 = 0;
+    // On Unix the permissions come first as well: a private file must not be
+    // open to others while its bytes arrive.
+    if cfg!(unix) {
+        if let Some(facts) = reader.file_facts() {
+            writer.carry_file_facts(facts);
+        }
+    }
     loop {
         // Between chunks, never inside a write: interrupting a write
         // mid-syscall is how orphans are made. Dropping `writer` here

@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::fs;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -17,8 +17,10 @@ use helm_platform::file_attrs::FileFacts;
 use crate::error::{Result, VfsError};
 use crate::local::{acquire_shared_mutation_lock, BoundRoot, RootMutationLock};
 use crate::local_undo::is_owned_internal_path;
+#[cfg(any(windows, target_os = "macos"))]
+use crate::local_write::directory_occupant;
 use crate::local_write::{
-    directory_occupant, map_direct_create_err, prechecks_before_acting, publish_unless_refused,
+    map_direct_create_err, prechecks_before_acting, publish_unless_refused,
     refuse_directory_destination, staging_basename, STAGING_PREFIX,
 };
 use crate::provider::{
@@ -77,7 +79,9 @@ fn with_verify_readback_buffer<R>(capacity: usize, f: impl FnOnce(&mut Vec<u8>) 
     })
 }
 
-fn with_small_copy_buffer<R>(capacity: usize, f: impl FnOnce(&mut Vec<u8>) -> R) -> R {
+/// Room for a source of `len` bytes and the one more [`read_sized`] asks for.
+fn with_small_copy_buffer<R>(len: u64, f: impl FnOnce(&mut Vec<u8>) -> R) -> R {
+    let capacity = usize::try_from(len).unwrap_or(0).saturating_add(1);
     SMALL_COPY_BUFFER.with(|cell| {
         let mut buf = cell.borrow_mut();
         buf.clear();
@@ -91,6 +95,45 @@ fn with_small_copy_buffer<R>(capacity: usize, f: impl FnOnce(&mut Vec<u8>) -> R)
         }
         result
     })
+}
+
+/// Read a whole small source that reported `len` bytes when it was opened.
+///
+/// Asks for one byte more, also when `len` is 0: a file that grew or shrank
+/// since, or a virtual file whose size says nothing, is neither cut short nor
+/// read without limit, but left to the streaming path.
+fn read_sized(
+    source: &mut fs::File,
+    len: u64,
+    source_os: &Path,
+    bytes: &mut Vec<u8>,
+) -> Result<()> {
+    let expected = usize::try_from(len).unwrap_or(0);
+    let probe = expected.saturating_add(1);
+    bytes.resize(probe, 0);
+    let mut read = 0;
+    while read < probe {
+        match source.read(&mut bytes[read..probe]) {
+            Ok(0) => break,
+            Ok(n) => read += n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => {
+                return Err(VfsError::Io {
+                    message: format!("read source {}: {err}", source_os.display()),
+                });
+            }
+        }
+    }
+    if read != expected {
+        return Err(VfsError::FastCopyFallback {
+            message: format!(
+                "source {} size changed during read (expected {expected}, read {read})",
+                source_os.display()
+            ),
+        });
+    }
+    bytes.truncate(read);
+    Ok(())
 }
 
 /// Copy `source_os` into a new staging file beside `dest_os`, then publish.
@@ -247,14 +290,12 @@ fn fast_copy_small_with_proof(
     let facts = FileFacts::of(&meta);
 
     let mut hasher = crate::local_undo::file_proof_hasher();
-    let (staged, copied) = with_small_copy_buffer(usize::try_from(len).unwrap_or(0), |bytes| {
-        source.read_to_end(bytes).map_err(|err| VfsError::Io {
-            message: format!("read source {}: {err}", source_os.display()),
-        })?;
+    let (staged, copied) = with_small_copy_buffer(len, |bytes| {
+        read_sized(&mut source, len, source_os, bytes)?;
         drop(source);
         // Hash outside the mutation lock so all worker threads run BLAKE3 in parallel.
         hasher.update(bytes);
-        let mut staged = fs::File::create_new(staging).map_err(|err| VfsError::Io {
+        let mut staged = facts.new_copy().open(staging).map_err(|err| VfsError::Io {
             message: format!(
                 "cannot stage a fast-copy for {}: {err}",
                 dest_vpath.display()
@@ -575,135 +616,96 @@ fn fast_copy_batch_siblings_inner(
             .require_proof
             .then(crate::local_undo::file_proof_hasher);
 
-        let write_res = with_small_copy_buffer(
-            usize::try_from(len).unwrap_or(0).saturating_add(1),
-            |bytes| {
-                let expected_len = usize::try_from(len).unwrap_or(0);
-                // Read up to `expected_len + 1` bytes (even for 0-byte metadata)
-                // so concurrent growth or readable virtual pseudo-files never
-                // silently truncate; fall back to streaming on size mismatch.
-                let probe_cap = expected_len.saturating_add(1);
-                bytes.resize(probe_cap, 0);
-                let mut total_read = 0usize;
-                while total_read < probe_cap {
-                    match source.read(&mut bytes[total_read..probe_cap]) {
-                        Ok(0) => break,
-                        Ok(n) => total_read += n,
-                        Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                        Err(err) => {
-                            return Err(VfsError::Io {
-                                message: format!("read source {}: {err}", item.source_os.display()),
-                            });
-                        }
-                    }
-                }
-                if total_read != expected_len {
-                    drop(source);
-                    return Err(VfsError::FastCopyFallback {
-                        message: format!(
-                            "source {} size changed during read (expected {expected_len}, read {total_read})",
-                            item.source_os.display()
-                        ),
-                    });
-                }
-                bytes.truncate(total_read);
-                drop(source);
-                let source_digest = verified.as_ref().map(|(digest_fn, _)| digest_fn(bytes));
-                if let Some(h) = hasher.as_mut() {
-                    h.update(bytes);
-                }
-                #[cfg(windows)]
-                let staged_open = if source_digest.is_some() {
-                    helm_platform::create_staging_file_rw(&staging)
-                } else {
-                    helm_platform::create_staging_file(&staging)
-                };
-                #[cfg(not(windows))]
-                let staged_open = if source_digest.is_some() {
-                    fs::OpenOptions::new()
-                        .read(true)
-                        .write(true)
-                        .create_new(true)
-                        .open(&staging)
-                } else {
-                    fs::File::create_new(&staging)
-                };
-                let mut staged = staged_open.map_err(|err| VfsError::Io {
-                    message: format!(
-                        "cannot stage a fast-copy for {}: {err}",
-                        item.dest_vpath.display()
-                    ),
-                })?;
-                if let Err(err) = staged.write_all(bytes) {
-                    drop(staged);
-                    let _ = fs::remove_file(&staging);
-                    return Err(VfsError::Io {
-                        message: format!(
-                            "write staged copy of {}: {err}",
-                            item.dest_vpath.display()
-                        ),
-                    });
-                }
-                let mtime_pinned = facts.apply(&staged).is_ok();
-                if let (Some(expected_digest), Some((digest_fn, _))) =
-                    (source_digest, verified.as_ref())
-                {
-                    let readback_res = with_verify_readback_buffer(bytes.len(), |readback| {
-                        staged.seek(SeekFrom::Start(0)).map_err(|err| {
-                            VfsError::VerifyUnreadable {
-                                path: item.dest_vpath.display(),
-                                message: format!("seek staged copy: {err}"),
-                            }
+        let write_res = with_small_copy_buffer(len, |bytes| {
+            read_sized(&mut source, len, &item.source_os, bytes)?;
+            drop(source);
+            let source_digest = verified.as_ref().map(|(digest_fn, _)| digest_fn(bytes));
+            if let Some(h) = hasher.as_mut() {
+                h.update(bytes);
+            }
+            #[cfg(windows)]
+            let staged_open = if source_digest.is_some() {
+                helm_platform::create_staging_file_rw(&staging)
+            } else {
+                helm_platform::create_staging_file(&staging)
+            };
+            #[cfg(not(windows))]
+            let staged_open = facts
+                .new_copy()
+                .read(source_digest.is_some())
+                .open(&staging);
+            let mut staged = staged_open.map_err(|err| VfsError::Io {
+                message: format!(
+                    "cannot stage a fast-copy for {}: {err}",
+                    item.dest_vpath.display()
+                ),
+            })?;
+            if let Err(err) = staged.write_all(bytes) {
+                drop(staged);
+                let _ = fs::remove_file(&staging);
+                return Err(VfsError::Io {
+                    message: format!("write staged copy of {}: {err}", item.dest_vpath.display()),
+                });
+            }
+            let mtime_pinned = facts.apply(&staged).is_ok();
+            if let (Some(expected_digest), Some((digest_fn, _))) =
+                (source_digest, verified.as_ref())
+            {
+                let readback_res = with_verify_readback_buffer(bytes.len(), |readback| {
+                    staged
+                        .seek(SeekFrom::Start(0))
+                        .map_err(|err| VfsError::VerifyUnreadable {
+                            path: item.dest_vpath.display(),
+                            message: format!("seek staged copy: {err}"),
                         })?;
-                        if !bytes.is_empty() {
-                            readback.resize(bytes.len(), 0);
-                            staged.read_exact(readback).map_err(|err| {
-                                VfsError::VerifyUnreadable {
-                                    path: item.dest_vpath.display(),
-                                    message: format!("readback staged copy: {err}"),
-                                }
+                    if !bytes.is_empty() {
+                        readback.resize(bytes.len(), 0);
+                        staged
+                            .read_exact(readback)
+                            .map_err(|err| VfsError::VerifyUnreadable {
+                                path: item.dest_vpath.display(),
+                                message: format!("readback staged copy: {err}"),
                             })?;
-                        }
-                        // Verify no trailing bytes exist beyond `bytes.len()`.
-                        let mut extra = [0u8; 1];
-                        match staged.read(&mut extra) {
-                            Ok(0) => {}
-                            Ok(_) => {
-                                return Err(VfsError::VerifyMismatch {
-                                    path: item.dest_vpath.display(),
-                                });
-                            }
-                            Err(err) => {
-                                return Err(VfsError::VerifyUnreadable {
-                                    path: item.dest_vpath.display(),
-                                    message: format!("verify staged eof: {err}"),
-                                });
-                            }
-                        }
-                        let actual_digest = digest_fn(readback);
-                        if actual_digest != expected_digest {
+                    }
+                    // Verify no trailing bytes exist beyond `bytes.len()`.
+                    let mut extra = [0u8; 1];
+                    match staged.read(&mut extra) {
+                        Ok(0) => {}
+                        Ok(_) => {
                             return Err(VfsError::VerifyMismatch {
                                 path: item.dest_vpath.display(),
                             });
                         }
-                        Ok(())
-                    });
-                    if let Err(err) = readback_res {
-                        drop(staged);
-                        let _ = fs::remove_file(&staging);
-                        return Err(err);
+                        Err(err) => {
+                            return Err(VfsError::VerifyUnreadable {
+                                path: item.dest_vpath.display(),
+                                message: format!("verify staged eof: {err}"),
+                            });
+                        }
                     }
+                    let actual_digest = digest_fn(readback);
+                    if actual_digest != expected_digest {
+                        return Err(VfsError::VerifyMismatch {
+                            path: item.dest_vpath.display(),
+                        });
+                    }
+                    Ok(())
+                });
+                if let Err(err) = readback_res {
+                    drop(staged);
+                    let _ = fs::remove_file(&staging);
+                    return Err(err);
                 }
-                Ok((staged, bytes.len() as u64, mtime_pinned, source_digest))
-            },
-        );
+            }
+            Ok((staged, bytes.len() as u64, mtime_pinned, source_digest))
+        });
 
         match write_res {
             Ok((staged, copied, mtime_pinned, digest)) => {
                 // On Windows, when `mtime_pinned` is true we capture the full
                 // proof directly from the open handle after in-handle rename;
                 // otherwise capture the pre-close ID for the post-close fallback.
-                let pre_close = if strong_before && !(cfg!(windows) && mtime_pinned) {
+                let pre_close = if cfg!(windows) && strong_before && !mtime_pinned {
                     crate::local_undo::pre_close_proof_state(&staged)
                 } else {
                     None
@@ -925,14 +927,12 @@ fn fast_copy_batch_siblings_inner(
         };
         #[cfg(not(windows))]
         let proof = {
-            let _ = mtime_pinned;
-            drop(staged);
-            match (strong_after, hasher, pre_close) {
-                (true, Some(h), Some(pre)) => {
-                    crate::local_undo::finish_streamed_file_proof(h, pre, copied, dest_os)
-                }
-                _ => None,
-            }
+            let _ = (mtime_pinned, pre_close);
+            // Only now: publishing the name moves the change time the proof
+            // holds, and an earlier one would make Undo refuse this file.
+            hasher.filter(|_| strong_after).and_then(|h| {
+                crate::local_undo::streamed_file_proof_with_len(h, staged, copied, dest_os)
+            })
         };
         outcomes[idx] = Some(Ok(FastCopyReport {
             bytes_copied: copied,
@@ -975,14 +975,11 @@ fn copy_one_direct_small(
         });
     }
     let facts = FileFacts::of(&meta);
-    let copied = with_small_copy_buffer(usize::try_from(len).unwrap_or(0), |bytes| {
-        source.read_to_end(bytes).map_err(|err| VfsError::Io {
-            message: format!("read source {}: {err}", source_os.display()),
-        })?;
+    let copied = with_small_copy_buffer(len, |bytes| {
+        read_sized(&mut source, len, source_os, bytes)?;
         drop(source);
-        let mut dst = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
+        let mut dst = facts
+            .new_copy()
             .open(dest_os)
             .map_err(|err| map_direct_create_err(err, dest_os, dest_vpath))?;
         if let Err(err) = dst.write_all(bytes) {
@@ -1071,10 +1068,8 @@ fn windows_fast_copy_direct(
         let len = meta.len();
         if len <= SMALL_FILE_READ_WRITE_MAX_BYTES {
             let facts = FileFacts::of(&meta);
-            let copied = with_small_copy_buffer(usize::try_from(len).unwrap_or(0), |bytes| {
-                source.read_to_end(bytes).map_err(|err| VfsError::Io {
-                    message: format!("read source {}: {err}", source_os.display()),
-                })?;
+            let copied = with_small_copy_buffer(len, |bytes| {
+                read_sized(&mut source, len, source_os, bytes)?;
                 drop(source);
                 let mut dst = fs::OpenOptions::new()
                     .write(true)
@@ -1161,10 +1156,10 @@ fn linux_fast_copy_direct(
         .metadata()
         .map_err(|err| map_io(err, source_os, "stat source"))?;
     let len = src_meta.len();
+    let facts = FileFacts::of(&src_meta);
 
-    let dst = OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let dst = facts
+        .new_copy()
         .open(dest_os)
         .map_err(|err| map_direct_create_err(err, dest_os, dest_vpath))?;
 
@@ -1214,6 +1209,8 @@ fn linux_fast_copy_direct(
     if result.is_err() {
         drop(dst);
         let _ = fs::remove_file(dest_os);
+    } else {
+        let _ = facts.apply(&dst);
     }
     result
 }
@@ -1267,9 +1264,12 @@ fn macos_fast_copy_direct(
     }
 
     let mut src = File::open(source_os).map_err(|err| map_io(err, source_os, "open source"))?;
-    let mut dst = OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let facts = src
+        .metadata()
+        .map(|meta| FileFacts::of(&meta))
+        .map_err(|err| map_io(err, source_os, "stat source"))?;
+    let mut dst = facts
+        .new_copy()
         .open(dest_os)
         .map_err(|err| map_direct_create_err(err, dest_os, dest_vpath))?;
     let result = (|| -> Result<FastCopyReport> {
@@ -1312,6 +1312,8 @@ fn macos_fast_copy_direct(
     if result.is_err() {
         drop(dst);
         let _ = fs::remove_file(dest_os);
+    } else {
+        let _ = facts.apply(&dst);
     }
     result
 }
@@ -1397,17 +1399,14 @@ fn linux_fast_copy(
         .metadata()
         .map_err(|err| map_io(err, source_os, "stat source"))?;
     let len = src_meta.len();
+    let facts = FileFacts::of(&src_meta);
 
-    let dst = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(staging)
-        .map_err(|err| VfsError::Io {
-            message: format!(
-                "cannot stage a fast-copy for {}: {err}",
-                dest_vpath.display()
-            ),
-        })?;
+    let dst = facts.new_copy().open(staging).map_err(|err| VfsError::Io {
+        message: format!(
+            "cannot stage a fast-copy for {}: {err}",
+            dest_vpath.display()
+        ),
+    })?;
 
     // Reflink first on capable same-fs targets (FICLONE). Success copies the
     // whole file in one shot; still report one progress tick so the engine's
@@ -1416,6 +1415,7 @@ fn linux_fast_copy(
         if !on_segment(FastCopyProgress { bytes_copied: len }) {
             return Err(interrupted());
         }
+        let _ = facts.apply(&dst);
         return Ok(FastCopyReport {
             bytes_copied: len,
             mechanism: FastCopyMechanism::Reflink,
@@ -1458,6 +1458,7 @@ fn linux_fast_copy(
     // never-observable-incomplete; power-loss durability matches native `cp`
     // (the §3 baseline), which does not fsync. The streaming publish and the
     // segmented std copy behave alike (vfs-write delta, design D1).
+    let _ = facts.apply(&dst);
     Ok(FastCopyReport {
         bytes_copied: offset_dst,
         mechanism: FastCopyMechanism::CopyFileRange,
@@ -1789,10 +1790,8 @@ fn windows_read_write(
     dest_vpath: &VPath,
     on_segment: &mut dyn FnMut(FastCopyProgress) -> bool,
 ) -> Result<FastCopyReport> {
-    let copied = with_small_copy_buffer(usize::try_from(len).unwrap_or(0), |bytes| {
-        source.read_to_end(bytes).map_err(|err| VfsError::Io {
-            message: format!("read source {}: {err}", source_os.display()),
-        })?;
+    let copied = with_small_copy_buffer(len, |bytes| {
+        read_sized(&mut source, len, source_os, bytes)?;
         drop(source);
         let mut staged = fs::OpenOptions::new()
             .write(true)
@@ -1866,16 +1865,16 @@ fn segmented_std_copy(
 ) -> Result<u64> {
     use std::io::{Read, Write};
     let mut src = File::open(source_os).map_err(|err| map_io(err, source_os, "open source"))?;
-    let mut dst = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(staging)
-        .map_err(|err| VfsError::Io {
-            message: format!(
-                "cannot stage a fast-copy for {}: {err}",
-                dest_vpath.display()
-            ),
-        })?;
+    let facts = src
+        .metadata()
+        .map(|meta| FileFacts::of(&meta))
+        .map_err(|err| map_io(err, source_os, "stat source"))?;
+    let mut dst = facts.new_copy().open(staging).map_err(|err| VfsError::Io {
+        message: format!(
+            "cannot stage a fast-copy for {}: {err}",
+            dest_vpath.display()
+        ),
+    })?;
     let mut buf = vec![0u8; (FAST_COPY_SEGMENT_BYTES as usize).min(1024 * 1024)];
     let mut copied = 0u64;
     let mut since_cb = 0u64;
@@ -1911,6 +1910,7 @@ fn segmented_std_copy(
     // no fsync: the atomic staged rename is the guarantee, and power-loss
     // durability matches native copy tools — same as the streaming publish
     // and the Linux/macOS fast paths.
+    let _ = facts.apply(&dst);
     Ok(copied)
 }
 
@@ -1937,6 +1937,39 @@ mod tests {
     use crate::error::VfsError;
     use crate::provider::StagingTag;
     use tempfile::tempdir;
+
+    /// F120: a private file is never open to others, not even in the staging
+    /// file while its bytes arrive.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_private_file_stays_private_while_it_is_copied() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().expect("tempdir");
+        let (src, dst) = (dir.path().join("key"), dir.path().join("copy"));
+        fs::write(&src, vec![7; 3 << 20]).expect("write src");
+        fs::set_permissions(&src, fs::Permissions::from_mode(0o600)).expect("chmod");
+        let mut seen = 0;
+        fast_copy_local(
+            &src,
+            &dst,
+            &VPath::parse("/copy").expect("vpath"),
+            &FastCopyOptions::default(),
+            &RootMutationLock::new(dir.path().to_path_buf()),
+            &BoundRoot::open(dir.path()).expect("bound root"),
+            &mut |_| {
+                for entry in fs::read_dir(dir.path()).expect("list").flatten() {
+                    let mode = entry.metadata().expect("stat").permissions().mode();
+                    assert_eq!(mode & 0o777, 0o600, "{:?}", entry.file_name());
+                    seen += 1;
+                }
+                true
+            },
+        )
+        .expect("copy");
+        assert!(seen >= 2, "the staging file was looked at");
+        let mode = fs::metadata(&dst).expect("stat").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
 
     #[test]
     fn staged_then_atomic_publish_leaves_complete_destination() {
@@ -2288,6 +2321,96 @@ mod small_file_tests {
             Vec::<std::path::PathBuf>::new()
         );
         (report, ticks)
+    }
+
+    /// F121: a source that changed size after it was opened is neither cut
+    /// short nor read without limit.
+    #[test]
+    fn a_small_source_that_changed_size_goes_to_the_streaming_path() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("log.txt");
+        fs::write(&path, payload(100)).expect("write source");
+        let read = |len| {
+            let mut source = fs::File::open(&path).expect("open");
+            let mut bytes = Vec::new();
+            read_sized(&mut source, len, &path, &mut bytes).map(|()| bytes)
+        };
+        assert_eq!(read(100).expect("unchanged"), payload(100));
+        for len in [0, 99, 101] {
+            let err = read(len).expect_err("size changed");
+            assert!(err.is_fast_copy_fallback(), "{len}: {err:?}");
+        }
+    }
+
+    /// F121: an occupied name is refused by both copy mechanisms, staged or
+    /// written straight to its name, and stays as it was.
+    #[test]
+    fn both_mechanisms_refuse_an_occupied_name() {
+        for len in [4096, SMALL_FILE_READ_WRITE_MAX_BYTES + 1] {
+            for direct_new_file in [false, true] {
+                let dir = tempdir().expect("tempdir");
+                fs::write(dir.path().join("source.bin"), payload(len)).expect("write source");
+                fs::write(dir.path().join("copy.bin"), b"mine").expect("write occupant");
+                let err = LocalProvider::new(dir.path().to_path_buf())
+                    .fast_copy(
+                        &VPath::parse("/source.bin").expect("vpath"),
+                        &VPath::parse("/copy.bin").expect("vpath"),
+                        FastCopyOptions {
+                            no_replace: true,
+                            direct_new_file,
+                            ..FastCopyOptions::default()
+                        },
+                        &mut |_| true,
+                    )
+                    .expect_err("occupied");
+                assert!(matches!(err, VfsError::AlreadyExists { .. }), "{err:?}");
+                let kept = fs::read(dir.path().join("copy.bin")).expect("read occupant");
+                assert_eq!(kept, b"mine", "{len} direct={direct_new_file}");
+                assert_eq!(
+                    staging_leftovers(dir.path()),
+                    Vec::<std::path::PathBuf>::new()
+                );
+            }
+        }
+    }
+
+    /// F121: past the old 260-character Windows limit, on both mechanisms.
+    #[test]
+    fn a_file_past_260_characters_is_copied() {
+        let dir = tempdir().expect("tempdir");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        let mut folder = String::new();
+        for _ in 0..3 {
+            folder = format!("{folder}/{}", "d".repeat(100));
+            provider
+                .mkdir(&VPath::parse(&folder).expect("vpath"))
+                .expect("mkdir");
+        }
+        for len in [4096, SMALL_FILE_READ_WRITE_MAX_BYTES + 1] {
+            fs::write(dir.path().join("source.bin"), payload(len)).expect("write source");
+            let copy = VPath::parse(&format!("{folder}/{len}.bin")).expect("vpath");
+            provider
+                .fast_copy(
+                    &VPath::parse("/source.bin").expect("vpath"),
+                    &copy,
+                    FastCopyOptions {
+                        no_replace: true,
+                        ..FastCopyOptions::default()
+                    },
+                    &mut |_| true,
+                )
+                .expect("copy to a long path");
+            let mut bytes = Vec::new();
+            let mut reader = provider.read(&copy).expect("open copy");
+            let mut chunk = vec![0; 1 << 20];
+            loop {
+                match reader.read(&mut chunk).expect("read copy") {
+                    0 => break,
+                    n => bytes.extend_from_slice(&chunk[..n]),
+                }
+            }
+            assert_eq!(bytes, payload(len));
+        }
     }
 
     #[test]

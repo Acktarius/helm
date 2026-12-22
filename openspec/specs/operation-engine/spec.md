@@ -703,13 +703,17 @@ When a local copy requests a strong mutation proof and falls within the small-fi
 - **THEN** `fast_copy` succeeds with `Some(MutationProof)` matching the destination content
 - **AND** the published file preserves the source's last-write time and remains undoable
 
-### Requirement: Local copies carry the modified time and Windows flags
-A copy between local folders MUST carry the source's last-write time and, on Windows, its read-only, hidden and system flags, whichever way the bytes travel: one file or a parallel batch, small or large, plain, verified, throttled or part of a move to another drive. Flags are best effort where the destination drive refuses them. After its copy succeeds, a move to another drive MUST remove a read-only source rather than leave it in both places; if that removal still fails, the source keeps its read-only flag. A plain permanent delete of a read-only file stays refused.
+### Requirement: Local copies carry the modified time, Windows flags and Unix permissions
+A copy between local folders MUST carry the source's last-write time and, on Windows, its read-only, hidden and system flags, whichever way the bytes travel: one file or a parallel batch, small or large, plain, verified, throttled or part of a move to another drive. On Linux and macOS a copied file MUST carry the source's read, write and execute permissions, without setuid, setgid or sticky, and MUST NOT be open to more people than its source while its bytes arrive. Flags and permissions are best effort where the destination drive refuses them. After its copy succeeds, a move to another drive MUST remove a read-only source rather than leave it in both places; if that removal still fails, the source keeps its read-only flag. A plain permanent delete of a read-only file stays refused.
 
 #### Scenario: A verified copy matches a plain one
 - **WHEN** a job with verification copies plain, read-only and hidden files of any size between two local folders
 - **THEN** each copy has its source's last-write time and flags
 - **AND** undo removes every copy, read-only ones included
+
+#### Scenario: A private file and a program keep their permissions
+- **WHEN** a file only its owner can read and an executable file are copied, or moved to another drive, on Linux
+- **THEN** the first is still readable only by its owner and the second is still executable
 
 #### Scenario: A read-only file moves to another drive
 - **WHEN** a read-only file is moved to another local drive

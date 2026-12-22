@@ -1,7 +1,7 @@
 //! A copy carries the source's modified time and, on Windows, its read-only,
-//! hidden and system flags, whichever way the bytes travel (F3): a parallel
-//! batch of small files, the platform's own copy, a verified or throttled
-//! stream, or a move to another drive.
+//! hidden and system flags (F3) or, on Unix, its permissions (F120), whichever
+//! way the bytes travel: a parallel batch of small files, the platform's own
+//! copy, a verified or throttled stream, or a move to another drive.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -23,6 +23,17 @@ const SIZES: [(&str, usize); 3] = [("small", 5_000), ("medium", 300_000), ("larg
 /// Sub-second on purpose: whole seconds would hide a rounded copy.
 fn old() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::new(1_000_000_000, 123_456_700)
+}
+
+/// On Unix the same three names stand for a program, a read-only file and a
+/// private one.
+#[cfg(unix)]
+fn mode_for(name: &str) -> u32 {
+    match name {
+        name if name.ends_with("plain") => 0o755,
+        name if name.ends_with("locked") => 0o444,
+        _ => 0o600,
+    }
 }
 
 fn flag(path: &Path, read_only: bool, hidden: bool) {
@@ -64,6 +75,12 @@ impl Fixture {
                 file.set_modified(old()).unwrap();
                 drop(file);
                 flag(&path, read_only, hidden);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mode = fs::Permissions::from_mode(mode_for(&name));
+                    fs::set_permissions(&path, mode).unwrap();
+                }
                 names.push(name);
             }
         }
@@ -121,6 +138,12 @@ impl Fixture {
                 assert_eq!(attrs.read_only, name.ends_with("locked"), "{way}: {name}");
                 assert_eq!(attrs.hidden, name.ends_with("hidden"), "{way}: {name}");
             }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, mode_for(name), "{way}: {name} keeps its permissions");
+            }
         }
     }
 }
@@ -149,6 +172,18 @@ fn a_copy_keeps_the_modified_time_and_flags() {
     let state = fixture.run(fixture.copy(), TransferOptions::default());
     assert_eq!(state, Some(JobState::Completed));
     fixture.assert_carried("copy");
+}
+
+#[test]
+fn a_fast_write_copy_keeps_them_too() {
+    let fixture = Fixture::new();
+    let fast = TransferOptions {
+        fast_write: true,
+        ..TransferOptions::default()
+    };
+    let state = fixture.run(fixture.copy(), fast);
+    assert_eq!(state, Some(JobState::Completed));
+    fixture.assert_carried("fast-write copy");
 }
 
 #[test]

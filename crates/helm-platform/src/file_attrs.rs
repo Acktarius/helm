@@ -44,12 +44,16 @@ pub struct WindowsAttrs {
 }
 
 /// What a copy carries besides the bytes: the modified time and, on Windows,
-/// the read-only, hidden and system flags, as the platform's own copy does.
+/// the read-only, hidden and system flags, as the platform's own copy does. On
+/// Unix, the read, write and execute permissions; not setuid, setgid or sticky,
+/// as the copy may belong to someone else.
 #[derive(Debug, Clone, Copy)]
 pub struct FileFacts {
     modified: Option<std::time::SystemTime>,
     #[cfg(windows)]
     flags: u32,
+    #[cfg(unix)]
+    mode: Option<u32>,
 }
 
 impl FileFacts {
@@ -58,6 +62,8 @@ impl FileFacts {
             modified: source.modified().ok(),
             #[cfg(windows)]
             flags: windows_impl::carried_flags(source),
+            #[cfg(unix)]
+            mode: Some(std::os::unix::fs::PermissionsExt::mode(&source.permissions()) & 0o777),
         }
     }
 
@@ -71,16 +77,35 @@ impl FileFacts {
             modified: Some(modified),
             #[cfg(windows)]
             flags: 0,
+            #[cfg(unix)]
+            mode: None,
         })
     }
 
+    /// Options that create the copy as a new file. On Unix it is never open to
+    /// more people than its source is, not even while the bytes arrive.
+    pub fn new_copy(self) -> std::fs::OpenOptions {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if let Some(mode) = self.mode {
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
+        }
+        options
+    }
+
     /// Set them on the open copy. Works through the handle, so the copy may
-    /// still be written and renamed through it once it is read-only. Flags are
-    /// best effort (some drives refuse them); the result is the time's.
+    /// still be written and renamed through it once it is read-only. Flags and
+    /// permissions are best effort (some drives refuse them); the result is the
+    /// time's.
     pub fn apply(self, copy: &std::fs::File) -> io::Result<()> {
         #[cfg(windows)]
         if self.flags != 0 {
             let _ = windows_impl::set_open_flags(copy, self.flags);
+        }
+        #[cfg(unix)]
+        if let Some(mode) = self.mode {
+            let _ = copy.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(mode));
         }
         match self.modified {
             Some(modified) => copy.set_modified(modified),
