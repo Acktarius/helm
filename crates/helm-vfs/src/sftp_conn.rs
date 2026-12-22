@@ -497,6 +497,9 @@ struct TestHooks {
     /// connect "in flight" for a controlled window, to prove a decision
     /// (e.g. Stop) made during that window is honoured rather than raced.
     connect_delay_ms: AtomicU64,
+    /// Set once a reconnect has reached the delay above: past the last check
+    /// that lets an early Stop skip the dial altogether.
+    connect_delay_reached: AtomicBool,
     /// Panics instead of dialing when true. Used to prove the owner branch
     /// of `reconnect_with_backoff_async` settles its waiters even when the
     /// retry loop itself unwinds (group-3 review fix 4) — nothing on the
@@ -970,6 +973,9 @@ impl SftpConnection {
             {
                 let ms = self.test_hooks.connect_delay_ms.load(Ordering::SeqCst);
                 if ms > 0 {
+                    self.test_hooks
+                        .connect_delay_reached
+                        .store(true, Ordering::SeqCst);
                     tokio::time::sleep(Duration::from_millis(ms)).await;
                 }
                 if self.test_hooks.panic_on_connect.load(Ordering::SeqCst) {
@@ -3060,6 +3066,16 @@ mod tests {
                 thread::sleep(Duration::from_millis(2));
             }
         };
+
+        // A Stop before the owner is in the delay would skip the panic (F58).
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !conn.test_hooks.connect_delay_reached.load(Ordering::SeqCst) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the owner never started connecting"
+            );
+            thread::yield_now();
+        }
 
         // Stop while the owner is still mid-delay, well before its
         // simulated panic fires — this call must win the settle gate.

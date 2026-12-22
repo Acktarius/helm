@@ -779,6 +779,15 @@ fn cli_remote_copy_path_roundtrip_preserves_typed_identity_and_workspace_state()
     }
 }
 
+/// The entry without what Helm notes down in the background at its own pace.
+fn saved(entry: &helm_api::HotlistEntry) -> helm_api::HotlistEntry {
+    helm_api::HotlistEntry {
+        health: None,
+        identity: None,
+        ..entry.clone()
+    }
+}
+
 #[test]
 fn favorites_management_cli_uses_ids_revisions_paging_and_metadata_only_undo() {
     let fixture = tempfile::tempdir().expect("fixture");
@@ -897,7 +906,7 @@ fn favorites_management_cli_uses_ids_revisions_paging_and_metadata_only_undo() {
         serde_json::json!({"kind":"undo","token":removed.undo_token.expect("undo token")}),
     );
     let restored = cli.page();
-    assert_eq!(restored.entries[1], one.entries[0]);
+    assert_eq!(saved(&restored.entries[1]), saved(&one.entries[0]));
     let ungrouped = cli.mutate(
         "hotlist.group_remove",
         &undo.revision,
@@ -940,7 +949,14 @@ fn favorites_management_cli_uses_ids_revisions_paging_and_metadata_only_undo() {
     let reloaded: helm_api::HotlistWindow =
         serde_json::from_str(stdout.trim().strip_prefix("hotlist: ").expect("record"))
             .expect("page");
-    assert_eq!(reloaded, final_page);
+    assert_eq!(
+        (&reloaded.revision, reloaded.total, &reloaded.groups),
+        (&final_page.revision, final_page.total, &final_page.groups)
+    );
+    assert_eq!(
+        reloaded.entries.iter().map(saved).collect::<Vec<_>>(),
+        final_page.entries.iter().map(saved).collect::<Vec<_>>()
+    );
     assert_eq!(
         fs::read(a.join("kept.txt")).expect("source unchanged"),
         b"source contents"

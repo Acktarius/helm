@@ -107,6 +107,19 @@ fn open(ws: &mut Workspace, n: usize) {
     start_open(ws, n);
     settle(ws);
 }
+/// [`open`] for a favorite that is captured: the listing completes a moment
+/// before the capture is queued, so one flush may still miss it.
+fn open_and_capture(ws: &mut Workspace, port: &FakeFolderIdentity, n: usize) {
+    let before = port.capture_count();
+    open(ws, n);
+    let until = Instant::now() + Duration::from_secs(5);
+    while port.capture_count() == before {
+        assert!(Instant::now() < until, "the open was never captured");
+        std::thread::yield_now();
+        settle(ws);
+    }
+    settle(ws);
+}
 fn start_open(ws: &mut Workspace, n: usize) {
     let intent = format!("capture-{n}");
     ws.begin_favorite_open(HotlistGoArgs {
@@ -218,7 +231,7 @@ fn favorite_capture_non_native_literal_local_records_typed_refusal_without_physi
 #[test]
 fn favorite_capture_failure_preserves_identity_and_does_not_erase_health_or_diagnostic() {
     let (_dir, store, mut ws, port) = setup(true);
-    open(&mut ws, 0);
+    open_and_capture(&mut ws, &port, 0);
     let original = FavoriteStateStore::for_favorites(&store)
         .load()
         .expect("state")
@@ -230,7 +243,7 @@ fn favorite_capture_failure_preserves_identity_and_does_not_erase_health_or_diag
         FakeIdentityStep::immediate(Err(IdentityError::Io(std::io::ErrorKind::PermissionDenied))),
     );
     ws.set_favorite_health_day_source(Arc::new(|| FavoriteStateDay::parse("2026-11-15")));
-    open(&mut ws, 1);
+    open_and_capture(&mut ws, &port, 1);
     let after = FavoriteStateStore::for_favorites(&store)
         .load()
         .expect("state")
@@ -264,7 +277,7 @@ fn favorite_capture_failure_preserves_identity_and_does_not_erase_health_or_diag
     );
     let counts = ws.favorite_state_store().expect("state").io_counts();
     let writes = counts.publications();
-    open(&mut ws, 2);
+    open_and_capture(&mut ws, &port, 2);
     let after = FavoriteStateStore::for_favorites(&store)
         .load()
         .expect("state")
@@ -811,7 +824,7 @@ fn favorite_capture_upgrade_backfill_and_each_success_ignore_health_off_and_same
         let refresh = ws.prepare_favorites_refresh().expect("refresh").perform();
         ws.finish_favorite_write(refresh).expect("refresh");
         assert_eq!(port.capture_count(), 0, "startup and refresh never probe");
-        open(&mut ws, 0);
+        open_and_capture(&mut ws, &port, 0);
         assert_eq!(
             port.capture_count(),
             1,
@@ -832,7 +845,7 @@ fn favorite_capture_upgrade_backfill_and_each_success_ignore_health_off_and_same
         assert_eq!(attempts, writes);
         let order = state.favorite[0].captured_order.clone();
         for n in 1..4 {
-            open(&mut ws, n);
+            open_and_capture(&mut ws, &port, n);
         }
         assert_eq!(
             port.capture_count(),
@@ -900,7 +913,7 @@ fn favorite_capture_ineligible_retargets_clear_identity_and_undo_restores_captur
         pair,
     ] {
         let (_dir, store, mut ws, port) = setup(false);
-        open(&mut ws, 0);
+        open_and_capture(&mut ws, &port, 0);
         let changed = mutate(
             &mut ws,
             FavoriteMutation::Edit {
@@ -942,7 +955,7 @@ fn favorite_capture_ineligible_retargets_clear_identity_and_undo_restores_captur
 #[test]
 fn favorite_capture_external_edit_refresh_invalidates_digest_without_probe_then_backfills() {
     let (_dir, store, mut ws, port) = setup(false);
-    open(&mut ws, 0);
+    open_and_capture(&mut ws, &port, 0);
     store
         .mutate(
             Some(&ws.hotlist().revision()),
@@ -958,7 +971,7 @@ fn favorite_capture_external_edit_refresh_invalidates_digest_without_probe_then_
         .cached_favorite_state("alpha")
         .is_none_or(|r| r.identity.is_none() && r.target.is_none()));
     let bytes = std::fs::read(store.path()).expect("metadata");
-    open(&mut ws, 1);
+    open_and_capture(&mut ws, &port, 1);
     assert_eq!(port.capture_count(), 2);
     let state = FavoriteStateStore::for_favorites(&store)
         .load()
@@ -989,7 +1002,7 @@ fn favorite_capture_preset_is_eligible_but_preset_metadata_and_conflicting_save_
     });
     mutate(&mut ws, FavoriteMutation::Edit { record: preset });
     assert_eq!(port.capture_count(), 0, "preset-only edit is metadata");
-    open(&mut ws, 0);
+    open_and_capture(&mut ws, &port, 0);
     assert_eq!(
         port.capture_count(),
         1,
@@ -1120,7 +1133,7 @@ fn favorite_capture_epoch_change_skips_only_health_and_newer_version_refuses_phy
         toml::to_string(&disabled).expect("disabled state"),
     )
     .expect("epoch transition fixture");
-    open(&mut ws, 1);
+    open_and_capture(&mut ws, &port, 1);
     assert_eq!(port.capture_count(), 1);
     let loaded = FavoriteStateStore::for_favorites(&store)
         .load()
@@ -1378,7 +1391,7 @@ fn favorite_health_setting_capture_gate_suppresses_only_health_when_clear_fails(
         "optional capture health cannot publish under the old on-disk epoch"
     );
     for n in 101..106 {
-        open(&mut ws, n);
+        open_and_capture(&mut ws, &port, n);
     }
     assert_eq!(port.capture_count(), 6, "five real off opens still capture");
     assert!(state.load().expect("state").favorite[0].health.is_none());
@@ -1511,7 +1524,7 @@ fn favorite_health_setting_legacy_gate_refuses_without_mutation() {
 #[test]
 fn favorite_health_setting_capture_failure_cannot_fallback_to_suppressed_health() {
     let (dir, _store, mut ws, port) = setup(true);
-    open(&mut ws, 201);
+    open_and_capture(&mut ws, &port, 201);
     let state = ws.favorite_state_store().expect("state").clone();
     let mut before = state.load().expect("initial identity and health");
     before.health_epoch = i64::MAX as u64;

@@ -317,11 +317,15 @@ fn folder_tree_api_completion_and_listing_use_the_same_ordered_subscription() {
     }
     let provider = builder.build();
     provider.schedule(hang.on_path(&path("/work")));
+    // On the fake clock, so a slow run never reports the held load as slow: that
+    // is a tree change too, and would be taken for the completed load.
+    let clock = Arc::new(provider.clock());
     // Keep /work's initial pane listing out of the gated tree load.
     let mut mounts = MountTable::new();
     mounts.mount(VPath::root(), Arc::new(provider));
     let mut fixture = Fixture {
-        workspace: Workspace::new(mounts, path("/other"), path("/other")).unwrap(),
+        workspace: Workspace::new_with_clock(mounts, path("/other"), path("/other"), clock)
+            .unwrap(),
         registry: build_registry().unwrap(),
         keymap: default_keymap().unwrap(),
     };

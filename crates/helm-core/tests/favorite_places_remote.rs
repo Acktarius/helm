@@ -159,6 +159,8 @@ struct Gated {
 struct Gate {
     open: Mutex<bool>,
     opened: Condvar,
+    /// Set once the held listing waits here.
+    waiting: std::sync::atomic::AtomicBool,
     /// Set once the held listing has handed over an entry past the gate.
     handed: std::sync::atomic::AtomicBool,
 }
@@ -169,6 +171,7 @@ impl Gate {
         self.opened.notify_all();
     }
     fn wait(&self) {
+        self.waiting.store(true, Ordering::SeqCst);
         let open = self.open.lock().expect("gate");
         let (open, _) = self
             .opened
@@ -1790,6 +1793,15 @@ fn streaming_side(
         assert_eq!(receipt.status, FolderWorkStatus::Pending, "{receipt:?}");
         assert!(Instant::now() < deadline, "no row landed");
         std::thread::sleep(Duration::from_millis(2));
+    }
+    // The row shows before the listing asks for the next one. Cancelled in
+    // between, it would never get to the gate.
+    while !gate.waiting.load(Ordering::SeqCst) {
+        assert!(
+            Instant::now() < deadline,
+            "the listing never got to the gate"
+        );
+        std::thread::yield_now();
     }
     (right_tab, intent, gate)
 }

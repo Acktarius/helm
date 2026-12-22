@@ -236,6 +236,15 @@ fn remote_pick_search_and_rename_use_cached_ids_without_provider_or_connection_w
         },
     )))
     .expect("favorite");
+    // Both panes' own listings must be over before calls are counted.
+    for side in [PaneSide::Left, PaneSide::Right] {
+        let session = ws.column(side).active().file().expect("file").session();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !session.is_complete() && Instant::now() < until {
+            std::thread::yield_now();
+        }
+        assert!(session.is_complete());
+    }
     for op in [OpKind::List, OpKind::Metadata] {
         vfs.schedule(FaultRule::delay(op, Duration::ZERO));
     }

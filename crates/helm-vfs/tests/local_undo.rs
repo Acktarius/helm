@@ -2075,6 +2075,12 @@ fn relocated_marker_backup_pair_is_public_and_bound_to_original_destination() {
     assert_eq!(read_file(&provider, &original_dest), b"original pair bytes");
 }
 
+/// Listings compare file times, not contents, and Linux stamps those once per
+/// clock tick (up to 10 ms): a change in the same tick looks like none.
+fn pass_a_file_time_tick() {
+    std::thread::sleep(std::time::Duration::from_millis(25));
+}
+
 #[test]
 fn changed_backup_bytes_are_public_and_never_restored_or_discarded() {
     let (provider, dir) = provider();
@@ -2090,6 +2096,7 @@ fn changed_backup_bytes_are_public_and_never_restored_or_discarded() {
         .find(|name| name.to_string_lossy().starts_with(".helm-undo-v1."))
         .expect("backup name")
         .clone();
+    pass_a_file_time_tick();
     fs::write(dir.path().join(&backup_name), b"modified backup bytes")
         .expect("modify backup outside Helm");
 
@@ -2125,6 +2132,7 @@ fn changed_backup_directory_shape_is_public_and_never_restored() {
         .find(|name| name.to_string_lossy().starts_with(".helm-undo-v1."))
         .expect("backup name")
         .clone();
+    pass_a_file_time_tick();
     fs::write(
         dir.path().join(&backup_name).join("added"),
         b"changed shape",
@@ -3250,7 +3258,7 @@ fn scoped_recovery_permission_error_is_typed_and_preserves_everything() {
 
     assert!(matches!(
         provider.discard_undo_backup(&dest, &backup_tag),
-        Err(VfsError::Io { .. })
+        Err(VfsError::AccessDenied { .. })
     ));
     assert_eq!(
         fs::read_dir(dir.path().join("moved"))

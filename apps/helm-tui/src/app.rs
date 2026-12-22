@@ -19896,7 +19896,7 @@ id = "c{id:016x}"
             app.handle_key(KeyEvent::from(KeyCode::Enter)),
             FeedOutcome::Executed { .. }
         ));
-        wait_for_search_total(&mut app, 0);
+        wait_for_search_terminal(&mut app, 0, helm_api::FindOutcome::Exhausted);
         let view = app.search.as_ref().unwrap().last_good.as_ref().unwrap();
         assert_eq!(view.status.outcome, helm_api::FindOutcome::Exhausted);
         assert!(!view.status.coverage.complete);
@@ -20182,7 +20182,7 @@ id = "c{id:016x}"
         let mut page = find_7_5_core_page(&app);
         for _ in 0..50_000 {
             page = find_7_5_core_page(&app);
-            if page.complete {
+            if page.complete && page.outcome != helm_api::FindOutcome::Running {
                 break;
             }
             std::thread::yield_now();

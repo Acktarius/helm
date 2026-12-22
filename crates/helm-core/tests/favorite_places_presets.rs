@@ -906,6 +906,7 @@ fn reused_pair_and_group_tabs_reapply_their_presets_in_place() {
     );
     assert_eq!(marks(&fx.ws), before);
     // Only the new right tab listed anything.
+    wait_pane(&fx.ws, PaneSide::Right);
     let after_pair = fx.provider.calls();
     assert!(after_pair > calls);
 

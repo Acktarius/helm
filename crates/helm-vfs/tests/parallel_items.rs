@@ -196,26 +196,26 @@ fn fake_vfs_is_serial_by_default_and_configurable() {
 
 #[test]
 fn mounted_provider_reports_the_smaller_constituent_for_a_pair() {
-    let root = tempfile::tempdir().expect("tempdir");
-    let local: Arc<dyn VfsProvider + Send + Sync> =
-        Arc::new(LocalProvider::new(root.path().to_path_buf()));
+    // Not a `LocalProvider`: its width follows the computer's processor count.
+    let wide: Arc<dyn VfsProvider + Send + Sync> =
+        Arc::new(FakeVfs::builder().parallel_items(5).build());
     let serial: Arc<dyn VfsProvider + Send + Sync> = Arc::new(FakeVfs::empty());
     let three: Arc<dyn VfsProvider + Send + Sync> =
         Arc::new(FakeVfs::builder().parallel_items(3).build());
-    let (w_local, w_serial, w_three) = (
-        local.parallel_items(),
+    let (w_wide, w_serial, w_three) = (
+        wide.parallel_items(),
         serial.parallel_items(),
         three.parallel_items(),
     );
     // The fixture must discriminate min from max and from "source wins" /
     // "destination wins".
     assert!(
-        w_serial < w_three && w_three < w_local,
-        "{w_serial} {w_three} {w_local}"
+        w_serial < w_three && w_three < w_wide,
+        "{w_serial} {w_three} {w_wide}"
     );
 
     let mut table = MountTable::new();
-    table.mount(vp("/L"), Arc::clone(&local));
+    table.mount(vp("/L"), Arc::clone(&wide));
     table.mount(vp("/S"), Arc::clone(&serial));
     table.mount(vp("/T"), Arc::clone(&three));
     let mounted = MountedProvider::new(table);
@@ -224,13 +224,13 @@ fn mounted_provider_reports_the_smaller_constituent_for_a_pair() {
     let between = |src: &str, dst: &str| provider.parallel_items_between(&vp(src), &vp(dst));
     assert_eq!(
         between("/L/a", "/L/b"),
-        w_local,
+        w_wide,
         "both ends on the wide mount"
     );
-    assert_eq!(between("/L/a", "/S/b"), w_local.min(w_serial));
-    assert_eq!(between("/S/a", "/L/b"), w_serial.min(w_local));
-    assert_eq!(between("/L/a", "/T/b"), w_local.min(w_three));
-    assert_eq!(between("/T/a", "/L/b"), w_three.min(w_local));
+    assert_eq!(between("/L/a", "/S/b"), w_wide.min(w_serial));
+    assert_eq!(between("/S/a", "/L/b"), w_serial.min(w_wide));
+    assert_eq!(between("/L/a", "/T/b"), w_wide.min(w_three));
+    assert_eq!(between("/T/a", "/L/b"), w_three.min(w_wide));
     assert_eq!(between("/T/a", "/T/b"), w_three);
     assert_eq!(
         between("/nowhere/a", "/L/b"),
@@ -245,16 +245,16 @@ fn mounted_provider_reports_the_smaller_constituent_for_a_pair() {
 
     assert_eq!(
         provider.parallel_items(),
-        w_local.min(w_serial).min(w_three),
+        w_wide.min(w_serial).min(w_three),
         "the pathless answer is the conservative minimum over every mount"
     );
 
     let mut wide_only = MountTable::new();
-    wide_only.mount(vp("/L"), Arc::clone(&local));
+    wide_only.mount(vp("/L"), Arc::clone(&wide));
     wide_only.mount(vp("/T"), Arc::clone(&three));
     assert_eq!(
         MountedProvider::new(wide_only).parallel_items(),
-        w_local.min(w_three)
+        w_wide.min(w_three)
     );
 
     assert_eq!(

@@ -309,6 +309,8 @@ fn remote_copy_path_roundtrip_open_tabs_retains_the_usable_saved_address() {
         })
         .expect("saved connection");
     workspace.set_connection_store(store);
+    // The first tab's listing goes on in the background once another is active.
+    settle(&workspace, PaneSide::Left);
     workspace
         .new_tab(PaneSide::Left)
         .expect("duplicate remote tab");

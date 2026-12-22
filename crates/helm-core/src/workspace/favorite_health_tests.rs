@@ -151,25 +151,27 @@ fn successful_saved_connection_favorite_records_after_real_listing_completion() 
     .expect("admit");
     ws.wait_folder_open("remote-good", Duration::from_secs(5))
         .expect("opened");
+    // The listing completes a moment before the recorder can see that it did.
     let until = Instant::now() + Duration::from_secs(5);
-    while !ws
-        .column(PaneSide::Left)
-        .active()
-        .file()
-        .expect("file")
-        .session()
-        .is_complete()
-    {
-        assert!(Instant::now() < until);
+    let loaded = loop {
+        ws.favorite_health_flush_handle()
+            .expect("writer")
+            .flush(Duration::from_secs(5))
+            .expect("drain");
+        let loaded = crate::favorite_state_store::FavoriteStateStore::for_favorites(&store)
+            .load()
+            .expect("state");
+        if !loaded.favorite.is_empty() {
+            break loaded;
+        }
+        assert!(Instant::now() < until, "the open was never recorded");
         std::thread::yield_now();
-    }
-    ws.favorite_health_flush_handle()
-        .expect("writer")
-        .flush(Duration::from_secs(5))
-        .expect("drain");
-    let loaded = crate::favorite_state_store::FavoriteStateStore::for_favorites(&store)
-        .load()
-        .expect("state");
+    };
+    let file = ws.column(PaneSide::Left).active().file().expect("file");
+    assert!(
+        file.session().is_complete(),
+        "recorded only once the listing completed"
+    );
     assert!(loaded.favorite[0]
         .health
         .as_ref()
@@ -234,6 +236,8 @@ fn workspace_remains_available_while_startup_and_real_health_writer_wait_on_os_l
         let mut ws = attached.lock().expect("workspace");
         ws.favorite_health.attach(loaded);
         ws.attach_hotlist_store(store).expect("metadata attach");
+        // Before the message: the test tries this lock as soon as it arrives.
+        drop(ws);
         tx.send(()).expect("attached");
     });
     runtime.wait();

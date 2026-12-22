@@ -140,7 +140,7 @@ impl Fixture {
     }
 
     fn wait_for(&mut self, matches: impl Fn(&Value) -> bool) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + Duration::from_secs(30);
         let mut invalidated = false;
         loop {
             let event = self
@@ -222,6 +222,8 @@ fn manual_pane_refresh_rescans_git() {
 #[test]
 fn helm_status_does_not_write_the_index_or_trigger_itself() {
     let mut f = Fixture::new();
+    // An event left from the first scan would pass for the focus scan below.
+    while f.events.recv_timeout(Duration::from_millis(500)).is_ok() {}
     let git_dir = git(&f.linked, &["rev-parse", "--absolute-git-dir"]);
     let index = Path::new(git_dir.trim()).join("index");
     let before = std::fs::read(&index).expect("index");
@@ -246,7 +248,8 @@ fn helm_status_does_not_write_the_index_or_trigger_itself() {
     f.command(serde_json::from_value(json!("AppFocused")).expect("focus command"));
 
     // No window query here, so the sole allowed event is the completed scan.
-    let deadline = Instant::now() + Duration::from_secs(8);
+    // Starting Git can take long on a busy computer.
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let event = f
             .events

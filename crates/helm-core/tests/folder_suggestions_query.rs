@@ -524,7 +524,11 @@ fn query_bytes(workspace: &Workspace) -> Vec<u8> {
             ..Default::default()
         },
     ] {
-        let window = workspace.folder_search(args).expect("query");
+        let mut window = workspace.folder_search(args).expect("query");
+        // Counts background project look-ups, not anything the query found.
+        if let Some(project) = &mut window.project {
+            project.revision.clear();
+        }
         bytes.extend(serde_json::to_vec(&window).expect("window json"));
     }
     bytes
