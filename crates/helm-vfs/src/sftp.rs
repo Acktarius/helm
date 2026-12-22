@@ -378,7 +378,7 @@ impl VfsProvider for SftpProvider {
         }
         let remote = self.remote_path(path)?;
         let display = path.display();
-        let (file, modified) = self.conn.run_with_reconnect(|| {
+        let (file, facts) = self.conn.run_with_reconnect(|| {
             self.conn.runtime().block_on(async {
                 let guard = self.conn.lock().await?;
                 let state = SftpConnection::session_ref(&guard)?;
@@ -392,13 +392,16 @@ impl VfsProvider for SftpProvider {
                         path: path.display(),
                     });
                 }
-                // A link's own date says nothing about the file behind it.
-                let modified = attrs.mtime.filter(|_| !attrs.is_symlink());
+                // A link's own date and permissions say nothing about the file
+                // behind it.
+                let facts = (!attrs.is_symlink())
+                    .then(|| FileFacts::on_server(attrs.mtime.map(i64::from), attrs.permissions))
+                    .flatten();
                 state
                     .sftp
                     .open(&remote)
                     .await
-                    .map(|file| (file, modified.map(i64::from)))
+                    .map(|file| (file, facts))
                     .map_err(|err| Self::map_sftp_err(err, path))
             })
         })?;
@@ -409,13 +412,31 @@ impl VfsProvider for SftpProvider {
             remote_path: remote,
             path_display: display,
             offset: 0,
-            modified,
+            facts,
         })))
     }
 
     fn watch(&self, path: &VPath) -> Result<crate::provider::WatchStream> {
         let _ = path;
         unsupported("watch")
+    }
+
+    fn folder_mode(&self, path: &VPath) -> Option<u32> {
+        refuse_staging_path(path).ok()?;
+        let remote = self.remote_path(path).ok()?;
+        self.conn
+            .run_with_reconnect(|| {
+                self.conn.runtime().block_on(async {
+                    let guard = self.conn.lock().await?;
+                    let state = SftpConnection::session_ref(&guard)?;
+                    let attrs = state.sftp.symlink_metadata(&remote).await;
+                    let attrs = attrs.map_err(|err| Self::map_sftp_err(err, path))?;
+                    let mode = attrs.permissions.filter(|_| attrs.is_dir());
+                    // Zero: the server does not know.
+                    Ok(mode.map(|mode| mode & 0o777).filter(|&mode| mode != 0))
+                })
+            })
+            .ok()?
     }
 
     fn set_attributes(&self, path: &VPath, req: &SetAttributesRequest) -> Result<()> {
@@ -574,6 +595,7 @@ impl VfsProvider for SftpProvider {
             path_display: display,
             offset: 0,
             no_replace: opts.no_replace,
+            facts: None,
         })))
     }
 
@@ -1077,7 +1099,8 @@ struct SftpReadSource {
     path_display: String,
     offset: u64,
     /// Unix seconds, as the server reported it when the file was opened.
-    modified: Option<i64>,
+    /// Date and permissions, when the server told them.
+    facts: Option<FileFacts>,
 }
 
 impl SftpReadSource {
@@ -1142,7 +1165,7 @@ impl ReadSource for SftpReadSource {
     }
 
     fn file_facts(&self) -> Option<FileFacts> {
-        FileFacts::modified_at(self.modified?)
+        self.facts
     }
 }
 
@@ -1156,9 +1179,35 @@ struct SftpWriteSink {
     /// [`WriteOptions::no_replace`]: publish with a plain (non-replacing)
     /// rename and report an occupant as [`VfsError::AlreadyExists`].
     no_replace: bool,
+    /// Date and permissions the published file gets.
+    facts: Option<FileFacts>,
 }
 
 impl SftpWriteSink {
+    /// Give the staged file `mode` and `modified`. Best effort: a server may
+    /// refuse either, and the bytes matter more.
+    async fn set_staged_facts(&self, mode: Option<u32>, modified: Option<u64>) {
+        let mut attrs = russh_sftp::protocol::FileAttributes::empty();
+        attrs.permissions = mode;
+        attrs.mtime = modified.and_then(|seconds| u32::try_from(seconds).ok());
+        if attrs.mtime.is_some() {
+            // The protocol sends both times or neither.
+            let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+            attrs.atime = u32::try_from(now.as_secs()).ok();
+        }
+        let sftp = {
+            let Ok(guard) = self.conn.lock().await else {
+                return;
+            };
+            let Ok(state) = SftpConnection::session_ref(&guard) else {
+                return;
+            };
+            Arc::clone(&state.sftp)
+        };
+        let set = sftp.set_metadata(&self.staging_remote, attrs);
+        let _ = timeout(SFTP_CHUNK_IO_TIMEOUT, set).await;
+    }
+
     fn write_chunk_once(&mut self, buf: &[u8]) -> Result<usize> {
         let path = self.path_display.clone();
         self.conn.runtime().block_on(async {
@@ -1288,6 +1337,11 @@ impl SftpWriteSink {
             Arc::clone(&state.sftp)
         };
 
+        if let Some(facts) = self.facts {
+            self.set_staged_facts(facts.mode(), facts.modified_seconds())
+                .await;
+        }
+
         if self.no_replace {
             return publish_no_replace(&sftp, path_display, staging, dest).await;
         }
@@ -1387,6 +1441,17 @@ impl SftpWriteSink {
 }
 
 impl WriteSink for SftpWriteSink {
+    fn carry_file_facts(&mut self, facts: FileFacts) {
+        self.facts = Some(facts);
+        if let Some(mode) = facts.mode().filter(|_| self.offset == 0) {
+            // Private before the first byte. The owner keeps access until the
+            // file is published: a dropped connection reopens it.
+            self.conn
+                .runtime()
+                .block_on(self.set_staged_facts(Some(mode | 0o600), None));
+        }
+    }
+
     fn write_chunk(&mut self, buf: &[u8]) -> Result<usize> {
         let accepted = match self.write_chunk_once(buf) {
             Ok(n) => n,
@@ -1438,7 +1503,7 @@ impl WriteSink for SftpWriteSink {
             remote_path: self.staging_remote.clone(),
             path_display: self.path_display.clone(),
             offset: 0,
-            modified: None,
+            facts: None,
         };
         let verdict = check(&mut reader);
         let close = self.conn.runtime().block_on(await_io(

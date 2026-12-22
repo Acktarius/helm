@@ -3965,6 +3965,14 @@ impl VfsProvider for LocalProvider {
         }
     }
 
+    #[cfg(unix)]
+    fn folder_mode(&self, path: &VPath) -> Option<u32> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let meta = fs::symlink_metadata(self.resolve(path).ok()?).ok()?;
+        meta.is_dir().then(|| meta.permissions().mode() & 0o777)
+    }
+
     fn mkdir(&self, path: &VPath) -> Result<()> {
         let _guard = self.lock_mutations_shared()?;
         let real = self.resolve(path)?;

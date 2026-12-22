@@ -130,6 +130,104 @@ fn sftp_to_local_copy_settles_with_matching_bytes() {
     assert_eq!(copied.mtime, dated.mtime, "a download keeps the date (F3)");
 }
 
+/// F125: a private file or folder copied from one server to another stays
+/// private and a program stays runnable, also when a Windows machine copies.
+/// The date travels too.
+#[test]
+fn a_copy_between_servers_keeps_permissions_and_dates() {
+    let from = FixtureServer::start(&[(
+        "work",
+        FixtureNode::Dir(&[
+            ("secret.txt", FixtureNode::File(b"secret")),
+            ("tool.sh", FixtureNode::File(b"tool")),
+            ("empty", FixtureNode::File(b"")),
+        ]),
+    )]);
+    let to = FixtureServer::start(&[]);
+    let mut table = MountTable::new();
+    table.mount(vp("/from"), Arc::new(from.connect_provider()));
+    table.mount(vp("/to"), Arc::new(to.connect_provider()));
+    let vfs = MountedProvider::new(table).as_provider();
+    let modes = [
+        ("work", 0o700),
+        ("work/secret.txt", 0o600),
+        ("work/tool.sh", 0o755),
+        ("work/empty", 0o440),
+    ];
+    for (path, mode) in modes {
+        let facts = helm_vfs::SetAttributesRequest {
+            mtime: Some(1_000_000_000),
+            posix_mode: Some(mode),
+            ..Default::default()
+        };
+        vfs.set_attributes(&vp(&format!("/from/{path}")), &facts)
+            .expect("set up the source");
+    }
+
+    let engine = Engine::new(Arc::clone(&vfs), |_| {});
+    let id = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![vp("/from/work")],
+                destination: vp("/to"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit");
+    assert_eq!(engine.wait(id), Some(JobState::Completed));
+
+    for (path, mode) in modes {
+        assert_eq!(to.posix_mode_of(path), Some(mode), "{path}");
+    }
+    assert_eq!(read_bytes(vfs.as_ref(), "/to/work/secret.txt"), b"secret");
+    let copied = vfs.metadata(&vp("/to/work/secret.txt")).expect("metadata");
+    assert_eq!(copied.mtime, Some(1_000_000_000));
+}
+
+/// F125: the same between a server and this computer, both ways.
+#[cfg(unix)]
+#[test]
+fn downloads_and_uploads_keep_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let local = tempfile::tempdir().expect("local tempdir");
+    let server = FixtureServer::start(&[(
+        "work",
+        FixtureNode::Dir(&[("secret.txt", FixtureNode::File(b"secret"))]),
+    )]);
+    let vfs = cross_mount(local.path(), &server);
+    for (path, mode) in [("/remote/work", 0o750), ("/remote/work/secret.txt", 0o600)] {
+        let mode = helm_vfs::SetAttributesRequest {
+            posix_mode: Some(mode),
+            ..Default::default()
+        };
+        vfs.set_attributes(&vp(path), &mode).expect("set up");
+    }
+    let engine = Engine::new(Arc::clone(&vfs), |_| {});
+    let copy = |source: &str, destination: &str| {
+        let request = JobRequest::Copy {
+            sources: vec![vp(source)],
+            destination: vp(destination),
+        };
+        let id = engine
+            .submit(JobSpec::new(request, ConflictPolicy::Fail))
+            .expect("submit");
+        assert_eq!(engine.wait(id), Some(JobState::Completed));
+    };
+    copy("/remote/work", "/local");
+    let mode_of = |path: &str| {
+        let meta = std::fs::metadata(local.path().join(path)).expect("downloaded");
+        meta.permissions().mode() & 0o777
+    };
+    assert_eq!(mode_of("work"), 0o750);
+    assert_eq!(mode_of("work/secret.txt"), 0o600);
+
+    std::fs::rename(local.path().join("work"), local.path().join("back")).expect("rename");
+    copy("/local/back", "/remote");
+    assert_eq!(server.posix_mode_of("back"), Some(0o750));
+    assert_eq!(server.posix_mode_of("back/secret.txt"), Some(0o600));
+}
+
 /// Engine Local→SFTP copy survives a fixture disconnect that lands mid-transfer.
 ///
 /// Payload is sized from [`PROGRESS_STEP`] (engine mid-item progress cadence),

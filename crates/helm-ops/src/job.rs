@@ -754,6 +754,21 @@ impl PlanItem {
         }
     }
 
+    /// Give the folder this item creates the permissions of the one it copies.
+    ///
+    /// The owner keeps full access, or the copy could not be filled.
+    // ponytail: a folder its owner may not write stays writable in the copy;
+    // restoring that bit needs a step after the folder's last child.
+    pub(crate) fn with_folder_mode(mut self, mode: Option<u32>) -> Self {
+        self.payload = mode.map(|mode| {
+            Box::new(ItemPayload::Attributes(helm_vfs::SetAttributesRequest {
+                posix_mode: Some(mode & 0o777 | 0o700),
+                ..Default::default()
+            }))
+        });
+        self
+    }
+
     /// Copy `source` to `target`, `bytes` long.
     pub fn copy_file(source: VPath, target: VPath, bytes: u64) -> Self {
         Self {
@@ -1102,7 +1117,8 @@ impl PlanItem {
         }
     }
 
-    /// Attribute patch carried by [`ItemAction::SetAttributes`], if any.
+    /// Attribute patch carried by [`ItemAction::SetAttributes`], or the
+    /// permissions of a copied folder, if any.
     pub fn attributes(&self) -> Option<helm_vfs::SetAttributesRequest> {
         match self.payload.as_deref() {
             Some(ItemPayload::Attributes(attrs)) => Some(*attrs),

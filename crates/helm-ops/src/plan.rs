@@ -862,7 +862,10 @@ impl FilteredScan<'_> {
                         source: source.clone(),
                         item_index: self.items.len(),
                     });
-                    self.items.push(PlanItem::ensure_dir(target.clone()));
+                    self.items.push(
+                        PlanItem::ensure_dir(target.clone())
+                            .with_folder_mode(self.provider.folder_mode(&source)),
+                    );
                     for entry in entries.into_iter().rev() {
                         let mut child_source = source.clone();
                         let mut child_target = target.clone();
@@ -1416,7 +1419,10 @@ fn scan_copy_to_with(
     // sibling directories (enabling full 256-item parallel copy batches).
     // Both width-1 and width>1 produce the exact same item order.
     let target_absent = occupant.is_none();
-    items.push(collided(PlanItem::ensure_dir(target.clone()), occupant));
+    items.push(collided(
+        PlanItem::ensure_dir(target.clone()).with_folder_mode(provider.folder_mode(source)),
+        occupant,
+    ));
     let mut level = vec![(source.clone(), target, target_absent)];
     while !level.is_empty() {
         if stop() {
@@ -1476,7 +1482,8 @@ fn scan_copy_to_with(
                         let occupant = probe(entry.name.as_os_str(), &child_target);
                         let child_absent = occupant.is_none();
                         level_dirs.push(collided(
-                            PlanItem::ensure_dir(child_target.clone()),
+                            PlanItem::ensure_dir(child_target.clone())
+                                .with_folder_mode(provider.folder_mode(&child_source)),
                             occupant,
                         ));
                         next_level.push((child_source, child_target, child_absent));
@@ -2177,7 +2184,10 @@ pub(crate) fn expand_move(
     }
 
     let target_absent = occupant.is_none();
-    items.push(collided(PlanItem::ensure_dir(target.clone()), occupant));
+    items.push(collided(
+        PlanItem::ensure_dir(target.clone()).with_folder_mode(provider.folder_mode(source)),
+        occupant,
+    ));
     removals_pre_order.push(
         PlanItem::remove(source.clone(), meta.size)
             .as_directory()
@@ -2204,7 +2214,8 @@ pub(crate) fn expand_move(
                     let child_occupant = probe(&child_target);
                     let child_absent = absent || child_occupant.is_none();
                     items.push(collided(
-                        PlanItem::ensure_dir(child_target.clone()),
+                        PlanItem::ensure_dir(child_target.clone())
+                            .with_folder_mode(provider.folder_mode(&child_source)),
                         child_occupant,
                     ));
                     removals_pre_order.push(

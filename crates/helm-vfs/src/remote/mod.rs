@@ -222,7 +222,7 @@ impl ReadSource for Download {
     }
 
     fn file_facts(&self) -> Option<FileFacts> {
-        FileFacts::modified_at(self.info.mtime?)
+        FileFacts::on_server(self.info.mtime, None)
     }
 }
 

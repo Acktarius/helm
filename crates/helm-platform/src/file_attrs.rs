@@ -52,7 +52,8 @@ pub struct FileFacts {
     modified: Option<std::time::SystemTime>,
     #[cfg(windows)]
     flags: u32,
-    #[cfg(unix)]
+    /// Known on every platform: a Windows machine can copy from one Unix
+    /// server to another.
     mode: Option<u32>,
 }
 
@@ -64,22 +65,39 @@ impl FileFacts {
             flags: windows_impl::carried_flags(source),
             #[cfg(unix)]
             mode: Some(std::os::unix::fs::PermissionsExt::mode(&source.permissions()) & 0o777),
+            #[cfg(not(unix))]
+            mode: None,
         }
     }
 
-    /// A source that reports only a time, in Unix seconds: a file on a server.
-    /// Zero is what servers send when they do not know, not a date in 1970.
-    pub fn modified_at(unix_seconds: i64) -> Option<Self> {
-        let since_epoch = u64::try_from(unix_seconds).ok().filter(|&s| s != 0)?;
-        let modified =
-            std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(since_epoch))?;
-        Some(Self {
-            modified: Some(modified),
+    /// A file on a server: its time in Unix seconds and its Unix permissions,
+    /// as far as the server tells them. Zero is what servers send when they do
+    /// not know, not a date in 1970 or a file nobody may open.
+    pub fn on_server(modified: Option<i64>, mode: Option<u32>) -> Option<Self> {
+        let modified = modified
+            .and_then(|seconds| u64::try_from(seconds).ok())
+            .filter(|&seconds| seconds != 0)
+            .and_then(|seconds| {
+                std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds))
+            });
+        let mode = mode.map(|mode| mode & 0o777).filter(|&mode| mode != 0);
+        (modified.is_some() || mode.is_some()).then_some(Self {
+            modified,
             #[cfg(windows)]
             flags: 0,
-            #[cfg(unix)]
-            mode: None,
+            mode,
         })
+    }
+
+    /// The modified time in Unix seconds, for a copy on a server.
+    pub fn modified_seconds(&self) -> Option<u64> {
+        let since_epoch = self.modified?.duration_since(std::time::UNIX_EPOCH);
+        since_epoch.ok().map(|time| time.as_secs())
+    }
+
+    /// The Unix permissions (`0o777`), when the source has them.
+    pub fn mode(&self) -> Option<u32> {
+        self.mode
     }
 
     /// Options that create the copy as a new file. On Unix it is never open to

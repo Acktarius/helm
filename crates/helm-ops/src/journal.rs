@@ -1991,6 +1991,8 @@ struct ExpandedItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expected_source_kind: Option<MoveLeafKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    attributes: Option<AttributesRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     move_destination: Option<PathRecord>,
 }
 
@@ -4506,6 +4508,7 @@ impl Journal {
             items: items
                 .iter()
                 .map(|item| ExpandedItem {
+                    attributes: item.attributes().map(AttributesRecord::of),
                     action: item.action(),
                     source: item.source().map(PathRecord::of),
                     target: PathRecord::of(item.target()),
@@ -6260,7 +6263,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                                 item.bytes,
                                 item.guarded,
                                 item.is_dir,
-                                None,
+                                item.attributes,
                                 None,
                                 None,
                                 None,
@@ -7458,8 +7461,10 @@ fn rebuild(
 ) -> PlanItem {
     let target = target.to_vpath();
     let item = match action {
-        ItemAction::CreateDir => PlanItem::create_dir(target),
-        ItemAction::EnsureDir => PlanItem::ensure_dir(target),
+        ItemAction::CreateDir => PlanItem::create_dir(target)
+            .with_folder_mode(attributes.and_then(|a| a.to_request().posix_mode)),
+        ItemAction::EnsureDir => PlanItem::ensure_dir(target)
+            .with_folder_mode(attributes.and_then(|a| a.to_request().posix_mode)),
         ItemAction::CreateLink { kind, relative } => PlanItem::create_link(
             source.map_or_else(empty_path, PathRecord::to_vpath),
             target,
@@ -7879,6 +7884,41 @@ mod tests {
             },
             items,
         )
+    }
+
+    /// A copy or a move between drives resumed after a restart still knows
+    /// the permissions of the folders it has to make (F124).
+    #[test]
+    fn a_folder_keeps_its_planned_permissions_across_a_restart() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("queue.jsonl");
+        let mut journal = Journal::open(&path).expect("open");
+        let (request, mut items) = copy_of(&["a".to_owned()]);
+        let folder = |name: &str, mode| {
+            PlanItem::ensure_dir(VPath::parse(name).expect("path")).with_folder_mode(mode)
+        };
+        items.push(folder("/dst/open", None));
+        items.push(folder("/dst/private", Some(0o700)));
+        let id = JobId::new(1);
+        journal
+            .submitted(
+                id,
+                &request,
+                ConflictPolicy::Fail,
+                ErrorPolicy::Continue,
+                &items,
+            )
+            .expect("submit");
+        journal
+            .expanded(id, 0, &[folder("/dst/expanded", Some(0o550))])
+            .expect("expand");
+        let replay = fold(read_records(&path, None).expect("journal").records);
+        let modes: Vec<_> = replay.jobs[0]
+            .items
+            .iter()
+            .map(|item| item.attributes().and_then(|a| a.posix_mode))
+            .collect();
+        assert_eq!(modes, [Some(0o750), None, Some(0o700)]);
     }
 
     #[test]

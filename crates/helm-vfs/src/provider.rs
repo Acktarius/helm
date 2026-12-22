@@ -2720,6 +2720,15 @@ pub trait VfsProvider {
         unsupported("mkdir")
     }
 
+    /// Permission bits (`0o777`) of the folder at `path`, for a copy to carry.
+    ///
+    /// `None` where the provider keeps none or cannot tell cheaply: the copied
+    /// folder then gets the destination's defaults.
+    fn folder_mode(&self, path: &VPath) -> Option<u32> {
+        let _ = path;
+        None
+    }
+
     /// Delete `path` according to `mode`.
     ///
     /// [`DeleteMode::Single`] removes a file, a symlink, or an **empty**

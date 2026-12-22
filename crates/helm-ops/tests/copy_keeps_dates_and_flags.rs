@@ -208,6 +208,79 @@ fn undoing_a_copy_removes_its_read_only_files_too() {
     assert_eq!(left, 0, "undo removed every copy");
 }
 
+/// F124: the files inside kept theirs, the folder itself was open to everyone.
+#[cfg(unix)]
+#[test]
+fn folders_keep_their_permissions_and_an_existing_one_keeps_its_own() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let chmod = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    // The second is what the copy gets: its owner must be able to fill it.
+    let folders = [
+        ("tree", 0o700, 0o700),
+        ("tree/shared", 0o775, 0o775),
+        ("tree/shared/secret", 0o710, 0o710),
+        ("tree/locked", 0o555, 0o755),
+        ("tree/merged", 0o777, 0o700),
+    ];
+    for (way, moves, options) in [
+        ("copy", false, TransferOptions::default()),
+        ("verified copy", false, verified()),
+        ("move", true, TransferOptions::default()),
+    ] {
+        let fixture = Fixture::new();
+        let (from, to) = (fixture.from.path(), fixture.to.path());
+        for (name, ..) in folders {
+            fs::create_dir(from.join(name)).unwrap();
+            fs::write(from.join(name).join("file"), name).unwrap();
+        }
+        if !moves {
+            // Already there, and private: a merge must not open it.
+            fs::create_dir_all(to.join("tree/merged")).unwrap();
+            chmod(&to.join("tree/merged"), 0o700);
+            chmod(&to.join("tree"), 0o700);
+        }
+        for (name, source, _) in folders {
+            // A folder its owner may not write cannot be emptied by a move.
+            chmod(
+                &from.join(name),
+                if moves { source | 0o700 } else { source },
+            );
+        }
+        let sources = vec![VPath::parse("/from/tree").unwrap()];
+        let destination = VPath::parse("/to").unwrap();
+        let request = if moves {
+            JobRequest::Move {
+                sources,
+                destination,
+            }
+        } else {
+            JobRequest::Copy {
+                sources,
+                destination,
+            }
+        };
+        assert_eq!(fixture.run(request, options), Some(JobState::Completed));
+        for (name, source, copied) in folders {
+            let want = if moves { source | 0o700 } else { copied };
+            assert_eq!(mode(&to.join(name)), want, "{way}: {name}");
+            assert_eq!(
+                fs::read_to_string(to.join(name).join("file")).unwrap(),
+                name
+            );
+        }
+        if !moves {
+            chmod(&from.join("tree/locked"), 0o755);
+            let undo = fixture.engine.submit_undo().expect("undo");
+            assert_eq!(fixture.engine.wait(undo), Some(JobState::Completed));
+            assert!(!to.join("tree/shared").exists(), "{way}: undo removes it");
+        }
+    }
+}
+
 #[test]
 fn a_move_to_another_drive_keeps_them_and_removes_the_sources() {
     for (way, options) in [

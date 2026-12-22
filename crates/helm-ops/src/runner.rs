@@ -1976,6 +1976,16 @@ fn remove_entry(item: &PlanItem, ctx: &ItemContext<'_>) -> Result<(), VfsError> 
         })
 }
 
+/// Create the folder `item` stands for at `target`, with the permissions of the
+/// one it copies. Best effort like a file's: not every medium keeps them.
+fn make_directory(item: &PlanItem, target: &VPath, ctx: &ItemContext<'_>) -> Result<(), VfsError> {
+    ctx.provider.mkdir(target)?;
+    if let Some(attributes) = item.attributes() {
+        let _ = ctx.provider.set_attributes(target, &attributes);
+    }
+    Ok(())
+}
+
 fn replace_file_with_directory(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
     if let Err(error) = ctx.provider.delete(item.target(), DeleteMode::Single) {
         return Executed::Failed(error);
@@ -1986,7 +1996,7 @@ fn replace_file_with_directory(item: &PlanItem, ctx: &ItemContext<'_>) -> Execut
             item.target().display()
         ),
     }];
-    match ctx.provider.mkdir(item.target()) {
+    match make_directory(item, item.target(), ctx) {
         Ok(()) => Executed::Done {
             bytes: 0,
             mutations,
@@ -2006,7 +2016,7 @@ fn execute_create_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
             Resolution::Refuse => Executed::ConflictFailed(VfsError::AlreadyExists {
                 path: item.target().display(),
             }),
-            Resolution::Beside(alternative) => match ctx.provider.mkdir(&alternative) {
+            Resolution::Beside(alternative) => match make_directory(item, &alternative, ctx) {
                 Ok(()) => Executed::Done {
                     bytes: 0,
                     mutations: created_directory_facts(&alternative, ctx),
@@ -2049,7 +2059,7 @@ fn execute_create_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
             }
         };
     }
-    match ctx.provider.mkdir(item.target()) {
+    match make_directory(item, item.target(), ctx) {
         Ok(()) => Executed::Done {
             bytes: 0,
             mutations: created_directory_facts(item.target(), ctx),
@@ -2068,7 +2078,7 @@ fn execute_ensure_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
     // Planned-free fast path: try `mkdir` directly without a pre-stat, falling
     // back to occupant inspection only when something already exists.
     if item.collision().is_none() {
-        match ctx.provider.mkdir(item.target()) {
+        match make_directory(item, item.target(), ctx) {
             Ok(()) => {
                 return Executed::Done {
                     bytes: 0,
@@ -2099,7 +2109,7 @@ fn execute_ensure_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
             Resolution::Refuse => Executed::ConflictFailed(VfsError::AlreadyExists {
                 path: item.target().display(),
             }),
-            Resolution::Beside(alternative) => match ctx.provider.mkdir(&alternative) {
+            Resolution::Beside(alternative) => match make_directory(item, &alternative, ctx) {
                 Ok(()) => Executed::Done {
                     bytes: 0,
                     mutations: created_or_unavailable(
@@ -2111,7 +2121,7 @@ fn execute_ensure_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
             },
             Resolution::Proceed => replace_file_with_directory(item, ctx),
         },
-        None => match ctx.provider.mkdir(item.target()) {
+        None => match make_directory(item, item.target(), ctx) {
             Ok(()) => Executed::Done {
                 bytes: 0,
                 mutations: created_or_unavailable(
@@ -2929,12 +2939,10 @@ fn copy_bytes_generic(
     let mut source_hash = verify.map(|_| Sha256Hasher::new());
     let mut moved: u64 = 0;
     let mut announced: u64 = 0;
-    // On Unix the permissions come first as well: a private file must not be
-    // open to others while its bytes arrive.
-    if cfg!(unix) {
-        if let Some(facts) = reader.file_facts() {
-            writer.carry_file_facts(facts);
-        }
+    // Unix permissions come first as well: a private file must not be open to
+    // others while its bytes arrive.
+    if let Some(facts) = reader.file_facts().filter(|facts| facts.mode().is_some()) {
+        writer.carry_file_facts(facts);
     }
     loop {
         // Between chunks, never inside a write: interrupting a write

@@ -1401,6 +1401,11 @@ impl VfsProvider for MountedProvider {
         provider.restore_backup_if_proof_matches(&relative, backup, proof, rollback_tag)
     }
 
+    fn folder_mode(&self, path: &VPath) -> Option<u32> {
+        let (provider, relative) = self.route(path).ok()?;
+        provider.folder_mode(&relative)
+    }
+
     fn mkdir(&self, path: &VPath) -> Result<()> {
         let (provider, relative) = self.route(path)?;
         provider

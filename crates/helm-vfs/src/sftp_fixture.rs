@@ -958,6 +958,14 @@ impl russh_sftp::server::Handler for FsSftp {
         let from = self.resolve(&oldpath)?;
         let to = self.resolve(&newpath)?;
         fs::rename(&from, &to).map_err(map_io)?;
+        // The simulated permissions move with the file.
+        #[cfg(not(unix))]
+        {
+            let mut modes = self.posix_modes.lock().expect("posix_modes lock");
+            if let Some(mode) = modes.remove(&from) {
+                modes.insert(to.canonicalize().map_err(map_io)?, mode);
+            }
+        }
         Ok(Self::ok(id))
     }
 }
