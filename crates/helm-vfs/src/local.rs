@@ -617,14 +617,17 @@ fn windows_directory_identity(
 #[cfg(windows)]
 fn current_relocation_identity(path: &Path, vpath: &VPath) -> Result<Option<String>> {
     match helm_platform::fs_no_follow::entry_identity(path) {
-        Ok([volume, low, high, birth]) => Ok(Some(format!(
-            "local-windows-fileid-v1:{volume:016x}:{high:016x}{low:016x}:{birth:016x}"
-        ))),
+        Ok(identity) => Ok(Some(windows_relocation_token(identity))),
         Err(error) if error.kind() == io::ErrorKind::Unsupported => Err(VfsError::Unsupported {
             op: "capture_relocation_identity",
         }),
         Err(error) => Err(map_io_error(&error, vpath)),
     }
+}
+
+#[cfg(windows)]
+fn windows_relocation_token([volume, low, high, birth]: [u64; 4]) -> String {
+    format!("local-windows-fileid-v1:{volume:016x}:{high:016x}{low:016x}:{birth:016x}")
 }
 
 #[cfg(windows)]
@@ -988,6 +991,17 @@ impl BoundRoot {
             let _ = path;
             StrongPathGeometry::Unsupported
         }
+    }
+
+    /// The relocation identity of the entry at `real` when no link leads to it:
+    /// one open instead of a look at every folder above. `None` only means that
+    /// this cannot tell.
+    #[cfg(windows)]
+    fn relocation_identity_in_place(&self, real: &Path) -> Option<String> {
+        let (identity, in_place) =
+            helm_platform::fs_no_follow::entry_identity_in_place(real).ok()?;
+        (in_place && self.ntfs && identity[0] == self.accepted_directory.device)
+            .then(|| windows_relocation_token(identity))
     }
 
     pub(crate) fn strong_path_supported(&self, path: &VPath) -> bool {
@@ -2786,6 +2800,73 @@ impl LocalProvider {
         Ok(())
     }
 
+    /// The guarded relocation in one step: Windows can rename the very entry
+    /// whose identity was checked, whatever happens to its name meanwhile, so
+    /// nothing has to be set aside first.
+    ///
+    /// `None` leaves the entry alone and the answer to
+    /// [`Self::relocate_if_identity_matches_impl`].
+    #[cfg(windows)]
+    fn relocate_open_if_identity_matches(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        identity: &str,
+    ) -> Option<()> {
+        if from.segments().is_empty() || to.segments().is_empty() || is_descendant(from, to) {
+            return None;
+        }
+        let bound_root = self.bind_root().ok().filter(|root| root.ntfs)?;
+        let (real_from, real_to) = (bound_root.resolve(from).ok()?, bound_root.resolve(to).ok()?);
+        let _guard = self.lock_mutations().ok()?;
+        bound_root.revalidate().ok()?;
+        let (entry, _, current) = helm_platform::fs_no_follow::open_for_rename(&real_from).ok()?;
+        let current = current.filter(|id| id[0] == bound_root.accepted_directory.device)?;
+        if windows_relocation_token(current) != identity
+            || !helm_platform::fs_no_follow::opened_in_place(&entry, &real_from)
+            || !bound_root.strong_path_supported(to)
+        {
+            return None;
+        }
+        helm_platform::rename_open_handle_no_replace(&entry, &real_to).ok()
+    }
+
+    /// The guarded delete in one step. Windows can keep everyone else from
+    /// changing or replacing an entry while its proof is checked, and then
+    /// delete that very entry, so nothing has to be set aside first.
+    ///
+    /// `None` leaves the entry alone and the answer to
+    /// [`Self::delete_if_proof_matches_prevalidated`]: the proof does not match,
+    /// another program has the entry open, it is read-only, a link or behind
+    /// one, or a folder with something in it.
+    #[cfg(windows)]
+    fn delete_locked_if_proof_matches(
+        &self,
+        path: &VPath,
+        mode: DeleteMode,
+        proof: &MutationProof,
+    ) -> Option<()> {
+        let bound_root = self.bind_root().ok().filter(|root| root.ntfs)?;
+        if mode == DeleteMode::Recursive || path.segments().is_empty() {
+            return None;
+        }
+        let real = bound_root.resolve(path).ok()?;
+        let entry = helm_platform::locked_file::open_for_delete(&real).ok()?;
+        if mode == DeleteMode::EmptyDirectory && !entry.metadata().ok()?.is_dir() {
+            return None;
+        }
+        // Windows refuses to move the folders above an open file, so this stays
+        // true. The proof names the drive, which `opened_in_place` relies on.
+        if crate::local_undo::locked_entry_proof(&entry, &real, path)? != *proof
+            || !helm_platform::fs_no_follow::opened_in_place(&entry, &real)
+        {
+            return None;
+        }
+        let _guard = self.lock_mutations_shared().ok()?;
+        bound_root.revalidate().ok()?;
+        helm_platform::locked_file::delete_open(entry).ok()
+    }
+
     fn delete_if_proof_matches_prevalidated(
         &self,
         bound_root: &BoundRoot,
@@ -3628,6 +3709,9 @@ impl VfsProvider for LocalProvider {
                     continue;
                 }
             };
+            if let Err(err) = crate::local_write::discard_unfinished(&real, dest) {
+                first_err.get_or_insert(err);
+            }
             if let Some(parent) = real.parent() {
                 by_parent
                     .entry(parent.to_path_buf())
@@ -3670,6 +3754,12 @@ impl VfsProvider for LocalProvider {
         }
         #[cfg(windows)]
         {
+            let bound_root = self.bind_root()?;
+            if let Some(identity) =
+                bound_root.relocation_identity_in_place(&bound_root.resolve(path)?)
+            {
+                return Ok(identity);
+            }
             let bound_root =
                 self.bind_strong_path(path, "capture_relocation_identity", false, false)?;
             let identity = current_relocation_identity(&bound_root.resolve(path)?, path)?.ok_or(
@@ -3690,6 +3780,14 @@ impl VfsProvider for LocalProvider {
     }
 
     fn mutation_proof_matches(&self, path: &VPath, proof: &MutationProof) -> Result<bool> {
+        #[cfg(windows)]
+        if let Ok(root) = self.bind_root() {
+            if root.ntfs
+                && crate::local_undo::file_proof_matches_in_place(&root.resolve(path)?, proof)
+            {
+                return Ok(true);
+            }
+        }
         let bound_root = self.bind_strong_path(path, "mutation_proof_matches", false, false)?;
         let real = bound_root.resolve(path)?;
         let matches = crate::local_undo::mutation_proof_matches(&real, path, proof)?;
@@ -3749,6 +3847,13 @@ impl VfsProvider for LocalProvider {
         proof: &MutationProof,
         tag: &UndoBackupTag,
     ) -> Result<GuardedDeleteOutcome> {
+        #[cfg(windows)]
+        if self
+            .delete_locked_if_proof_matches(path, mode, proof)
+            .is_some()
+        {
+            return Ok(GuardedDeleteOutcome::Deleted);
+        }
         let bound_root = self.bind_strong_path(path, "delete_if_proof_matches", false, false)?;
         if mode == DeleteMode::Recursive {
             return Err(VfsError::Unsupported {
@@ -3792,6 +3897,13 @@ impl VfsProvider for LocalProvider {
                 current[3],
             )
             .map_err(|error| map_io_error(&error, to))?;
+            return Ok(GuardedRelocationOutcome::Relocated);
+        }
+        #[cfg(windows)]
+        if self
+            .relocate_open_if_identity_matches(from, to, identity)
+            .is_some()
+        {
             return Ok(GuardedRelocationOutcome::Relocated);
         }
         #[cfg(any(target_os = "linux", windows))]
@@ -3848,14 +3960,14 @@ impl VfsProvider for LocalProvider {
             let Ok(bound_root) = self.bind_root() else {
                 return false;
             };
+            let Ok(real) = bound_root.resolve(from) else {
+                return false;
+            };
             helm_platform::rename_no_replace_supported()
-                && bound_root.strong_path_supported(from)
                 && bound_root.strong_path_supported(to)
-                && bound_root
-                    .resolve(from)
-                    .ok()
-                    .and_then(|path| current_relocation_identity(&path, from).ok().flatten())
-                    .is_some()
+                && (bound_root.relocation_identity_in_place(&real).is_some()
+                    || bound_root.strong_path_supported(from)
+                        && current_relocation_identity(&real, from).is_ok_and(|id| id.is_some()))
         }
         #[cfg(target_os = "macos")]
         {
@@ -7742,7 +7854,7 @@ mod windows_bulk_listing_tests {
 
         fs::write(src.join("a.txt"), b"alpha").unwrap();
         fs::write(src.join("b.txt"), b"beta").unwrap();
-        fs::write(src.join("big.bin"), vec![0xABu8; 80 * 1024]).unwrap();
+        fs::write(src.join("big.bin"), vec![0xABu8; 300 * 1024]).unwrap();
         fs::write(src.join("existing.txt"), b"new").unwrap();
         fs::write(dst.join("existing.txt"), b"old").unwrap();
 

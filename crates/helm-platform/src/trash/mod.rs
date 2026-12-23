@@ -214,6 +214,10 @@ pub trait Trash: Send + Sync {
         out
     }
 
+    /// Tell the desktop about changes it has not heard of yet. A backend may
+    /// hold such messages back while many items change; call this at the end.
+    fn announce_changes(&self) {}
+
     /// Optional inventory port view of this trash backend.
     fn inventory(&self) -> Option<&dyn TrashInventory> {
         None
@@ -291,6 +295,11 @@ impl Trash for OsTrash {
         {
             paths.iter().map(|path| self.move_to_trash(path)).collect()
         }
+    }
+
+    #[cfg(windows)]
+    fn announce_changes(&self) {
+        windows_recycle::announce_changes();
     }
 
     fn restore(&self, receipt: &TrashReceipt) -> Result<(), TrashRestoreError> {

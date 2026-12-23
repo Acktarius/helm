@@ -49,9 +49,9 @@ pub struct WindowsAttrs {
 /// as the copy may belong to someone else.
 #[derive(Debug, Clone, Copy)]
 pub struct FileFacts {
-    modified: Option<std::time::SystemTime>,
+    pub(crate) modified: Option<std::time::SystemTime>,
     #[cfg(windows)]
-    flags: u32,
+    pub(crate) flags: u32,
     /// Known on every platform: a Windows machine can copy from one Unix
     /// server to another.
     mode: Option<u32>,

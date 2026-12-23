@@ -89,6 +89,9 @@ pub(crate) enum PublishTestEvent {
     Rename,
     /// A direct-new-file write completed in place without staging or rename (ADR-0197).
     DirectComplete,
+    /// A copy written locked and self-deleting under its final name completed (Windows).
+    #[cfg(windows)]
+    LockedComplete,
 }
 
 #[cfg(test)]
@@ -284,6 +287,7 @@ fn staging_path(parent: &Path, tag: Option<&StagingTag>) -> PathBuf {
 /// [`StagedFile`] — answering with a typed `Ok`/`continue` rather than an
 /// `unwrap` costs nothing and cannot abort a recovery pass.
 pub(crate) fn discard_staged(dest: &Path, dest_vpath: &VPath, tag: &StagingTag) -> Result<()> {
+    discard_unfinished(dest, dest_vpath)?;
     let Some(parent) = dest.parent() else {
         return Ok(());
     };
@@ -336,6 +340,20 @@ pub(crate) fn discard_staged(dest: &Path, dest_vpath: &VPath, tag: &StagingTag) 
             }
         }
     }
+    Ok(())
+}
+
+/// Remove a copy that a power cut left incomplete under its final name. Any
+/// other file there, finished or not ours, is kept.
+pub(crate) fn discard_unfinished(dest: &Path, dest_vpath: &VPath) -> Result<()> {
+    #[cfg(windows)]
+    helm_platform::locked_file::discard_unfinished(dest).map_err(|err| VfsError::Io {
+        message: format!(
+            "cannot discard the incomplete write to {}: {err}",
+            dest_vpath.display()
+        ),
+    })?;
+    let _ = (dest, dest_vpath);
     Ok(())
 }
 

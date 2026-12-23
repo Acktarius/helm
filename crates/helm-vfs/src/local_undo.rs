@@ -420,6 +420,47 @@ impl ReadProof {
     }
 }
 
+/// The proof of an entry nobody else can change while `entry` is open (see
+/// [`helm_platform::locked_file`]). `None` for a link, a folder with something
+/// in it, or an entry whose identity cannot be proved.
+#[cfg(windows)]
+pub(crate) fn locked_entry_proof(
+    entry: &fs::File,
+    real: &Path,
+    path: &VPath,
+) -> Option<MutationProof> {
+    let metadata = entry.metadata().ok()?;
+    if metadata.is_dir() {
+        let state = capture_entry_state(real, path, &mut || {}).ok()?;
+        return (state.directory_empty == Some(true)).then(|| state.proof());
+    }
+    if !metadata.is_file() {
+        return None;
+    }
+    read_file_proof(entry)
+}
+
+/// The proof of the ordinary file behind `entry`, read from its start. `None`
+/// when it changed meanwhile or its identity cannot be proved.
+#[cfg(windows)]
+fn read_file_proof(mut entry: &fs::File) -> Option<MutationProof> {
+    #[cfg(debug_assertions)]
+    record_content_open();
+    let mut proof = ReadProof::start(entry)?;
+    let mut buffer = [0_u8; 64 * 1024];
+    let mut bytes = 0;
+    loop {
+        let read = entry.read(&mut buffer).ok()?;
+        if read == 0 {
+            return proof.finish(entry, bytes);
+        }
+        #[cfg(debug_assertions)]
+        record_content_read();
+        proof.update(&buffer[..read]);
+        bytes += read as u64;
+    }
+}
+
 pub(crate) fn capture_marker_fingerprint(real: &Path, path: &VPath) -> Result<[u8; 32]> {
     #[cfg(debug_assertions)]
     BACKUP_FINGERPRINT_COUNT.with(|count| count.set(count.get() + 1));
@@ -761,6 +802,51 @@ fn ensure_same_observation(
     Err(VfsError::InvalidInput {
         message: format!("{} changed while its proof was captured", path.display()),
     })
+}
+
+#[cfg(all(test, windows))]
+mod in_place_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_reached_through_a_junction_is_not_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::create_dir(&real).unwrap();
+        let (file, linked) = (real.join("a.txt"), dir.path().join("link").join("a.txt"));
+        fs::write(&file, b"same bytes").unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J", "link", "real"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        let proof = read_file_proof(&fs::File::open(&file).unwrap()).unwrap();
+        assert_eq!(
+            read_file_proof(&fs::File::open(&linked).unwrap()).unwrap(),
+            proof
+        );
+
+        assert!(!file_proof_matches_in_place(&linked, &proof));
+        // The folder's own name may be a short or a differently spelled one.
+        let file = file.canonicalize().unwrap();
+        assert!(file_proof_matches_in_place(&file, &proof));
+        fs::write(&file, b"other text").unwrap();
+        assert!(!file_proof_matches_in_place(&file, &proof));
+    }
+}
+
+/// Whether the ordinary file at `real` still has `proof` and is there without a
+/// link on the way. Each look at a path costs time on Windows, so this opens it
+/// once and asks the open file everything. `false` only means: look properly.
+#[cfg(windows)]
+pub(crate) fn file_proof_matches_in_place(real: &Path, proof: &MutationProof) -> bool {
+    proof.scheme() == PROOF_SCHEME
+        && helm_platform::fs_no_follow::open_regular_file(real).is_ok_and(|file| {
+            // The proof names the drive, which `opened_in_place` relies on.
+            read_file_proof(&file).is_some_and(|current| current == *proof)
+                && helm_platform::fs_no_follow::opened_in_place(&file, real)
+        })
 }
 
 pub(crate) fn mutation_proof_matches(

@@ -267,6 +267,10 @@ fn sta_recycle_sender() -> std::result::Result<std::sync::mpsc::Sender<RecycleRe
         .clone()
 }
 
+pub(super) fn announce_changes() {
+    fast::announce_changes();
+}
+
 pub(super) fn recycle(paths: &[PathBuf]) -> Vec<Outcome> {
     if paths.is_empty() {
         return Vec::new();

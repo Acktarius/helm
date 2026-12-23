@@ -15,7 +15,7 @@
 //! (needing UAC consent elevation per ADR-0160) — transparently falls back to
 //! `IFileOperation`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{c_void, OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -1242,7 +1242,64 @@ fn next_random_id_6(seed_mix: u64) -> [u8; 6] {
     out
 }
 
+/// Changed folders Explorer has not been told about yet.
+///
+/// One message takes 3-4 ms, several times what restoring a file does. During
+/// a burst only one goes out per folder and interval; whoever caused the burst
+/// calls [`announce_changes`] when it is over.
+#[cfg_attr(test, derive(Default))]
+struct Unannounced {
+    dirs: BTreeSet<PathBuf>,
+    last_told: Option<Instant>,
+}
+
+impl Unannounced {
+    const INTERVAL: Duration = Duration::from_millis(500);
+
+    /// Note `dir` and return the folders to tell about now, if it is time.
+    fn add(&mut self, dir: &Path, now: Instant) -> BTreeSet<PathBuf> {
+        self.dirs.insert(dir.to_path_buf());
+        let due = self
+            .last_told
+            .is_none_or(|last| now.saturating_duration_since(last) >= Self::INTERVAL);
+        if due {
+            self.take(now)
+        } else {
+            BTreeSet::new()
+        }
+    }
+
+    fn take(&mut self, now: Instant) -> BTreeSet<PathBuf> {
+        if !self.dirs.is_empty() {
+            self.last_told = Some(now);
+        }
+        std::mem::take(&mut self.dirs)
+    }
+}
+
+fn unannounced() -> std::sync::MutexGuard<'static, Unannounced> {
+    static WAITING: Mutex<Unannounced> = Mutex::new(Unannounced {
+        dirs: BTreeSet::new(),
+        last_told: None,
+    });
+    WAITING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Tell Explorer that `dir` changed: now, or together with the next changes.
 fn notify_shell_dir_updated(dir: &Path) {
+    let now = unannounced().add(dir, Instant::now());
+    now.iter().for_each(|dir| tell_shell_dir_updated(dir));
+}
+
+/// Tell Explorer about every change it has not heard of yet.
+pub(super) fn announce_changes() {
+    let now = unannounced().take(Instant::now());
+    now.iter().for_each(|dir| tell_shell_dir_updated(dir));
+}
+
+fn tell_shell_dir_updated(dir: &Path) {
     let wide = to_wide_nul(dir.as_os_str());
     // SAFETY: `wide` is NUL-terminated UTF-16 valid for the call.
     unsafe {
@@ -2007,6 +2064,25 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_burst_of_changes_sends_few_messages_and_loses_none() {
+        let mut waiting = Unannounced::default();
+        let (bin, folder) = (Path::new("bin"), Path::new("folder"));
+        let start = Instant::now();
+        assert_eq!(waiting.add(bin, start), [bin.to_path_buf()].into());
+        for ms in 0..499 {
+            let now = start + Duration::from_millis(ms);
+            assert!(waiting.add(folder, now).is_empty());
+            assert!(waiting.add(bin, now).is_empty());
+        }
+        let both: BTreeSet<_> = [bin.to_path_buf(), folder.to_path_buf()].into();
+        let later = start + Duration::from_millis(500);
+        assert_eq!(waiting.add(bin, later), both);
+        assert!(waiting.add(folder, later).is_empty());
+        assert_eq!(waiting.take(later), [folder.to_path_buf()].into());
+        assert!(waiting.take(later).is_empty());
+    }
 
     #[test]
     fn a_bin_folder_lists_whole_items_and_counts_unreadable_records() {

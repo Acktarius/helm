@@ -169,6 +169,8 @@ pub mod legacy_text;
 #[cfg(windows)]
 pub mod links;
 pub mod local_time;
+#[cfg(windows)]
+pub mod locked_file;
 pub mod managed_exec;
 pub mod name_index;
 #[cfg(windows)]

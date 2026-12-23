@@ -9,6 +9,17 @@ use std::path::Path;
 /// and links without reading contents. Listing enumeration does not call it.
 #[cfg(windows)]
 pub fn entry_identity(path: &Path) -> io::Result<[u64; 4]> {
+    identify(path).map(|(_, identity)| identity)
+}
+
+/// [`entry_identity`], and whether the entry is [`opened_in_place`].
+#[cfg(windows)]
+pub fn entry_identity_in_place(path: &Path) -> io::Result<([u64; 4], bool)> {
+    identify(path).map(|(file, identity)| (identity, opened_in_place(&file, path)))
+}
+
+#[cfg(windows)]
+fn identify(path: &Path) -> io::Result<(File, [u64; 4])> {
     use std::os::windows::{
         fs::{MetadataExt, OpenOptionsExt},
         io::AsRawHandle,
@@ -46,12 +57,13 @@ pub fn entry_identity(path: &Path) -> io::Result<[u64; 4]> {
     low.copy_from_slice(&info.FileId.Identifier[..8]);
     let mut high = [0; 8];
     high.copy_from_slice(&info.FileId.Identifier[8..]);
-    Ok([
+    let identity = [
         info.VolumeSerialNumber,
         u64::from_le_bytes(low),
         u64::from_le_bytes(high),
         birth,
-    ])
+    ];
+    Ok((file, identity))
 }
 
 /// Open an existing node without following a final link for an in-handle
@@ -474,6 +486,45 @@ pub fn metadata(path: &Path) -> io::Result<(Metadata, bool)> {
         let link = metadata.file_type().is_symlink();
         Ok((metadata, link))
     }
+}
+
+/// Whether `file`, which was opened at `path`, lies on a local drive at exactly
+/// that path, with no link or junction on the way. One question to Windows
+/// instead of one for each folder above the file.
+///
+/// Only a yes means something: another spelling of the same path (letter case,
+/// short names, a substituted drive) also gives `false`. Neither does it notice
+/// a junction to the same path on another drive, so the caller must know the
+/// drive the file is on.
+#[cfg(windows)]
+pub fn opened_in_place(file: &File, path: &Path) -> bool {
+    use std::os::windows::{ffi::OsStringExt as _, io::AsRawHandle as _};
+    use std::path::{Component, Prefix};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        GetFinalPathNameByHandleW, FILE_NAME_OPENED, GETFINALPATHNAMEBYHANDLE_FLAGS,
+        VOLUME_NAME_NONE,
+    };
+    let mut parts = path.components();
+    if !matches!(
+        parts.next(),
+        Some(Component::Prefix(drive))
+            if matches!(drive.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    ) {
+        return false;
+    }
+    let mut name = [0_u16; 1024];
+    // SAFETY: the file is open and the output buffer stays live.
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            HANDLE(file.as_raw_handle()),
+            &mut name,
+            GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_OPENED.0 | VOLUME_NAME_NONE.0),
+        )
+    } as usize;
+    // Zero is an error, and a longer name than fits is left to the slow way.
+    (1..name.len()).contains(&length)
+        && parts.as_path() == Path::new(&std::ffi::OsString::from_wide(&name[..length]))
 }
 
 /// Open and validate the same handle before any content is read.

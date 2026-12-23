@@ -3540,11 +3540,17 @@ fn short_mutation_sections_are_bounded_except_destructive_validation() {
             .expect("guarded delete"),
         GuardedDeleteOutcome::Deleted
     );
-    let guarded_work = LocalProvider::lock_held_work_test_counts();
-    assert!(
-        guarded_work.0 > 0 && guarded_work.1 > 0,
-        "guarded delete finishes through the destructive discard state machine"
-    );
+    // Windows keeps the entry itself locked while its proof is read, so the
+    // global lock covers only the delete.
+    if cfg!(windows) {
+        assert_zero("guarded delete");
+    } else {
+        let guarded_work = LocalProvider::lock_held_work_test_counts();
+        assert!(
+            guarded_work.0 > 0 && guarded_work.1 > 0,
+            "guarded delete finishes through the destructive discard state machine"
+        );
+    }
 
     let mut staged = provider
         .write(&vp("/stream-work.bin"), WriteOptions::default())

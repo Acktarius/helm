@@ -59,6 +59,12 @@ pub(crate) const SMALL_FILE_READ_WRITE_MAX_BYTES: u64 = 64 * 1024;
 /// with `require_proof` fall back to streaming so RAM stays bounded.
 pub(crate) const SMALL_FILE_PROOF_MAX_BYTES: u64 = 64 * 1024;
 
+/// Largest new file a batch writes under its own name in one go. On Windows
+/// that beats `CopyFileExW` plus a rename well past the small files; those
+/// above [`SMALL_FILE_PROOF_MAX_BYTES`] must have nothing besides their bytes
+/// ([`helm_platform::locked_file::is_plain`]), and get no undo proof.
+const WHOLE_FILE_MAX_BYTES: u64 = if cfg!(windows) { 256 * 1024 } else { 64 * 1024 };
+
 thread_local! {
     static SMALL_COPY_BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static VERIFY_READBACK_BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
@@ -89,8 +95,8 @@ fn with_small_copy_buffer<R>(len: u64, f: impl FnOnce(&mut Vec<u8>) -> R) -> R {
             buf.reserve(capacity);
         }
         let result = f(&mut buf);
-        // Cap retained thread-local memory to the small-file limit.
-        if buf.capacity() > (SMALL_FILE_PROOF_MAX_BYTES as usize).saturating_add(4096) {
+        // Cap retained thread-local memory to the largest file read whole.
+        if buf.capacity() > (WHOLE_FILE_MAX_BYTES as usize).saturating_add(4096) {
             *buf = Vec::new();
         }
         result
@@ -496,9 +502,19 @@ fn fast_copy_batch_siblings_inner(
         }
     }
 
-    // Fast-write direct_new_file mode: one shared mutation lock + one root
-    // revalidation for the entire sibling slice. Never used when verifying.
-    if verified.is_none() && opts.direct_new_file && opts.no_replace && !opts.require_proof {
+    // Both ways of writing a new file under its own name take one shared
+    // mutation lock and one root revalidation for the entire sibling slice.
+    // Never used when verifying: a checked file is published after its digest
+    // is on record.
+    //
+    // - Fast write mode (ADR-0197) creates the file and writes it.
+    // - On Windows every other new file is locked and deletes itself until it
+    //   is complete, which gives what staging gives without the rename.
+    let direct = opts.direct_new_file && !opts.require_proof;
+    let locked = cfg!(windows) && !direct;
+    if verified.is_none() && opts.no_replace && (direct || locked) {
+        let strong_before =
+            opts.require_proof && bound_root.strong_path_supported(siblings[0].dest_vpath);
         let _guard = match acquire_shared_mutation_lock(mutation_lock) {
             Ok(guard) => guard,
             Err(err) => {
@@ -538,12 +554,29 @@ fn fast_copy_batch_siblings_inner(
                 }
                 continue;
             }
+            #[cfg(windows)]
+            let res = if locked {
+                copy_one_locked_small(
+                    &item.source_os,
+                    &item.dest_os,
+                    item.dest_vpath,
+                    strong_before,
+                )
+            } else {
+                copy_one_direct_small(&item.source_os, &item.dest_os, item.dest_vpath)
+            };
+            #[cfg(not(windows))]
             let res = copy_one_direct_small(&item.source_os, &item.dest_os, item.dest_vpath);
             let hard_fail =
                 matches!(&res, Err(err) if !matches!(err, VfsError::FastCopyFallback { .. }));
             outcomes[idx] = Some(res);
             if stop_on_error && hard_fail {
                 break;
+            }
+        }
+        if strong_before && !bound_root.strong_path_supported(siblings[0].dest_vpath) {
+            for report in outcomes.iter_mut().flatten().flatten() {
+                report.proof = None;
             }
         }
         return outcomes;
@@ -944,40 +977,89 @@ fn fast_copy_batch_siblings_inner(
     outcomes
 }
 
+/// A small file opened, checked and read for a batch copy.
+fn read_small_source<R>(
+    source_os: &Path,
+    write: impl FnOnce(FileFacts, &[u8]) -> Result<R>,
+) -> Result<R> {
+    let deferred = |message: &str| VfsError::FastCopyFallback {
+        message: message.to_owned(),
+    };
+    #[cfg(windows)]
+    let open_src = helm_platform::open_sequential_read(source_os);
+    #[cfg(not(windows))]
+    let open_src = fs::File::open(source_os);
+    let mut source = open_src.map_err(|_| deferred("source open deferred to per-item path"))?;
+    let meta = source
+        .metadata()
+        .map_err(|_| deferred("source metadata deferred to per-item path"))?;
+    if meta.is_dir() || !meta.is_file() {
+        return Err(deferred("non-regular source deferred to per-item path"));
+    }
+    let len = meta.len();
+    if len > WHOLE_FILE_MAX_BYTES {
+        return Err(deferred("file exceeds small-file batch limit"));
+    }
+    #[cfg(windows)]
+    if len > SMALL_FILE_PROOF_MAX_BYTES && !helm_platform::locked_file::is_plain(&source, &meta) {
+        return Err(deferred("only the platform's own copy keeps all of it"));
+    }
+    with_small_copy_buffer(len, |bytes| {
+        read_sized(&mut source, len, source_os, bytes)?;
+        drop(source);
+        write(FileFacts::of(&meta), bytes)
+    })
+}
+
+/// Copy one small file under its final name, locked and self-deleting until
+/// it is complete ([`helm_platform::locked_file`]).
+///
+/// Anything but an occupied name falls back to the per-item path, which stages.
+#[cfg(windows)]
+fn copy_one_locked_small(
+    source_os: &Path,
+    dest_os: &Path,
+    dest_vpath: &VPath,
+    want_proof: bool,
+) -> Result<FastCopyReport> {
+    use helm_platform::locked_file;
+
+    let deferred = |err: io::Error| VfsError::FastCopyFallback {
+        message: format!("cannot write {} in place: {err}", dest_vpath.display()),
+    };
+    read_small_source(source_os, |facts, bytes| {
+        let small = bytes.len() as u64 <= SMALL_FILE_PROOF_MAX_BYTES;
+        let hasher = (want_proof && small).then(|| {
+            let mut hasher = crate::local_undo::file_proof_hasher();
+            hasher.update(bytes);
+            hasher
+        });
+        let mut copy = locked_file::create_unfinished(dest_os).map_err(|err| {
+            match map_direct_create_err(err, dest_os, dest_vpath) {
+                VfsError::Io { message } => VfsError::FastCopyFallback { message },
+                occupied => occupied,
+            }
+        })?;
+        copy.write_all(bytes).map_err(deferred)?;
+        locked_file::finish(&copy, facts).map_err(deferred)?;
+        #[cfg(test)]
+        crate::local_write::record_publish_event(
+            crate::local_write::PublishTestEvent::LockedComplete,
+        );
+        Ok(FastCopyReport {
+            bytes_copied: bytes.len() as u64,
+            mechanism: FastCopyMechanism::ReadWrite,
+            proof: hasher.and_then(|h| crate::local_undo::open_file_proof(h, &copy)),
+        })
+    })
+}
+
 fn copy_one_direct_small(
     source_os: &Path,
     dest_os: &Path,
     dest_vpath: &VPath,
 ) -> Result<FastCopyReport> {
-    #[cfg(windows)]
-    let open_src = helm_platform::open_sequential_read(source_os);
-    #[cfg(not(windows))]
-    let open_src = fs::File::open(source_os);
-    let Ok(mut source) = open_src else {
-        return Err(VfsError::FastCopyFallback {
-            message: "source open deferred to per-item path".to_owned(),
-        });
-    };
-    let Ok(meta) = source.metadata() else {
-        return Err(VfsError::FastCopyFallback {
-            message: "source metadata deferred to per-item path".to_owned(),
-        });
-    };
-    if meta.is_dir() || !meta.is_file() {
-        return Err(VfsError::FastCopyFallback {
-            message: "non-regular source deferred to per-item path".to_owned(),
-        });
-    }
-    let len = meta.len();
-    if len > SMALL_FILE_PROOF_MAX_BYTES {
-        return Err(VfsError::FastCopyFallback {
-            message: "file exceeds small-file batch limit".to_owned(),
-        });
-    }
-    let facts = FileFacts::of(&meta);
-    let copied = with_small_copy_buffer(len, |bytes| {
-        read_sized(&mut source, len, source_os, bytes)?;
-        drop(source);
+    let copied = read_small_source(source_os, |facts, bytes| {
         let mut dst = facts
             .new_copy()
             .open(dest_os)
@@ -2511,6 +2593,130 @@ mod small_file_tests {
             batch_proof, recaptured,
             "in-handle proof captured after rename must match post-close recapture byte-for-byte"
         );
+    }
+
+    #[cfg(windows)]
+    fn copy_a_to(dir: &Path, name: &str) -> Result<FastCopyReport> {
+        fs::write(dir.join("a.bin"), payload(4096)).expect("write src");
+        let source = VPath::parse("/a.bin").expect("vpath");
+        let dest = VPath::parse(&format!("/{name}")).expect("vpath");
+        let item = crate::provider::CopyBatchItem {
+            source: &source,
+            dest: &dest,
+            staging_tag: None,
+        };
+        let options = CopyBatchOptions {
+            no_replace: true,
+            require_proof: true,
+            direct_new_file: false,
+        };
+        LocalProvider::new(dir.to_path_buf())
+            .copy_batch(&[item], options, false, &|| false)
+            .expect("local provider supports copy_batch")
+            .remove(0)
+            .expect("item executed")
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_small_new_file_is_written_once_under_its_own_name() {
+        let dir = tempdir().expect("tempdir");
+        crate::local_write::observe_publish_events();
+        copy_a_to(dir.path(), "copy.bin").expect("copied");
+        assert_eq!(
+            crate::local_write::take_publish_events(),
+            vec![crate::local_write::PublishTestEvent::LockedComplete]
+        );
+        assert_eq!(
+            fs::read(dir.path().join("copy.bin")).expect("copy"),
+            payload(4096)
+        );
+
+        fs::write(dir.path().join("taken.bin"), b"mine").expect("occupant");
+        assert!(matches!(
+            copy_a_to(dir.path(), "taken.bin"),
+            Err(VfsError::AlreadyExists { .. })
+        ));
+        assert_eq!(
+            fs::read(dir.path().join("taken.bin")).expect("kept"),
+            b"mine"
+        );
+    }
+
+    /// Up to 256 KiB, and only when the bytes are all there is: the mark of a
+    /// downloaded file must not get lost on the way.
+    #[cfg(windows)]
+    #[test]
+    fn a_somewhat_larger_file_is_written_in_one_go_unless_it_carries_more() {
+        let dir = tempdir().expect("tempdir");
+        for name in ["plain", "marked"] {
+            fs::write(dir.path().join(name), payload(200_000)).expect("source");
+        }
+        fs::write(dir.path().join("marked:Zone.Identifier"), b"3").expect("mark");
+        fs::write(dir.path().join("large"), payload(256 * 1024 + 1)).expect("source");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        let path = |name: &str| VPath::parse(&format!("/{name}")).expect("vpath");
+        let copy = |name: &str| {
+            let (source, dest) = (path(name), path(&format!("{name}.copy")));
+            let item = crate::CopyBatchItem {
+                source: &source,
+                dest: &dest,
+                staging_tag: None,
+            };
+            let opts = CopyBatchOptions {
+                no_replace: true,
+                require_proof: true,
+                direct_new_file: false,
+            };
+            let mut done = provider
+                .copy_batch(&[item], opts, false, &|| false)
+                .expect("batch");
+            done.pop().flatten().expect("attempted")
+        };
+        let report = copy("plain").expect("copied");
+        assert_eq!(report.bytes_copied, 200_000);
+        assert_eq!(report.proof, None);
+        assert_eq!(
+            fs::read(dir.path().join("plain.copy")).expect("copy"),
+            payload(200_000)
+        );
+        for name in ["marked", "large"] {
+            assert!(
+                matches!(copy(name), Err(VfsError::FastCopyFallback { .. })),
+                "{name}"
+            );
+            assert!(!dir.path().join(format!("{name}.copy")).exists());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recovery_removes_a_copy_a_power_cut_left_half_written_and_nothing_else() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+
+        let dir = tempdir().expect("tempdir");
+        // HIDDEN | SYSTEM | TEMPORARY: what `create_unfinished` leaves behind
+        // when Windows never got to run the self-deletion.
+        let mut half = fs::OpenOptions::new();
+        half.write(true)
+            .create_new(true)
+            .attributes(0x2 | 0x4 | 0x100);
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        let tag = StagingTag::new("j1-i0").expect("tag");
+        let path = |name: &str| VPath::parse(&format!("/{name}")).expect("vpath");
+
+        half.open(dir.path().join("one")).expect("half");
+        half.open(dir.path().join("two")).expect("half");
+        fs::write(dir.path().join("whole"), b"whole").expect("whole");
+        provider
+            .discard_incomplete(&path("one"), &tag)
+            .expect("discard");
+        provider
+            .discard_incomplete_batch(&[(&path("two"), &tag), (&path("whole"), &tag)])
+            .expect("discard batch");
+        assert!(!dir.path().join("one").exists());
+        assert!(!dir.path().join("two").exists());
+        assert_eq!(fs::read(dir.path().join("whole")).expect("kept"), b"whole");
     }
 
     #[cfg(windows)]
