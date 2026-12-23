@@ -1163,6 +1163,50 @@ pub(crate) fn acquire_mutation_lock(lock: &RootMutationLock) -> Result<MutationG
     })
 }
 
+/// The folders in which [`LocalProvider::rename_batch`] is renaming files
+/// right now. NTFS lets one thread at a time change a folder's names, and
+/// threads that queue for it make renames ten to twenty times slower than one
+/// thread alone, so a second one waits here. Different folders do not wait.
+#[cfg(windows)]
+struct RenamingFolders([PathBuf; 2]);
+
+#[cfg(windows)]
+static RENAMING_FOLDERS: (Mutex<Vec<PathBuf>>, std::sync::Condvar) =
+    (Mutex::new(Vec::new()), std::sync::Condvar::new());
+
+#[cfg(windows)]
+impl RenamingFolders {
+    /// Wait until nobody renames in either folder, then take both at once.
+    fn wait_for(source: &Path, dest: &Path) -> Self {
+        let (busy, freed) = &RENAMING_FOLDERS;
+        let mut busy = freed
+            .wait_while(
+                busy.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                |busy| busy.iter().any(|path| path == source || path == dest),
+            )
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        busy.extend([source.to_path_buf(), dest.to_path_buf()]);
+        Self([source.to_path_buf(), dest.to_path_buf()])
+    }
+}
+
+#[cfg(windows)]
+impl Drop for RenamingFolders {
+    fn drop(&mut self) {
+        let (busy, freed) = &RENAMING_FOLDERS;
+        let mut busy = busy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for path in &self.0 {
+            if let Some(at) = busy.iter().position(|taken| taken == path) {
+                busy.swap_remove(at);
+            }
+        }
+        freed.notify_all();
+    }
+}
+
 #[cfg_attr(not(debug_assertions), allow(unused_variables))]
 pub(crate) fn acquire_shared_mutation_lock(lock: &RootMutationLock) -> Result<SharedMutationGuard> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2182,6 +2226,33 @@ impl LocalProvider {
     #[doc(hidden)]
     pub fn set_mutation_lock_contention_hook(&self, hook: Option<Box<dyn FnMut() + Send>>) {
         self.mutation_lock.set_contention_hook(hook);
+    }
+
+    /// Create the folder at `path` and read its proof from the handle that
+    /// created it, instead of opening it and each folder above it again.
+    ///
+    /// `None`: nothing was created, and [`VfsProvider::mkdir`] has to say why.
+    /// `Some(None)`: it was created, but this cannot prove it.
+    #[cfg(windows)]
+    fn create_folder_open(&self, path: &VPath) -> Option<Option<MutationProof>> {
+        let _guard = self.lock_mutations_shared().ok()?;
+        let bound_root = self.bind_root().ok()?;
+        let real = bound_root.resolve(path).ok()?;
+        let parent = helm_platform::locked_file::Folder::open(real.parent()?).ok()?;
+        let folder = parent.create_folder(real.file_name()?).ok()?;
+        let provable = self.capabilities().strong_mutation_proof
+            && bound_root.ntfs
+            && helm_platform::fs_no_follow::opened_in_place(&folder, &real);
+        Some(
+            provable
+                .then(|| {
+                    crate::local_undo::new_folder_proof(
+                        &folder,
+                        bound_root.accepted_directory.device,
+                    )
+                })
+                .flatten(),
+        )
     }
 
     fn lock_mutations(&self) -> Result<MutationGuard> {
@@ -4269,6 +4340,15 @@ impl VfsProvider for LocalProvider {
         fs::create_dir(&real).map_err(|err| map_io_error(&err, path))
     }
 
+    #[cfg(windows)]
+    fn mkdir_with_proof(&self, path: &VPath) -> Result<Result<MutationProof>> {
+        if let Some(created) = self.create_folder_open(path) {
+            return Ok(created.map_or_else(|| self.capture_mutation_proof(path), Ok));
+        }
+        self.mkdir(path)?;
+        Ok(self.capture_mutation_proof(path))
+    }
+
     fn delete(&self, path: &VPath, mode: DeleteMode) -> Result<()> {
         if path.segments().is_empty() {
             return Err(VfsError::InvalidInput {
@@ -4626,14 +4706,10 @@ impl VfsProvider for LocalProvider {
             let strong_src =
                 opts.capture_identity && bound_root.strong_path_supported(first.source);
 
+            // Always the folders first and the lock second, so that two
+            // threads never wait for each other.
             #[cfg(windows)]
-            let _lock_guard = match self.lock_mutations() {
-                Ok(guard) => guard,
-                Err(err) => {
-                    outcomes[run_start] = Some(Err(err));
-                    break;
-                }
-            };
+            let _folders = RenamingFolders::wait_for(&src_parent_os, &dst_parent_os);
             #[cfg(target_os = "linux")]
             let _lock_guard = if strong_src {
                 match self.lock_mutations() {
@@ -4658,7 +4734,7 @@ impl VfsProvider for LocalProvider {
             } else {
                 None
             };
-            #[cfg(all(not(windows), not(target_os = "linux")))]
+            #[cfg(not(target_os = "linux"))]
             let _shared_guard = match self.lock_mutations_shared() {
                 Ok(guard) => guard,
                 Err(err) => {
@@ -8083,6 +8159,31 @@ mod windows_bulk_listing_tests {
         let r_b = results[3].as_ref().unwrap().as_ref().expect("b.txt copied");
         assert_eq!(r_b.bytes_copied, 4);
         assert_eq!(fs::read(dst.join("b.txt")).unwrap(), b"beta");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn renames_wait_for_each_other_only_in_the_same_folder() {
+        let (a, b, c) = (Path::new("a"), Path::new("b"), Path::new("c"));
+        let held = RenamingFolders::wait_for(a, b);
+        drop(RenamingFolders::wait_for(c, c));
+        let entered = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| {
+                let _folders = RenamingFolders::wait_for(c, b);
+                entered.fetch_add(1, Ordering::SeqCst)
+            });
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert_eq!(entered.fetch_add(1, Ordering::SeqCst), 0);
+            drop(held);
+            assert_eq!(waiting.join().unwrap(), 1);
+        });
+        assert!(!RENAMING_FOLDERS
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|path| path == a || path == b || path == c));
     }
 
     #[test]

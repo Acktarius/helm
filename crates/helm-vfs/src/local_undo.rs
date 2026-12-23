@@ -312,6 +312,27 @@ pub(crate) fn open_file_proof(hasher: blake3::Hasher, file: &fs::File) -> Option
     Some(proof_with_fingerprint(hasher, fingerprint))
 }
 
+/// What [`capture_mutation_proof`] gives for the empty folder behind `folder`,
+/// the handle that just created it on the volume `device`.
+///
+/// Should somebody have put something into it already, this proof no longer
+/// matches the folder and Undo leaves it alone.
+#[cfg(windows)]
+pub(crate) fn new_folder_proof(folder: &fs::File, device: u64) -> Option<MutationProof> {
+    let fingerprint = open_fingerprint(folder).ok()??;
+    if fingerprint.device != device {
+        return None;
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"helm-local-stable-entry-v2\0");
+    hasher.update(b"directory\0");
+    hasher.update(&0_u64.to_le_bytes());
+    fingerprint.update_directory_proof_identity(&mut hasher);
+    let mut token = [0_u8; MutationProof::TOKEN_LEN];
+    token.copy_from_slice(&hasher.finalize().as_bytes()[..MutationProof::TOKEN_LEN]);
+    Some(MutationProof::new(PROOF_SCHEME, token))
+}
+
 /// Finish a streamed proof after `file` has been closed (Windows) or directly
 /// from `pre_close` (Unix).
 pub(crate) fn finish_streamed_file_proof(

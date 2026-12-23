@@ -22,7 +22,7 @@
 //! else entirely on the disk. It also makes symlink cycles a non-issue rather
 //! than a depth limit.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 
 use helm_api::TransferOperation;
@@ -224,12 +224,11 @@ fn scan_until_inner(
                 && planned_together(sources).len() == 1
                 && sources.len() > 1
                 && provider.different_link_volumes(destination, &sources[0]);
-            let mut shared = MoveSteps::default();
+            let first = items.len();
             for source in sources {
                 if stop() {
                     break;
                 }
-                let first = items.len();
                 scan_move(
                     provider,
                     source,
@@ -238,26 +237,50 @@ fn scan_until_inner(
                     &mut items,
                     &mut errors,
                 );
-                if !between_drives {
-                    continue;
-                }
-                // What meets something at the target, or cannot be read, stays
-                // a move: running it asks or reports.
-                let steps = match items.last() {
-                    Some(item) if items.len() > first && item.collision().is_none() => {
-                        move_steps(provider, source, item.target(), Some(item), stop).ok()
-                    }
-                    _ => None,
-                };
-                if let Some(steps) = steps {
-                    items.truncate(first);
-                    shared.append(steps);
-                    if shared.is_full() {
-                        items.extend(std::mem::take(&mut shared).into_items());
-                    }
-                }
             }
-            items.extend(shared.into_items());
+            if between_drives {
+                let moves = items.split_off(first);
+                let mut shared = MoveSteps::default();
+                for group in moves.chunks(MOVED_FOLDERS_READ_TOGETHER) {
+                    let folders: Vec<VPath> = group
+                        .iter()
+                        .filter(|item| item.is_directory_step() && item.collision().is_none())
+                        .filter_map(|item| item.source().cloned())
+                        .collect();
+                    let listed =
+                        read_children_level(provider, sync_provider, &folders, stop, sync_stop);
+                    let mut listed: HashMap<VPath, ListedDir> =
+                        folders.into_iter().zip(listed).collect();
+                    for item in group {
+                        // What meets something at the target, or cannot be
+                        // read, stays a move: running it asks or reports.
+                        let steps = item
+                            .source()
+                            .filter(|_| item.collision().is_none() && !stop())
+                            .and_then(|source| {
+                                move_steps(
+                                    provider,
+                                    sync_provider,
+                                    source,
+                                    item.target(),
+                                    Some((item, listed.remove(source))),
+                                    stop,
+                                    sync_stop,
+                                )
+                                .ok()
+                            });
+                        let Some(steps) = steps else {
+                            items.push(item.clone());
+                            continue;
+                        };
+                        shared.append(steps);
+                        if shared.is_full() {
+                            items.extend(std::mem::take(&mut shared).into_items());
+                        }
+                    }
+                }
+                items.extend(shared.into_items());
+            }
         }
         JobRequest::CopyTo { source, target } => scan_exact_transfer(
             provider,
@@ -1303,6 +1326,10 @@ pub(crate) fn multi_rename_temps(pairs: &[(VPath, VPath)]) -> Vec<Option<VPath>>
         .collect()
 }
 
+/// How many of the marked folders a move between drives reads side by side
+/// before it plans them.
+const MOVED_FOLDERS_READ_TOGETHER: usize = 256;
+
 type ListedDir = (Vec<helm_vfs::DirEntry>, Vec<ScanError>);
 
 /// Enumerate every directory in `dirs` in deterministic index order, using
@@ -2177,7 +2204,7 @@ pub(crate) fn expand_move(
     source: &VPath,
     target: &VPath,
 ) -> std::result::Result<Vec<PlanItem>, Vec<ScanError>> {
-    move_steps(provider, source, target, None, &|| false).map(MoveSteps::into_items)
+    move_steps(provider, None, source, target, None, &|| false, None).map(MoveSteps::into_items)
 }
 
 /// The steps of one or more moves by copy and delete, kept apart by depth and
@@ -2268,18 +2295,24 @@ impl MoveSteps {
 }
 
 /// `planned` is the move already planned for `source`, when its size, kind and
-/// free target are known from there.
+/// free target are known from there, with its children if they were read.
 fn move_steps(
     provider: &dyn VfsProvider,
+    sync_provider: Option<&(dyn VfsProvider + Send + Sync)>,
     source: &VPath,
     target: &VPath,
-    planned: Option<&PlanItem>,
+    planned: Option<(&PlanItem, Option<ListedDir>)>,
     stop: &dyn Fn() -> bool,
+    sync_stop: Option<&(dyn Fn() -> bool + Sync)>,
 ) -> std::result::Result<MoveSteps, Vec<ScanError>> {
     let mut steps = MoveSteps::default();
     let mut errors = Vec::new();
+    let mut listed = None;
     let (is_dir, size, occupant) = match planned {
-        Some(item) => (item.is_directory_step(), item.bytes(), None),
+        Some((item, children)) => {
+            listed = children.map(|children| vec![children]);
+            (item.is_directory_step(), item.bytes(), None)
+        }
         None => match provider.metadata(source) {
             Ok(meta) => (
                 meta.is_dir(),
@@ -2305,41 +2338,51 @@ fn move_steps(
         PlanItem::ensure_dir(target.clone()).with_folder_mode(provider.folder_mode(source));
     steps.folder(0, collided(folder, occupant), source.clone(), size);
 
-    let mut pending = VecDeque::from([(source.clone(), target.clone(), target_absent, 1)]);
-    while let Some((dir_source, dir_target, absent, depth)) = pending.pop_front() {
-        if stop() {
-            break;
-        }
-        for entry in read_children(provider, &dir_source, &mut errors) {
-            let mut child_source = dir_source.clone();
-            child_source.push(entry.name.clone());
-            let mut child_target = dir_target.clone();
-            child_target.push(entry.name);
-            let occupant = if absent {
-                None
-            } else {
-                look_for_collision(provider, &child_target)
-            };
-            let size = entry.metadata.size;
-            match entry.metadata.file_type {
-                FileType::Dir => {
-                    let child_absent = absent || occupant.is_none();
-                    let folder = PlanItem::ensure_dir(child_target.clone())
-                        .with_folder_mode(provider.folder_mode(&child_source));
-                    steps.folder(
-                        depth,
-                        collided(folder, occupant),
-                        child_source.clone(),
-                        size,
-                    );
-                    pending.push_back((child_source, child_target, child_absent, depth + 1));
-                }
-                FileType::File | FileType::Symlink { .. } => {
-                    let copy = PlanItem::copy_file(child_source.clone(), child_target, size);
-                    steps.file(depth, collided(copy, occupant), child_source, size);
+    let mut level = vec![(source.clone(), target.clone(), target_absent)];
+    let mut depth = 1;
+    while !level.is_empty() && !stop() {
+        let listed = listed.take().unwrap_or_else(|| {
+            let folders: Vec<VPath> = level.iter().map(|(source, _, _)| source.clone()).collect();
+            read_children_level(provider, sync_provider, &folders, stop, sync_stop)
+        });
+        let mut next_level = Vec::new();
+        for ((dir_source, dir_target, absent), (entries, mut unread)) in
+            level.into_iter().zip(listed)
+        {
+            errors.append(&mut unread);
+            for entry in entries {
+                let mut child_source = dir_source.clone();
+                child_source.push(entry.name.clone());
+                let mut child_target = dir_target.clone();
+                child_target.push(entry.name);
+                let occupant = if absent {
+                    None
+                } else {
+                    look_for_collision(provider, &child_target)
+                };
+                let size = entry.metadata.size;
+                match entry.metadata.file_type {
+                    FileType::Dir => {
+                        let child_absent = absent || occupant.is_none();
+                        let folder = PlanItem::ensure_dir(child_target.clone())
+                            .with_folder_mode(provider.folder_mode(&child_source));
+                        steps.folder(
+                            depth,
+                            collided(folder, occupant),
+                            child_source.clone(),
+                            size,
+                        );
+                        next_level.push((child_source, child_target, child_absent));
+                    }
+                    FileType::File | FileType::Symlink { .. } => {
+                        let copy = PlanItem::copy_file(child_source.clone(), child_target, size);
+                        steps.file(depth, collided(copy, occupant), child_source, size);
+                    }
                 }
             }
         }
+        level = next_level;
+        depth += 1;
     }
     if errors.is_empty() {
         Ok(steps)

@@ -251,6 +251,40 @@ fn directory_child_set_proof_is_order_independent_and_guards_single_delete() {
 }
 
 #[test]
+fn a_new_folder_comes_with_the_proof_a_later_look_gives() {
+    let (provider, dir) = provider();
+    fs::write(dir.path().join("file"), b"x").expect("write file");
+    let folder = vp("/new");
+    let proof = provider
+        .mkdir_with_proof(&folder)
+        .expect("create folder")
+        .expect("prove folder");
+    assert_eq!(
+        provider
+            .capture_mutation_proof(&folder)
+            .expect("look again"),
+        proof
+    );
+    for (path, refused) in [
+        ("/new", "exists"),
+        ("/none/x", "missing"),
+        ("/file/x", "file"),
+    ] {
+        let plain = provider.mkdir(&vp(path)).expect_err(refused);
+        let proven = provider.mkdir_with_proof(&vp(path)).expect_err(refused);
+        assert_eq!(plain, proven, "{refused}");
+    }
+    fs::write(dir.path().join("new/inside"), b"x").expect("fill folder");
+    assert_ne!(
+        provider
+            .capture_mutation_proof(&folder)
+            .expect("look again"),
+        proof,
+        "a folder with something in it is no longer the one we made"
+    );
+}
+
+#[test]
 fn backup_is_hidden_byte_exact_and_refuses_every_direct_vfs_path() {
     let (provider, dir) = provider();
     let dest = vp("/replace.bin");

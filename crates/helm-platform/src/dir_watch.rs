@@ -33,13 +33,19 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects, INFINITE,
+    CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects, WaitForSingleObject, INFINITE,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 /// 64 KiB — largest buffer size accepted by both local NTFS/ReFS and SMB shares
 /// for `ReadDirectoryChangesW` (4x `notify`'s 16 KiB buffer).
 const WATCH_BUFFER_BYTES: usize = 64 * 1024;
+
+/// The least time between two reads of the change buffer. The first change is
+/// reported at once; those that follow collect in the kernel. Reading them as
+/// they come wakes this thread for every file, and the folder is locked each
+/// time: moving or copying 2,000 files took a quarter to nearly half longer.
+const READ_INTERVAL_MS: u32 = 50;
 
 /// Changes that affect a directory listing. Deliberately omits security,
 /// creation-time, and last-access notifications that amplify churn during bulk
@@ -307,6 +313,11 @@ fn watch_thread<F>(
         // SAFETY: `aligned_buf` is initialized for `WATCH_BUFFER_BYTES` bytes.
         let bytes = unsafe { std::slice::from_raw_parts(aligned_buf.as_ptr().cast::<u8>(), len) };
         parse_notify_buffer(bytes, &on_event);
+
+        // SAFETY: `stop_event` stays valid until this thread has ended.
+        if unsafe { WaitForSingleObject(stop_event.0, READ_INTERVAL_MS) } == WAIT_OBJECT_0 {
+            break;
+        }
     }
 
     // SAFETY: worker owns `io_event` and `dir_handle` exclusively; `stop_event`
@@ -498,5 +509,28 @@ mod tests {
         }
         drop(watcher);
         assert!(saw_create, "expected Created event for hello.txt");
+    }
+
+    /// Changes made while the watcher waits before its next read are kept.
+    #[test]
+    fn a_burst_of_changes_is_reported_in_full() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (tx, rx) = mpsc::channel();
+        let _watcher = WindowsDirWatcher::start(dir.path(), move |ev| {
+            let _ = tx.send(ev);
+        })
+        .expect("start watcher");
+        for n in 0..300 {
+            std::fs::write(dir.path().join(n.to_string()), b"x").expect("write");
+        }
+        let mut created = std::collections::BTreeSet::new();
+        while created.len() < 300 {
+            match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+                Ok(DirWatchEvent::Created(name)) => drop(created.insert(name)),
+                Ok(DirWatchEvent::Rescan) => return,
+                Ok(_) => {}
+                Err(_) => panic!("only {} of 300 new files were reported", created.len()),
+            }
+        }
     }
 }

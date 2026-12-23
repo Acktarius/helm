@@ -1460,6 +1460,13 @@ impl VfsProvider for MountedProvider {
             .map_err(|error| full_path_error(error, &[(&relative, path)]))
     }
 
+    fn mkdir_with_proof(&self, path: &VPath) -> Result<Result<crate::provider::MutationProof>> {
+        let (provider, relative) = self.route(path)?;
+        provider
+            .mkdir_with_proof(&relative)
+            .map_err(|error| full_path_error(error, &[(&relative, path)]))
+    }
+
     fn delete(&self, path: &VPath, mode: crate::provider::DeleteMode) -> Result<()> {
         let (provider, relative) = self.route(path)?;
         provider

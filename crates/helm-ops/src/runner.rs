@@ -2093,18 +2093,30 @@ fn execute_create_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
     }
 }
 
+/// [`make_directory`] and the proof Undo needs to remove the folder again.
+fn make_proven_directory(
+    item: &PlanItem,
+    target: &VPath,
+    ctx: &ItemContext<'_>,
+) -> Result<Vec<ItemMutation>, VfsError> {
+    let proof = if item.attributes().is_some() {
+        make_directory(item, target, ctx)?;
+        ctx.provider.capture_mutation_proof(target)
+    } else {
+        ctx.provider.mkdir_with_proof(target)?
+    };
+    Ok(created_or_unavailable(target, proof))
+}
+
 fn execute_ensure_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
     // Planned-free fast path: try `mkdir` directly without a pre-stat, falling
     // back to occupant inspection only when something already exists.
     if item.collision().is_none() {
-        match make_directory(item, item.target(), ctx) {
-            Ok(()) => {
+        match make_proven_directory(item, item.target(), ctx) {
+            Ok(mutations) => {
                 return Executed::Done {
                     bytes: 0,
-                    mutations: created_or_unavailable(
-                        item.target(),
-                        ctx.provider.capture_mutation_proof(item.target()),
-                    ),
+                    mutations,
                 };
             }
             Err(VfsError::AlreadyExists { .. }) => {}
@@ -2128,25 +2140,20 @@ fn execute_ensure_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
             Resolution::Refuse => Executed::ConflictFailed(VfsError::AlreadyExists {
                 path: item.target().display(),
             }),
-            Resolution::Beside(alternative) => match make_directory(item, &alternative, ctx) {
-                Ok(()) => Executed::Done {
+            Resolution::Beside(alternative) => match make_proven_directory(item, &alternative, ctx)
+            {
+                Ok(mutations) => Executed::Done {
                     bytes: 0,
-                    mutations: created_or_unavailable(
-                        &alternative,
-                        ctx.provider.capture_mutation_proof(&alternative),
-                    ),
+                    mutations,
                 },
                 Err(err) => Executed::Failed(err),
             },
             Resolution::Proceed => replace_file_with_directory(item, ctx),
         },
-        None => match make_directory(item, item.target(), ctx) {
-            Ok(()) => Executed::Done {
+        None => match make_proven_directory(item, item.target(), ctx) {
+            Ok(mutations) => Executed::Done {
                 bytes: 0,
-                mutations: created_or_unavailable(
-                    item.target(),
-                    ctx.provider.capture_mutation_proof(item.target()),
-                ),
+                mutations,
             },
             Err(err) => Executed::Failed(err),
         },
