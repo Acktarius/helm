@@ -2435,6 +2435,17 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some(target.clone()),
             Some("re-issue trash.empty with {\"confirmed\": true}, or pass --confirm on the CLI"),
         ),
+        CoreError::ConfirmationRequired {
+            target,
+            subject:
+                ConfirmationSubject::Trash
+                | ConfirmationSubject::TrashPermanentFallback(_)
+                | ConfirmationSubject::TrashLarge(_),
+        } => (
+            Kind::ConfirmationRequired,
+            Some(target.clone()),
+            Some("re-issue file.trash with {\"confirmed\": true}"),
+        ),
         CoreError::ConfirmationRequired { target, .. } => (
             Kind::ConfirmationRequired,
             Some(target.clone()),
@@ -2638,6 +2649,11 @@ mod tests {
             "the Trash wording must differ from PermanentDelete's"
         );
         let api_err: helm_api::ApiError = err.into();
+        // F131: the hint told people to delete permanently instead.
+        assert_eq!(
+            api_err.action.as_deref(),
+            Some("re-issue file.trash with {\"confirmed\": true}")
+        );
         assert_eq!(api_err.kind, helm_api::ApiErrorKind::ConfirmationRequired);
         assert_eq!(api_err.target.as_deref(), Some("/left/beta.txt"));
         assert_eq!(api_err.reason, message);
