@@ -525,12 +525,11 @@ fn fast_copy_batch_siblings_inner(
     // Never used when verifying: a checked file is published after its digest
     // is on record.
     //
-    // - Fast write mode (ADR-0197) creates the file and writes it.
-    // - On Windows every other new file is locked and deletes itself until it
-    //   is complete, which gives what staging gives without the rename.
-    let direct = opts.direct_new_file && !opts.require_proof;
-    let locked = cfg!(windows) && !direct;
-    if verified.is_none() && opts.no_replace && (direct || locked) {
+    // - On Windows the new file is locked and deletes itself until it is
+    //   complete, which gives what staging gives without the rename.
+    // - Elsewhere fast write mode (ADR-0197) creates the file and writes it.
+    let direct = cfg!(windows) || opts.direct_new_file && !opts.require_proof;
+    if verified.is_none() && opts.no_replace && direct {
         let strong_before =
             opts.require_proof && bound_root.strong_path_supported(siblings[0].dest_vpath);
         let _guard = match acquire_shared_mutation_lock(mutation_lock) {
@@ -556,6 +555,16 @@ fn fast_copy_batch_siblings_inner(
             }
             return outcomes;
         }
+        #[cfg(windows)]
+        let (Ok(source_folder), Ok(dest_folder)) = (
+            helm_platform::locked_file::Folder::open(src_parent_os),
+            helm_platform::locked_file::Folder::open(dst_parent_os),
+        ) else {
+            for slot in &mut outcomes {
+                *slot = Some(fallback_err("a folder needs per-item validation"));
+            }
+            return outcomes;
+        };
         for (idx, item) in siblings.iter().enumerate() {
             if interrupted() {
                 break;
@@ -573,16 +582,7 @@ fn fast_copy_batch_siblings_inner(
                 continue;
             }
             #[cfg(windows)]
-            let res = if locked {
-                copy_one_locked_small(
-                    &item.source_os,
-                    &item.dest_os,
-                    item.dest_vpath,
-                    strong_before,
-                )
-            } else {
-                copy_one_direct_small(&item.source_os, &item.dest_os, item.dest_vpath)
-            };
+            let res = copy_one_locked_small(&source_folder, &dest_folder, item, strong_before);
             #[cfg(not(windows))]
             let res = copy_one_direct_small(&item.source_os, &item.dest_os, item.dest_vpath);
             let hard_fail =
@@ -1003,16 +1003,13 @@ fn fast_copy_batch_siblings_inner(
 /// A small file opened, checked and read for a batch copy.
 fn read_small_source<R>(
     source_os: &Path,
+    opened: io::Result<fs::File>,
     write: impl FnOnce(FileFacts, &[u8]) -> Result<R>,
 ) -> Result<R> {
     let deferred = |message: &str| VfsError::FastCopyFallback {
         message: message.to_owned(),
     };
-    #[cfg(windows)]
-    let open_src = helm_platform::open_sequential_read(source_os);
-    #[cfg(not(windows))]
-    let open_src = fs::File::open(source_os);
-    let mut source = open_src.map_err(|_| deferred("source open deferred to per-item path"))?;
+    let mut source = opened.map_err(|_| deferred("source open deferred to per-item path"))?;
     let meta = source
         .metadata()
         .map_err(|_| deferred("source metadata deferred to per-item path"))?;
@@ -1042,29 +1039,36 @@ fn read_small_source<R>(
 /// Anything but an occupied name falls back to the per-item path, which stages.
 #[cfg(windows)]
 fn copy_one_locked_small(
-    source_os: &Path,
-    dest_os: &Path,
-    dest_vpath: &VPath,
+    source_folder: &helm_platform::locked_file::Folder,
+    dest_folder: &helm_platform::locked_file::Folder,
+    item: &ResolvedCopySibling<'_>,
     want_proof: bool,
 ) -> Result<FastCopyReport> {
     use helm_platform::locked_file;
 
+    let (dest_os, dest_vpath) = (item.dest_os.as_path(), item.dest_vpath);
+    let leaf = |path: &Path| path.file_name().unwrap_or_default().to_owned();
+    let (source_name, dest_name) = (leaf(&item.source_os), leaf(dest_os));
+
     let deferred = |err: io::Error| VfsError::FastCopyFallback {
         message: format!("cannot write {} in place: {err}", dest_vpath.display()),
     };
-    read_small_source(source_os, |facts, bytes| {
+    let opened = source_folder.read(&source_name);
+    read_small_source(&item.source_os, opened, |facts, bytes| {
         let small = bytes.len() as u64 <= SMALL_FILE_PROOF_MAX_BYTES;
         let hasher = (want_proof && small).then(|| {
             let mut hasher = crate::local_undo::file_proof_hasher();
             hasher.update(bytes);
             hasher
         });
-        let mut copy = locked_file::create_unfinished(dest_os).map_err(|err| {
-            match map_direct_create_err(err, dest_os, dest_vpath) {
-                VfsError::Io { message } => VfsError::FastCopyFallback { message },
-                occupied => occupied,
-            }
-        })?;
+        let mut copy = dest_folder
+            .create_unfinished(&dest_name, bytes.len() as u64)
+            .map_err(
+                |err| match map_direct_create_err(err, dest_os, dest_vpath) {
+                    VfsError::Io { message } => VfsError::FastCopyFallback { message },
+                    occupied => occupied,
+                },
+            )?;
         copy.write_all(bytes).map_err(deferred)?;
         locked_file::finish(&copy, facts).map_err(deferred)?;
         #[cfg(test)]
@@ -1079,12 +1083,13 @@ fn copy_one_locked_small(
     })
 }
 
+#[cfg(not(windows))]
 fn copy_one_direct_small(
     source_os: &Path,
     dest_os: &Path,
     dest_vpath: &VPath,
 ) -> Result<FastCopyReport> {
-    let copied = read_small_source(source_os, |facts, bytes| {
+    let copied = read_small_source(source_os, fs::File::open(source_os), |facts, bytes| {
         let mut dst = facts
             .new_copy()
             .open(dest_os)

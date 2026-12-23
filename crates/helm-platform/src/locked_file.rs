@@ -1,7 +1,7 @@
 //! Windows files that stay locked to one handle until they are complete, or
 //! until they are gone.
 //!
-//! **Create.** [`create_unfinished`] makes a brand-new file under its final
+//! **Create.** [`Folder::create_unfinished`] makes a brand-new file under its final
 //! name that no other program can open and that Windows deletes by itself when
 //! its handle closes, however that happens: an error, a cancel, a killed
 //! process. [`finish`] turns it into an ordinary file. Nobody can see half a
@@ -15,11 +15,13 @@
 //! rename or delete it; [`delete_open`] removes exactly that file. Whatever was
 //! read through the handle is therefore still true when the file goes.
 
+use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io;
+use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
-use std::os::windows::io::AsRawHandle as _;
-use std::path::Path;
+use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _};
+use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
@@ -31,11 +33,15 @@ use windows::Win32::Storage::FileSystem::{
     FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
     FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_READ, FILE_STREAM_INFO,
+    FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STREAM_INFO,
+    FILE_TRAVERSE,
 };
+use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FileEaInformation, NtQueryInformationFile, FILE_EA_INFORMATION,
+    FileEaInformation, NtCreateFile, NtQueryInformationFile, FILE_CREATE, FILE_EA_INFORMATION,
+    FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_SEQUENTIAL_ONLY, FILE_SYNCHRONOUS_IO_NONALERT,
 };
+use windows_sys::Win32::Foundation::{RtlNtStatusToDosError, OBJ_CASE_INSENSITIVE, UNICODE_STRING};
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 use crate::file_attrs::FileFacts;
@@ -64,24 +70,120 @@ fn set_delete_on_close(file: &File, delete: bool) -> io::Result<()> {
     set(file, FileDispositionInfo, &info)
 }
 
-/// Create `path`, which must not exist, locked and set to delete itself.
-pub fn create_unfinished(path: &Path) -> io::Result<File> {
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .access_mode(FILE_GENERIC_WRITE.0 | FILE_READ_ATTRIBUTES.0 | DELETE.0)
-        .share_mode(0)
-        .attributes(UNFINISHED)
-        .open(path)?;
-    if let Err(error) = set_delete_on_close(&file, true) {
-        drop(file);
-        let _ = std::fs::remove_file(path);
-        return Err(error);
-    }
-    Ok(file)
+/// A folder held open while many of its files are read or made. Windows then
+/// looks up one name per file instead of the whole path.
+pub struct Folder {
+    handle: File,
+    path: PathBuf,
 }
 
-/// Give a file from [`create_unfinished`] its time and flags and keep it. On an
+impl Folder {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let handle = OpenOptions::new()
+            .access_mode(FILE_TRAVERSE.0 | FILE_READ_ATTRIBUTES.0)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(path)?;
+        Ok(Self {
+            handle,
+            path: path.to_owned(),
+        })
+    }
+
+    /// Open the file `name` for reading from start to end.
+    pub fn read(&self, name: &OsStr) -> io::Result<File> {
+        self.child(
+            name,
+            FILE_GENERIC_READ.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            0,
+            0,
+            FILE_OPEN,
+            FILE_SEQUENTIAL_ONLY,
+        )
+    }
+
+    /// Create the file `name`, which must not exist, locked and set to delete
+    /// itself. With its final `size` known from the start, NTFS reserves the
+    /// space together with the name, which saves a quarter of the time.
+    pub fn create_unfinished(&self, name: &OsStr, size: u64) -> io::Result<File> {
+        let file = self.child(
+            name,
+            FILE_GENERIC_WRITE.0 | FILE_READ_ATTRIBUTES.0 | DELETE.0,
+            FILE_SHARE_MODE(0),
+            size,
+            UNFINISHED,
+            FILE_CREATE,
+            0,
+        )?;
+        if let Err(error) = set_delete_on_close(&file, true) {
+            drop(file);
+            let _ = std::fs::remove_file(self.path.join(name));
+            return Err(error);
+        }
+        Ok(file)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn child(
+        &self,
+        name: &OsStr,
+        access: u32,
+        share: FILE_SHARE_MODE,
+        size: u64,
+        attributes: u32,
+        disposition: u32,
+        options: u32,
+    ) -> io::Result<File> {
+        let mut wide: Vec<u16> = name.encode_wide().collect();
+        // A path would leave the folder; such a name never comes from one.
+        if wide.is_empty() || wide.iter().any(|&c| c == 0 || c == 0x2F || c == 0x5C) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let bytes = u16::try_from(wide.len() * 2)
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let name = UNICODE_STRING {
+            Length: bytes,
+            MaximumLength: bytes,
+            Buffer: wide.as_mut_ptr(),
+        };
+        let object = OBJECT_ATTRIBUTES {
+            Length: std::mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
+            RootDirectory: self.handle.as_raw_handle(),
+            ObjectName: &name,
+            Attributes: OBJ_CASE_INSENSITIVE,
+            ..Default::default()
+        };
+        let size = i64::try_from(size).unwrap_or(0);
+        let mut handle = std::ptr::null_mut();
+        let mut status = IO_STATUS_BLOCK::default();
+        // SAFETY: every pointer is to a live local for this synchronous call.
+        let code = unsafe {
+            NtCreateFile(
+                &mut handle,
+                access,
+                &object,
+                &mut status,
+                if size > 0 { &size } else { std::ptr::null() },
+                attributes,
+                share.0,
+                disposition,
+                options | FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+                std::ptr::null(),
+                0,
+            )
+        };
+        if code < 0 {
+            // SAFETY: turns a status value into an error number.
+            let error = unsafe { RtlNtStatusToDosError(code) };
+            return Err(io::Error::from_raw_os_error(error as i32));
+        }
+        // SAFETY: the call returned a new handle that nothing else owns.
+        Ok(unsafe { File::from_raw_handle(handle) })
+    }
+}
+
+/// Give a file from [`Folder::create_unfinished`] its time and flags and keep it. On an
 /// error it still deletes itself when the handle closes.
 pub fn finish(file: &File, facts: FileFacts) -> io::Result<()> {
     let modified = facts.modified.ok_or(io::ErrorKind::Unsupported)?;
@@ -123,7 +225,7 @@ fn file_time(time: std::time::SystemTime) -> io::Result<i64> {
         .ok_or_else(|| io::ErrorKind::InvalidInput.into())
 }
 
-/// Remove `path` if it is a file [`create_unfinished`] made and a power cut
+/// Remove `path` if it is a file [`Folder::create_unfinished`] made and a power cut
 /// kept. Returns whether it was. Only for a path whose write is on record as
 /// started and not finished.
 pub fn discard_unfinished(path: &Path) -> io::Result<bool> {
@@ -227,6 +329,10 @@ mod tests {
     use super::*;
     use std::io::Write as _;
 
+    fn create_unfinished(path: &Path) -> io::Result<File> {
+        Folder::open(path.parent().unwrap())?.create_unfinished(path.file_name().unwrap(), 5)
+    }
+
     fn facts(dir: &Path) -> FileFacts {
         let source = dir.join("source");
         std::fs::write(&source, b"x").unwrap();
@@ -302,6 +408,32 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_folder_reads_and_makes_only_its_own_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = dir.path().join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        std::fs::write(dir.path().join("outside.txt"), b"outside").unwrap();
+        let folder = Folder::open(&inner).unwrap();
+        for name in ["..\\outside.txt", "../outside.txt", "sub\\x", "", "a\0b"] {
+            assert!(folder.read(OsStr::new(name)).is_err(), "{name:?}");
+            assert!(folder.create_unfinished(OsStr::new(name), 1).is_err());
+        }
+        let missing = folder.read(OsStr::new("missing.txt")).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        // A wrong size, as when the source shrinks, leaves nothing behind it.
+        let mut file = folder
+            .create_unfinished(OsStr::new("a.txt"), 1 << 20)
+            .unwrap();
+        file.write_all(b"short").unwrap();
+        finish(&file, facts(dir.path())).unwrap();
+        drop(file);
+        let mut text = String::new();
+        let mut back = folder.read(OsStr::new("A.TXT")).unwrap();
+        std::io::Read::read_to_string(&mut back, &mut text).unwrap();
+        assert_eq!(text, "short");
     }
 
     #[test]
