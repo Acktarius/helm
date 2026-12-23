@@ -9195,6 +9195,10 @@ struct ItemBatch {
     items: Vec<PlanItem>,
     width: usize,
     policy: ConflictPolicy,
+    /// Set to start no more of its items.
+    halt: Arc<AtomicBool>,
+    /// Removals that [`move_across_step`] runs beside copies.
+    beside_copies: bool,
 }
 
 /// The plan indices of a batch and how many of them run at once.
@@ -9210,6 +9214,8 @@ impl ItemBatch {
             indices,
             width,
             policy,
+            halt: Arc::default(),
+            beside_copies: false,
         }
     }
 }
@@ -10396,6 +10402,12 @@ fn publish_stop(
         record.parked_index = None;
         return Ok(shared.touch(&mut jobs, id));
     }
+    // Failures are answered first; the item that met something asks again.
+    let parked = parked.filter(|_| {
+        lock(&shared.jobs)
+            .get(&id)
+            .is_some_and(|record| record.pending_failures.is_empty())
+    });
     // Pause still leaves the real question answerable. Abandon decides
     // nothing, so the same unanswered facts remain available after reopening.
     if let Some((index, question)) = &parked {
@@ -11779,6 +11791,7 @@ fn copy_batch_step(
     width: usize,
     policy: ConflictPolicy,
     durable_undo_provider: bool,
+    halt: Arc<AtomicBool>,
     cache: &Arc<JobExecutionCache>,
 ) -> BatchEnd {
     let tags: Vec<(usize, StagingTag, &helm_vfs::VPath)> = indices
@@ -11856,7 +11869,6 @@ fn copy_batch_step(
     let indices = Arc::new(indices);
     let items = Arc::new(items);
     let next_slice = Arc::new(AtomicUsize::new(0));
-    let halt = Arc::new(AtomicBool::new(false));
     let parks = Arc::new(Mutex::new(Vec::new()));
     let failed_stop = Arc::new(AtomicBool::new(false));
     let fatal = Arc::new(Mutex::new(None));
@@ -12257,6 +12269,7 @@ fn move_batch_step(
     width: usize,
     policy: ConflictPolicy,
     durable_undo_provider: bool,
+    halt: Arc<AtomicBool>,
     cache: &Arc<JobExecutionCache>,
 ) -> BatchEnd {
     let tags: Vec<(usize, StagingTag, &helm_vfs::VPath)> = indices
@@ -12295,7 +12308,6 @@ fn move_batch_step(
     let indices = Arc::new(indices);
     let items = Arc::new(items);
     let next_slice = Arc::new(AtomicUsize::new(0));
-    let halt = Arc::new(AtomicBool::new(false));
     let parks = Arc::new(Mutex::new(Vec::new()));
     let failed_stop = Arc::new(AtomicBool::new(false));
     let fatal = Arc::new(Mutex::new(None));
@@ -12635,6 +12647,7 @@ fn move_batch_step(
 /// items, executes each slice through [`VfsProvider::delete_batch`] with zero
 /// engine locks held, then checkpoints and journals the whole slice in one
 /// lock acquisition and one buffered journal write.
+#[allow(clippy::too_many_arguments)]
 fn delete_batch_step(
     workers: &mut crate::workers::JobWorkers,
     shared: &Arc<Shared>,
@@ -12642,6 +12655,7 @@ fn delete_batch_step(
     indices: Vec<usize>,
     items: Vec<PlanItem>,
     width: usize,
+    (halt, beside_copies): (Arc<AtomicBool>, bool),
     cache: &Arc<JobExecutionCache>,
 ) -> BatchEnd {
     let tags: Vec<(usize, StagingTag, &helm_vfs::VPath)> = indices
@@ -12675,7 +12689,8 @@ fn delete_batch_step(
         let Some(record) = jobs.get_mut(&id) else {
             return BatchEnd::default();
         };
-        if let Some(scope) = scope {
+        // The speed shown is that of the copies running beside.
+        if let Some(scope) = scope.filter(|_| !beside_copies) {
             if record.sample_scope != Some(scope) {
                 record.samples.clear();
                 record.sample_scope = Some(scope);
@@ -12705,7 +12720,6 @@ fn delete_batch_step(
     let indices = Arc::new(indices);
     let items = Arc::new(items);
     let next_slice = Arc::new(AtomicUsize::new(0));
-    let halt = Arc::new(AtomicBool::new(false));
     let failed_stop = Arc::new(AtomicBool::new(false));
     let fatal = Arc::new(Mutex::new(None));
 
@@ -12995,10 +13009,12 @@ fn move_across_step(
     durable_undo_provider: bool,
     cache: &Arc<JobExecutionCache>,
 ) -> BatchEnd {
+    let halt_copies = Arc::clone(&copies.halt);
     let remove = || {
         let mut workers = crate::workers::JobWorkers::default();
         let mut end = BatchEnd::default();
-        for batch in removals {
+        for mut batch in removals {
+            batch.beside_copies = true;
             let indices = batch.indices.clone();
             end = batch_step(
                 &mut workers,
@@ -13015,6 +13031,7 @@ fn move_across_step(
                     .all(|index| *index < record.cursor || record.finished_ahead.contains(index))
             });
             if end.halted || !all_gone {
+                halt_copies.store(true, Ordering::SeqCst);
                 break;
             }
         }
@@ -13073,6 +13090,8 @@ fn batch_step(
         items,
         width,
         policy,
+        halt,
+        beside_copies,
     } = batch;
     let fast_delete = !items.is_empty()
         && items.iter().all(|item| {
@@ -13087,7 +13106,16 @@ fn batch_step(
                     .any(|idx| record.recovered_in_flight.contains(idx))
         });
     if fast_delete {
-        return delete_batch_step(workers, shared, id, indices, items, width, cache);
+        return delete_batch_step(
+            workers,
+            shared,
+            id,
+            indices,
+            items,
+            width,
+            (halt, beside_copies),
+            cache,
+        );
     }
     let fast_move_batch = !items.is_empty()
         && matches!(
@@ -13123,6 +13151,7 @@ fn batch_step(
             width,
             policy,
             durable_undo_provider,
+            halt,
             cache,
         );
     }
@@ -13189,6 +13218,7 @@ fn batch_step(
             width,
             policy,
             durable_undo_provider,
+            halt,
             cache,
         );
     }
@@ -13237,7 +13267,6 @@ fn batch_step(
         width
     };
     let next = AtomicUsize::new(0);
-    let halt = Arc::new(AtomicBool::new(false));
     let parks = Arc::new(Mutex::new(Vec::new()));
     let failed_stop = Arc::new(AtomicBool::new(false));
     let fatal = Arc::new(Mutex::new(None));
@@ -13297,6 +13326,10 @@ fn batch_step(
                     }
                     other => other,
                 };
+                // What a failed removal leaves behind keeps its folder.
+                if item.is_guarded() && !matches!(outcome, Executed::Done { .. }) {
+                    halt.store(true, Ordering::SeqCst);
+                }
                 let Some((settled, event)) = checkpoint_locked(
                     &shared,
                     id,

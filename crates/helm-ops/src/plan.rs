@@ -1572,7 +1572,8 @@ fn scan_copies(
 
 /// Groups of `paths` to plan as one tree. Items marked in one folder have
 /// different names and none lies inside another, so they form one group. Any
-/// others are planned one after the other, as listed.
+/// others are planned one after the other, as listed. So are names that differ
+/// only in case: on Windows they are the same item twice.
 fn planned_together(paths: &[VPath]) -> std::slice::Chunks<'_, VPath> {
     let parent = |path: &VPath| {
         path.segments()
@@ -1584,7 +1585,8 @@ fn planned_together(paths: &[VPath]) -> std::slice::Chunks<'_, VPath> {
     let together = first.is_some()
         && paths.iter().all(|path| {
             path.segments().split_last().is_some_and(|(name, parent)| {
-                Some(parent) == first.as_deref() && names.insert(name.as_os_str())
+                Some(parent) == first.as_deref()
+                    && names.insert(normalize_collision_key(name.as_os_str(), true))
             })
         });
     paths.chunks(if together { paths.len() } else { 1 })

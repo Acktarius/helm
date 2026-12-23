@@ -72,7 +72,8 @@ fn set_delete_on_close(file: &File, delete: bool) -> io::Result<()> {
 }
 
 /// A folder held open while many of its files are read or made. Windows then
-/// looks up one name per file instead of the whole path.
+/// looks up one name per file instead of the whole path. Until it is dropped
+/// nobody can rename, replace or delete the folder, so `path` stays its path.
 pub struct Folder {
     handle: File,
     path: PathBuf,
@@ -82,7 +83,7 @@ impl Folder {
     pub fn open(path: &Path) -> io::Result<Self> {
         let handle = OpenOptions::new()
             .access_mode(FILE_TRAVERSE.0 | FILE_READ_ATTRIBUTES.0)
-            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
             .open(path)?;
         Ok(Self {
@@ -460,6 +461,12 @@ mod tests {
         let mut back = folder.read(OsStr::new("A.TXT")).unwrap();
         std::io::Read::read_to_string(&mut back, &mut text).unwrap();
         assert_eq!(text, "short");
+        // Files copied later must not end up in a folder that was moved away.
+        drop(back);
+        let elsewhere = dir.path().join("elsewhere");
+        assert!(std::fs::rename(&inner, &elsewhere).is_err());
+        drop(folder);
+        std::fs::rename(&inner, &elsewhere).unwrap();
     }
 
     #[test]

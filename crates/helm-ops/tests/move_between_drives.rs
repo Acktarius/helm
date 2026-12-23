@@ -135,6 +135,24 @@ fn copied_files_are_removed_while_the_next_ones_are_copied() {
 }
 
 #[test]
+fn a_failed_removal_keeps_what_is_not_removed_yet() {
+    let rule = FaultRule::fail(
+        OpKind::Delete,
+        VfsError::Other {
+            message: "no".into(),
+        },
+    )
+    .on_path(&vp("/src/a/1099"));
+    let (drives, state) = move_two_folders(Some(rule));
+    assert_ne!(state, JobState::Completed);
+    assert!(drives.metadata(&vp("/src/a/1099")).is_ok());
+    assert_eq!(count(&drives, "/src/b"), Some(SECOND));
+    // Nothing is lost: both folders are complete at the target.
+    assert_eq!(count(&drives, "/dst/a"), Some(FIRST));
+    assert_eq!(count(&drives, "/dst/b"), Some(SECOND));
+}
+
+#[test]
 fn a_failed_copy_keeps_its_folder_and_not_the_one_moved_before_it() {
     let rule = FaultRule::fail(
         OpKind::Write,
@@ -143,7 +161,9 @@ fn a_failed_copy_keeps_its_folder_and_not_the_one_moved_before_it() {
         },
     )
     .on_path(&vp("/dst/b/7"));
-    let (drives, _) = move_two_folders(Some(rule));
+    let (drives, state) = move_two_folders(Some(rule));
+    assert_ne!(state, JobState::Completed);
+    assert!(!drives.waited_in_vain.load(Ordering::SeqCst));
     assert_eq!(count(&drives, "/src/a"), None);
     assert_eq!(count(&drives, "/dst/a"), Some(FIRST));
     assert_eq!(count(&drives, "/src/b"), Some(SECOND));
