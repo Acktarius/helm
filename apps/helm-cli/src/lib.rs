@@ -1787,7 +1787,9 @@ poll query group-status or cancel with folders.cancel using that same intent."
         /// Settings TOML path (default: `data_dir()/settings.toml`).
         #[arg(long, value_name = "PATH")]
         settings_store: Option<PathBuf>,
-        /// Session TOML path (default: `data_dir()/session.toml`).
+        /// Session TOML path. An existing file reopens its tabs instead of
+        /// `--root`, and the tabs are saved there at the end. Omitted, the
+        /// workspace starts at `--root` and does not touch the app's own tabs.
         #[arg(long, value_name = "PATH")]
         session_store: Option<PathBuf>,
         /// Hotlist TOML path (default: `data_dir()/hotlist.toml`).
@@ -3738,7 +3740,7 @@ fn open_workspace_pair_with_drives(
 fn open_workspace_from_session(
     os_path: &Path,
     drives: DriveCache,
-    store: helm_core::SessionStore,
+    store: Option<helm_core::SessionStore>,
     settings: Option<&helm_core::SettingsStore>,
     sftp: &SftpConnectDefaults,
     connections: &WorkspaceConnectionsOptions,
@@ -3756,10 +3758,35 @@ fn open_workspace_from_session(
     apply_workspace_connections(&mut ws, sftp, connections, fixtures)?;
     let reconnect_options =
         (!connections.no_auto_reconnect).then(|| auto_reconnect_opts_from_sftp(sftp));
-    let report =
-        ws.restore_session_with_auto_reconnect(store, safe_root, reconnect_options.as_ref())?;
+    let Some(store) = store else {
+        if let Some(options) = &reconnect_options {
+            ws.begin_auto_reconnect(options);
+        }
+        let report = helm_core::WorkspaceRestoreReport {
+            auto_reconnect: ws.poll_auto_reconnect(),
+            tab_failures: Vec::new(),
+        };
+        return Ok((ws, ctx, report));
+    };
+    let report = ws.restore_session_with_auto_reconnect(
+        store,
+        safe_root.clone(),
+        reconnect_options.as_ref(),
+    )?;
     if let Some(reason) = ws.session_load_error() {
         eprintln!("session restore: {reason}");
+    }
+    // Commands act on what the panes show, so say when that is not `--root`.
+    for (side, name) in [(PaneSide::Left, "left"), (PaneSide::Right, "right")] {
+        if let Ok(file) = ws.column(side).active().file() {
+            if !file.path().segments().starts_with(safe_root.segments()) {
+                eprintln!(
+                    "session restore: the saved session was reopened, so the {name} pane \
+                     shows {} and not --root",
+                    file.path().display()
+                );
+            }
+        }
     }
     Ok((ws, ctx, report))
 }
@@ -8643,7 +8670,10 @@ pub fn run_workspace_with_queue(
         Some(path) => load_drives_fixture(path)?,
         None => DriveCache::native(),
     };
-    let session_store = session_store_from_flag(connections.session_store.clone())?;
+    let session_store = connections
+        .session_store
+        .clone()
+        .map(helm_core::SessionStore::at);
     // Resolved BEFORE the workspace opens: `apply_workspace_connections`
     // attaches this same store below, and the keymap must be composed from
     // it rather than from the platform default path (group-2 review,
@@ -8653,7 +8683,9 @@ pub fn run_workspace_with_queue(
         Some(name) => {
             let (mut ws, ctx) =
                 open_workspace_pair_with_hang_list(name, drives, Some(&settings_store))?;
-            ws.set_session_store(session_store);
+            if let Some(store) = session_store {
+                ws.set_session_store(store);
+            }
             apply_workspace_connections(&mut ws, sftp, connections, fixtures)?;
             let auto_reconnect = if connections.no_auto_reconnect {
                 Default::default()
@@ -9857,15 +9889,6 @@ fn user_keymap_store_from_flag(
     match store {
         Some(path) => Ok(helm_core::UserKeymapStore::at(path)),
         None => helm_core::UserKeymapStore::open_default().map_err(CliError::from),
-    }
-}
-
-fn session_store_from_flag(store: Option<PathBuf>) -> Result<helm_core::SessionStore, CliError> {
-    match store {
-        Some(path) => Ok(helm_core::SessionStore::at(path)),
-        None => helm_core::SessionStore::open_default()
-            .map_err(helm_core::CoreError::from)
-            .map_err(CliError::from),
     }
 }
 
@@ -15838,40 +15861,31 @@ mod tests {
         assert_eq!(broken, baseline);
     }
 
-    /// When `--session-store` is omitted, workspace open attaches
-    /// `data_dir()/session.toml` (missing file → defaults).
+    /// F130: without `--session-store` the workspace shows `--root` and saves nothing.
     #[test]
-    fn open_workspace_from_session_without_path_attaches_default_store() {
+    fn open_workspace_without_a_session_path_leaves_the_apps_session_alone() {
         let fixture = tempfile::tempdir().expect("fixture");
         std::fs::write(fixture.path().join("a.txt"), b"a").expect("seed");
-        let store = session_store_from_flag(None).expect("default session store");
-        let expected = helm_core::session_default_path().expect("data_dir");
-        assert_eq!(store.path(), expected.as_path());
-
         let (ws, _, _) = open_workspace_from_session(
             fixture.path(),
             DriveCache::native(),
-            store,
+            None,
             None,
             &empty_sftp_defaults(),
             &no_auto_workspace_connections(),
             &WorkspaceFixtures::default(),
         )
         .expect("open");
-        let attached = ws
-            .session_store()
-            .expect("default session store must be attached at open");
-        assert_eq!(attached.path(), expected.as_path());
+        assert!(ws.session_store().is_none());
     }
 
-    /// Explicit `--session-store PATH` must win over the default data_dir path.
     #[test]
-    fn open_workspace_from_session_flag_path_wins_over_default() {
+    fn open_workspace_from_session_attaches_the_given_path() {
         let fixture = tempfile::tempdir().expect("fixture");
         std::fs::write(fixture.path().join("a.txt"), b"a").expect("seed");
         let store_dir = tempfile::tempdir().expect("store");
         let custom = store_dir.path().join("custom-session.toml");
-        let store = session_store_from_flag(Some(custom.clone())).expect("store");
+        let store = Some(helm_core::SessionStore::at(&custom));
 
         let (ws, _, _) = open_workspace_from_session(
             fixture.path(),
@@ -15994,7 +16008,7 @@ mod tests {
         let (mut ws, _, report) = open_workspace_from_session(
             local.path(),
             DriveCache::native(),
-            session_store,
+            Some(session_store),
             None,
             &sftp,
             &options,
@@ -16220,7 +16234,7 @@ mod tests {
         );
 
         // Reopen through the CLI session-open path (`open_from_session`).
-        let store = helm_core::SessionStore::at(&session_path);
+        let store = Some(helm_core::SessionStore::at(&session_path));
         let (mut ws, ctx, _) = open_workspace_from_session(
             fixture.path(),
             DriveCache::native(),

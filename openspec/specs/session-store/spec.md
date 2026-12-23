@@ -85,8 +85,16 @@ target, so a crash mid-save cannot leave a truncated `session.toml`.
 
 Every session load, query, and flush SHALL be possible through `helm-cli`
 without a running desktop shell (P2). The CLI SHALL accept an injectable
-`--session-store` path (default `data_dir()/session.toml`) on the workspace
-entry point.
+`--session-store` path on the workspace entry point. Without it, the CLI
+workspace SHALL start both panes at `--root` and SHALL NOT read or write
+`data_dir()/session.toml`. When a given session file reopens a pane outside
+`--root`, the CLI SHALL say so on stderr.
+
+#### Scenario: A script gets the root it asked for
+
+- **WHEN** `data_dir()/session.toml` holds other folders and `helm-cli
+  workspace --root DIR` runs without `--session-store`
+- **THEN** both panes show `DIR` and the saved file is unchanged
 
 #### Scenario: Flush and restore via CLI
 

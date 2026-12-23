@@ -1477,7 +1477,7 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `query quick-view` | Print the quick-view preview window (same shapes as `query view`); errors if quick view is off or has no file preview |
 | `query tab-history` | Print the active tab's back/forward stacks (`back: <path>` / `forward: <path>` per entry, or empty) |
 | `query session` | Print the workspace session snapshot (active side, a `session: quick_view=` enablement line, per-pane tabs/paths/cursor/selection/history) |
-| `flush-session` | Write the attached session store immediately (`Command::SessionFlush`) |
+| `flush-session` | Write the `--session-store` file immediately (`Command::SessionFlush`) |
 
 For F2 quick access, send these lines to `helm-cli workspace --root DIR` on
 stdin (they are directives, not one-shot subcommands):
@@ -2365,15 +2365,19 @@ Free-form strings (including breadcrumb labels/targets) therefore use normal
 JSON escaping. Connection records expose only `credential_present`, never
 credential data.
 
-Optional `--session-store <PATH>` injects the session TOML path (default:
-`data_dir()/session.toml`). On open, a missing file keeps both panes on
-`--root`; an existing file restores panes/tabs/active side/history. A **local**
+Without `--session-store`, both panes start at `--root`, and the tabs saved by
+the desktop app or the terminal app are neither opened nor changed;
+`flush-session` is then refused, because there is no file to write.
+`--session-store <PATH>` names a session TOML file to use. On open, a missing
+file keeps both panes on `--root`; an existing file restores panes/tabs/active
+side/history **instead of** `--root`, and stderr names each pane that opened
+outside it, so check the paths before a scripted move or delete. A **local**
 invalid path still falls back to `--root`. A **known remote** tab that cannot
 open stays on that destination as Unavailable — it does not become a local
 folder at the same path, and an empty last-loaded cache is valid (never invent
 rows). Corrupt or unsupported-version files soft-fail to defaults and print a
-reason on stderr — the workspace still boots. Orderly end-of-session (and
-`flush-session`) write the live snapshot; exit is non-zero if that flush fails.
+reason on stderr — the workspace still boots. With `--session-store`, orderly
+end-of-session (and `flush-session`) write the live snapshot; exit is non-zero if that flush fails.
 
 Startup no longer waits for remotes before local work is usable. Local and
 catalogue tabs restore first. Opted-in saved reconnects run through the attempt

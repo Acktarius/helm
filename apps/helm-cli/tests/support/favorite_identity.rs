@@ -339,7 +339,12 @@ impl Live {
         self.reader.take().unwrap().join().unwrap();
         let errors = self.errors.take().unwrap().join().unwrap();
         assert!(status.success(), "CLI exit {status}: {errors}");
-        assert!(errors.is_empty(), "unexpected CLI stderr: {errors}");
+        // These sessions reopen saved tabs on purpose, which is not `--root`.
+        let expected = |line: &str| line.starts_with("session restore: the saved session was");
+        assert!(
+            errors.lines().all(expected),
+            "unexpected CLI stderr: {errors}"
+        );
     }
     fn save_transcript(&self) {
         if let Some(directory) = std::env::var_os("HELM_IDENTITY_TRANSCRIPTS") {

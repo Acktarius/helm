@@ -167,6 +167,7 @@ mod workspace_navigation;
 mod workspace_network_browser;
 mod workspace_network_connections;
 mod workspace_network_recovery;
+mod workspace_root;
 mod workspace_selection;
 mod write_ops;
 

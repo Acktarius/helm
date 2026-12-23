@@ -192,7 +192,7 @@ Options:
           Settings TOML path (default: `data_dir()/settings.toml`)
 
       --session-store <PATH>
-          Session TOML path (default: `data_dir()/session.toml`)
+          Session TOML path. An existing file reopens its tabs instead of `--root`, and the tabs are saved there at the end. Omitted, the workspace starts at `--root` and does not touch the app's own tabs
 
       --hotlist-store <PATH>
           Hotlist TOML path (default: `data_dir()/hotlist.toml`)
