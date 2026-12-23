@@ -2750,6 +2750,13 @@ pub trait VfsProvider {
         unsupported("mkdir")
     }
 
+    /// [`Self::mkdir`], and the [`Self::capture_mutation_proof`] of the new
+    /// folder. A provider may answer both from the one step that creates it.
+    fn mkdir_with_proof(&self, path: &VPath) -> Result<Result<MutationProof>> {
+        self.mkdir(path)?;
+        Ok(self.capture_mutation_proof(path))
+    }
+
     /// Permission bits (`0o777`) of the folder at `path`, for a copy to carry.
     ///
     /// `None` where the provider keeps none or cannot tell cheaply: the copied

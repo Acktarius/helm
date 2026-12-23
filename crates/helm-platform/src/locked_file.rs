@@ -34,12 +34,13 @@ use windows::Win32::Storage::FileSystem::{
     FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES,
     FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STREAM_INFO,
-    FILE_TRAVERSE,
+    FILE_TRAVERSE, SYNCHRONIZE,
 };
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FileEaInformation, NtCreateFile, NtQueryInformationFile, FILE_CREATE, FILE_EA_INFORMATION,
-    FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_SEQUENTIAL_ONLY, FILE_SYNCHRONOUS_IO_NONALERT,
+    FileEaInformation, NtCreateFile, NtQueryInformationFile, FILE_CREATE, FILE_DIRECTORY_FILE,
+    FILE_EA_INFORMATION, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_SEQUENTIAL_ONLY,
+    FILE_SYNCHRONOUS_IO_NONALERT,
 };
 use windows_sys::Win32::Foundation::{RtlNtStatusToDosError, OBJ_CASE_INSENSITIVE, UNICODE_STRING};
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
@@ -99,7 +100,7 @@ impl Folder {
             0,
             0,
             FILE_OPEN,
-            FILE_SEQUENTIAL_ONLY,
+            FILE_SEQUENTIAL_ONLY | FILE_NON_DIRECTORY_FILE,
         )
     }
 
@@ -114,7 +115,7 @@ impl Folder {
             size,
             UNFINISHED,
             FILE_CREATE,
-            0,
+            FILE_NON_DIRECTORY_FILE,
         )?;
         if let Err(error) = set_delete_on_close(&file, true) {
             drop(file);
@@ -122,6 +123,19 @@ impl Folder {
             return Err(error);
         }
         Ok(file)
+    }
+
+    /// Create the folder `name`, which must not exist, and keep it open.
+    pub fn create_folder(&self, name: &OsStr) -> io::Result<File> {
+        self.child(
+            name,
+            FILE_READ_ATTRIBUTES.0 | SYNCHRONIZE.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            0,
+            0,
+            FILE_CREATE,
+            FILE_DIRECTORY_FILE,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -168,7 +182,7 @@ impl Folder {
                 attributes,
                 share.0,
                 disposition,
-                options | FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+                options | FILE_SYNCHRONOUS_IO_NONALERT,
                 std::ptr::null(),
                 0,
             )

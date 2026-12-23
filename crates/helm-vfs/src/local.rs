@@ -2147,6 +2147,33 @@ impl LocalProvider {
         self.mutation_lock.set_contention_hook(hook);
     }
 
+    /// Create the folder at `path` and read its proof from the handle that
+    /// created it, instead of opening it and each folder above it again.
+    ///
+    /// `None`: nothing was created, and [`VfsProvider::mkdir`] has to say why.
+    /// `Some(None)`: it was created, but this cannot prove it.
+    #[cfg(windows)]
+    fn create_folder_open(&self, path: &VPath) -> Option<Option<MutationProof>> {
+        let _guard = self.lock_mutations_shared().ok()?;
+        let bound_root = self.bind_root().ok()?;
+        let real = bound_root.resolve(path).ok()?;
+        let parent = helm_platform::locked_file::Folder::open(real.parent()?).ok()?;
+        let folder = parent.create_folder(real.file_name()?).ok()?;
+        let provable = self.capabilities().strong_mutation_proof
+            && bound_root.ntfs
+            && helm_platform::fs_no_follow::opened_in_place(&folder, &real);
+        Some(
+            provable
+                .then(|| {
+                    crate::local_undo::new_folder_proof(
+                        &folder,
+                        bound_root.accepted_directory.device,
+                    )
+                })
+                .flatten(),
+        )
+    }
+
     fn lock_mutations(&self) -> Result<MutationGuard> {
         acquire_mutation_lock(&self.mutation_lock)
     }
@@ -4113,6 +4140,15 @@ impl VfsProvider for LocalProvider {
         // `create_dir_all` also returns `Ok` for an existing directory, which
         // would silently satisfy a caller that wanted to own a fresh one.
         fs::create_dir(&real).map_err(|err| map_io_error(&err, path))
+    }
+
+    #[cfg(windows)]
+    fn mkdir_with_proof(&self, path: &VPath) -> Result<Result<MutationProof>> {
+        if let Some(created) = self.create_folder_open(path) {
+            return Ok(created.map_or_else(|| self.capture_mutation_proof(path), Ok));
+        }
+        self.mkdir(path)?;
+        Ok(self.capture_mutation_proof(path))
     }
 
     fn delete(&self, path: &VPath, mode: DeleteMode) -> Result<()> {
