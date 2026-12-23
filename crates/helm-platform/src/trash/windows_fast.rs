@@ -1628,6 +1628,41 @@ pub(super) fn try_fast_recycle(paths: &[PathBuf]) -> (Vec<Option<Outcome>>, Vec<
     (outcomes, fallback)
 }
 
+/// A successful read already observes the payload and opens its companion
+/// record. Only diagnose missing files separately when that read failed.
+fn checked_restore_row(
+    parsing_name: &OsStr,
+    item_ref: &TrashItemRef,
+) -> Option<Result<TrashInventoryItem, TrashRestoreError>> {
+    let missing = || TrashRestoreError::MissingOrSpent {
+        path: item_ref
+            .proof
+            .display_original_path()
+            .unwrap_or_else(|| item_ref.proof.display_name()),
+    };
+    let Some(row) = read_recycle_item_from_disk(parsing_name) else {
+        let payload = Path::new(parsing_name);
+        let info = companion_i_path(payload)?;
+        if (fs::symlink_metadata(payload).is_err() || fs::symlink_metadata(info).is_err())
+            && payload.parent().is_some_and(|parent| parent.is_dir())
+        {
+            return Some(Err(missing()));
+        }
+        return None;
+    };
+    let proof = TrashIdentityProof::from_native(
+        &row.native_name,
+        row.original_path.as_deref(),
+        row.deleted_at_secs,
+        row.raw_deleted_at.clone(),
+    );
+    Some(if proof.matches(&item_ref.proof) {
+        Ok(row)
+    } else {
+        Err(missing())
+    })
+}
+
 /// Fast direct validation of a Windows Recycle Bin item from `$I`/`$R` on disk.
 ///
 /// Returns `Some(result)` when the local `$R`/`$I` pair answered definitively,
@@ -1637,32 +1672,10 @@ pub(super) fn try_fast_validate_restore(
     item_ref: &TrashItemRef,
     destination: &TrashRestoreTarget,
 ) -> Option<Result<PathBuf, TrashRestoreError>> {
-    let r_path = Path::new(parsing_name);
-    let i_path = companion_i_path(r_path)?;
-    let path_display = item_ref
-        .proof
-        .display_original_path()
-        .unwrap_or_else(|| item_ref.proof.display_name());
-
-    // If neither `$R` nor `$I` exists on a normal local Recycle Bin path,
-    // verify the parent recycle dir exists before reporting MissingOrSpent.
-    if fs::symlink_metadata(r_path).is_err() || fs::symlink_metadata(&i_path).is_err() {
-        return r_path.parent().is_some_and(|p| p.is_dir()).then_some(Err(
-            TrashRestoreError::MissingOrSpent { path: path_display },
-        ));
-    }
-    let row = read_recycle_item_from_disk(parsing_name)?;
-    let current_proof = TrashIdentityProof::from_native(
-        &row.native_name,
-        row.original_path.as_deref(),
-        row.deleted_at_secs,
-        row.raw_deleted_at.clone(),
-    );
-    if !current_proof.matches(&item_ref.proof) {
-        return Some(Err(TrashRestoreError::MissingOrSpent {
-            path: path_display,
-        }));
-    }
+    let row = match checked_restore_row(parsing_name, item_ref)? {
+        Ok(row) => row,
+        Err(error) => return Some(Err(error)),
+    };
     let (_, _, target_path) = match resolve_windows_target_path(&row, destination) {
         Ok(resolved) => resolved,
         Err(err) => return Some(Err(err)),
@@ -1689,28 +1702,10 @@ pub(super) fn try_fast_restore(
 ) -> Option<Result<TrashRestoreOutcome, TrashRestoreError>> {
     let r_path = Path::new(parsing_name);
     let i_path = companion_i_path(r_path)?;
-    let path_display = item_ref
-        .proof
-        .display_original_path()
-        .unwrap_or_else(|| item_ref.proof.display_name());
-
-    if fs::symlink_metadata(r_path).is_err() || fs::symlink_metadata(&i_path).is_err() {
-        return r_path.parent().is_some_and(|p| p.is_dir()).then_some(Err(
-            TrashRestoreError::MissingOrSpent { path: path_display },
-        ));
-    }
-    let row = read_recycle_item_from_disk(parsing_name)?;
-    let current_proof = TrashIdentityProof::from_native(
-        &row.native_name,
-        row.original_path.as_deref(),
-        row.deleted_at_secs,
-        row.raw_deleted_at.clone(),
-    );
-    if !current_proof.matches(&item_ref.proof) {
-        return Some(Err(TrashRestoreError::MissingOrSpent {
-            path: path_display,
-        }));
-    }
+    let row = match checked_restore_row(parsing_name, item_ref)? {
+        Ok(row) => row,
+        Err(error) => return Some(Err(error)),
+    };
     let (dest_parent, _, target_path) = match resolve_windows_target_path(&row, destination) {
         Ok(resolved) => resolved,
         Err(err) => return Some(Err(err)),
@@ -2064,6 +2059,30 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_reads_the_pair_and_refuses_a_changed_or_missing_record() {
+        let dir = tempfile::tempdir().expect("root");
+        let name = dir.path().join("$R123456.txt");
+        let info = dir.path().join("$I123456.txt");
+        let record = |ticks| encode_dollar_i_v2(OsStr::new(r"S:\gone\file.txt"), 1, ticks);
+        fs::write(&name, b"x").expect("payload");
+        fs::write(&info, record(134_421_860_545_460_000)).expect("record");
+        let row = read_recycle_item_from_disk(name.as_os_str()).expect("row");
+        let item = row.to_ref();
+        let check = || checked_restore_row(name.as_os_str(), &item).expect("disk result");
+        assert_eq!(check().expect("matching receipt"), row);
+        fs::write(&info, record(134_421_860_645_460_000)).expect("replace record");
+        assert!(matches!(
+            check(),
+            Err(TrashRestoreError::MissingOrSpent { .. })
+        ));
+        fs::remove_file(info).expect("remove record");
+        assert!(matches!(
+            check(),
+            Err(TrashRestoreError::MissingOrSpent { .. })
+        ));
+    }
 
     #[test]
     fn a_burst_of_changes_sends_few_messages_and_loses_none() {
