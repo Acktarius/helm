@@ -76,6 +76,69 @@ fn unpack_writes_member_bytes_and_can_undo_them() {
 }
 
 #[test]
+#[cfg(any(windows, target_os = "linux"))]
+fn local_zip_batch_preserves_member_bytes_and_undo_proofs() {
+    let temp = tempfile::tempdir().expect("root");
+    let root = temp.path();
+    std::fs::create_dir(root.join("out")).expect("destination");
+    let provider = Arc::new(helm_vfs::LocalProvider::new(root.to_path_buf()));
+    let names: Vec<_> = (0..12).map(|i| format!("member-{i}.txt")).collect();
+    let paths: Vec<_> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            std::fs::write(root.join(name), vec![i as u8; 8192]).expect("source");
+            path(&format!("/{name}"))
+        })
+        .collect();
+    let inputs: Vec<_> = names
+        .iter()
+        .zip(&paths)
+        .map(|(name, source)| PackInput {
+            member_name: name,
+            source,
+        })
+        .collect();
+    pack_and_publish(
+        provider.as_ref(),
+        &inputs,
+        &path("/input.zip"),
+        ArchiveKind::Zip,
+        &|| false,
+        None,
+        WriteOptions::default(),
+    )
+    .expect("pack");
+    let identity = provider.stable_undo_identity().expect("local identity");
+    let engine = Engine::open_with_provider_identity(
+        provider,
+        ProviderIdentity::new(identity),
+        Journal::open(root.join("jobs.jsonl")).expect("journal"),
+        |_| {},
+    )
+    .expect("engine");
+    let job = engine
+        .submit(unpack(&["/input.zip"], false, true, ConflictPolicy::Fail))
+        .expect("unpack");
+    assert_eq!(engine.wait_terminal(job), Some(JobState::Completed));
+    assert_eq!(engine.job(job).expect("job").progress.bytes_done, 12 * 8192);
+    for (i, name) in names.iter().enumerate() {
+        assert_eq!(
+            std::fs::read(root.join("out").join(name)).expect("member"),
+            vec![i as u8; 8192]
+        );
+    }
+    let undo = engine.submit_undo().expect("undo");
+    assert_eq!(engine.wait_terminal(undo), Some(JobState::Completed));
+    assert_eq!(
+        std::fs::read_dir(root.join("out"))
+            .expect("destination")
+            .count(),
+        0
+    );
+}
+
+#[test]
 fn unpack_refuses_unsafe_names_even_when_flattening() {
     let cases = [
         HostileArchiveCase::ParentTraversal,
@@ -276,6 +339,26 @@ fn archive_fixture(archive: &str, kind: ArchiveKind, members: &[(&str, &[u8])]) 
     )
     .expect("build archive fixture");
     vfs
+}
+
+#[test]
+fn scanning_an_empty_destination_does_not_probe_every_member() {
+    use helm_testkit::OpKind;
+
+    let probes = |members: &[(&str, &[u8])]| {
+        let vfs = archive_fixture("/input.zip", ArchiveKind::Zip, members);
+        let spec = unpack(&["/input.zip"], false, true, ConflictPolicy::Fail);
+        let before = vfs.call_count(OpKind::MetadataNoFollow);
+        let plan = helm_ops::scan(vfs.as_ref(), &spec).expect("plan");
+        assert_eq!(plan.items().len(), members.len());
+        vfs.call_count(OpKind::MetadataNoFollow) - before
+    };
+    let one = probes(&[("a.txt", PAYLOAD)]);
+    assert!(one > 0, "still check the extraction root");
+    assert_eq!(
+        one,
+        probes(&[("a.txt", PAYLOAD), ("b.txt", PAYLOAD), ("c.txt", PAYLOAD)])
+    );
 }
 
 #[test]

@@ -730,6 +730,34 @@ fn windows_plain_directory(mode: u32) -> bool {
     mode & FILE_ATTRIBUTE_DIRECTORY != 0 && mode & FILE_ATTRIBUTE_REPARSE_POINT == 0
 }
 
+/// ZIP and undo workers usually publish many consecutive siblings. Retain
+/// one shared-delete directory handle per worker and reserve the exact size
+/// during the exclusive create. A cached directory can have moved, so both
+/// callers verify the new handle's path and volume before writing any data.
+#[cfg(windows)]
+fn create_locked_sibling(path: &Path, size: u64) -> Option<fs::File> {
+    use helm_platform::locked_file::Folder;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static LAST: RefCell<Option<(PathBuf, Folder)>> = const { RefCell::new(None) };
+    }
+    let parent = path.parent()?;
+    let name = path.file_name()?;
+    LAST.with(|slot| {
+        let mut last = slot.borrow_mut();
+        if last.as_ref().is_none_or(|(dir, _)| dir != parent) {
+            *last = Some((parent.to_owned(), Folder::open(parent).ok()?));
+        }
+        let (_, folder) = last.as_ref()?;
+        let created = folder.create_unfinished(name, size).ok();
+        if created.is_none() {
+            *last = None;
+        }
+        created
+    })
+}
+
 impl BoundRoot {
     pub(crate) fn open(root: &Path) -> Result<Self> {
         #[cfg(target_os = "linux")]
@@ -1002,6 +1030,15 @@ impl BoundRoot {
             helm_platform::fs_no_follow::entry_identity_in_place(real).ok()?;
         (in_place && self.ntfs && identity[0] == self.accepted_directory.device)
             .then(|| windows_relocation_token(identity))
+    }
+
+    #[cfg(windows)]
+    fn opened_here(&self, file: &fs::File, real: &Path) -> bool {
+        self.ntfs
+            && windows_plain_directory(self.accepted_directory.mode)
+            && helm_platform::fs_no_follow::opened_in_place(file, real)
+            && helm_platform::fs_no_follow::file_id_only(file)
+                .is_ok_and(|(volume, _)| volume == self.accepted_directory.device)
     }
 
     pub(crate) fn strong_path_supported(&self, path: &VPath) -> bool {
@@ -3689,6 +3726,55 @@ impl VfsProvider for LocalProvider {
             let _ = (path, check_volume, root_dev, cancel);
             None
         }
+    }
+
+    #[cfg(windows)]
+    fn try_publish_member(
+        &self,
+        path: &VPath,
+        bytes: &[u8],
+        interrupted: &dyn Fn() -> bool,
+    ) -> Option<Result<crate::provider::WritePublication>> {
+        use helm_platform::locked_file;
+        use std::io::Write as _;
+
+        if bytes.len() > 256 * 1024 || path.segments().is_empty() {
+            return None;
+        }
+        let root = self.bind_root().ok().filter(|root| root.ntfs)?;
+        let dest = root.resolve(path).ok()?;
+        let _guard = self.lock_mutations_shared().ok()?;
+        root.revalidate().ok()?;
+        if is_owned_internal_path(&dest) {
+            return None;
+        }
+        // A failed exclusive create (including a late occupant) leaves
+        // conflict handling and error typing to the ordinary write path.
+        let mut file = create_locked_sibling(&dest, bytes.len() as u64)?;
+        // The open handle pins the path. Check the drive as well as the
+        // volume-relative name before writing a single byte through it.
+        if !root.opened_here(&file, &dest) {
+            return None;
+        }
+        Some((|| {
+            file.write_all(bytes)
+                .map_err(|error| map_io_error(&error, path))?;
+            let mut hasher = crate::local_undo::file_proof_hasher();
+            hasher.update(bytes);
+            if interrupted() {
+                return Err(VfsError::Other {
+                    message: String::new(),
+                });
+            }
+            locked_file::finish_new(&file).map_err(|error| map_io_error(&error, path))?;
+            #[cfg(test)]
+            crate::local_write::record_publish_event(
+                crate::local_write::PublishTestEvent::LockedComplete,
+            );
+            Ok(crate::provider::WritePublication {
+                proof: crate::local_undo::open_file_proof(hasher, &file),
+            })
+        })())
     }
 
     fn discard_incomplete(&self, dest: &VPath, tag: &StagingTag) -> Result<()> {

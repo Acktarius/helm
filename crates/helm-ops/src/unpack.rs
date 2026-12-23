@@ -210,6 +210,7 @@ impl ArchivePlanner<'_> {
             self.destination,
             &target,
             &mut self.verified_ancestors,
+            self.destination_empty && !member.is_dir,
         )?;
         let end = target.segments().len() - usize::from(!member.is_dir);
         for depth in self.destination.segments().len() + 1..=end {
@@ -335,6 +336,7 @@ fn validate_target_cached(
     destination: &VPath,
     target: &VPath,
     verified_ancestors: &mut HashSet<VPath>,
+    absent_file_at_scan: bool,
 ) -> helm_vfs::Result<()> {
     let tail = target
         .segments()
@@ -356,6 +358,12 @@ fn validate_target_cached(
         let name = segment.display();
         if name.is_empty() || name == "." || unsafe_segment(&name) {
             return Err(traversal(target.display()));
+        }
+        // An empty destination has no existing files. Still check all
+        // ancestors before planning directory creation. Execution checks
+        // the live leaf again before writing, with a fresh ancestor cache.
+        if absent_file_at_scan && idx == last_index {
+            continue;
         }
         prefix.push(segment.clone());
         if idx < last_index {
@@ -394,7 +402,7 @@ pub(crate) fn item_archive_cached<'a>(
     verified_ancestors: &mut HashSet<VPath>,
 ) -> helm_vfs::Result<Option<&'a VPath>> {
     let target = item.target();
-    validate_target_cached(provider, destination, target, verified_ancestors)?;
+    validate_target_cached(provider, destination, target, verified_ancestors, false)?;
     if sources
         .iter()
         .any(|source| target.segments().starts_with(source.segments()))

@@ -1092,6 +1092,19 @@ impl VfsProvider for MountedProvider {
         }
     }
 
+    #[cfg(windows)]
+    fn try_publish_member(
+        &self,
+        path: &VPath,
+        bytes: &[u8],
+        interrupted: &dyn Fn() -> bool,
+    ) -> Option<Result<crate::provider::WritePublication>> {
+        let (provider, relative) = self.route(path).ok()?;
+        provider
+            .try_publish_member(&relative, bytes, interrupted)
+            .map(|result| result.map_err(|error| full_path_error(error, &[(&relative, path)])))
+    }
+
     fn discard_incomplete(&self, dest: &VPath, tag: &crate::provider::StagingTag) -> Result<()> {
         let (provider, relative) = self.route(dest)?;
         provider.discard_incomplete(&relative, tag)

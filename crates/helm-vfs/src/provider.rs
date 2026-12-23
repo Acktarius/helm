@@ -2521,6 +2521,18 @@ pub trait VfsProvider {
         unsupported("write")
     }
 
+    /// Attempt exclusive publication of a complete, validated archive member.
+    /// Only for a journalled new file. None leaves the ordinary staging and
+    /// conflict path in charge. Never replace a file or publish on interruption.
+    fn try_publish_member(
+        &self,
+        _path: &VPath,
+        _bytes: &[u8],
+        _interrupted: &dyn Fn() -> bool,
+    ) -> Option<Result<WritePublication>> {
+        None
+    }
+
     /// Discard whatever this provider staged for a write to `dest` under
     /// `tag`, if anything survives.
     ///
