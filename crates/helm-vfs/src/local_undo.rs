@@ -827,12 +827,15 @@ mod in_place_tests {
             proof
         );
 
-        assert!(!file_proof_matches_in_place(&linked, &proof));
+        let (volume, _) =
+            helm_platform::fs_no_follow::file_id_only(&fs::File::open(&file).unwrap()).unwrap();
+        assert!(!file_proof_matches_in_place(&linked, &proof, volume));
         // The folder's own name may be a short or a differently spelled one.
         let file = file.canonicalize().unwrap();
-        assert!(file_proof_matches_in_place(&file, &proof));
+        assert!(file_proof_matches_in_place(&file, &proof, volume));
+        assert!(!file_proof_matches_in_place(&file, &proof, volume ^ 1));
         fs::write(&file, b"other text").unwrap();
-        assert!(!file_proof_matches_in_place(&file, &proof));
+        assert!(!file_proof_matches_in_place(&file, &proof, volume));
     }
 }
 
@@ -840,11 +843,11 @@ mod in_place_tests {
 /// link on the way. Each look at a path costs time on Windows, so this opens it
 /// once and asks the open file everything. `false` only means: look properly.
 #[cfg(windows)]
-pub(crate) fn file_proof_matches_in_place(real: &Path, proof: &MutationProof) -> bool {
+pub(crate) fn file_proof_matches_in_place(real: &Path, proof: &MutationProof, volume: u64) -> bool {
     proof.scheme() == PROOF_SCHEME
         && helm_platform::fs_no_follow::open_regular_file(real).is_ok_and(|file| {
-            // The proof names the drive, which `opened_in_place` relies on.
-            read_file_proof(&file).is_some_and(|current| current == *proof)
+            helm_platform::fs_no_follow::file_id_only(&file).is_ok_and(|(drive, _)| drive == volume)
+                && read_file_proof(&file).is_some_and(|current| current == *proof)
                 && helm_platform::fs_no_follow::opened_in_place(&file, real)
         })
 }

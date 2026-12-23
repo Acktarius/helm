@@ -2868,6 +2868,65 @@ impl LocalProvider {
         helm_platform::rename_open_handle_no_replace(&entry, &real_to).ok()
     }
 
+    /// Undo a plain small move while the checked source cannot be written,
+    /// replaced or renamed. Once the copy is complete there is no fallback:
+    /// a failed removal must report an error and leave both files intact.
+    #[cfg(windows)]
+    pub(crate) fn return_locked_file(
+        &self,
+        from: &VPath,
+        dest: &Self,
+        to: &VPath,
+        proof: &MutationProof,
+    ) -> Option<Result<GuardedRelocationOutcome>> {
+        use helm_platform::{file_attrs::FileFacts, locked_file};
+        use std::io::{Read as _, Write as _};
+
+        let source_root = self.bind_root().ok().filter(|root| root.ntfs)?;
+        let target_root = dest.bind_root().ok().filter(|root| root.ntfs)?;
+        let source = source_root.resolve(from).ok()?;
+        let target = target_root.resolve(to).ok()?;
+        if from.segments().is_empty()
+            || to.segments().is_empty()
+            || is_owned_internal_path(&source)
+            || is_owned_internal_path(&target)
+        {
+            return None;
+        }
+        let mut file = locked_file::open_for_delete(&source).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file()
+            || meta.permissions().readonly()
+            || meta.len() > 256 * 1024
+            || !locked_file::is_plain(&file, &meta)
+            || !source_root.opened_here(&file, &source)
+        {
+            return None;
+        }
+        let mut read_proof = crate::local_undo::ReadProof::start(&file)?;
+        let mut bytes = vec![0; meta.len() as usize];
+        file.read_exact(&mut bytes).ok()?;
+        read_proof.update(&bytes);
+        if read_proof.finish(&file, meta.len())? != *proof {
+            return Some(Ok(GuardedRelocationOutcome::Stale));
+        }
+        // The Windows namespace lock covers both roots.
+        let _guard = self.lock_mutations_shared().ok()?;
+        source_root.revalidate().ok()?;
+        target_root.revalidate().ok()?;
+        let mut copy = create_locked_sibling(&target, meta.len())?;
+        if !target_root.opened_here(&copy, &target) {
+            return Some(Err(VfsError::LinkRefused { path: to.display() }));
+        }
+        copy.write_all(&bytes).ok()?;
+        locked_file::finish(&copy, FileFacts::of(&meta)).ok()?;
+        Some(
+            locked_file::delete_open(file)
+                .map(|()| GuardedRelocationOutcome::Relocated)
+                .map_err(|error| map_io_error(&error, from)),
+        )
+    }
+
     /// The guarded delete in one step. Windows can keep everyone else from
     /// changing or replacing an entry while its proof is checked, and then
     /// delete that very entry, so nothing has to be set aside first.
@@ -2893,9 +2952,9 @@ impl LocalProvider {
             return None;
         }
         // Windows refuses to move the folders above an open file, so this stays
-        // true. The proof names the drive, which `opened_in_place` relies on.
+        // true. Check the drive as well as the volume-relative name.
         if crate::local_undo::locked_entry_proof(&entry, &real, path)? != *proof
-            || !helm_platform::fs_no_follow::opened_in_place(&entry, &real)
+            || !bound_root.opened_here(&entry, &real)
         {
             return None;
         }
@@ -3873,7 +3932,12 @@ impl VfsProvider for LocalProvider {
         #[cfg(windows)]
         if let Ok(root) = self.bind_root() {
             if root.ntfs
-                && crate::local_undo::file_proof_matches_in_place(&root.resolve(path)?, proof)
+                && windows_plain_directory(root.accepted_directory.mode)
+                && crate::local_undo::file_proof_matches_in_place(
+                    &root.resolve(path)?,
+                    proof,
+                    root.accepted_directory.device,
+                )
             {
                 return Ok(true);
             }

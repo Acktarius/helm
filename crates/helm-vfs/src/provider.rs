@@ -2695,6 +2695,18 @@ pub trait VfsProvider {
         unsupported("delete_if_proof_matches")
     }
 
+    /// Return a journalled cross-volume move through one proof-checked
+    /// source handle. Never replace an occupant. None means nothing was
+    /// published and the ordinary copy and guarded delete must decide.
+    fn try_return_moved_file(
+        &self,
+        _current: &VPath,
+        _original: &VPath,
+        _proof: &MutationProof,
+    ) -> Option<Result<GuardedRelocationOutcome>> {
+        None
+    }
+
     /// Move the public entry at `dest` into private undo-backup storage under
     /// the exact `(dest, tag)` key.
     fn stash_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> Result<()> {

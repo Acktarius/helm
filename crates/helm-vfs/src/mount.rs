@@ -770,6 +770,25 @@ impl MountedProvider {
         Ok((provider, relative))
     }
 
+    /// Local proof checks and guarded deletes validate the path through
+    /// the very handle they act on. Asking capabilities_at first would
+    /// walk every ancestor again before both preflight and execution.
+    fn route_for_proof(
+        &self,
+        path: &VPath,
+        op: &'static str,
+    ) -> Result<(Arc<dyn VfsProvider + Send + Sync>, VPath)> {
+        let (provider, relative) = self.route(path)?;
+        #[cfg(windows)]
+        if provider.local_provider_ref().is_some() {
+            return Ok((provider, relative));
+        }
+        if !provider.capabilities_at(&relative)?.strong_mutation_proof {
+            return Err(VfsError::Unsupported { op });
+        }
+        Ok((provider, relative))
+    }
+
     #[allow(clippy::type_complexity)]
     fn route_pair_batch<'a>(
         &self,
@@ -1349,10 +1368,7 @@ impl VfsProvider for MountedProvider {
         path: &VPath,
         proof: &crate::provider::MutationProof,
     ) -> Result<bool> {
-        let (provider, relative) =
-            self.route_if_supported(path, "mutation_proof_matches", |caps| {
-                caps.strong_mutation_proof
-            })?;
+        let (provider, relative) = self.route_for_proof(path, "mutation_proof_matches")?;
         provider.mutation_proof_matches(&relative, proof)
     }
 
@@ -1363,11 +1379,25 @@ impl VfsProvider for MountedProvider {
         proof: &crate::provider::MutationProof,
         tag: &crate::provider::UndoBackupTag,
     ) -> Result<crate::provider::GuardedDeleteOutcome> {
-        let (provider, relative) =
-            self.route_if_supported(path, "delete_if_proof_matches", |caps| {
-                caps.strong_mutation_proof
-            })?;
+        let (provider, relative) = self.route_for_proof(path, "delete_if_proof_matches")?;
         provider.delete_if_proof_matches(&relative, mode, proof, tag)
+    }
+
+    #[cfg(windows)]
+    fn try_return_moved_file(
+        &self,
+        current: &VPath,
+        original: &VPath,
+        proof: &crate::MutationProof,
+    ) -> Option<Result<crate::GuardedRelocationOutcome>> {
+        let ((src, from), (dst, to)) = self.with_table(|table| {
+            Some((table.resolve(current).ok()?, table.resolve(original).ok()?))
+        })?;
+        src.local_provider_ref()?
+            .return_locked_file(&from, dst.local_provider_ref()?, &to, proof)
+            .map(|result| {
+                result.map_err(|error| full_path_error(error, &[(&from, current), (&to, original)]))
+            })
     }
 
     fn stash_undo_backup(&self, dest: &VPath, tag: &crate::provider::UndoBackupTag) -> Result<()> {
@@ -1706,6 +1736,44 @@ impl VfsProvider for MountedProvider {
 mod tests {
     use super::*;
     use crate::provider::{Capabilities, ProviderKind, RenameOptions};
+
+    #[cfg(windows)]
+    #[test]
+    fn returning_a_small_move_checks_the_open_source_and_never_replaces() {
+        use crate::GuardedRelocationOutcome::{Relocated, Stale};
+        let dir = tempfile::tempdir().expect("root");
+        let root = dir.path().canonicalize().expect("canonical root");
+        let mut table = MountTable::new();
+        for mount in ["src", "dst"] {
+            std::fs::create_dir(root.join(mount)).expect("mount");
+            table.mount(
+                vp(&format!("/{mount}")),
+                Arc::new(LocalProvider::new(root.join(mount))),
+            );
+        }
+        let mounted = MountedProvider::new(table);
+        let (from, to) = (vp("/dst/file"), vp("/src/file"));
+        let (current, original) = (root.join("dst/file"), root.join("src/file"));
+        std::fs::write(&current, b"before").expect("seed");
+        let old = mounted.capture_mutation_proof(&from).expect("old proof");
+        std::fs::write(&current, b"edited").expect("edit");
+        assert_eq!(
+            mounted.try_return_moved_file(&from, &to, &old),
+            Some(Ok(Stale))
+        );
+        assert!(!original.exists());
+        let proof = mounted.capture_mutation_proof(&from).expect("new proof");
+        std::fs::write(&original, b"late").expect("late arrival");
+        assert!(mounted.try_return_moved_file(&from, &to, &proof).is_none());
+        assert_eq!(std::fs::read(&original).expect("untouched"), b"late");
+        std::fs::remove_file(&original).expect("vacate original");
+        assert_eq!(
+            mounted.try_return_moved_file(&from, &to, &proof),
+            Some(Ok(Relocated))
+        );
+        assert_eq!(std::fs::read(original).expect("restored"), b"edited");
+        assert!(!current.exists());
+    }
 
     /// F46: `/C/work/a.txt` was reported as `/work/a.txt`.
     #[test]
