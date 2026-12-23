@@ -9029,18 +9029,19 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                             })
                         } else {
                             match parallel_batch(&shared, record, cursor, &cache) {
-                                Some((indices, width)) => {
-                                    let items = indices
-                                        .iter()
-                                        .map(|&index| record.items[index].clone())
-                                        .collect();
-                                    Some(Step::Batch(ItemBatch {
-                                        indices,
-                                        items,
-                                        width,
-                                        policy,
-                                    }))
-                                }
+                                Some(first) => Some(
+                                    copies_beside_removals(&shared, record, &first, &cache)
+                                        .map_or_else(
+                                            || Step::Batch(ItemBatch::take(record, first, policy)),
+                                            |(removals, copies)| Step::MoveAcross {
+                                                removals: removals
+                                                    .into_iter()
+                                                    .map(|run| ItemBatch::take(record, run, policy))
+                                                    .collect(),
+                                                copies: ItemBatch::take(record, copies, policy),
+                                            },
+                                        ),
+                                ),
                                 None => match trash_group(record, cursor) {
                                     Some(indices) => Some(Step::TrashGroup {
                                         items: indices
@@ -9105,14 +9106,29 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 &cache,
                 &mut streams,
             ),
-            Some(Step::Batch(batch)) => batch_step(
-                &mut workers,
-                &shared,
-                id,
-                batch,
-                durable_undo_provider,
-                &cache,
-            ),
+            Some(Step::Batch(batch)) => {
+                let end = batch_step(
+                    &mut workers,
+                    &shared,
+                    id,
+                    batch,
+                    durable_undo_provider,
+                    &cache,
+                );
+                conclude_batch(&shared, id, end)
+            }
+            Some(Step::MoveAcross { removals, copies }) => {
+                let end = move_across_step(
+                    &mut workers,
+                    &shared,
+                    id,
+                    removals,
+                    copies,
+                    durable_undo_provider,
+                    &cache,
+                );
+                conclude_batch(&shared, id, end)
+            }
             Some(Step::TrashGroup {
                 indices,
                 items,
@@ -9146,6 +9162,12 @@ enum Step {
         index: usize,
     },
     Batch(ItemBatch),
+    /// Removals on one drive beside copies to another (see
+    /// [`move_across_step`]).
+    MoveAcross {
+        removals: Vec<ItemBatch>,
+        copies: ItemBatch,
+    },
     /// Consecutive trash items handed to the OS trash in one call (see
     /// [`trash_group`]).
     TrashGroup {
@@ -9173,6 +9195,51 @@ struct ItemBatch {
     items: Vec<PlanItem>,
     width: usize,
     policy: ConflictPolicy,
+}
+
+/// The plan indices of a batch and how many of them run at once.
+type BatchRun = (Vec<usize>, usize);
+
+impl ItemBatch {
+    fn take(record: &JobRecord, (indices, width): BatchRun, policy: ConflictPolicy) -> Self {
+        Self {
+            items: indices
+                .iter()
+                .map(|&index| record.items[index].clone())
+                .collect(),
+            indices,
+            width,
+            policy,
+        }
+    }
+}
+
+/// When `first` removes moved originals: the removal batches from there on and
+/// the copies that follow them, if [`move_across_step`] can run them together.
+fn copies_beside_removals(
+    shared: &Shared,
+    record: &JobRecord,
+    first: &BatchRun,
+    cache: &JobExecutionCache,
+) -> Option<(Vec<BatchRun>, BatchRun)> {
+    let mut removals = vec![first.clone()];
+    loop {
+        let (last, _) = removals.last()?;
+        if !removes_moved_source(record, record.items.get(*last.last()?)?) {
+            return None;
+        }
+        let next = (last.last()? + 1..record.items.len())
+            .find(|index| !record.finished_ahead.contains(index))?;
+        let kind = batch_kind(record, record.items.get(next)?)?;
+        let run = parallel_batch(shared, record, next, cache);
+        match kind {
+            BatchKind::RemoveFile | BatchKind::RemoveDir => {
+                removals.push(run.unwrap_or_else(|| (vec![next], 1)));
+            }
+            BatchKind::FileWork => return Some((removals, run?)),
+            BatchKind::Move | BatchKind::EnsureDir => return None,
+        }
+    }
 }
 
 /// Only planned collisions can bypass the normal copy attempt. Recovered
@@ -11713,7 +11780,7 @@ fn copy_batch_step(
     policy: ConflictPolicy,
     durable_undo_provider: bool,
     cache: &Arc<JobExecutionCache>,
-) -> bool {
+) -> BatchEnd {
     let tags: Vec<(usize, StagingTag, &helm_vfs::VPath)> = indices
         .iter()
         .zip(&items)
@@ -11728,8 +11795,7 @@ fn copy_batch_step(
     if let Err(err) = journal_write(shared, |journal| {
         journal.starting_batch(JobId::new(id), &started)
     }) {
-        fail_job(shared, id, &err);
-        return false;
+        return BatchEnd::failed(err);
     }
 
     let first_target_caps = items
@@ -11743,7 +11809,7 @@ fn copy_batch_step(
     let (control, error_policy, fast_write, verify, wants_copy_proof) = {
         let mut jobs = lock(&shared.jobs);
         let Some(record) = jobs.get_mut(&id) else {
-            return false;
+            return BatchEnd::default();
         };
         if let Some(scope) = scope {
             if record.sample_scope != Some(scope) {
@@ -12153,51 +12219,19 @@ fn copy_batch_step(
     };
 
     if let Err(error) = workers.run(worker_count, operation) {
-        fail_job(
-            shared,
-            id,
-            &OpsError::Vfs(VfsError::Other {
-                message: format!("cannot run copy batch workers: {error}"),
-            }),
-        );
-        return false;
-    }
-
-    {
-        let mut jobs = lock(&shared.jobs);
-        if let Some(record) = jobs.get_mut(&id) {
-            clear_in_flight(record);
-        }
+        return BatchEnd::failed(OpsError::Vfs(VfsError::Other {
+            message: format!("cannot run copy batch workers: {error}"),
+        }));
     }
 
     let fatal = lock(&fatal).take();
-    if let Some(err) = fatal {
-        fail_job(shared, id, &err);
-        return false;
-    }
-    let failed_stop = failed_stop.load(Ordering::SeqCst);
     let parked = lock(&parks).drain(..).min_by_key(|(index, _)| *index);
-    if !failed_stop
-        && parked.is_none()
-        && lock(&shared.jobs)
-            .get(&id)
-            .is_none_or(|r| r.pending_failures.is_empty())
-    {
-        return true;
+    BatchEnd {
+        fatal,
+        failed_stop: failed_stop.load(Ordering::SeqCst),
+        parked,
+        halted: halt.load(Ordering::SeqCst),
     }
-    let event = match publish_stop(shared, id, parked, failed_stop) {
-        Ok(event) => event,
-        Err(err) => {
-            fail_job(shared, id, &err);
-            return false;
-        }
-    };
-    let superseded = mark_stopped(shared, id);
-    if let (false, Some(event)) = (superseded, event) {
-        (shared.sink)(event);
-    }
-    shared.changed.notify_all();
-    false
 }
 
 /// Fast path for homogeneous no-replace `MoveEntry` batches backed by a
@@ -12218,7 +12252,7 @@ fn move_batch_step(
     policy: ConflictPolicy,
     durable_undo_provider: bool,
     cache: &Arc<JobExecutionCache>,
-) -> bool {
+) -> BatchEnd {
     let tags: Vec<(usize, StagingTag, &helm_vfs::VPath)> = indices
         .iter()
         .zip(&items)
@@ -12233,14 +12267,13 @@ fn move_batch_step(
     if let Err(err) = journal_write(shared, |journal| {
         journal.starting_batch(JobId::new(id), &started)
     }) {
-        fail_job(shared, id, &err);
-        return false;
+        return BatchEnd::failed(err);
     }
 
     let (control, error_policy) = {
         let jobs = lock(&shared.jobs);
         let Some(record) = jobs.get(&id) else {
-            return false;
+            return BatchEnd::default();
         };
         (record.control.clone(), record.spec.error_policy)
     };
@@ -12571,51 +12604,19 @@ fn move_batch_step(
     };
 
     if let Err(error) = workers.run(worker_count, operation) {
-        fail_job(
-            shared,
-            id,
-            &OpsError::Vfs(VfsError::Other {
-                message: format!("cannot run move batch workers: {error}"),
-            }),
-        );
-        return false;
-    }
-
-    {
-        let mut jobs = lock(&shared.jobs);
-        if let Some(record) = jobs.get_mut(&id) {
-            clear_in_flight(record);
-        }
+        return BatchEnd::failed(OpsError::Vfs(VfsError::Other {
+            message: format!("cannot run move batch workers: {error}"),
+        }));
     }
 
     let fatal = lock(&fatal).take();
-    if let Some(err) = fatal {
-        fail_job(shared, id, &err);
-        return false;
-    }
-    let failed_stop = failed_stop.load(Ordering::SeqCst);
     let parked = lock(&parks).drain(..).min_by_key(|(index, _)| *index);
-    if !failed_stop
-        && parked.is_none()
-        && lock(&shared.jobs)
-            .get(&id)
-            .is_none_or(|r| r.pending_failures.is_empty())
-    {
-        return true;
+    BatchEnd {
+        fatal,
+        failed_stop: failed_stop.load(Ordering::SeqCst),
+        parked,
+        halted: halt.load(Ordering::SeqCst),
     }
-    let event = match publish_stop(shared, id, parked, failed_stop) {
-        Ok(event) => event,
-        Err(err) => {
-            fail_job(shared, id, &err);
-            return false;
-        }
-    };
-    let superseded = mark_stopped(shared, id);
-    if let (false, Some(event)) = (superseded, event) {
-        (shared.sink)(event);
-    }
-    shared.changed.notify_all();
-    false
 }
 
 /// Fast path for homogeneous permanent-delete batches
@@ -12636,7 +12637,7 @@ fn delete_batch_step(
     items: Vec<PlanItem>,
     width: usize,
     cache: &Arc<JobExecutionCache>,
-) -> bool {
+) -> BatchEnd {
     let tags: Vec<(usize, StagingTag, &helm_vfs::VPath)> = indices
         .iter()
         .zip(&items)
@@ -12651,8 +12652,7 @@ fn delete_batch_step(
     if let Err(err) = journal_write(shared, |journal| {
         journal.starting_batch(JobId::new(id), &started)
     }) {
-        fail_job(shared, id, &err);
-        return false;
+        return BatchEnd::failed(err);
     }
 
     let mode = if items.first().is_some_and(PlanItem::is_directory_step) {
@@ -12667,7 +12667,7 @@ fn delete_batch_step(
     let (control, error_policy) = {
         let mut jobs = lock(&shared.jobs);
         let Some(record) = jobs.get_mut(&id) else {
-            return false;
+            return BatchEnd::default();
         };
         if let Some(scope) = scope {
             if record.sample_scope != Some(scope) {
@@ -12771,8 +12771,12 @@ fn delete_batch_step(
                         break;
                     };
                     if let Some(&first_pos) = slice.first() {
-                        if let (Some(&first_idx), Some(first_item)) =
-                            (indices.get(first_pos), items.get(first_pos))
+                        // Copies may be running beside these; their item stays.
+                        let ours = record
+                            .current_index
+                            .is_none_or(|index| indices.binary_search(&index).is_ok());
+                        if let (true, Some(&first_idx), Some(first_item)) =
+                            (ours, indices.get(first_pos), items.get(first_pos))
                         {
                             record.current_index = Some(first_idx);
                             record.current_item = Some(CurrentItem {
@@ -12903,48 +12907,132 @@ fn delete_batch_step(
     };
 
     if let Err(error) = workers.run(worker_count, operation) {
-        fail_job(
-            shared,
-            id,
-            &OpsError::Vfs(VfsError::Other {
-                message: format!("cannot run item workers: {error}"),
-            }),
-        );
-        return false;
+        return BatchEnd::failed(OpsError::Vfs(VfsError::Other {
+            message: format!("cannot run item workers: {error}"),
+        }));
     }
 
-    let has_pending_failures = {
-        let mut jobs = lock(&shared.jobs);
-        if let Some(record) = jobs.get_mut(&id) {
-            clear_in_flight(record);
-            !record.pending_failures.is_empty()
-        } else {
-            false
-        }
-    };
-
     let fatal = lock(&fatal).take();
-    if let Some(err) = fatal {
+    BatchEnd {
+        fatal,
+        failed_stop: failed_stop.load(Ordering::SeqCst),
+        parked: None,
+        halted: halt.load(Ordering::SeqCst),
+    }
+}
+
+/// How a batch came to rest once its last worker stopped.
+#[derive(Default)]
+struct BatchEnd {
+    /// The journal refused a record, or no worker could be started.
+    fatal: Option<OpsError>,
+    /// An item failed and the job stops on errors.
+    failed_stop: bool,
+    /// The first item that waits for an answer.
+    parked: Option<(usize, crate::ParkedConflict)>,
+    /// The batch ended before its last item.
+    halted: bool,
+}
+
+impl BatchEnd {
+    fn failed(error: OpsError) -> Self {
+        Self {
+            fatal: Some(error),
+            halted: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// Publish how a batch ended. Returns whether the job's loop goes on.
+fn conclude_batch(shared: &Arc<Shared>, id: u64, end: BatchEnd) -> bool {
+    if let Some(record) = lock(&shared.jobs).get_mut(&id) {
+        clear_in_flight(record);
+    }
+    if let Some(err) = end.fatal {
         fail_job(shared, id, &err);
         return false;
     }
-    let failed_stop = failed_stop.load(Ordering::SeqCst);
-    if !failed_stop && !has_pending_failures {
+    if !end.failed_stop
+        && end.parked.is_none()
+        && lock(&shared.jobs)
+            .get(&id)
+            .is_none_or(|r| r.pending_failures.is_empty())
+    {
         return true;
     }
-    let event = match publish_stop(shared, id, None, failed_stop) {
+    let event = match publish_stop(shared, id, end.parked, end.failed_stop) {
         Ok(event) => event,
         Err(err) => {
             fail_job(shared, id, &err);
             return false;
         }
     };
+    // A terminal stop notifies its own, newer generation (see `mark_stopped`).
     let superseded = mark_stopped(shared, id);
     if let (false, Some(event)) = (superseded, event) {
         (shared.sink)(event);
     }
     shared.changed.notify_all();
     false
+}
+
+/// Remove the originals of files that are already moved while the next ones
+/// are still being copied. The two sides are on different drives, so neither
+/// waits for the other. `removals` run in their order, one batch at a time.
+fn move_across_step(
+    workers: &mut crate::workers::JobWorkers,
+    shared: &Arc<Shared>,
+    id: u64,
+    removals: Vec<ItemBatch>,
+    copies: ItemBatch,
+    durable_undo_provider: bool,
+    cache: &Arc<JobExecutionCache>,
+) -> BatchEnd {
+    let remove = || {
+        let mut workers = crate::workers::JobWorkers::default();
+        let mut end = BatchEnd::default();
+        for batch in removals {
+            let indices = batch.indices.clone();
+            end = batch_step(
+                &mut workers,
+                shared,
+                id,
+                batch,
+                durable_undo_provider,
+                cache,
+            );
+            // A folder goes only after all that was in it.
+            let all_gone = lock(&shared.jobs).get(&id).is_some_and(|record| {
+                indices
+                    .iter()
+                    .all(|index| *index < record.cursor || record.finished_ahead.contains(index))
+            });
+            if end.halted || !all_gone {
+                break;
+            }
+        }
+        end
+    };
+    std::thread::scope(|scope| {
+        let removing = std::thread::Builder::new()
+            .name("helm-move".into())
+            .spawn_scoped(scope, remove);
+        let copied = batch_step(workers, shared, id, copies, durable_undo_provider, cache);
+        let removed = match removing.map(std::thread::ScopedJoinHandle::join) {
+            Ok(Ok(end)) => end,
+            Ok(Err(panic)) => std::panic::resume_unwind(panic),
+            Err(error) => BatchEnd::failed(OpsError::Vfs(VfsError::Other {
+                message: format!("cannot run item workers: {error}"),
+            })),
+        };
+        BatchEnd {
+            fatal: removed.fatal.or(copied.fatal),
+            failed_stop: removed.failed_stop || copied.failed_stop,
+            parked: copied.parked,
+            halted: removed.halted || copied.halted,
+        }
+    })
 }
 
 /// A run of independent small items, `width` at a time (design D6). Returns
@@ -12973,7 +13061,7 @@ fn batch_step(
     batch: ItemBatch,
     durable_undo_provider: bool,
     cache: &Arc<JobExecutionCache>,
-) -> bool {
+) -> BatchEnd {
     let ItemBatch {
         indices,
         items,
@@ -13123,14 +13211,13 @@ fn batch_step(
     if let Err(err) = journal_write(shared, |journal| {
         journal.starting_batch(JobId::new(id), &started)
     }) {
-        fail_job(shared, id, &err);
-        return false;
+        return BatchEnd::failed(err);
     }
     let control = {
         let jobs = lock(&shared.jobs);
         match jobs.get(&id) {
             Some(record) => record.control.clone(),
-            None => return false,
+            None => return BatchEnd::default(),
         }
     };
 
@@ -13242,45 +13329,19 @@ fn batch_step(
         }
     };
     if let Err(error) = workers.run(width, operation) {
-        fail_job(
-            shared,
-            id,
-            &OpsError::Vfs(VfsError::Other {
-                message: format!("cannot run item workers: {error}"),
-            }),
-        );
-        return false;
+        return BatchEnd::failed(OpsError::Vfs(VfsError::Other {
+            message: format!("cannot run item workers: {error}"),
+        }));
     }
 
     let fatal = lock(&fatal).take();
-    if let Some(err) = fatal {
-        fail_job(shared, id, &err);
-        return false;
-    }
-    let failed_stop = failed_stop.load(Ordering::SeqCst);
     let parked = lock(&parks).drain(..).min_by_key(|(index, _)| *index);
-    if !failed_stop
-        && parked.is_none()
-        && lock(&shared.jobs)
-            .get(&id)
-            .is_none_or(|r| r.pending_failures.is_empty())
-    {
-        return true;
+    BatchEnd {
+        fatal,
+        failed_stop: failed_stop.load(Ordering::SeqCst),
+        parked,
+        halted: halt.load(Ordering::SeqCst),
     }
-    let event = match publish_stop(shared, id, parked, failed_stop) {
-        Ok(event) => event,
-        Err(err) => {
-            fail_job(shared, id, &err);
-            return false;
-        }
-    };
-    // A terminal stop notifies its own, newer generation (see `mark_stopped`).
-    let superseded = mark_stopped(shared, id);
-    if let (false, Some(event)) = (superseded, event) {
-        (shared.sink)(event);
-    }
-    shared.changed.notify_all();
-    false
 }
 
 fn reverse_item_paths(item: &ReversePlanItem) -> (Option<VPath>, VPath) {

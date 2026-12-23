@@ -241,6 +241,7 @@ fn scan_until_inner(
             if between_drives {
                 let moves = items.split_off(first);
                 let mut shared = MoveSteps::default();
+                let mut removals = Vec::new();
                 for group in moves.chunks(MOVED_FOLDERS_READ_TOGETHER) {
                     let folders: Vec<VPath> = group
                         .iter()
@@ -275,11 +276,12 @@ fn scan_until_inner(
                         };
                         shared.append(steps);
                         if shared.is_full() {
-                            items.extend(std::mem::take(&mut shared).into_items());
+                            std::mem::take(&mut shared).add_to(&mut items, &mut removals);
                         }
                     }
                 }
-                items.extend(shared.into_items());
+                shared.add_to(&mut items, &mut removals);
+                items.append(&mut removals);
             }
         }
         JobRequest::CopyTo { source, target } => scan_exact_transfer(
@@ -2226,9 +2228,10 @@ struct MoveLevel {
 
 impl MoveSteps {
     /// Moves share their steps up to this much. Nothing is removed before all
-    /// copies of its group are done, so a bigger group would leave more behind
-    /// when the move is cancelled.
-    const MAX_FILES: usize = 4096;
+    /// copies of its group are done, and the removals of one group run beside
+    /// the copies of the next: a smaller group makes more batches, a bigger one
+    /// waits longer before both drives work.
+    const MAX_FILES: usize = 1024;
     const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 
     fn append(&mut self, other: Self) {
@@ -2275,22 +2278,31 @@ impl MoveSteps {
         level.file_removals.push(removal);
     }
 
-    /// Folders from the top down, all copies, then the guarded removals from
-    /// the deepest level up: they run only if the copies were clean.
-    fn into_items(mut self) -> Vec<PlanItem> {
-        let mut items = Vec::new();
+    /// Folders from the top down, all copies, then the guarded removals: they
+    /// run only if the copies were clean.
+    fn into_items(self) -> Vec<PlanItem> {
+        let (mut items, mut removals) = (Vec::new(), Vec::new());
+        self.add_to(&mut items, &mut removals);
+        items.append(&mut removals);
+        items
+    }
+
+    /// Add this group to a plan: its folders, the `removals` that the group
+    /// before it left, its copies. Its own removals take their place, from the
+    /// deepest level up.
+    fn add_to(mut self, items: &mut Vec<PlanItem>, removals: &mut Vec<PlanItem>) {
         for level in &mut self.levels {
             items.append(&mut level.folders);
         }
+        items.append(removals);
         for level in &mut self.levels {
             items.append(&mut level.copies);
         }
         for level in self.levels.iter_mut().rev() {
             // Empty by now: their contents are one level deeper.
-            items.append(&mut level.folder_removals);
-            items.append(&mut level.file_removals);
+            removals.append(&mut level.folder_removals);
+            removals.append(&mut level.file_removals);
         }
-        items
     }
 }
 

@@ -5,6 +5,7 @@
 //! Run one file's tests: `cargo test -p <crate> --test integration <name>::`.
 
 // Helpers shared by several test modules.
+mod move_between_drives;
 mod parallel_support;
 
 mod acknowledgement;
