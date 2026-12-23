@@ -80,6 +80,11 @@ path, infer identity from a filename, or offer a force-overwrite path.
 - **WHEN** the process stops after some inverse items checkpoint and the queue reopens
 - **THEN** completed inverse items are not repeated and the remaining inverse work stays recovered until explicit resume
 
+#### Scenario: Reverse independent Windows file operations
+- **WHEN** a complete reverse plan passes preflight and its next items have disjoint paths
+- **THEN** independent small files may share a bounded worker group without crossing a journal flush boundary
+- **AND** a small plain cross-volume move without a backup may be returned through the exact handle that proved its bytes, keeping the original name exclusive and removing the checked source only after publication
+
 ### Requirement: Partial original outcomes use actual successful effects
 A cancelled or `CompletedWithErrors` original job SHALL become undoable only
 when it changed at least one item and every successful mutating effect has a

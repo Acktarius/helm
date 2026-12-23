@@ -44,3 +44,8 @@ When unpacking a local random-access `.zip` archive whose planned member paths a
 #### Scenario: Multi-file local ZIP unpacks in parallel batches
 - **WHEN** a local `.zip` archive with distinct member paths is unpacked to a local destination
 - **THEN** member reads and destination writes execute across parallel workers with batched journal checkpoints, while streaming or duplicate-member archives continue to use the sequential `ArchiveWalk` path.
+
+#### Scenario: Publish a new small ZIP member on NTFS
+- **WHEN** a journalled Safe extraction has decoded and validated a small member for an unoccupied local path
+- **THEN** it may stage in place under an exclusive, self-deleting handle, checking the destination path and volume before writing and deriving the undo proof through the finished handle
+- **AND** cancellation abandons the unfinished file and a late occupant continues through ordinary conflict handling

@@ -978,6 +978,17 @@ fn execute_restore_cross_volume_move(
     {
         return ReverseItemOutcome::Refused(ReverseRefusal::ProviderIdentityMismatch);
     }
+    if mode == ReverseExecutionMode::Fresh && backup.is_none() {
+        if let Some(result) = provider.try_return_moved_file(to.path(), from.path(), proof) {
+            return match result {
+                Ok(GuardedRelocationOutcome::Relocated) => ReverseItemOutcome::Relocated,
+                Ok(GuardedRelocationOutcome::Stale) => {
+                    ReverseItemOutcome::Refused(ReverseRefusal::Stale)
+                }
+                Err(error) => ReverseItemOutcome::Failed(error),
+            };
+        }
+    }
     match provider.mutation_proof_matches(to.path(), proof) {
         Ok(true) => {}
         Ok(false) => return ReverseItemOutcome::Refused(ReverseRefusal::Stale),

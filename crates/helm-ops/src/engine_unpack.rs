@@ -63,7 +63,13 @@ pub(super) fn item_width(
             if let Some(zip_index) = cache.local_zip_index(archive) {
                 if let Some(segments) = member.segments().strip_prefix(archive.segments()) {
                     if zip_index.contains_member(segments) {
-                        return provider.parallel_items_between(item.target(), item.target());
+                        let width = provider.parallel_items_between(item.target(), item.target());
+                        // NTFS contends on directory and log updates at higher widths.
+                        #[cfg(windows)]
+                        let width = width
+                            .min(4)
+                            .min(std::thread::available_parallelism().map_or(1, usize::from));
+                        return width;
                     }
                 }
             }

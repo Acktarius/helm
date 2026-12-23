@@ -340,7 +340,7 @@ pub fn inspect_archive_with_access(
                 match std::fs::File::open(&os_path) {
                     Ok(file) => {
                         return inspect_zip_seek(
-                            file,
+                            super::zip::ZipScan::new(file),
                             limits,
                             is_cancelled,
                             visitor,

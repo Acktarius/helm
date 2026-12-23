@@ -4493,6 +4493,11 @@ impl Journal {
         job: JobId,
         item: &ReversePlanItem,
     ) -> Result<()> {
+        // Only a relocation can update a managed proof (see reverse_completed).
+        // A copy back across drives uses ordinary reverse checkpoint batching.
+        if !matches!(item, ReversePlanItem::Relocate { .. }) {
+            return Ok(());
+        }
         let Some(proofs) = self.managed_proofs() else {
             return Ok(());
         };
@@ -7614,6 +7619,34 @@ mod tests {
 
     use super::*;
     use helm_vfs::VPath;
+
+    #[test]
+    fn cross_drive_inverse_keeps_pending_checkpoints_batched() {
+        let dir = tempfile::tempdir().expect("directory");
+        let mut journal = Journal::open(dir.path().join("queue.jsonl")).expect("journal");
+        journal.incarnation = QueueIncarnation::Known([1; 16]);
+        assert!(journal.managed_proofs().is_some());
+        let path = |name| {
+            crate::EffectPath::new(
+                crate::ProviderIdentity::new("local:test"),
+                VPath::parse(name).expect("path"),
+            )
+        };
+        let item = ReversePlanItem::RestoreCrossVolumeMove {
+            from: path("/from"),
+            to: path("/to"),
+            proof: helm_vfs::MutationProof::new(1, [1; 16]),
+            tag: helm_vfs::UndoBackupTag::new("return").expect("tag"),
+            backup: None,
+            rollback_tag: None,
+        };
+        // Any sync clears this count, even when there was no proof to update.
+        journal.unsynced_moves = 1;
+        journal
+            .record_managed_inverse(JobId::new(1), &item)
+            .expect("inverse");
+        assert_eq!(journal.unsynced_moves, 1);
+    }
 
     #[test]
     fn edit_publication_journals_the_target_without_the_staged_source() {

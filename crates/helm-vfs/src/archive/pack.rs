@@ -1,10 +1,5 @@
 //! Create an archive and publish it only after encoding succeeds.
 
-use std::io::{Read, Seek, SeekFrom, Write};
-
-use zip::write::SimpleFileOptions;
-use zip::{AesMode, CompressionMethod, ZipWriter};
-
 use crate::error::{Result, VfsError};
 use crate::name::VfsName;
 use crate::provider::{VfsProvider, WriteOptions};
@@ -173,25 +168,14 @@ pub fn pack_and_publish_with_options(
             let total = stream_tar(provider, inputs, kind, &mut writer, interrupt, progress)?;
             (writer, total)
         }
-        ArchiveKind::Zip => {
-            check_interrupt(interrupt)?;
-            let (mut spooled, total) =
-                encode_zip_spooled(provider, inputs, interrupt, progress, options.encryption)?;
-            check_interrupt(interrupt)?;
-            let mut writer = provider.write(destination, options.write)?;
-            let mut copy_buf = [0u8; 64 * 1024];
-            loop {
-                check_interrupt(interrupt)?;
-                let n = spooled.read(&mut copy_buf).map_err(|err| VfsError::Io {
-                    message: format!("zip readback: {err}"),
-                })?;
-                if n == 0 {
-                    break;
-                }
-                writer.write_all(&copy_buf[..n])?;
-            }
-            (writer, total)
-        }
+        ArchiveKind::Zip => super::zip_pack::stream_zip(
+            provider,
+            inputs,
+            destination,
+            interrupt,
+            progress,
+            options,
+        )?,
         ArchiveKind::SevenZ => {
             let (blob, total) = encode_sevenz(provider, inputs, interrupt, progress)?;
             check_interrupt(interrupt)?;
@@ -266,68 +250,6 @@ pub(super) fn check_interrupt(interrupt: &dyn Fn() -> bool) -> Result<()> {
         });
     }
     Ok(())
-}
-
-/// RAM cap for [`tempfile::spooled_tempfile`] during seekable ZIP encoding:
-/// small archives stay in memory with zero temp-file I/O, while multi-gigabyte
-/// packs spill to an OS-unlinked temp file instead of retaining the archive in
-/// RAM — while still writing standard seekable local headers (no GP bit 3 data
-/// descriptor on `Stored` entries, keeping forward-only readers compatible).
-const ZIP_SPOOL_RAM_LIMIT: usize = 4 * 1024 * 1024;
-
-fn encode_zip_spooled(
-    provider: &dyn VfsProvider,
-    inputs: &[PackInput<'_>],
-    interrupt: &dyn Fn() -> bool,
-    progress: Option<&(dyn Fn(u64) + Sync)>,
-    encryption: Option<PackEncryption<'_>>,
-) -> Result<(tempfile::SpooledTempFile, u64)> {
-    let mut spooled = tempfile::spooled_tempfile(ZIP_SPOOL_RAM_LIMIT);
-    let mut total: u64 = 0;
-    {
-        let mut writer = ZipWriter::new(&mut spooled);
-        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-        let opts = match encryption {
-            Some(encryption) => {
-                opts.with_aes_encryption(AesMode::Aes256, encryption.password.expose_secret())
-            }
-            None => opts,
-        };
-        let mut buf = [0u8; 64 * 1024];
-        for input in inputs {
-            check_interrupt(interrupt)?;
-            let mut reader = provider.read(input.source)?;
-            writer
-                .start_file(input.member_name, opts)
-                .map_err(|err| VfsError::Io {
-                    message: format!("zip member {}: {err}", input.member_name),
-                })?;
-            loop {
-                check_interrupt(interrupt)?;
-                let n = reader.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                writer.write_all(&buf[..n]).map_err(|err| VfsError::Io {
-                    message: format!("zip member {}: {err}", input.member_name),
-                })?;
-                total = total.saturating_add(n as u64);
-                if let Some(cb) = progress {
-                    cb(total);
-                }
-            }
-        }
-        check_interrupt(interrupt)?;
-        writer.finish().map_err(|err| VfsError::Io {
-            message: format!("zip finish: {err}"),
-        })?;
-    }
-    spooled
-        .seek(SeekFrom::Start(0))
-        .map_err(|err| VfsError::Io {
-            message: format!("zip rewind: {err}"),
-        })?;
-    Ok((spooled, total))
 }
 
 #[cfg(test)]

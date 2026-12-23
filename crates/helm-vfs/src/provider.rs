@@ -2369,6 +2369,13 @@ pub trait VfsProvider {
         1
     }
 
+    /// Opt in to concurrent ZIP source reads through this same provider.
+    /// Other providers need not be thread-safe.
+    #[doc(hidden)]
+    fn parallel_reader(&self) -> Option<&(dyn VfsProvider + Sync)> {
+        None
+    }
+
     /// Internal handle used by [`crate::MountedProvider`] to bridge cross-mount
     /// local-to-local [`Self::fast_copy`] calls while keeping non-local
     /// cross-mount copies fail-closed.
@@ -2512,6 +2519,18 @@ pub trait VfsProvider {
     fn write(&self, path: &VPath, opts: WriteOptions) -> Result<WriteHandle> {
         let _ = (path, opts);
         unsupported("write")
+    }
+
+    /// Attempt exclusive publication of a complete, validated archive member.
+    /// Only for a journalled new file. None leaves the ordinary staging and
+    /// conflict path in charge. Never replace a file or publish on interruption.
+    fn try_publish_member(
+        &self,
+        _path: &VPath,
+        _bytes: &[u8],
+        _interrupted: &dyn Fn() -> bool,
+    ) -> Option<Result<WritePublication>> {
+        None
     }
 
     /// Discard whatever this provider staged for a write to `dest` under
@@ -2674,6 +2693,18 @@ pub trait VfsProvider {
     ) -> Result<GuardedDeleteOutcome> {
         let _ = (path, mode, proof, tag);
         unsupported("delete_if_proof_matches")
+    }
+
+    /// Return a journalled cross-volume move through one proof-checked
+    /// source handle. Never replace an occupant. None means nothing was
+    /// published and the ordinary copy and guarded delete must decide.
+    fn try_return_moved_file(
+        &self,
+        _current: &VPath,
+        _original: &VPath,
+        _proof: &MutationProof,
+    ) -> Option<Result<GuardedRelocationOutcome>> {
+        None
     }
 
     /// Move the public entry at `dest` into private undo-backup storage under

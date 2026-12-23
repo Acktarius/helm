@@ -233,6 +233,139 @@ fn invalid_inputs_and_unsupported_formats_fail_before_publish() {
 }
 
 #[test]
+fn zip_preserves_order_headers_and_bytes_with_mixed_parallel_members() {
+    use std::io::Read;
+    use zip::CompressionMethod::{Deflated, Stored};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = LocalProvider::new(dir.path().to_path_buf());
+    let files = [
+        ("folder/text.txt", b"sample line\n".repeat(8192), Deflated),
+        ("photo.JPG", vec![3; 4096], Stored),
+        ("empty", vec![], Stored),
+        ("zeros", vec![0; 2 * 1024 * 1024], Stored),
+    ];
+    let paths: Vec<_> = files
+        .iter()
+        .enumerate()
+        .map(|(i, (_, bytes, _))| {
+            std::fs::write(dir.path().join(i.to_string()), bytes).expect("source");
+            vp(&format!("/{i}"))
+        })
+        .collect();
+    let inputs: Vec<_> = files
+        .iter()
+        .zip(&paths)
+        .map(|((name, _, _), source)| PackInput {
+            member_name: name,
+            source,
+        })
+        .collect();
+    let seen = AtomicU64::new(0);
+    let total = pack_and_publish(
+        &provider,
+        &inputs,
+        &vp("/out.zip"),
+        ArchiveKind::Zip,
+        &|| false,
+        Some(&|n| assert!(seen.swap(n, Ordering::Relaxed) <= n)),
+        WriteOptions::default(),
+    )
+    .expect("pack");
+    assert_eq!(
+        total,
+        files.iter().map(|(_, b, _)| b.len() as u64).sum::<u64>()
+    );
+    assert_eq!(seen.load(Ordering::Relaxed), total);
+    let data = std::fs::read(dir.path().join("out.zip")).expect("read zip");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&data)).expect("zip");
+    assert_eq!(archive.len(), files.len());
+    for (index, (name, bytes, method)) in files.iter().enumerate() {
+        let mut file = archive.by_index(index).expect("member");
+        assert_eq!(file.name(), *name);
+        assert_eq!(file.compression(), *method);
+        assert_eq!(data[file.header_start() as usize + 6] & 8, 0);
+        let mut decoded = Vec::new();
+        file.read_to_end(&mut decoded)
+            .expect("decode and check CRC");
+        assert_eq!(&decoded, bytes);
+    }
+}
+
+#[test]
+fn parallel_zip_drains_multiple_windows_in_input_order() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = LocalProvider::new(dir.path().to_path_buf());
+    std::fs::write(dir.path().join("input"), vec![1; 1024]).expect("source");
+    let source = vp("/input");
+    let names: Vec<_> = (0..256).map(|i| format!("item-{i}.jpg")).collect();
+    let inputs: Vec<_> = names
+        .iter()
+        .map(|name| PackInput {
+            member_name: name,
+            source: &source,
+        })
+        .collect();
+    let total = pack_and_publish(
+        &provider,
+        &inputs,
+        &vp("/out.zip"),
+        ArchiveKind::Zip,
+        &|| false,
+        None,
+        WriteOptions::default(),
+    )
+    .expect("pack");
+    assert_eq!(total, 256 * 1024);
+    let output = std::fs::File::open(dir.path().join("out.zip")).expect("file");
+    let archive = zip::ZipArchive::new(output).expect("zip");
+    assert!(archive.file_names().eq(names.iter().map(String::as_str)));
+}
+
+#[test]
+fn parallel_zip_rejects_duplicate_names_and_never_publishes_partial_work() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("src"), vec![1; 8192]).expect("source");
+    let path = dir.path().join("out.zip");
+    std::fs::write(&path, b"old").expect("old");
+    let provider = LocalProvider::new(dir.path().to_path_buf());
+    let src = vp("/src");
+    let missing = vp("/missing");
+    for (name, source, cancel) in [
+        ("a", &src, false),
+        ("b", &missing, false),
+        ("b", &src, true),
+    ] {
+        let seen = AtomicU64::new(0);
+        let result = pack_and_publish(
+            &provider,
+            &[
+                PackInput {
+                    member_name: "a",
+                    source: &src,
+                },
+                PackInput {
+                    member_name: name,
+                    source,
+                },
+                PackInput {
+                    member_name: "c",
+                    source: &src,
+                },
+            ],
+            &vp("/out.zip"),
+            ArchiveKind::Zip,
+            &|| cancel && seen.load(Ordering::Relaxed) > 0,
+            Some(&|n| seen.store(n, Ordering::Relaxed)),
+            WriteOptions::default(),
+        );
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&path).expect("existing archive"), b"old");
+        assert_eq!(std::fs::read_dir(dir.path()).expect("tempdir").count(), 2);
+    }
+}
+
+#[test]
 fn interruption_never_replaces_the_destination() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("a.txt"), b"alpha").expect("source");

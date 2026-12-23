@@ -372,6 +372,14 @@ pub(crate) fn write_direct_bytes(
     }
     let target = item.target();
     let direct_new_file = ctx.fast_write;
+    if !direct_new_file && ctx.staging_tag.is_some() {
+        if let Some(result) = ctx
+            .provider
+            .try_publish_member(target, bytes, &|| ctx.control.interrupted())
+        {
+            return direct_publication(ctx, target, len, result);
+        }
+    }
     let mut writer = match ctx.provider.write(
         target,
         WriteOptions {
@@ -419,7 +427,16 @@ pub(crate) fn write_direct_bytes(
     if ctx.control.interrupted() {
         return Some(Executed::Interrupted);
     }
-    match writer.finish_with_proof() {
+    direct_publication(ctx, target, len, writer.finish_with_proof())
+}
+
+fn direct_publication(
+    ctx: &ItemContext<'_>,
+    target: &VPath,
+    len: u64,
+    result: Result<helm_vfs::WritePublication, VfsError>,
+) -> Option<Executed> {
+    match result {
         Ok(publication) => {
             if let Some(sink) = ctx.progress {
                 sink(len);

@@ -1117,6 +1117,61 @@ mod publish_durability_tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn new_archive_member_publishes_locked_with_a_stable_proof_or_disappears() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        let dest = VPath::parse("/member").expect("path");
+        let path = dir.path().join("member");
+        let bytes = payload();
+        observe_publish_events();
+        let cancelled = provider
+            .try_publish_member(&dest, &bytes, &|| {
+                assert!(fs::File::open(&path).is_err());
+                true
+            })
+            .expect("locked path");
+        assert!(cancelled.is_err());
+        assert!(!path.exists());
+        let publication = provider
+            .try_publish_member(&dest, &bytes, &|| false)
+            .expect("locked path")
+            .expect("publish");
+        assert_eq!(take_publish_events(), [PublishTestEvent::LockedComplete]);
+        let proof = publication.proof.expect("proof from the handle");
+        assert!(provider
+            .mutation_proof_matches(&dest, &proof)
+            .expect("verify"));
+        assert!(provider
+            .try_publish_member(&dest, b"late", &|| false)
+            .is_none());
+        assert_eq!(fs::read(path).expect("published bytes"), bytes);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_cached_folder_cannot_publish_into_a_renamed_directory() {
+        let dir = tempfile::tempdir().expect("root");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        let target = dir.path().join("target");
+        let moved = dir.path().join("moved");
+        fs::create_dir(&target).expect("folder");
+        let publish = |name| {
+            let path = VPath::parse(name).expect("member");
+            provider.try_publish_member(&path, b"content", &|| false)
+        };
+        publish("/target/a").expect("locked path").expect("write");
+        fs::rename(&target, &moved).expect("move directory");
+        fs::create_dir(&target).expect("replacement");
+        let result = publish("/target/b");
+        assert!(!moved.join("b").exists());
+        if let Some(result) = result {
+            result.expect("new directory");
+            assert_eq!(fs::read(target.join("b")).expect("read"), b"content");
+        }
+    }
+
+    #[test]
     fn a_completed_streaming_write_publishes_without_a_data_sync() {
         let dir = tempfile::tempdir().expect("tempdir");
         let provider = LocalProvider::new(dir.path().to_path_buf());

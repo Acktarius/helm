@@ -11918,7 +11918,13 @@ fn copy_batch_step(
                     let Some(item) = items.get(pos) else {
                         continue;
                     };
-                    if let Some(source) = item.source() {
+                    // A ZIP member is a logical path below an archive, never
+                    // an OS file. Keep the batched checkpoints but go straight
+                    // to the worker's indexed decoder instead of trying an
+                    // ordinary copy and falling back on every failed open.
+                    if let Some(source) =
+                        item.source().filter(|_| cache.local_zip_indices.is_empty())
+                    {
                         if item.bytes() <= whole_file_max {
                             small_positions.push(pos);
                             batch_items.push(helm_vfs::CopyBatchItem {
