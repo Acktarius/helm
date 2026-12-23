@@ -2369,6 +2369,13 @@ pub trait VfsProvider {
         1
     }
 
+    /// Opt in to concurrent ZIP source reads through this same provider.
+    /// Other providers need not be thread-safe.
+    #[doc(hidden)]
+    fn parallel_reader(&self) -> Option<&(dyn VfsProvider + Sync)> {
+        None
+    }
+
     /// Internal handle used by [`crate::MountedProvider`] to bridge cross-mount
     /// local-to-local [`Self::fast_copy`] calls while keeping non-local
     /// cross-mount copies fail-closed.

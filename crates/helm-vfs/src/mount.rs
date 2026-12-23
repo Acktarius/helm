@@ -817,6 +817,10 @@ impl MountedProvider {
 }
 
 impl VfsProvider for MountedProvider {
+    fn parallel_reader(&self) -> Option<&(dyn VfsProvider + Sync)> {
+        Some(self)
+    }
+
     fn is_local_at(&self, path: &VPath) -> bool {
         self.route(path)
             .is_ok_and(|(provider, relative)| provider.is_local_at(&relative))

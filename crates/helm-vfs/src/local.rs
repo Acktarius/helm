@@ -3225,6 +3225,10 @@ impl VfsProvider for LocalProvider {
         parallel_items_for_storage_tier(self.storage_tier())
     }
 
+    fn parallel_reader(&self) -> Option<&(dyn VfsProvider + Sync)> {
+        Some(self)
+    }
+
     fn local_provider_ref(&self) -> Option<&crate::LocalProvider> {
         Some(self)
     }

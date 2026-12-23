@@ -19,6 +19,7 @@ mod tar_stream;
 mod verify;
 mod walk;
 mod zip;
+mod zip_pack;
 mod zip_password;
 
 pub use inspect::{

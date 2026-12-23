@@ -12,6 +12,12 @@ The operation engine SHALL accept a pack job that takes one or more source paths
 - **WHEN** a pack job runs with sources `a.txt` and `b.txt` and destination `out/backup.zip`
 - **THEN** after completion `backup.zip` exists and listing/reading it yields members for `a.txt` and `b.txt` with matching bytes
 
+#### Scenario: Pack a mixed ZIP for standard readers
+- **WHEN** a plain ZIP contains compressible text, tiny files and compressed media
+- **THEN** Helm uses Deflate for text and Stored for tiny files and recognized compressed media, preserving selection order and complete local headers
+- **AND** members that would exceed Helm's expansion ratio limit use Stored without weakening the reader's limit
+- **AND** duplicate member names fail before publication
+
 #### Scenario: Pack 7z from files and directories
 - **WHEN** a pack job runs with sources `a.txt` and `docs/` and destination `out/backup.7z`
 - **THEN** after completion `backup.7z` exists and listing/reading it through the 7z provider yields `a.txt` and `docs/` members with matching bytes
