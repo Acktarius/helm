@@ -9350,9 +9350,10 @@ const MAX_MOVE_BATCH_ITEMS: usize = 4096;
 /// Maximum leaf deletions executed per worker slice inside [`delete_batch_step`].
 const DELETE_SLICE_MAX: usize = 256;
 
-/// How many threads remove entries at once on Windows (see
-/// [`delete_batch_step`] and [`run_reverse_job`]).
-const WINDOWS_DELETE_WORKERS: usize = 3;
+/// How many threads change folders at once on Windows. NTFS keeps one
+/// `$Mft`/`$LogFile` per drive: three at once is fastest for work spread over
+/// many folders, and a fourth can make a tree take twice as long.
+const WINDOWS_CHANGE_WORKERS: usize = 3;
 
 /// Maximum leaf renames executed per slice inside [`move_batch_step`].
 /// Bounded to 64 to match the documented serial move recovery bound.
@@ -11797,14 +11798,9 @@ fn copy_batch_step(
     let worker_count = {
         #[cfg(windows)]
         {
-            // Measured with 5,000 small files: more than this makes NTFS
-            // wait on its shared `$Mft`/`$LogFile`, and a tree slows down by
-            // more than half.
-            let ntfs_cap = if distinct_parent_pairs <= 1 {
-                4
-            } else {
-                distinct_parent_pairs.min(3)
-            };
+            // One folder has one name index, which only one thread can add
+            // to at a time: a second still helps, a third only waits.
+            let ntfs_cap = distinct_parent_pairs.clamp(2, WINDOWS_CHANGE_WORKERS);
             width.min(ntfs_cap).min(slices.len()).max(1)
         }
         #[cfg(not(windows))]
@@ -12268,11 +12264,9 @@ fn move_batch_step(
     let worker_count = {
         #[cfg(windows)]
         {
-            // `LocalProvider::rename_batch` holds the NTFS mutation lock per
-            // slice on Windows to avoid kernel ERESOURCE lock convoying, so
-            // one worker eliminates all cross-thread lock contention.
-            let _ = width;
-            1
+            // `LocalProvider::rename_batch` lets only one thread at a time
+            // rename in a folder, so these only overlap in different ones.
+            width.min(WINDOWS_CHANGE_WORKERS).min(slices.len()).max(1)
         }
         #[cfg(not(windows))]
         {
@@ -12712,10 +12706,7 @@ fn delete_batch_step(
     let worker_count = {
         #[cfg(windows)]
         {
-            // NTFS keeps one `$Mft`/`$LogFile` per drive and one name index
-            // per folder. Three at once is fastest, for one folder and for
-            // many; a fourth makes a tree take twice as long.
-            width.min(WINDOWS_DELETE_WORKERS).min(slices.len()).max(1)
+            width.min(WINDOWS_CHANGE_WORKERS).min(slices.len()).max(1)
         }
         #[cfg(not(windows))]
         {
@@ -13143,6 +13134,15 @@ fn batch_step(
         }
     };
 
+    let width = if cfg!(windows)
+        && items
+            .iter()
+            .all(|item| item.action() == crate::ItemAction::EnsureDir)
+    {
+        width.min(WINDOWS_CHANGE_WORKERS)
+    } else {
+        width
+    };
     let next = AtomicUsize::new(0);
     let halt = Arc::new(AtomicBool::new(false));
     let parks = Arc::new(Mutex::new(Vec::new()));
@@ -13328,7 +13328,7 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
     let is_redo = lock(&shared.jobs)
         .get(&id)
         .is_some_and(|record| matches!(record.spec.request, JobRequest::Redo { .. }));
-    let width = shared.provider.parallel_items().min(WINDOWS_DELETE_WORKERS);
+    let width = shared.provider.parallel_items().min(WINDOWS_CHANGE_WORKERS);
     loop {
         // The next items that can run side by side, usually just one. They
         // never cross a flush of the journal, so what a power cut leaves
