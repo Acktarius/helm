@@ -8,7 +8,9 @@ and `npm ci` done in `apps/helm-desktop/frontend` (it brings `playwright-core`).
 ```sh
 cd scripts/speed
 python setup.py                       # once: fetch the other tools (hash-checked) and make the test files
-cargo build --release -p helm-cli     # and the desktop: npx tauri build --no-bundle, see docs/running-helm.md
+npm --prefix ../../apps/helm-desktop/frontend run build
+cargo build --release -p helm-cli
+cargo build --release -p helm-desktop --features tauri/custom-protocol
 python measure.py copy-tree helm 3    # one job, only Helm, 3 rounds (about a minute)
 python measure.py all                 # everything, about 3 hours on a quiet computer
 python verify.py                      # are the copies identical, and does the disk agree with the times?

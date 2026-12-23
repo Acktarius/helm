@@ -1,6 +1,6 @@
 """One heavy command at a time on this computer, so builds never disturb a measurement.
 python turn.py <command...>   waits for its turn, runs the command, gives the turn back (also when it is killed)."""
-import contextlib,msvcrt,os,subprocess,sys,time
+import contextlib,msvcrt,os,shutil,subprocess,sys,time
 @contextlib.contextmanager
 def turn(what=''):
     if os.environ.get('HELM_SPEED_TURN'): yield; return   # already inside a turn
@@ -17,4 +17,4 @@ def turn(what=''):
         finally:
             del os.environ['HELM_SPEED_TURN']; f.seek(0); msvcrt.locking(f.fileno(),msvcrt.LK_UNLCK,1)
 if __name__=='__main__':
-    with turn(): sys.exit(subprocess.run(sys.argv[1:]).returncode)
+    with turn(): sys.exit(subprocess.run([shutil.which(sys.argv[1]+'.cmd') or shutil.which(sys.argv[1]) or sys.argv[1],*sys.argv[2:]]).returncode)
