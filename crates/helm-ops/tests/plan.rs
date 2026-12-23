@@ -1033,3 +1033,128 @@ fn mkdir_all_ensures_typed_ancestors_then_creates_the_leaf() {
         "`/dst` itself is never planned"
     );
 }
+
+/// How often the kind of step changes: every change ends a parallel batch.
+fn runs(plan: &Plan) -> usize {
+    let kinds: Vec<_> = plan
+        .items()
+        .iter()
+        .map(|item| (item.action(), item.is_directory_step()))
+        .collect();
+    1 + kinds.windows(2).filter(|pair| pair[0] != pair[1]).count()
+}
+
+fn marked_folders() -> (FakeVfs, Vec<VPath>) {
+    let mut vfs = FakeVfs::builder().dir("/src").dir("/dst");
+    let mut marked = Vec::new();
+    for d in 0..20 {
+        vfs = vfs
+            .dir(&format!("/src/d{d}"))
+            .dir(&format!("/src/d{d}/sub"));
+        for f in 0..3 {
+            vfs = vfs
+                .file(&format!("/src/d{d}/f{f}"), 5)
+                .file(&format!("/src/d{d}/sub/g{f}"), 5);
+        }
+        marked.push(vp(&format!("/src/d{d}")));
+    }
+    (vfs.build(), marked)
+}
+
+/// Speed comparison 2026-12-23: 100 marked folders copied at half the speed of
+/// the same files in one folder, because each folder was planned on its own.
+#[test]
+fn marked_folders_share_their_copy_batches() {
+    let (vfs, sources) = marked_folders();
+    let plan = plan_for(
+        &vfs,
+        JobRequest::Copy {
+            sources,
+            destination: vp("/dst"),
+        },
+    );
+    assert_eq!(plan.items().len(), 20 * 8);
+    // Marked folders, their files, their subfolders, the files in those.
+    assert!(runs(&plan) <= 4, "{} batches", runs(&plan));
+}
+
+#[test]
+fn marked_folders_share_their_delete_batches() {
+    let (vfs, targets) = marked_folders();
+    let plan = plan_for(
+        &vfs,
+        JobRequest::Delete {
+            targets,
+            recursive: true,
+        },
+    );
+    assert_eq!(plan.items().len(), 20 * 8);
+    assert!(runs(&plan) <= 4, "{} batches", runs(&plan));
+}
+
+#[test]
+fn a_move_between_drives_shares_batches_and_removes_after_copying() {
+    let (vfs, sources) = marked_folders();
+    let vfs = vfs.with_volume(&vp("/dst"), 7);
+    let plan = plan_for(
+        &vfs,
+        JobRequest::Move {
+            sources: sources.clone(),
+            destination: vp("/dst"),
+        },
+    );
+    let items = plan.items();
+    assert_eq!(items.len(), 20 * 16);
+    // Two levels of folders, copies, and files then folders at each level.
+    assert_eq!(runs(&plan), 6);
+    let first_removal = items
+        .iter()
+        .position(|item| item.action() == ItemAction::Remove)
+        .expect("a removal");
+    assert!(items[first_removal..]
+        .iter()
+        .all(|item| item.action() == ItemAction::Remove && item.is_guarded()));
+    // One item alone keeps being decided when it runs, and so does one that
+    // meets something at the target.
+    for (sources, moves) in [(sources[..1].to_vec(), 1), (sources[..2].to_vec(), 1)] {
+        let plan = plan_for(
+            &{
+                let (vfs, _) = marked_folders();
+                vfs.mkdir(&vp("/dst/d0")).expect("occupied target");
+                vfs.with_volume(&vp("/dst"), 7)
+            },
+            JobRequest::Move {
+                sources,
+                destination: vp("/dst"),
+            },
+        );
+        let planned = plan
+            .items()
+            .iter()
+            .filter(|item| item.action() == ItemAction::MoveEntry)
+            .count();
+        assert_eq!(planned, moves);
+    }
+}
+
+#[test]
+fn items_from_different_folders_are_planned_one_after_the_other() {
+    let vfs = FakeVfs::builder()
+        .dir("/a/same")
+        .file("/a/same/x", 1)
+        .dir("/b/same")
+        .file("/b/same/y", 1)
+        .dir("/dst")
+        .build();
+    let plan = plan_for(
+        &vfs,
+        JobRequest::Copy {
+            sources: vec![vp("/a/same"), vp("/b/same")],
+            destination: vp("/dst"),
+        },
+    );
+    assert_eq!(
+        targets(&plan),
+        ["/dst/same", "/dst/same/x", "/dst/same", "/dst/same/y"]
+    );
+}

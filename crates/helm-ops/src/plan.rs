@@ -22,7 +22,7 @@
 //! else entirely on the disk. It also makes symlink cycles a non-issue rather
 //! than a depth limit.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 
 use helm_api::TransferOperation;
@@ -180,16 +180,28 @@ fn scan_until_inner(
             require_sources(sources)?;
             require_directory(provider, destination)?;
             let mut known = KnownEntries::for_sources(provider, sources, destination);
-            for source in sources {
-                if stop() {
-                    break;
+            for group in planned_together(sources) {
+                let mut roots = Vec::with_capacity(group.len());
+                for source in group {
+                    let Some(target) = child_of(destination, source) else {
+                        errors.push(ScanError {
+                            path: source.clone(),
+                            error: helm_vfs::VfsError::InvalidInput {
+                                message: "a provider root cannot be copied by name".to_owned(),
+                            },
+                        });
+                        continue;
+                    };
+                    let known = Known {
+                        meta: known.source(provider, source),
+                        occupant: known.destination(&target),
+                    };
+                    roots.push((source.clone(), target, known));
                 }
-                scan_copy(
+                scan_copies(
                     provider,
                     sync_provider,
-                    source,
-                    destination,
-                    &mut known,
+                    roots,
                     stop,
                     sync_stop,
                     &mut items,
@@ -204,10 +216,20 @@ fn scan_until_inner(
             require_sources(sources)?;
             require_directory(provider, destination)?;
             let mut known = KnownEntries::for_sources(provider, sources, destination);
+            // A rename between two drives always fails, and each item would
+            // then become its own small copy and delete. Known beforehand, the
+            // items share them. A verified move stays one by one: there each
+            // file's removal answers to its own copy.
+            let between_drives = !spec.transfer_options.verify
+                && planned_together(sources).len() == 1
+                && sources.len() > 1
+                && provider.different_link_volumes(destination, &sources[0]);
+            let mut shared = MoveSteps::default();
             for source in sources {
                 if stop() {
                     break;
                 }
+                let first = items.len();
                 scan_move(
                     provider,
                     source,
@@ -216,7 +238,26 @@ fn scan_until_inner(
                     &mut items,
                     &mut errors,
                 );
+                if !between_drives {
+                    continue;
+                }
+                // What meets something at the target, or cannot be read, stays
+                // a move: running it asks or reports.
+                let steps = match items.last() {
+                    Some(item) if items.len() > first && item.collision().is_none() => {
+                        move_steps(provider, source, item.target(), Some(item), stop).ok()
+                    }
+                    _ => None,
+                };
+                if let Some(steps) = steps {
+                    items.truncate(first);
+                    shared.append(steps);
+                    if shared.is_full() {
+                        items.extend(std::mem::take(&mut shared).into_items());
+                    }
+                }
             }
+            items.extend(shared.into_items());
         }
         JobRequest::CopyTo { source, target } => scan_exact_transfer(
             provider,
@@ -280,16 +321,15 @@ fn scan_until_inner(
         JobRequest::Delete { targets, recursive } => {
             require_sources(targets)?;
             let mut known = KnownEntries::for_targets(targets);
-            for target in targets {
-                if stop() {
-                    break;
-                }
-                let known_meta = known.source(provider, target);
+            for group in planned_together(targets) {
+                let roots = group
+                    .iter()
+                    .map(|target| (target.clone(), known.source(provider, target)))
+                    .collect();
                 scan_delete(
                     provider,
                     sync_provider,
-                    target,
-                    known_meta,
+                    roots,
                     *recursive,
                     stop,
                     sync_stop,
@@ -310,10 +350,8 @@ fn scan_until_inner(
                 None
             };
             let parent_segs = parent.segments();
+            let mut roots = Vec::with_capacity(names.len());
             for name in names.iter() {
-                if stop() {
-                    break;
-                }
                 let mut segments = Vec::with_capacity(parent_segs.len() + 1);
                 segments.extend_from_slice(parent_segs);
                 segments.push(name.clone());
@@ -322,18 +360,18 @@ fn scan_until_inner(
                     .as_ref()
                     .and_then(|map| map.get(name.as_os_str()))
                     .cloned();
-                scan_delete(
-                    provider,
-                    sync_provider,
-                    &target,
-                    known_meta,
-                    *recursive,
-                    stop,
-                    sync_stop,
-                    &mut items,
-                    &mut errors,
-                );
+                roots.push((target, known_meta));
             }
+            scan_delete(
+                provider,
+                sync_provider,
+                roots,
+                *recursive,
+                stop,
+                sync_stop,
+                &mut items,
+                &mut errors,
+            );
         }
         JobRequest::Trash { targets } => {
             require_sources(targets)?;
@@ -605,12 +643,10 @@ fn scan_exact_transfer(
     match op {
         TransferOperation::Copy => {
             let first = items.len();
-            scan_copy_to_with(
+            scan_copies(
                 provider,
                 sync_provider,
-                source,
-                target,
-                Known::default(),
+                vec![(source.clone(), target.clone(), Known::default())],
                 stop,
                 sync_stop,
                 items,
@@ -1267,44 +1303,6 @@ pub(crate) fn multi_rename_temps(pairs: &[(VPath, VPath)]) -> Vec<Option<VPath>>
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn scan_copy(
-    provider: &dyn VfsProvider,
-    sync_provider: Option<&(dyn VfsProvider + Send + Sync)>,
-    source: &VPath,
-    destination: &VPath,
-    known: &mut KnownEntries,
-    stop: &dyn Fn() -> bool,
-    sync_stop: Option<&(dyn Fn() -> bool + Sync)>,
-    items: &mut Vec<PlanItem>,
-    errors: &mut Vec<ScanError>,
-) {
-    let Some(target) = child_of(destination, source) else {
-        errors.push(ScanError {
-            path: source.clone(),
-            error: helm_vfs::VfsError::InvalidInput {
-                message: "a provider root cannot be copied by name".to_owned(),
-            },
-        });
-        return;
-    };
-    let known_target = Known {
-        meta: known.source(provider, source),
-        occupant: known.destination(&target),
-    };
-    scan_copy_to_with(
-        provider,
-        sync_provider,
-        source,
-        &target,
-        known_target,
-        stop,
-        sync_stop,
-        items,
-        errors,
-    );
-}
-
 type ListedDir = (Vec<helm_vfs::DirEntry>, Vec<ScanError>);
 
 /// Enumerate every directory in `dirs` in deterministic index order, using
@@ -1378,52 +1376,59 @@ struct Known {
     occupant: Option<Option<Collision>>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn scan_copy_to_with(
+/// Plan the copy of `roots`, all of them level by level as if they were one
+/// tree. Planned one after the other, each folder's `EnsureDir` would end the
+/// run of files before it, and a hundred marked folders would copy as a
+/// hundred small batches.
+fn scan_copies(
     provider: &dyn VfsProvider,
     sync_provider: Option<&(dyn VfsProvider + Send + Sync)>,
-    source: &VPath,
-    target: &VPath,
-    known: Known,
+    roots: Vec<(VPath, VPath, Known)>,
     stop: &dyn Fn() -> bool,
     sync_stop: Option<&(dyn Fn() -> bool + Sync)>,
     items: &mut Vec<PlanItem>,
     errors: &mut Vec<ScanError>,
 ) {
-    let target = target.clone();
-    let meta = match known.meta.map_or_else(|| provider.metadata(source), Ok) {
-        Ok(meta) => meta,
-        Err(error) => {
-            errors.push(ScanError {
-                path: source.clone(),
-                error,
-            });
-            return;
-        }
-    };
-    let occupant = known
-        .occupant
-        .unwrap_or_else(|| look_for_collision(provider, &target));
-
-    if !meta.is_dir() {
-        items.push(collided(
-            PlanItem::copy_file(source.clone(), target, meta.size),
-            occupant,
-        ));
-        return;
-    }
-
     // Level-by-level pre-order (BFS): every directory precedes its children,
     // sibling directories at each depth are contiguous (enabling parallel
     // EnsureDir batches), and files at each depth are contiguous across
     // sibling directories (enabling full 256-item parallel copy batches).
     // Both width-1 and width>1 produce the exact same item order.
-    let target_absent = occupant.is_none();
-    items.push(collided(
-        PlanItem::ensure_dir(target.clone()).with_folder_mode(provider.folder_mode(source)),
-        occupant,
-    ));
-    let mut level = vec![(source.clone(), target, target_absent)];
+    let mut level = Vec::new();
+    let mut root_files = Vec::new();
+    for (source, target, known) in roots {
+        if stop() {
+            return;
+        }
+        let meta = match known.meta.map_or_else(|| provider.metadata(&source), Ok) {
+            Ok(meta) => meta,
+            Err(error) => {
+                errors.push(ScanError {
+                    path: source,
+                    error,
+                });
+                continue;
+            }
+        };
+        let occupant = known
+            .occupant
+            .unwrap_or_else(|| look_for_collision(provider, &target));
+        if meta.is_dir() {
+            let absent = occupant.is_none();
+            items.push(collided(
+                PlanItem::ensure_dir(target.clone())
+                    .with_folder_mode(provider.folder_mode(&source)),
+                occupant,
+            ));
+            level.push((source, target, absent));
+        } else {
+            root_files.push(collided(
+                PlanItem::copy_file(source, target, meta.size),
+                occupant,
+            ));
+        }
+    }
+    items.append(&mut root_files);
     while !level.is_empty() {
         if stop() {
             return;
@@ -1534,6 +1539,26 @@ fn scan_copy_to_with(
         items.append(&mut level_files);
         level = next_level;
     }
+}
+
+/// Groups of `paths` to plan as one tree. Items marked in one folder have
+/// different names and none lies inside another, so they form one group. Any
+/// others are planned one after the other, as listed.
+fn planned_together(paths: &[VPath]) -> std::slice::Chunks<'_, VPath> {
+    let parent = |path: &VPath| {
+        path.segments()
+            .split_last()
+            .map(|(_, parent)| parent.to_vec())
+    };
+    let first = paths.first().and_then(parent);
+    let mut names = HashSet::new();
+    let together = first.is_some()
+        && paths.iter().all(|path| {
+            path.segments().split_last().is_some_and(|(name, parent)| {
+                Some(parent) == first.as_deref() && names.insert(name.as_os_str())
+            })
+        });
+    paths.chunks(if together { paths.len() } else { 1 })
 }
 
 /// Selections at least this large answer source metadata and destination
@@ -1710,47 +1735,47 @@ fn scan_move(
 fn scan_delete(
     provider: &dyn VfsProvider,
     sync_provider: Option<&(dyn VfsProvider + Send + Sync)>,
-    target: &VPath,
-    known_meta: Option<helm_vfs::Metadata>,
+    roots: Vec<(VPath, Option<helm_vfs::Metadata>)>,
     recursive: bool,
     stop: &dyn Fn() -> bool,
     sync_stop: Option<&(dyn Fn() -> bool + Sync)>,
     items: &mut Vec<PlanItem>,
     errors: &mut Vec<ScanError>,
 ) {
-    if stop() {
-        return;
-    }
-    let meta = match known_meta.map_or_else(|| provider.metadata(target), Ok) {
-        Ok(meta) => meta,
-        Err(error) => {
-            errors.push(ScanError {
-                path: target.clone(),
-                error,
-            });
-            return;
-        }
-    };
-
-    // A non-recursive delete plans exactly one item. If the directory turns
-    // out to be populated the provider refuses it, the item is recorded as
-    // failed, and nothing was removed — which is the same outcome a scan-time
-    // check would produce, without a second way to decide the same question.
-    if !meta.is_dir() || !recursive {
-        let mut item = PlanItem::remove(target.clone(), meta.size);
-        if meta.is_dir() {
-            item = item.as_directory();
-        }
-        items.push(item);
-        return;
-    }
-
     // Level-by-level pre-order reversed into bottom-up post-order: every file
     // and child directory precedes its parent directory, sibling files are
     // contiguous for 256-item delete batches, and sibling directories at each
     // depth are contiguous for parallel RemoveDir batches.
-    let mut pre_order = vec![PlanItem::remove(target.clone(), meta.size).as_directory()];
-    let mut level = vec![target.clone()];
+    let mut pre_order = Vec::new();
+    let mut level = Vec::new();
+    for (target, known) in roots {
+        if stop() {
+            return;
+        }
+        let meta = match known.map_or_else(|| provider.metadata(&target), Ok) {
+            Ok(meta) => meta,
+            Err(error) => {
+                errors.push(ScanError {
+                    path: target,
+                    error,
+                });
+                continue;
+            }
+        };
+        let item = PlanItem::remove(target.clone(), meta.size);
+        // A non-recursive delete plans exactly one item. If the directory turns
+        // out to be populated the provider refuses it, the item is recorded as
+        // failed, and nothing was removed — which is the same outcome a scan-time
+        // check would produce, without a second way to decide the same question.
+        if !meta.is_dir() {
+            items.push(item);
+        } else if recursive {
+            pre_order.push(item.as_directory());
+            level.push(target);
+        } else {
+            items.push(item.as_directory());
+        }
+    }
     while !level.is_empty() {
         if stop() {
             return;
@@ -2152,105 +2177,175 @@ pub(crate) fn expand_move(
     source: &VPath,
     target: &VPath,
 ) -> std::result::Result<Vec<PlanItem>, Vec<ScanError>> {
-    let mut items = Vec::new();
-    let mut removals_pre_order = Vec::new();
-    let mut errors = Vec::new();
+    move_steps(provider, source, target, None, &|| false).map(MoveSteps::into_items)
+}
 
-    // Single-pass traversal: emit pre-order copy/mkdir items while recording
-    // matching source removals in pre-order, then reverse the removals to get
-    // guarded post-order cleanup without walking the source tree a second time.
-    let meta = match provider.metadata(source) {
-        Ok(meta) => meta,
-        Err(error) => {
-            return Err(vec![ScanError {
-                path: source.clone(),
-                error,
-            }]);
+/// The steps of one or more moves by copy and delete, kept apart by depth and
+/// kind so that each kind runs as few, large batches.
+#[derive(Default)]
+struct MoveSteps {
+    levels: Vec<MoveLevel>,
+    files: usize,
+    bytes: u64,
+}
+
+#[derive(Default)]
+struct MoveLevel {
+    folders: Vec<PlanItem>,
+    copies: Vec<PlanItem>,
+    file_removals: Vec<PlanItem>,
+    folder_removals: Vec<PlanItem>,
+}
+
+impl MoveSteps {
+    /// Moves share their steps up to this much. Nothing is removed before all
+    /// copies of its group are done, so a bigger group would leave more behind
+    /// when the move is cancelled.
+    const MAX_FILES: usize = 4096;
+    const MAX_BYTES: u64 = 1024 * 1024 * 1024;
+
+    fn append(&mut self, other: Self) {
+        for (depth, mut more) in other.levels.into_iter().enumerate() {
+            let level = self.level(depth);
+            level.folders.append(&mut more.folders);
+            level.copies.append(&mut more.copies);
+            level.file_removals.append(&mut more.file_removals);
+            level.folder_removals.append(&mut more.folder_removals);
         }
-    };
-    let occupant = look_for_collision(provider, target);
+        self.files += other.files;
+        self.bytes = self.bytes.saturating_add(other.bytes);
+    }
 
-    if !meta.is_dir() {
-        items.push(collided(
-            PlanItem::copy_file(source.clone(), target.clone(), meta.size),
-            occupant,
-        ));
-        items.push(
-            PlanItem::remove(source.clone(), meta.size)
-                .guarded()
-                .with_move_destination(target.clone()),
-        );
-        return Ok(items);
+    fn is_full(&self) -> bool {
+        self.files >= Self::MAX_FILES || self.bytes >= Self::MAX_BYTES
+    }
+
+    fn level(&mut self, depth: usize) -> &mut MoveLevel {
+        if self.levels.len() <= depth {
+            self.levels.resize_with(depth + 1, MoveLevel::default);
+        }
+        &mut self.levels[depth]
+    }
+
+    fn folder(&mut self, depth: usize, copy: PlanItem, source: VPath, size: u64) {
+        let removal = PlanItem::remove(source, size)
+            .as_directory()
+            .with_move_destination(copy.target().clone())
+            .guarded();
+        let level = self.level(depth);
+        level.folders.push(copy);
+        level.folder_removals.push(removal);
+    }
+
+    fn file(&mut self, depth: usize, copy: PlanItem, source: VPath, size: u64) {
+        let removal = PlanItem::remove(source, size)
+            .with_move_destination(copy.target().clone())
+            .guarded();
+        self.files += 1;
+        self.bytes = self.bytes.saturating_add(size);
+        let level = self.level(depth);
+        level.copies.push(copy);
+        level.file_removals.push(removal);
+    }
+
+    /// Folders from the top down, all copies, then the guarded removals from
+    /// the deepest level up: they run only if the copies were clean.
+    fn into_items(mut self) -> Vec<PlanItem> {
+        let mut items = Vec::new();
+        for level in &mut self.levels {
+            items.append(&mut level.folders);
+        }
+        for level in &mut self.levels {
+            items.append(&mut level.copies);
+        }
+        for level in self.levels.iter_mut().rev() {
+            // Empty by now: their contents are one level deeper.
+            items.append(&mut level.folder_removals);
+            items.append(&mut level.file_removals);
+        }
+        items
+    }
+}
+
+/// `planned` is the move already planned for `source`, when its size, kind and
+/// free target are known from there.
+fn move_steps(
+    provider: &dyn VfsProvider,
+    source: &VPath,
+    target: &VPath,
+    planned: Option<&PlanItem>,
+    stop: &dyn Fn() -> bool,
+) -> std::result::Result<MoveSteps, Vec<ScanError>> {
+    let mut steps = MoveSteps::default();
+    let mut errors = Vec::new();
+    let (is_dir, size, occupant) = match planned {
+        Some(item) => (item.is_directory_step(), item.bytes(), None),
+        None => match provider.metadata(source) {
+            Ok(meta) => (
+                meta.is_dir(),
+                meta.size,
+                look_for_collision(provider, target),
+            ),
+            Err(error) => {
+                return Err(vec![ScanError {
+                    path: source.clone(),
+                    error,
+                }]);
+            }
+        },
+    };
+    if !is_dir {
+        let copy = PlanItem::copy_file(source.clone(), target.clone(), size);
+        steps.file(0, collided(copy, occupant), source.clone(), size);
+        return Ok(steps);
     }
 
     let target_absent = occupant.is_none();
-    items.push(collided(
-        PlanItem::ensure_dir(target.clone()).with_folder_mode(provider.folder_mode(source)),
-        occupant,
-    ));
-    removals_pre_order.push(
-        PlanItem::remove(source.clone(), meta.size)
-            .as_directory()
-            .with_move_destination(target.clone()),
-    );
+    let folder =
+        PlanItem::ensure_dir(target.clone()).with_folder_mode(provider.folder_mode(source));
+    steps.folder(0, collided(folder, occupant), source.clone(), size);
 
-    let mut pending = vec![(source.clone(), target.clone(), target_absent)];
-    while let Some((dir_source, dir_target, absent)) = pending.pop() {
-        let probe = |path: &VPath| {
-            if absent {
-                None
-            } else {
-                look_for_collision(provider, path)
-            }
-        };
+    let mut pending = VecDeque::from([(source.clone(), target.clone(), target_absent, 1)]);
+    while let Some((dir_source, dir_target, absent, depth)) = pending.pop_front() {
+        if stop() {
+            break;
+        }
         for entry in read_children(provider, &dir_source, &mut errors) {
             let mut child_source = dir_source.clone();
             child_source.push(entry.name.clone());
             let mut child_target = dir_target.clone();
-            child_target.push(entry.name.clone());
-
+            child_target.push(entry.name);
+            let occupant = if absent {
+                None
+            } else {
+                look_for_collision(provider, &child_target)
+            };
+            let size = entry.metadata.size;
             match entry.metadata.file_type {
                 FileType::Dir => {
-                    let child_occupant = probe(&child_target);
-                    let child_absent = absent || child_occupant.is_none();
-                    items.push(collided(
-                        PlanItem::ensure_dir(child_target.clone())
-                            .with_folder_mode(provider.folder_mode(&child_source)),
-                        child_occupant,
-                    ));
-                    removals_pre_order.push(
-                        PlanItem::remove(child_source.clone(), entry.metadata.size)
-                            .as_directory()
-                            .with_move_destination(child_target.clone()),
+                    let child_absent = absent || occupant.is_none();
+                    let folder = PlanItem::ensure_dir(child_target.clone())
+                        .with_folder_mode(provider.folder_mode(&child_source));
+                    steps.folder(
+                        depth,
+                        collided(folder, occupant),
+                        child_source.clone(),
+                        size,
                     );
-                    pending.push((child_source, child_target, child_absent));
+                    pending.push_back((child_source, child_target, child_absent, depth + 1));
                 }
                 FileType::File | FileType::Symlink { .. } => {
-                    let child_occupant = probe(&child_target);
-                    items.push(collided(
-                        PlanItem::copy_file(
-                            child_source.clone(),
-                            child_target.clone(),
-                            entry.metadata.size,
-                        ),
-                        child_occupant,
-                    ));
-                    removals_pre_order.push(
-                        PlanItem::remove(child_source, entry.metadata.size)
-                            .with_move_destination(child_target),
-                    );
+                    let copy = PlanItem::copy_file(child_source.clone(), child_target, size);
+                    steps.file(depth, collided(copy, occupant), child_source, size);
                 }
             }
         }
     }
-
-    if !errors.is_empty() {
-        return Err(errors);
+    if errors.is_empty() {
+        Ok(steps)
+    } else {
+        Err(errors)
     }
-    // Guarded post-order removals: children before parents, running only if
-    // the copy phase completed cleanly.
-    items.extend(removals_pre_order.into_iter().rev().map(PlanItem::guarded));
-    Ok(items)
 }
 
 /// Expand only the selected leaf. The caller has just checked the source kind.
