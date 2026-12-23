@@ -142,17 +142,21 @@ pub fn discard_unfinished(path: &Path) -> io::Result<bool> {
     }
 }
 
-/// Whether the bytes, time and flags are all there is to copy of `file`: no
-/// further streams (the mark of a downloaded file is one), no extended
-/// attributes (Linux on Windows keeps permissions there), and no compression,
-/// encryption or gaps. `false` when that cannot be told.
+/// Whether writing the bytes of `file` anew gives the same file: it
+/// [`holds_more`] than them in no way, and has no compression or gaps.
 pub fn is_plain(file: &File, metadata: &std::fs::Metadata) -> bool {
-    const SPECIAL: u32 = FILE_ATTRIBUTE_COMPRESSED.0
-        | FILE_ATTRIBUTE_ENCRYPTED.0
-        | FILE_ATTRIBUTE_REPARSE_POINT.0
-        | FILE_ATTRIBUTE_SPARSE_FILE.0;
-    if metadata.file_attributes() & SPECIAL != 0 {
-        return false;
+    const SPECIAL: u32 =
+        FILE_ATTRIBUTE_COMPRESSED.0 | FILE_ATTRIBUTE_REPARSE_POINT.0 | FILE_ATTRIBUTE_SPARSE_FILE.0;
+    metadata.file_attributes() & SPECIAL == 0 && !holds_more(file, metadata)
+}
+
+/// Whether a copy of only the bytes, time and flags of `file` would lose
+/// something: a named stream (the mark of a downloaded file is one), extended
+/// attributes (Linux on Windows keeps permissions there), or encryption.
+/// `true` when that cannot be told.
+pub fn holds_more(file: &File, metadata: &std::fs::Metadata) -> bool {
+    if metadata.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED.0 != 0 {
+        return true;
     }
     // Room for the one record of the unnamed stream; a second one adds more
     // than fits or is linked from the first.
@@ -172,8 +176,11 @@ pub fn is_plain(file: &File, metadata: &std::fs::Metadata) -> bool {
             std::mem::size_of::<OneStream>() as u32,
         )
     };
-    if listed.is_err() || stream.info.NextEntryOffset != 0 {
-        return false;
+    match listed {
+        Ok(()) if stream.info.NextEntryOffset == 0 => {}
+        // FAT and exFAT keep no streams and refuse the question.
+        Err(error) if [1, 50, 87].contains(&(error.code().0 & 0xffff)) => {}
+        _ => return true,
     }
     let mut status = IO_STATUS_BLOCK::default();
     let mut extended = FILE_EA_INFORMATION { EaSize: 1 };
@@ -187,7 +194,7 @@ pub fn is_plain(file: &File, metadata: &std::fs::Metadata) -> bool {
             FileEaInformation,
         )
     };
-    answered == 0 && extended.EaSize == 0
+    answered != 0 || extended.EaSize != 0
 }
 
 /// Open the file or folder at `path` for reading and deleting while nobody else

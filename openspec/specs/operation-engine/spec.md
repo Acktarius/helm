@@ -704,7 +704,7 @@ When a local copy requests a strong mutation proof and falls within the small-fi
 - **AND** the published file preserves the source's last-write time and remains undoable
 
 ### Requirement: Local copies carry the modified time, Windows flags and Unix permissions
-A copy between local folders MUST carry the source's last-write time and, on Windows, its read-only, hidden and system flags, whichever way the bytes travel: one file or a parallel batch, small or large, plain, verified, throttled or part of a move to another drive. On Linux and macOS a copied file MUST carry the source's read, write and execute permissions, without setuid, setgid or sticky, and MUST NOT be open to more people than its source while its bytes arrive. A folder the copy creates MUST carry its source's permissions the same way, except that its owner always keeps full access to it, also when the job resumes after a restart; a folder that was already there MUST keep its own. Flags and permissions are best effort where the destination drive refuses them. After its copy succeeds, a move to another drive MUST remove a read-only source rather than leave it in both places; if that removal still fails, the source keeps its read-only flag. A plain permanent delete of a read-only file stays refused. Copies to, from and between SFTP servers MUST carry the last-write time and the Unix permissions of files and created folders the same way, as far as the server reports and accepts them.
+A copy between local folders MUST carry the source's last-write time and, on Windows, its read-only, hidden and system flags and its named streams (the mark of a downloaded file is one), whichever way the bytes travel: one file or a parallel batch, small or large, plain, verified, throttled or part of a move to another drive. On Linux and macOS a copied file MUST carry the source's read, write and execute permissions, without setuid, setgid or sticky, and MUST NOT be open to more people than its source while its bytes arrive. A folder the copy creates MUST carry its source's permissions the same way, except that its owner always keeps full access to it, also when the job resumes after a restart; a folder that was already there MUST keep its own. Flags and permissions are best effort where the destination drive refuses them. After its copy succeeds, a move to another drive MUST remove a read-only source rather than leave it in both places; if that removal still fails, the source keeps its read-only flag. A plain permanent delete of a read-only file stays refused. Copies to, from and between SFTP servers MUST carry the last-write time and the Unix permissions of files and created folders the same way, as far as the server reports and accepts them.
 
 #### Scenario: A private file stays private between servers
 - **WHEN** a folder with a private file and a program is copied from one SFTP server to another
@@ -714,6 +714,11 @@ A copy between local folders MUST carry the source's last-write time and, on Win
 - **WHEN** a job with verification copies plain, read-only and hidden files of any size between two local folders
 - **THEN** each copy has its source's last-write time and flags
 - **AND** undo removes every copy, read-only ones included
+
+#### Scenario: A downloaded file stays marked
+- **WHEN** a file with a `Zone.Identifier` stream is copied, or moved to another drive, on Windows, plain, fast or verified
+- **THEN** the copy has the same stream
+- **AND** undoing the move gives the source its stream back
 
 #### Scenario: A private file and a program keep their permissions
 - **WHEN** a file only its owner can read and an executable file are copied, or moved to another drive, on Linux

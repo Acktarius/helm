@@ -1110,6 +1110,14 @@ pub trait WriteSink: Send {
     /// nothing, as a copy without them is still a copy.
     fn carry_file_facts(&mut self, _facts: FileFacts) {}
 
+    /// Give the staged file whatever `source` holds besides its bytes, time and
+    /// flags, before [`Self::carry_file_facts`]: on Windows its named streams.
+    /// Unlike the facts this is data, so losing it is an error; a sink on a
+    /// medium without room for it does nothing.
+    fn carry_streams(&mut self, _source: &std::fs::File) -> Result<()> {
+        Ok(())
+    }
+
     /// Publish every byte accepted so far, atomically, at the destination.
     ///
     /// On success the destination is observable with exactly those bytes. On
@@ -1196,6 +1204,11 @@ pub trait ReadSource: Send {
     /// The modified time and flags a copy of this file should carry, where the
     /// open source can say.
     fn file_facts(&self) -> Option<FileFacts> {
+        None
+    }
+
+    /// The open file behind this read, where it is one on this computer.
+    fn local_file(&self) -> Option<&std::fs::File> {
         None
     }
 }
@@ -1315,6 +1328,10 @@ impl ReadSource for ReadHandle {
     fn file_facts(&self) -> Option<FileFacts> {
         ReadHandle::file_facts(self)
     }
+
+    fn local_file(&self) -> Option<&std::fs::File> {
+        self.source.local_file()
+    }
 }
 
 /// Streaming write handle returned by [`VfsProvider::write`].
@@ -1433,6 +1450,19 @@ impl WriteHandle {
     /// See [`WriteSink::carry_file_facts`].
     pub fn carry_file_facts(&mut self, facts: FileFacts) {
         self.sink.carry_file_facts(facts);
+    }
+
+    /// Make the staged file a full copy of the one read to its end from
+    /// `source`: its named streams, modified time and flags. Call it after the
+    /// last byte and before publication.
+    pub fn carry_rest(&mut self, source: &ReadHandle) -> Result<()> {
+        if let Some(file) = source.source.local_file() {
+            self.sink.carry_streams(file)?;
+        }
+        if let Some(facts) = source.file_facts() {
+            self.sink.carry_file_facts(facts);
+        }
+        Ok(())
     }
 
     /// Publish the accepted bytes atomically at the destination.

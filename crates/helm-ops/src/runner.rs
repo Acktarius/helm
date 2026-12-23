@@ -2972,9 +2972,7 @@ fn copy_bytes_generic(
             }
         }
     }
-    if let Some(facts) = reader.file_facts() {
-        writer.carry_file_facts(facts);
-    }
+    writer.carry_rest(&reader).map_err(failed)?;
     // Dropping `writer` on any `?` above abandons the staged content, leaving
     // the destination exactly as it was — the guarantee `WriteHandle` enforces
     // rather than something this loop has to remember.

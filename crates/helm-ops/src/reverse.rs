@@ -1099,9 +1099,17 @@ fn stream_back(
                 .map_err(ReverseItemOutcome::Failed)?,
         };
     }
+    writer
+        .carry_rest(&reader)
+        .map_err(ReverseItemOutcome::Failed)?;
     drop(reader);
     writer.finish().map_err(occupied)?;
-    if let Some(mtime) = meta.mtime {
+    // Whole seconds only, so just for a place that did not take the exact time.
+    let dated = provider
+        .metadata(from.path())
+        .ok()
+        .and_then(|now| now.mtime);
+    if let Some(mtime) = meta.mtime.filter(|&mtime| dated != Some(mtime)) {
         let _ = provider.set_attributes(
             from.path(),
             &SetAttributesRequest {

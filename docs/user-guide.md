@@ -1427,7 +1427,8 @@ offer off in Settings → General → **Offer to retry with administrator rights
    cancel while the prompt is open, the helper exits without starting work.
 
 Look in the linked job for the result of each action. **Done** means it
-succeeded. A copied file keeps its date and its permissions or attributes. On
+succeeded. A copied file keeps its date and its permissions or attributes, and
+on Windows the mark of a file downloaded from the internet. On
 Linux only the owner can write to a file or folder made this way.
 **Changed** means the file or folder no longer matches the review.
 **Still denied** means even the administrator could not make the change.

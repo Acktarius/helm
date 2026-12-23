@@ -1,6 +1,6 @@
 //! A copy carries the source's modified time and, on Windows, its read-only,
-//! hidden and system flags (F3) or, on Unix, its permissions (F120), whichever
-//! way the bytes travel: a parallel batch of small files, the platform's own
+//! hidden and system flags (F3) and its mark of a downloaded file (F132) or, on
+//! Unix, its permissions (F120), whichever way the bytes travel: a parallel batch of small files, the platform's own
 //! copy, a verified or throttled stream, or a move to another drive.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -47,6 +47,17 @@ fn flag(path: &Path, read_only: bool, hidden: bool) {
     }
 }
 
+/// Where Windows keeps the mark of a downloaded file.
+#[cfg(windows)]
+fn mark(path: &Path) -> std::path::PathBuf {
+    let mut path = path.as_os_str().to_owned();
+    path.push(":Zone.Identifier");
+    path.into()
+}
+
+#[cfg(windows)]
+const MARK: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+
 struct Fixture {
     engine: Engine,
     from: tempfile::TempDir,
@@ -67,10 +78,15 @@ impl Fixture {
                 ("plain", false, false),
                 ("locked", true, false),
                 ("hidden", false, true),
+                ("marked", false, false),
             ] {
                 let name = format!("{size}-{kind}");
                 let path = from.path().join(&name);
                 fs::write(&path, vec![7; bytes]).unwrap();
+                #[cfg(windows)]
+                if kind == "marked" {
+                    fs::write(mark(&path), MARK).unwrap();
+                }
                 let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
                 file.set_modified(old()).unwrap();
                 drop(file);
@@ -129,8 +145,18 @@ impl Fixture {
     }
 
     fn assert_carried(&self, way: &str) {
+        self.assert_kept(self.to.path(), way);
+    }
+
+    fn assert_kept(&self, root: &Path, way: &str) {
         for name in &self.names {
-            let path = self.to.path().join(name);
+            let path = root.join(name);
+            #[cfg(windows)]
+            assert_eq!(
+                fs::read(mark(&path)).ok().as_deref(),
+                name.ends_with("marked").then_some(MARK),
+                "{way}: {name} keeps its mark"
+            );
             let modified = fs::metadata(&path).unwrap().modified().unwrap();
             assert_eq!(modified, old(), "{way}: {name} keeps its modified time");
             if cfg!(windows) {
@@ -292,9 +318,16 @@ fn a_move_to_another_drive_keeps_them_and_removes_the_sources() {
             sources: fixture.sources.clone(),
             destination: VPath::parse("/to").unwrap(),
         };
+        // Only a verified transfer of files this large can be undone.
+        let undoable = options.verify;
         assert_eq!(fixture.run(request, options), Some(JobState::Completed));
         fixture.assert_carried(way);
         let left = fs::read_dir(fixture.from.path()).unwrap().count();
         assert_eq!(left, 0, "{way}: no source is left behind");
+        if undoable {
+            let undo = fixture.engine.submit_undo().expect("undo");
+            assert_eq!(fixture.engine.wait(undo), Some(JobState::Completed));
+            fixture.assert_kept(fixture.from.path(), &format!("undone {way}"));
+        }
     }
 }

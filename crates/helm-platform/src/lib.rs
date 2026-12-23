@@ -174,6 +174,8 @@ pub mod locked_file;
 pub mod managed_exec;
 pub mod name_index;
 #[cfg(windows)]
+pub mod named_streams;
+#[cfg(windows)]
 pub mod namespace_lock;
 #[cfg(windows)]
 pub mod native_copy;

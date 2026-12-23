@@ -65,6 +65,9 @@ pub(crate) const SMALL_FILE_PROOF_MAX_BYTES: u64 = 64 * 1024;
 /// ([`helm_platform::locked_file::is_plain`]), and get no undo proof.
 const WHOLE_FILE_MAX_BYTES: u64 = if cfg!(windows) { 256 * 1024 } else { 64 * 1024 };
 
+#[cfg(windows)]
+const HOLDS_MORE: &str = "only the platform's own copy keeps all of the file";
+
 thread_local! {
     static SMALL_COPY_BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static VERIFY_READBACK_BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
@@ -294,6 +297,8 @@ fn fast_copy_small_with_proof(
         });
     }
     let facts = FileFacts::of(&meta);
+    #[cfg(windows)]
+    let holds_more = helm_platform::locked_file::holds_more(&source, &meta);
 
     let mut hasher = crate::local_undo::file_proof_hasher();
     let (staged, copied) = with_small_copy_buffer(len, |bytes| {
@@ -301,6 +306,19 @@ fn fast_copy_small_with_proof(
         drop(source);
         // Hash outside the mutation lock so all worker threads run BLAKE3 in parallel.
         hasher.update(bytes);
+        #[cfg(windows)]
+        if holds_more {
+            // Windows' own copy keeps all of it. Should the source change in
+            // between, the proof does not match and Undo leaves the copy alone.
+            fast_copy_into_staging(source_os, staging, dest_vpath, &mut |_| true)?;
+            let staged = fs::File::open(staging).map_err(|err| {
+                let _ = fs::remove_file(staging);
+                VfsError::Io {
+                    message: format!("open staged copy of {}: {err}", dest_vpath.display()),
+                }
+            })?;
+            return Ok((staged, bytes.len() as u64));
+        }
         let mut staged = facts.new_copy().open(staging).map_err(|err| VfsError::Io {
             message: format!(
                 "cannot stage a fast-copy for {}: {err}",
@@ -641,6 +659,11 @@ fn fast_copy_batch_siblings_inner(
             outcomes[idx] = Some(fallback_err(
                 "file exceeds small-file batch limit; use single-item fast_copy/streaming",
             ));
+            continue;
+        }
+        #[cfg(windows)]
+        if helm_platform::locked_file::holds_more(&source, &meta) {
+            outcomes[idx] = Some(fallback_err(HOLDS_MORE));
             continue;
         }
         let facts = FileFacts::of(&meta);
@@ -1001,8 +1024,10 @@ fn read_small_source<R>(
         return Err(deferred("file exceeds small-file batch limit"));
     }
     #[cfg(windows)]
-    if len > SMALL_FILE_PROOF_MAX_BYTES && !helm_platform::locked_file::is_plain(&source, &meta) {
-        return Err(deferred("only the platform's own copy keeps all of it"));
+    if helm_platform::locked_file::holds_more(&source, &meta)
+        || len > SMALL_FILE_PROOF_MAX_BYTES && !helm_platform::locked_file::is_plain(&source, &meta)
+    {
+        return Err(deferred(HOLDS_MORE));
     }
     with_small_copy_buffer(len, |bytes| {
         read_sized(&mut source, len, source_os, bytes)?;
@@ -1148,7 +1173,9 @@ fn windows_fast_copy_direct(
             });
         }
         let len = meta.len();
-        if len <= SMALL_FILE_READ_WRITE_MAX_BYTES {
+        if len <= SMALL_FILE_READ_WRITE_MAX_BYTES
+            && !helm_platform::locked_file::holds_more(&source, &meta)
+        {
             let facts = FileFacts::of(&meta);
             let copied = with_small_copy_buffer(len, |bytes| {
                 read_sized(&mut source, len, source_os, bytes)?;
@@ -1802,7 +1829,9 @@ fn windows_fast_copy(
             message: format!("stat source {}: {err}", source_os.display()),
         })?;
         let len = meta.len();
-        if len <= SMALL_FILE_READ_WRITE_MAX_BYTES {
+        if len <= SMALL_FILE_READ_WRITE_MAX_BYTES
+            && !helm_platform::locked_file::holds_more(&source, &meta)
+        {
             let facts = FileFacts::of(&meta);
             return windows_read_write(
                 source, len, facts, source_os, staging, dest_vpath, on_segment,

@@ -516,6 +516,20 @@ impl ReadSource for LocalReadSource {
     fn file_facts(&self) -> Option<FileFacts> {
         self.file.metadata().ok().map(|meta| FileFacts::of(&meta))
     }
+
+    fn local_file(&self) -> Option<&fs::File> {
+        Some(&self.file)
+    }
+}
+
+#[cfg(windows)]
+fn carry_streams(source: &fs::File, copy: &Path, dest_vpath: &VPath) -> Result<()> {
+    helm_platform::named_streams::copy_all(source, copy).map_err(|err| VfsError::Io {
+        message: format!(
+            "copying the further data of {}: {err}",
+            dest_vpath.display()
+        ),
+    })
 }
 
 /// Accepts bytes into a staging file and publishes it by rename.
@@ -635,6 +649,11 @@ impl WriteSink for StagedFile {
         if let Some(file) = &self.file {
             let _ = facts.apply(file);
         }
+    }
+
+    #[cfg(windows)]
+    fn carry_streams(&mut self, source: &fs::File) -> Result<()> {
+        carry_streams(source, &self.staging, &self.dest_vpath)
     }
 
     fn finish(&mut self) -> Result<()> {
@@ -856,6 +875,11 @@ impl WriteSink for DirectFile {
         if let Some(file) = &self.file {
             let _ = facts.apply(file);
         }
+    }
+
+    #[cfg(windows)]
+    fn carry_streams(&mut self, source: &fs::File) -> Result<()> {
+        carry_streams(source, &self.dest, &self.dest_vpath)
     }
 
     fn finish(&mut self) -> Result<()> {

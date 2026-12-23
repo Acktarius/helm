@@ -247,7 +247,7 @@ pub(super) fn attributes(file: &File, a: &Attributes) -> Result<()> {
 /// include the mark that a file came from the internet.
 pub(super) fn carry(input: &File, stage: &File, proceed: &mut impl FnMut() -> bool) -> Result<()> {
     if has_named_streams(input)? && has_named_streams(stage)? {
-        for name in stream_names(input)? {
+        for name in crate::named_streams::names(input)? {
             let mut from = stream(input, &name, false)?;
             let mut to = stream(stage, &name, true)?;
             let mut buffer = vec![0; 128 * 1024];
@@ -295,59 +295,6 @@ fn has_named_streams(file: &File) -> Result<bool> {
         return Err(io::Error::last_os_error().into());
     }
     Ok(flags & FILE_NAMED_STREAMS != 0)
-}
-
-/// Every stream except the unnamed one, as `:name:$DATA`.
-fn stream_names(file: &File) -> Result<Vec<Vec<u16>>> {
-    let mut buffer = vec![0u64; 8 * 1024];
-    loop {
-        let bytes = buffer.len() * 8;
-        // SAFETY: the buffer is aligned for FILE_STREAM_INFO and its size is exact.
-        if unsafe {
-            GetFileInformationByHandleEx(
-                file.as_raw_handle(),
-                FileStreamInfo,
-                buffer.as_mut_ptr().cast(),
-                bytes as u32,
-            )
-        } != 0
-        {
-            break;
-        }
-        let error = io::Error::last_os_error();
-        match error.raw_os_error().map(|code| code as u32) {
-            Some(ERROR_HANDLE_EOF) => return Ok(Vec::new()),
-            Some(ERROR_MORE_DATA) if bytes < 16 * 1024 * 1024 => {
-                buffer = vec![0; buffer.len() * 2];
-            }
-            _ => return Err(error.into()),
-        }
-    }
-    let mut names = Vec::new();
-    let mut offset = 0;
-    loop {
-        // SAFETY: the kernel wrote a chain of records inside the buffer. Each
-        // offset is the previous record's own link, and the name is counted.
-        let (next, name) = unsafe {
-            let record = buffer
-                .as_ptr()
-                .cast::<u8>()
-                .add(offset)
-                .cast::<FILE_STREAM_INFO>();
-            let name = std::slice::from_raw_parts(
-                std::ptr::addr_of!((*record).StreamName).cast::<u16>(),
-                (*record).StreamNameLength as usize / 2,
-            );
-            ((*record).NextEntryOffset as usize, name.to_vec())
-        };
-        if !name.starts_with(&[u16::from(b':'); 2]) {
-            names.push(name);
-        }
-        if next == 0 {
-            return Ok(names);
-        }
-        offset += next;
-    }
 }
 
 /// Open one stream of an already verified file, never by path.
