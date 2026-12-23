@@ -31,7 +31,7 @@ set `HELM_SPEED_OUT` for another file. Other settings:
 ## How it keeps the numbers honest
 
 - Each run waits until the computer is under 20% busy, and is repeated when something else was busy right after it.
-- `turn.py` lets one build or measurement run at a time. Start heavy work as `python scripts/speed/turn.py cargo ...`
+- `turn.py` gives a measurement the computer to itself; up to two builds share it. Start heavy work as `python scripts/speed/turn.py cargo ...`
   while anybody measures.
 - File jobs get fresh files, tools run in random order, and a time counts only when the result is complete.
 - Every program runs with its own settings folder. Your Helm and Total Commander settings are not touched.

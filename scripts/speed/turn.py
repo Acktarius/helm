@@ -1,20 +1,33 @@
-"""One heavy command at a time on this computer, so builds never disturb a measurement.
-python turn.py <command...>   waits for its turn, runs the command, gives the turn back (also when it is killed)."""
+"""Measurements get this computer to themselves; up to two builds share it.
+python turn.py <command...>   waits for its turn, runs the command, gives the turn back (also when it is killed).
+Commands starting with cargo or npm count as builds, everything else as a measurement."""
 import contextlib,msvcrt,os,shutil,subprocess,sys,time
+SLOTS=(0,1); GATE=2   # bytes of the lock file: a build holds one slot, a measurement both; whoever waits holds the gate
 @contextlib.contextmanager
-def turn(what=''):
+def turn(build=False):
     if os.environ.get('HELM_SPEED_TURN'): yield; return   # already inside a turn
-    d=os.environ['LOCALAPPDATA']+'/helm-speed'; os.makedirs(d,exist_ok=True); told=False
+    d=os.environ['LOCALAPPDATA']+'/helm-speed'; os.makedirs(d,exist_ok=True); told=False; held=[]
     with open(d+'/turn.lock','a+') as f:
-        while True:
-            f.seek(0)
-            try: msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1); break
-            except OSError:
+        def one(byte,mode):
+            f.seek(byte)
+            try: msvcrt.locking(f.fileno(),mode,1); return True
+            except OSError: return False
+        def wait(ready):
+            nonlocal told
+            while not ready():
                 if not told: print('waiting for another build or measurement',file=sys.stderr,flush=True); told=True
                 time.sleep(1)
+        def slots():
+            for s in SLOTS:
+                if s not in held and one(s,msvcrt.LK_NBLCK): held.append(s)
+                if build and held: return True
+            return len(held)==len(SLOTS)
+        wait(lambda: one(GATE,msvcrt.LK_NBLCK)); wait(slots); one(GATE,msvcrt.LK_UNLCK)
         os.environ['HELM_SPEED_TURN']=str(os.getpid())
         try: yield
         finally:
-            del os.environ['HELM_SPEED_TURN']; f.seek(0); msvcrt.locking(f.fileno(),msvcrt.LK_UNLCK,1)
+            del os.environ['HELM_SPEED_TURN']
+            for s in held: one(s,msvcrt.LK_UNLCK)
 if __name__=='__main__':
-    with turn(): sys.exit(subprocess.run([shutil.which(sys.argv[1]+'.cmd') or shutil.which(sys.argv[1]) or sys.argv[1],*sys.argv[2:]]).returncode)
+    what=sys.argv[1]
+    with turn(build=what in ('cargo','npm')): sys.exit(subprocess.run([shutil.which(what+'.cmd') or shutil.which(what) or what,*sys.argv[2:]]).returncode)
