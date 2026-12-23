@@ -414,6 +414,55 @@ fn checkpointed_relocation_is_idempotent_but_fresh_missing_source_is_stale() {
     );
 }
 
+/// After a power cut the last few items may have run without a checkpoint.
+#[test]
+fn an_item_that_ran_just_before_a_power_cut_counts_only_when_its_result_is_there() {
+    let vfs = FakeVfs::builder()
+        .file_with_content("/moved", b"entry".to_vec())
+        .file_with_content("/copy", b"copy".to_vec())
+        .build();
+    let identity = vfs
+        .capture_relocation_identity(&path("/moved"))
+        .expect("identity");
+    let proof = vfs.capture_mutation_proof(&path("/copy")).expect("proof");
+    let receipt = UndoReceipt::new(
+        JobId::new(59),
+        UndoOrigin::Copy,
+        91,
+        vec![
+            relocated("/original", "/moved", &identity),
+            created("/copy", proof),
+        ],
+    );
+    let plan = plan_reversal(&receipt).expect("plan");
+    let run = |item| {
+        execute_reverse_item(
+            item,
+            &provider_identity(),
+            &vfs,
+            ReverseExecutionMode::RecoveredUncertain,
+        )
+    };
+    let [remove, relocate] = plan.items() else {
+        panic!("two items");
+    };
+    assert_eq!(
+        run(remove),
+        ReverseItemOutcome::Removed,
+        "it had not run yet"
+    );
+    assert_eq!(run(remove), ReverseItemOutcome::AlreadyRemoved);
+    assert_eq!(run(relocate), ReverseItemOutcome::Relocated);
+    assert_eq!(run(relocate), ReverseItemOutcome::AlreadyRelocated);
+    // Gone from both places: nothing shows that the item did this.
+    vfs.delete(&path("/original"), helm_vfs::DeleteMode::Single)
+        .expect("remove");
+    assert_eq!(
+        run(relocate),
+        ReverseItemOutcome::Refused(ReverseRefusal::Missing)
+    );
+}
+
 #[test]
 fn same_size_edit_is_refused_at_the_guard_boundary_and_preserved_byte_exactly() {
     let vfs = FakeVfs::builder()
@@ -731,4 +780,69 @@ fn local_guard_boundary_never_deletes_a_new_public_occupant() {
         std::fs::read(real).expect("read new occupant"),
         b"new occupant"
     );
+}
+
+/// A power cut while a file was on its way back leaves half of it under its
+/// real name, marked. A resumed undo clears that away; nothing else goes.
+#[test]
+#[cfg(windows)]
+fn bringing_a_file_back_replaces_only_its_own_unfinished_copy() {
+    use std::io::Write as _;
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    const HIDDEN_SYSTEM_TEMPORARY: u32 = 0x2 | 0x4 | 0x100;
+    let root = tempfile::tempdir().expect("folder");
+    let (from, to) = (root.path().join("from.txt"), root.path().join("to.txt"));
+    let provider = LocalProvider::new(root.path().to_path_buf());
+    let run = |mode| {
+        let proof = provider
+            .capture_mutation_proof(&path("/to.txt"))
+            .expect("proof");
+        let receipt = UndoReceipt::new(
+            JobId::new(60),
+            UndoOrigin::Move,
+            92,
+            vec![UndoEffect::MovedCrossVolume {
+                from: EffectPath::new(provider_identity(), path("/from.txt")),
+                to: EffectPath::new(provider_identity(), path("/to.txt")),
+                proof,
+                backup: None,
+            }],
+        );
+        let plan = plan_reversal(&receipt).expect("plan");
+        execute_reverse_item(&plan.items()[0], &provider_identity(), &provider, mode)
+    };
+    let occupied = ReverseItemOutcome::Refused(ReverseRefusal::DestinationOccupied);
+    let half = |attributes| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .attributes(attributes)
+            .open(&from)
+            .and_then(|mut file| file.write_all(b"who"))
+            .expect("half a file");
+    };
+
+    std::fs::write(&to, b"whole").expect("file");
+    let time = std::fs::metadata(&to)
+        .and_then(|m| m.modified())
+        .expect("time");
+    half(HIDDEN_SYSTEM_TEMPORARY);
+    assert_eq!(run(ReverseExecutionMode::Fresh), occupied);
+    assert_eq!(
+        run(ReverseExecutionMode::RecoveredUncertain),
+        ReverseItemOutcome::Relocated
+    );
+    assert_eq!(std::fs::read(&from).expect("file"), b"whole");
+    let found = std::fs::metadata(&from).expect("file");
+    assert_eq!(found.modified().expect("time"), time);
+    assert!(!to.exists());
+
+    // Somebody's own file under that name stays.
+    std::fs::remove_file(&from).expect("remove");
+    std::fs::write(&to, b"whole").expect("file");
+    half(0x2);
+    assert_eq!(run(ReverseExecutionMode::RecoveredUncertain), occupied);
+    assert_eq!(std::fs::read(&from).expect("file"), b"who");
+    assert_eq!(std::fs::read(&to).expect("file"), b"whole");
 }

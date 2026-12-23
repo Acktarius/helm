@@ -211,6 +211,34 @@ fn recovered_checkpoint_does_not_call_restore_again() {
 }
 
 #[test]
+fn a_restore_that_ran_just_before_a_power_cut_counts_only_when_the_file_is_back() {
+    let dir = tempfile::tempdir().expect("root");
+    let root = dir.path().canonicalize().expect("canonical root");
+    let os_path = root.join("cut.txt");
+    std::fs::write(&os_path, b"bytes").expect("seed item");
+    let provider = LocalProvider::new(root);
+    let trash = FakeTrash::new();
+    let plan = plan_reversal(&receipt_with_effect(
+        "/cut.txt",
+        exact_receipt(&trash, &os_path),
+    ))
+    .expect("plan trash reversal");
+    let run = || {
+        execute_reverse_item_with_trash(
+            &plan.items()[0],
+            &provider_identity(),
+            &provider,
+            &trash,
+            ReverseExecutionMode::RecoveredUncertain,
+        )
+    };
+    assert_eq!(run(), ReverseItemOutcome::TrashRestored);
+    assert_eq!(run(), ReverseItemOutcome::AlreadyTrashRestored);
+    std::fs::remove_file(&os_path).expect("remove");
+    assert_eq!(run(), ReverseItemOutcome::Refused(ReverseRefusal::Missing));
+}
+
+#[test]
 fn mismatched_original_provider_or_receipt_path_refuses_before_restore() {
     let dir = tempfile::tempdir().expect("root");
     // LocalProvider speaks canonical OS paths (`\\?\C:\...` on Windows).

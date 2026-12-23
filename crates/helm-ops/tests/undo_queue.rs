@@ -885,6 +885,66 @@ fn restart_resumes_after_the_last_durable_inverse_item_without_repeating_it() {
     assert_eq!(reopened.undo_status(), EngineUndoStatus::Empty);
 }
 
+/// A power cut can take the last checkpoints with it. The undo then looks at
+/// those items again instead of stopping at the first file it already removed.
+#[test]
+fn restart_finishes_an_undo_whose_last_checkpoints_were_lost() {
+    let directory = tempfile::tempdir().expect("journal directory");
+    let journal_path = directory.path().join("queue.jsonl");
+    let names = ["a", "b", "c", "d"];
+    let mut vfs = FakeVfs::builder().dir("/out");
+    for name in names {
+        vfs = vfs.file_with_content(&format!("/{name}"), name.as_bytes().to_vec());
+    }
+    let vfs = Arc::new(vfs.build());
+    let open = || {
+        Engine::open_with_provider_identity(
+            Arc::clone(&vfs) as Arc<_>,
+            ProviderIdentity::new("fake:lost-checkpoints"),
+            Journal::open(&journal_path).expect("journal"),
+            |_| {},
+        )
+        .expect("open engine")
+    };
+    let engine = open();
+    let original = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: names.map(|name| path(&format!("/{name}"))).to_vec(),
+                destination: path("/out"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit original");
+    assert_eq!(engine.wait(original), Some(JobState::Completed));
+    // The undo removes d, c and b, and is stopped there.
+    let (rule, gate) = FaultRule::hang(OpKind::Delete);
+    vfs.schedule(rule.on_path(&path("/out/b")));
+    let reverse = engine.submit_undo().expect("submit reverse");
+    assert!(gate.wait_until_entered(Duration::from_secs(30)));
+    engine.pause(reverse).expect("pause");
+    gate.release();
+    assert_eq!(engine.wait(reverse), Some(JobState::Paused));
+    drop(engine);
+
+    let journal = std::fs::read_to_string(&journal_path).expect("read journal");
+    let mut lines: Vec<&str> = journal.lines().collect();
+    for _ in 0..2 {
+        let last = lines.pop().expect("a checkpoint");
+        assert!(last.contains("Finished"), "{last}");
+    }
+    std::fs::write(&journal_path, lines.join("\n") + "\n").expect("lose two checkpoints");
+
+    let reopened = open();
+    let recovered = reopened.job(reverse).expect("recovered reverse");
+    assert_eq!(recovered.progress.items_done, 1);
+    reopened.resume_recovered_job(reverse).expect("resume");
+    assert_eq!(reopened.wait(reverse), Some(JobState::Completed));
+    for name in names {
+        assert!(vfs.metadata(&path(&format!("/out/{name}"))).is_err());
+    }
+}
+
 #[test]
 fn a_future_reverse_item_record_version_fails_closed() {
     let directory = tempfile::tempdir().expect("journal directory");

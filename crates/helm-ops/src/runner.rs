@@ -773,51 +773,9 @@ fn execute_item_inner(
             execute_copy(item, ctx, recovered_in_flight && verify.is_none(), verify)
         }
         ItemAction::MoveEntry => execute_move(item, ctx, verify),
-        ItemAction::Remove | ItemAction::RemoveEmptySourceDir => match remove_entry(item, ctx) {
-            Ok(()) => Executed::Done {
-                bytes: item.bytes(),
-                mutations: if item.is_guarded() {
-                    if let Some(destination) = item.move_destination() {
-                        vec![ItemMutation::CrossVolumeSourceRemoved {
-                            source: item.target().clone(),
-                            destination: destination.clone(),
-                            is_dir: item.is_directory_step(),
-                        }]
-                    } else {
-                        vec![ItemMutation::Irreversible {
-                            reason: format!(
-                                "{} was permanently deleted and has no inverse",
-                                item.target().display()
-                            ),
-                        }]
-                    }
-                } else {
-                    vec![ItemMutation::Irreversible {
-                        reason: format!(
-                            "{} was permanently deleted and has no inverse",
-                            item.target().display()
-                        ),
-                    }]
-                },
-            },
-            Err(VfsError::DirectoryNotEmpty { .. })
-                if item.action() == ItemAction::RemoveEmptySourceDir =>
-            {
-                Executed::Done {
-                    bytes: 0,
-                    mutations: Vec::new(),
-                }
-            }
-            // Only move cleanup reports a changed folder as a conflict. A plain
-            // Delete keeps ordinary failure handling, so Ask still parks it.
-            Err(error @ (VfsError::NotADirectory { .. } | VfsError::DirectoryNotEmpty { .. }))
-                if (item.is_directory_step() && item.is_guarded())
-                    || item.action() == ItemAction::RemoveEmptySourceDir =>
-            {
-                Executed::ConflictFailed(error)
-            }
-            Err(err) => Executed::Failed(err),
-        },
+        ItemAction::Remove | ItemAction::RemoveEmptySourceDir => {
+            settle_removal(item, remove_entry(item, ctx.provider))
+        }
         ItemAction::Trash => execute_trash(item, ctx),
         ItemAction::TrashRestore => execute_trash_restore(item, ctx),
         ItemAction::TrashPurge => execute_trash_purge(item, ctx),
@@ -1942,12 +1900,61 @@ fn free_name_beside(provider: &dyn VfsProvider, target: &VPath) -> Option<VPath>
 /// How far the rename policy counts before giving up and reporting instead.
 const MAX_RENAME_ATTEMPTS: u32 = 1000;
 
-fn remove_entry(item: &PlanItem, ctx: &ItemContext<'_>) -> Result<(), VfsError> {
+/// How a permanent delete or a move's source removal settles its item.
+pub(crate) fn settle_removal(item: &PlanItem, removed: Result<(), VfsError>) -> Executed {
+    match removed {
+        Ok(()) => Executed::Done {
+            bytes: item.bytes(),
+            mutations: if item.is_guarded() {
+                if let Some(destination) = item.move_destination() {
+                    vec![ItemMutation::CrossVolumeSourceRemoved {
+                        source: item.target().clone(),
+                        destination: destination.clone(),
+                        is_dir: item.is_directory_step(),
+                    }]
+                } else {
+                    vec![ItemMutation::Irreversible {
+                        reason: format!(
+                            "{} was permanently deleted and has no inverse",
+                            item.target().display()
+                        ),
+                    }]
+                }
+            } else {
+                vec![ItemMutation::Irreversible {
+                    reason: format!(
+                        "{} was permanently deleted and has no inverse",
+                        item.target().display()
+                    ),
+                }]
+            },
+        },
+        Err(VfsError::DirectoryNotEmpty { .. })
+            if item.action() == ItemAction::RemoveEmptySourceDir =>
+        {
+            Executed::Done {
+                bytes: 0,
+                mutations: Vec::new(),
+            }
+        }
+        // Only move cleanup reports a changed folder as a conflict. A plain
+        // Delete keeps ordinary failure handling, so Ask still parks it.
+        Err(error @ (VfsError::NotADirectory { .. } | VfsError::DirectoryNotEmpty { .. }))
+            if (item.is_directory_step() && item.is_guarded())
+                || item.action() == ItemAction::RemoveEmptySourceDir =>
+        {
+            Executed::ConflictFailed(error)
+        }
+        Err(err) => Executed::Failed(err),
+    }
+}
+
+pub(crate) fn remove_entry(item: &PlanItem, provider: &dyn VfsProvider) -> Result<(), VfsError> {
     let target = item.target();
     if item.is_directory_step() || item.action() == ItemAction::RemoveEmptySourceDir {
-        return ctx.provider.delete(target, DeleteMode::EmptyDirectory);
+        return provider.delete(target, DeleteMode::EmptyDirectory);
     }
-    let refused = match ctx.provider.delete(target, DeleteMode::Single) {
+    let refused = match provider.delete(target, DeleteMode::Single) {
         Err(error @ VfsError::AccessDenied { .. }) if item.is_guarded() => error,
         outcome => return outcome,
     };
@@ -1958,21 +1965,16 @@ fn remove_entry(item: &PlanItem, ctx: &ItemContext<'_>) -> Result<(), VfsError> 
         read_only: Some(read_only),
         ..Default::default()
     };
-    let is_read_only = ctx.provider.metadata(target).is_ok_and(|found| {
+    let is_read_only = provider.metadata(target).is_ok_and(|found| {
         found.file_type == FileType::File && found.attributes.readonly == Some(true)
     });
-    if !is_read_only
-        || ctx
-            .provider
-            .set_attributes(target, &read_only(false))
-            .is_err()
-    {
+    if !is_read_only || provider.set_attributes(target, &read_only(false)).is_err() {
         return Err(refused);
     }
-    ctx.provider
+    provider
         .delete(target, DeleteMode::Single)
         .inspect_err(|_| {
-            let _ = ctx.provider.set_attributes(target, &read_only(true));
+            let _ = provider.set_attributes(target, &read_only(true));
         })
 }
 

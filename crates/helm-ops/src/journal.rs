@@ -4452,19 +4452,21 @@ impl Journal {
     /// Durably checkpoint one inverse item before the next guard can run.
     #[cfg(all(test, windows))]
     pub(crate) fn finished_reverse(&mut self, job: JobId, index: usize, done: bool) -> Result<()> {
-        self.finished_reverse_realized(job, index, done, Default::default())
+        self.finished_reverse_realized(job, index, done, Default::default(), true)
     }
 
-    /// Durably checkpoint one inverse item before the next guard can run,
-    /// with what a redo item realized for the redone step's own undo.
+    /// Checkpoint one inverse item before the next guard can run, with what a
+    /// redo item realized for the redone step's own undo. `sync` makes it, and
+    /// every checkpoint before it, survive a power cut too.
     pub(crate) fn finished_reverse_realized(
         &mut self,
         job: JobId,
         index: usize,
         done: bool,
         (effects, unavailable_reasons): (Vec<crate::UndoEffect>, Vec<String>),
+        sync: bool,
     ) -> Result<()> {
-        self.append(&Record::Finished {
+        self.write_record(&Record::Finished {
             job: job.get(),
             index,
             outcome: if done {
@@ -4479,7 +4481,11 @@ impl Journal {
             managed_receipt: None,
             trash_failure: None,
             recreated_parents: Vec::new(),
-        })
+        })?;
+        if sync {
+            self.sync()?;
+        }
+        Ok(())
     }
 
     pub(crate) fn record_managed_inverse(
@@ -4490,6 +4496,8 @@ impl Journal {
         let Some(proofs) = self.managed_proofs() else {
             return Ok(());
         };
+        // The proof must never be ahead of the checkpoint it belongs to.
+        self.sync()?;
         if let Err(error) = proofs.reverse_completed(job, item) {
             self.managed_proofs_need_replay = true;
             return Err(Self::io(

@@ -38,6 +38,7 @@ mod journal_batch;
 mod journal_compaction;
 mod large_file_probe;
 mod managed_undo;
+mod moved_sources;
 mod multi_rename;
 mod named_conflict_journal;
 mod named_native_basename;
