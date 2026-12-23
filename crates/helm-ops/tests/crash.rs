@@ -36,7 +36,8 @@ use std::time::{Duration, Instant};
 use helm_api::JobId;
 use helm_ops::{
     plan_reversal, BackupOwnership, ConflictPolicy, EffectPath, Engine, JobRequest, JobSpec,
-    Journal, ProviderIdentity, RecoveredUndo, UndoEffect, UndoOrigin, UndoReceipt,
+    Journal, ProviderIdentity, RecoveredUndo, RelocationIdentity, UndoEffect, UndoOrigin,
+    UndoReceipt,
 };
 use helm_vfs::{LocalProvider, MutationProof, UndoBackupTag, VPath, VfsError, VfsProvider};
 
@@ -162,11 +163,14 @@ fn hold_at_undo_checkpoint(root: &Path, checkpoint: &str) {
                         .capture_mutation_proof(&vp("/first.txt"))
                         .expect("first proof"),
                 },
-                UndoEffect::Created {
-                    target: EffectPath::new(identity.clone(), vp("/second.txt")),
-                    proof: provider
-                        .capture_mutation_proof(&vp("/second.txt"))
-                        .expect("second proof"),
+                // A move never runs side by side with another item.
+                UndoEffect::Relocated {
+                    from: EffectPath::new(identity.clone(), vp("/original.txt")),
+                    to: EffectPath::new(identity.clone(), vp("/second.txt")),
+                    identity: provider
+                        .capture_relocation_identity(&vp("/second.txt"))
+                        .map(|token| RelocationIdentity::new(token).expect("valid identity"))
+                        .expect("second identity"),
                 },
             ],
         );
@@ -677,6 +681,10 @@ fn kill_after_one_inverse_item_checkpoint_does_not_repeat_it() {
         std::fs::read(root.join("second.txt")).expect("read recreated output"),
         b"second-after-kill",
         "the checkpointed inverse must not repeat after restart"
+    );
+    assert_eq!(
+        std::fs::read(root.join("original.txt")).expect("read moved-back output"),
+        b"second-before-kill"
     );
     assert!(
         !root.join("first.txt").exists(),
