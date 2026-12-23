@@ -21,6 +21,54 @@ use crate::provider::{
 use crate::vpath::VPath;
 use crate::{ArchiveKey, ArchivePassword, ArchivePasswordScope, ArchivePasswordSource};
 
+/// ZIP scans visit each local header by absolute offset. BufReader::seek
+/// discards the buffer even when that header is already in it. Keep the
+/// logical position so seek_relative can reuse those bytes without asking
+/// Windows for a position or a new read for every member.
+pub(super) struct ZipScan<R> {
+    reader: BufReader<R>,
+    position: u64,
+}
+
+impl<R: Read> ZipScan<R> {
+    /// The input is a freshly opened file positioned at byte zero.
+    pub(super) fn new(input: R) -> Self {
+        Self {
+            reader: BufReader::with_capacity(64 * 1024, input),
+            position: 0,
+        }
+    }
+}
+
+impl<R: Read> Read for ZipScan<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.reader.read(buf)?;
+        self.position = self.position.saturating_add(n as u64);
+        Ok(n)
+    }
+}
+
+impl<R: Read + Seek> Seek for ZipScan<R> {
+    fn seek(&mut self, from: SeekFrom) -> std::io::Result<u64> {
+        let delta = match from {
+            SeekFrom::Start(offset) => {
+                i64::try_from(i128::from(offset) - i128::from(self.position)).ok()
+            }
+            SeekFrom::Current(delta) => Some(delta),
+            SeekFrom::End(_) => None,
+        };
+        if let Some(delta) = delta {
+            if let Some(next) = self.position.checked_add_signed(delta) {
+                self.reader.seek_relative(delta)?;
+                self.position = next;
+                return Ok(next);
+            }
+        }
+        self.position = self.reader.seek(from)?;
+        Ok(self.position)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ArchiveStamp {
     size: u64,
@@ -1256,7 +1304,7 @@ impl LocalZipUnpackIndex {
     pub fn try_open(provider: &dyn VfsProvider, archive: &VPath) -> Option<Arc<Self>> {
         let os_path = provider.to_os_path(archive).ok()?;
         let file = std::fs::File::open(&os_path).ok()?;
-        let mut zip = ZipArchive::new(BufReader::new(file)).ok()?;
+        let mut zip = ZipArchive::new(ZipScan::new(file)).ok()?;
         let mut seen = std::collections::HashSet::with_capacity(zip.len());
         let mut members = HashMap::with_capacity(zip.len());
         for i in 0..zip.len() {
@@ -1752,6 +1800,25 @@ impl VfsProvider for DirectZipMember {
 mod cache_tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn nearby_zip_headers_use_one_underlying_read() -> std::io::Result<()> {
+        let mut reader = ZipScan::new(Cursor::new(vec![7; 128 * 1024]));
+        let mut header = [0; 30];
+        reader.read_exact(&mut header)?;
+        let first = reader.reader.get_ref().position();
+        for offset in [512, 4096, 32, 8000] {
+            reader.seek(SeekFrom::Start(offset))?;
+            reader.read_exact(&mut header)?;
+            assert_eq!(reader.stream_position()?, offset + 30);
+            assert_eq!(reader.reader.get_ref().position(), first);
+        }
+        assert_eq!(reader.seek(SeekFrom::End(-30))?, 128 * 1024 - 30);
+        reader.read_exact(&mut header)?;
+        assert_eq!(reader.seek(SeekFrom::Start(0))?, 0);
+        assert!(reader.seek(SeekFrom::Current(-1)).is_err());
+        Ok(())
+    }
 
     struct CountingReadParent {
         inner: Arc<crate::LocalProvider>,
