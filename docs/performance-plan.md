@@ -136,6 +136,29 @@ Tier B shipped three zero-default-tradeoff performance upgrades (every security 
 | **Move 200 files same-volume** (engine) | 323 ms | **238.3 ms** (839.2/s) | Native `File.Move`: ~239 ms | **Matches/beats native `File.Move`** |
 | **ZIP Unpack `--fast`** (1k files, 20 MiB Deflate / Stored) | — | **669.0 / 692.6 ms** best | `tar -xf`: **683.4 / 734.2 ms** (runs 2–3 / best) | **Beats `tar -xf` on best Stored & Deflate runs 2–3** |
 
+### 1.8 Small-file round (2026-12-23, [ADR-0215](adr/0215-write-small-windows-files-locked-in-place.md))
+
+Same Windows 10 VMware guest, NTFS, Safe mode with undo, `helm-cli` start to end, medians of 2–5 runs. "Before" is `dd95019c5`. File size is 5 KB unless stated.
+
+| Workload | Before | After | `robocopy /MT:8` |
+|---|---:|---:|---:|
+| Copy 5,000 files in 100 folders | 3.35 s | **1.68 s** | 3.7 s (best 2.4 s) |
+| Copy 5,000 files in one folder | 4.88 s | **2.21 s** | 2.7 s (best 2.3 s) |
+| Copy 1,000 files of 200 KB | 1.04 s | **0.43–0.71 s** | 0.50–0.69 s |
+| Move 5,000 files `C:` → `S:` | 9.3 s | **2.86 s** | 3.09 s |
+| Move 2,000 files on one drive (F6) | 1.74 s | **1.23 s** | plain rename loop: 0.9 s |
+| Delete 5,000 files for good, 100 folders / one folder | 0.89 / 1.14 s | **0.50 / 0.92 s** | — |
+| Trash 2,000 files (F8) | 2.50 s | **1.7 s** | at the limit of the Windows bin |
+| Undo a copy of 2,000 files | 21 s | **1.1 s** | — |
+| Undo a move of 5,000 files `C:` → `S:` | 31.3 s | **6.6 s** | — |
+| Undo trashing 2,000 files | 17–25 s | **2.6 s** | — |
+| List 135,000 entries | ~0.5 s | ~0.5 s | `dir /b`: 4.2 s |
+
+- **Listing is at the floor.** Of 481 ms, Windows itself takes 404 ms to hand over the names.
+- **Fast mode hardly helps plain copies any more:** 1.82 s and 1.88 s for the first two rows. It still helps unpacking.
+- What one Windows call costs here: folder attributes 45 µs, open + close a file 50 µs, open + read + close 77 µs, the path of an open file 22 µs. Count calls per file, not bytes.
+- More workers are slower on NTFS: a tree copy is fastest with 3 (8 take twice as long), one folder with 4, deleting with 3, checking files before an undo with 3.
+
 ## 2. Sequenced roadmap
 
 Every phase keeps P1–P4 intact: staged atomic publish, no-replace rename, journal intent-before-write, undo proofs, cancel, and bounded frontend windows.
