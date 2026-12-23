@@ -1,6 +1,6 @@
 """Measurements get this computer to themselves; up to two builds share it.
 python turn.py <command...>   waits for its turn, runs the command, gives the turn back (also when it is killed).
-Commands starting with cargo or npm count as builds, everything else as a measurement."""
+Compilers and tests (cargo, rustc, npm, node, a test program in deps) count as builds, everything else as a measurement."""
 import contextlib,msvcrt,os,shutil,subprocess,sys,time
 SLOTS=(0,1); GATE=2   # bytes of the lock file: a build holds one slot, a measurement both; whoever waits holds the gate
 @contextlib.contextmanager
@@ -30,4 +30,5 @@ def turn(build=False):
             for s in held: one(s,msvcrt.LK_UNLCK)
 if __name__=='__main__':
     what=sys.argv[1]
-    with turn(build=what in ('cargo','npm')): sys.exit(subprocess.run([shutil.which(what+'.cmd') or shutil.which(what) or what,*sys.argv[2:]]).returncode)
+    build=os.path.basename(what).split('.')[0] in ('cargo','rustc','npm','npx','node') or os.path.basename(os.path.dirname(os.path.abspath(what)))=='deps'
+    with turn(build=build): sys.exit(subprocess.run([shutil.which(what+'.cmd') or shutil.which(what) or what,*sys.argv[2:]]).returncode)
