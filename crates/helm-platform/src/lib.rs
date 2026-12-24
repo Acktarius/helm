@@ -160,6 +160,7 @@ pub mod file_attrs;
 pub mod file_properties;
 pub mod file_tools;
 pub mod file_type_icons;
+pub mod find_fast;
 pub mod folder_identity;
 pub mod fresh_env;
 pub mod fs_no_follow;

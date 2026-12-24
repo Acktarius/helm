@@ -72,7 +72,10 @@ import {
 import { autorunRequested, enableInstrumentationForAutorun, runAcceptance } from "./acceptance";
 import {
   onFileColorsChanged,
+  onFindSnapshot,
+  onFindUpdated,
   onFolderTreeChanged,
+  onJobSnapshot,
   onJobUpdated,
   onListingInvalidated,
   onLocationsChanged,
@@ -105,6 +108,7 @@ import { claimsBrowserAccelerator, CommandKeyHold, routeKeyDown } from "./keys/k
 import { applyFilenameSearchMode, filenameSearchInput, filenameSearchMode, isRightAltPressed, quickFilterSeedInput, setRightAltPressed } from "./keys/quickSearchInput";
 import { routeFilenameSearch } from "./keys/filenameSearchRoute";
 import { previewSelectionCommand } from "./panel/selectionPreview";
+import { consumePushedListingGeneration } from "./panel/listingSnapshot";
 import { LinkPrompt } from "./keys/LinkPrompt";
 import { EditSessionsChrome } from "./edit-sessions/EditSessionsChrome";
 import { NamePrompt } from "./keys/NamePromptDialog";
@@ -7020,9 +7024,11 @@ function App(props: AppProps) {
     // Core says which tab went stale; the panel re-queries it. The tab id is
     // an address, not data — nothing rendered comes from the event itself,
     // which is what lets the shell's pump coalesce and drop them.
-    void onListingInvalidated((tab) => {
+    void onListingInvalidated((tab, generation) => {
       recordEvent();
-      setStale(tab, (n) => n + 1);
+      if (!consumePushedListingGeneration(tab, generation)) {
+        setStale(tab, (n) => n + 1);
+      }
       // The only witness the shell has of a rescan, which can re-point a
       // tab's chosen set with no command executing at all — so an open
       // permanent-delete confirmation for this tab must stop being
@@ -7097,8 +7103,11 @@ function App(props: AppProps) {
 
     // JobUpdated re-queries queue state; only an authoritative terminal result
     // asks for reconciled pane state (Copy need not emit a source listing event).
-    // Coalesced: a many-small-files copy publishes events far faster than
-    // the queue can be re-queried, and a refresh per event starved Pause.
+    // Single-flight trailing with 0 ms artificial sleep: `helm-ops::Engine`
+    // already throttles steady Running ticks to 50 ms and emits state
+    // transitions (Completed / Failed / AwaitingDecision) immediately, so the
+    // UI sees job completion without waiting out a 100 ms timer gap while still
+    // coalescing any burst that arrives while a refresh is in flight.
     const invalidateJob = createJobRefreshCoalescer((jobs) =>
       Promise.all([
         ...jobs.map((job) => queue.onJobUpdated(job)),
@@ -7109,10 +7118,22 @@ function App(props: AppProps) {
           // Engine may be absent in some test fixtures; band stays idle.
         }),
       ]),
+      0,
     );
-    void onJobUpdated((job) => {
+    void onJobSnapshot((snapshot) => {
+      queue.applyJobSnapshot(snapshot);
+    });
+    void onJobUpdated((job, generation) => {
       recordEvent();
+      if (queue.wasJobSnapshotApplied(job, generation)) return;
       invalidateJob(job);
+    });
+    void onFindSnapshot((snapshot) => {
+      findController.onFindSnapshot(snapshot);
+    });
+    void onFindUpdated((session, generation) => {
+      recordEvent();
+      findController.onFindUpdated(session, generation);
     });
 
     let disposedLocationsListener = false;

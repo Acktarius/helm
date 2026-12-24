@@ -3079,6 +3079,14 @@ pub trait VfsProvider {
         unsupported("to_os_path")
     }
 
+    /// True when `path` and every descendant under it are served directly by a
+    /// local filesystem provider with no nested virtual/archive/remote mounts
+    /// beneath it. Callers may only use native OS read-only fast paths when
+    /// this returns `true`.
+    fn is_direct_local_subtree(&self, _path: &VPath) -> bool {
+        false
+    }
+
     /// Losslessly map a native path back into this provider's relative space.
     /// Providers must refuse paths outside their own root and unsafe components.
     fn native_path_to_relative(&self, path: &std::path::Path) -> Result<VPath> {

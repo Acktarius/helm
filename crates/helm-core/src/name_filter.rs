@@ -21,7 +21,7 @@ enum SimpleGlob {
     Exact(String),
     Prefix(String),
     Suffix(String),
-    Substring(String),
+    Substring(Box<memchr::memmem::Finder<'static>>),
     Full(Vec<char>),
 }
 
@@ -38,12 +38,13 @@ impl SimpleGlob {
         let core = trimmed_start.trim_end_matches('*');
         let trailing_star = core.len() < trimmed_start.len();
         if !core.contains('*') && !core.contains('?') {
-            let owned = core.to_owned();
             return match (leading_star, trailing_star) {
-                (true, true) => Self::Substring(owned),
-                (true, false) => Self::Suffix(owned),
-                (false, true) => Self::Prefix(owned),
-                (false, false) => Self::Exact(owned),
+                (true, true) => Self::Substring(Box::new(
+                    memchr::memmem::Finder::new(core.as_bytes()).into_owned(),
+                )),
+                (true, false) => Self::Suffix(core.to_owned()),
+                (false, true) => Self::Prefix(core.to_owned()),
+                (false, false) => Self::Exact(core.to_owned()),
             };
         }
         Self::Full(pattern.chars().collect())
@@ -55,7 +56,7 @@ impl SimpleGlob {
             Self::Exact(lit) => candidate == lit,
             Self::Prefix(lit) => candidate.starts_with(lit.as_str()),
             Self::Suffix(lit) => candidate.ends_with(lit.as_str()),
-            Self::Substring(lit) => candidate.contains(lit.as_str()),
+            Self::Substring(finder) => finder.find(candidate.as_bytes()).is_some(),
             Self::Full(pattern) => {
                 name_chars.clear();
                 name_chars.extend(candidate.chars());
@@ -94,7 +95,9 @@ impl NameMatcher {
         } else if casefolded_pattern.is_empty() {
             SimpleGlob::Any
         } else {
-            SimpleGlob::Substring(casefolded_pattern.to_owned())
+            SimpleGlob::Substring(Box::new(
+                memchr::memmem::Finder::new(casefolded_pattern.as_bytes()).into_owned(),
+            ))
         };
         Self {
             pattern,
@@ -112,7 +115,7 @@ impl NameMatcher {
 #[derive(Clone)]
 enum FindNamePattern {
     /// Plain substring (stored casefolded when the matcher is insensitive).
-    Substring(String),
+    Substring(Box<memchr::memmem::Finder<'static>>),
     /// The whole name, literally (`exact` mode; casefolded when insensitive).
     Exact(String),
     /// Whole-name glob (simplified when possible, otherwise `Vec<char>`).
@@ -151,6 +154,10 @@ enum FindNamePattern {
 pub(crate) struct FindNameMatcher {
     parts: Vec<FindNamePattern>,
     case_sensitive: bool,
+    /// True when case-insensitive matching actually needs ASCII casefolding
+    /// (false for digit/punctuation-only patterns like `*777*`, saving a copy
+    /// and lowercase pass over every ASCII filename).
+    needs_ascii_fold: bool,
     /// Scratch for glob matching so matching does not allocate per entry.
     name_chars: Vec<char>,
     /// Scratch for casefolding ASCII names without allocating per entry.
@@ -216,16 +223,67 @@ impl FindNameMatcher {
                     _ if is_glob_pattern(part) => {
                         FindNamePattern::Glob(SimpleGlob::compile(&prepared))
                     }
-                    _ => FindNamePattern::Substring(prepared),
+                    _ => FindNamePattern::Substring(Box::new(
+                        memchr::memmem::Finder::new(prepared.as_bytes()).into_owned(),
+                    )),
                 }
             };
             parts.push(compiled);
         }
+        let needs_ascii_fold = !case_sensitive
+            && pattern
+                .bytes()
+                .any(|byte| byte.is_ascii_alphabetic() || byte >= 0x80);
         Ok(Self {
             parts,
             case_sensitive,
+            needs_ascii_fold,
             name_chars: Vec::new(),
             folded: String::new(),
+        })
+    }
+
+    /// Match a UTF-16 Windows filename without allocating for ASCII names up
+    /// to 256 bytes (99%+ of real filenames). Falls back to [`Self::matches`]
+    /// on non-ASCII or longer names.
+    pub(crate) fn matches_wide(&mut self, wide: &[u16]) -> bool {
+        if self.parts.is_empty() {
+            return true;
+        }
+        if wide.len() <= 256 && wide.iter().all(|&unit| unit < 0x80) {
+            let mut raw = [0u8; 256];
+            for (dst, &unit) in raw.iter_mut().zip(wide.iter()) {
+                *dst = unit as u8;
+            }
+            if let Ok(display_name) = std::str::from_utf8(&raw[..wide.len()]) {
+                return self.matches_ascii(display_name);
+            }
+        }
+        let owned = String::from_utf16_lossy(wide);
+        self.matches(&owned)
+    }
+
+    fn matches_ascii(&mut self, display_name: &str) -> bool {
+        let Self {
+            parts,
+            case_sensitive,
+            needs_ascii_fold,
+            name_chars,
+            folded,
+        } = self;
+        let name: &str = if *case_sensitive || !*needs_ascii_fold {
+            display_name
+        } else {
+            folded.clear();
+            folded.push_str(display_name);
+            folded.make_ascii_lowercase();
+            folded.as_str()
+        };
+        parts.iter().any(|part| match part {
+            FindNamePattern::Substring(finder) => finder.find(name.as_bytes()).is_some(),
+            FindNamePattern::Exact(whole) => name == whole,
+            FindNamePattern::Glob(glob) => glob.matches(name, name_chars),
+            FindNamePattern::Regex(re) => re.is_match(display_name),
         })
     }
 
@@ -234,30 +292,26 @@ impl FindNameMatcher {
         if self.parts.is_empty() {
             return true;
         }
+        if display_name.is_ascii() {
+            return self.matches_ascii(display_name);
+        }
         // Disjoint field borrows: casefolding fills `folded` and glob
         // matching fills `name_chars` while `parts` stays shared.
         let Self {
             parts,
             case_sensitive,
             name_chars,
-            folded,
+            ..
         } = self;
         let non_ascii_folded;
         let name: &str = if *case_sensitive {
             display_name
-        } else if display_name.is_ascii() {
-            // Same result as `str::to_lowercase` for ASCII, into a reused
-            // buffer: a walk casefolds every name it lists.
-            folded.clear();
-            folded.push_str(display_name);
-            folded.make_ascii_lowercase();
-            folded.as_str()
         } else {
             non_ascii_folded = display_name.to_lowercase();
             &non_ascii_folded
         };
         parts.iter().any(|part| match part {
-            FindNamePattern::Substring(needle) => name.contains(needle.as_str()),
+            FindNamePattern::Substring(finder) => finder.find(name.as_bytes()).is_some(),
             FindNamePattern::Exact(whole) => name == whole,
             FindNamePattern::Glob(glob) => glob.matches(name, name_chars),
             FindNamePattern::Regex(re) => re.is_match(display_name),
@@ -396,6 +450,41 @@ mod tests {
                 let expected = glob_match(&pat_chars, &name.chars().collect::<Vec<_>>());
                 let actual = compiled.matches(name, &mut scratch);
                 assert_eq!(actual, expected, "pattern={pat:?} name={name:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn matches_wide_agrees_with_utf8_matches_across_ascii_unicode_and_long_names() {
+        let long_name = format!("{}777{}", "a".repeat(200), "b".repeat(100));
+        let names = [
+            "file_777.txt",
+            "FILE_777.TXT",
+            "README.md",
+            "café_777.rs",
+            "ÜBER.txt",
+            "plain.log",
+            long_name.as_str(),
+        ];
+        for (pattern, case_sensitive) in [
+            ("*777*", false),
+            ("*777*", true),
+            ("readme", false),
+            ("readme", true),
+            ("über", false),
+            ("*.rs;*.md", false),
+        ] {
+            let mut m1 =
+                FindNameMatcher::with_mode(pattern, case_sensitive, helm_api::FindNameMode::Text)
+                    .unwrap();
+            let mut m2 = m1.clone();
+            for name in names {
+                let wide: Vec<u16> = name.encode_utf16().collect();
+                assert_eq!(
+                    m1.matches_wide(&wide),
+                    m2.matches(name),
+                    "pattern={pattern:?} cs={case_sensitive} name={name:?}"
+                );
             }
         }
     }

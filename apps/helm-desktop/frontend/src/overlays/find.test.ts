@@ -413,6 +413,94 @@ describe("createFindController", () => {
     expect(session.fetches()).toBe(1);
   });
 
+  it("refreshes immediately on onFindUpdated without waiting for the poll timer", async () => {
+    const streaming = findFixture({
+      rows: [],
+      total: 0,
+      complete: false,
+      phase: "Streaming",
+    });
+    const complete = findFixture({
+      rows: [hitRow("/search/hit.txt")],
+      total: 1,
+      complete: true,
+      phase: "Complete",
+    });
+    const session = steppedSession([streaming, complete]);
+
+    const find = createFindController({
+      query: session.query,
+      dispatch: async () => null,
+    });
+    find.setOpen(true);
+    find.setForm({ name: "hit", root: "/search" });
+    await find.start();
+    expect(find.snapshot().complete).toBe(false);
+    expect(find.snapshot().polling).toBe(true);
+
+    // Core settles and emits FindUpdated — controller refreshes at once,
+    // before any timer advances.
+    find.onFindUpdated(find.snapshot().session!, 2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(find.snapshot().complete).toBe(true);
+    expect(find.snapshot().hits).toHaveLength(1);
+    expect(find.snapshot().polling).toBe(false);
+    expect(session.fetches()).toBe(2);
+  });
+
+  it("applies pushed find snapshot synchronously with zero extra IPC queries", async () => {
+    const streaming = findFixture({
+      rows: [],
+      total: 0,
+      complete: false,
+      phase: "Streaming",
+    });
+    const complete = findFixture({
+      rows: [hitRow("/search/fast.txt")],
+      total: 1,
+      complete: true,
+      phase: "Complete",
+    });
+    const session = steppedSession([streaming]);
+
+    const find = createFindController({
+      query: session.query,
+      dispatch: async () => null,
+    });
+    find.setOpen(true);
+    find.setForm({ name: "fast", root: "/search" });
+    await find.start();
+    const initialFetches = session.fetches();
+    const sid = find.snapshot().session!;
+
+    find.onFindSnapshot({
+      session: sid,
+      generation: 3,
+      status: { ...complete.status, session: sid },
+      results: {
+        session: sid,
+        view_generation: 3,
+        offset: 0,
+        collected: 1,
+        filtered: 1,
+        complete: true,
+        hits: complete.hits,
+        filter: "",
+        sort: "discovery",
+        descending: false,
+        cursor: null,
+      },
+    });
+    // Companion FindUpdated for the same generation must trigger zero queries.
+    find.onFindUpdated(sid, 3);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(find.snapshot().complete).toBe(true);
+    expect(find.snapshot().hits).toHaveLength(1);
+    expect(find.snapshot().polling).toBe(false);
+    expect(session.fetches()).toBe(initialFetches);
+  });
+
   it("query rejection sets error state, not silent empty success", async () => {
     const find = createFindController({
       query: async () => {

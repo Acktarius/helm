@@ -11728,6 +11728,35 @@ expression: rendered
             }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "A find session landed hits or settled. Invalidation-only: consumers recover status and bounded pages via [`Query::FindStatus`] / [`Query::FindResults`] (ADR-0004).",
+          "type": "object",
+          "required": [
+            "FindUpdated"
+          ],
+          "properties": {
+            "FindUpdated": {
+              "type": "object",
+              "required": [
+                "generation",
+                "session"
+              ],
+              "properties": {
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "session": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },

@@ -1683,6 +1683,22 @@ impl VfsProvider for MountedProvider {
         let (provider, relative) = self.route(path)?;
         provider.to_os_path(&relative)
     }
+
+    fn is_direct_local_subtree(&self, path: &VPath) -> bool {
+        self.with_table(|table| {
+            let Ok((provider, relative)) = table.resolve(path) else {
+                return false;
+            };
+            if !provider.is_direct_local_subtree(&relative) {
+                return false;
+            }
+            let path_segs = path.segments();
+            !table.mounts.iter().any(|mount| {
+                let mount_segs = mount.at.segments();
+                mount_segs.len() > path_segs.len() && is_segment_prefix(path_segs, mount_segs)
+            })
+        })
+    }
 }
 
 #[cfg(test)]

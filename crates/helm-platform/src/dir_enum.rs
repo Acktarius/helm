@@ -55,11 +55,32 @@ use windows::Win32::{
     Foundation::{ERROR_DIRECTORY, ERROR_NO_MORE_FILES, HANDLE, WIN32_ERROR},
     Storage::FileSystem::{
         FileFullDirectoryInfo, FileFullDirectoryRestartInfo, GetFileInformationByHandleEx,
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FULL_DIR_INFO,
-        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE,
+        GetFileType, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_SEQUENTIAL_SCAN, FILE_FULL_DIR_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
     },
 };
+
+/// Open an existing local disk file for sequential read-only scanning (such as
+/// recursive content search). Uses `FILE_FLAG_SEQUENTIAL_SCAN` and verifies
+/// `FILE_TYPE_DISK` via `GetFileType` without paying for a full
+/// `GetFileInformationByHandle` metadata query.
+pub fn open_sequential_disk_file(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
+        .custom_flags(FILE_FLAG_SEQUENTIAL_SCAN.0)
+        .open(path)?;
+    // SAFETY: `file` owns a valid open Win32 handle.
+    let kind = unsafe { GetFileType(HANDLE(file.as_raw_handle())) };
+    if kind != FILE_TYPE_DISK {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular disk file",
+        ));
+    }
+    Ok(file)
+}
 
 /// Zero-allocation borrowed view of one native `FILE_FULL_DIR_INFO` record,
 /// letting callers inspect attributes, size, and the raw UTF-16 filename before

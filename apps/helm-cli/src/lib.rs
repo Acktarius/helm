@@ -4462,7 +4462,7 @@ fn all_tab_windows(
 /// other read in this module.
 fn wait_workspace_ready(ws: &mut Workspace, ctx: &DispatchContext) -> Result<(), CliError> {
     let deadline = Instant::now() + SESSION_COMPLETE_TIMEOUT;
-    let spin_until = Instant::now() + WAIT_SPIN_WINDOW;
+    let mut subscription: Option<helm_core::EventSubscription> = None;
     loop {
         if all_tab_windows(ws, ctx)?.iter().all(|w| w.complete) && !ws.has_pending_rescans() {
             ws.reconcile_completed_operations();
@@ -4470,16 +4470,28 @@ fn wait_workspace_ready(ws: &mut Workspace, ctx: &DispatchContext) -> Result<(),
                 return Ok(());
             }
         }
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             return Err(CliError::Msg(format!(
                 "timed out after {SESSION_COMPLETE_TIMEOUT:?} waiting for the workspace's listings to complete"
             )));
         }
-        if Instant::now() < spin_until {
-            std::thread::yield_now();
-        } else {
-            std::thread::sleep(WAIT_SLEEP_TICK);
-        }
+        // Subscribe lazily so already-settled workspaces avoid channel setup,
+        // then wake immediately on `ListingUpdated` instead of sleeping on
+        // Windows' 15.6 ms timer tick.
+        let sub = match subscription.as_ref() {
+            Some(sub) => sub,
+            None => {
+                let s = ws.subscribe();
+                subscription = Some(s);
+                // Re-check once after subscribing so a completion emitted
+                // between the initial poll and `subscribe()` cannot be missed.
+                continue;
+            }
+        };
+        let wait = remaining.min(Duration::from_millis(10));
+        let _ = sub.recv_timeout(wait);
+        let _ = sub.drain();
     }
 }
 
@@ -6104,19 +6116,10 @@ fn wait_find_ready(ws: &Workspace) -> Result<(), CliError> {
     let Some(session) = ws.find_session() else {
         return Ok(());
     };
-    let deadline = Instant::now() + SESSION_COMPLETE_TIMEOUT;
-    let spin_until = Instant::now() + WAIT_SPIN_WINDOW;
-    while !session.is_complete() {
-        if Instant::now() >= deadline {
-            return Err(CliError::Msg(format!(
-                "timed out after {SESSION_COMPLETE_TIMEOUT:?} waiting for find to complete"
-            )));
-        }
-        if Instant::now() < spin_until {
-            std::thread::yield_now();
-        } else {
-            std::thread::sleep(WAIT_SLEEP_TICK);
-        }
+    if !session.wait_complete(SESSION_COMPLETE_TIMEOUT) {
+        return Err(CliError::Msg(format!(
+            "timed out after {SESSION_COMPLETE_TIMEOUT:?} waiting for find to complete"
+        )));
     }
     let window = session.query_window(0, 0);
     if window.enumeration_phase == EnumerationPhase::Failed {
@@ -6387,6 +6390,14 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
                     "TrashUpdated pane={pane} tab={} generation={generation}",
                     tab.get()
                 );
+                io::stdout().flush()?;
+                printed += 1;
+            }
+            Some(Event::FindUpdated {
+                session,
+                generation,
+            }) => {
+                println!("FindUpdated session={session} generation={generation}");
                 io::stdout().flush()?;
                 printed += 1;
             }

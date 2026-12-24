@@ -33,8 +33,8 @@ use super::git_ignore::{require_git, GitDirectory, GitIgnoreBackend, GitIgnoreSe
 use super::results::ResultView;
 
 use super::content::{
-    content_scan, content_scan_reader, ContentMatch, ContentMatchOptions, ContentMatcher,
-    ContentScan,
+    content_scan, content_scan_file, content_scan_reader, ContentMatch, ContentMatchOptions,
+    ContentMatcher, ContentScan,
 };
 use super::preview::{preview_hit, PreviewSource};
 
@@ -206,6 +206,34 @@ impl FindQuery {
 /// locking, not the core count, sets the ceiling.
 const MAX_WORKERS: usize = 8;
 
+/// Minimum interval between streaming `FindUpdated` notifications while hits
+/// arrive; settlement (`finish_ok` / `finish_failed`) always notifies at once.
+const FIND_STREAM_EMIT_INTERVAL_MS: u64 = 50;
+
+/// Minimum interval between `current_dir` progress updates on non-root folders
+/// so a fast recursive walk does not allocate a display `String` and take a
+/// mutex on every single subfolder.
+const CURRENT_DIR_UPDATE_INTERVAL_MS: u64 = 16;
+
+/// Maximum content-scan tasks claimed under one `walk` mutex acquisition.
+const SCAN_BATCH_SIZE: usize = 8;
+
+/// Dynamic scan batch cap: claim 1 file at a time when the backlog is small
+/// (so small directories and blocked/slow reads stay maximally parallel and
+/// publish ready prefixes immediately), and batch up to `SCAN_BATCH_SIZE` when
+/// there is ample queued work across all workers.
+#[inline]
+fn scan_batch_cap(queued_scans: usize, max_workers: usize) -> usize {
+    let workers = max_workers.max(1);
+    if queued_scans >= workers.saturating_mul(2) {
+        (queued_scans / workers).clamp(1, SCAN_BATCH_SIZE)
+    } else {
+        1
+    }
+}
+
+pub(crate) type FindEventNotifier = Arc<dyn Fn(u64, u64) + Send + Sync>;
+
 /// Directories a worker may list ahead of the oldest one not yet published.
 /// Hits publish in walk order, so everything listed past a slow directory
 /// waits in memory; this bounds that backlog.
@@ -376,6 +404,7 @@ struct Shared {
     final_progress: OnceLock<helm_api::FindProgress>,
     source_id: u64,
     hits: Mutex<Vec<FindHit>>,
+    has_hits: AtomicBool,
     generation: AtomicU64,
     cancel: AtomicBool,
     complete: AtomicBool,
@@ -414,6 +443,8 @@ struct Shared {
     /// Directory the walk is currently listing (display string) — progress
     /// feedback. `None` once the walk settles (complete, failed, cancelled).
     current_dir: Mutex<Option<String>>,
+    /// Elapsed ms of the last `current_dir` update (`u64::MAX` = none yet).
+    last_current_dir_ms: AtomicU64,
     first_error: Mutex<Option<CoreError>>,
     /// How the walk settled ([`FindOutcome`] as `u8`, see
     /// [`outcome_to_u8`]): `Running` until the walk settles, then set once —
@@ -430,6 +461,10 @@ struct Shared {
     walk: Mutex<Walk>,
     /// Signalled when claimable work appears or the walk settles.
     work: Condvar,
+    /// Optional invalidation-only notifier (`(session, generation)`).
+    on_update: Option<FindEventNotifier>,
+    /// Elapsed ms of the last streaming notification (`u64::MAX` = none yet).
+    last_emit_ms: AtomicU64,
 }
 
 impl Shared {
@@ -460,18 +495,46 @@ impl Shared {
         self.generation.fetch_add(1, Ordering::SeqCst);
     }
 
+    fn emit_update(&self, force: bool) {
+        let Some(notify) = &self.on_update else {
+            return;
+        };
+        let now_ms = self
+            .timer
+            .clock
+            .now()
+            .saturating_duration_since(self.timer.started)
+            .as_millis()
+            .try_into()
+            .unwrap_or(u64::MAX - 1);
+        if !force {
+            let prev = self.last_emit_ms.load(Ordering::Relaxed);
+            if prev != u64::MAX && now_ms.saturating_sub(prev) < FIND_STREAM_EMIT_INTERVAL_MS {
+                return;
+            }
+        }
+        self.last_emit_ms.store(now_ms, Ordering::Relaxed);
+        notify(self.source_id, self.generation.load(Ordering::SeqCst));
+    }
+
     /// Publish one directory's hits in one step: a single lock and a single
     /// generation bump, however many there are.
     fn push_hits(&self, new: impl IntoIterator<Item = FindHit>) {
         let mut hits = lock_or_recover(&self.hits);
         let before = hits.len();
         hits.extend(new);
-        if hits.len() > before {
+        let grew = hits.len() > before;
+        if grew {
+            self.has_hits.store(true, Ordering::Relaxed);
             self.bump();
             // Leaving Slow once results exist.
             if self.phase() == EnumerationPhase::Slow {
                 self.set_phase(EnumerationPhase::Streaming);
             }
+        }
+        drop(hits);
+        if grew {
+            self.emit_update(false);
         }
     }
 
@@ -562,6 +625,7 @@ impl Shared {
         self.set_phase(EnumerationPhase::Complete);
         self.complete.store(true, Ordering::SeqCst);
         self.bump();
+        self.emit_update(true);
     }
 
     fn finish_failed(&self, err: CoreError) {
@@ -576,6 +640,7 @@ impl Shared {
         self.complete.store(true, Ordering::SeqCst);
         *lock_or_recover(&self.current_dir) = None;
         self.bump();
+        self.emit_update(true);
     }
 
     fn cancelled(&self) -> bool {
@@ -917,6 +982,7 @@ impl FindSession {
             policy,
             Vec::new(),
             Arc::new(SystemGit),
+            None,
         )
     }
 
@@ -926,6 +992,7 @@ impl FindSession {
         roots: Vec<RootChoice>,
         git: Arc<dyn GitIgnoreBackend>,
         started: Instant,
+        on_update: Option<FindEventNotifier>,
     ) -> Result<Self> {
         Self::start_search(
             provider,
@@ -938,9 +1005,11 @@ impl FindSession {
             default_find_deadline_policy(),
             roots,
             git,
+            on_update,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_search(
         provider: Arc<dyn VfsProvider + Send + Sync>,
         query: FindQuery,
@@ -949,6 +1018,7 @@ impl FindSession {
         policy: ListingDeadlinePolicy,
         roots: Vec<RootChoice>,
         git: Arc<dyn GitIgnoreBackend>,
+        on_update: Option<FindEventNotifier>,
     ) -> Result<Self> {
         // Compile the name matcher BEFORE spawning: an invalid regex pattern
         // fails `start` instead of running a walk that can never match.
@@ -1020,6 +1090,7 @@ impl FindSession {
             }),
             source_id: crate::session::next_source_id(),
             hits: Mutex::new(Vec::new()),
+            has_hits: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             cancel: AtomicBool::new(false),
             complete: AtomicBool::new(false),
@@ -1042,6 +1113,7 @@ impl FindSession {
             skip_log: Mutex::new(SkipLog::default()),
             skip_log_full: AtomicBool::new(false),
             current_dir: Mutex::new(None),
+            last_current_dir_ms: AtomicU64::new(u64::MAX),
             first_error: Mutex::new(None),
             outcome: AtomicU8::new(outcome_to_u8(FindOutcome::Running)),
             #[cfg(test)]
@@ -1049,6 +1121,8 @@ impl FindSession {
             roots: Mutex::new(slots),
             walk: Mutex::new(Walk::new(first.clone(), walked, walked_roots, started)),
             work: Condvar::new(),
+            on_update,
+            last_emit_ms: AtomicU64::new(u64::MAX),
         });
         let summary = FindSummary {
             root: first.1.display(),
@@ -1066,6 +1140,11 @@ impl FindSession {
             ),
         };
         let root_paths = query.roots.clone();
+        let root_direct_local: Vec<bool> = query
+            .roots
+            .iter()
+            .map(|root| provider.is_direct_local_subtree(root))
+            .collect();
         let context = Arc::new(WalkContext {
             shared: Arc::clone(&shared),
             provider,
@@ -1078,6 +1157,7 @@ impl FindSession {
             root_choices: roots,
             nested_roots,
             root_folds,
+            root_direct_local,
             matchers,
             content_matcher,
             chunk_size: options.chunk_size,
@@ -1489,6 +1569,32 @@ impl FindSession {
         self.shared.complete.load(Ordering::SeqCst)
     }
 
+    /// Block until the walk settles or `timeout` elapses. Returns whether
+    /// the session is now complete.
+    pub fn wait_complete(&self, timeout: Duration) -> bool {
+        if self.is_complete() {
+            return true;
+        }
+        let deadline = Instant::now() + timeout;
+        let mut walk = lock_or_recover(&self.shared.walk);
+        while !self.is_complete() && !walk.finished {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let (guard, result) = self
+                .shared
+                .work
+                .wait_timeout(walk, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            walk = guard;
+            if result.timed_out() {
+                break;
+            }
+        }
+        self.is_complete()
+    }
+
     pub fn enumeration_phase(&self) -> EnumerationPhase {
         self.shared.phase()
     }
@@ -1528,11 +1634,26 @@ impl Drop for FindSession {
 struct DirTask {
     seq: u64,
     dir: VPath,
+    /// Native directory path when this root is a direct local subtree,
+    /// avoiding repeated `MountTable` locks and `VPath` resolution.
+    os_dir: Option<PathBuf>,
+    /// Open handle to the parent directory and child UTF-16 basename for
+    /// relative `NtOpenFile` opens on Windows.
+    parent_handle: Option<helm_platform::find_fast::LocalDirHandle>,
+    rel_wide: Option<Box<[u16]>>,
     depth: u32,
     /// Submission index of the root this directory belongs to.
     root: usize,
     /// The worktree the parent directory used when deciding which children to walk.
     git_worktree: Option<Arc<PathBuf>>,
+}
+
+struct SubdirEntry {
+    dir: VPath,
+    os_dir: Option<PathBuf>,
+    parent_handle: Option<helm_platform::find_fast::LocalDirHandle>,
+    rel_wide: Option<Box<[u16]>>,
+    depth: u32,
 }
 
 /// One listed directory, waiting for its turn to publish.
@@ -1543,8 +1664,8 @@ struct DirOutcome {
     /// Entries that passed the filters, in listing order. A content
     /// candidate stays `Some` until its scan rules it out.
     hits: Vec<Option<FindHit>>,
-    /// Subdirectories to walk, in listing order, with their depth.
-    subdirs: Vec<(VPath, u32)>,
+    /// Subdirectories to walk, in listing order (empty if already streamed).
+    subdirs: Vec<SubdirEntry>,
     /// Content scans of `hits` still outstanding.
     pending_scans: usize,
     /// Pending content slots block only later hits in this directory.
@@ -1554,13 +1675,22 @@ struct DirOutcome {
     skips: Vec<Skip>,
 }
 
+struct ScanTarget {
+    path: VPath,
+    os_path: Option<PathBuf>,
+    parent_handle: Option<helm_platform::find_fast::LocalDirHandle>,
+    name_wide: Option<Box<[u16]>>,
+}
+
+type PendingScan = (usize, ScanTarget);
+
 impl DirOutcome {
-    fn track_scans(&mut self, scans: &[(usize, VPath)]) {
+    fn track_scans(&mut self, scans: &[PendingScan]) {
         self.pending_scans = scans.len();
         if !scans.is_empty() {
             self.waiting.resize(self.hits.len(), false);
-            for &(slot, _) in scans {
-                self.waiting[slot] = true;
+            for (slot, _) in scans {
+                self.waiting[*slot] = true;
             }
         }
     }
@@ -1582,9 +1712,15 @@ impl DirOutcome {
     }
 }
 
+struct ScanItem {
+    seq: u64,
+    slot: usize,
+    target: ScanTarget,
+}
+
 enum Task {
     List(DirTask),
-    Scan { seq: u64, slot: usize, path: VPath },
+    Scans(Vec<ScanItem>),
 }
 
 /// Scheduling state the walk's worker threads share.
@@ -1598,7 +1734,7 @@ struct Walk {
     /// Numbered directories nobody has claimed, in number order.
     dirs: VecDeque<DirTask>,
     /// Content scans nobody has claimed, by (directory number, hit slot).
-    scans: BTreeMap<(u64, usize), VPath>,
+    scans: BTreeMap<(u64, usize), ScanTarget>,
     /// Listed directories not published yet, by number.
     outcomes: BTreeMap<u64, DirOutcome>,
     /// Number the next discovered directory gets.
@@ -1642,6 +1778,9 @@ impl Walk {
                 git_worktree: None,
                 seq: 0,
                 dir: root,
+                os_dir: None,
+                parent_handle: None,
+                rel_wide: None,
                 depth: 0,
                 root: root_index,
             }]),
@@ -1663,25 +1802,42 @@ impl Walk {
 
     /// The claimable task earliest in walk order: work that unblocks
     /// publishing goes first, which also keeps the backlog small.
-    fn claim(&mut self) -> Option<Task> {
+    fn claim(&mut self, max_workers: usize) -> Option<Task> {
         let horizon = self.next_publish.saturating_add(LOOKAHEAD);
         let dir_seq = self
             .dirs
             .front()
             .map(|task| task.seq)
             .filter(|&seq| seq < horizon);
-        if let Some(scan) = self.scans.first_entry() {
-            if dir_seq.is_none_or(|dir_seq| scan.key().0 <= dir_seq) {
-                let ((seq, slot), path) = scan.remove_entry();
-                return Some(Task::Scan { seq, slot, path });
+        let queued_scans = self.scans.len();
+        if let Some(first_scan) = self.scans.first_entry() {
+            if dir_seq.is_none_or(|dir_seq| first_scan.key().0 <= dir_seq) {
+                let cap = scan_batch_cap(queued_scans, max_workers);
+                let mut batch = Vec::with_capacity(cap);
+                let ((seq, slot), target) = first_scan.remove_entry();
+                batch.push(ScanItem { seq, slot, target });
+                while batch.len() < cap {
+                    let Some(next) = self.scans.first_entry() else {
+                        break;
+                    };
+                    if dir_seq.is_some_and(|dir_seq| next.key().0 > dir_seq) {
+                        break;
+                    }
+                    let ((seq, slot), target) = next.remove_entry();
+                    batch.push(ScanItem { seq, slot, target });
+                }
+                return Some(Task::Scans(batch));
             }
         }
         dir_seq?;
         self.dirs.pop_front().map(Task::List)
     }
 
-    fn has_work(&self) -> bool {
-        !self.dirs.is_empty() || !self.scans.is_empty()
+    fn queued_units(&self, max_workers: usize) -> usize {
+        let cap = scan_batch_cap(self.scans.len(), max_workers);
+        self.dirs
+            .len()
+            .saturating_add(self.scans.len().div_ceil(cap))
     }
 
     /// Publish every outcome that is next in walk order and fully scanned,
@@ -1710,11 +1866,14 @@ impl Walk {
             } else {
                 shared.push_hits(hits);
             }
-            for (dir, depth) in outcome.subdirs {
+            for sub in outcome.subdirs {
                 self.dirs.push_back(DirTask {
                     seq: self.next_seq,
-                    dir,
-                    depth,
+                    dir: sub.dir,
+                    os_dir: sub.os_dir,
+                    parent_handle: sub.parent_handle,
+                    rel_wide: sub.rel_wide,
+                    depth: sub.depth,
                     root: self.current_root,
                     git_worktree: outcome.git_worktree.clone(),
                 });
@@ -1732,6 +1891,9 @@ impl Walk {
                     self.dirs.push_back(DirTask {
                         seq: self.next_seq,
                         dir,
+                        os_dir: None,
+                        parent_handle: None,
+                        rel_wide: None,
                         depth: 0,
                         root: index,
                         git_worktree: None,
@@ -1811,6 +1973,9 @@ struct WalkContext {
     nested_roots: Vec<Vec<VPath>>,
     /// Per submission index: names under that root compare ignoring case.
     root_folds: Vec<bool>,
+    /// Per submission index: root and every descendant belong directly to one
+    /// `LocalProvider` with no nested mounts underneath.
+    root_direct_local: Vec<bool>,
     /// Cloned per worker (see [`Matchers`]).
     matchers: Matchers,
     content_matcher: Option<Arc<ContentMatcher>>,
@@ -1841,7 +2006,7 @@ fn walk_worker(context: &Arc<WalkContext>) {
     let mut matchers = context.matchers.clone();
     let mut read_buf = Vec::new();
     loop {
-        let (task, start_another, spare) = {
+        let (task, to_spawn, spare) = {
             let mut walk = lock_or_recover(&shared.walk);
             let task = loop {
                 if walk.finished {
@@ -1853,7 +2018,7 @@ fn walk_worker(context: &Arc<WalkContext>) {
                     shared.work.notify_all();
                     return;
                 }
-                if let Some(task) = walk.claim() {
+                if let Some(task) = walk.claim(context.max_workers) {
                     break task;
                 }
                 walk.idle += 1;
@@ -1879,22 +2044,40 @@ fn walk_worker(context: &Arc<WalkContext>) {
                     shared.work.notify_all();
                     return;
                 }
-                *lock_or_recover(&shared.current_dir) = Some(list.dir.display());
+                let now_ms = shared
+                    .timer
+                    .clock
+                    .now()
+                    .saturating_duration_since(shared.timer.started)
+                    .as_millis()
+                    .try_into()
+                    .unwrap_or(u64::MAX - 1);
+                let prev_ms = shared.last_current_dir_ms.load(Ordering::Relaxed);
+                if list.depth == 0
+                    || prev_ms == u64::MAX
+                    || now_ms.saturating_sub(prev_ms) >= CURRENT_DIR_UPDATE_INTERVAL_MS
+                {
+                    shared.last_current_dir_ms.store(now_ms, Ordering::Relaxed);
+                    *lock_or_recover(&shared.current_dir) = Some(list.dir.display());
+                }
             }
-            // More work queued and nobody idle to take it: start a thread.
-            let start_another =
-                walk.idle == 0 && walk.has_work() && walk.workers < context.max_workers;
-            if start_another {
-                walk.workers += 1;
-            }
+            // Spawn all needed workers in one go when a burst of work opens up
+            // (e.g. root yielding 1,000 subdirs), rather than ramping 1->2->4->8.
+            let queued = walk.queued_units(context.max_workers);
+            let to_spawn = if walk.idle == 0 && queued > 0 && walk.workers < context.max_workers {
+                queued.min(context.max_workers - walk.workers)
+            } else {
+                0
+            };
+            walk.workers += to_spawn;
             // Helper threads a listing may start: what the walk's cap leaves
             // beside its busy workers, so a big directory still lists in
             // parallel at a narrow point of the walk but nested pools never
             // add up to more threads than the machine has.
             let spare = context.max_workers.saturating_sub(walk.workers - walk.idle);
-            (task, start_another, spare)
+            (task, to_spawn, spare)
         };
-        if start_another {
+        for _ in 0..to_spawn {
             spawn_worker(context);
         }
 
@@ -1941,7 +2124,7 @@ fn walk_worker(context: &Arc<WalkContext>) {
                         walk.scans.extend(
                             scans
                                 .into_iter()
-                                .map(|(slot, path)| ((list.seq, slot), path)),
+                                .map(|(slot, target)| ((list.seq, slot), target)),
                         );
                         walk.outcomes.insert(list.seq, outcome);
                     }
@@ -1993,42 +2176,64 @@ fn walk_worker(context: &Arc<WalkContext>) {
                     }
                 }
                 walk.publish(shared);
+                let should_notify = walk.idle > 0 || walk.finished;
                 drop(walk);
-                shared.work.notify_all();
+                if should_notify {
+                    shared.work.notify_all();
+                }
             }
-            Task::Scan { seq, slot, path } => {
+            Task::Scans(batch) => {
                 read_buf.resize(context.chunk_size.max(1), 0);
-                let mut verdict = scan_file(context, &path, &mut read_buf);
+                let mut results = Vec::with_capacity(batch.len());
+                for item in batch {
+                    if shared.cancelled() {
+                        break;
+                    }
+                    let verdict = scan_file(context, &item.target, &mut read_buf);
+                    results.push((item.seq, item.slot, item.target.path, verdict));
+                }
                 let mut walk = lock_or_recover(&shared.walk);
                 if walk.finished {
                     return;
                 }
-                if let Some(outcome) = walk.outcomes.get_mut(&seq) {
-                    if let Some(hit) = outcome.hits.get_mut(slot) {
-                        match &mut verdict {
-                            ScanVerdict::Hit(position) => {
-                                if let Some(hit) = hit {
-                                    hit.record_position(position.take());
+                let mut processed = 0u64;
+                for (seq, slot, path, mut verdict) in results {
+                    if let Some(outcome) = walk.outcomes.get_mut(&seq) {
+                        if let Some(hit) = outcome.hits.get_mut(slot) {
+                            match &mut verdict {
+                                ScanVerdict::Hit(position) => {
+                                    if let Some(hit) = hit {
+                                        hit.record_position(position.take());
+                                    }
                                 }
+                                ScanVerdict::Miss | ScanVerdict::Skip(..) => *hit = None,
                             }
-                            ScanVerdict::Miss | ScanVerdict::Skip(..) => *hit = None,
                         }
+                        if let ScanVerdict::Skip(reason, failure) = verdict {
+                            outcome.skips.push(Skip::new(
+                                shared,
+                                (slot, 1),
+                                || path,
+                                reason,
+                                failure,
+                            ));
+                        }
+                        outcome.waiting[slot] = false;
+                        outcome.pending_scans -= 1;
+                        processed += 1;
                     }
-                    if let ScanVerdict::Skip(reason, failure) = verdict {
-                        outcome
-                            .skips
-                            .push(Skip::new(shared, (slot, 1), || path, reason, failure));
-                    }
-                    outcome.waiting[slot] = false;
-                    outcome.pending_scans -= 1;
+                }
+                if processed > 0 {
                     if let Some(work) = &shared.content_work {
                         if !shared.cancelled() {
-                            work.processed.fetch_add(1, Ordering::SeqCst);
+                            work.processed.fetch_add(processed, Ordering::SeqCst);
                         }
                     }
                 }
-                if walk.publish(shared) {
-                    drop(walk);
+                let published = walk.publish(shared);
+                let should_notify = (published && walk.idle > 0) || walk.finished;
+                drop(walk);
+                if should_notify {
                     shared.work.notify_all();
                 }
             }
@@ -2270,13 +2475,22 @@ fn try_ntfs_mft_find(
 
 /// List one directory with at most `spare` helper threads: count its
 /// entries, apply every filter but content, and return content candidates
-/// to scan as `(hit slot, path)`.
+/// to scan as `(hit slot, path, optional native path)`.
 fn list_dir(
-    context: &WalkContext,
+    context: &Arc<WalkContext>,
     matchers: &mut Matchers,
     task: &DirTask,
     spare: usize,
-) -> Result<(DirOutcome, Vec<(usize, VPath)>)> {
+) -> Result<(DirOutcome, Vec<PendingScan>)> {
+    if context.root_direct_local.get(task.root).copied() == Some(true)
+        && context.git_ignore.is_none()
+        && !context.filters.search_archives
+        && context.filters.name_target == helm_api::FindNameTarget::Name
+    {
+        if let Some(res) = try_list_dir_local(context, matchers, task) {
+            return res;
+        }
+    }
     let shared = &context.shared;
     let opts = ListOptions {
         max_workers: Some(spare),
@@ -2287,7 +2501,7 @@ fn list_dir(
         Some(search) => list_with_git(context, search, task, opts, &mut outcome)?,
         None => context.provider.list(&task.dir, opts)?,
     };
-    let mut scans = Vec::new();
+    let mut scans: Vec<PendingScan> = Vec::new();
     // `relative_path` target: this directory's path below its root, built
     // once per directory; each entry's relative path reuses one buffer.
     let relative_dir = (context.filters.name_target == helm_api::FindNameTarget::RelativePath)
@@ -2387,7 +2601,13 @@ fn list_dir(
                     .any(|inner| same_path(inner.segments(), child.segments(), fold))
             })
         {
-            outcome.subdirs.push((child.clone(), task.depth + 1));
+            outcome.subdirs.push(SubdirEntry {
+                dir: child.clone(),
+                os_dir: None,
+                parent_handle: None,
+                rel_wide: None,
+                depth: task.depth + 1,
+            });
         }
         if archive_candidate {
             match sniff_archive(context.provider.as_ref(), &child) {
@@ -2447,7 +2667,15 @@ fn list_dir(
                 ));
                 continue;
             }
-            scans.push((outcome.hits.len(), child.clone()));
+            scans.push((
+                outcome.hits.len(),
+                ScanTarget {
+                    path: child.clone(),
+                    os_path: None,
+                    parent_handle: None,
+                    name_wide: None,
+                },
+            ));
         }
         outcome.hits.push(Some(FindHit::from_entry(child, &entry)));
     }
@@ -2456,6 +2684,355 @@ fn list_dir(
     }
     outcome.track_scans(&scans);
     Ok((outcome, scans))
+}
+
+/// Zero-allocation Windows direct-local directory scan via native relative
+/// `NtOpenFile` + `NtQueryDirectoryFile`. Skips `Arc<OsStr>`, `VfsName`,
+/// `DirEntry`, and `VPath` allocations for every non-matching file, and
+/// streams discovered subdirectories to idle workers after each kernel batch
+/// when this directory is next to publish (preserving exact BFS walk order).
+fn try_list_dir_local(
+    context: &Arc<WalkContext>,
+    matchers: &mut Matchers,
+    task: &DirTask,
+) -> Option<Result<(DirOutcome, Vec<PendingScan>)>> {
+    use helm_platform::find_fast::{
+        visit_local_dir_handle, DirVisitEvent, LocalDirHandle, VisitOutcome,
+    };
+
+    const HELM_DOT_PREFIX: [u16; 6] = [
+        b'.' as u16,
+        b'h' as u16,
+        b'e' as u16,
+        b'l' as u16,
+        b'm' as u16,
+        b'-' as u16,
+    ];
+
+    let os_dir = match &task.os_dir {
+        Some(path) => path.clone(),
+        None => context.provider.to_os_path(&task.dir).ok()?,
+    };
+    let dir_handle = match (&task.parent_handle, &task.rel_wide) {
+        (Some(parent), Some(rel)) => parent.open_subdir(rel).ok()?,
+        _ => LocalDirHandle::open(&os_dir, task.depth > 0).ok()??,
+    };
+
+    let shared = &context.shared;
+    let filters = &context.filters;
+    let has_exclusions = !filters.exclude_folders.is_empty() || !filters.exclude_files.is_empty();
+    let has_content = context.content_matcher.is_some();
+    let content_min_len = context
+        .content_matcher
+        .as_ref()
+        .map_or(0, |m| m.min_match_len());
+    let has_size_filter = filters.size_min.is_some() || filters.size_max.is_some();
+    let has_date_filter = filters.modified_after.is_some() || filters.modified_before.is_some();
+    let can_descend_level = filters.max_depth.is_none_or(|cap| task.depth < cap);
+
+    let mut outcome = DirOutcome::default();
+    let mut scans: Vec<PendingScan> = Vec::new();
+    let mut local_scanned = 0u64;
+    let mut local_excluded_folders = 0u64;
+    let mut local_excluded_files = 0u64;
+    let mut streamed_any = false;
+
+    let visit_result = visit_local_dir_handle(&dir_handle, &shared.cancel, |event| match event {
+        DirVisitEvent::Record(rec) => {
+            // Match LocalProvider::list by filtering Helm-owned staging/undo
+            // internal artifacts before counting or matching.
+            if rec.name_wide.first() == Some(&(b'.' as u16))
+                && rec.name_wide.starts_with(&HELM_DOT_PREFIX)
+            {
+                let name_arc = rec.to_arc_os_str();
+                if helm_vfs::is_hidden_local_internal_entry(&os_dir, &name_arc) {
+                    return;
+                }
+            }
+
+            local_scanned += 1;
+
+            // Classify symlink target only for reparse points (never for normal files/dirs).
+            let (file_type, is_folder_entry) = if rec.is_reparse_surrogate {
+                let name_arc = rec.to_arc_os_str();
+                let target = match std::fs::metadata(os_dir.join(&*name_arc)) {
+                    Ok(meta) if meta.is_dir() => Some(TargetKind::Dir),
+                    Ok(_) => Some(TargetKind::File),
+                    Err(_) => None,
+                };
+                let is_folder = matches!(target, Some(TargetKind::Dir));
+                (FileType::Symlink { target }, is_folder)
+            } else if rec.is_dir {
+                (FileType::Dir, true)
+            } else {
+                (FileType::File, false)
+            };
+
+            if filters.exclude_hidden && rec.is_hidden {
+                if is_folder_entry {
+                    local_excluded_folders += 1;
+                } else {
+                    local_excluded_files += 1;
+                }
+                return;
+            }
+            if has_exclusions {
+                let excl = if is_folder_entry {
+                    &mut matchers.exclude_folders
+                } else {
+                    &mut matchers.exclude_files
+                };
+                let matched_excl =
+                    if rec.name_wide.len() <= 256 && rec.name_wide.iter().all(|&u| u < 0x80) {
+                        let mut raw = [0u8; 256];
+                        for (dst, &u) in raw.iter_mut().zip(rec.name_wide.iter()) {
+                            *dst = u as u8;
+                        }
+                        match std::str::from_utf8(&raw[..rec.name_wide.len()]) {
+                            Ok(ascii) => excl.matches(ascii),
+                            Err(_) => excl.matches(&String::from_utf16_lossy(rec.name_wide)),
+                        }
+                    } else {
+                        excl.matches(&String::from_utf16_lossy(rec.name_wide))
+                    };
+                if matched_excl {
+                    if is_folder_entry {
+                        local_excluded_folders += 1;
+                    } else {
+                        local_excluded_files += 1;
+                    }
+                    return;
+                }
+            }
+
+            let descend = rec.is_dir && can_descend_level;
+
+            // Fast reject non-matching entries BEFORE any filename heap allocation.
+            let mut passes = match filters.target {
+                FindTarget::All => true,
+                FindTarget::Files => !rec.is_dir,
+                FindTarget::Dirs => rec.is_dir,
+            };
+            if passes && has_size_filter {
+                passes = !rec.is_dir
+                    && filters.size_min.is_none_or(|min| rec.size >= min)
+                    && filters.size_max.is_none_or(|max| rec.size <= max);
+            }
+            if passes && !matchers.name.matches_wide(rec.name_wide) {
+                passes = false;
+            }
+            if passes && !filters.extensions.is_empty() {
+                if is_folder_entry {
+                    passes = false;
+                } else if rec.name_wide.len() <= 256 && rec.name_wide.iter().all(|&u| u < 0x80) {
+                    let mut raw = [0u8; 256];
+                    for (dst, &u) in raw.iter_mut().zip(rec.name_wide.iter()) {
+                        *dst = u as u8;
+                    }
+                    passes = match std::str::from_utf8(&raw[..rec.name_wide.len()]) {
+                        Ok(ascii) => has_extension(ascii, &filters.extensions),
+                        Err(_) => has_extension(
+                            &String::from_utf16_lossy(rec.name_wide),
+                            &filters.extensions,
+                        ),
+                    };
+                } else {
+                    passes = has_extension(
+                        &String::from_utf16_lossy(rec.name_wide),
+                        &filters.extensions,
+                    );
+                }
+            }
+            let mut unknown_metadata = false;
+            if passes && has_date_filter {
+                match rec.mtime {
+                    Some(mtime) => {
+                        if filters.modified_after.is_some_and(|after| mtime < after)
+                            || filters.modified_before.is_some_and(|before| mtime > before)
+                        {
+                            passes = false;
+                        }
+                    }
+                    None => {
+                        passes = false;
+                        unknown_metadata = true;
+                    }
+                }
+            }
+
+            // A 0-byte regular non-reparse file is always valid UTF-8 with no
+            // NUL bytes and can never match a non-empty positive literal needle.
+            if passes
+                && has_content
+                && !filters.content_negated
+                && !rec.is_dir
+                && !rec.is_reparse_surrogate
+                && rec.size == 0
+                && content_min_len > 0
+            {
+                passes = false;
+            }
+
+            if !descend && !passes && !unknown_metadata {
+                return;
+            }
+
+            // Only allocate VfsName / VPath for subdirs and actual matching entries.
+            let name_arc = rec.to_arc_os_str();
+            let vfs_name = VfsName::from(Arc::clone(&name_arc));
+            let child = child_path(&task.dir, &vfs_name);
+
+            if unknown_metadata {
+                outcome.skips.push(Skip::new(
+                    shared,
+                    (outcome.hits.len(), 0),
+                    || child.clone(),
+                    FindSkipReason::UnknownMetadata,
+                    None,
+                ));
+            }
+
+            if descend
+                && !context.nested_roots.get(task.root).is_some_and(|nested| {
+                    let fold = context.root_folds.get(task.root).copied().unwrap_or(false);
+                    nested
+                        .iter()
+                        .any(|inner| same_path(inner.segments(), child.segments(), fold))
+                })
+            {
+                outcome.subdirs.push(SubdirEntry {
+                    dir: child.clone(),
+                    os_dir: Some(os_dir.join(&*name_arc)),
+                    parent_handle: Some(dir_handle.clone()),
+                    rel_wide: Some(rec.name_wide.into()),
+                    depth: task.depth + 1,
+                });
+            }
+
+            if !passes {
+                return;
+            }
+            if has_content {
+                if rec.is_dir || rec.is_reparse_surrogate {
+                    return;
+                }
+                if filters.content_negated && rec.size > context.content_scan_limit {
+                    outcome.skips.push(Skip::new(
+                        shared,
+                        (outcome.hits.len(), 0),
+                        || child.clone(),
+                        FindSkipReason::OverLimit,
+                        None,
+                    ));
+                    return;
+                }
+                scans.push((
+                    outcome.hits.len(),
+                    ScanTarget {
+                        path: child.clone(),
+                        os_path: None,
+                        parent_handle: Some(dir_handle.clone()),
+                        name_wide: Some(rec.name_wide.into()),
+                    },
+                ));
+            }
+
+            let entry = DirEntry {
+                name: vfs_name,
+                metadata: Metadata {
+                    attributes: helm_vfs::EntryAttributes {
+                        readonly: Some(rec.is_readonly),
+                        system: Some(rec.is_system),
+                        executable: None,
+                    },
+                    object_identity: None,
+                    file_type,
+                    is_hidden: rec.is_hidden,
+                    size: rec.size,
+                    mtime: rec.mtime,
+                    extras: None,
+                },
+            };
+            outcome.hits.push(Some(FindHit::from_entry(child, &entry)));
+        }
+        DirVisitEvent::BatchEnd => {
+            // Stream discovered subdirs onto the work queue right after each
+            // kernel buffer when this directory is next to publish, so other
+            // workers start on subfolders before this listing finishes while
+            // preserving exact deterministic BFS numbering.
+            if outcome.subdirs.is_empty() || shared.cancelled() {
+                return;
+            }
+            let (to_spawn, should_notify) = {
+                let mut walk = lock_or_recover(&shared.walk);
+                if walk.finished || walk.next_publish != task.seq {
+                    return;
+                }
+                let count = outcome.subdirs.len();
+                for sub in outcome.subdirs.drain(..) {
+                    let seq = walk.next_seq;
+                    walk.next_seq += 1;
+                    walk.dirs.push_back(DirTask {
+                        seq,
+                        dir: sub.dir,
+                        os_dir: sub.os_dir,
+                        parent_handle: sub.parent_handle,
+                        rel_wide: sub.rel_wide,
+                        depth: sub.depth,
+                        root: task.root,
+                        git_worktree: None,
+                    });
+                }
+                if let Some(work) = &shared.content_work {
+                    work.folders_left.fetch_add(count as u64, Ordering::SeqCst);
+                }
+                streamed_any = true;
+                let queued = walk.queued_units(context.max_workers);
+                let spawn = if walk.idle == 0 && queued > 0 && walk.workers < context.max_workers {
+                    queued.min(context.max_workers - walk.workers)
+                } else {
+                    0
+                };
+                walk.workers += spawn;
+                (spawn, walk.idle > 0)
+            };
+            for _ in 0..to_spawn {
+                spawn_worker(context);
+            }
+            if should_notify {
+                shared.work.notify_all();
+            }
+        }
+    });
+
+    match visit_result {
+        Ok(VisitOutcome::Done) => {
+            if local_scanned > 0 {
+                shared.scanned.fetch_add(local_scanned, Ordering::Relaxed);
+            }
+            if local_excluded_folders > 0 {
+                shared
+                    .excluded_folders
+                    .fetch_add(local_excluded_folders, Ordering::SeqCst);
+            }
+            if local_excluded_files > 0 {
+                shared
+                    .excluded_files
+                    .fetch_add(local_excluded_files, Ordering::SeqCst);
+            }
+            outcome.track_scans(&scans);
+            Some(Ok((outcome, scans)))
+        }
+        Ok(VisitOutcome::Fallback) => None,
+        Err(err) if streamed_any => Some(Err(CoreError::Vfs(VfsError::Io {
+            message: err.to_string(),
+        }))),
+        Err(_) => {
+            // Defer error mapping (NotFound, NotADirectory, PermissionDenied)
+            // to `provider.list` so error types and messages match identically.
+            None
+        }
+    }
 }
 
 /// `dir`'s path below `root` as a `relative_path` prefix: its names joined
@@ -3039,25 +3616,50 @@ enum ScanVerdict {
 /// over-limit files — never hits, not even negative ones: a `not_contains`
 /// hit needs [`ContentScan::NotFound`], a complete read of valid text. A
 /// cancelled scan is simply not a hit (the walk is stopping).
-fn scan_file(context: &WalkContext, path: &VPath, read_buf: &mut [u8]) -> ScanVerdict {
+fn scan_file(context: &WalkContext, target: &ScanTarget, read_buf: &mut [u8]) -> ScanVerdict {
     let Some(matcher) = &context.content_matcher else {
         return ScanVerdict::Hit(None);
     };
     let negated = context.filters.content_negated;
     context.shared.content_reads.fetch_add(1, Ordering::SeqCst);
-    let scan = context
-        .provider
-        .read(path)
-        .map_err(CoreError::from)
-        .and_then(|mut handle| {
-            content_scan(
-                &mut handle,
-                matcher,
-                read_buf,
-                context.content_scan_limit,
-                || context.shared.cancelled(),
-            )
-        });
+    let opened_fast = match (&target.parent_handle, &target.name_wide) {
+        (Some(parent), Some(name_wide)) => parent.open_sequential_disk_file(name_wide),
+        _ => target
+            .os_path
+            .as_deref()
+            .and_then(helm_platform::find_fast::open_sequential_disk_file),
+    };
+    let scan = if let Some(opened) = opened_fast {
+        opened
+            .map_err(|err| {
+                CoreError::Vfs(VfsError::Io {
+                    message: err.to_string(),
+                })
+            })
+            .and_then(|mut file| {
+                content_scan_file(
+                    &mut file,
+                    matcher,
+                    read_buf,
+                    context.content_scan_limit,
+                    || context.shared.cancelled(),
+                )
+            })
+    } else {
+        context
+            .provider
+            .read(&target.path)
+            .map_err(CoreError::from)
+            .and_then(|mut handle| {
+                content_scan(
+                    &mut handle,
+                    matcher,
+                    read_buf,
+                    context.content_scan_limit,
+                    || context.shared.cancelled(),
+                )
+            })
+    };
     match scan {
         Err(err) => ScanVerdict::Skip(FindSkipReason::Unreadable, Some(err)),
         Ok(ContentScan::Matched(_)) if negated => ScanVerdict::Miss,
@@ -3192,14 +3794,11 @@ fn apply_deadlines(
     }
     let now = clock.now();
     let elapsed = now.saturating_duration_since(started);
-    let hit_count = lock_or_recover(&shared.hits).len();
+    let has_hits = shared.has_hits.load(Ordering::Relaxed);
 
     // Slow is UI feedback only — recursive walks often exceed listing's
     // slow_after before the first match.
-    if hit_count == 0
-        && elapsed >= policy.slow_after
-        && shared.phase() == EnumerationPhase::Streaming
-    {
+    if !has_hits && elapsed >= policy.slow_after && shared.phase() == EnumerationPhase::Streaming {
         shared.set_phase(EnumerationPhase::Slow);
     }
     // Intentionally do NOT apply listing's stall threshold (zero hits past

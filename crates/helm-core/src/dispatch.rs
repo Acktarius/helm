@@ -5403,6 +5403,13 @@ pub fn to_api_event(tagged: TaggedEvent) -> Option<Event> {
             tab,
             generation,
         }),
+        TaggedEvent::FindUpdated {
+            session,
+            generation,
+        } => Some(Event::FindUpdated {
+            session,
+            generation,
+        }),
     }
 }
 

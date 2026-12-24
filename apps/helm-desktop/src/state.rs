@@ -574,6 +574,16 @@ impl ShellState {
         self.engine.clone()
     }
 
+    /// Sync watched tabs with active/settled bulk operations (coarse watch
+    /// mode entry on `Running` and single rescan on terminal transitions).
+    pub(crate) fn sync_watched_tabs(&self) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.workspace.sync_watched_tabs();
+    }
+
     /// Whether any `file.create`-and-open job still needs workspace
     /// reconciliation before `Query::Job` / `Query::Jobs` can bypass the lock.
     pub(crate) fn has_pending_create_edits(&self) -> bool {

@@ -169,6 +169,19 @@ export interface QueueStore {
   runRedo: () => Promise<boolean>;
   /** Invalidate from `JobUpdated`: Jobs + Job + Undo; JobErrors only if already visible. */
   onJobUpdated: (jobId: number) => Promise<void>;
+  /**
+   * Apply a desktop-pushed job snapshot (`helm://job-snapshot`) synchronously
+   * so `ActivityRow` and undo state update in zero IPC round-trips.
+   */
+  applyJobSnapshot: (snapshot: {
+    job_id: number;
+    generation: number;
+    job: JobInfo | null;
+    summary: QueueSummary;
+    undo: UndoInfo;
+  }) => void;
+  /** True when `applyJobSnapshot` already applied `generation` for `jobId`. */
+  wasJobSnapshotApplied: (jobId: number, generation?: number) => boolean;
   pauseJob: (id: number) => Promise<void>;
   resumeJob: (id: number) => Promise<void>;
   resumeRecoveredJob: (id: number) => Promise<void>;
@@ -230,6 +243,7 @@ export function createQueueStore(deps: {
   const [fileOutcomeBaseById, setFileOutcomeBaseById] = createSignal<Record<number, number>>({});
   /** Job ids for which the errors view has been opened (failures visible). */
   const visibleErrors = new Set<number>();
+  const lastPushedJobGen = new Map<number, number>();
   const conflict = createConflictFocus();
 
   function dropFileOutcomes(id: number): void {
@@ -619,6 +633,95 @@ export function createQueueStore(deps: {
     }
   }
 
+  function wasJobSnapshotApplied(jobId: number, generation?: number): boolean {
+    if (generation === undefined) return false;
+    const applied = lastPushedJobGen.get(jobId);
+    return applied !== undefined && applied >= generation;
+  }
+
+  function applyJobSnapshot(snapshot: {
+    job_id: number;
+    generation: number;
+    job: JobInfo | null;
+    summary: QueueSummary;
+    undo: UndoInfo;
+  }): void {
+    const jobId = snapshot.job_id;
+    const prevApplied = lastPushedJobGen.get(jobId);
+    if (prevApplied !== undefined && snapshot.generation < prevApplied) return;
+    lastPushedJobGen.set(jobId, snapshot.generation);
+
+    const updated = snapshot.job;
+    const knownInList = jobs().some((entry) => entry.id === jobId);
+    let nextJobs: JobInfo[] | undefined;
+
+    batch(() => {
+      setQueueSummary(snapshot.summary);
+      setUndo(snapshot.undo);
+      setJobById((prev) => ({ ...prev, [jobId]: updated }));
+      if (updated != null) {
+        if (knownInList) {
+          nextJobs = jobs().map((entry) => (entry.id === jobId ? updated : entry));
+        } else {
+          nextJobs = [updated, ...jobs()];
+        }
+        setJobs(nextJobs);
+        conflict.observe(nextJobs);
+        setActiveWindow((prev) =>
+          prev
+            ? {
+                ...prev,
+                jobs: prev.jobs.map((entry) => (entry.id === jobId ? updated : entry)),
+              }
+            : prev,
+        );
+      }
+      setPendingActions((prev) => {
+        const current = prev[jobId];
+        if (!current || current.error) return prev;
+        const next = { ...prev };
+        delete next[jobId];
+        return next;
+      });
+    });
+
+    const tasks: Promise<unknown>[] = [];
+    if (panelOpen()) {
+      const active = activeWindow();
+      if (active !== undefined) {
+        tasks.push(refreshQueueWindow("Active", 0, Math.max(active.jobs.length, ACTIVE_PAGE_SIZE)));
+      }
+      const history = historyWindow();
+      if (history !== undefined) {
+        tasks.push(reloadHistoryKeepingDepth());
+      }
+      if (jobId in transferDetailById()) {
+        tasks.push(refreshTransferDetail(jobId));
+      }
+    }
+    if (visibleErrors.has(jobId)) {
+      tasks.push(refreshJobErrors(jobId, errorsById()[jobId]?.offset));
+    }
+    const details = detailsJobId();
+    if (details === jobId) {
+      if (!(panelOpen() && jobId in transferDetailById())) {
+        tasks.push(refreshTransferDetail(details));
+      }
+      const outcomes = fileOutcomeById()[details];
+      if (outcomes !== undefined) {
+        tasks.push(refreshFileOutcomeWindow(details, 0, Math.max(outcomes.rows.length, 1)));
+      }
+    }
+    if (tasks.length > 0) {
+      void Promise.all(tasks).catch(() => undefined);
+    }
+    if (updated != null && !isActiveJob(updated.state)) {
+      void Promise.resolve(deps.onTerminalJob?.(updated, () => loadTransferDetail(jobId))).catch(
+        () => undefined,
+      );
+    }
+  }
+
   async function onJobUpdated(jobId: number): Promise<void> {
     const prevJob = jobById()[jobId] ?? jobs().find((entry) => entry.id === jobId);
     const knownInList = jobs().some((entry) => entry.id === jobId);
@@ -851,6 +954,8 @@ export function createQueueStore(deps: {
     runUndo,
     runRedo,
     onJobUpdated,
+    applyJobSnapshot,
+    wasJobSnapshotApplied,
     pauseJob: (id) => send({ PauseJob: { job: id } }),
     resumeJob: (id) => send({ ResumeJob: { job: id } }),
     resumeRecoveredJob: (id) => send({ ResumeRecovered: { job: id } }),

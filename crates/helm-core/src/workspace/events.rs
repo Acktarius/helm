@@ -169,6 +169,12 @@ pub enum TaggedEvent {
         tab: TabId,
         generation: u64,
     },
+    /// A find session landed hits or settled. Invalidation-only: consumers
+    /// recover status and bounded pages via `Query::FindStatus` / `Query::FindResults`.
+    FindUpdated {
+        session: u64,
+        generation: u64,
+    },
 }
 
 impl TaggedEvent {
@@ -188,7 +194,8 @@ impl TaggedEvent {
             | Self::SpaceUsageChanged { .. }
             | Self::FileColorsChanged { .. }
             | Self::EditSessionsChanged { .. }
-            | Self::FolderTreeChanged { .. } => None,
+            | Self::FolderTreeChanged { .. }
+            | Self::FindUpdated { .. } => None,
             Self::ProjectPlacesChanged { pane, .. } => Some(*pane),
         }
     }
@@ -211,7 +218,8 @@ impl TaggedEvent {
             | Self::SpaceUsageChanged { .. }
             | Self::FileColorsChanged { .. }
             | Self::EditSessionsChanged { .. }
-            | Self::FolderTreeChanged { .. } => None,
+            | Self::FolderTreeChanged { .. }
+            | Self::FindUpdated { .. } => None,
         }
     }
 }
@@ -549,7 +557,8 @@ mod tests {
             | TaggedEvent::SpaceUsageChanged { generation }
             | TaggedEvent::EditSessionsChanged { generation }
             | TaggedEvent::FolderTreeChanged { generation, .. }
-            | TaggedEvent::TrashUpdated { generation, .. } => *generation,
+            | TaggedEvent::TrashUpdated { generation, .. }
+            | TaggedEvent::FindUpdated { generation, .. } => *generation,
             TaggedEvent::FileColorsChanged { .. } => panic!("the fixture only pumps listings"),
         });
 

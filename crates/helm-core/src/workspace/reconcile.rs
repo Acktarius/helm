@@ -1237,12 +1237,106 @@ impl Workspace {
     /// - When a bulk job settles on a watched tab's folder, schedule one
     ///   in-place background rescan to guarantee consistency after coarse mode
     ///   or OS watcher buffer overflow.
+    ///
+    /// Called both from workspace reconciliation and on job state transitions
+    /// so coarse watch mode engages before bulk file mutations start and exits
+    /// promptly once the job settles.
+    pub fn sync_watched_tabs(&mut self) {
+        self.sync_watched_tabs_for_jobs();
+    }
+
+    /// Compute directly-mutated folder targets for a bulk deferred job
+    /// (`>= 64` top-level items) without cloning the request's item list.
+    pub(crate) fn bulk_watch_targets(request: &helm_ops::JobRequest) -> Vec<VPath> {
+        const BULK_WATCH_THRESHOLD: usize = 64;
+        let mut folders: Vec<VPath> = Vec::new();
+        let mut push_unique = |path: VPath| {
+            if !folders.contains(&path) {
+                folders.push(path);
+            }
+        };
+        let parent_of = |path: &VPath| {
+            path.segments()
+                .split_last()
+                .map(|(_, prefix)| VPath::from_segments(prefix.to_vec()))
+        };
+        match request {
+            helm_ops::JobRequest::TransferChildren {
+                operation,
+                parent,
+                names,
+                destination,
+            } if names.len() >= BULK_WATCH_THRESHOLD => {
+                push_unique(destination.clone());
+                if *operation == helm_api::TransferOperation::Move {
+                    push_unique(parent.clone());
+                }
+            }
+            helm_ops::JobRequest::DeleteChildren { parent, names, .. }
+            | helm_ops::JobRequest::TrashChildren { parent, names }
+                if names.len() >= BULK_WATCH_THRESHOLD =>
+            {
+                push_unique(parent.clone());
+            }
+            helm_ops::JobRequest::Copy {
+                sources,
+                destination,
+            } if sources.len() >= BULK_WATCH_THRESHOLD => {
+                push_unique(destination.clone());
+            }
+            helm_ops::JobRequest::Move {
+                sources,
+                destination,
+            } if sources.len() >= BULK_WATCH_THRESHOLD => {
+                push_unique(destination.clone());
+                for source in sources {
+                    if let Some(parent) = parent_of(source) {
+                        push_unique(parent);
+                    }
+                }
+            }
+            helm_ops::JobRequest::Delete { targets, .. }
+            | helm_ops::JobRequest::Trash { targets }
+                if targets.len() >= BULK_WATCH_THRESHOLD =>
+            {
+                for target in targets {
+                    if let Some(parent) = parent_of(target) {
+                        push_unique(parent);
+                    }
+                }
+            }
+            _ => {}
+        }
+        folders
+    }
+
+    /// Record pre-extracted bulk folder targets for a newly submitted deferred
+    /// job while it is still `Preparing`, immediately enabling coarse watch
+    /// mode before the worker begins mutating files.
+    pub(crate) fn record_preparing_bulk_watch_targets(&mut self, job: JobId, folders: Vec<VPath>) {
+        if !folders.is_empty() {
+            if self.preparing_bulk_watch_targets.len() >= MAX_CAPTURED_OPERATIONS {
+                self.preparing_bulk_watch_targets.remove(0);
+            }
+            self.preparing_bulk_watch_targets.push((job, folders));
+            self.sync_watched_tabs_for_jobs();
+        }
+    }
+
     fn sync_watched_tabs_for_jobs(&mut self) {
         const BULK_WATCH_THRESHOLD: u64 = 64;
 
         let Some(engine) = self.engine.as_ref() else {
             return;
         };
+        self.preparing_bulk_watch_targets.retain(|(job_id, _)| {
+            engine.job(*job_id).is_some_and(|summary| {
+                matches!(
+                    summary.state,
+                    helm_ops::JobState::Queued | helm_ops::JobState::Running
+                )
+            })
+        });
         let mut watched: Vec<(PaneSide, usize, VPath, bool)> = Vec::new();
         for side in [PaneSide::Left, PaneSide::Right] {
             for (index, tab) in self.column(side).tabs().iter().enumerate() {
@@ -1278,6 +1372,19 @@ impl Workspace {
         for idx in active {
             if let Some(slot) = active_flags.get_mut(idx) {
                 *slot = true;
+            }
+        }
+        if !self.preparing_bulk_watch_targets.is_empty() {
+            for (idx, (_, _, path, _)) in watched.iter().enumerate() {
+                if self
+                    .preparing_bulk_watch_targets
+                    .iter()
+                    .any(|(_, folders)| folders.iter().any(|folder| folder == path))
+                {
+                    if let Some(slot) = active_flags.get_mut(idx) {
+                        *slot = true;
+                    }
+                }
             }
         }
         let mut already_rescanned = vec![false; watched.len()];
@@ -2883,6 +2990,94 @@ mod tab_lifetime_tests {
                 .session()
                 .generation(),
             gen_before_extract
+        );
+    }
+
+    #[test]
+    fn bulk_deferred_job_engages_coarse_watch_immediately_and_clears_on_settlement() {
+        let mut builder = FakeVfs::builder().dir("/src").dir("/dst");
+        for i in 0..70 {
+            builder = builder.file_with_content(&format!("/src/f{i:03}.txt"), b"x".to_vec());
+        }
+        let vfs = Arc::new(builder.build());
+        let _watch_src = vfs.watch_script(&vpath("/src"));
+        let _watch_dst = vfs.watch_script(&vpath("/dst"));
+        let mut mounts = helm_vfs::MountTable::new();
+        mounts.mount(vpath("/"), vfs.clone());
+        let mut ws = Workspace::new(mounts, vpath("/src"), vpath("/dst")).unwrap();
+        let engine = Arc::new(helm_ops::Engine::new(vfs, ws.job_event_sink()));
+        ws.attach_engine(engine.clone());
+        let left_tab = ws.column(PaneSide::Left).active().id();
+        let right_tab = ws.column(PaneSide::Right).active().id();
+        wait_rescan_done(&mut ws);
+
+        // Small (< 64 item) job does not enter preparing_bulk_watch_targets.
+        let small_req = helm_ops::JobRequest::Copy {
+            sources: vec![vpath("/src/f000.txt")],
+            destination: vpath("/dst"),
+        };
+        let small_targets = Workspace::bulk_watch_targets(&small_req);
+        let small_job = engine
+            .submit(helm_ops::JobSpec::new(
+                small_req,
+                helm_ops::ConflictPolicy::Fail,
+            ))
+            .expect("submit small copy");
+        ws.record_preparing_bulk_watch_targets(small_job, small_targets);
+        assert!(ws.preparing_bulk_watch_targets.is_empty());
+        assert_eq!(engine.wait(small_job), Some(JobState::Completed));
+
+        // Bulk (>= 64 items) job engages coarse_watch immediately on the
+        // watched destination tab when noted, even before worker runs, and
+        // drops it on sync after settlement.
+        let names: Vec<VfsName> = (0..70)
+            .map(|i| VfsName::from(format!("f{i:03}.txt")))
+            .collect();
+        let bulk_req = helm_ops::JobRequest::TransferChildren {
+            operation: helm_api::TransferOperation::Copy,
+            parent: vpath("/src"),
+            names: names.into(),
+            destination: vpath("/dst"),
+        };
+        let bulk_targets = Workspace::bulk_watch_targets(&bulk_req);
+        let bulk_job = engine
+            .submit(helm_ops::JobSpec::new(
+                bulk_req,
+                helm_ops::ConflictPolicy::Overwrite,
+            ))
+            .expect("submit bulk copy");
+        ws.record_preparing_bulk_watch_targets(bulk_job, bulk_targets);
+        assert!(
+            ws.find_tab(right_tab)
+                .unwrap()
+                .file()
+                .unwrap()
+                .session()
+                .is_coarse_watch()
+                || engine.job(bulk_job).is_some_and(|j| j.state.is_terminal()),
+            "watched destination tab must enable coarse_watch while bulk job is active"
+        );
+        assert!(
+            !ws.find_tab(left_tab)
+                .unwrap()
+                .file()
+                .unwrap()
+                .session()
+                .is_coarse_watch(),
+            "read-only copy source tab must not enter coarse_watch"
+        );
+
+        assert_eq!(engine.wait(bulk_job), Some(JobState::Completed));
+        ws.sync_watched_tabs();
+        assert!(ws.preparing_bulk_watch_targets.is_empty());
+        assert!(
+            !ws.find_tab(right_tab)
+                .unwrap()
+                .file()
+                .unwrap()
+                .session()
+                .is_coarse_watch(),
+            "coarse_watch must clear once the bulk job settles"
         );
     }
 }

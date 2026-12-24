@@ -66,6 +66,15 @@ pub use sftp_conn::{
 };
 pub use vpath::{relative_link_text, VPath, VPathError};
 
+/// Returns `true` when a local directory entry is a Helm-owned internal
+/// staging or undo artifact that [`LocalProvider::list`] hides from listings
+/// and recursive searches.
+pub fn is_hidden_local_internal_entry(dir: &std::path::Path, name: &std::ffi::OsStr) -> bool {
+    local_write::is_staging_name(name)
+        || (local_undo::is_internal_name(name)
+            && local_undo::is_owned_internal_path(&dir.join(name)))
+}
+
 #[cfg(test)]
 mod provider_tests {
     use super::*;
