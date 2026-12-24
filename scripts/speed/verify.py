@@ -1,6 +1,7 @@
 """Check the measurements themselves: is every copied file identical, and does the disk agree with the measured time?
 python verify.py [tool,tool]"""
 from measure import *
+from measure import _k
 import hashlib,threading
 def watch(d,stop,out):   # own process: when did the first and last change below a folder happen (same clock as the tests)
     h=win32file.CreateFile(d,1,7,None,3,win32con.FILE_FLAG_BACKUP_SEMANTICS,None); T=[None,None]

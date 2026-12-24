@@ -159,6 +159,37 @@ Same Windows 10 VMware guest, NTFS, Safe mode with undo, `helm-cli` start to end
 - What one Windows call costs here: folder attributes 45 µs, open + close a file 50 µs, open + read + close 77 µs, the path of an open file 22 µs. Count calls per file, not bytes.
 - More workers are slower on NTFS: a tree copy is fastest with 3 (8 take twice as long), one folder with 4, deleting with 3, checking files before an undo with 3.
 
+### 1.9 Groups, folders side by side and native search (2026-12-24, [ADR-0216](adr/0216-replace-merge-and-undo-in-groups.md), [ADR-0217](adr/0217-search-local-folders-natively-and-announce-hits.md))
+
+Same computer, Safe mode with undo, files of 5 KB, medians. "Before" is `9cc5c841d`. The full comparison with other tools: [report](reports/speed-comparison-2026-12-24.html).
+
+| Workload | Core before | Core after | App before | App after | Best other tool |
+|---|---:|---:|---:|---:|---:|
+| Copy 5,000 files, one folder | 1.39 s | **1.05 s** | 1.49 s | **1.29 s** | `robocopy /MT:8` 2.18 s |
+| Copy 5,000 files, 100 marked folders | 3.37 s | **0.99 s** | 3.40 s | **1.07 s** | `robocopy /MT:8` 2.18 s |
+| Move 2,000 files on one drive | 1.20 s | **1.02 s** | 1.32 s | **1.10 s** | `move` 1.07 s |
+| Move 100 marked folders to another drive | 5.86 s | **1.44 s** | 6.24 s | **1.76 s** | `robocopy /MT:8` 2.98 s |
+| Delete 5,000 files for good | 1.04 s | **0.42 s** | 1.20 s | **0.55 s** | `rmdir` 0.98 s |
+| Undo a copy of 5,000 files | 3.13 s | **1.11 s** | 3.27 s | **1.43 s** | — |
+| Undo a move of 5,000 files between drives | 6.87 s | **4.11 s** | 6.98 s | **4.16 s** | — |
+| Names in 100,000 files | 0.05 s | 0.05 s | 0.43 s | **0.14 s** | Everything's index 0.09 s |
+| Text in 5,965 files | 0.27 s | about 0.3 s | 0.46 s | **0.34 s** | `rg` 16 0.36 s |
+| Create / unpack a ZIP (`helm-cli`, app) | 0.91 / 3.13 s | **0.38 / 1.05 s** | 0.99 / 3.24 s | **0.42 / 1.11 s** | 7-Zip store 0.53 s / `tar` 1.81 s |
+
+Replacing files that exist, and undoing it (`robocopy` keeps nothing to undo):
+
+| Workload | Before | After | Undo before | Undo after |
+|---|---:|---:|---:|---:|
+| Copy over 2,000 files in one folder | 17.8 s | **2.7 s** | 6.9 s | **3.7 s** |
+| Copy over 5,000 files in 100 folders | 43.0 s | **4.9 s** | 15.9 s | **5.0 s** |
+| Move over 2,000 files in one folder | 18.2 s | **3.3 s** | 9.8 s | **5.6 s** |
+
+- **The file steps are at the floor.** The bare Windows calls for copying the 5,000 files take 0.65–0.93 s here, with nothing recorded and no progress. Fast mode no longer helps.
+- **One thread per folder.** Two threads that change one folder wait for each other inside NTFS: renaming 2,000 files takes 0.9 s with one and over 10 s with two. Spread threads over folders.
+- **Short 8.3 names cost about 30 %** when small files are created on a drive that still makes them. Check with `fsutil 8dot3name query S:`. Helm does not change this Windows setting.
+- **Do not hand out search files in groups.** It saves processor time and loses elapsed time, because results wait for the slowest file of a group.
+- **Compare tools of the same version.** `rg` 16 and `fd` 10.5 need almost twice as long for names as `rg` 15 and `fd` 10.4, while `rg` 16 is faster at text.
+
 ## 2. Sequenced roadmap
 
 Every phase keeps P1–P4 intact: staged atomic publish, no-replace rename, journal intent-before-write, undo proofs, cancel, and bounded frontend windows.

@@ -1,7 +1,7 @@
 # Speed comparison with other file tools
 
 Times Helm (core and desktop) against command-line tools and other file managers, on the same files.
-The first results: [docs/reports/speed-comparison-2026-12-23.html](../../docs/reports/speed-comparison-2026-12-23.html).
+The latest results: [docs/reports/speed-comparison-2026-12-24.html](../../docs/reports/speed-comparison-2026-12-24.html).
 Windows only. Needs Python 3.12 with `pywin32`, Node, 7-Zip, 8 GB free on the measured drive,
 and `npm ci` done in `apps/helm-desktop/frontend` (it brings `playwright-core`).
 
@@ -14,7 +14,7 @@ cargo build --release -p helm-desktop --features tauri/custom-protocol
 python measure.py copy-tree helm 3    # one job, only Helm, 3 rounds (about a minute)
 python measure.py all                 # everything, about 3 hours on a quiet computer
 python verify.py                      # are the copies identical, and does the disk agree with the times?
-python report.py results.jsonl --before ../../docs/reports/speed-data/2026-12-23.jsonl
+python report.py results.jsonl --before ../../docs/reports/speed-data/2026-12-24.jsonl
 python report.py results.jsonl --page out.html notes.html
 ```
 

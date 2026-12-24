@@ -20,6 +20,7 @@ A name search in 100,000 files took the core about 70 ms and the desktop app 430
 3. **Both ways must find the same.** A test runs both over one real folder tree with links, locked, hidden and empty files, ignore rules and text across buffer borders, and compares hits, order, skipped items and counts.
 4. **The core announces a search that has news** with `Event::FindUpdated { session, generation }`. Like the other events (ADR-0010) it carries no results: a frontend that misses one asks again. The timer stays as the fallback.
 5. **Literal text is found with `memchr`**, which was already in the build through other crates.
+6. **Each file goes to the next free worker, and folders are found while files are read.** A worker that took eight files at once made everything after them wait: the same search took 0.34 s instead of about 0.26 s. Subfolders are numbered as soon as the folders before them are listed. Hits still appear in walk order.
 
 ## Alternatives considered
 

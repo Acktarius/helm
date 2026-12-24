@@ -24,7 +24,7 @@ def tool(name):
     if name=='tc': run(Z,'x','-y','-o'+pk+'/sfx',f); run(Z,'x','-y','-o'+d,pk+'/sfx/INSTALL.CAB')
     elif name=='fastcopy': run(f,'/SILENT','/EXTRACT64','/DIR='+W(pk+'/x'))
     elif name=='teracopy':
-        run(f,'/extract:'+W(pk+'/msi')); m=[os.path.join(r,x) for r,_,F in os.walk(pk+'/msi') for x in F if x.lower().endswith('.msi')]
+        run(f,'/extract:'+W(pk+'/msi')); m=[os.path.join(r,x) for r,_,F in os.walk(pk) for x in F if x.lower().endswith('.msi')]
         m=[x for x in m if 'x64' in x.lower()] or m; subprocess.run(f'msiexec /a "{W(m[0])}" /qn TARGETDIR="{W(pk)}\\x"',check=True)
     else: run(Z,'x','-y','-o'+d,f)
     if not os.path.exists(f'{d}/{proof}'):   # packed inside a versioned folder
