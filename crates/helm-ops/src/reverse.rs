@@ -175,7 +175,8 @@ pub enum ReverseExecutionMode {
 }
 
 /// Most finished inverse items whose checkpoints one durable journal write
-/// covers, and so the most a power cut can make a resumed undo look at again.
+/// covers, and so the most a power cut can make a resumed undo look at again,
+/// apart from the second half of a pair that starts at the end ([`window`]).
 /// A killed process loses none: the records are written, only not flushed.
 pub(crate) const REVERSE_SYNC_EVERY: usize = 64;
 
@@ -221,6 +222,17 @@ pub(crate) fn completes(before: &ReversePlanItem, item: &ReversePlanItem) -> boo
             ReversePlanItem::RestoreReplaced { target, result_relocated_first: true, .. },
         ) if source == target
     )
+}
+
+/// How many of the leading `items` to run next: those that are [`independent`],
+/// without half a pair at the end. One pair is taken whole, even beyond `most`: a
+/// stop between its halves would leave a name empty.
+pub(crate) fn window(items: &[ReversePlanItem], most: usize) -> usize {
+    match independent(items, most) {
+        cut if cut >= items.len() || !completes(&items[cut - 1], &items[cut]) => cut,
+        1 => 2,
+        cut => cut - 1,
+    }
 }
 
 /// How many of the leading `items`, `most` at the most, can run side by side:
@@ -1509,6 +1521,11 @@ mod move_order_tests {
         assert!(completes(&items[0], &items[1]) && !completes(&items[1], &items[2]));
         // Half a pair on its own is still work of its own.
         assert_eq!(independent(&items[1..], 64), 64);
+        // A window holds whole pairs, also when it has room for one half only.
+        assert_eq!(window(&items, 63), 62);
+        assert_eq!(window(&items, 1), 2);
+        assert_eq!(window(&items[1..], 1), 1);
+        assert_eq!(window(&items, 80), 80);
         // The same place twice is not.
         let twice = [&items[..2], &items[..2]].concat();
         assert_eq!(independent(&twice, 64), 2);

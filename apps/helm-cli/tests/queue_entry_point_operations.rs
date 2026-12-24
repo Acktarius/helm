@@ -114,28 +114,25 @@ fn state(session: &mut QueueSession, job: JobId) -> JobState {
 
 /// A copy with a directory source (so the plan carries a non-file-shaped
 /// `EnsureDir` item, `crates/helm-ops/src/plan.rs::scan_copy_to`) plus a
-/// deterministic collision, parked mid-job at the item boundary. `sub/` and
-/// `a.txt` settle before the park; `b.txt` is the collision.
+/// deterministic collision, parked mid-job at the item boundary. `a.txt` and
+/// `sub/inner.txt` settle before the park; `sub/lab.txt` is the collision. Files
+/// of one depth are copied together, the upper ones first.
 fn parked_mixed_copy(dir: &TempDir) -> (PathBuf, JobId, QueueSession) {
     put(&dir.path().join("src/sub/inner.txt"), b"nested-payload");
     put(&dir.path().join("src/a.txt"), b"alpha-payload");
-    put(&dir.path().join("src/b.txt"), b"bravo-mine");
-    put(&dir.path().join("dst/b.txt"), b"bravo-theirs");
+    put(&dir.path().join("src/sub/lab.txt"), b"bravo-mine");
+    put(&dir.path().join("dst/sub/lab.txt"), b"bravo-theirs");
     let queue = queue_dir(dir);
     let mut session = QueueSession::open(Some(&queue)).expect("the queue must open");
     let job = session
         .submit_copy(
-            &[
-                dir.path().join("src/sub"),
-                dir.path().join("src/a.txt"),
-                dir.path().join("src/b.txt"),
-            ],
+            &[dir.path().join("src/sub"), dir.path().join("src/a.txt")],
             &dir.path().join("dst"),
             ConflictPolicy::Ask,
             false,
         )
         .expect("the submission must be accepted");
-    until("the job to park on b.txt", || {
+    until("the job to park on lab.txt", || {
         state(&mut session, job) == JobState::AwaitingDecision
     });
     (queue, job, session)
@@ -170,13 +167,13 @@ fn a_controlled_copy_shows_independent_counters_at_the_parked_boundary() {
     assert_eq!(
         (info.progress.items_done, info.progress.items_total),
         (3, 4),
-        "3 plan items (EnsureDir sub, inner.txt, a.txt) have settled of 4 \
-         (+ b.txt) — the plan-item counter"
+        "3 plan items (EnsureDir sub, a.txt, inner.txt) have settled of 4 \
+         (+ lab.txt) — the plan-item counter"
     );
     assert!(
         info.parked_on
             .as_ref()
-            .is_some_and(|conflict| conflict.target.as_str().ends_with("b.txt")),
+            .is_some_and(|conflict| conflict.target.as_str().ends_with("lab.txt")),
         "the blocked path is named by parked_on, got: {:?}",
         info.parked_on
     );
@@ -198,7 +195,7 @@ fn a_controlled_copy_shows_independent_counters_at_the_parked_boundary() {
             detail.file_outcomes.split_known,
         ),
         (2, 0, 0, 1, true),
-        "inner.txt and a.txt succeeded (2), b.txt is still pending (1) — the \
+        "a.txt and inner.txt succeeded (2), lab.txt is still pending (1) — the \
          file-only counter, independent of and unequal to the 3/4 plan-item \
          counter above"
     );
@@ -228,6 +225,20 @@ fn bounded_file_outcome_windows_are_honored_and_oversize_requests_share_the_type
             transferred,
             total,
         } => {
+            assert!(path.as_str().ends_with("a.txt"));
+            assert_eq!(result, &helm_api::FileOutcomeResult::Succeeded);
+            assert_eq!(transferred, &helm_api::WorkTotal::Known(a_len));
+            assert_eq!(total, &helm_api::WorkTotal::Known(a_len));
+        }
+        other => panic!("expected the first settled row to be a.txt, got {other:?}"),
+    }
+    match &window.rows[1] {
+        helm_api::FileOutcomeRow::Settled {
+            path,
+            result,
+            transferred,
+            total,
+        } => {
             assert!(path.as_str().ends_with("inner.txt"));
             assert_eq!(result, &helm_api::FileOutcomeResult::Succeeded);
             assert_eq!(
@@ -237,32 +248,18 @@ fn bounded_file_outcome_windows_are_honored_and_oversize_requests_share_the_type
             );
             assert_eq!(total, &helm_api::WorkTotal::Known(inner_len));
         }
-        other => panic!("expected the first settled row to be inner.txt, got {other:?}"),
-    }
-    match &window.rows[1] {
-        helm_api::FileOutcomeRow::Settled {
-            path,
-            result,
-            transferred,
-            total,
-        } => {
-            assert!(path.as_str().ends_with("a.txt"));
-            assert_eq!(result, &helm_api::FileOutcomeResult::Succeeded);
-            assert_eq!(transferred, &helm_api::WorkTotal::Known(a_len));
-            assert_eq!(total, &helm_api::WorkTotal::Known(a_len));
-        }
-        other => panic!("expected the second settled row to be a.txt, got {other:?}"),
+        other => panic!("expected the second settled row to be inner.txt, got {other:?}"),
     }
     match &window.rows[2] {
         helm_api::FileOutcomeRow::Pending { path, total } => {
-            assert!(path.as_str().ends_with("b.txt"));
+            assert!(path.as_str().ends_with("lab.txt"));
             assert_eq!(
                 total,
                 &helm_api::WorkTotal::Known(b_len),
                 "a pending row's total is the plan's own known size, not a live current_item guess"
             );
         }
-        other => panic!("expected the pending row to be b.txt, got {other:?}"),
+        other => panic!("expected the pending row to be lab.txt, got {other:?}"),
     }
 
     let refused = session
@@ -448,7 +445,7 @@ fn a_reopened_queue_reports_volatile_detail_unavailable_without_resuming() {
         .expect("the durable collision remains")
         .target
         .as_str()
-        .ends_with("b.txt"));
+        .ends_with("lab.txt"));
 
     let detail = later
         .detail(job)
@@ -475,10 +472,10 @@ fn a_reopened_queue_reports_volatile_detail_unavailable_without_resuming() {
         "must not claim the live succeeded count it never observed"
     );
 
-    // The two files that had actually settled (inner.txt, a.txt) are
+    // The two files that had actually settled (a.txt, inner.txt) are
     // structurally known to exist (`files_settled_total` survives from the
     // journal cursor) but their per-row detail was never durable — `Expired`,
-    // not a fabricated `Settled`/`Pending`. The still-pending b.txt is a
+    // not a fabricated `Settled`/`Pending`. The still-pending lab.txt is a
     // structural fact of the recovered plan, so it is still named correctly.
     let window = later
         .file_outcome_window(job, 0, 128)
@@ -486,28 +483,28 @@ fn a_reopened_queue_reports_volatile_detail_unavailable_without_resuming() {
     assert_eq!(window.total, 3);
     assert!(
         matches!(window.rows[0], helm_api::FileOutcomeRow::Expired),
-        "row 0 (inner.txt, settled by the process that is gone) must be \
+        "row 0 (a.txt, settled by the process that is gone) must be \
          Expired, got {:?}",
         window.rows[0]
     );
     assert!(
         matches!(window.rows[1], helm_api::FileOutcomeRow::Expired),
-        "row 1 (a.txt, settled by the process that is gone) must be \
+        "row 1 (inner.txt, settled by the process that is gone) must be \
          Expired, got {:?}",
         window.rows[1]
     );
     match &window.rows[2] {
         helm_api::FileOutcomeRow::Pending { path, total } => {
-            assert!(path.as_str().ends_with("b.txt"));
+            assert!(path.as_str().ends_with("lab.txt"));
             assert_eq!(
                 total,
                 &helm_api::WorkTotal::Known(b"bravo-mine".len() as u64),
                 "a recovered session still knows the pending item's size from the live plan"
             );
         }
-        other => panic!("expected b.txt to still report Pending, got {other:?}"),
+        other => panic!("expected lab.txt to still report Pending, got {other:?}"),
     }
 
-    // And nothing here resumed anything: b.txt (never resolved) is untouched.
-    assert_eq!(read(&dir.path().join("dst/b.txt")), b"bravo-theirs");
+    // And nothing here resumed anything: lab.txt (never resolved) is untouched.
+    assert_eq!(read(&dir.path().join("dst/sub/lab.txt")), b"bravo-theirs");
 }

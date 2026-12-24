@@ -2981,10 +2981,7 @@ impl LocalProvider {
         let (real_from, real_to) = (bound_root.resolve(from).ok()?, bound_root.resolve(to).ok()?);
         let (entry, _, current) = helm_platform::fs_no_follow::open_for_rename(&real_from).ok()?;
         let current = current.filter(|id| id[0] == bound_root.accepted_directory.device)?;
-        if !same_relocated_entry(&windows_relocation_token(current), identity)
-            || !helm_platform::fs_no_follow::opened_in_place(&entry, &real_from)
-            || !bound_root.strong_path_supported(to)
-        {
+        if !same_relocated_entry(&windows_relocation_token(current), identity) {
             return None;
         }
         let _folders = RenamingFolders::wait_for(real_from.parent()?, real_to.parent()?);
@@ -2992,6 +2989,12 @@ impl LocalProvider {
         // it takes a free name only.
         let _guard = self.lock_mutations_shared().ok()?;
         bound_root.revalidate().ok()?;
+        // Not before the waits: another job can put a link in the way meanwhile.
+        if !helm_platform::fs_no_follow::opened_in_place(&entry, &real_from)
+            || !bound_root.strong_path_supported(to)
+        {
+            return None;
+        }
         helm_platform::rename_open_handle_no_replace(&entry, &real_to).ok()
     }
 
@@ -6192,6 +6195,44 @@ mod tests {
 
         assert_eq!(entries.len(), names.len());
         assert_eq!(ENTRY_METADATA_LOOKUPS.get() - lookups_before, entries.len());
+    }
+
+    /// Another job can change the folders on the way while an undo waits for
+    /// its turn.
+    #[cfg(windows)]
+    #[test]
+    fn a_waiting_relocation_does_not_follow_a_junction_put_in_its_way() {
+        let temp = tempfile::tempdir().unwrap();
+        let (there, elsewhere) = (temp.path().join("there"), temp.path().join("elsewhere"));
+        fs::create_dir(&there).unwrap();
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(temp.path().join("moved.txt"), b"content").unwrap();
+        let provider = LocalProvider::new(temp.path().to_path_buf());
+        let (moved, original) = (vp("/moved.txt"), vp("/there/original.txt"));
+        let identity = provider.capture_relocation_identity(&moved).unwrap();
+        let tag = UndoBackupTag::new("waiting-relocation").unwrap();
+
+        let other_job = provider.lock_mutations().unwrap();
+        std::thread::scope(|scope| {
+            let undo = scope.spawn(|| {
+                provider.relocate_if_identity_matches(&moved, &original, &identity, &tag)
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            fs::remove_dir(&there).unwrap();
+            let made = std::process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/J", "there", "elsewhere"])
+                .current_dir(temp.path())
+                .output()
+                .unwrap();
+            assert!(made.status.success());
+            drop(other_job);
+            assert!(!matches!(
+                undo.join().unwrap(),
+                Ok(GuardedRelocationOutcome::Relocated)
+            ));
+        });
+        assert!(temp.path().join("moved.txt").exists());
+        assert!(!elsewhere.join("original.txt").exists());
     }
 
     #[cfg(windows)]

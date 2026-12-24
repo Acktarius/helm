@@ -5581,7 +5581,7 @@ impl Engine {
                     // Their checkpoints may not have reached the disk.
                     record
                         .recovered_in_flight
-                        .extend(record.cursor..record.cursor + crate::reverse::REVERSE_SYNC_EVERY);
+                        .extend(record.cursor..=record.cursor + crate::reverse::REVERSE_SYNC_EVERY);
                 }
             }
             if record.order_group == ActiveGroup::Terminal {
@@ -13921,13 +13921,18 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
                 .and_then(|items| items.get(from..))
                 .filter(|items| !items.is_empty() && record.control.state() == ControlState::Run)
                 .map(|items| {
-                    let most = if is_redo || width < 2 {
+                    let count = if is_redo {
                         1
                     } else {
-                        crate::reverse::REVERSE_SYNC_EVERY
-                            - from % crate::reverse::REVERSE_SYNC_EVERY
+                        let most = if width < 2 {
+                            1
+                        } else {
+                            crate::reverse::REVERSE_SYNC_EVERY
+                                - from % crate::reverse::REVERSE_SYNC_EVERY
+                        };
+                        crate::reverse::window(items, most)
                     };
-                    let items: Vec<_> = items[..crate::reverse::independent(items, most)]
+                    let items: Vec<_> = items[..count]
                         .iter()
                         .enumerate()
                         .map(|(at, item)| {

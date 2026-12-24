@@ -191,25 +191,20 @@ fn queue_show_reports_no_current_item_while_parked_and_independent_file_counters
     // from "one derived from the other".
     put(&dir.path().join("src/sub/inner.txt"), b"nested");
     put(&dir.path().join("src/a.txt"), b"alpha");
-    put(&dir.path().join("src/b.txt"), b"bravo-mine");
-    put(&dir.path().join("dst/b.txt"), b"bravo-theirs");
-    fs::create_dir_all(dir.path().join("dst")).expect("destination");
+    put(&dir.path().join("src/sub/lab.txt"), b"bravo-mine");
+    put(&dir.path().join("dst/sub/lab.txt"), b"bravo-theirs");
 
     let mut session = QueueSession::open(Some(&queue)).expect("the queue must open");
     let job = session
         .submit_copy(
-            &[
-                dir.path().join("src/sub"),
-                dir.path().join("src/a.txt"),
-                dir.path().join("src/b.txt"),
-            ],
+            &[dir.path().join("src/sub"), dir.path().join("src/a.txt")],
             &dir.path().join("dst"),
             ConflictPolicy::Ask,
             false,
         )
         .expect("the submission must be accepted");
 
-    until("the job to park on b.txt", || {
+    until("the job to park on lab.txt", || {
         state(&mut session, job) == JobState::AwaitingDecision
     });
 
@@ -221,17 +216,17 @@ fn queue_show_reports_no_current_item_while_parked_and_independent_file_counters
          not by current_item — got:\n{shown}"
     );
     assert!(
-        shown.contains("conflict") && shown.contains("target=") && shown.contains("b.txt"),
+        shown.contains("conflict") && shown.contains("target=") && shown.contains("lab.txt"),
         "the parked job's blocked path must be named by `parked_on`'s \
          `conflict target=…` line, got:\n{shown}"
     );
     assert!(
         shown.contains("files_succeeded=2") && shown.contains("files_pending=1"),
-        "inner.txt and a.txt already settled (2), b.txt is still pending (1) \
+        "a.txt and inner.txt already settled (2), lab.txt is still pending (1) \
          — counted over file-shaped items only, got:\n{shown}"
     );
     // `job_line`'s own `items=` counts the directory-creation step too: 3
-    // settled plan items (mkdir sub, inner.txt, a.txt) against 4 total,
+    // settled plan items (mkdir sub, a.txt, inner.txt) against 4 total,
     // never equal to the file-only 2/3 above.
     assert!(
         shown.starts_with("job=") && shown.contains("items=3/4"),

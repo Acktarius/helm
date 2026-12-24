@@ -290,7 +290,10 @@ fn scan_until_inner(
                 items.retain(|item| {
                     let steps = item
                         .source()
-                        .filter(|_| item.merges_folder() && !stop())
+                        .filter(|source| {
+                            // One that stays where it is does not merge with itself.
+                            item.merges_folder() && *source != item.target() && !stop()
+                        })
                         .and_then(|source| {
                             merge_by_name(
                                 provider,
@@ -1745,6 +1748,16 @@ fn collided(item: PlanItem, occupant: Option<Collision>) -> PlanItem {
 /// itself. A move that has to fall back to copy-then-delete expands into a
 /// sub-plan at the moment it finds out, which is also the first moment anyone
 /// could have known.
+fn same_but_for_case(a: &VPath, b: &VPath) -> bool {
+    let (a, b) = (a.segments(), b.segments());
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a == b
+                || a.as_os_str().to_string_lossy().to_lowercase()
+                    == b.as_os_str().to_string_lossy().to_lowercase()
+        })
+}
+
 fn scan_move(
     provider: &dyn VfsProvider,
     source: &VPath,
@@ -1753,7 +1766,7 @@ fn scan_move(
     items: &mut Vec<PlanItem>,
     errors: &mut Vec<ScanError>,
 ) {
-    let Some(target) = child_of(destination, source) else {
+    let Some(mut target) = child_of(destination, source) else {
         errors.push(ScanError {
             path: source.clone(),
             error: helm_vfs::VfsError::InvalidInput {
@@ -1762,6 +1775,13 @@ fn scan_move(
         });
         return;
     };
+    // Already there, only spelled another way: nothing to do, as below.
+    if target != *source
+        && same_but_for_case(&target, source)
+        && provider.case_insensitive_names(source)
+    {
+        target = source.clone();
+    }
     let meta = known
         .source(provider, source)
         .map_or_else(|| provider.metadata(source), Ok);

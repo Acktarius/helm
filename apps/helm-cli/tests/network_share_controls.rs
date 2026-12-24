@@ -1114,8 +1114,8 @@ fn queued_parent_move_refuses_disconnect_before_reader_cleanup_and_allows_siblin
     );
     assert_eq!(
         engine.job(parent).expect("parent job").progress.items_total,
-        1,
-        "move scan has not expanded the directory merge"
+        3,
+        "the merge is planned as moves that have not started"
     );
     assert_eq!(
         engine.job(sibling).expect("sibling job").state,

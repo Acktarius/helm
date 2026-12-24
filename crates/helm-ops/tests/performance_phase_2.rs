@@ -739,6 +739,36 @@ fn merging_folders_on_one_drive_moves_by_name_and_undoes() {
     }
 }
 
+/// A folder moved to where it already is must not merge with itself: that would
+/// remove the empty folders in it.
+#[test]
+fn moving_a_folder_to_its_own_place_changes_nothing() {
+    let root = tempfile::tempdir().expect("root");
+    let queue = tempfile::tempdir().expect("queue");
+    std::fs::create_dir_all(root.path().join("parent/empty")).expect("empty");
+    std::fs::create_dir_all(root.path().join("parent/full/empty")).expect("full");
+    std::fs::write(root.path().join("parent/full/file.txt"), "file").expect("file");
+    let local = LocalProvider::new(root.path().to_path_buf());
+    let before = tree(&local, &VPath::root());
+    let engine = engine_on(root.path(), queue.path());
+    for destination in ["/parent", "/PARENT"] {
+        if !root.path().join(&destination[1..]).exists() {
+            continue; // names differ by case here
+        }
+        let job = engine
+            .submit(JobSpec::new(
+                JobRequest::Move {
+                    sources: vec![vp("/parent/empty"), vp("/parent/full")],
+                    destination: vp(destination),
+                },
+                ConflictPolicy::Overwrite,
+            ))
+            .expect("job");
+        assert_eq!(engine.wait(job), Some(JobState::Completed), "{destination}");
+        assert!(tree(&local, &VPath::root()) == before, "{destination}");
+    }
+}
+
 /// Files with one name from two folders replace the same old file: the last one
 /// stays, and the old one is not lost on the way.
 #[test]

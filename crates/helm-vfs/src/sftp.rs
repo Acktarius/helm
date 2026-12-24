@@ -296,6 +296,13 @@ impl VfsProvider for SftpProvider {
         }
     }
 
+    /// A server can join several drives, and one that refuses to rename between
+    /// them only says "failure". Helm cannot tell that from any other, so a folder
+    /// merge copies and deletes.
+    fn may_move_by_name(&self, _from: &VPath, _to: &VPath) -> bool {
+        false
+    }
+
     fn list(&self, path: &VPath, opts: ListOptions) -> Result<ListingStream> {
         self.conn
             .run_with_reconnect(|| self.list_without_recovery(path, opts.clone()))
