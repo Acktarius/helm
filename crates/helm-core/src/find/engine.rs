@@ -634,6 +634,8 @@ impl Shared {
         // a permission-denied subtree), and reporting THAT as the reason
         // the walk died sends the user chasing the wrong problem.
         *lock_or_recover(&self.first_error) = Some(err);
+        // Workers still inside a folder or a large file stop as well.
+        self.cancel.store(true, Ordering::SeqCst);
         self.settle_roots();
         self.settle_outcome(FindOutcome::Failed);
         self.set_phase(EnumerationPhase::Failed);
@@ -3850,6 +3852,10 @@ enum ScanVerdict {
 /// over-limit files — never hits, not even negative ones: a `not_contains`
 /// hit needs [`ContentScan::NotFound`], a complete read of valid text. A
 /// cancelled scan is simply not a hit (the walk is stopping).
+///
+/// A result describes the folder as it was listed: a folder renamed or a file
+/// appended to in the moment between listing and reading may be searched in
+/// its earlier state.
 fn scan_file(
     context: &WalkContext,
     mut target: ScanTarget,
@@ -3877,22 +3883,15 @@ fn scan_file(
             .as_deref()
             .and_then(helm_platform::find_fast::open_sequential_disk_file),
     };
-    let scan = if let Some(opened) = opened_fast {
-        opened
-            .map_err(|err| {
-                CoreError::Vfs(VfsError::Io {
-                    message: err.to_string(),
-                })
-            })
-            .and_then(|mut file| {
-                content_scan_file(
-                    &mut file,
-                    matcher,
-                    read_buf,
-                    context.content_scan_limit,
-                    || context.shared.cancelled(),
-                )
-            })
+    // A failed open is asked again of the provider, which names the reason.
+    let scan = if let Some(Ok(mut file)) = opened_fast {
+        content_scan_file(
+            &mut file,
+            matcher,
+            read_buf,
+            context.content_scan_limit,
+            || context.shared.cancelled(),
+        )
     } else {
         context
             .provider
@@ -4461,6 +4460,10 @@ mod tests {
                 assert!(session.wait_workers_stopped(Duration::from_secs(5)));
 
                 assert_eq!(session.outcome(), FindOutcome::Failed);
+                assert!(
+                    session.shared.cancelled(),
+                    "workers inside another folder or a large file must stop too"
+                );
                 assert_eq!(
                     session.unpublished_work_counts(),
                     (0, 0, 0),
@@ -4530,11 +4533,11 @@ mod tests {
                     .map(|h| h.path)
                     .collect();
                 let status = session.status();
-                let skips: Vec<(String, FindSkipReason)> = session
+                let skips: Vec<_> = session
                     .skipped_page(0, 50)
                     .entries
                     .into_iter()
-                    .map(|e| (e.path.text, e.reason))
+                    .map(|e| (e.path.text, e.reason, e.failure))
                     .collect();
                 (hits, status, skips, fast_files.load(Ordering::SeqCst))
             };
@@ -4556,9 +4559,9 @@ mod tests {
                 slow_status.coverage.content_reads
             );
             assert_eq!(fast_skips, slow_skips);
-            assert!(fast_skips
-                .iter()
-                .any(|(p, r)| p.ends_with("locked_empty.txt") && *r == FindSkipReason::Unreadable));
+            assert!(fast_skips.iter().any(
+                |(p, r, _)| p.ends_with("locked_empty.txt") && *r == FindSkipReason::Unreadable
+            ));
         }
 
         /// End-to-end parity test: runs BOTH the native fast path and the

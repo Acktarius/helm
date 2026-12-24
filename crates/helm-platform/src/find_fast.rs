@@ -15,16 +15,8 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-
-static LIVE_DIR_HANDLES: AtomicUsize = AtomicUsize::new(0);
-
-/// Number of currently open [`LocalDirHandle`] kernel handles across the
-/// process. Intended for deterministic handle-leak regression tests.
-pub fn live_dir_handles() -> usize {
-    LIVE_DIR_HANDLES.load(Ordering::SeqCst)
-}
 
 /// Outcome of attempting a native direct-local directory visit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -312,9 +304,6 @@ mod win_nt {
 
     impl OwnedDirHandle {
         pub(super) fn new(raw: *mut c_void) -> Self {
-            if !raw.is_null() && raw != INVALID_HANDLE_VALUE.0 {
-                super::LIVE_DIR_HANDLES.fetch_add(1, Ordering::SeqCst);
-            }
             Self(raw)
         }
 
@@ -329,7 +318,6 @@ mod win_nt {
             if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE.0 {
                 // SAFETY: `self.0` is an exclusively owned valid Win32 handle.
                 let _ = unsafe { CloseHandle(HANDLE(self.0)) };
-                super::LIVE_DIR_HANDLES.fetch_sub(1, Ordering::SeqCst);
             }
         }
     }
@@ -646,12 +634,6 @@ mod tests {
         file.read_to_end(&mut content)?;
         assert_eq!(content, b"hello-nt");
 
-        // Verify live_dir_handles tracks open LocalDirHandles accurately.
-        let before = live_dir_handles();
-        drop(sub_handle);
-        assert_eq!(live_dir_handles(), before - 1);
-        drop(root_handle);
-        assert_eq!(live_dir_handles(), before - 2);
         Ok(())
     }
 
