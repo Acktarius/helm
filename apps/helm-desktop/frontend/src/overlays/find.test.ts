@@ -490,6 +490,79 @@ describe("createFindController", () => {
     expect(find.snapshot().hits[0]).toBe(first);
   });
 
+  it("sends FindStatus right after find.start before notifying subscribers and keeps form identity", async () => {
+    const order: string[] = [];
+    const session = steppedSession([
+      findFixture({ rows: [hitRow("/search/a.txt")], total: 1, complete: true, phase: "Complete" }),
+    ]);
+    const find = createFindController({
+      dispatch: async () => {
+        order.push("dispatch:start");
+        return null;
+      },
+      query: async (q) => {
+        if (typeof q === "object" && "FindStatus" in q) order.push("query:FindStatus");
+        return session.query(q);
+      },
+    });
+    find.setOpen(true);
+    find.setForm({ name: "txt", root: "/search" });
+    const formBefore = find.snapshot().form;
+    find.subscribe(() => {
+      order.push(`notify:${find.snapshot().session ?? "none"}`);
+    });
+    await find.start();
+    // FindStatus leaves core-ward before the post-start clear notification runs.
+    expect(order.indexOf("query:FindStatus")).toBeLessThan(order.lastIndexOf("notify:none"));
+    expect(find.snapshot().form).toBe(formBefore);
+  });
+
+  it("skips redundant FindResults during streaming polls once discovery page 0 is full", async () => {
+    const pageHits = Array.from({ length: FIND_WINDOW_LEN }, (_, i) => hitRow(`/search/f${i}.txt`));
+    let resultsQueries = 0;
+    let statusStep = 0;
+    const steps = [
+      { total: 60, complete: false, phase: "Streaming" as const },
+      { total: 120, complete: false, phase: "Streaming" as const },
+      { total: 180, complete: true, phase: "Complete" as const },
+    ];
+    const find = createFindController({
+      dispatch: async () => null,
+      query: async (q) => {
+        const cur = steps[Math.min(statusStep, steps.length - 1)]!;
+        const fixture = findFixture({ rows: pageHits, total: cur.total, complete: cur.complete, phase: cur.phase });
+        if (typeof q === "object" && "FindStatus" in q) {
+          statusStep += 1;
+          return answerFrom(fixture, q);
+        }
+        if (typeof q === "object" && "FindResults" in q) {
+          resultsQueries += 1;
+          return answerFrom(fixture, q);
+        }
+        throw new Error(`unexpected query: ${JSON.stringify(q)}`);
+      },
+    });
+    find.setOpen(true);
+    find.setForm({ name: "f", root: "/search" });
+    await find.start();
+    expect(resultsQueries).toBe(1);
+    expect(find.snapshot().total).toBe(60);
+
+    // Mid-stream update with full page 0 in discovery order skips FindResults.
+    find.onFindUpdated(find.snapshot().session!);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(resultsQueries).toBe(1);
+    expect(find.snapshot().total).toBe(120);
+    expect(find.snapshot().collected).toBe(120);
+
+    // Completion fetches FindResults once to finalize cursor and counts.
+    find.onFindUpdated(find.snapshot().session!);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(resultsQueries).toBe(2);
+    expect(find.snapshot().complete).toBe(true);
+    expect(find.snapshot().total).toBe(180);
+  });
+
   it("query rejection sets error state, not silent empty success", async () => {
     const find = createFindController({
       query: async () => {

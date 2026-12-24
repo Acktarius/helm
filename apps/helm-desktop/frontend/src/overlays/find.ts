@@ -2322,7 +2322,7 @@ function applyFindPage(
     return old != null && JSON.stringify(old) === JSON.stringify(hit) ? old : hit;
   });
   return {
-    form: { ...prev.form },
+    form: prev.form,
     advancedOpen: prev.advancedOpen,
     hits,
     total: status.total,
@@ -2390,7 +2390,7 @@ function applyFindStatus(status: FindStatus, prev: FindSnapshot): FindSnapshot {
         }),
     total: status.total,
     session: status.session,
-    query: status.query ?? null,
+    query: (sameSession ? prev.query : null) ?? status.query ?? null,
     outcome: status.outcome ?? null,
     scanned: status.scanned,
     progress: status.progress,
@@ -2570,14 +2570,19 @@ export function createFindController(deps: {
     return JSON.stringify(form) !== JSON.stringify(submittedDraft);
   }
 
-  /** Every state replacement goes through here so subscribers see it. */
-  function commit(next: FindSnapshot): void {
+  /** Write the next snapshot without notifying yet (lets an IPC call leave first). */
+  function assignState(next: FindSnapshot): void {
     state = {
       ...next,
       draftChanged: differsFromSubmitted(next.form),
       retryable: retryArgs(next) != null,
     };
     observeRoots();
+  }
+
+  /** Every state replacement goes through here so subscribers see it. */
+  function commit(next: FindSnapshot): void {
+    assignState(next);
     notify();
   }
 
@@ -2745,12 +2750,18 @@ export function createFindController(deps: {
 
   async function fetchWindow(
     offset: number,
-    opts: { fromPoll?: boolean; pinned?: boolean; reread?: boolean } = {},
+    opts: { fromPoll?: boolean; pinned?: boolean; reread?: boolean; afterStart?: boolean } = {},
   ): Promise<void> {
     const gen = ++fetchGeneration;
     fetching = gen;
     fetchQueued = false;
-    if (!opts.fromPoll) {
+    let pendingStartNotify = opts.afterStart === true;
+    const flushStartNotify = () => {
+      if (!pendingStartNotify) return;
+      pendingStartNotify = false;
+      notify();
+    };
+    if (!opts.fromPoll && !opts.afterStart) {
       commit({
         ...state,
         loading: true,
@@ -2760,15 +2771,38 @@ export function createFindController(deps: {
         failure: null,
         offset,
       });
-    } else if (state.offset !== offset) {
+    } else if (opts.fromPoll && state.offset !== offset) {
       commit({ ...state, offset });
     }
 
     try {
       const knownSession = state.session;
       let statusResult: QueryResult;
-      let pageResult: QueryResult;
-      if (knownSession != null && opts.pinned !== true) {
+      let pageResult: QueryResult | null = null;
+      // Discovery-order page 0 is append-only: once 50 hits are already shown
+      // without a filter, intermediate progress ticks only need FindStatus.
+      const statusOnlyPoll =
+        opts.fromPoll === true
+        && knownSession != null
+        && opts.pinned !== true
+        && offset === 0
+        && state.hits.length >= FIND_WINDOW_LEN
+        && state.resultSort === "discovery"
+        && !state.resultDescending
+        && state.resultFilter === "";
+      if (statusOnlyPoll) {
+        statusResult = await deps.query({ FindStatus: {} });
+        if (gen !== fetchGeneration) return;
+        if (!("FindStatus" in statusResult)) {
+          throw new Error(`expected a FindStatus result, got ${Object.keys(statusResult)[0]}`);
+        }
+        const status = statusResult.FindStatus;
+        if (status.session !== knownSession || status.complete || status.total < FIND_WINDOW_LEN) {
+          pageResult = await deps.query({
+            FindResults: { session: status.session, offset, len: FIND_WINDOW_LEN },
+          });
+        }
+      } else if (knownSession != null && opts.pinned !== true) {
         // Common poll/event path: read status and the current page in one
         // parallel IPC round-trip. If another session replaced `knownSession`
         // in between, fall back to reading the new session from `status`.
@@ -2792,7 +2826,11 @@ export function createFindController(deps: {
           pageResult = pr;
         }
       } else {
-        statusResult = await deps.query({ FindStatus: {} });
+        const statusRequest = deps.query({ FindStatus: {} });
+        // Send FindStatus to core BEFORE notifying subscribers of the cleared
+        // start state so JS/DOM updates overlap with IPC instead of delaying it.
+        flushStartNotify();
+        statusResult = await statusRequest;
         if (gen !== fetchGeneration) return;
         if (!("FindStatus" in statusResult)) {
           throw new Error(`expected a FindStatus result, got ${Object.keys(statusResult)[0]}`);
@@ -2829,15 +2867,25 @@ export function createFindController(deps: {
       const status = statusResult.FindStatus;
       // More has been found meanwhile: draw that instead of drawing twice.
       if (fetchQueued && !status.complete && !opts.reread) {
-        return await fetchWindow(offset, { ...opts, reread: true });
-      }
-      if (!("FindResults" in pageResult)) {
-        throw new Error(`expected a FindResults result, got ${Object.keys(pageResult)[0]}`);
+        return await fetchWindow(offset, { ...opts, afterStart: false, reread: true });
       }
       // A fast index can finish just after the initial window. Check once
       // sooner for that first hit, without increasing steady-state polling.
       const firstEmpty = !opts.fromPoll && state.session == null && status.total === 0;
-      const next = applyFindPage(status, pageResult.FindResults, state);
+      let next: FindSnapshot;
+      if (pageResult == null) {
+        const updated = applyFindStatus(status, state);
+        next = {
+          ...updated,
+          filtered: status.total,
+          collected: status.total,
+        };
+      } else {
+        if (!("FindResults" in pageResult)) {
+          throw new Error(`expected a FindResults result, got ${Object.keys(pageResult)[0]}`);
+        }
+        next = applyFindPage(status, pageResult.FindResults, state);
+      }
       // Decide continuation BEFORE committing: applyFindPage's snapshot
       // carries polling:false, and landing it as-is then correcting in a
       // second commit made every poll flash a not-searching frame.
@@ -2852,6 +2900,7 @@ export function createFindController(deps: {
         beginPolling(firstEmpty && deps.pollMs == null ? 80 : pollMs);
       }
     } catch (err) {
+      flushStartNotify();
       if (gen !== fetchGeneration) return;
       stopPolling();
       // A fresh panel has no session yet — the chord opens the form without
@@ -2964,9 +3013,8 @@ export function createFindController(deps: {
       return resolution ? [{ root_index, expectation: aliasExpectation(resolution) }] : [];
     });
     if (expectations.length > 0) built.args.alias_expectations = expectations;
-    if (await dispatchStart(built.args)) {
-      submittedDraft = draft;
-      await fetchWindow(0);
+    if (await dispatchStart(built.args, draft)) {
+      await fetchWindow(0, { afterStart: true });
     }
   }
 
@@ -2976,9 +3024,9 @@ export function createFindController(deps: {
    * the first window. Refused: the results on screen stay, the refusal is
    * reported (on its field when core names one) and false is returned.
    */
-  async function dispatchStart(args: Record<string, unknown>): Promise<boolean> {
+  async function dispatchStart(args: Record<string, unknown>, draft?: FindFormState): Promise<boolean> {
     const submittedForm = state.form;
-    commit({
+    assignState({
       ...state,
       open: true,
       loading: true,
@@ -2988,10 +3036,12 @@ export function createFindController(deps: {
       // `failed` / `failure` stay: until core accepts, the session on screen
       // is still the one that failed.
     });
+    const dispatched = deps.dispatch({
+      Execute: { id: "find.start", args },
+    });
+    notify();
     try {
-      await deps.dispatch({
-        Execute: { id: "find.start", args },
-      });
+      await dispatched;
     } catch (err) {
       // Core rejects bad criteria here (an invalid regex, a selected-folders
       // scope with nothing selected, … — InvalidFindCriteria naming the
@@ -3021,7 +3071,10 @@ export function createFindController(deps: {
       resumeObserving();
       return false;
     }
-    stopPolling();
+    if (timer != null) {
+      unschedule(timer);
+      timer = null;
+    }
     stopBackground();
     fetchGeneration += 1;
     for (const text of rootTexts()) {
@@ -3029,13 +3082,19 @@ export function createFindController(deps: {
       if (preview?.aliasFailure || (preview?.resolution && preview.destination?.availability.kind !== "available")) rootPreviews.delete(text);
     }
     lastStartArgs = args;
+    if (draft !== undefined) submittedDraft = draft;
     // The draft is submitted now: what a load said about it is spent.
     savedState = { ...savedState, notice: null };
     // Accepted: a new session replaced the old one — drop its results, its
-    // refinement and the old hit's text context.
-    hidePreview();
-    commit({
+    // refinement and the old hit's text context. Notification is deferred
+    // until `fetchWindow(0, { afterStart: true })` sends `FindStatus` so
+    // the IPC call leaves immediately without waiting on a synchronous repaint.
+    previewRequest += 1;
+    previewState = closedPreview;
+    assignState({
       ...state,
+      loading: true,
+      polling: false,
       actionError: null,
       discarded: false,
       complete: false,
@@ -3104,7 +3163,7 @@ export function createFindController(deps: {
     if (args == null) {
       throw new Error("the submitted search cannot be repeated exactly — search again from the form");
     }
-    if (await dispatchStart(args)) await fetchWindow(0);
+    if (await dispatchStart(args)) await fetchWindow(0, { afterStart: true });
   }
 
   async function searchFolders(): Promise<void> {
@@ -3114,7 +3173,7 @@ export function createFindController(deps: {
     const resolved = args.scope === "both_panes" || args.scope === "selected_folders" || args.alias_expectations != null;
     const criteria = resolved && state.query != null ? argsFromQuery(state.query) : args;
     if (criteria != null && await dispatchStart({ ...criteria, index: "off" })) {
-      await fetchWindow(0);
+      await fetchWindow(0, { afterStart: true });
     }
   }
 
@@ -3673,7 +3732,6 @@ export function createFindController(deps: {
     resetCriteria,
     snapshot: () => ({
       ...state,
-      form: { ...state.form },
       hits: [...state.hits],
     }),
     dialogMemory: () => ({ ...dialogMemory }),
