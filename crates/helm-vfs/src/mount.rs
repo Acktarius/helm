@@ -1770,6 +1770,17 @@ mod tests {
         );
         assert!(!original.exists());
         let proof = mounted.capture_mutation_proof(&from).expect("new proof");
+        // A valid path longer than opened_in_place's fixed buffer needs
+        // normal validation. A declined fast path leaves both names alone.
+        let deep = format!("{}/file", vec!["a".repeat(110); 10].join("/"));
+        let deep_target = root.join("src").join(&deep);
+        std::fs::create_dir_all(deep_target.parent().expect("parent")).expect("deep folder");
+        assert_eq!(
+            mounted.try_return_moved_file(&from, &vp(&format!("/src/{deep}")), &proof),
+            None
+        );
+        assert!(!deep_target.exists());
+        assert_eq!(std::fs::read(&current).expect("still there"), b"edited");
         std::fs::write(&original, b"late").expect("late arrival");
         assert!(mounted.try_return_moved_file(&from, &to, &proof).is_none());
         assert_eq!(std::fs::read(&original).expect("untouched"), b"late");

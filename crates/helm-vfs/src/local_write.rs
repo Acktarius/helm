@@ -1165,10 +1165,10 @@ mod publish_durability_tests {
         fs::create_dir(&target).expect("replacement");
         let result = publish("/target/b");
         assert!(!moved.join("b").exists());
-        if let Some(result) = result {
-            result.expect("new directory");
-            assert_eq!(fs::read(target.join("b")).expect("read"), b"content");
-        }
+        result
+            .expect("reopened replacement")
+            .expect("new directory");
+        assert_eq!(fs::read(target.join("b")).expect("read"), b"content");
     }
 
     #[test]

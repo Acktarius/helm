@@ -736,26 +736,12 @@ fn windows_plain_directory(mode: u32) -> bool {
 /// callers verify the new handle's path and volume before writing any data.
 #[cfg(windows)]
 fn create_locked_sibling(path: &Path, size: u64) -> Option<fs::File> {
-    use helm_platform::locked_file::Folder;
-    use std::cell::RefCell;
-
-    thread_local! {
-        static LAST: RefCell<Option<(PathBuf, Folder)>> = const { RefCell::new(None) };
-    }
-    let parent = path.parent()?;
-    let name = path.file_name()?;
-    LAST.with(|slot| {
-        let mut last = slot.borrow_mut();
-        if last.as_ref().is_none_or(|(dir, _)| dir != parent) {
-            *last = Some((parent.to_owned(), Folder::open(parent).ok()?));
-        }
-        let (_, folder) = last.as_ref()?;
-        let created = folder.create_unfinished(name, size).ok();
-        if created.is_none() {
-            *last = None;
-        }
-        created
-    })
+    // A worker can outlive its job. Do not retain a handle that pins
+    // this folder against a rename after the file has been published.
+    helm_platform::locked_file::Folder::open(path.parent()?)
+        .ok()?
+        .create_unfinished(path.file_name()?, size)
+        .ok()
 }
 
 impl BoundRoot {
@@ -2987,7 +2973,9 @@ impl LocalProvider {
         target_root.revalidate().ok()?;
         let mut copy = create_locked_sibling(&target, meta.len())?;
         if !target_root.opened_here(&copy, &target) {
-            return Some(Err(VfsError::LinkRefused { path: to.display() }));
+            // A long or differently spelled path also fails the quick
+            // check. Drop the unfinished file and let normal validation decide.
+            return None;
         }
         copy.write_all(&bytes).ok()?;
         locked_file::finish(&copy, FileFacts::of(&meta)).ok()?;
