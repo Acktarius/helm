@@ -189,12 +189,20 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
         const chrome = options.chrome?.();
         if (seq === windowSequence && tab === options.tab() && result.tab === options.tab() && chrome != null) {
           if (!matchingPanelSource(chrome, result.window)) {
+            // A full chrome+window projection is already in flight (for example
+            // from chromeIdentity changing in the same Workspace update): let
+            // it land instead of racing a second PaneChrome + ListWindow.
+            if (settledSequence !== sequence) return;
             const fullSequence = ++sequence;
-            const projection = await fetchPanelProjection(options.queryCore, tab, held);
+            const transitionRequest =
+              result.window.initial_read_count != null
+                ? { offset: 0, len: 0 }
+                : options.resolveFullWindow?.(viewLength(result.window, 0)) ?? held;
+            const projection = await fetchPanelProjection(options.queryCore, tab, transitionRequest);
             if (seq === windowSequence && tab === options.tab()) {
               // A source transition owns chrome and rows together. Ordinary
               // same-source streaming still uses the single-window path.
-              publish(fullSequence, tab, held, projection);
+              publish(fullSequence, tab, transitionRequest, projection);
             }
             return;
           }

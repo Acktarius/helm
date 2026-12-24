@@ -184,3 +184,160 @@ it("draws the rows on screen first and reads the overscan once after the paint",
     expect(lens).toHaveLength(2);
   } finally { height.mockRestore(); }
 });
+
+it("does not re-measure breadcrumbs on mid-stream progress ticks or duplicate projections when chromeIdentity and total change together", async () => {
+  chrome = {
+    ...chrome,
+    breadcrumbs: [
+      { label: "/", target: "/" },
+      { label: "S", target: "/S" },
+      { label: "hb", target: "/S/hb" },
+      { label: "list", target: "/S/hb/list" },
+    ],
+  };
+  let navScrollWidthReads = 0;
+  Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      if (this.tagName === "NAV") navScrollWidthReads += 1;
+      return 100;
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get(this: HTMLElement) { return this.tagName === "NAV" ? 400 : 400; },
+  });
+  try {
+    const [revision, setRevision] = createSignal(0);
+    const [total, setTotal] = createSignal(1);
+    const [identity, setIdentity] = createSignal("folder-a");
+    let chromeQueries = 0;
+    let windowQueries = 0;
+    boundary.query.mockImplementation(async (q: Query): Promise<QueryResult> => {
+      if (typeof q !== "string" && "PaneChrome" in q) { chromeQueries += 1; return { PaneChrome: chrome }; }
+      if (typeof q !== "string" && "ListWindow" in q) { windowQueries += 1; return { Window: current }; }
+      return { Window: current };
+    });
+    const host = document.createElement("div"); document.body.append(host);
+    dispose = render(() => createComponent(FilePanel, {
+      tab: 3, get total() { return total(); }, side: "right",
+      get chromeIdentity() { return identity(); },
+      get revision() { return revision(); },
+      commandGateway: new CoreCommandGateway(async () => null),
+      refreshWorkspace: async () => ({ active_side: "right", left: { active_tab: 4 }, right: { active_tab: 3 } } as WorkspaceSnapshot),
+      onDriveMenu: vi.fn(), onFavorites: vi.fn(),
+      onRowClick: vi.fn(), onRowToggle: vi.fn(), onRowActivate: vi.fn(), onContextMenu: vi.fn(), onBackgroundClick: vi.fn(),
+      onBackgroundContextMenu: vi.fn(), onPointerDragDown: vi.fn(), onCursorRow: vi.fn(),
+    }), host);
+    await settle();
+
+    // Mid-stream progress updates must not re-measure breadcrumb widths.
+    navScrollWidthReads = 0;
+    current = { ...current, generation: 2, initial_read_count: 50000 };
+    setRevision(1);
+    await settle();
+    current = { ...current, generation: 3, initial_read_count: 90000 };
+    setRevision(2);
+    await settle();
+    expect(navScrollWidthReads).toBe(0);
+
+    // Navigating updates chromeIdentity and total together in one Workspace
+    // snapshot: it must issue one PaneChrome + one ListWindow, not two.
+    chromeQueries = 0;
+    windowQueries = 0;
+    current = { ...current, source_id: 2, complete: true, enumeration_phase: "Complete", initial_read_count: null, total: 5, rows: [folder, file] };
+    chrome = { ...chrome, source_id: 2, path: "/S/hb/src" };
+    setIdentity("folder-b");
+    setTotal(5);
+    await settle();
+    expect(chromeQueries).toBe(1);
+    expect(windowQueries).toBe(1);
+  } finally {
+    delete (HTMLElement.prototype as { scrollWidth?: number }).scrollWidth;
+    delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+  }
+});
+
+it("keeps forced refreshes from revision bumps, file-color recheck timers, and density settings while a projection is in flight", async () => {
+  vi.useFakeTimers();
+  try {
+    const [revision, setRevision] = createSignal(0);
+    const [total, setTotal] = createSignal(2);
+    const [identity, setIdentity] = createSignal("folder-a");
+    const pendingProjections: Array<() => void> = [];
+    let windowQueries = 0;
+
+    current = {
+      source_id: 1,
+      complete: true,
+      enumeration_phase: "Complete",
+      total: 2,
+      rows: [folder, file],
+      generation: 1,
+      initial_read_count: null,
+      file_colors_recheck_at: Math.floor(Date.now() / 1000) + 60,
+    };
+
+    boundary.query.mockImplementation(async (q: Query): Promise<QueryResult> => {
+      if (typeof q !== "string" && "PaneChrome" in q) {
+        if (chrome.path === "/folder-b") {
+          await new Promise<void>((resolve) => { pendingProjections.push(resolve); });
+        }
+        return { PaneChrome: chrome };
+      }
+      if (typeof q !== "string" && "ListWindow" in q) {
+        windowQueries += 1;
+        return { Window: current };
+      }
+      return { Window: current };
+    });
+
+    const host = document.createElement("div"); document.body.append(host);
+    dispose = render(() => createComponent(FilePanel, {
+      tab: 3, get total() { return total(); }, side: "right",
+      get chromeIdentity() { return identity(); },
+      get revision() { return revision(); },
+      commandGateway: new CoreCommandGateway(async () => null),
+      refreshWorkspace: async () => ({ active_side: "right", left: { active_tab: 4 }, right: { active_tab: 3 } } as WorkspaceSnapshot),
+      onDriveMenu: vi.fn(), onFavorites: vi.fn(),
+      onRowClick: vi.fn(), onRowToggle: vi.fn(), onRowActivate: vi.fn(), onContextMenu: vi.fn(), onBackgroundClick: vi.fn(),
+      onBackgroundContextMenu: vi.fn(), onPointerDragDown: vi.fn(), onCursorRow: vi.fn(),
+    }), host);
+    await settle();
+
+    // Start a navigation whose PaneChrome stays in flight (projection unsettled).
+    windowQueries = 0;
+    chrome = { ...chrome, source_id: 2, path: "/folder-b" };
+    current = { ...current, source_id: 2, total: 5 };
+    setIdentity("folder-b");
+    setTotal(5);
+    await settle();
+    expect(pendingProjections).toHaveLength(1);
+    // Only the navigation's own ListWindow ran; the bundled total change did not add a second one.
+    expect(windowQueries).toBe(1);
+
+    // 1) A revision bump (e.g., FileColorsChanged / ListingInvalidated) must still fetch.
+    setRevision(1);
+    await settle();
+    expect(windowQueries).toBe(2);
+
+    // 2) A file_colors_recheck_at timer firing while projection is unsettled must still fetch.
+    vi.advanceTimersByTime(60_000);
+    await settle();
+    expect(windowQueries).toBe(3);
+
+    // 3) A settings/density attribute mutation while projection is unsettled must still fetch.
+    const beforeDensity = windowQueries;
+    document.documentElement.style.setProperty("--row-height", "24px");
+    document.documentElement.dataset.density = "compact";
+    await settle();
+    expect(windowQueries).toBeGreaterThan(beforeDensity);
+
+    for (const resolve of pendingProjections) resolve();
+    await settle();
+  } finally {
+    document.documentElement.style.removeProperty("--row-height");
+    delete document.documentElement.dataset.density;
+    vi.useRealTimers();
+  }
+});

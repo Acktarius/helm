@@ -558,9 +558,14 @@ export function FilePanel(props: FilePanelProps) {
   let filterInput: HTMLInputElement | undefined;
   let forwardingFilterNav = false;
   const [scrollbarWidth, setScrollbarWidth] = createSignal(0);
-  const syncScrollbarWidth = () => {
+  const syncScrollerBox = () => {
     if (scroller == null) return;
-    setScrollbarWidth(Math.max(0, scroller.offsetWidth - scroller.clientWidth));
+    // Read both widths before mutating reactive styles so updating
+    // `--panel-scrollbar-width` never forces a synchronous layout on the next read.
+    const offsetWidth = scroller.offsetWidth;
+    const clientWidth = scroller.clientWidth;
+    setScrollbarWidth(Math.max(0, offsetWidth - clientWidth));
+    setScrollerWidth(clientWidth);
   };
 
   // UX-09: the breadcrumb bar keeps the current folder visible by collapsing
@@ -590,7 +595,9 @@ export function FilePanel(props: FilePanelProps) {
   }
   // By content: every refresh brings a new list, and measuring lays out the page.
   const crumbText = createMemo(() => JSON.stringify(chrome()?.breadcrumbs));
-  createEffect(on(() => [crumbText(), fedPane(), pathEdit() == null] as const, () => queueMicrotask(fitBreadcrumbs)));
+  const fedPaneMemo = createMemo(() => fedPane());
+  const pathEditClosed = createMemo(() => pathEdit() == null);
+  createEffect(on([crumbText, fedPaneMemo, pathEditClosed], () => queueMicrotask(fitBreadcrumbs)));
   /** The nav mounts with the chrome; a narrower or wider pane re-fits it. */
   function attachCrumbNav(nav: HTMLElement) {
     crumbNav = nav;
@@ -786,12 +793,56 @@ export function FilePanel(props: FilePanelProps) {
   let windowFetchQueued = false;
   let windowFetchQueuedForce = false;
   let windowFetchQueuedDirection: 1 | -1 | undefined;
+  let lastObservedTab = props.tab;
+  let lastObservedChrome = props.chromeIdentity;
+  let lastObservedRevision = props.revision;
+  let lastObservedTotal = props.total;
+  let bypassNavigationDedupe = false;
+  const isProjectionSettled = () => sortOrchestrator.isSettled();
+  const forceExplicitWindowRefresh = () => {
+    bypassNavigationDedupe = true;
+    try {
+      void fetchWindow(true);
+    } finally {
+      bypassNavigationDedupe = false;
+    }
+  };
   async function fetchWindow(force = false, pagingDirection = activePagingDirection()) {
-    const viewport = glideViewport();
-    const needsWindow = pagingDirection == null
-      ? needsRefetch(viewport, listingTotal(), held())
-      : needsPagePrefetch(viewport, listingTotal(), held(), pagingDirection);
-    if (!force && !needsWindow) return;
+    const tab = props.tab;
+    const chromeId = props.chromeIdentity;
+    const revision = props.revision;
+    const total = props.total;
+    const navigationChanged = tab !== lastObservedTab || chromeId !== lastObservedChrome;
+    const revisionMoved = revision !== lastObservedRevision;
+    const totalMoved = total !== lastObservedTotal;
+    lastObservedTab = tab;
+    lastObservedChrome = chromeId;
+    lastObservedRevision = revision;
+    lastObservedTotal = total;
+    // When Workspace updates tab/chromeIdentity and total in the same snapshot,
+    // the tab/chrome effect already launched a full projection; skip only that
+    // duplicate total-triggered ListWindow while the projection is in flight.
+    // Explicit forced refreshes (file_colors_recheck_at, settings/density,
+    // layout/grid changes, evicted thumbnails) and revision bumps
+    // (ListingInvalidated, FileColorsChanged) always run.
+    if (
+      force
+      && !bypassNavigationDedupe
+      && navigationChanged
+      && totalMoved
+      && !revisionMoved
+      && !isProjectionSettled()
+    ) {
+      return;
+    }
+    const readingProbe = initialReading() && window_() != null;
+    if (!force && !readingProbe) {
+      const viewport = glideViewport();
+      const needsWindow = pagingDirection == null
+        ? needsRefetch(viewport, listingTotal(), held())
+        : needsPagePrefetch(viewport, listingTotal(), held(), pagingDirection);
+      if (!needsWindow) return;
+    }
     if (windowFetchActive) {
       windowFetchQueued = true;
       windowFetchQueuedForce ||= force;
@@ -805,12 +856,15 @@ export function FilePanel(props: FilePanelProps) {
         windowFetchQueued = false;
         // Shadowed on purpose: the trailing rerun must see where the view
         // is NOW, not where it was when the fetch was first requested.
-        const viewport = glideViewport();
-        const request = initialReading() && window_() != null
-          ? { offset: 0, len: 0 }
-          : direction == null
+        let request;
+        if (initialReading() && window_() != null) {
+          request = { offset: 0, len: 0 };
+        } else {
+          const viewport = glideViewport();
+          request = direction == null
             ? windowFor(viewport, listingTotal())
             : pageWindowFor(viewport, listingTotal(), direction);
+        }
         direction = undefined;
         await sortOrchestrator.fetchWindow(request);
         if (windowFetchQueued) {
@@ -877,7 +931,14 @@ export function FilePanel(props: FilePanelProps) {
   // they are painted.
   createEffect(on(window_, () => {
     if (initialReading() || rows().length >= listingTotal()) return;
-    requestAnimationFrame(() => setTimeout(() => void fetchWindow()));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const frame = requestAnimationFrame(() => {
+      timer = setTimeout(() => void fetchWindow());
+    });
+    onCleanup(() => {
+      cancelAnimationFrame(frame);
+      if (timer !== undefined) clearTimeout(timer);
+    });
   }, { defer: true }));
   createEffect(on([tabIdentity, chromeIdentity, window_], ([, , window], previous) => {
     // Navigation also invalidates a deadline when the previous rows are
@@ -891,7 +952,7 @@ export function FilePanel(props: FilePanelProps) {
       // Web timers take a signed 32-bit delay. Long age rules can exceed it.
       timer = setTimeout(() => {
         if (Date.now() < due) schedule();
-        else void fetchWindow(true);
+        else forceExplicitWindowRefresh();
       }, Math.min(due - Date.now(), 2_147_483_647));
     }
     schedule();
@@ -1393,13 +1454,11 @@ export function FilePanel(props: FilePanelProps) {
       cancelFrame: (handle) => cancelAnimationFrame(handle),
     });
     const resizeObserver = new ResizeObserver(() => {
-      syncScrollbarWidth();
-      setScrollerWidth(scroller?.clientWidth ?? 0);
+      syncScrollerBox();
       viewportResize.observe();
     });
     if (scroller != null) {
-      syncScrollbarWidth();
-      setScrollerWidth(scroller.clientWidth);
+      syncScrollerBox();
       resizeObserver.observe(scroller);
     }
     onCleanup(() => {
@@ -1484,7 +1543,7 @@ export function FilePanel(props: FilePanelProps) {
       if (cursorIndex != null && scroller != null) {
         scroller.scrollTop = scrollTopToRevealCursor(cursorIndex, currentViewport(), listingTotal());
       }
-      void fetchWindow(true);
+      forceExplicitWindowRefresh();
     });
     densityObserver.observe(document.documentElement, {
       attributes: true,
@@ -2018,7 +2077,7 @@ export function FilePanel(props: FilePanelProps) {
           // thumbnail comes back under the same key.
           if (!evictedThumbnails.has(key)) {
             evictedThumbnails.add(key);
-            void fetchWindow(true);
+            forceExplicitWindowRefresh();
           }
           return;
         }
@@ -2056,7 +2115,7 @@ export function FilePanel(props: FilePanelProps) {
     if (cursorIndex != null && scroller != null) {
       scroller.scrollTop = scrollTopToRevealCursor(cursorIndex, currentViewport(), listingTotal());
     }
-    void fetchWindow(true);
+    forceExplicitWindowRefresh();
   }, { defer: true }));
 
   return (

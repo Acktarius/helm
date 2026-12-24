@@ -57,3 +57,70 @@ it("phase5 continually changing sources have a bounded retry budget", async () =
   }, 1, { offset: 0, len: 20 })).rejects.toThrow("Folder changed");
   expect(reads).toBe(6);
 });
+
+it("does not launch a second full projection when fetchWindow races an in-flight fetch", async () => {
+  let chromeQueries = 0;
+  let releaseChrome!: (value: QueryResult) => void;
+  let releaseWindow!: (value: QueryResult) => void;
+  const publications: PanelProjection[] = [];
+  const orchestrator = createFilePanelSortOrchestrator({
+    queryCore: (q) => {
+      if (typeof q !== "string" && "PaneChrome" in q) {
+        chromeQueries += 1;
+        return new Promise((resolve) => { releaseChrome = resolve; });
+      }
+      if (chromeQueries === 1 && typeof q !== "string" && "ListWindow" in q && q.ListWindow.len === 20) {
+        return new Promise((resolve) => { releaseWindow = resolve; });
+      }
+      return Promise.resolve({ Window: window(2) });
+    },
+    commandGateway: new CoreCommandGateway(async () => null),
+    pane: () => "left",
+    tab: () => 1,
+    refreshWorkspace: async () => { throw new Error("unexpected workspace query"); },
+    chrome: () => chrome(1),
+    window: () => window(1),
+    publish: (p) => publications.push(p),
+    fail: (e) => { throw new Error(e); },
+  });
+
+  const full = orchestrator.fetch({ offset: 0, len: 20 });
+  const racing = orchestrator.fetchWindow({ offset: 0, len: 100 });
+  await racing;
+  expect(chromeQueries).toBe(1);
+  releaseChrome({ PaneChrome: chrome(2) });
+  releaseWindow({ Window: window(2) });
+  await full;
+  expect(chromeQueries).toBe(1);
+  expect(publications).toHaveLength(1);
+});
+
+it("uses a zero-row projection when a source transition lands mid-initial-read", async () => {
+  const listLens: number[] = [];
+  const readingWindow: WindowResult = {
+    ...window(2),
+    complete: false,
+    enumeration_phase: "Streaming",
+    initial_read_count: 1024,
+  };
+  const orchestrator = createFilePanelSortOrchestrator({
+    queryCore: async (q) => {
+      if (typeof q !== "string" && "PaneChrome" in q) return { PaneChrome: chrome(2) };
+      if (typeof q !== "string" && "ListWindow" in q) {
+        listLens.push(q.ListWindow.len);
+        return { Window: readingWindow };
+      }
+      throw new Error("unexpected query");
+    },
+    commandGateway: new CoreCommandGateway(async () => null),
+    pane: () => "left",
+    tab: () => 1,
+    refreshWorkspace: async () => { throw new Error("unexpected workspace query"); },
+    chrome: () => chrome(1),
+    window: () => window(1),
+    publish: () => {},
+    fail: (e) => { throw new Error(e); },
+  });
+  await orchestrator.fetchWindow({ offset: 0, len: 100 });
+  expect(listLens).toEqual([100, 0]);
+});

@@ -2017,14 +2017,14 @@
       "file": "panel/filePanelSortOrchestrator.ts",
       "imported": "addressed",
       "local": "options.commandGateway.addressed",
-      "line": 224,
+      "line": 232,
       "column": 31
     },
     {
       "file": "panel/filePanelSortOrchestrator.ts",
       "imported": "addressed",
       "local": "options.commandGateway.addressed",
-      "line": 239,
+      "line": 247,
       "column": 22
     },
     {
@@ -2754,7 +2754,7 @@
       "file": "overlays/FindOverlay.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 438,
+      "line": 439,
       "column": 5
     },
     {
