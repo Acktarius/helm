@@ -41,6 +41,7 @@
 | Windows Command Dock paths | `dunce` 1.0.5 | Converts ordinary drive paths to shell-friendly text when the Windows verbatim prefix can safely be removed. |
 | Property tests | `proptest` | Where present (e.g. core, vfs) |
 | Pattern matching | `regex` 1.13 and the basename wildcard matcher in `helm-vfs::name` | Find regex patterns (ADR-0073) and opt-in single-line viewer search use compile and line limits in `helm-core`. Find exclusions and transfer filters share the existing basename wildcard matcher. No new crate. |
+| Literal text search | `memchr` 2 (MIT or Unlicense) | Finds fixed text in names and file contents with vector instructions. It was already in `Cargo.lock` through `regex`. See [ADR-0217](adr/0217-search-local-folders-natively-and-announce-hits.md). |
 | Markdown preview | `pulldown-cmark` 0.13 (MIT) | CommonMark event parser with HTML output features disabled. Core keeps typed blocks and applies input, event, and nesting limits. |
 | Delimited table preview | `csv-core` 0.1.13 (MIT option) | Incremental CSV parser with caller-owned buffers and configurable delimiter. Its sole parser dependency, `memchr`, is already in the workspace. |
 | PDF page preview | `hayro` 0.9.0 (MIT or Apache-2.0) | Isolated CPU rendering with embedded fonts and CMaps, hard process memory caps, and bounded PNG output. See [ADR-0152](adr/0152-isolate-bounded-pdf-page-rendering.md). |
