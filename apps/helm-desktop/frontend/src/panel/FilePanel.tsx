@@ -915,13 +915,22 @@ export function FilePanel(props: FilePanelProps) {
     // tab matches the incoming Workspace chromeIdentity AND no older sequenced
     // fetch is still in flight (prevents A->B->A from letting B's in-flight
     // fetch overwrite A).
-    const current = chrome();
+    const matchesSettled = () => {
+      const current = chrome();
+      return (
+        current != null
+        && owningTab() === props.tab
+        && current.listing_kind !== "find_results"
+        && sortOrchestrator.isSettled()
+        && paneChromeIdentity(current, 0) === identity
+      );
+    };
+    if (matchesSettled()) return;
     if (
-      current != null
-      && owningTab() === props.tab
-      && current.listing_kind !== "find_results"
-      && sortOrchestrator.isSettled()
-      && paneChromeIdentity(current, 0) === identity
+      sortOrchestrator.deferIfTransitionInFlight(() => {
+        if (chromeIdentity() !== identity || matchesSettled()) return;
+        void sortOrchestrator.fetch(firstScreenFor(currentViewport(), listingTotal()));
+      })
     ) {
       return;
     }

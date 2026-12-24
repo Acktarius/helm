@@ -37,6 +37,8 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
   let capacitySequence = 0;
   let settledSequence = 0;
   let publishedSequence = 0;
+  let transitionInFlight = false;
+  let pendingTransitionReconcile: (() => void) | null = null;
   let capacityRefreshRunning = false;
   const capacityWaiters: Array<{ revision: number; settle: () => void }> = [];
   const now = options.now ?? (() => performance.now());
@@ -122,11 +124,22 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
   };
 
   return {
-    dispose(): void { alive = false; sequence += 1; windowSequence += 1; settleCapacityThrough(capacitySequence); },
+    dispose(): void { alive = false; sequence += 1; windowSequence += 1; pendingTransitionReconcile = null; settleCapacityThrough(capacitySequence); },
     /** True when the latest sequenced full projection has already settled. */
     isSettled(): boolean { return settledSequence === sequence; },
+    /**
+     * When a source-transition full projection is already in flight, defer a
+     * concurrent chromeIdentity reconciliation until it settles instead of
+     * cancelling and duplicating the in-flight PaneChrome + ListWindow pair.
+     */
+    deferIfTransitionInFlight(reconcile: () => void): boolean {
+      if (!transitionInFlight) return false;
+      pendingTransitionReconcile = reconcile;
+      return true;
+    },
     /** Initial/tab load: one chrome/window pair. */
     async initial(request: WindowRequest): Promise<void> {
+      pendingTransitionReconcile = null;
       const seq = ++sequence;
       const tab = options.tab();
       const started = now();
@@ -139,6 +152,7 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
 
     /** Chrome-changing refresh (navigation, sorting). */
     async fetch(request: WindowRequest): Promise<void> {
+      pendingTransitionReconcile = null;
       const seq = ++sequence;
       const tab = options.tab();
       const started = now();
@@ -198,11 +212,19 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
               result.window.initial_read_count != null
                 ? { offset: 0, len: 0 }
                 : options.resolveFullWindow?.(viewLength(result.window, 0)) ?? held;
-            const projection = await fetchPanelProjection(options.queryCore, tab, transitionRequest);
-            if (seq === windowSequence && tab === options.tab()) {
-              // A source transition owns chrome and rows together. Ordinary
-              // same-source streaming still uses the single-window path.
-              publish(fullSequence, tab, transitionRequest, projection);
+            transitionInFlight = true;
+            try {
+              const projection = await fetchPanelProjection(options.queryCore, tab, transitionRequest);
+              if (seq === windowSequence && tab === options.tab()) {
+                // A source transition owns chrome and rows together. Ordinary
+                // same-source streaming still uses the single-window path.
+                publish(fullSequence, tab, transitionRequest, projection);
+              }
+            } finally {
+              transitionInFlight = false;
+              const reconcile = pendingTransitionReconcile;
+              pendingTransitionReconcile = null;
+              reconcile?.();
             }
             return;
           }

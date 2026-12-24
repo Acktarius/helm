@@ -341,3 +341,97 @@ it("keeps forced refreshes from revision bumps, file-color recheck timers, and d
     vi.useRealTimers();
   }
 });
+
+it("does not duplicate PaneChrome + ListWindow when Workspace lands during an in-flight source transition, but refetches on mismatch", async () => {
+  const [revision, setRevision] = createSignal(0);
+  const [total, setTotal] = createSignal(2);
+  const [identity, setIdentity] = createSignal("/folder-a\u0000directory\u0000Name\u0000Asc");
+  let chromeQueries = 0;
+  const pendingChrome: Array<() => void> = [];
+
+  chrome = { ...chrome, source_id: 1, path: "/folder-a", listing_kind: "directory" };
+  current = {
+    source_id: 1,
+    complete: true,
+    enumeration_phase: "Complete",
+    total: 2,
+    rows: [folder, file],
+    generation: 1,
+    initial_read_count: null,
+  };
+
+  boundary.query.mockImplementation(async (q: Query): Promise<QueryResult> => {
+    if (typeof q !== "string" && "PaneChrome" in q) {
+      chromeQueries += 1;
+      if (chrome.source_id === 2) {
+        await new Promise<void>((resolve) => { pendingChrome.push(resolve); });
+      }
+      return { PaneChrome: chrome };
+    }
+    return { Window: current };
+  });
+
+  const host = document.createElement("div"); document.body.append(host);
+  dispose = render(() => createComponent(FilePanel, {
+    tab: 3, get total() { return total(); }, side: "right",
+    get chromeIdentity() { return identity(); },
+    get revision() { return revision(); },
+    commandGateway: new CoreCommandGateway(async () => null),
+    refreshWorkspace: async () => ({ active_side: "right", left: { active_tab: 4 }, right: { active_tab: 3 } } as WorkspaceSnapshot),
+    onDriveMenu: vi.fn(), onFavorites: vi.fn(),
+    onRowClick: vi.fn(), onRowToggle: vi.fn(), onRowActivate: vi.fn(), onContextMenu: vi.fn(), onBackgroundClick: vi.fn(),
+    onBackgroundContextMenu: vi.fn(), onPointerDragDown: vi.fn(), onCursorRow: vi.fn(),
+  }), host);
+  await settle();
+
+  // 1) ListingInvalidated triggers fetchWindow -> sees new source_id 2 -> starts source transition.
+  chromeQueries = 0;
+  chrome = { ...chrome, source_id: 2, path: "/folder-b", listing_kind: "directory" };
+  current = { ...current, source_id: 2, generation: 2, total: 5 };
+  setRevision(1);
+  await settle();
+  expect(chromeQueries).toBe(1);
+  expect(pendingChrome).toHaveLength(1);
+
+  // 2) Workspace lands with matching chromeIdentity while the transition is still in flight.
+  setIdentity("/folder-b\u0000directory\u0000Name\u0000Asc");
+  setTotal(5);
+  await settle();
+  // Must NOT launch a duplicate PaneChrome while the transition is in flight.
+  expect(chromeQueries).toBe(1);
+
+  // 3) Transition settles with matching chrome -> still only 1 PaneChrome!
+  pendingChrome.shift()!();
+  await settle();
+  expect(chromeQueries).toBe(1);
+
+  // 4) If Workspace moved on to folder-c while folder-b2's transition was in flight,
+  //    settling must immediately refetch folder-c.
+  chromeQueries = 0;
+  const staleBChrome = { ...chrome, source_id: 3, path: "/folder-b2", listing_kind: "directory" as const };
+  const folderCChrome = { ...chrome, source_id: 4, path: "/folder-c", listing_kind: "directory" as const };
+  chrome = staleBChrome;
+  current = { ...current, source_id: 3, generation: 3, total: 7 };
+  boundary.query.mockImplementation(async (q: Query): Promise<QueryResult> => {
+    if (typeof q !== "string" && "PaneChrome" in q) {
+      chromeQueries += 1;
+      if (chromeQueries === 1) {
+        await new Promise<void>((resolve) => { pendingChrome.push(resolve); });
+        return { PaneChrome: staleBChrome };
+      }
+      return { PaneChrome: folderCChrome };
+    }
+    return { Window: chromeQueries <= 1 ? { ...current, source_id: 3 } : { ...current, source_id: 4 } };
+  });
+  setRevision(2);
+  await settle();
+  expect(chromeQueries).toBe(1);
+  setIdentity("/folder-c\u0000directory\u0000Name\u0000Asc");
+  await settle();
+  expect(chromeQueries).toBe(1);
+
+  // Settle transition with folder-b2 (mismatch with folder-c) -> triggers refetch for folder-c.
+  pendingChrome.shift()!();
+  await settle();
+  expect(chromeQueries).toBe(2);
+});

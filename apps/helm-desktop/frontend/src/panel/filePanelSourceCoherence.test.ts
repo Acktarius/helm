@@ -124,3 +124,47 @@ it("uses a zero-row projection when a source transition lands mid-initial-read",
   await orchestrator.fetchWindow({ offset: 0, len: 100 });
   expect(listLens).toEqual([100, 0]);
 });
+
+it("defers chromeIdentity reconciliation while a source-transition projection is in flight", async () => {
+  let chromeQueries = 0;
+  let releaseChrome!: (value: QueryResult) => void;
+  let releaseWindow!: (value: QueryResult) => void;
+  const publications: PanelProjection[] = [];
+  const orchestrator = createFilePanelSortOrchestrator({
+    queryCore: (q) => {
+      if (typeof q !== "string" && "PaneChrome" in q) {
+        chromeQueries += 1;
+        return new Promise((resolve) => { releaseChrome = resolve; });
+      }
+      if (chromeQueries === 1 && typeof q !== "string" && "ListWindow" in q) {
+        return new Promise((resolve) => { releaseWindow = resolve; });
+      }
+      return Promise.resolve({ Window: window(2) });
+    },
+    commandGateway: new CoreCommandGateway(async () => null),
+    pane: () => "left",
+    tab: () => 1,
+    refreshWorkspace: async () => { throw new Error("unexpected workspace query"); },
+    chrome: () => chrome(1),
+    window: () => window(1),
+    publish: (p) => publications.push(p),
+    fail: (e) => { throw new Error(e); },
+  });
+
+  const transition = orchestrator.fetchWindow({ offset: 0, len: 100 });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(chromeQueries).toBe(1);
+
+  let reconciled = 0;
+  expect(orchestrator.deferIfTransitionInFlight(() => { reconciled += 1; })).toBe(true);
+  expect(reconciled).toBe(0);
+
+  releaseChrome({ PaneChrome: chrome(2) });
+  releaseWindow({ Window: window(2) });
+  await transition;
+
+  expect(publications).toHaveLength(1);
+  expect(reconciled).toBe(1);
+  expect(orchestrator.deferIfTransitionInFlight(() => {})).toBe(false);
+});
