@@ -633,7 +633,7 @@ fn review2_symlink_overwrite(cross_device: bool) -> Result<(), Box<dyn std::erro
 
 #[cfg(windows)]
 #[test]
-fn review2_e_ntfs_verified_link_overwrite_matches_unverified_undo() {
+fn review2_e_ntfs_verified_link_overwrite_can_be_undone() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source");
     let target = dir.path().join("target");
@@ -664,15 +664,10 @@ fn review2_e_ntfs_verified_link_overwrite_matches_unverified_undo() {
     assert_eq!(engine.wait(job), Some(JobState::Completed));
     assert_eq!(std::fs::read_link(&target).unwrap(), referent);
 
-    // Local cannot prove a renamed link unchanged; an unverified move of the
-    // same link reports the same refusal. Nothing is touched by the attempt.
-    let refusal = engine.submit_undo().unwrap_err().to_string();
-    assert!(
-        refusal.contains("cannot prove the new item is unchanged"),
-        "{refusal}"
-    );
-    assert_eq!(std::fs::read_link(&target).unwrap(), referent);
-    assert!(std::fs::symlink_metadata(&source).is_err());
+    let undo = engine.submit_undo().unwrap();
+    assert_eq!(engine.wait(undo), Some(JobState::Completed));
+    assert_eq!(std::fs::read_link(&source).unwrap(), referent);
+    assert_eq!(std::fs::read(&target).unwrap(), occupant);
 }
 
 #[test]

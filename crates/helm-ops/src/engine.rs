@@ -5276,8 +5276,23 @@ fn attempt_pending_backup_cleanup(shared: &Arc<Shared>, ownership: &BackupOwners
         );
         return Err(err.into());
     }
+    record_backup_gone(shared, ownership, false)
+}
+
+/// Record that `ownership`'s backup no longer exists: it was discarded, or an
+/// undo put it back. Looking for one that was put back searches the whole drive.
+fn record_backup_gone(
+    shared: &Arc<Shared>,
+    ownership: &BackupOwnership,
+    restored: bool,
+) -> Result<()> {
+    let backup_key = (ownership.source_job_id().get(), ownership.item_index());
     if let Err(err) = journal_write(shared, |journal| {
-        journal.record_backup_cleanup_complete(ownership)
+        if restored {
+            journal.record_backup_restored(ownership)
+        } else {
+            journal.record_backup_cleanup_complete(ownership)
+        }
     }) {
         remember_backup_cleanup_failure(
             shared,
@@ -5464,6 +5479,25 @@ impl Engine {
                 let _ = provider.discard_incomplete_batch(&refs);
             }
             let id = job.id.get();
+            // A file set aside for its replacement, which never came, goes back.
+            // Otherwise the resumed item would find its name free and forget it.
+            for backup in recovered.pending_backups.iter().filter(|backup| {
+                let owner = &backup.ownership;
+                owner.source_job_id().get() == id
+                    && backup.state != BackupState::Published
+                    && provider_identity.as_ref() == Some(owner.destination().provider())
+                    && in_flight_items
+                        .get(&id)
+                        .is_some_and(|items| items.contains(&owner.item_index()))
+            }) {
+                let target = backup.ownership.destination().path();
+                if matches!(
+                    provider.metadata_no_follow(target),
+                    Err(VfsError::NotFound { .. })
+                ) {
+                    let _ = provider.restore_undo_backup(target, backup.ownership.tag());
+                }
+            }
             if let Some(original) = job.retry_of {
                 retry_links.push((original, job.id));
             }
@@ -9471,6 +9505,70 @@ fn change_pace(
     }
 }
 
+/// Whether most names in the target are taken already. Trying the quick way first
+/// is then wasted on a policy that goes on to replace or rename each of them.
+struct TakenNames {
+    matters: bool,
+    most: AtomicBool,
+}
+
+/// Whether taken names are replaced in groups, their old files set aside.
+fn replaces_in_groups(
+    policy: ConflictPolicy,
+    caps: Option<helm_vfs::Capabilities>,
+    has_journal: bool,
+) -> bool {
+    has_journal
+        && caps.is_some_and(|caps| caps.undo_backup)
+        && matches!(
+            policy,
+            ConflictPolicy::Overwrite | ConflictPolicy::OverwriteOlder
+        )
+}
+
+/// The members of a slice that found their name taken, or did not even try.
+fn taken_positions<T>(
+    tried: &[usize],
+    results: Option<&[Option<helm_vfs::Result<T>>]>,
+    untried: &[usize],
+) -> Vec<usize> {
+    let refused = results
+        .into_iter()
+        .flat_map(|results| tried.iter().zip(results))
+        .filter(|(_, result)| matches!(result, Some(Err(VfsError::AlreadyExists { .. }))))
+        .map(|(&pos, _)| pos);
+    refused.chain(untried.iter().copied()).collect()
+}
+
+impl TakenNames {
+    fn new(policy: ConflictPolicy) -> Self {
+        Self {
+            matters: matches!(
+                policy,
+                ConflictPolicy::Overwrite | ConflictPolicy::OverwriteOlder | ConflictPolicy::Rename
+            ),
+            most: AtomicBool::new(false),
+        }
+    }
+
+    fn most(&self) -> bool {
+        self.most.load(Ordering::Relaxed)
+    }
+
+    fn count<T>(&self, results: Option<&[Option<helm_vfs::Result<T>>]>) {
+        let Some(results) = results.filter(|_| self.matters) else {
+            return;
+        };
+        let taken = results
+            .iter()
+            .filter(|result| matches!(result, Some(Err(VfsError::AlreadyExists { .. }))))
+            .count();
+        if taken * 2 > results.len() {
+            self.most.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 /// How many different folders the first items of `slices` go into.
 fn folders_of(items: &[PlanItem], slices: &[Vec<usize>]) -> usize {
     slices
@@ -11935,7 +12033,10 @@ fn copy_batch_step(
         width,
     ));
 
+    let taken = Arc::new(TakenNames::new(policy));
+    let in_groups = !verify && replaces_in_groups(policy, first_target_caps, cache.has_journal);
     let operation = {
+        let taken = Arc::clone(&taken);
         let shared = Arc::clone(shared);
         let cache = Arc::clone(cache);
         let provider_identity = Arc::clone(&provider_identity);
@@ -11976,6 +12077,7 @@ fn copy_batch_step(
                 let mut batch_items: Vec<helm_vfs::CopyBatchItem<'_>> =
                     Vec::with_capacity(slice.len());
                 let mut direct_positions: Vec<usize> = Vec::new();
+                let mut untried: Vec<usize> = Vec::new();
                 for &pos in slice {
                     let Some(item) = items.get(pos) else {
                         continue;
@@ -11987,7 +12089,7 @@ fn copy_batch_step(
                     if let Some(source) =
                         item.source().filter(|_| cache.local_zip_indices.is_empty())
                     {
-                        if item.bytes() <= whole_file_max {
+                        if item.bytes() <= whole_file_max && !taken.most() {
                             small_positions.push(pos);
                             batch_items.push(helm_vfs::CopyBatchItem {
                                 source,
@@ -11995,6 +12097,9 @@ fn copy_batch_step(
                                 staging_tag: tag_by_pos.get(pos).and_then(Option::as_ref),
                             });
                             continue;
+                        }
+                        if item.bytes() <= whole_file_max && in_groups {
+                            untried.push(pos);
                         }
                     }
                     direct_positions.push(pos);
@@ -12068,6 +12173,71 @@ fn copy_batch_step(
                 // `raw_results` into `completed` even if an earlier sibling
                 // halted/failed/interrupted, so no completed mutation on disk
                 // is ever lost from checkpointing or the journal.
+                taken.count(raw_results.as_deref());
+                let mut replaced = HashMap::new();
+                if let (true, Ok(identity)) = (in_groups, &*provider_identity) {
+                    let candidates =
+                        taken_positions(&small_positions, raw_results.as_deref(), &untried)
+                            .into_iter()
+                            .filter_map(|pos| {
+                                Some(engine_replace::Candidate {
+                                    pos,
+                                    index: *indices.get(pos)?,
+                                    source: items.get(pos)?.source()?,
+                                    target: items.get(pos)?.target(),
+                                })
+                            })
+                            .collect();
+                    match engine_replace::replace(
+                        &shared,
+                        id,
+                        identity,
+                        policy,
+                        candidates,
+                        |ready| {
+                            let batch: Vec<_> = ready
+                                .iter()
+                                .map(|candidate| helm_vfs::CopyBatchItem {
+                                    source: candidate.source,
+                                    dest: candidate.target,
+                                    staging_tag: tag_by_pos
+                                        .get(candidate.pos)
+                                        .and_then(Option::as_ref),
+                                })
+                                .collect();
+                            let results = shared.provider.copy_batch(
+                                &batch,
+                                batch_opts,
+                                false,
+                                &batch_interrupted,
+                            );
+                            ready
+                                .iter()
+                                .zip(results.unwrap_or_default())
+                                .map(|(candidate, result)| {
+                                    let report = result?.ok()?;
+                                    Some(crate::runner::copy_batch_done(
+                                        candidate.target,
+                                        report.bytes_copied,
+                                        report.proof,
+                                        fast_write,
+                                    ))
+                                })
+                                .collect()
+                        },
+                    ) {
+                        Ok(done) => replaced = done,
+                        Err(error) => fail(error),
+                    }
+                    for pos in &untried {
+                        if let Some(executed) = replaced.remove(pos) {
+                            direct_positions.retain(|other| other != pos);
+                            if let Some(&index) = indices.get(*pos) {
+                                completed.push((*pos, index, executed, 0, true));
+                            }
+                        }
+                    }
+                }
                 match raw_results {
                     Some(results) => {
                         for (&pos, outcome_opt) in small_positions.iter().zip(results) {
@@ -12078,6 +12248,10 @@ fn copy_batch_step(
                             else {
                                 continue;
                             };
+                            if let Some(executed) = replaced.remove(&pos) {
+                                completed.push((pos, index, executed, 0, true));
+                                continue;
+                            }
                             match res {
                                 Ok(report) => {
                                     let executed = crate::runner::copy_batch_done(
@@ -12383,7 +12557,19 @@ fn move_batch_step(
         width,
     ));
 
+    let taken = Arc::new(TakenNames::new(policy));
+    let in_groups = !lock(&shared.jobs)
+        .get(&id)
+        .is_none_or(|record| record.spec.transfer_options.verify)
+        && replaces_in_groups(
+            policy,
+            items
+                .first()
+                .and_then(|first| cache.capabilities_at(shared, first.target()).ok()),
+            cache.has_journal,
+        );
     let operation = {
+        let taken = Arc::clone(&taken);
         let shared = Arc::clone(shared);
         let cache = Arc::clone(cache);
         let provider_identity = Arc::clone(&provider_identity);
@@ -12432,7 +12618,7 @@ fn move_batch_step(
                 let preserved_before =
                     engine_undo::capture_preserved_guards_for_paths(&shared, &batch_sources);
 
-                let raw_results = if batch_items.len() == slice.len() {
+                let raw_results = if batch_items.len() == slice.len() && !taken.most() {
                     shared
                         .provider
                         .rename_batch(&batch_items, batch_opts, false, &|| {
@@ -12451,6 +12637,73 @@ fn move_batch_step(
                 // `raw_results` into `completed` even if an earlier sibling
                 // hit a conflict/cross-device/interruption, so no committed
                 // rename on disk is ever missing from checkpoint or journal.
+                taken.count(raw_results.as_deref());
+                let mut replaced = HashMap::new();
+                if let (true, Ok(identity)) = (in_groups, &*provider_identity) {
+                    let untried: &[usize] = if raw_results.is_none() && taken.most() {
+                        slice
+                    } else {
+                        &[]
+                    };
+                    let candidates = taken_positions(slice, raw_results.as_deref(), untried)
+                        .into_iter()
+                        .filter_map(|pos| {
+                            Some(engine_replace::Candidate {
+                                pos,
+                                index: *indices.get(pos)?,
+                                source: items.get(pos)?.source()?,
+                                target: items.get(pos)?.target(),
+                            })
+                        })
+                        .collect();
+                    match engine_replace::replace(
+                        &shared,
+                        id,
+                        identity,
+                        policy,
+                        candidates,
+                        |ready| {
+                            let batch: Vec<_> = ready
+                                .iter()
+                                .map(|candidate| helm_vfs::RenameBatchItem {
+                                    source: candidate.source,
+                                    dest: candidate.target,
+                                })
+                                .collect();
+                            let results =
+                                shared
+                                    .provider
+                                    .rename_batch(&batch, batch_opts, false, &|| {
+                                        halt.load(Ordering::SeqCst) || control.interrupted()
+                                    });
+                            ready
+                                .iter()
+                                .zip(results.unwrap_or_default())
+                                .map(|(candidate, result)| {
+                                    let report = result?.ok()?;
+                                    let bytes = items.get(candidate.pos)?.bytes();
+                                    Some(crate::runner::move_batch_done(
+                                        candidate.source,
+                                        candidate.target,
+                                        bytes,
+                                        report.identity,
+                                    ))
+                                })
+                                .collect()
+                        },
+                    ) {
+                        Ok(done) => replaced = done,
+                        Err(error) => fail(error),
+                    }
+                    if !preserved_before.is_empty() {
+                        succeeded_sources.extend(
+                            replaced
+                                .iter()
+                                .filter(|(_, executed)| matches!(executed, Executed::Done { .. }))
+                                .filter_map(|(&pos, _)| items.get(pos)?.source().cloned()),
+                        );
+                    }
+                }
                 match raw_results {
                     Some(results) => {
                         for (&pos, outcome_opt) in slice.iter().zip(results) {
@@ -12461,6 +12714,10 @@ fn move_batch_step(
                             else {
                                 continue;
                             };
+                            if let Some(executed) = replaced.remove(&pos) {
+                                completed.push((pos, index, executed, 0, true));
+                                continue;
+                            }
                             match res {
                                 Ok(report) => {
                                     if let Some(source) = item.source() {
@@ -12549,6 +12806,16 @@ fn move_batch_step(
                     }
                     None => {
                         for &pos in slice {
+                            if let (Some(executed), Some(&index)) =
+                                (replaced.remove(&pos), indices.get(pos))
+                            {
+                                completed.push((pos, index, executed, 0, true));
+                            }
+                        }
+                        for &pos in slice {
+                            if completed.iter().any(|(done, ..)| *done == pos) {
+                                continue;
+                            }
                             if halt.load(Ordering::SeqCst) || control.state() != ControlState::Run {
                                 break;
                             }
@@ -13198,10 +13465,6 @@ fn batch_step(
         );
     }
     let fast_move_batch = !items.is_empty()
-        && matches!(
-            policy,
-            ConflictPolicy::Ask | ConflictPolicy::Skip | ConflictPolicy::Fail
-        )
         && items.iter().all(|item| {
             item.action() == crate::ItemAction::MoveEntry
                 && item.source().is_some()
@@ -13236,10 +13499,6 @@ fn batch_step(
         );
     }
     let fast_copy_batch = !items.is_empty()
-        && matches!(
-            policy,
-            ConflictPolicy::Ask | ConflictPolicy::Skip | ConflictPolicy::Fail
-        )
         && items
             .iter()
             .all(|item| item.action() == crate::ItemAction::CopyFile && item.source().is_some())
@@ -13701,7 +13960,7 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
                 return;
             }
             if let Some(ownership) = restored_backup {
-                retire_replacement_backup(&shared, ownership);
+                let _ = record_backup_gone(&shared, &ownership, true);
             }
             // The last one waits: a stop below brings a newer generation.
             if let Some(event) = std::mem::replace(&mut last_event, event) {
@@ -14904,6 +15163,8 @@ pub(crate) mod archive_password;
 
 #[path = "engine_archive_test.rs"]
 mod engine_archive_test;
+#[path = "engine_replace.rs"]
+mod engine_replace;
 #[path = "engine_unpack.rs"]
 mod engine_unpack;
 

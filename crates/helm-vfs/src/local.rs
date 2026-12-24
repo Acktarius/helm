@@ -612,8 +612,9 @@ fn windows_directory_identity(
 
 /// NTFS keeps a file ID across a same-volume rename and never gives it to
 /// another file, so the token is intrinsic: volume serial, 128-bit file ID and
-/// (for information, see [`same_relocated_entry`]) creation time, read without following a final link. Content
-/// changes keep it; a replacement (a new object under the name) does not.
+/// (which may change, see [`same_relocated_entry`]) creation time, read without
+/// following a final link. Content changes keep it; a replacement (a new object
+/// under the name) does not.
 #[cfg(windows)]
 fn current_relocation_identity(path: &Path, vpath: &VPath) -> Result<Option<String>> {
     match helm_platform::fs_no_follow::entry_identity(path) {
@@ -2400,6 +2401,45 @@ impl LocalProvider {
         }
     }
 
+    /// Set plain files aside through handles that hold them, without waiting for
+    /// the disk to store their markers. The caller has the exact ownership on
+    /// disk already, which is enough to write a lost marker again
+    /// ([`Self::locate_backup_locked`]). Returns which files are aside; the
+    /// others are as they were, for [`Self::stash_undo_backup`] to handle or to
+    /// explain.
+    #[cfg(windows)]
+    fn stash_files_together(&self, entries: &[(&VPath, &UndoBackupTag)]) -> Option<Vec<bool>> {
+        use crate::local_undo::StashedFile;
+
+        let bound_root = self
+            .bind_root()
+            .ok()
+            .filter(|root| root.ntfs && self.capabilities().undo_backup)?;
+        let _guard = self.lock_mutations_shared().ok()?;
+        bound_root.revalidate().ok()?;
+        let mut parents = std::collections::HashMap::new();
+        let files: Vec<Option<StashedFile>> = entries
+            .iter()
+            .map(|(dest, tag)| {
+                let (_, parent) = dest.segments().split_last()?;
+                let real = bound_root.resolve(dest).ok()?;
+                let parent = (*parents.entry(parent).or_insert_with(|| {
+                    bound_root
+                        .strong_path_supported(dest)
+                        .then(|| physical_parent_identity(&real))
+                        .flatten()
+                }))?;
+                StashedFile::mark(&real, dest, tag, parent)
+            })
+            .collect();
+        Some(
+            files
+                .into_iter()
+                .map(|file| file.is_some_and(StashedFile::set_aside))
+                .collect(),
+        )
+    }
+
     fn rollback_changed_stash(
         &self,
         bound_root: &BoundRoot,
@@ -2540,6 +2580,7 @@ impl LocalProvider {
                 .ok_or_else(|| VfsError::InvalidInput {
                     message: "undo quarantine marker has no basename".to_owned(),
                 })?;
+        crate::local_undo::rewrite_lost_marker(&logical, dest);
         let mut direct = Vec::new();
         for marker in [&logical.marker, &logical_quarantine.marker] {
             if path_exists(marker, dest)? {
@@ -3014,8 +3055,52 @@ impl LocalProvider {
         mode: DeleteMode,
         proof: &MutationProof,
     ) -> Option<()> {
+        if mode == DeleteMode::Recursive {
+            return None;
+        }
+        let (bound_root, _, entry) = self.lock_if_proof_matches(path, mode, proof)?;
+        let _guard = self.lock_mutations_shared().ok()?;
+        bound_root.revalidate().ok()?;
+        helm_platform::locked_file::delete_open(entry).ok()
+    }
+
+    /// Put a replaced file back in one step: check the new file while nobody
+    /// else can touch it, find the old one, delete exactly the checked file and
+    /// rename the old one. A crash in between leaves the name free and the old
+    /// file in its backup, which a resumed undo puts back.
+    ///
+    /// `None` left both alone, for the ordinary way to handle or to explain.
+    #[cfg(windows)]
+    fn restore_locked_if_proof_matches(
+        &self,
+        dest: &VPath,
+        backup: &UndoBackupTag,
+        proof: &MutationProof,
+    ) -> Option<Result<()>> {
+        let (bound_root, real, entry) =
+            self.lock_if_proof_matches(dest, DeleteMode::Single, proof)?;
+        let _guard = self.lock_mutations_shared().ok()?;
+        bound_root.revalidate().ok()?;
+        let stashed = crate::local_undo::StashedFile::find(&real, dest, backup)?;
+        helm_platform::locked_file::delete_open(entry).ok()?;
+        Some(
+            stashed
+                .put_back()
+                .map_err(|error| map_io_error(&error, dest)),
+        )
+    }
+
+    /// Open the entry at `path` so that nobody else can change, rename or
+    /// delete it, if it still matches `proof`.
+    #[cfg(windows)]
+    fn lock_if_proof_matches(
+        &self,
+        path: &VPath,
+        mode: DeleteMode,
+        proof: &MutationProof,
+    ) -> Option<(BoundRoot, PathBuf, fs::File)> {
         let bound_root = self.bind_root().ok().filter(|root| root.ntfs)?;
-        if mode == DeleteMode::Recursive || path.segments().is_empty() {
+        if path.segments().is_empty() {
             return None;
         }
         let real = bound_root.resolve(path).ok()?;
@@ -3034,9 +3119,7 @@ impl LocalProvider {
         {
             return None;
         }
-        let _guard = self.lock_mutations_shared().ok()?;
-        bound_root.revalidate().ok()?;
-        helm_platform::locked_file::delete_open(entry).ok()
+        Some((bound_root, real, entry))
     }
 
     fn delete_if_proof_matches_prevalidated(
@@ -4236,6 +4319,27 @@ impl VfsProvider for LocalProvider {
         .map(|_| ())
     }
 
+    #[cfg(windows)]
+    fn stash_undo_backups(&self, entries: &[(&VPath, &UndoBackupTag)]) -> Vec<Result<()>> {
+        let done = if entries.len() > 1 {
+            self.stash_files_together(entries)
+        } else {
+            None
+        }
+        .unwrap_or_default();
+        entries
+            .iter()
+            .enumerate()
+            .map(|(at, (dest, tag))| {
+                if done.get(at) == Some(&true) {
+                    Ok(())
+                } else {
+                    self.stash_undo_backup(dest, tag)
+                }
+            })
+            .collect()
+    }
+
     fn restore_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> Result<()> {
         let bound_root = self.bind_strong_path(dest, "restore_undo_backup", true, true)?;
         self.restore_backup_prevalidated(&bound_root, dest, tag)
@@ -4263,12 +4367,21 @@ impl VfsProvider for LocalProvider {
         proof: &MutationProof,
         rollback_tag: &UndoBackupTag,
     ) -> Result<GuardedBackupRestoreOutcome> {
+        #[cfg(windows)]
+        if let Some(done) = self.restore_locked_if_proof_matches(dest, backup, proof) {
+            return done.map(|()| GuardedBackupRestoreOutcome::Restored);
+        }
         let bound_root =
             self.bind_strong_path(dest, "restore_backup_if_proof_matches", true, true)?;
         let real = bound_root.resolve(dest)?;
         let mut no_hook = || {};
         let before = match capture_entry_state(&real, dest, &mut no_hook) {
             Ok(state) if state.proof() == *proof => state,
+            // Most likely this backup already took its place back. A look for
+            // it all over the drive would not change the answer.
+            Ok(_) if !path_exists(&backup_paths(&real, dest, backup)?.marker, dest)? => {
+                return Ok(GuardedBackupRestoreOutcome::BackupMissing)
+            }
             Ok(_) | Err(VfsError::NotFound { .. }) => {
                 return Ok(GuardedBackupRestoreOutcome::Stale)
             }

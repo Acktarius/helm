@@ -500,6 +500,85 @@ fn delete_children_executes_deferred_and_removes_targets_cleanly() {
     );
 }
 
+/// Copies and moves of 150 files where some, or most, names are taken: every
+/// choice gives each file what it gives one at a time, and undo puts all back.
+#[test]
+fn every_conflict_choice_works_in_batches_and_undoes() {
+    use ConflictPolicy::{Overwrite, OverwriteOlder, Rename};
+
+    for policy in [Overwrite, OverwriteOlder, Rename] {
+        for (moves, taken) in [(false, 10), (true, 10), (false, 140), (true, 140)] {
+            let root = tempfile::tempdir().expect("root");
+            let (src, dst) = (root.path().join("src"), root.path().join("dst"));
+            std::fs::create_dir_all(&src).expect("src");
+            std::fs::create_dir_all(&dst).expect("dst");
+            let name = |i: usize| format!("f_{i:03}.txt");
+            let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+            for i in 0..150 {
+                std::fs::write(src.join(name(i)), format!("new-{i}")).expect("source");
+                if i < taken {
+                    let there = std::fs::File::create(dst.join(name(i))).expect("there");
+                    std::io::Write::write_all(&mut &there, b"old").expect("there");
+                    there.set_modified(old).expect("time");
+                }
+            }
+            let files = || {
+                let mut files: Vec<_> = [&src, &dst]
+                    .into_iter()
+                    .flat_map(|dir| std::fs::read_dir(dir).expect("list"))
+                    .map(|entry| entry.expect("entry").path())
+                    .map(|path| (std::fs::read(&path).expect("read"), path))
+                    .collect();
+                files.sort();
+                files
+            };
+            let before = files();
+            let local = Arc::new(LocalProvider::new(root.path().to_path_buf()));
+            let identity = ProviderIdentity::new(local.stable_undo_identity().expect("identity"));
+            let queue = tempfile::tempdir().expect("queue");
+            let engine = Engine::open_with_provider_identity(
+                local,
+                identity,
+                Journal::open(queue.path().join("queue.jsonl")).expect("journal"),
+                |_| {},
+            )
+            .expect("engine");
+            let sources = (0..150).map(|i| vp(&format!("/src/{}", name(i)))).collect();
+            let destination = vp("/dst");
+            let request = if moves {
+                JobRequest::Move {
+                    sources,
+                    destination,
+                }
+            } else {
+                JobRequest::Copy {
+                    sources,
+                    destination,
+                }
+            };
+            let job = engine.submit(JobSpec::new(request, policy)).expect("job");
+            let case = format!("{policy:?} moves={moves} taken={taken}");
+            assert_eq!(engine.wait(job), Some(JobState::Completed), "{case}");
+            for i in 0..150 {
+                let read = |name: String| std::fs::read_to_string(dst.join(name)).expect("read");
+                let new = format!("new-{i}");
+                if policy == Rename && i < taken {
+                    assert_eq!(read(name(i)), "old", "{case} {i}");
+                    assert_eq!(read(format!("f_{i:03} (2).txt")), new, "{case} {i}");
+                } else {
+                    assert_eq!(read(name(i)), new, "{case} {i}");
+                }
+                assert_eq!(src.join(name(i)).exists(), !moves, "{case} {i}");
+            }
+            let undo = engine
+                .submit_undo()
+                .unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert_eq!(engine.wait(undo), Some(JobState::Completed), "{case}");
+            assert!(files() == before, "{case}");
+        }
+    }
+}
+
 /// On a name freed within the last 15 seconds Windows gives a file the creation
 /// time of the one that was there before. Undo took it for another file.
 #[test]

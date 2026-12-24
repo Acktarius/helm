@@ -495,20 +495,30 @@ fn read_proof_bytes(mut entry: impl Read, proof: &mut ReadProof) -> Option<()> {
     Some(())
 }
 
+fn file_backup_fingerprint(identity: &[u8; CHEAP_IDENTITY_LEN]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"helm-local-file-backup-v3\0");
+    hasher.update(identity);
+    *hasher.finalize().as_bytes()
+}
+
 pub(crate) fn capture_marker_fingerprint(real: &Path, path: &VPath) -> Result<[u8; 32]> {
     #[cfg(debug_assertions)]
     BACKUP_FINGERPRINT_COUNT.with(|count| count.set(count.get() + 1));
-    let metadata = observe(real)
-        .map_err(|err| map_io_error(&err, path))?
-        .metadata;
-    if !metadata.is_dir() {
-        let mut no_hook = || {};
-        return capture_entry_state(real, path, &mut no_hook).map(|state| state.fingerprint);
-    }
     if !stable_identity_supported() {
         return Err(VfsError::Unsupported {
             op: "stash_undo_backup",
         });
+    }
+    let observed = observe(real).map_err(|err| map_io_error(&err, path))?;
+    if !observed.metadata.is_dir() {
+        // The backup is this very file under a private name, so the file's
+        // identity, size and time name it. Reading its content would make
+        // replacing a large file take as long as copying it once more.
+        let identity = observed.fingerprint.ok_or(VfsError::Unsupported {
+            op: "stash_undo_backup",
+        })?;
+        return Ok(file_backup_fingerprint(&identity.cheap_bytes()));
     }
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"helm-local-recursive-backup-v2\0");
@@ -1052,15 +1062,20 @@ pub(crate) fn valid_marker_content_at(
     if !marker_record_matches_logical(&record, logical_paths, path) {
         return None;
     }
-    let fingerprint = capture_marker_fingerprint(actual_backup, path).ok()?;
-    if record.fingerprint != fingerprint {
-        return None;
-    }
     let cheap_identity = cheap_entry_identity(actual_backup)?;
     if record.cheap_identity != cheap_identity
         || record.parent_identity != parent_directory_identity(actual_backup)?
     {
         return None;
+    }
+    let fingerprint = capture_marker_fingerprint(actual_backup, path).ok()?;
+    if record.fingerprint != fingerprint {
+        // Earlier versions named a file's backup by its content.
+        let mut no_hook = || {};
+        let content = capture_entry_state(actual_backup, path, &mut no_hook).ok()?;
+        if record.fingerprint != content.fingerprint {
+            return None;
+        }
     }
     Some(ValidatedMarker {
         content: actual,
@@ -1620,6 +1635,148 @@ pub(crate) fn create_or_validate_marker(
     }
 }
 
+/// Write the marker of a backup again when a power cut kept its name but not
+/// its content: empty, or nothing but zeros. Only the holder of the recorded
+/// ownership knows this backup's name, so nobody else's file can match.
+pub(crate) fn rewrite_lost_marker(paths: &BackupPaths, dest: &VPath) {
+    let lost = fs::metadata(&paths.marker)
+        .is_ok_and(|found| found.is_file() && found.len() < 65536)
+        && fs::read(&paths.marker).is_ok_and(|content| content.iter().all(|&byte| byte == 0));
+    if !lost {
+        return;
+    }
+    let content = || {
+        let fingerprint = capture_marker_fingerprint(&paths.backup, dest).ok()?;
+        let identity = cheap_entry_identity(&paths.backup)?;
+        marker_content(paths, dest, &fingerprint, &identity)
+    };
+    if let Some(content) = content() {
+        if let Ok(mut marker) = fs::OpenOptions::new().write(true).open(&paths.marker) {
+            use std::io::Write as _;
+            let _ = marker.write_all(&content).and_then(|()| marker.sync_all());
+        }
+    }
+}
+
+/// One plain file on its way into a backup, held open so that the entry that
+/// was identified is the entry that is renamed.
+#[cfg(windows)]
+pub(crate) struct StashedFile {
+    file: fs::File,
+    marker: fs::File,
+    paths: BackupPaths,
+    real: std::path::PathBuf,
+    identity: [u8; CHEAP_IDENTITY_LEN],
+}
+
+#[cfg(windows)]
+impl StashedFile {
+    /// Identify the file at `real` and write its marker. `None`, with nothing
+    /// left behind, for anything but a plain file with a vacant backup name.
+    pub(crate) fn mark(
+        real: &Path,
+        dest: &VPath,
+        tag: &UndoBackupTag,
+        parent_identity: [u8; 16],
+    ) -> Option<Self> {
+        use std::io::Write as _;
+
+        let (file, _, _) = helm_platform::fs_no_follow::open_for_rename(real).ok()?;
+        if !file.metadata().ok()?.is_file()
+            || helm_platform::fs_no_follow::is_link_handle(&file).ok()?
+        {
+            return None;
+        }
+        let identity = open_fingerprint(&file).ok()??.cheap_bytes();
+        let paths = backup_paths(real, dest, tag).ok()?;
+        let content = marker_record(
+            &paths,
+            dest,
+            &file_backup_fingerprint(&identity),
+            &identity,
+            &parent_identity,
+        );
+        let mut marker = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&paths.marker)
+            .ok()?;
+        let written = marker.write_all(&content);
+        let stashed = Self {
+            file,
+            marker,
+            paths,
+            real: real.to_owned(),
+            identity,
+        };
+        if written.is_err() {
+            stashed.forget();
+            return None;
+        }
+        Some(stashed)
+    }
+
+    /// Drop the marker; the file was not touched.
+    pub(crate) fn forget(self) {
+        drop(self.marker);
+        let _ = fs::remove_file(&self.paths.marker);
+    }
+
+    /// Open the backup of a file, once its marker shows that it is the one meant
+    /// and that it lies where it was put. `None` leaves both to the ordinary way.
+    pub(crate) fn find(real: &Path, dest: &VPath, tag: &UndoBackupTag) -> Option<Self> {
+        let paths = backup_paths(real, dest, tag).ok()?;
+        let content = fs::read(&paths.marker).ok()?;
+        let record = parse_marker(&content)?;
+        let (file, _, _) = helm_platform::fs_no_follow::open_for_rename(&paths.backup).ok()?;
+        let identity = open_fingerprint(&file).ok()??.cheap_bytes();
+        if !marker_record_matches_logical(&record, &paths, dest)
+            || record.cheap_identity != identity
+            || record.fingerprint != file_backup_fingerprint(&identity)
+            || record.parent_identity != parent_directory_identity(&paths.backup)?
+        {
+            return None;
+        }
+        let marker = fs::File::open(&paths.marker).ok()?;
+        Some(Self {
+            file,
+            marker,
+            paths,
+            real: real.to_owned(),
+            identity,
+        })
+    }
+
+    /// Give the file its own name back, which must be free by now.
+    pub(crate) fn put_back(self) -> std::io::Result<()> {
+        helm_platform::rename_open_handle_no_replace(&self.file, &self.real)?;
+        self.forget();
+        Ok(())
+    }
+
+    /// Rename the file to its private name. `false` leaves it under its own.
+    pub(crate) fn set_aside(self) -> bool {
+        use helm_platform::rename_open_handle_no_replace as rename;
+
+        if rename(&self.file, &self.paths.backup).is_err() {
+            self.forget();
+            return false;
+        }
+        // Someone may have written to it since it was identified.
+        let unchanged = open_fingerprint(&self.file)
+            .is_ok_and(|now| now.is_some_and(|now| now.cheap_bytes() == self.identity));
+        if unchanged {
+            return true;
+        }
+        // If its own name was taken meanwhile, the backup and its marker stay,
+        // and the ordinary way reports what it finds.
+        if rename(&self.file, &self.real).is_ok() {
+            self.forget();
+        }
+        false
+    }
+}
+
 pub(crate) fn remove_marker_if_unchanged(
     marker: &Path,
     path: &VPath,
@@ -1711,9 +1868,25 @@ fn marker_content(
     fingerprint: &[u8; 32],
     cheap_identity: &[u8; CHEAP_IDENTITY_LEN],
 ) -> Option<Vec<u8>> {
+    let parent_identity = parent_directory_identity(&paths.backup)?;
+    Some(marker_record(
+        paths,
+        dest,
+        fingerprint,
+        cheap_identity,
+        &parent_identity,
+    ))
+}
+
+fn marker_record(
+    paths: &BackupPaths,
+    dest: &VPath,
+    fingerprint: &[u8; 32],
+    cheap_identity: &[u8; CHEAP_IDENTITY_LEN],
+    parent_identity: &[u8; 16],
+) -> Vec<u8> {
     let destination = vpath_identity(dest);
     let backup = backup_identity(dest, &paths.backup);
-    let parent_identity = parent_directory_identity(&paths.backup)?;
     let basename = paths
         .backup
         .file_name()
@@ -1731,11 +1904,11 @@ fn marker_content(
     content.extend_from_slice(MARKER_MAGIC);
     push_field(&mut content, &destination);
     push_field(&mut content, &backup);
-    push_field(&mut content, &parent_identity);
+    push_field(&mut content, parent_identity);
     push_field(&mut content, cheap_identity);
     push_field(&mut content, &basename);
     content.extend_from_slice(fingerprint);
-    Some(content)
+    content
 }
 
 fn marker_matches_actual_pair(

@@ -178,6 +178,10 @@ impl ReversePlanItem {
                 | Self::Relocate { .. }
                 | Self::RestoreTrashed { .. }
                 | Self::RestoreCrossVolumeMove { backup: None, .. }
+                | Self::RestoreReplaced {
+                    result_relocated_first: false,
+                    ..
+                }
         )
     }
 }
@@ -200,12 +204,17 @@ pub(crate) fn separate_move_folders(items: &[(ReversePlanItem, bool)], width: us
 }
 
 /// How many of the leading `items`, `most` at the most, can run side by side:
-/// files to remove or to bring back from another drive whose paths have nothing
-/// to do with each other. At least 1.
+/// files to remove, to put back in place of the one that replaced them, or to bring
+/// back from another drive, whose paths have nothing to do with each other. At least 1.
 pub(crate) fn independent(items: &[ReversePlanItem], most: usize) -> usize {
     fn paths(item: &ReversePlanItem) -> Option<Vec<&VPath>> {
         match item {
-            ReversePlanItem::RemoveCreated { target, .. } => Some(vec![target.path()]),
+            ReversePlanItem::RemoveCreated { target, .. }
+            | ReversePlanItem::RestoreReplaced {
+                target,
+                result_relocated_first: false,
+                ..
+            } => Some(vec![target.path()]),
             ReversePlanItem::RestoreCrossVolumeMove {
                 from,
                 to,
@@ -974,11 +983,28 @@ fn execute_reverse_item_impl(
                 Ok(GuardedBackupRestoreOutcome::Restored) => {
                     ReverseItemOutcome::ReplacementRestored
                 }
+                // Interrupted after the new file went and before the old one
+                // got its name back.
+                Ok(GuardedBackupRestoreOutcome::Stale)
+                    if mode == ReverseExecutionMode::RecoveredUncertain
+                        && matches!(
+                            provider.metadata_no_follow(target.path()),
+                            Err(VfsError::NotFound { .. })
+                        ) =>
+                {
+                    match provider.restore_undo_backup(target.path(), backup.tag()) {
+                        Ok(()) => ReverseItemOutcome::ReplacementRestored,
+                        Err(VfsError::NotFound { .. }) => {
+                            ReverseItemOutcome::Refused(ReverseRefusal::Stale)
+                        }
+                        Err(error) => ReverseItemOutcome::Failed(error),
+                    }
+                }
                 Ok(GuardedBackupRestoreOutcome::Stale) => {
                     ReverseItemOutcome::Refused(ReverseRefusal::Stale)
                 }
                 Ok(GuardedBackupRestoreOutcome::BackupMissing)
-                    if mode == ReverseExecutionMode::RecoveredCheckpointed =>
+                    if mode != ReverseExecutionMode::Fresh =>
                 {
                     ReverseItemOutcome::AlreadyRestored
                 }

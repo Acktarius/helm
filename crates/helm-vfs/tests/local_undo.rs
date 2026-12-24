@@ -3539,11 +3539,7 @@ fn short_mutation_sections_are_bounded_except_destructive_validation() {
     provider
         .restore_undo_backup(&restore, &restore_tag)
         .expect("restore exact fixture");
-    let restore_work = LocalProvider::lock_held_work_test_counts();
-    assert!(
-        restore_work.0 > 0 && restore_work.1 > 0,
-        "restore deliberately validates exact content under the global lock"
-    );
+    assert_zero("restore");
 
     let discard = vp("/discard-tree");
     let discard_tag = tag("discard-work");
@@ -3821,4 +3817,46 @@ fn unsupported_local_safety_methods_fail_before_paths_locks_or_recursive_checks(
             op: "discard_undo_backup"
         })
     ));
+}
+
+/// Files set aside together do not wait for the disk one by one, so a power cut
+/// may keep the name of a marker without its content.
+#[test]
+fn files_set_aside_together_come_back_even_when_a_power_cut_emptied_their_markers() {
+    let (provider, dir) = provider();
+    let names = ["/plain.txt", "/empty-marker.txt", "/zero-marker.txt"].map(vp);
+    let missing = vp("/missing.txt");
+    let tags = ["j1-i0", "j1-i1", "j1-i2"].map(tag);
+    let unused = tag("j1-i3");
+    for name in &names {
+        write_file(&provider, name, name.display().as_bytes());
+    }
+    let entries: Vec<_> = names
+        .iter()
+        .chain([&missing])
+        .zip(tags.iter().chain([&unused]))
+        .collect();
+    let results = provider.stash_undo_backups(&entries);
+    assert!(results[..3].iter().all(Result::is_ok), "{results:?}");
+    assert!(matches!(results[3], Err(VfsError::NotFound { .. })));
+    assert!(listed_names(&provider).is_empty());
+
+    let marker = |tag: &str| {
+        let prefix = format!(".helm-undo-owner-v1.{tag}.");
+        real_names(&dir)
+            .into_iter()
+            .find(|name| name.to_string_lossy().starts_with(&prefix))
+            .map(|name| dir.path().join(name))
+            .unwrap_or_else(|| panic!("marker of {tag} in {:?}", real_names(&dir)))
+    };
+    fs::write(marker("j1-i1"), b"").expect("empty marker");
+    let zeros = vec![0; fs::metadata(marker("j1-i2")).expect("marker").len() as usize];
+    fs::write(marker("j1-i2"), zeros).expect("zero marker");
+
+    for (name, tag) in names.iter().zip(&tags) {
+        assert!(provider.undo_backup_exists(name, tag).expect("look"));
+        provider.restore_undo_backup(name, tag).expect("restore");
+        assert_eq!(read_file(&provider, name), name.display().as_bytes());
+    }
+    assert_eq!(real_names(&dir).len(), 3, "nothing private is left behind");
 }

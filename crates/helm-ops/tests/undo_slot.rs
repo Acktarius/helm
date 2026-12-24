@@ -510,3 +510,44 @@ fn eviction_cleanup_refusal_stays_exact_durable_and_visible() {
     let recovered = helm_ops::replay(&journal_path).expect("replay cleanup refusal");
     assert_eq!(recovered.pending_backup_cleanups, vec![exact]);
 }
+
+/// The old file is already set aside when its replacement is interrupted for
+/// good. Reopening gives it its name back, before anything is resumed.
+#[test]
+fn an_interrupted_replacement_gives_the_old_file_back() {
+    let directory = tempfile::tempdir().expect("journal directory");
+    let journal_path = directory.path().join("queue.jsonl");
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/source.txt", b"new".to_vec())
+            .dir("/out")
+            .file_with_content("/out/source.txt", b"old".to_vec())
+            .build(),
+    );
+    let (hang, gate) = FaultRule::hang(OpKind::Write);
+    vfs.schedule(hang);
+    let engine = durable_engine(&vfs, Journal::open(&journal_path).expect("open journal"));
+    let job = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![path("/source.txt")],
+                destination: path("/out"),
+            },
+            ConflictPolicy::Overwrite,
+        ))
+        .expect("submit overwrite");
+    assert!(gate.wait_until_entered(std::time::Duration::from_secs(20)));
+    assert!(vfs.metadata(&path("/out/source.txt")).is_err());
+
+    // What a killed process leaves: this journal and these files.
+    let left_path = directory.path().join("left.jsonl");
+    std::fs::copy(&journal_path, &left_path).expect("journal as it was left");
+    let reopened = durable_engine(&vfs, Journal::open(&left_path).expect("reopen"));
+    let old = vfs
+        .read_bounded_no_follow(&path("/out/source.txt"), 16)
+        .expect("old file is back");
+    assert_eq!(old, b"old");
+    drop(reopened);
+    gate.release();
+    let _ = engine.wait(job);
+}

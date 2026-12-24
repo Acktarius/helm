@@ -2714,6 +2714,16 @@ pub trait VfsProvider {
         unsupported("stash_undo_backup")
     }
 
+    /// [`Self::stash_undo_backup`] for many entries, each with its own answer.
+    /// The caller has every `(dest, tag)` safe on disk before it asks, so the
+    /// provider need not wait for its own records of them.
+    fn stash_undo_backups(&self, entries: &[(&VPath, &UndoBackupTag)]) -> Vec<Result<()>> {
+        entries
+            .iter()
+            .map(|(dest, tag)| self.stash_undo_backup(dest, tag))
+            .collect()
+    }
+
     /// Restore the exact `(dest, tag)` backup only when `dest` is vacant.
     ///
     /// An occupied destination returns [`VfsError::AlreadyExists`] and keeps

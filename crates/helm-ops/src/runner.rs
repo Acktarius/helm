@@ -2696,7 +2696,7 @@ pub(crate) fn rollback_published_overwrite(
     }
 }
 
-fn irreversible_failed_publish(target: &VPath, error: VfsError) -> Executed {
+pub(crate) fn irreversible_failed_publish(target: &VPath, error: VfsError) -> Executed {
     Executed::FailedWithMutations {
         error,
         mutations: vec![ItemMutation::Irreversible {
@@ -3130,6 +3130,11 @@ fn move_before_mutation_failure(error: VfsError) -> Executed {
     }
 }
 
+/// Stands in for the proof of an entry that was moved over another. Undo moves
+/// it back first, guarded by its identity, and never compares this. Reading the
+/// whole moved file for a real proof would make a rename as slow as a copy.
+pub(crate) const MOVED_OVER: MutationProof = MutationProof::new(0, [0; MutationProof::TOKEN_LEN]);
+
 fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>, verify: VerificationSink<'_>) -> Executed {
     let Some(source) = item.source() else {
         return Executed::Failed(VfsError::InvalidInput {
@@ -3241,8 +3246,11 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>, verify: VerificationSink
             }
             let mut mutations = if overwrite {
                 // A verified link has nothing to verify: same bookkeeping as an
-                // unverified move, including when the provider has no proof.
-                published_mutation(ctx, &target, true, publication.proof)
+                // unverified move.
+                let proof = publication
+                    .proof
+                    .or(publication.identity.as_ref().map(|_| MOVED_OVER));
+                published_mutation(ctx, &target, true, proof)
             } else {
                 Vec::new()
             };

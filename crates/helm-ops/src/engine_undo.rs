@@ -182,11 +182,15 @@ pub(super) fn measure_backup(
         .metadata_no_follow(ownership.destination().path())
         .ok()?
         .size;
+    note_backup_size(shared, ownership, bytes);
+    Some(bytes)
+}
+
+pub(super) fn note_backup_size(shared: &Shared, ownership: &BackupOwnership, bytes: u64) {
     lock(&shared.backup_bytes).insert(
         (ownership.source_job_id().get(), ownership.item_index()),
         bytes,
     );
-    Some(bytes)
 }
 
 /// The entry a finished job pushes, and the backups the size-limit barrier

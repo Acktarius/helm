@@ -1406,6 +1406,36 @@ impl VfsProvider for MountedProvider {
         provider.stash_undo_backup(&relative, tag)
     }
 
+    fn stash_undo_backups(
+        &self,
+        entries: &[(&VPath, &crate::provider::UndoBackupTag)],
+    ) -> Vec<Result<()>> {
+        let routed: Option<Vec<_>> = self.with_table(|table| {
+            entries
+                .iter()
+                .map(|(dest, _)| table.resolve(dest).ok())
+                .collect()
+        });
+        if let Some(routed) = routed {
+            let provider = &routed[..].first().map(|(provider, _)| Arc::clone(provider));
+            if let Some(provider) = provider.as_ref().filter(|first| {
+                first.capabilities().undo_backup
+                    && routed.iter().all(|(other, _)| Arc::ptr_eq(first, other))
+            }) {
+                let relative: Vec<_> = routed
+                    .iter()
+                    .zip(entries)
+                    .map(|((_, relative), (_, tag))| (relative, *tag))
+                    .collect();
+                return provider.stash_undo_backups(&relative);
+            }
+        }
+        entries
+            .iter()
+            .map(|(dest, tag)| self.stash_undo_backup(dest, tag))
+            .collect()
+    }
+
     fn restore_undo_backup(
         &self,
         dest: &VPath,

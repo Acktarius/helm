@@ -8,9 +8,9 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::time::Duration;
 
 use helm_ops::{
-    BackupCleanupFailureKind, BackupOwnership, ConflictPolicy, EffectPath, Engine,
-    EngineUndoStatus, JobEvent, JobRequest, JobSpec, JobState, Journal, OpsError, ProviderIdentity,
-    RecoveredUndo, RelocationIdentity, UndoEffect, UndoOrigin, UndoReceipt, UndoSubmitError,
+    BackupOwnership, ConflictPolicy, EffectPath, Engine, EngineUndoStatus, JobEvent, JobRequest,
+    JobSpec, JobState, Journal, OpsError, ProviderIdentity, RecoveredUndo, RelocationIdentity,
+    UndoEffect, UndoOrigin, UndoReceipt, UndoSubmitError,
 };
 use helm_platform::trash::{FakeTrash, Trash, TrashMoveOutcome};
 use helm_testkit::{FakeVfs, FaultRule, OpKind};
@@ -621,8 +621,10 @@ fn one_mixed_receipt_runs_every_guarded_inverse_in_reverse_order() {
     );
 }
 
+/// Looking for a backup that was just put back searched the whole drive, which
+/// took four seconds for each replaced file.
 #[test]
-fn replacement_restore_retires_exact_ownership_and_retains_refused_cleanup() {
+fn replacement_restore_retires_exact_ownership_without_looking_for_the_backup() {
     let directory = tempfile::tempdir().expect("journal directory");
     let journal_path = directory.path().join("queue.jsonl");
     let vfs = Arc::new(
@@ -663,7 +665,7 @@ fn replacement_restore_retires_exact_ownership_and_retains_refused_cleanup() {
         FaultRule::fail(
             OpKind::DiscardUndoBackup,
             VfsError::Io {
-                message: "retirement cleanup refused once".to_owned(),
+                message: "searched for the backup".to_owned(),
             },
         )
         .on_path(ownership.destination().path()),
@@ -671,16 +673,13 @@ fn replacement_restore_retires_exact_ownership_and_retains_refused_cleanup() {
 
     let reverse = engine.submit_undo().expect("submit undo");
     assert_eq!(engine.wait(reverse), Some(JobState::Completed));
-    assert_eq!(engine.pending_backup_cleanups(), vec![ownership.clone()]);
-    assert_eq!(engine.backup_cleanup_failures().len(), 1);
-    assert_eq!(
-        engine.backup_cleanup_failures()[0].kind(),
-        BackupCleanupFailureKind::Provider
-    );
+    assert_eq!(engine.pending_backup_cleanups(), vec![]);
+    assert_eq!(engine.backup_cleanup_failures(), vec![]);
     drop(engine);
 
-    let recovered = helm_ops::replay(&journal_path).expect("replay refused retirement");
-    assert_eq!(recovered.pending_backup_cleanups, vec![ownership]);
+    let recovered = helm_ops::replay(&journal_path).expect("replay retirement");
+    assert_eq!(recovered.pending_backup_cleanups, vec![]);
+    assert!(recovered.pending_backups.is_empty());
     vfs.restore_undo_backup(&path("/lookalike.txt"), &lookalike_tag)
         .expect("lookalike remains exact");
 }

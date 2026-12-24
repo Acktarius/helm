@@ -4809,6 +4809,47 @@ impl Journal {
         })
     }
 
+    /// Record one step for many backups. Only owning them is flushed.
+    pub(crate) fn record_backups<'a>(
+        &mut self,
+        state: crate::runner::BackupCheckpoint,
+        backups: impl Iterator<Item = (&'a BackupOwnership, u64)>,
+    ) -> Result<()> {
+        use crate::runner::BackupCheckpoint;
+
+        for (ownership, bytes) in backups {
+            let (version, source_job, item_index, tag) = (
+                BACKUP_RECORD_VERSION,
+                ownership.source_job_id().get(),
+                ownership.item_index(),
+                ownership.tag().clone(),
+            );
+            self.write_record(&match state {
+                BackupCheckpoint::Owned => Record::BackupOwned {
+                    version,
+                    ownership: ownership.clone(),
+                    bytes: Some(bytes),
+                },
+                BackupCheckpoint::Stashed => Record::BackupStashed {
+                    version,
+                    source_job,
+                    item_index,
+                    tag,
+                },
+                BackupCheckpoint::Published => Record::BackupPublished {
+                    version,
+                    source_job,
+                    item_index,
+                    tag,
+                },
+            })?;
+        }
+        if state == BackupCheckpoint::Owned {
+            self.sync()?;
+        }
+        Ok(())
+    }
+
     /// Durably record that the provider stashed the exact owned destination.
     pub fn record_backup_stashed(&mut self, ownership: &BackupOwnership) -> Result<()> {
         self.append(&Record::BackupStashed {
@@ -4841,6 +4882,20 @@ impl Journal {
     /// discard or a successful exact restoration.
     pub fn record_backup_cleanup_complete(&mut self, ownership: &BackupOwnership) -> Result<()> {
         self.append(&Record::BackupCleanupComplete {
+            version: BACKUP_RECORD_VERSION,
+            ownership: ownership.clone(),
+        })
+    }
+
+    /// The same for a backup an undo just put back. The next flush carries it:
+    /// without it a restart only looks for that backup once more.
+    pub(crate) fn record_backup_restored(&mut self, ownership: &BackupOwnership) -> Result<()> {
+        // Replay takes a completion only for a cleanup it knows is pending.
+        self.write_record(&Record::BackupCleanupPending {
+            version: BACKUP_RECORD_VERSION,
+            ownership: ownership.clone(),
+        })?;
+        self.write_record(&Record::BackupCleanupComplete {
             version: BACKUP_RECORD_VERSION,
             ownership: ownership.clone(),
         })
