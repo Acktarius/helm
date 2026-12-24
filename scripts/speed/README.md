@@ -28,6 +28,12 @@ set `HELM_SPEED_OUT` for another file. Other settings:
 | `HELM_SPEED_WORK` | `%LOCALAPPDATA%\helm-speed` | tools, settings, results; must be on another drive than the test files |
 | `NOWAIT=1` | off | do not wait for a quiet computer; only to try out the script, never for real numbers |
 
+## Finding out where the app's time goes
+
+`desk.mjs` drives a real Helm window; `Desk` in `helm.py` starts it. Besides the measured
+jobs it knows `dist` (show a frontend built with `vite build --outDir <folder>` in the running app, so a change
+can be tried without building the app) and `cpu` (record a CPU profile, for Chrome's developer tools).
+
 ## How it keeps the numbers honest
 
 - Each run waits until the computer is under 20% busy, and is repeated when something else was busy right after it.

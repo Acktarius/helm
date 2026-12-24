@@ -327,8 +327,9 @@ function Segments(props: { parts: NameSegment[] }) {
 /** The hit's file name: the head truncates, the extension stays; the match
  *  (plain patterns only) is marked across both. */
 function HitName(props: { hit: FindResultHit; submitted: FindQueryInfo | null }) {
-  const parts = () =>
-    nameEllipsisParts(props.hit.name, submittedMatch(props.hit.name, props.submitted));
+  const parts = createMemo(() =>
+    nameEllipsisParts(props.hit.name, submittedMatch(props.hit.name, props.submitted)),
+  );
   return (
     <span class="find-overlay__hit-name">
       <span class="find-overlay__hit-name-head">
@@ -610,6 +611,20 @@ export function FindOverlay(props: FindOverlayProps) {
     return !narrowLayout() || (p === "search" && v === "results");
   }
 
+  /**
+   * The same as {@link narrowLayout}, kept up to date by the size of the dialog.
+   * Asking for a style while results are being drawn makes the browser lay out
+   * the unfinished page.
+   */
+  const [narrow, setNarrow] = createSignal(false);
+  onMount(() => {
+    setNarrow(narrowLayout());
+    if (typeof ResizeObserver === "undefined" || !dialogRef) return;
+    const observer = new ResizeObserver(() => setNarrow(narrowLayout()));
+    observer.observe(dialogRef);
+    onCleanup(() => observer.disconnect());
+  });
+
   function narrowLayout(): boolean {
     const nav = dialogRef?.querySelector<HTMLElement>(".find-overlay__views");
     return nav != null && getComputedStyle(nav).display !== "none";
@@ -830,7 +845,9 @@ export function FindOverlay(props: FindOverlayProps) {
    * every other page (or with no hits) Search / Stop search is. Exactly one
    * visible button carries the primary treatment.
    */
-  const jumpIsPrimary = () => hasHits() && resultsShown(page(), view());
+  const jumpIsPrimary = createMemo(
+    () => hasHits() && (!narrow() || (page() === "search" && view() === "results")),
+  );
 
   // The controller outlives the dialog. Only Current folder follows the
   // active pane on reopen or when loading a pane-relative saved search.
@@ -890,7 +907,8 @@ export function FindOverlay(props: FindOverlayProps) {
   function showRootEnd() {
     if (rootInput && document.activeElement !== rootInput) rootInput.scrollLeft = rootInput.scrollWidth;
   }
-  createEffect(on([() => snap().form.root, page, view], () => queueMicrotask(showRootEnd)));
+  const rootText = createMemo(() => snap().form.root);
+  createEffect(on([rootText, page, view], () => queueMicrotask(showRootEnd)));
 
   const driveRoot = () => {
     const folder = activeFolder();

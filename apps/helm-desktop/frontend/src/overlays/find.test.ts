@@ -448,6 +448,48 @@ describe("createFindController", () => {
     expect(session.fetches()).toBe(2);
   });
 
+  it("draws once when more is found while the first page is being read", async () => {
+    const session = steppedSession([
+      findFixture({ rows: [hitRow("/search/a.txt")], total: 1, complete: false, phase: "Streaming" }),
+      findFixture({ rows: [hitRow("/search/a.txt"), hitRow("/search/b.txt")], total: 2, complete: true, phase: "Complete" }),
+    ]);
+    const find = createFindController({
+      query: async (q) => {
+        if (session.fetches() === 0) find.onFindUpdated(1);
+        return session.query(q);
+      },
+      dispatch: async () => null,
+    });
+    const drawn: number[] = [];
+    find.subscribe(() => {
+      const snap = find.snapshot();
+      if (snap.session != null) drawn.push(snap.hits.length);
+    });
+    find.setOpen(true);
+    find.setForm({ name: "txt", root: "/search" });
+    await find.start();
+    expect(drawn).toEqual([2]);
+  });
+
+  it("keeps the row of a hit that did not change", async () => {
+    const session = steppedSession([
+      findFixture({ rows: [hitRow("/search/a.txt")], total: 1, complete: false, phase: "Streaming" }),
+      findFixture({ rows: [hitRow("/search/a.txt"), hitRow("/search/b.txt")], total: 2, complete: true, phase: "Complete" }),
+    ]);
+    const find = createFindController({
+      query: async (q) => structuredClone(await session.query(q)),
+      dispatch: async () => null,
+    });
+    find.setOpen(true);
+    find.setForm({ name: "txt", root: "/search" });
+    await find.start();
+    const first = find.snapshot().hits[0];
+    find.onFindUpdated(find.snapshot().session!);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(find.snapshot().hits).toHaveLength(2);
+    expect(find.snapshot().hits[0]).toBe(first);
+  });
+
   it("query rejection sets error state, not silent empty success", async () => {
     const find = createFindController({
       query: async () => {

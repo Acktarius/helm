@@ -1985,6 +1985,9 @@ export interface NameSegment {
 /** Longest extension (graphemes, excluding the dot) kept whole at the end. */
 const NAME_TAIL_MAX_GRAPHEMES = 10;
 
+/** Costly to make, and every row needs it. */
+const graphemesOf = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
 /**
  * Where a long hit name gives way: `head` truncates with an ellipsis in CSS
  * while `tail` — the extension, from the last dot — always stays visible
@@ -1999,7 +2002,7 @@ export function nameEllipsisParts(
   name: string,
   match: { start: number; end: number } | null,
 ): { head: NameSegment[]; tail: NameSegment[] } {
-  const graphemes = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(name)];
+  const graphemes = [...graphemesOf.segment(name)];
   let cut = name.length;
   for (let index = graphemes.length - 1; index > 0; index -= 1) {
     if (graphemes[index]!.segment !== ".") continue;
@@ -2312,10 +2315,16 @@ function applyFindPage(
       : onPage >= 0
         ? page.offset + onPage
         : null;
+  // A row that did not change keeps its object, so its element is not built again.
+  const shown = new Map(sameSession ? prev.hits.map((hit) => [hit.hit, hit]) : []);
+  const hits = page.hits.map((hit) => {
+    const old = shown.get(hit.hit);
+    return old != null && JSON.stringify(old) === JSON.stringify(hit) ? old : hit;
+  });
   return {
     form: { ...prev.form },
     advancedOpen: prev.advancedOpen,
-    hits: page.hits,
+    hits,
     total: status.total,
     filtered: page.filtered,
     collected: page.collected,
@@ -2325,7 +2334,8 @@ function applyFindPage(
     viewGeneration: page.view_generation,
     cursorPosition,
     session: status.session,
-    query: status.query ?? null,
+    // One search has one query, from its start to its end.
+    query: (sameSession ? prev.query : null) ?? status.query ?? null,
     outcome: status.outcome ?? null,
     scanned: status.scanned,
     progress: status.progress,
@@ -2735,7 +2745,7 @@ export function createFindController(deps: {
 
   async function fetchWindow(
     offset: number,
-    opts: { fromPoll?: boolean; pinned?: boolean } = {},
+    opts: { fromPoll?: boolean; pinned?: boolean; reread?: boolean } = {},
   ): Promise<void> {
     const gen = ++fetchGeneration;
     fetching = gen;
@@ -2817,6 +2827,10 @@ export function createFindController(deps: {
         throw new Error(`expected a FindStatus result, got ${Object.keys(statusResult)[0]}`);
       }
       const status = statusResult.FindStatus;
+      // More has been found meanwhile: draw that instead of drawing twice.
+      if (fetchQueued && !status.complete && !opts.reread) {
+        return await fetchWindow(offset, { ...opts, reread: true });
+      }
       if (!("FindResults" in pageResult)) {
         throw new Error(`expected a FindResults result, got ${Object.keys(pageResult)[0]}`);
       }

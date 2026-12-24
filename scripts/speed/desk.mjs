@@ -1,9 +1,9 @@
 // Long-lived driver for an isolated helm-desktop window. JSON lines in, JSON lines out.
-import { createRequire } from "node:module"; import { spawn } from "node:child_process"; import { createInterface } from "node:readline";
+import { createRequire } from "node:module"; import { spawn } from "node:child_process"; import { createInterface } from "node:readline"; import { readFileSync, writeFileSync } from "node:fs";
 const require = createRequire(new URL("../../apps/helm-desktop/frontend/package.json", import.meta.url)); const { chromium } = require("playwright-core");
 const roots = JSON.parse(process.env.HELM_SPEED_ROOTS);   // only here may a test move or delete anything
 const port = 9377, sleep = ms => new Promise(r => setTimeout(r, ms));
-let child, browser, page;
+let child, browser, page, cdp;
 const say = o => process.stdout.write(JSON.stringify(o) + "\n");
 const disp = c => page.evaluate(c => window.__TAURI_INTERNALS__.invoke("dispatch_command", { command: c }), c);
 const pathOf = side => page.evaluate(s => { const c = [...document.querySelectorAll(`[data-testid^="pane-${s}-breadcrumb-"]`)]; return c.at(-1)?.getAttribute("data-target") ?? null; }, side);
@@ -69,6 +69,19 @@ const ops = {
     await page.evaluate(() => { const w = window; w.__r = null; const b = document.querySelector('[data-testid="find-start"]'); b.addEventListener("click", () => { const t0 = performance.now(); let busy = false; const tick = () => { const t = performance.now() - t0; const x = document.querySelector('[data-testid="find-start"]'); const c = document.querySelector('[data-testid="find-result-counts"]')?.textContent; if (x && x.textContent.trim() !== "Search") busy = true; if ((busy || t > 60) && x && x.textContent.trim() === "Search" && !x.disabled && c) { w.__r = { s: t / 1000, counts: c.trim() }; return; } requestAnimationFrame(tick); }; requestAnimationFrame(tick); }, { once: true, capture: true }); });
     const b = await page.locator('[data-testid="find-start"]').boundingBox(); await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
     const r = await until(() => page.evaluate(() => window.__r), "find", 60000); await page.keyboard.press("Escape"); await sleep(200); return r;
+  },
+  async dist({ dir }) {   // show a frontend built into `dir` (vite build --outDir) in the running app: no app build needed to try a change
+    const css = await page.evaluate(() => document.querySelector('link[rel="stylesheet"]').href);
+    await (await page.context().newCDPSession(page)).send("Page.setBypassCSP", { enabled: true });
+    await page.goto(css);   // a page of the app without its script
+    await page.setContent(readFileSync(dir + "/index.html", "utf8").replace(/<script[^]*?<\/script>|<link rel="(?:stylesheet|modulepreload)"[^>]*>/g, ""));
+    const main = ext => readFileSync(dir + "/" + new RegExp(`assets/index-[^"]*\\.${ext}`).exec(readFileSync(dir + "/index.html", "utf8"))[0], "utf8");
+    await page.addStyleTag({ content: main("css") }); await page.addScriptTag({ content: main("js"), type: "module" });
+    await page.waitForSelector('[data-testid="pane-left-rows"] .row', { timeout: 30000 }); return {};
+  },
+  async cpu({ file }) {   // without a file: start a CPU profile; with one: stop and write it
+    if (!file) { cdp = await page.context().newCDPSession(page); await cdp.send("Profiler.enable"); await cdp.send("Profiler.setSamplingInterval", { interval: 200 }); await cdp.send("Profiler.start"); return {}; }
+    writeFileSync(file, JSON.stringify((await cdp.send("Profiler.stop")).profile)); return {};
   },
   async shot({ file }) { await page.screenshot({ path: file }); return {}; },
   async eval({ js }) { return { v: await page.evaluate(js) }; },
