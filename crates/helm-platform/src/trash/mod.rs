@@ -150,6 +150,15 @@ pub trait Trash: Send + Sync {
         })
     }
 
+    /// Restore a receipt as part of a run of sibling restores.
+    fn restore_in_batch(
+        &self,
+        receipt: &TrashReceipt,
+        _folders: &crate::file_batch::FolderBatch,
+    ) -> Result<(), TrashRestoreError> {
+        self.restore(receipt)
+    }
+
     /// Check whether an exact receipt is current and its original path is
     /// vacant, without restoring or consuming the item.
     ///
@@ -312,7 +321,7 @@ impl Trash for OsTrash {
         }
         #[cfg(windows)]
         {
-            restore::restore_windows_receipt(receipt)
+            restore::restore_windows_receipt(receipt, &Default::default())
         }
         #[cfg(not(any(target_os = "linux", windows)))]
         {
@@ -327,6 +336,15 @@ impl Trash for OsTrash {
                 reason: reason.to_string(),
             })
         }
+    }
+
+    #[cfg(windows)]
+    fn restore_in_batch(
+        &self,
+        receipt: &TrashReceipt,
+        folders: &crate::file_batch::FolderBatch,
+    ) -> Result<(), TrashRestoreError> {
+        restore::restore_windows_receipt(receipt, folders)
     }
 
     fn validate_restore(&self, receipt: &TrashReceipt) -> Result<(), TrashRestoreError> {

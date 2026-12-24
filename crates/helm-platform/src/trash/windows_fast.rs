@@ -1688,9 +1688,15 @@ struct RestorePair {
     row: TrashInventoryItem,
 }
 
-fn lock_restore_pair(r_path: &Path, i_path: &Path) -> Option<RestorePair> {
+fn lock_restore_pair(
+    r_path: &Path,
+    i_path: &Path,
+    folders: &crate::file_batch::FolderBatch,
+) -> Option<RestorePair> {
     let ordinary = |path: &Path| {
-        let file = crate::locked_file::open_for_delete(path).ok()?;
+        let file = folders
+            .open_for_delete(path, None)
+            .or_else(|| crate::locked_file::open_for_delete(path).ok())?;
         let meta = file.metadata().ok()?;
         (meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
             .then_some(file)
@@ -1737,10 +1743,11 @@ pub(super) fn try_fast_restore(
     parsing_name: &OsStr,
     item_ref: &TrashItemRef,
     destination: &TrashRestoreTarget,
+    folders: &crate::file_batch::FolderBatch,
 ) -> Option<Result<TrashRestoreOutcome, TrashRestoreError>> {
     let r_path = Path::new(parsing_name);
     let i_path = companion_i_path(r_path)?;
-    let (checked, pair) = match lock_restore_pair(r_path, &i_path) {
+    let (checked, pair) = match lock_restore_pair(r_path, &i_path, folders) {
         Some(RestorePair { payload, info, row }) => {
             (check_receipt(row, item_ref), Some((payload, info)))
         }
@@ -1764,28 +1771,32 @@ pub(super) fn try_fast_restore(
         return None;
     }
 
-    match fs::symlink_metadata(&target_path) {
-        Ok(_) => {
-            return Some(Err(TrashRestoreError::Collision {
-                path: target_display,
-            }));
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => {
-            return Some(Err(TrashRestoreError::Io {
-                path: target_display,
-                reason: format!("could not inspect restore destination: {err}"),
-            }));
-        }
-    }
-
     // A successful no-replace rename proves the parent exists. Only walk
     // and possibly recreate parents after a failed attempt.
     let rename = || match &pair {
         Some((payload, _)) => crate::rename_open_handle_no_replace(payload, &target_path),
         None => crate::rename_no_replace(r_path, &target_path),
     };
-    let (recreated_parents, renamed) = match rename() {
+    // A locked payload cannot move over an occupant. Probe the leaf
+    // separately only to classify a failure or before the path fallback.
+    let first = pair.as_ref().map(|_| rename());
+    if !matches!(first, Some(Ok(()))) {
+        match fs::symlink_metadata(&target_path) {
+            Ok(_) => {
+                return Some(Err(TrashRestoreError::Collision {
+                    path: target_display,
+                }));
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Some(Err(TrashRestoreError::Io {
+                    path: target_display,
+                    reason: format!("could not inspect restore destination: {err}"),
+                }));
+            }
+        }
+    }
+    let (recreated_parents, renamed) = match first.unwrap_or_else(rename) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             let parents =
                 match create_missing_parents_under_existing_ancestor(&dest_parent, &target_display)
@@ -2130,7 +2141,8 @@ mod tests {
         let record = |ticks| encode_dollar_i_v2(dest.as_os_str(), 1, ticks);
         fs::write(&payload, b"x").expect("payload");
         fs::write(&info, record(134_421_860_545_460_000)).expect("record");
-        let pair = lock_restore_pair(&payload, &info).expect("pair");
+        let batch = crate::file_batch::FolderBatch::default();
+        let pair = lock_restore_pair(&payload, &info, &batch).expect("pair");
         let item = pair.row.to_ref();
         for path in [&payload, &info] {
             assert!(fs::write(path, b"changed").is_err());
@@ -2142,6 +2154,7 @@ mod tests {
                 payload.as_os_str(),
                 &item,
                 &TrashRestoreTarget::OriginalPath,
+                &batch,
             )
             .expect("local")
         };
