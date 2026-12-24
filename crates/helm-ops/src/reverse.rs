@@ -80,6 +80,61 @@ impl ReversePlan {
     pub fn items(&self) -> &[ReversePlanItem] {
         &self.items
     }
+
+    /// NTFS serialises much of the work in a single folder. Put the first
+    /// file of each folder first, then the second, and so on. Only a new
+    /// submission gets this order. A resumed job uses its journal verbatim.
+    pub(crate) fn spread_moves(mut self) -> Self {
+        let start = self
+            .items
+            .iter()
+            .take_while(|item| matches!(item, ReversePlanItem::CreateDirectory { .. }))
+            .count();
+        let rest = &mut self.items[start..];
+        let count = rest
+            .iter()
+            .take_while(|item| {
+                matches!(
+                    item,
+                    ReversePlanItem::RestoreCrossVolumeMove { backup: None, .. }
+                )
+            })
+            .count();
+        if count < REVERSE_SYNC_EVERY {
+            return self;
+        }
+        let files = &mut rest[..count];
+        let mut paths = Vec::with_capacity(2 * count);
+        let mut per_folder = HashMap::new();
+        let mut rank = HashMap::with_capacity(count);
+        for item in files.iter() {
+            let ReversePlanItem::RestoreCrossVolumeMove { from, to, tag, .. } = item else {
+                return self;
+            };
+            let original = from.path().segments();
+            let Some((_, parent)) = original.split_last() else {
+                return self;
+            };
+            paths.extend([original, to.path().segments()]);
+            let index = per_folder.entry(parent).or_insert(0_usize);
+            rank.insert(tag.clone(), *index);
+            *index += 1;
+        }
+        if per_folder.len() < 2 {
+            return self;
+        }
+        // The small worker batches check independence within one flush.
+        // Here we also have to rule out dependencies across flushes.
+        paths.sort_unstable();
+        if paths.windows(2).any(|pair| pair[1].starts_with(pair[0])) {
+            return self;
+        }
+        files.sort_by_cached_key(|item| match item {
+            ReversePlanItem::RestoreCrossVolumeMove { tag, .. } => rank.get(tag).copied(),
+            _ => None,
+        });
+        self
+    }
 }
 
 /// A receipt cannot yet be represented by the implemented reverse item set.
@@ -125,6 +180,23 @@ impl ReversePlanItem {
                 | Self::RestoreCrossVolumeMove { backup: None, .. }
         )
     }
+}
+
+pub(crate) fn separate_move_folders(items: &[(ReversePlanItem, bool)], width: usize) -> bool {
+    let mut folders = std::collections::HashSet::new();
+    for (item, _) in items.iter().take(width) {
+        let ReversePlanItem::RestoreCrossVolumeMove {
+            from, backup: None, ..
+        } = item
+        else {
+            return false;
+        };
+        let Some((_, parent)) = from.path().segments().split_last() else {
+            return false;
+        };
+        folders.insert(parent);
+    }
+    folders.len() == width
 }
 
 /// How many of the leading `items`, `most` at the most, can run side by side:
@@ -379,8 +451,17 @@ pub fn preflight_reverse_plan_with_trash(
     preflight_reverse_plan_impl(plan, provider_identity, provider, Some(trash))
 }
 
-/// How many files are read at once to check them against the plan.
-const PREFLIGHT_READERS: usize = 3;
+/// Read-only checks keep scaling past the point where NTFS updates contend.
+fn preflight_readers(provider: &dyn VfsProvider) -> usize {
+    let limit = if cfg!(windows) {
+        std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(6)
+    } else {
+        3
+    };
+    provider.parallel_items().min(limit)
+}
 
 /// Every folder that holds, at any depth, something the plan removes, with the
 /// first such item.
@@ -578,7 +659,7 @@ fn preflight_reverse_plan_impl(
     // first of its kind in the plan too.
     let folders = folders_with_earlier_items(plan);
     let mut alone = crate::workers::run_side_by_side(
-        provider.parallel_items().min(PREFLIGHT_READERS),
+        preflight_readers(provider),
         plan.items(),
         |item_index, item| {
             preflight_alone(
@@ -1143,5 +1224,65 @@ fn trash_refusal(error: &TrashRestoreError) -> Option<ReverseRefusal> {
         | TrashRestoreError::Unsupported { .. }
         | TrashRestoreError::Refused { .. } => Some(ReverseRefusal::Unsupported),
         TrashRestoreError::Io { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod move_order_tests {
+    use super::*;
+    use crate::UndoOrigin;
+    use helm_api::JobId;
+
+    fn moves(overlap: bool) -> ReversePlan {
+        let path = |value: String| {
+            EffectPath::new(
+                ProviderIdentity::new("test:move-order"),
+                VPath::parse(&value).expect("path"),
+            )
+        };
+        let effects = (0..128)
+            .map(|i| UndoEffect::MovedCrossVolume {
+                from: path(format!("/C/{}/{}", i / 32, i)),
+                to: path(if overlap && i == 0 {
+                    "/C/3/127/child".to_owned()
+                } else {
+                    format!("/S/{}/{}", i / 32, i)
+                }),
+                proof: MutationProof::new(1, [i as u8; 16]),
+                backup: None,
+            })
+            .collect();
+        plan_reversal(&UndoReceipt::new(
+            JobId::new(1),
+            UndoOrigin::Move,
+            1,
+            effects,
+        ))
+        .expect("plan")
+    }
+
+    #[test]
+    fn separate_folders_share_each_flush_and_keep_their_proofs_and_tags() {
+        let original = moves(false);
+        let ordered = original.clone().spread_moves();
+        for (i, item) in ordered.items().iter().enumerate() {
+            assert_eq!(item, &original.items()[i % 4 * 32 + i / 4]);
+        }
+        assert_eq!(ordered, moves(false).spread_moves());
+        let batch = |plan: &ReversePlan| {
+            plan.items()
+                .iter()
+                .cloned()
+                .map(|item| (item, false))
+                .collect::<Vec<_>>()
+        };
+        assert!(separate_move_folders(&batch(&ordered), 4));
+        assert!(!separate_move_folders(&batch(&original), 4));
+    }
+
+    #[test]
+    fn an_ancestor_in_another_flush_keeps_the_receipt_order() {
+        let plan = moves(true);
+        assert_eq!(plan.clone().spread_moves(), plan);
     }
 }

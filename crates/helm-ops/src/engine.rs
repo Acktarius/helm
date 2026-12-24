@@ -13395,7 +13395,11 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
     let is_redo = lock(&shared.jobs)
         .get(&id)
         .is_some_and(|record| matches!(record.spec.request, JobRequest::Redo { .. }));
-    let width = shared.provider.parallel_items().min(WINDOWS_CHANGE_WORKERS);
+    let available = shared.provider.parallel_items();
+    let width = available.min(WINDOWS_CHANGE_WORKERS);
+    let spread_width = available
+        .min(4)
+        .min(std::thread::available_parallelism().map_or(1, usize::from));
     loop {
         // The next items that can run side by side, usually just one. They
         // never cross a flush of the journal, so what a power cut leaves
@@ -13446,6 +13450,16 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
         let stop_on_error = lock(&shared.jobs)
             .get(&id)
             .is_some_and(|record| record.spec.error_policy == helm_api::ErrorPolicy::Stop);
+        // A fourth writer helps only when the writes go to different
+        // folders. A single NTFS directory gets slower with four.
+        let width = if cfg!(windows)
+            && spread_width > width
+            && crate::reverse::separate_move_folders(&items, spread_width)
+        {
+            spread_width
+        } else {
+            width
+        };
         let outcomes = crate::workers::run_side_by_side(
             width,
             &items,

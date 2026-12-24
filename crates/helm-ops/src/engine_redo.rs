@@ -236,6 +236,12 @@ fn ready_plan(
             target: reverse_preflight_target(&plan, &source),
             source,
         })?;
+    let plan =
+        if cfg!(windows) && direction == Direction::Undo && shared.provider.parallel_items() > 1 {
+            plan.spread_moves()
+        } else {
+            plan
+        };
     Ok((receipt, plan))
 }
 
@@ -417,7 +423,13 @@ fn arm_redone(shared: &Arc<Shared>, candidate: UndoCandidate) {
 fn arm_redo(shared: &Arc<Shared>, undo_job: u64, items: &[ReversePlanItem]) {
     let undone = lock(&shared.undo_stack)
         .spent()
-        .filter(|receipt| plan_reversal(receipt).is_ok_and(|plan| plan.items() == items))
+        .filter(|receipt| {
+            plan_reversal(receipt).is_ok_and(|plan| {
+                // Receipts made before folder scheduling and single-worker jobs
+                // keep the original order. Both orders must match exactly.
+                plan.items() == items || (cfg!(windows) && plan.spread_moves().items() == items)
+            })
+        })
         .cloned();
     let Some(undone) = undone else {
         return;
