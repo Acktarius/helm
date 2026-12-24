@@ -1,6 +1,7 @@
 //! Encode independent seekable ZIP members, then concatenate their local records
 //! in selection order. The staged sink sees one pass, including the final directory.
 
+use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, BufWriter, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -62,6 +63,7 @@ fn encode(
     interrupt: &dyn Fn() -> bool,
     consumed: &dyn Fn(u64),
     buf: &mut [u8],
+    mut turn: Option<Receiver<()>>,
 ) -> Result<Member> {
     check_interrupt(interrupt)?;
     let mut source = provider.read(input.source)?;
@@ -82,6 +84,15 @@ fn encode(
     let mut size = 0;
     while n > 0 {
         check_interrupt(interrupt)?;
+        // A non-leading member may read ahead only half the memory
+        // allowance. Leave room for deflate overhead and both name fields.
+        // The writer releases this worker before waiting for its result.
+        if size + n as u64 > (MEMBER_RAM / 2) as u64 || input.member_name.len() > MEMBER_RAM / 8 {
+            if let Some(ready) = turn.take() {
+                ready.recv().map_err(zip_error)?;
+                check_interrupt(interrupt)?;
+            }
+        }
         zip.write_all(&buf[..n]).map_err(zip_error)?;
         size += n as u64;
         consumed(n as u64);
@@ -121,10 +132,25 @@ struct StagedZip<'a> {
     sink: Option<WriteHandle>,
     interrupt: &'a dyn Fn() -> bool,
     error: Option<VfsError>,
+    discard: &'a Cell<bool>,
+}
+
+/// Drop before the ZIP writer (which finalizes even on an early return)
+/// and its buffer (which flushes on drop). After the explicit finish and
+/// flush, or on any early exit, discard all implicit writes.
+struct DiscardOnDrop<'a>(&'a Cell<bool>);
+
+impl Drop for DiscardOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.set(true);
+    }
 }
 
 impl Write for StagedZip<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.discard.get() {
+            return Ok(buf.len());
+        }
         // BufWriter retries a failed flush on drop. Never reopen the
         // destination or retry a partial write after the first error.
         if self.error.is_some() {
@@ -171,7 +197,9 @@ pub(super) fn stream_zip(
             return Err(zip_error(format!("duplicate member {}", input.member_name)));
         }
     }
+    let discard = Cell::new(false);
     let mut staged = StagedZip {
+        discard: &discard,
         provider,
         destination,
         options: options.write,
@@ -182,6 +210,7 @@ pub(super) fn stream_zip(
     let result = (|| {
         let mut buffered = BufWriter::with_capacity(128 * 1024, &mut staged);
         let mut zip = ZipWriter::new_stream(&mut buffered);
+        let _discard = DiscardOnDrop(&discard);
         let total = AtomicU64::new(0);
         let reported = std::cell::Cell::new(None);
         let report = || {
@@ -214,6 +243,7 @@ pub(super) fn stream_zip(
                         report();
                     },
                     &mut buf,
+                    None,
                 )?)?;
             }
         }
@@ -252,7 +282,7 @@ fn parallel(
     // a large earlier file is still compressing. Only the writer advances
     // the window, so a slow member cannot create an unbounded backlog.
     let window = width * 12;
-    let (tx, rx) = sync_channel::<(PackInput<'_>, Sender<Result<Member>>)>(window);
+    let (tx, rx) = sync_channel::<(PackInput<'_>, Sender<Result<Member>>, Receiver<()>)>(window);
     let work = Mutex::new(rx);
     std::thread::scope(|scope| {
         let result = (|| {
@@ -265,8 +295,18 @@ fn parallel(
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                                 .recv();
-                            let Ok((input, reply)) = next else { break };
-                            let member = encode(provider, input, None, &stop, &consumed, &mut buf);
+                            let Ok((input, reply, turn)) = next else {
+                                break;
+                            };
+                            let member = encode(
+                                provider,
+                                input,
+                                None,
+                                &stop,
+                                &consumed,
+                                &mut buf,
+                                Some(turn),
+                            );
                             if reply.send(member).is_err() {
                                 break;
                             }
@@ -274,21 +314,27 @@ fn parallel(
                     })
                     .map_err(zip_error)?;
             }
-            let mut receive = |reply: Receiver<Result<Member>>| loop {
-                check_interrupt(interrupt)?;
-                let next = reply.recv_timeout(Duration::from_millis(20));
-                report();
-                match next {
-                    Ok(member) => return merge(member?),
-                    Err(RecvTimeoutError::Timeout) => continue,
-                    Err(error) => return Err(zip_error(error)),
+            let mut receive = |(reply, ready): (Receiver<Result<Member>>, Sender<()>)| {
+                // Small members can finish before their turn. On error,
+                // dropping pending senders wakes all workers waiting to spill.
+                let _ = ready.send(());
+                loop {
+                    check_interrupt(interrupt)?;
+                    let next = reply.recv_timeout(Duration::from_millis(20));
+                    report();
+                    match next {
+                        Ok(member) => return merge(member?),
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(error) => return Err(zip_error(error)),
+                    }
                 }
             };
             let mut pending = VecDeque::with_capacity(window);
             for input in inputs {
                 let (reply, result) = channel();
-                tx.send((*input, reply)).map_err(zip_error)?;
-                pending.push_back(result);
+                let (ready, turn) = channel();
+                tx.send((*input, reply, turn)).map_err(zip_error)?;
+                pending.push_back((result, ready));
                 if pending.len() == window {
                     if let Some(next) = pending.pop_front() {
                         receive(next)?;
@@ -304,4 +350,37 @@ fn parallel(
         drop(tx);
         result
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::LocalProvider;
+
+    #[test]
+    fn a_member_waits_before_it_can_spill_behind_an_earlier_member() {
+        let dir = tempfile::tempdir().expect("root");
+        std::fs::write(dir.path().join("source"), vec![1; MEMBER_RAM * 4]).expect("file");
+        let provider = LocalProvider::new(dir.path().to_owned());
+        let source = VPath::parse("/source").expect("path");
+        let (sender, turn) = channel();
+        drop(sender); // An earlier entry failed and the writer left.
+        let bytes = AtomicU64::new(0);
+        let result = encode(
+            &provider,
+            PackInput {
+                member_name: "source.zip",
+                source: &source,
+            },
+            None,
+            &|| false,
+            &|n| {
+                bytes.fetch_add(n, Relaxed);
+            },
+            &mut [0; 64 * 1024],
+            Some(turn),
+        );
+        assert!(bytes.load(Relaxed) < MEMBER_RAM as u64);
+        assert!(result.is_err());
+    }
 }

@@ -359,10 +359,57 @@ fn parallel_zip_rejects_duplicate_names_and_never_publishes_partial_work() {
             Some(&|n| seen.store(n, Ordering::Relaxed)),
             WriteOptions::default(),
         );
-        assert!(result.is_err());
+        let error = result.expect_err("the invalid selection must fail");
+        if name == "a" {
+            assert!(
+                matches!(&error, VfsError::Io { message } if message.contains("duplicate member a")),
+                "{error:?}"
+            );
+        } else if cancel {
+            assert!(
+                matches!(&error, VfsError::Other { message } if message.is_empty()),
+                "{error:?}"
+            );
+        } else {
+            assert!(matches!(error, VfsError::NotFound { .. }), "{error:?}");
+        }
         assert_eq!(std::fs::read(&path).expect("existing archive"), b"old");
         assert_eq!(std::fs::read_dir(dir.path()).expect("tempdir").count(), 2);
     }
+}
+
+#[test]
+fn a_failed_source_never_opens_the_destination_on_drop() {
+    // Every call to write fails with a distinct error. A late flush would
+    // replace the missing-source error with the injected write failure.
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("src"), b"small").expect("source");
+    let provider = FaultingPublishProvider {
+        local: LocalProvider::new(dir.path().to_path_buf()),
+        fault: PublishFault::Write,
+    };
+    let result = pack_and_publish(
+        &provider,
+        &[
+            PackInput {
+                member_name: "first",
+                source: &vp("/src"),
+            },
+            PackInput {
+                member_name: "missing",
+                source: &vp("/missing"),
+            },
+        ],
+        &vp("/out.zip"),
+        ArchiveKind::Zip,
+        &|| false,
+        None,
+        WriteOptions::default(),
+    );
+    assert!(
+        matches!(result, Err(VfsError::NotFound { .. })),
+        "{result:?}"
+    );
 }
 
 #[test]
