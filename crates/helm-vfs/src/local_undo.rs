@@ -736,6 +736,7 @@ pub(crate) fn observe(real: &Path) -> std::io::Result<Observed> {
 }
 
 /// Like [`observe`], but resolving a final link (`fs::metadata`).
+#[cfg(not(windows))]
 fn observe_following(real: &Path) -> std::io::Result<Observed> {
     observe_node(real, true)
 }
@@ -1643,22 +1644,59 @@ pub(crate) fn create_or_validate_marker(
     }
 }
 
-/// Write the marker of a backup again when a power cut kept its name but not
-/// its content: empty, or nothing but zeros. Only the holder of the recorded
-/// ownership knows this backup's name, so nobody else's file can match.
+/// Rename an open file, one at a time within a folder. NTFS lets only one
+/// rename at a time change a folder, and the ones that wait for it there lose
+/// far more time than they would lose here.
+#[cfg(windows)]
+pub(crate) fn rename_in_turn(file: &fs::File, from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::hash::{Hash as _, Hasher as _};
+    use std::sync::{Mutex, PoisonError};
+
+    // Two folders may share a turn: that costs a little time only.
+    static TURNS: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
+    let turn = |path: &Path| {
+        let mut hasher = std::hash::DefaultHasher::new();
+        path.parent().hash(&mut hasher);
+        (hasher.finish() % 64) as usize
+    };
+    let (from, target) = (turn(from), turn(to));
+    let take = |turn: usize| TURNS[turn].lock().unwrap_or_else(PoisonError::into_inner);
+    // Always in the same order, so that no two renames wait for each other.
+    let _first = take(from.min(target));
+    let _second = (from != target).then(|| take(from.max(target)));
+    helm_platform::rename_open_handle_no_replace(file, to)
+}
+
+/// Write the marker of a backup again when a power cut kept its name but lost
+/// some of its content: cut short, or zeros in place of data. Every byte that is
+/// there must be the one that belongs there.
 pub(crate) fn rewrite_lost_marker(paths: &BackupPaths, dest: &VPath) {
-    let lost = fs::metadata(&paths.marker)
-        .is_ok_and(|found| found.is_file() && found.len() < 65536)
-        && fs::read(&paths.marker).is_ok_and(|content| content.iter().all(|&byte| byte == 0));
-    if !lost {
+    let Some(found) = fs::metadata(&paths.marker)
+        .is_ok_and(|found| found.is_file() && found.len() < 1024 * 1024)
+        .then(|| fs::read(&paths.marker).ok())
+        .flatten()
+        .filter(|found| {
+            // No sound marker has that many zeros in a row, or at its end.
+            parse_marker(found).is_none()
+                || found.ends_with(&[0; 8])
+                || found.windows(32).any(|run| run == [0; 32])
+        })
+    else {
         return;
-    }
+    };
     let content = || {
         let fingerprint = capture_marker_fingerprint(&paths.backup, dest).ok()?;
         let identity = cheap_entry_identity(&paths.backup)?;
         marker_content(paths, dest, &fingerprint, &identity)
     };
-    if let Some(content) = content() {
+    let content = content().filter(|content| {
+        found.len() <= content.len()
+            && found
+                .iter()
+                .zip(content)
+                .all(|(&found, &byte)| found == 0 || found == byte)
+    });
+    if let Some(content) = content {
         if let Ok(mut marker) = fs::OpenOptions::new().write(true).open(&paths.marker) {
             use std::io::Write as _;
             let _ = marker.write_all(&content).and_then(|()| marker.sync_all());
@@ -1781,7 +1819,7 @@ impl StashedFile {
 
     /// Give the file its own name back, which must be free by now.
     pub(crate) fn put_back(self) -> std::io::Result<()> {
-        helm_platform::rename_open_handle_no_replace(&self.file, &self.real)?;
+        rename_in_turn(&self.file, &self.paths.backup, &self.real)?;
         self.forget();
         Ok(())
     }
@@ -1800,9 +1838,9 @@ impl StashedFile {
 
     /// Rename the file to its private name. `false` leaves it under its own.
     pub(crate) fn set_aside(self) -> bool {
-        use helm_platform::rename_open_handle_no_replace as rename;
-
-        if rename(&self.file, &self.paths.backup).is_err() {
+        if !helm_platform::fs_no_follow::opened_in_place(&self.file, &self.real)
+            || rename_in_turn(&self.file, &self.real, &self.paths.backup).is_err()
+        {
             self.forget();
             return false;
         }
@@ -1814,7 +1852,7 @@ impl StashedFile {
         }
         // If its own name was taken meanwhile, the backup and its marker stay,
         // and the ordinary way reports what it finds.
-        if rename(&self.file, &self.real).is_ok() {
+        if rename_in_turn(&self.file, &self.paths.backup, &self.real).is_ok() {
             self.forget();
         }
         false
@@ -1891,10 +1929,22 @@ fn parse_internal_name(name: &OsStr) -> Option<(InternalKind, &str)> {
 }
 
 fn parent_directory_identity(path: &Path) -> Option<[u8; 16]> {
-    let fingerprint = observe_following(path.parent()?).ok()?.fingerprint?;
+    // Only the identity: asking for the times and size of a folder waits until
+    // every rename that is running in it has finished.
+    #[cfg(windows)]
+    let (device, inode) = {
+        let folder = helm_platform::fs_no_follow::open_node(path.parent()?, true).ok()?;
+        let (device, inode) = helm_platform::fs_no_follow::file_id_only(&folder).ok()?;
+        (device, u64::try_from(inode).ok()?)
+    };
+    #[cfg(not(windows))]
+    let (device, inode) = {
+        let fingerprint = observe_following(path.parent()?).ok()?.fingerprint?;
+        (fingerprint.device, fingerprint.inode)
+    };
     let mut identity = [0_u8; 16];
-    identity[..8].copy_from_slice(&fingerprint.device.to_le_bytes());
-    identity[8..].copy_from_slice(&fingerprint.inode.to_le_bytes());
+    identity[..8].copy_from_slice(&device.to_le_bytes());
+    identity[8..].copy_from_slice(&inode.to_le_bytes());
     Some(identity)
 }
 

@@ -1,6 +1,6 @@
 //! Planning and execution for one receipt's inverse effects.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use helm_platform::trash::{Trash, TrashReceipt, TrashRestoreError};
 use helm_vfs::{
@@ -200,22 +200,39 @@ pub(crate) fn separate_move_folders(items: &[(ReversePlanItem, bool)], width: us
     folders.len() == width
 }
 
+/// Whether `item` puts back the file that the one moved away by `before` had
+/// replaced. The two run one after the other, but beside other such pairs.
+pub(crate) fn completes(before: &ReversePlanItem, item: &ReversePlanItem) -> bool {
+    matches!(
+        (before, item),
+        (
+            ReversePlanItem::Relocate { source, .. },
+            ReversePlanItem::RestoreReplaced { target, result_relocated_first: true, .. },
+        ) if source == target
+    )
+}
+
 /// How many of the leading `items`, `most` at the most, can run side by side:
-/// files to remove, to put back in place of the one that replaced them, or to bring
-/// back from another drive, whose paths have nothing to do with each other. At least 1.
+/// files to remove, to move back, to put back in place of the one that replaced
+/// them, or to bring back from another drive, whose paths have nothing to do with
+/// each other, apart from pairs ([`completes`]). At least 1.
 pub(crate) fn independent(items: &[ReversePlanItem], most: usize) -> usize {
     // The paths already accepted are sorted and prefix-free. An ancestor
     // or descendant compares equal over the shorter path. All such matches
     // are contiguous, so one binary search finds any dependency.
     let mut taken: Vec<&[VfsName]> = Vec::with_capacity(2 * most.min(items.len()));
     for (count, item) in items.iter().take(most).enumerate() {
+        if count > 0 && completes(&items[count - 1], item) {
+            continue;
+        }
         let (first, second) = match item {
             ReversePlanItem::RemoveCreated { target, .. }
-            | ReversePlanItem::RestoreReplaced {
-                target,
-                result_relocated_first: false,
+            | ReversePlanItem::RestoreReplaced { target, .. } => (target, None),
+            ReversePlanItem::Relocate {
+                source,
+                destination,
                 ..
-            } => (target, None),
+            } => (source, Some(destination)),
             ReversePlanItem::RestoreCrossVolumeMove {
                 from,
                 to,
@@ -747,6 +764,14 @@ fn preflight_reverse_plan_impl(
         readers.finish();
     }
     let mut virtual_paths: HashMap<VPath, Option<RelocationIdentity>> = HashMap::new();
+    let recreated: HashSet<&VPath> = plan
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            ReversePlanItem::CreateDirectory { target } => Some(target.path()),
+            _ => None,
+        })
+        .collect();
     for (item_index, item) in plan.items().iter().enumerate() {
         // Past the first refusal nothing is reached.
         alone.next().unwrap_or(Ok(()))?;
@@ -778,7 +803,15 @@ fn preflight_reverse_plan_impl(
                         reason: ReverseRefusal::ProviderIdentityMismatch,
                     });
                 }
-                if !provider.supports_guarded_relocation(source.path(), destination.path()) {
+                // Ask about the nearest folder that is there already: this plan
+                // makes the others first.
+                let mut place = destination.path().clone();
+                let mut parent = crate::redo::parent(&place);
+                while recreated.contains(&parent) {
+                    place = parent;
+                    parent = crate::redo::parent(&place);
+                }
+                if !provider.supports_guarded_relocation(source.path(), &place) {
                     return Err(ReversePreflightError::Failed {
                         item_index,
                         error: VfsError::Unsupported {
@@ -955,24 +988,27 @@ pub(crate) fn execute_reverse_item_impl(
                 guard_tag,
             ) {
                 Ok(GuardedRelocationOutcome::Relocated) => ReverseItemOutcome::Relocated,
-                Ok(GuardedRelocationOutcome::Stale) => {
-                    ReverseItemOutcome::Refused(ReverseRefusal::Stale)
-                }
-                Err(VfsError::AlreadyExists { .. }) => {
-                    ReverseItemOutcome::Refused(ReverseRefusal::DestinationOccupied)
-                }
                 Err(VfsError::NotFound { .. })
                     if mode == ReverseExecutionMode::RecoveredCheckpointed =>
                 {
                     ReverseItemOutcome::AlreadyRelocated
                 }
-                Err(VfsError::NotFound { .. })
+                // Moved back before the interruption. The name it left is free,
+                // or the file it had replaced is back there already.
+                Ok(GuardedRelocationOutcome::Stale)
+                | Err(VfsError::NotFound { .. } | VfsError::AlreadyExists { .. })
                     if mode == ReverseExecutionMode::RecoveredUncertain
                         && provider
                             .inspect_relocation_identity(destination.path(), identity.as_str())
                             .is_ok_and(|found| found == identity.as_str()) =>
                 {
                     ReverseItemOutcome::AlreadyRelocated
+                }
+                Ok(GuardedRelocationOutcome::Stale) => {
+                    ReverseItemOutcome::Refused(ReverseRefusal::Stale)
+                }
+                Err(VfsError::AlreadyExists { .. }) => {
+                    ReverseItemOutcome::Refused(ReverseRefusal::DestinationOccupied)
                 }
                 Err(VfsError::NotFound { .. }) => {
                     ReverseItemOutcome::Refused(ReverseRefusal::Missing)
@@ -1366,6 +1402,39 @@ mod move_order_tests {
         assert_eq!(independent(plan.items(), 128), 127);
         plan.items[25] = plan.items[3].clone();
         assert_eq!(independent(plan.items(), 128), 25);
+    }
+
+    #[test]
+    fn a_move_back_and_the_file_it_had_replaced_run_as_one_pair() {
+        let effect = |i: usize| {
+            let path = |text: String| {
+                EffectPath::new(ProviderIdentity::new("test"), VPath::parse(&text).unwrap())
+            };
+            let target = path(format!("/to/{i}"));
+            let tag = UndoBackupTag::new(format!("j1-i{i}")).unwrap();
+            [
+                UndoEffect::Replaced {
+                    target: target.clone(),
+                    backup: BackupOwnership::new(JobId::new(1), i, target.clone(), tag),
+                    proof: MutationProof::new(0, [0; MutationProof::TOKEN_LEN]),
+                },
+                UndoEffect::Relocated {
+                    from: path(format!("/from/{i}")),
+                    to: target,
+                    identity: RelocationIdentity::new("id").unwrap(),
+                },
+            ]
+        };
+        let effects = (0..40).flat_map(effect).collect();
+        let receipt = UndoReceipt::new(JobId::new(1), UndoOrigin::Move, 1, effects);
+        let items = plan_reversal(&receipt).expect("plan").items;
+        assert_eq!(independent(&items, 64), 64);
+        assert!(completes(&items[0], &items[1]) && !completes(&items[1], &items[2]));
+        // Half a pair on its own is still work of its own.
+        assert_eq!(independent(&items[1..], 64), 64);
+        // The same place twice is not.
+        let twice = [&items[..2], &items[..2]].concat();
+        assert_eq!(independent(&twice, 64), 2);
     }
 
     #[test]

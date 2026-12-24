@@ -864,6 +864,15 @@ impl VfsProvider for MountedProvider {
         false
     }
 
+    fn may_move_by_name(&self, from: &VPath, to: &VPath) -> bool {
+        if let (Ok((a, x)), Ok((b, y))) = (self.route(from), self.route(to)) {
+            if Arc::ptr_eq(&a, &b) {
+                return a.may_move_by_name(&x, &y);
+            }
+        }
+        !self.different_link_volumes(to, from)
+    }
+
     fn same_link_provider(&self, link: &VPath, target: &VPath) -> bool {
         matches!((self.route(link), self.route(target)), (Ok((a, x)), Ok((b, y))) if Arc::ptr_eq(&a, &b) && a.same_link_provider(&x, &y))
     }

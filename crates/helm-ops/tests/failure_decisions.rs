@@ -933,6 +933,7 @@ fn failure_decision_move_expansion_scan_retries_only_its_unstarted_item() {
             .file_with_content("/tree/x/a", b"nested".to_vec())
             .dir("/out")
             .dir("/out/tree")
+            .dir("/out/tree/x")
             .build(),
     );
     let provider = Arc::new(TransientRead::new(vfs.clone()));

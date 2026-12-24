@@ -2969,7 +2969,7 @@ impl LocalProvider {
         {
             return None;
         }
-        helm_platform::rename_open_handle_no_replace(&entry, &real_to).ok()
+        crate::local_undo::rename_in_turn(&entry, &real_from, &real_to).ok()
     }
 
     /// Undo a plain small move while the checked source cannot be written,
@@ -4268,6 +4268,16 @@ impl VfsProvider for LocalProvider {
             Err(VfsError::Unsupported {
                 op: "relocate_if_identity_matches",
             })
+        }
+    }
+
+    #[cfg(unix)]
+    fn may_move_by_name(&self, from: &VPath, to: &VPath) -> bool {
+        use std::os::unix::fs::MetadataExt as _;
+        let device = |path| Some(fs::metadata(self.resolve(path).ok()?).ok()?.dev());
+        match (device(from), device(to)) {
+            (Some(from), Some(to)) => from == to,
+            _ => true,
         }
     }
 

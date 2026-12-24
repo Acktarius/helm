@@ -2188,6 +2188,11 @@ pub trait VfsProvider {
     fn different_link_volumes(&self, _link: &VPath, _target: &VPath) -> bool {
         false
     }
+    /// Whether a rename from one path to the other can work, so far as is easy
+    /// to find out. A wrong yes costs time only: the rename itself then says no.
+    fn may_move_by_name(&self, from: &VPath, to: &VPath) -> bool {
+        !self.different_link_volumes(to, from)
+    }
     fn same_link_provider(&self, _link: &VPath, _target: &VPath) -> bool {
         true
     }

@@ -5210,7 +5210,10 @@ fn retire_replacement_backup(shared: &Arc<Shared>, ownership: BackupOwnership) {
 
 fn attempt_pending_backup_cleanup(shared: &Arc<Shared>, ownership: &BackupOwnership) -> Result<()> {
     discard_owned_backup(shared, &validated_provider_identity(shared), ownership)?;
-    record_backups_gone(shared, std::slice::from_ref(ownership), false)
+    let gone = std::slice::from_ref(ownership);
+    record_backups_gone(shared, gone, false)?;
+    forget_backups(shared, gone);
+    Ok(())
 }
 
 /// Clean up many backups: discard them side by side and record every group with
@@ -5221,6 +5224,7 @@ fn attempt_pending_backup_cleanups(shared: &Arc<Shared>, backups: &[BackupOwners
     }
     let identity = validated_provider_identity(shared);
     let width = shared.provider.parallel_items().min(WINDOWS_CHANGE_WORKERS);
+    let mut all_gone = Vec::with_capacity(backups.len());
     for group in backups.chunks(crate::reverse::REVERSE_SYNC_EVERY) {
         let discarded = crate::workers::run_side_by_side(
             width,
@@ -5235,8 +5239,11 @@ fn attempt_pending_backup_cleanups(shared: &Arc<Shared>, backups: &[BackupOwners
             .filter(|(_, discarded)| *discarded)
             .map(|(ownership, _)| ownership.clone())
             .collect();
-        let _ = record_backups_gone(shared, &gone, false);
+        if record_backups_gone(shared, &gone, false).is_ok() {
+            all_gone.extend(gone);
+        }
     }
+    forget_backups(shared, &all_gone);
 }
 
 fn discard_owned_backup(
@@ -5316,6 +5323,7 @@ fn discard_owned_backup(
 
 /// Record that these backups no longer exist: they were discarded, or an undo
 /// put them back. Looking for one that was put back searches the whole drive.
+/// [`forget_backups`] comes after it.
 fn record_backups_gone(
     shared: &Arc<Shared>,
     gone: &[BackupOwnership],
@@ -5342,8 +5350,16 @@ fn record_backups_gone(
         }
         return Err(err);
     }
-    lock(&shared.pending_backup_cleanups).retain(|pending| !gone.contains(pending));
-    lock(&shared.backup_cleanup_failures).retain(|failure| !gone.contains(&failure.ownership));
+    Ok(())
+}
+
+/// Drop recorded backups from memory, in one pass over what is known.
+fn forget_backups(shared: &Shared, gone: &[BackupOwnership]) {
+    let key = |owned: &BackupOwnership| (owned.source_job_id().get(), owned.item_index());
+    let by_key: HashMap<_, _> = gone.iter().map(|owned| (key(owned), owned)).collect();
+    let is_gone = |owned: &BackupOwnership| by_key.get(&key(owned)) == Some(&owned);
+    lock(&shared.pending_backup_cleanups).retain(|pending| !is_gone(pending));
+    lock(&shared.backup_cleanup_failures).retain(|failure| !is_gone(&failure.ownership));
     let mut backups = lock(&shared.known_backups);
     for ownership in gone {
         let backup_key = (ownership.source_job_id().get(), ownership.item_index());
@@ -5354,7 +5370,6 @@ fn record_backups_gone(
             backups.remove(&backup_key);
         }
     }
-    Ok(())
 }
 
 impl std::fmt::Debug for Engine {
@@ -9679,7 +9694,11 @@ fn batch_kind(record: &JobRecord, item: &PlanItem) -> Option<BatchKind> {
         crate::ItemAction::MoveEntry
             if !record.disable_move_batching
                 && !matches!(record.spec.request, JobRequest::MultiRename { .. })
-                && settled =>
+                && settled
+                // A folder meeting a folder becomes many steps instead.
+                && !item
+                    .collision()
+                    .is_some_and(|found| matches!(found.existing, helm_vfs::FileType::Dir)) =>
         {
             Some(BatchKind::Move)
         }
@@ -9797,6 +9816,12 @@ fn parallel_batch(
     let mut overlap = PathOverlapTracker::default();
     let mut case_insensitive = None;
     let mut max_items = MAX_BATCH_ITEMS;
+    // Two sources for one name replace each other in the order they were given,
+    // and never set the same old file aside twice.
+    let replaces = matches!(
+        effective_policy(record, cursor),
+        ConflictPolicy::Overwrite | ConflictPolicy::OverwriteOlder
+    );
     while index < record.items.len() && indices.len() < max_items {
         if record.finished_ahead.contains(&index) {
             index += 1;
@@ -9827,10 +9852,12 @@ fn parallel_batch(
         if matches!(
             item_kind,
             BatchKind::Move | BatchKind::EnsureDir | BatchKind::RemoveDir
-        ) {
+        ) || replaces && item_kind == BatchKind::FileWork
+        {
             let fold = *case_insensitive
                 .get_or_insert_with(|| shared.provider.case_insensitive_names(item.target()));
-            if !overlap.try_add_pair(item.target(), item.source(), fold) {
+            let source = item.source().filter(|_| item_kind != BatchKind::FileWork);
+            if !overlap.try_add_pair(item.target(), source, fold) {
                 break;
             }
         }
@@ -13955,29 +13982,40 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
                 width
             }
         });
-        let outcomes = crate::workers::run_side_by_side(
+        let run = |(item, uncertain): &(ReversePlanItem, bool)| match cache
+            .validated_identity(&shared)
+        {
+            Ok(provider_identity) => crate::reverse::execute_reverse_item_impl(
+                item,
+                &provider_identity,
+                &*shared.provider,
+                Some(&*shared.trash),
+                if *uncertain {
+                    ReverseExecutionMode::RecoveredUncertain
+                } else {
+                    ReverseExecutionMode::Fresh
+                },
+                folders,
+            ),
+            Err(_) => ReverseItemOutcome::Refused(crate::ReverseRefusal::ProviderIdentityMismatch),
+        };
+        let failed = |outcome: &ReverseItemOutcome| reverse_failure(outcome.clone()).is_some();
+        // A stop comes between pairs, not inside one: a name would stay empty.
+        let pairs: Vec<_> = items
+            .chunk_by(|(before, _), (item, _)| crate::reverse::completes(before, item))
+            .collect();
+        let outcomes: Vec<_> = crate::workers::run_side_by_side(
             width,
-            &items,
-            |_, (item, uncertain)| match cache.validated_identity(&shared) {
-                Ok(provider_identity) => crate::reverse::execute_reverse_item_impl(
-                    item,
-                    &provider_identity,
-                    &*shared.provider,
-                    Some(&*shared.trash),
-                    if *uncertain {
-                        ReverseExecutionMode::RecoveredUncertain
-                    } else {
-                        ReverseExecutionMode::Fresh
-                    },
-                    folders,
-                ),
-                Err(_) => {
-                    ReverseItemOutcome::Refused(crate::ReverseRefusal::ProviderIdentityMismatch)
-                }
-            },
-            |outcome| stop_on_error && reverse_failure(outcome.clone()).is_some(),
+            &pairs,
+            // Both halves run: the outcomes have to match the items one to one, and
+            // the second one refuses where the first left something in the way.
+            |_, pair| pair.iter().map(run).collect::<Vec<_>>(),
+            |done| stop_on_error && done.iter().any(failed),
             || control.state() != ControlState::Run,
-        );
+        )
+        .into_iter()
+        .flatten()
+        .collect();
         if let Some((pace, count)) = &mut move_pace {
             if outcomes.len() == items.len()
                 && outcomes
@@ -14081,7 +14119,10 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
                 return;
             }
             if let Some(ownership) = restored_backup {
-                let _ = record_backups_gone(&shared, &[ownership], true);
+                let gone = [ownership];
+                if record_backups_gone(&shared, &gone, true).is_ok() {
+                    forget_backups(&shared, &gone);
+                }
             }
             // The last one waits: a stop below brings a newer generation.
             if let Some(event) = std::mem::replace(&mut last_event, event) {

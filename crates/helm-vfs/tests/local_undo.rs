@@ -3824,10 +3824,16 @@ fn unsupported_local_safety_methods_fail_before_paths_locks_or_recursive_checks(
 #[test]
 fn files_set_aside_together_come_back_even_when_a_power_cut_emptied_their_markers() {
     let (provider, dir) = provider();
-    let names = ["/plain.txt", "/empty-marker.txt", "/zero-marker.txt"].map(vp);
+    let names = [
+        "/plain.txt",
+        "/empty-marker.txt",
+        "/zero-marker.txt",
+        "/torn-marker.txt",
+    ]
+    .map(vp);
     let missing = vp("/missing.txt");
-    let tags = ["j1-i0", "j1-i1", "j1-i2"].map(tag);
-    let unused = tag("j1-i3");
+    let tags = ["j1-i0", "j1-i1", "j1-i2", "j1-i3"].map(tag);
+    let unused = tag("j1-i4");
     for name in &names {
         write_file(&provider, name, name.display().as_bytes());
     }
@@ -3837,8 +3843,8 @@ fn files_set_aside_together_come_back_even_when_a_power_cut_emptied_their_marker
         .zip(tags.iter().chain([&unused]))
         .collect();
     let results = provider.stash_undo_backups(&entries);
-    assert!(results[..3].iter().all(Result::is_ok), "{results:?}");
-    assert!(matches!(results[3], Err(VfsError::NotFound { .. })));
+    assert!(results[..4].iter().all(Result::is_ok), "{results:?}");
+    assert!(matches!(results[4], Err(VfsError::NotFound { .. })));
     assert!(listed_names(&provider).is_empty());
 
     let marker = |tag: &str| {
@@ -3852,13 +3858,17 @@ fn files_set_aside_together_come_back_even_when_a_power_cut_emptied_their_marker
     fs::write(marker("j1-i1"), b"").expect("empty marker");
     let zeros = vec![0; fs::metadata(marker("j1-i2")).expect("marker").len() as usize];
     fs::write(marker("j1-i2"), zeros).expect("zero marker");
+    let mut torn = fs::read(marker("j1-i3")).expect("marker");
+    let half = torn.len() / 2;
+    torn[half..].fill(0);
+    fs::write(marker("j1-i3"), torn).expect("torn marker");
 
     for (name, tag) in names.iter().zip(&tags) {
         assert!(provider.undo_backup_exists(name, tag).expect("look"));
         provider.restore_undo_backup(name, tag).expect("restore");
         assert_eq!(read_file(&provider, name), name.display().as_bytes());
     }
-    assert_eq!(real_names(&dir).len(), 3, "nothing private is left behind");
+    assert_eq!(real_names(&dir).len(), 4, "nothing private is left behind");
 }
 
 /// A backup and its marker go one after the other. A crash in between leaves the

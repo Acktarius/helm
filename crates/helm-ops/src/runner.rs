@@ -3180,7 +3180,7 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>, verify: VerificationSink
     if let Some(found) = occupant(ctx.provider, &target) {
         // Directory onto directory is a **merge**, not a conflict, and it is
         // not optional: `rename` never replaces a directory (see
-        // `VfsProvider::rename`), so this move has to become a copy-and-delete
+        // `VfsProvider::rename`), so this move has to become one move per entry
         // whatever the policy says. Resolving it as a collision would skip or
         // fail a whole tree over its top-level name, where copy in the same
         // situation merges — and the entries inside still meet the policy
@@ -3193,7 +3193,7 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>, verify: VerificationSink
             if expected_kind.is_some() {
                 return move_before_mutation_failure(changed_move_source_kind(source));
             }
-            return match crate::plan::expand_move(ctx.provider, source, &target) {
+            return match crate::plan::expand_merge(ctx.provider, source, &target) {
                 Ok(items) => Executed::Expanded(items),
                 Err(errors) => Executed::RetryableScanFailed(errors),
             };

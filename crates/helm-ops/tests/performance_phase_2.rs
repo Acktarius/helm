@@ -647,3 +647,138 @@ fn moves_onto_names_freed_a_moment_ago_can_be_undone() {
         }
     }
 }
+
+fn engine_on(root: &std::path::Path, queue: &std::path::Path) -> Engine {
+    let local = Arc::new(LocalProvider::new(root.to_path_buf()));
+    let identity = ProviderIdentity::new(local.stable_undo_identity().expect("identity"));
+    Engine::open_with_provider_identity(
+        local,
+        identity,
+        Journal::open(queue.join("queue.jsonl")).expect("journal"),
+        |_| {},
+    )
+    .expect("engine")
+}
+
+/// Moving a folder onto one with the same name used to copy every file and
+/// delete the originals, even on the same drive.
+#[test]
+fn merging_folders_on_one_drive_moves_by_name_and_undoes() {
+    use ConflictPolicy::{Overwrite, Skip};
+
+    for policy in [Overwrite, Skip] {
+        let root = tempfile::tempdir().expect("root");
+        let queue = tempfile::tempdir().expect("queue");
+        let write = |path: String, content: &str| {
+            let path = root.path().join(path);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+            std::fs::write(path, content).expect("file");
+        };
+        for i in 0..40 {
+            write(format!("from/pics/both/{i}.txt"), &format!("new {i}"));
+            write(format!("from/pics/only/deep/{i}.txt"), &format!("only {i}"));
+            if i < 10 {
+                write(format!("to/pics/both/{i}.txt"), "old");
+            }
+        }
+        write("from/pics/top.txt".into(), "top");
+        write("to/pics/there.txt".into(), "there");
+        std::fs::create_dir(root.path().join("from/pics/empty")).expect("empty");
+        let local = LocalProvider::new(root.path().to_path_buf());
+        let before = tree(&local, &VPath::root());
+        let engine = engine_on(root.path(), queue.path());
+        let job = engine
+            .submit(JobSpec::new(
+                JobRequest::Move {
+                    sources: vec![vp("/from/pics")],
+                    destination: vp("/to"),
+                },
+                policy,
+            ))
+            .expect("job");
+        let ends = match policy {
+            Skip => JobState::CompletedWithErrors,
+            _ => JobState::Completed,
+        };
+        assert_eq!(engine.wait(job), Some(ends), "{policy:?}");
+
+        let read = |path: String| std::fs::read_to_string(root.path().join(path)).ok();
+        for i in 0..40 {
+            let kept = policy == Skip && i < 10;
+            let new = format!("new {i}");
+            let there = if kept { "old" } else { &new };
+            assert_eq!(
+                read(format!("to/pics/both/{i}.txt")).as_deref(),
+                Some(there)
+            );
+            assert_eq!(read(format!("from/pics/both/{i}.txt")), kept.then_some(new));
+            let only = read(format!("to/pics/only/deep/{i}.txt"));
+            assert_eq!(only, Some(format!("only {i}")));
+        }
+        assert_eq!(read("to/pics/top.txt".into()).as_deref(), Some("top"));
+        assert_eq!(read("to/pics/there.txt".into()).as_deref(), Some("there"));
+        assert!(root.path().join("to/pics/empty").is_dir());
+        assert_eq!(root.path().join("from/pics").exists(), policy == Skip);
+
+        let journal = std::fs::read_to_string(queue.path().join("queue.jsonl")).expect("journal");
+        let expanded = journal
+            .lines()
+            .find(|line| line.starts_with("{\"Expanded\""))
+            .expect("one move became many steps");
+        assert!(!expanded.contains("CopyFile"), "{policy:?}: {expanded}");
+        // 40 files, `top.txt`, `only` and `empty` as they are.
+        assert_eq!(expanded.matches("\"MoveEntry\"").count(), 43, "{policy:?}");
+
+        let undo = engine
+            .submit_undo()
+            .unwrap_or_else(|error| panic!("{policy:?}: {error}"));
+        assert_eq!(engine.wait(undo), Some(JobState::Completed), "{policy:?}");
+        assert!(tree(&local, &VPath::root()) == before, "{policy:?}");
+    }
+}
+
+/// Files with one name from two folders replace the same old file: the last one
+/// stays, and the old one is not lost on the way.
+#[test]
+fn two_sources_for_one_taken_name_replace_it_in_order() {
+    let root = tempfile::tempdir().expect("root");
+    let queue = tempfile::tempdir().expect("queue");
+    let folders = ["a", "b", "to"];
+    for folder in folders {
+        std::fs::create_dir(root.path().join(folder)).expect("folder");
+        for i in 0..20 {
+            let path = root.path().join(format!("{folder}/{i}.txt"));
+            std::fs::write(path, format!("{folder} {i}")).expect("file");
+        }
+    }
+    let engine = engine_on(root.path(), queue.path());
+    let sources = folders[..2]
+        .iter()
+        .flat_map(|folder| (0..20).map(move |i| vp(&format!("/{folder}/{i}.txt"))));
+    let job = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: sources.collect(),
+                destination: vp("/to"),
+            },
+            ConflictPolicy::Overwrite,
+        ))
+        .expect("job");
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+    // The replaced files are hidden from Helm's own listing.
+    let whole: Vec<_> = std::fs::read_dir(root.path().join("to"))
+        .expect("list")
+        .map(|entry| std::fs::read(entry.expect("entry").path()).expect("read"))
+        .collect();
+    for i in 0..20 {
+        let path = root.path().join(format!("to/{i}.txt"));
+        assert_eq!(
+            std::fs::read_to_string(path).expect("file"),
+            format!("b {i}")
+        );
+        assert!(
+            whole.contains(&format!("to {i}").into_bytes()),
+            "old {i} is kept"
+        );
+    }
+}

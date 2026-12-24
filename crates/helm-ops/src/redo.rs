@@ -138,7 +138,7 @@ pub(crate) fn preflight_created_directories(
     Ok(())
 }
 
-fn parent(path: &VPath) -> VPath {
+pub(crate) fn parent(path: &VPath) -> VPath {
     let segments = path.segments();
     VPath::from_segments(segments[..segments.len().saturating_sub(1)].to_vec())
 }

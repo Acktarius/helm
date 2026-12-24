@@ -10,7 +10,8 @@ use helm_ops::{
 };
 use helm_testkit::{FakeVfs, FaultRule, OpKind};
 use helm_vfs::{
-    DeleteMode, LocalProvider, UndoBackupTag, VPath, VfsError, VfsProvider, WriteOptions,
+    DeleteMode, LocalProvider, MutationProof, UndoBackupTag, VPath, VfsError, VfsProvider,
+    WriteOptions,
 };
 
 fn path(value: &str) -> VPath {
@@ -484,4 +485,71 @@ fn missing_exact_backup_and_provider_mismatch_refuse_without_changing_the_result
         ReverseItemOutcome::Refused(ReverseRefusal::ProviderIdentityMismatch)
     );
     assert_eq!(read(&vfs, &path("/target")), b"published bytes");
+}
+
+/// The undo of a move over an old file does two steps. If the computer stops
+/// after both and before they are recorded, both are asked for again.
+#[test]
+fn an_overwriting_move_put_back_before_a_crash_is_recognised() {
+    let root = tempfile::tempdir().expect("folder");
+    let read = |name: &str| std::fs::read_to_string(root.path().join(name)).expect("file");
+    std::fs::write(root.path().join("destination"), "old").expect("old");
+    std::fs::write(root.path().join("source"), "new").expect("new");
+    let provider = LocalProvider::new(root.path().to_path_buf());
+    let tag = UndoBackupTag::new("j96-i0").expect("valid tag");
+    provider
+        .stash_undo_backup(&path("/destination"), &tag)
+        .expect("set the old file aside");
+    let moved = provider
+        .rename_with_undo_facts(
+            &path("/source"),
+            &path("/destination"),
+            helm_vfs::RenameOptions::default(),
+        )
+        .expect("move");
+    let target = EffectPath::new(provider_identity(), path("/destination"));
+    let receipt = UndoReceipt::new(
+        JobId::new(96),
+        UndoOrigin::Move,
+        106,
+        vec![
+            UndoEffect::Replaced {
+                target: target.clone(),
+                backup: ownership(96, 0, target.clone(), tag),
+                proof: MutationProof::new(0, [0; MutationProof::TOKEN_LEN]),
+            },
+            UndoEffect::Relocated {
+                from: EffectPath::new(provider_identity(), path("/source")),
+                to: target,
+                identity: RelocationIdentity::new(moved.identity.expect("identity"))
+                    .expect("valid identity"),
+            },
+        ],
+    );
+    let plan = plan_reversal(&receipt).expect("plan");
+    let run = |mode| {
+        plan.items()
+            .iter()
+            .map(|item| execute_reverse_item(item, &provider_identity(), &provider, mode))
+            .collect::<Vec<_>>()
+    };
+    let fresh = run(ReverseExecutionMode::Fresh);
+    assert_eq!(
+        fresh,
+        [
+            ReverseItemOutcome::Relocated,
+            ReverseItemOutcome::ReplacementRestored
+        ]
+    );
+    assert_eq!(
+        run(ReverseExecutionMode::RecoveredUncertain),
+        [
+            ReverseItemOutcome::AlreadyRelocated,
+            ReverseItemOutcome::AlreadyRestored
+        ]
+    );
+    assert_eq!(
+        (read("source"), read("destination")),
+        ("new".into(), "old".into())
+    );
 }

@@ -265,6 +265,7 @@ fn scan_until_inner(
                                     source,
                                     item.target(),
                                     Some((item, listed.remove(source))),
+                                    MoveBy::Copy,
                                     stop,
                                     sync_stop,
                                 )
@@ -2208,10 +2209,44 @@ pub(crate) fn expand_move(
     source: &VPath,
     target: &VPath,
 ) -> std::result::Result<Vec<PlanItem>, Vec<ScanError>> {
-    move_steps(provider, None, source, target, None, &|| false, None).map(MoveSteps::into_items)
+    move_steps(
+        provider,
+        None,
+        source,
+        target,
+        None,
+        MoveBy::Copy,
+        &|| false,
+        None,
+    )
+    .map(MoveSteps::into_items)
 }
 
-/// The steps of one or more moves by copy and delete, kept apart by depth and
+/// Merge a folder into the one that has its name already. On one drive nothing
+/// is copied: files move by name, and so does a whole folder that the target
+/// does not have. The emptied folders are removed last.
+pub(crate) fn expand_merge(
+    provider: &dyn VfsProvider,
+    source: &VPath,
+    target: &VPath,
+) -> std::result::Result<Vec<PlanItem>, Vec<ScanError>> {
+    let by = if provider.may_move_by_name(source, target) {
+        MoveBy::Name
+    } else {
+        MoveBy::Copy
+    };
+    move_steps(provider, None, source, target, None, by, &|| false, None).map(MoveSteps::into_items)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MoveBy {
+    /// Copy, then delete the original.
+    Copy,
+    /// Give each file, and each folder the target lacks, its new path.
+    Name,
+}
+
+/// The steps of one or more moves that need more than one rename, kept apart by depth and
 /// kind so that each kind runs as few, large batches.
 #[derive(Default)]
 struct MoveSteps {
@@ -2310,12 +2345,14 @@ impl MoveSteps {
 
 /// `planned` is the move already planned for `source`, when its size, kind and
 /// free target are known from there, with its children if they were read.
+#[allow(clippy::too_many_arguments)]
 fn move_steps(
     provider: &dyn VfsProvider,
     sync_provider: Option<&(dyn VfsProvider + Send + Sync)>,
     source: &VPath,
     target: &VPath,
     planned: Option<(&PlanItem, Option<ListedDir>)>,
+    by: MoveBy,
     stop: &dyn Fn() -> bool,
     sync_stop: Option<&(dyn Fn() -> bool + Sync)>,
 ) -> std::result::Result<MoveSteps, Vec<ScanError>> {
@@ -2375,6 +2412,19 @@ fn move_steps(
                     look_for_collision(provider, &child_target)
                 };
                 let size = entry.metadata.size;
+                let is_dir = matches!(entry.metadata.file_type, FileType::Dir);
+                let merges = is_dir
+                    && occupant
+                        .as_ref()
+                        .is_some_and(|found| matches!(found.existing, FileType::Dir));
+                if by == MoveBy::Name && !merges {
+                    let mut step = PlanItem::move_entry(child_source, child_target, size);
+                    if is_dir {
+                        step = step.as_directory();
+                    }
+                    steps.level(depth).copies.push(collided(step, occupant));
+                    continue;
+                }
                 match entry.metadata.file_type {
                     FileType::Dir => {
                         let child_absent = absent || occupant.is_none();
